@@ -41,7 +41,8 @@ use chasm_run::session_dir::{
 };
 use chasm_run::{RUNS_DIR, SESSIONS_DIR, procs};
 use chasm_shim_protocol::{
-    Event, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, read_msg, write_msg,
+    Event, Meta, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, read_msg,
+    write_msg,
 };
 use serde::{Deserialize, Serialize};
 
@@ -220,6 +221,11 @@ fn status(session: &str, run: &str, state: RunState) -> RunStatus {
         state,
         signaled: Vec::new(),
         detail: String::new(),
+        kind: None,
+        build_id: None,
+        title: None,
+        cwd: None,
+        fg: None,
     }
 }
 
@@ -273,6 +279,9 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
     let Some(child) = child else {
         return Err(Retry("the shim hasn't recorded its child yet".into()));
     };
+    let intent: Intent = session_dir::read_json(dir, INTENT)
+        .map_err(|e| Fatal(format!("cannot read {INTENT}: {e}")))?
+        .ok_or_else(|| Fatal(format!("no {INTENT}")))?;
     let socket = shared
         .paths
         .shim_socket_path(session, run)
@@ -297,16 +306,14 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         run_id: Some(run.to_owned()),
     };
     write_msg(&mut writer, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
-    let (child_pid, ack_run) = match read_msg::<Event>(&mut reader) {
+    let (kind, build_id, child_pid, ack_run) = match read_msg::<Event>(&mut reader) {
         Ok(Some(Event::HelloAck {
-            kind: ShimKind::Agent,
+            kind,
+            build_id,
             child_pid,
             run_id,
             ..
-        })) => (child_pid, run_id),
-        Ok(Some(Event::HelloAck { kind, .. })) => {
-            return Err(Fatal(format!("expected an agent shim, got {kind:?}")));
-        }
+        })) => (kind, build_id, child_pid, run_id),
         Ok(Some(Event::Refused { reason, detail, .. })) => {
             return Err(Fatal(format!("shim refused Hello: {reason:?} {detail}")));
         }
@@ -314,46 +321,63 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         Ok(None) => return Err(Retry("shim closed the connection".into())),
         Err(e) => return Err(Retry(format!("no HelloAck: {e}"))),
     };
-    // The socket is the run's own; a shim that serves another run, or
-    // another child, means a hash collision or damaged files.
-    if ack_run.as_deref().is_some_and(|r| r != run) || child.pid != child_pid {
+    // The socket is the run's own; a shim that serves another run, another
+    // kind or another child means a hash collision or damaged files.
+    if ack_run.as_deref().is_some_and(|r| r != run) || child.pid != child_pid || kind != intent.kind
+    {
         return Err(Fatal(format!(
-            "the socket serves run {ack_run:?} with child {child_pid}, this run's is {}",
-            child.pid
+            "the socket serves {kind:?} run {ack_run:?} with child {child_pid}, this run is \
+             {:?} with child {}",
+            intent.kind, child.pid
         )));
     }
     reader.get_ref().set_read_timeout(None).map_err(io_err)?;
 
-    let in_log = session_dir::scan_log::<InRecord>(&dir.join(IN_LOG))
-        .map_err(|e| Fatal(format!("cannot read {IN_LOG}: {e}")))?;
-    let out =
-        read_or_empty(&dir.join(OUT)).map_err(|e| Fatal(format!("cannot read {OUT}: {e}")))?;
-    let state = fold(&out, &in_log.records);
-
     let key = (session.to_owned(), run.to_owned());
+    let attached = RunStatus {
+        kind: Some(kind),
+        build_id: Some(build_id),
+        ..status(session, run, RunState::Attached { child_pid })
+    };
     let mut send = Vec::new();
-    {
-        let db = shared.db();
-        let rows = outbox::pending_for_run(&db, session, run).map_err(|e| Fatal(e.to_string()))?;
-        let mut st = shared.state();
-        for row in rows {
-            match outbox::reconcile(state.evidence(row.req_id), Run::Alive) {
-                Action::Mark(status) => {
-                    outbox::resolve(&db, row.req_id, status).map_err(|e| Fatal(e.to_string()))?;
-                }
-                // The shim answers a `req_id` it has seen with its current
-                // state, so an outcome acknowledged to an earlier chasmd is
-                // reported again.
-                Action::AwaitAck | Action::Resend => {
-                    st.awaiting.insert(row.req_id);
-                    send.push(row);
+    match kind {
+        ShimKind::Agent => {
+            let in_log = session_dir::scan_log::<InRecord>(&dir.join(IN_LOG))
+                .map_err(|e| Fatal(format!("cannot read {IN_LOG}: {e}")))?;
+            let out = read_or_empty(&dir.join(OUT))
+                .map_err(|e| Fatal(format!("cannot read {OUT}: {e}")))?;
+            let state = fold(&out, &in_log.records);
+            let db = shared.db();
+            let rows =
+                outbox::pending_for_run(&db, session, run).map_err(|e| Fatal(e.to_string()))?;
+            let mut st = shared.state();
+            for row in rows {
+                match outbox::reconcile(state.evidence(row.req_id), Run::Alive) {
+                    Action::Mark(status) => {
+                        outbox::resolve(&db, row.req_id, status)
+                            .map_err(|e| Fatal(e.to_string()))?;
+                    }
+                    // The shim answers a `req_id` it has seen with its
+                    // current state, so an outcome acknowledged to an
+                    // earlier chasmd is reported again.
+                    Action::AwaitAck | Action::Resend => {
+                        st.awaiting.insert(row.req_id);
+                        send.push(row);
+                    }
                 }
             }
+            let conn = writer.try_clone().map_err(io_err)?;
+            st.conns.insert(key.clone(), conn);
+            st.runs.insert(key, attached);
         }
-        let conn = writer.try_clone().map_err(io_err)?;
-        st.conns.insert(key.clone(), conn);
-        st.runs
-            .insert(key, status(session, run, RunState::Attached { child_pid }));
+        // A terminal has no spool or outbox; chasmd follows its metadata and
+        // its exit.
+        ShimKind::Pty => {
+            let conn = writer.try_clone().map_err(io_err)?;
+            let mut st = shared.state();
+            st.conns.insert(key.clone(), conn);
+            st.runs.insert(key, attached);
+        }
     }
 
     thread::spawn({
@@ -424,6 +448,16 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader
                 }
                 if let Some(status) = st.runs.get_mut(&key) {
                     status.detail = format!("shim refused {req_id:?}: {reason:?} {detail}");
+                }
+            }
+            Ok(Some(Event::Meta(meta))) => {
+                if let Some(status) = shared.state().runs.get_mut(&key) {
+                    match meta {
+                        Meta::Title(title) => status.title = Some(title),
+                        Meta::Cwd(cwd) => status.cwd = Some(cwd),
+                        Meta::Fg { name } => status.fg = Some(name),
+                        _ => {}
+                    }
                 }
             }
             Ok(Some(_)) => {}

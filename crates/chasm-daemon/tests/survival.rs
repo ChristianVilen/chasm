@@ -10,13 +10,14 @@
 //!   JSONL line printed in pieces. Some prompts are gated: the child stops
 //!   reading until the test releases it, so the shim holds the write
 //!   accepted but unwritten while chasmd dies.
-//! - Two PTY shims run [`vt_program`], outside chasmd's `sessions/`: chasmd
-//!   controls agent shims only, and clients reach terminals directly. While
-//!   chasmd is down the test types into one of them through a direct viewer,
-//!   and the same keys and resizes into the other, which serves as the
-//!   uninterrupted reference.
+//! - Two PTY shims run [`vt_program`] in chasmd's run tree, so every chasmd
+//!   attaches to them as their controller. Clients reach terminals
+//!   directly: while chasmd is down the test types into one of them through
+//!   a viewer, and the same keys and resizes into the other, which serves
+//!   as the uninterrupted reference.
 //!
-//! After every kill: the children are the ones first started, no `req_id`
+//! After every kill: the children are the ones first started, every
+//! recovered chasmd is attached to all four shims, no `req_id`
 //! is logged twice in an `in.log`, the dispatch child's stdout is a prefix
 //! of what its script prints, and the terminals match. After the loop a
 //! last chasmd settles every row and the approval is still pending; then
@@ -325,7 +326,7 @@ impl Drop for Reaped {
     }
 }
 
-/// A PTY shim running [`vt_program`], outside chasmd's `sessions/`.
+/// A PTY shim running [`vt_program`] in chasmd's run tree.
 struct Pty {
     dir: PathBuf,
     process: Reaped,
@@ -338,9 +339,8 @@ struct Pty {
 
 impl Pty {
     fn start(env: &Env, session: &str) -> Self {
-        let dir = env.home.path().join("pty").join(session);
-        fs::create_dir_all(&dir).unwrap();
         let run = env.run(session);
+        let dir = env.run_dir(session, &run);
         let intent = Intent {
             session_id: session.into(),
             run_id: run.clone(),
@@ -904,11 +904,12 @@ fn chasmd_kill_9_loop() {
         ),
     ];
     let (pid_a, pid_d) = (children[0].1.pid, children[1].1.pid);
+    let ttys = [&terminals.subject, &terminals.reference].map(|t| (t.run.clone(), t.child.pid));
 
     let mut last_epoch = 0;
-    // A chasmd that reached recovery's end: both agents are attached, to
-    // their original children, under a higher epoch, and the approval is
-    // still pending.
+    // A chasmd that reached recovery's end: both agents and both terminals
+    // are attached, to their original children, under a higher epoch, and
+    // the approval is still pending.
     let mut check_ready = |status: &Status, approval_dir: &Path| {
         assert!(
             status.epoch > last_epoch,
@@ -920,6 +921,14 @@ fn chasmd_kill_9_loop() {
             assert_eq!(
                 run_state(status, run).state,
                 RunState::Attached { child_pid: pid },
+                "{status:#?}"
+            );
+        }
+        for (run, pid) in &ttys {
+            let tty = run_state(status, run);
+            assert_eq!(
+                (tty.state, tty.kind),
+                (RunState::Attached { child_pid: *pid }, Some(ShimKind::Pty)),
                 "{status:#?}"
             );
         }

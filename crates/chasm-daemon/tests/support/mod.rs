@@ -150,8 +150,38 @@ impl Env {
     /// Starts a real shim for a run of fake-claude playing `script`.
     pub fn shim(&self, session: &str, run: &str, script: &str) -> Shim {
         let (dir, fake) = self.intent(session, run, script);
+        self.launch("--agent", dir, fake, session, run)
+    }
+
+    /// Starts a real PTY shim running `argv` on an 80x24 terminal.
+    pub fn pty(&self, session: &str, run: &str, argv: &[&str]) -> Shim {
+        let cwd = tempfile::tempdir().unwrap();
+        let dir = self.run_dir(session, run);
+        let intent = Intent {
+            session_id: session.into(),
+            run_id: run.into(),
+            kind: ShimKind::Pty,
+            run_token: session_dir::new_run_token().unwrap(),
+            channel: self.paths.channel.to_string(),
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            cwd: Some(cwd.path().to_owned()),
+            env: BTreeMap::new(),
+            size: Some((80, 24)),
+        };
+        session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
+        self.launch("--pty", dir, cwd, session, run)
+    }
+
+    fn launch(
+        &self,
+        mode: &str,
+        dir: PathBuf,
+        fake: tempfile::TempDir,
+        session: &str,
+        run: &str,
+    ) -> Shim {
         let process = Command::new(shim_bin())
-            .arg("--agent")
+            .arg(mode)
             .arg(&dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

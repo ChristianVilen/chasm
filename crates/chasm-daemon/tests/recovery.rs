@@ -137,6 +137,44 @@ fn bind_failure_is_a_failed_spawn() {
     assert!(status.signaled.is_empty());
 }
 
+// A PTY run in the run tree: chasmd is its controller, follows its
+// metadata, and records its exit.
+#[test]
+fn pty_run_is_attached_and_followed_to_its_exit() {
+    let env = Env::new();
+    let run = env.run("t1");
+    let mut shim = env.pty(
+        "s1",
+        &run,
+        &[
+            "/bin/sh",
+            "-c",
+            r"printf '\033]0;chasm-title\007'; exec sleep 60",
+        ],
+    );
+    let daemon = env.daemon();
+    let pid = shim.child().pid;
+    wait_until("the title", || {
+        run_state(&daemon.status(), &run).title.as_deref() == Some("chasm-title")
+    });
+    let status = run_state(&daemon.status(), &run);
+    assert_eq!(status.state, RunState::Attached { child_pid: pid });
+    assert_eq!(status.kind, Some(chasm_shim_protocol::ShimKind::Pty));
+    assert!(daemon.status().scheduler_enabled);
+
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    shim.wait_exit();
+    wait_until("the exit", || {
+        run_state(&daemon.status(), &run).state
+            == RunState::Exited {
+                status: None,
+                signal: Some(libc::SIGKILL),
+            }
+    });
+    assert!(life(&shim.dir).is_empty());
+}
+
 // Run table, row 2: lock free, no child.json. Also the orphan a shim leaves
 // if it dies between spawning its child and writing child.json.
 #[test]

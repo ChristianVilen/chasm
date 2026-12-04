@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
-use chasm_shim_protocol::{read_msg, write_msg};
+use chasm_shim_protocol::{ShimKind, read_msg, write_msg};
 use serde::{Deserialize, Serialize};
 
 use crate::outbox;
@@ -61,6 +61,20 @@ pub struct RunStatus {
     pub signaled: Vec<i32>,
     #[serde(default)]
     pub detail: String,
+    /// The shim's kind, from its `HelloAck` while attached.
+    #[serde(default)]
+    pub kind: Option<ShimKind>,
+    /// The shim's build, from its `HelloAck` while attached.
+    #[serde(default)]
+    pub build_id: Option<String>,
+    /// The last title, working directory and foreground process a PTY shim
+    /// reported.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub fg: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +138,21 @@ impl Status {
                 "run session={} run={} state={state}",
                 run.session_id, run.run_id
             );
+            if let Some(kind) = run.kind {
+                let kind = match kind {
+                    ShimKind::Agent => "agent",
+                    ShimKind::Pty => "pty",
+                };
+                let _ = write!(out, " kind={kind}");
+            }
+            if let Some(build_id) = &run.build_id {
+                let _ = write!(out, " build_id={build_id}");
+            }
+            for (key, value) in [("title", &run.title), ("cwd", &run.cwd), ("fg", &run.fg)] {
+                if let Some(value) = value {
+                    let _ = write!(out, " {key}={value:?}");
+                }
+            }
             if !run.signaled.is_empty() {
                 let _ = write!(out, " signaled={:?}", run.signaled);
             }
