@@ -22,6 +22,10 @@ pub enum Request {
         role: Role,
         /// Whether to send [`Event::Frame`]s; chasmd sets `false`.
         frames: bool,
+        /// The session the client means to reach. The shim refuses a
+        /// mismatch; `None` skips the check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     /// Agent: stream `out.bin` from this byte offset.
     Attach {
@@ -163,6 +167,9 @@ pub enum Event {
         /// Agent: the spooled output range still available.
         out_start: u64,
         out_end: u64,
+        /// The session this shim runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
     },
     /// Agent: stdout bytes at this `out.bin` offset.
     Data {
@@ -192,6 +199,47 @@ pub enum Event {
         signal: Option<i32>,
         final_offset: u64,
     },
+    /// The shim declined a request, or the connection as a whole. See
+    /// [`Refusal`] for which reasons close the connection.
+    Refused {
+        reason: Refusal,
+        /// The `Write` this refuses, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<u128>,
+        /// Human-readable context, such as the shim's current epoch.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
+    },
+}
+
+/// Why a shim refused. After a refusal of the `Hello`, or after `Fenced`,
+/// the shim closes the connection; the other reasons refuse one request and
+/// keep it open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Refusal {
+    /// `Hello`: the client speaks a protocol older than the shim supports.
+    UnsupportedProtocol,
+    /// `Hello`: the shim belongs to another channel.
+    WrongChannel,
+    /// `Hello`: the shim runs another session.
+    WrongSession,
+    /// `Hello`: a controller's epoch is below one the shim has accepted.
+    StaleEpoch,
+    /// A controller with a higher epoch took over this connection's role.
+    Fenced,
+    /// `Write` or `Signal` from a viewer, or from a fenced controller.
+    NotController,
+    /// The child has exited, so the request can't take effect.
+    ChildExited,
+    /// The shim couldn't record the request durably; it had no effect and
+    /// may be retried.
+    Unavailable,
+    /// The request doesn't apply to this kind of shim.
+    Unsupported,
+    /// The request is malformed or out of range, such as a first message
+    /// other than `Hello`, an `Attach` past the end of the spool, or a
+    /// `Write` too large to log.
+    BadRequest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

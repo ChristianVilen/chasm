@@ -27,6 +27,7 @@ pub const SOCKET_PATH_MAX: usize = 104;
 
 const MAX_CHANNEL_LEN: usize = 48;
 const RUNTIME_ROOT: &str = "/tmp";
+const SHIM_SOCKET_DIR: &str = "s";
 
 /// A validated channel name: 1 to 48 characters of `[a-z0-9_-]`, starting
 /// with a letter or digit. The grammar keeps it safe as a path component and
@@ -146,6 +147,13 @@ fn fnv1a32(bytes: &[u8]) -> u32 {
     })
 }
 
+/// 64-bit FNV-1a, stable for the same reason as [`fnv1a32`].
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 /// Filesystem locations for one channel. Constructing it has no side effects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelPaths {
@@ -189,6 +197,23 @@ impl ChannelPaths {
         }
         ensure_private_dir(&self.runtime_dir, self.uid)?;
         Ok(&self.runtime_dir)
+    }
+
+    /// Creates the runtime directory and its `s/` subdirectory for shim
+    /// sockets, with the same checks as [`Self::ensure_runtime_dir`].
+    pub fn ensure_shim_socket_dir(&self) -> io::Result<PathBuf> {
+        self.ensure_runtime_dir()?;
+        let dir = self.runtime_dir.join(SHIM_SOCKET_DIR);
+        ensure_private_dir(&dir, self.uid)?;
+        Ok(dir)
+    }
+
+    /// Socket of the shim running session `session_id`:
+    /// `<runtime>/s/<id16>.sock`, where `id16` is a 64-bit hash of the ID in
+    /// hex, so any session ID gives a short, path-safe name.
+    pub fn shim_socket_path(&self, session_id: &str) -> Result<PathBuf, ChannelError> {
+        let id16 = format!("{:016x}", fnv1a64(session_id.as_bytes()));
+        self.socket_path(&format!("{SHIM_SOCKET_DIR}/{id16}.sock"))
     }
 
     /// Path of socket `name`, a relative path inside the runtime directory,
@@ -381,6 +406,34 @@ mod tests {
     fn longest_channel_leaves_room_for_sockets() {
         let paths = ChannelPaths::new(channel(&"a".repeat(48)), Path::new("/h"), u32::MAX);
         assert!(paths.socket_path("s/0123456789abcdef.sock").is_ok());
+    }
+
+    #[test]
+    fn shim_socket_path_is_stable_and_short() {
+        let paths = ChannelPaths::new(channel(&"a".repeat(48)), Path::new("/h"), u32::MAX);
+        let a = paths
+            .shim_socket_path("01JEXAMPLE0SESSION0ID00000")
+            .unwrap();
+        assert_eq!(
+            a,
+            paths
+                .shim_socket_path("01JEXAMPLE0SESSION0ID00000")
+                .unwrap()
+        );
+        assert_ne!(
+            a,
+            paths
+                .shim_socket_path("01JEXAMPLE0SESSION0ID00001")
+                .unwrap()
+        );
+        assert_eq!(a.parent().unwrap(), paths.runtime_dir.join("s"));
+        assert_eq!(a.file_name().unwrap().len(), "0123456789abcdef.sock".len());
+        // Pinned: chasmd, the UI and shims from other builds must agree.
+        let short = ChannelPaths::new(channel("stable"), Path::new("/h"), 501);
+        assert_eq!(
+            short.shim_socket_path("").unwrap(),
+            Path::new("/tmp/chasm-501/stable/s/cbf29ce484222325.sock")
+        );
     }
 
     #[test]

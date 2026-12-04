@@ -1,0 +1,628 @@
+//! Runs `chasm-shim --agent` over `fake-claude` and talks to it through its
+//! socket as chasmd and the UI would.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use chasm_claude_rpc::scenario;
+use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_shim::procs;
+use chasm_shim::session_dir::{
+    self, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT_IDX,
+    SHIM_LOG, SessionLock,
+};
+use chasm_shim_protocol::{
+    Event, PROTOCOL, Refusal, Request, Role, WriteState, encode_msg, read_msg, write_msg,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+const SESSION_ID: &str = "01JF0TESTSESSION000000000A";
+const RESULT: &[u8] = br#"{"type":"result""#;
+const CLIENT_ENV: &str = "CHASM_SHIM_TEST_CLIENT";
+
+/// A shim running in a fresh session directory on its own channel.
+struct Session {
+    tmp: tempfile::TempDir,
+    /// `FAKE_CLAUDE_DIR`, when the session owns it.
+    _fake: Option<tempfile::TempDir>,
+    channel: String,
+    socket: PathBuf,
+    shim: Child,
+}
+
+impl Session {
+    fn start(argv: Vec<String>, env: BTreeMap<String, String>) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let channel = format!("test-shim-{}-{n}", std::process::id());
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("session");
+        fs::create_dir(&dir).unwrap();
+        let intent = Intent {
+            session_id: SESSION_ID.into(),
+            run_id: format!("{SESSION_ID}:{channel}"),
+            channel: channel.clone(),
+            argv,
+            cwd: Some(tmp.path().to_owned()),
+            env,
+        };
+        session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
+        let paths = ChannelPaths::new(
+            Channel::parse(&channel).unwrap(),
+            &std::env::home_dir().unwrap(),
+            // SAFETY: no preconditions.
+            unsafe { libc::geteuid() },
+        );
+        let socket = paths.shim_socket_path(SESSION_ID).unwrap();
+        let shim = Command::new(env!("CARGO_BIN_EXE_chasm-shim"))
+            .arg("--agent")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(File::create(tmp.path().join("shim.stderr")).unwrap())
+            .spawn()
+            .unwrap();
+        let mut session = Self {
+            tmp,
+            _fake: None,
+            channel,
+            socket,
+            shim,
+        };
+        session.wait_for_socket();
+        session
+    }
+
+    /// Runs fake-claude with scenario `name`.
+    fn scenario(name: &str) -> Self {
+        let fake = tempfile::tempdir().unwrap();
+        scenario::install(name, fake.path()).unwrap();
+        let argv = vec![scenario::fake_claude().to_str().unwrap().into()];
+        let mut session = Self::fake(fake.path(), argv);
+        session._fake = Some(fake);
+        session
+    }
+
+    fn fake(fake_dir: &Path, argv: Vec<String>) -> Self {
+        let env = BTreeMap::from([(
+            "FAKE_CLAUDE_DIR".to_owned(),
+            fake_dir.to_str().unwrap().to_owned(),
+        )]);
+        Self::start(argv, env)
+    }
+
+    fn wait_for_socket(&mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        while UnixStream::connect(&self.socket).is_err() {
+            if let Some(status) = self.shim.try_wait().unwrap() {
+                panic!("shim exited with {status}: {}", self.stderr());
+            }
+            assert!(Instant::now() < deadline, "no socket: {}", self.stderr());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.tmp.path().join("session")
+    }
+
+    /// What the shim wrote before and after taking over its stderr.
+    fn stderr(&self) -> String {
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+        read(self.tmp.path().join("shim.stderr")) + &read(self.dir().join(SHIM_LOG))
+    }
+
+    fn child(&self) -> ChildInfo {
+        session_dir::read_json(&self.dir(), CHILD).unwrap().unwrap()
+    }
+
+    fn out(&self) -> Vec<u8> {
+        fs::read(self.dir().join("out.bin")).unwrap()
+    }
+
+    fn hello(&self, role: Role, epoch: u64) -> Request {
+        Request::Hello {
+            protocol: PROTOCOL,
+            channel: self.channel.clone(),
+            epoch,
+            role,
+            frames: false,
+            session_id: Some(SESSION_ID.into()),
+        }
+    }
+
+    /// Connects and returns the client with the shim's `HelloAck`.
+    fn connect(&self, role: Role, epoch: u64) -> (Client, Event) {
+        let mut client = Client::connect(&self.socket, &self.hello(role, epoch));
+        let ack = client.next().expect("HelloAck");
+        assert!(matches!(ack, Event::HelloAck { .. }), "{ack:?}");
+        (client, ack)
+    }
+
+    /// Sends `hello` and returns every event until the shim closes.
+    fn refused(&self, hello: Request) -> Vec<Event> {
+        let mut client = Client::connect(&self.socket, &hello);
+        std::iter::from_fn(|| client.next()).collect()
+    }
+
+    /// Waits for the shim to exit and returns `exit.json`.
+    fn wait_exit(&mut self) -> ExitInfo {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(status) = self.shim.try_wait().unwrap() {
+                assert!(status.success(), "shim: {status}: {}", self.stderr());
+                return session_dir::read_json(&self.dir(), EXIT).unwrap().unwrap();
+            }
+            assert!(Instant::now() < deadline, "shim still running");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let err = fs::read(self.dir().join("err.bin")).unwrap_or_default();
+            eprintln!("shim stderr:\n{}", self.stderr());
+            eprintln!("child stderr:\n{}", String::from_utf8_lossy(&err));
+        }
+        let exited = self.dir().join(EXIT).exists();
+        if let Ok(Some(child)) = session_dir::read_json::<ChildInfo>(&self.dir(), CHILD)
+            && !exited
+        {
+            // SAFETY: no preconditions.
+            unsafe { libc::kill(-child.pgid, libc::SIGKILL) };
+        }
+        let _ = self.shim.kill();
+        let _ = self.shim.wait();
+        if let Some(channel_dir) = self.socket.parent().and_then(Path::parent) {
+            let _ = fs::remove_dir_all(channel_dir);
+        }
+    }
+}
+
+struct Client {
+    stream: UnixStream,
+    reader: BufReader<UnixStream>,
+}
+
+impl Client {
+    fn connect(socket: &Path, hello: &Request) -> Self {
+        let stream = UnixStream::connect(socket).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let mut client = Self {
+            reader: BufReader::new(stream.try_clone().unwrap()),
+            stream,
+        };
+        client.send(hello);
+        client
+    }
+
+    fn send(&mut self, request: &Request) {
+        write_msg(&mut self.stream, request).unwrap();
+    }
+
+    fn write(&mut self, req_id: u128, line: &str) {
+        self.send(&Request::Write {
+            req_id,
+            bytes: line.as_bytes().to_vec(),
+        });
+    }
+
+    /// The next event, or `None` once the shim closes the connection.
+    fn next(&mut self) -> Option<Event> {
+        match read_msg(&mut self.reader) {
+            Ok(event) => event,
+            Err(chasm_shim_protocol::Error::Io(e))
+                if e.kind() == std::io::ErrorKind::ConnectionReset =>
+            {
+                None
+            }
+            Err(e) => panic!("reading an event: {e}"),
+        }
+    }
+
+    /// Collects `Data` from `from` until `done` holds for the bytes so far.
+    /// Other events go to `events`.
+    fn data_until(
+        &mut self,
+        from: u64,
+        events: &mut Vec<Event>,
+        done: impl Fn(&[u8]) -> bool,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while !done(&bytes) {
+            match self.next().expect("connection closed") {
+                Event::Data {
+                    offset,
+                    bytes: chunk,
+                } => {
+                    assert_eq!(offset, from + bytes.len() as u64, "gap or overlap");
+                    bytes.extend(chunk);
+                }
+                event => events.push(event),
+            }
+        }
+        bytes
+    }
+}
+
+/// The stdin lines scenario `name` expects, newline-terminated.
+fn inputs(name: &str) -> Vec<String> {
+    fs::read_to_string(scenario::dir(name).join("script-0"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix(">>> "))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
+/// Whether `bytes` holds a complete line starting with `prefix`.
+fn has_line(bytes: &[u8], prefix: &[u8]) -> bool {
+    bytes
+        .split_inclusive(|&b| b == b'\n')
+        .any(|line| line.starts_with(prefix) && line.ends_with(b"\n"))
+}
+
+fn alive(pid: i32) -> bool {
+    procs::proc_info(pid).is_some_and(|p| !p.zombie)
+}
+
+fn wait_until(what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !cond() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn acks(events: &[Event], id: u128) -> Vec<WriteState> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::WriteAck { req_id, state } if *req_id == id => Some(*state),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn streams_output_by_offset_across_reattach() {
+    let mut s = Session::scenario("streaming");
+    let (mut c, ack) = s.connect(Role::Controller, 1);
+    let Event::HelloAck {
+        child_pid,
+        session_id,
+        out_end,
+        ..
+    } = ack
+    else {
+        unreachable!()
+    };
+    assert_eq!(child_pid, s.child().pid);
+    assert_eq!(session_id.as_deref(), Some(SESSION_ID));
+    assert_eq!(out_end, 0);
+    c.send(&Request::Attach { from_offset: 0 });
+    for (i, line) in inputs("streaming").iter().enumerate() {
+        c.write(i as u128 + 1, line);
+    }
+    let mut events = Vec::new();
+    let out = c.data_until(0, &mut events, |b| has_line(b, RESULT));
+    assert_eq!(out, s.out(), "Data matches out.bin");
+    assert!(out.ends_with(b"\n"));
+
+    // One index record per line, in order.
+    let idx = session_dir::scan_log::<IdxRecord>(&s.dir().join(OUT_IDX)).unwrap();
+    assert!(!idx.torn());
+    let ends: Vec<u64> = out
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .map(|(i, _)| i as u64 + 1)
+        .collect();
+    assert_eq!(
+        idx.records.iter().map(|r| r.out_offset).collect::<Vec<_>>(),
+        ends
+    );
+    assert!(idx.records.windows(2).all(|w| w[0].obs_seq < w[1].obs_seq));
+
+    // Detach, then reattach from inside a multibyte character.
+    drop(c);
+    let k = out.windows(2).position(|w| w == "é".as_bytes()).unwrap() as u64 + 1;
+    let (mut v, ack) = s.connect(Role::Viewer, 0);
+    assert!(matches!(ack, Event::HelloAck { out_end, .. } if out_end == out.len() as u64));
+    v.send(&Request::Attach { from_offset: k });
+    let rest = v.data_until(k, &mut events, |b| b.len() == out.len() - k as usize);
+    assert_eq!(rest, out[k as usize..]);
+
+    // The same epoch may come back once its connection is gone.
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    c.send(&Request::Signal { sig: libc::SIGTERM });
+    let exited = std::iter::from_fn(|| v.next())
+        .find(|e| matches!(e, Event::Exited { .. }))
+        .unwrap();
+    let final_offset = out.len() as u64;
+    assert_eq!(
+        exited,
+        Event::Exited {
+            status: None,
+            signal: Some(libc::SIGTERM),
+            final_offset
+        }
+    );
+    let exit = s.wait_exit();
+    assert_eq!(
+        (exit.signal, exit.final_offset),
+        (Some(libc::SIGTERM), final_offset)
+    );
+}
+
+#[test]
+fn duplicate_writes_reach_the_child_once() {
+    let mut s = Session::scenario("approval-pending");
+    let inputs = inputs("approval-pending");
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    c.send(&Request::Attach { from_offset: 0 });
+    c.write(1, &inputs[0]);
+    c.write(1, &inputs[0]);
+    c.write(2, &inputs[1]);
+    let mut events = Vec::new();
+    let pending = br#"{"type":"control_request","request_id":"perm-1""#;
+    let out = c.data_until(0, &mut events, |b| has_line(b, pending));
+    c.write(3, &inputs[2]);
+    c.write(3, &inputs[2]);
+    c.write(2, &inputs[1]);
+    let rest = c.data_until(out.len() as u64, &mut events, |b| has_line(b, RESULT));
+    // fake-claude exits 99 if a line arrives where it waits for stdin to
+    // close, so a duplicate would end it.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(alive(s.child().pid), "a duplicate reached the child");
+    assert_eq!(fs::read(s.dir().join("err.bin")).unwrap(), b"");
+    assert_eq!([out, rest].concat(), s.out());
+
+    // Collect the acks still in flight: Accepted and Written for each
+    // request, plus one ack per duplicate.
+    while [1, 2, 3].iter().any(|&id| {
+        let acks = acks(&events, id);
+        acks.len() < 3 || !acks.contains(&WriteState::Written)
+    }) {
+        events.push(c.next().unwrap());
+    }
+    for id in [1, 2, 3] {
+        let acks = acks(&events, id);
+        // A duplicate is answered with the state at that moment, which may
+        // come before the original's Written.
+        assert_eq!(acks[0], WriteState::Accepted, "req {id}");
+        assert!(acks.contains(&WriteState::Written), "req {id}: {acks:?}");
+        assert!(acks.len() >= 3, "req {id}: the duplicate got no ack");
+    }
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Refused { .. })),
+        "{events:?}"
+    );
+
+    let log = session_dir::scan_log::<InRecord>(&s.dir().join(IN_LOG)).unwrap();
+    assert_eq!(log.records.len(), 6, "{:?}", log.records);
+    for (id, line) in [1, 2, 3].into_iter().zip(&inputs) {
+        let states: Vec<_> = log.records.iter().filter(|r| r.req_id() == id).collect();
+        assert!(
+            matches!(states[..], [
+                InRecord::Accepted { payload, epoch: 1, .. },
+                InRecord::Written { .. },
+            ] if payload == line.as_bytes()),
+            "req {id}: {states:?}"
+        );
+    }
+
+    c.send(&Request::Signal { sig: libc::SIGTERM });
+    s.wait_exit();
+
+    // A torn final record in either log is detected, then cut off by the
+    // lock holder.
+    let lock = SessionLock::try_acquire(&s.dir()).unwrap().unwrap();
+    let tear = |name: &str| {
+        let path = s.dir().join(name);
+        let intact = fs::read(&path).unwrap();
+        let next = encode_msg(&IdxRecord {
+            out_offset: 1,
+            wall_ms: 2,
+            mono_ns: 3,
+            obs_seq: 4,
+        })
+        .unwrap();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(&next[..next.len() / 2]).unwrap();
+        (path, intact)
+    };
+    let (path, intact) = tear(IN_LOG);
+    assert!(session_dir::scan_log::<InRecord>(&path).unwrap().torn());
+    let recovered = session_dir::recover_log::<InRecord>(&path, &lock).unwrap();
+    assert!(recovered.torn());
+    assert_eq!(recovered.records, log.records);
+    assert_eq!(fs::read(&path).unwrap(), intact);
+    let (path, intact) = tear(OUT_IDX);
+    assert!(
+        session_dir::recover_log::<IdxRecord>(&path, &lock)
+            .unwrap()
+            .torn()
+    );
+    assert_eq!(fs::read(&path).unwrap(), intact);
+}
+
+#[test]
+fn higher_epoch_fences_and_others_are_refused_with_a_reason() {
+    let s = Session::scenario("approval-pending");
+    let (mut a, _) = s.connect(Role::Controller, 2);
+    let (mut b, _) = s.connect(Role::Controller, 3);
+    assert!(matches!(
+        a.next(),
+        Some(Event::Refused {
+            reason: Refusal::Fenced,
+            ..
+        })
+    ));
+    assert_eq!(a.next(), None, "the fenced controller is closed");
+
+    let reason = |events: Vec<Event>| match events.as_slice() {
+        [Event::Refused { reason, .. }] => *reason,
+        other => panic!("{other:?}"),
+    };
+    for epoch in [1, 2] {
+        let events = s.refused(s.hello(Role::Controller, epoch));
+        assert_eq!(reason(events), Refusal::StaleEpoch, "epoch {epoch}");
+    }
+    let Request::Hello { epoch, role, .. } = s.hello(Role::Controller, 4) else {
+        unreachable!()
+    };
+    let other_channel = Request::Hello {
+        protocol: PROTOCOL,
+        channel: "test-other".into(),
+        epoch,
+        role,
+        frames: false,
+        session_id: None,
+    };
+    assert_eq!(reason(s.refused(other_channel)), Refusal::WrongChannel);
+    let other_session = Request::Hello {
+        protocol: PROTOCOL,
+        channel: s.channel.clone(),
+        epoch,
+        role,
+        frames: false,
+        session_id: Some("another".into()),
+    };
+    assert_eq!(reason(s.refused(other_session)), Refusal::WrongSession);
+
+    // Viewers can't write; the connection stays open.
+    let (mut v, _) = s.connect(Role::Viewer, 0);
+    v.write(9, "{}\n");
+    assert!(matches!(
+        v.next(),
+        Some(Event::Refused {
+            reason: Refusal::NotController,
+            req_id: Some(9),
+            ..
+        })
+    ));
+    v.send(&Request::Attach { from_offset: 0 });
+
+    // The controller at epoch 3 is still in charge.
+    b.write(1, &inputs("approval-pending")[0]);
+    let mut events = Vec::new();
+    while acks(&events, 1) != [WriteState::Accepted, WriteState::Written] {
+        events.push(b.next().unwrap());
+    }
+    let log = session_dir::scan_log::<InRecord>(&s.dir().join(IN_LOG)).unwrap();
+    assert!(log.records.iter().all(|r| r.req_id() == 1));
+    assert!(matches!(
+        log.records[0],
+        InRecord::Accepted { epoch: 3, .. }
+    ));
+}
+
+#[test]
+fn shim_and_child_survive_a_killed_client() {
+    let s = Session::scenario("approval-pending");
+    let inputs = inputs("approval-pending");
+    let spec = serde_json::json!({
+        "socket": s.socket,
+        "hello": serde_json::to_value(encode_msg(&s.hello(Role::Controller, 1)).unwrap()).unwrap(),
+        "writes": &inputs[..2],
+    });
+    let mut client = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "client_process", "--ignored"])
+        .env(CLIENT_ENV, spec.to_string())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pending = br#"{"type":"control_request","request_id":"perm-1""#;
+    wait_until("the approval request", || has_line(&s.out(), pending));
+    client.kill().unwrap();
+    client.wait().unwrap();
+
+    let child = s.child();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(alive(s.shim.id() as i32) && alive(child.pid));
+    let (mut c, ack) = s.connect(Role::Controller, 2);
+    assert!(matches!(ack, Event::HelloAck { child_pid, .. } if child_pid == child.pid));
+    c.send(&Request::Attach { from_offset: 0 });
+    c.write(3, &inputs[2]);
+    let mut events = Vec::new();
+    let out = c.data_until(0, &mut events, |b| has_line(b, RESULT));
+    assert!(has_line(&out, pending));
+}
+
+/// Run by `shim_and_child_survive_a_killed_client` as the client to kill:
+/// connects, writes, then waits to be killed.
+#[test]
+#[ignore = "a helper process for another test"]
+fn client_process() {
+    let Ok(spec) = std::env::var(CLIENT_ENV) else {
+        return;
+    };
+    let spec: serde_json::Value = serde_json::from_str(&spec).unwrap();
+    let hello_frame: Vec<u8> = serde_json::from_value(spec["hello"].clone()).unwrap();
+    let mut stream = UnixStream::connect(spec["socket"].as_str().unwrap()).unwrap();
+    stream.write_all(&hello_frame).unwrap();
+    write_msg(&mut stream, &Request::Attach { from_offset: 0 }).unwrap();
+    for (i, line) in spec["writes"].as_array().unwrap().iter().enumerate() {
+        let bytes = line.as_str().unwrap().as_bytes().to_vec();
+        write_msg(
+            &mut stream,
+            &Request::Write {
+                req_id: i as u128 + 1,
+                bytes,
+            },
+        )
+        .unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(3600));
+}
+
+#[test]
+fn leftover_descendants_are_terminated_after_the_child_exits() {
+    let fake = tempfile::tempdir().unwrap();
+    fs::write(fake.path().join("script-0"), "### hang\n").unwrap();
+    let pids = tempfile::tempdir().unwrap();
+    // A fake-claude in its own process group, as Claude's Bash tool starts
+    // commands, and a sleep in the child's group.
+    let script = r#"set -m; "$0" & echo $! > "$1/leftover"
+set +m; /bin/sleep 600 & echo $! > "$1/groupmate"
+exec /bin/sleep 600"#;
+    let mut s = Session::fake(
+        fake.path(),
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            script.into(),
+            scenario::fake_claude().to_str().unwrap().into(),
+            pids.path().to_str().unwrap().into(),
+        ],
+    );
+    let read_pid = |name: &str| -> i32 {
+        let path = pids.path().join(name);
+        wait_until(name, || {
+            fs::read_to_string(&path).is_ok_and(|s| s.ends_with('\n'))
+        });
+        fs::read_to_string(&path).unwrap().trim().parse().unwrap()
+    };
+    let (leftover, groupmate) = (read_pid("leftover"), read_pid("groupmate"));
+    let child = s.child();
+    wait_until("the leftover's own group", || {
+        procs::proc_info(leftover).is_some_and(|p| p.pgid == leftover)
+    });
+    assert_eq!(procs::proc_info(groupmate).unwrap().pgid, child.pgid);
+
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    c.send(&Request::Signal { sig: libc::SIGTERM });
+    let exit = s.wait_exit();
+    assert_eq!(exit.signal, Some(libc::SIGTERM));
+    wait_until("leftovers to end", || !alive(leftover) && !alive(groupmate));
+    assert!(s.stderr().contains("leftover"), "{}", s.stderr());
+}

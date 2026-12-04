@@ -1,0 +1,9 @@
+//! `chasm-shim`: the long-lived process that owns one session's child.
+//!
+//! The shim keeps its child running and its output safe while chasmd and the
+//! UI restart, crash or upgrade. [`session_dir`] and [`procs`] are shared
+//! with chasmd's recovery, which reads what a shim left behind.
+
+pub mod agent;
+pub mod procs;
+pub mod session_dir;

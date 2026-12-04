@@ -15,6 +15,8 @@ enum NewerRequest {
         role: Role,
         frames: bool,
         #[serde(default)]
+        session_id: Option<String>,
+        #[serde(default)]
         resume_token: Option<String>,
     },
 }
@@ -28,6 +30,7 @@ fn older_peer_ignores_added_field() {
         epoch: 9,
         role: Role::Controller,
         frames: true,
+        session_id: Some("s1".into()),
         resume_token: Some("token".into()),
     };
     write_msg(&mut stream, &newer).unwrap();
@@ -40,6 +43,7 @@ fn older_peer_ignores_added_field() {
             epoch: 9,
             role: Role::Controller,
             frames: true,
+            session_id: Some("s1".into()),
         }
     );
 }
@@ -53,6 +57,7 @@ fn newer_peer_defaults_missing_field() {
         epoch: 1,
         role: Role::Viewer,
         frames: true,
+        session_id: None,
     };
     write_msg(&mut stream, &older).unwrap();
     let decoded: NewerRequest = read_msg(&mut stream.as_slice()).unwrap().unwrap();
@@ -64,6 +69,7 @@ fn newer_peer_defaults_missing_field() {
             epoch: 1,
             role: Role::Viewer,
             frames: true,
+            session_id: None,
             resume_token: None,
         }
     );
@@ -149,4 +155,59 @@ fn unknown_variant_is_a_non_fatal_decode_error() {
     let err = read_msg::<Event>(&mut r).unwrap_err();
     assert!(matches!(err, Error::Decode(_)) && !err.is_fatal(), "{err}");
     assert_eq!(read_msg(&mut r).unwrap(), Some(Event::Effect(Effect::Bell)));
+}
+
+/// `Hello` and `HelloAck` as sent before they carried a session ID.
+#[derive(Serialize)]
+enum OlderRequest {
+    Hello {
+        protocol: u16,
+        channel: String,
+        epoch: u64,
+        role: Role,
+        frames: bool,
+    },
+}
+
+#[derive(Deserialize)]
+enum OlderEvent {
+    HelloAck { child_pid: i32, out_end: u64 },
+}
+
+#[test]
+fn session_id_is_optional_in_both_directions() {
+    let mut stream = Vec::new();
+    let older = OlderRequest::Hello {
+        protocol: PROTOCOL,
+        channel: "stable".into(),
+        epoch: 3,
+        role: Role::Controller,
+        frames: false,
+    };
+    write_msg(&mut stream, &older).unwrap();
+    let decoded: Request = read_msg(&mut stream.as_slice()).unwrap().unwrap();
+    assert!(matches!(
+        decoded,
+        Request::Hello {
+            session_id: None,
+            epoch: 3,
+            ..
+        }
+    ));
+
+    let mut stream = Vec::new();
+    let ack = Event::HelloAck {
+        protocol: PROTOCOL,
+        kind: ShimKind::Agent,
+        build_id: "b".into(),
+        child_pid: 42,
+        pgid: 42,
+        out_start: 0,
+        out_end: 7,
+        session_id: Some("s1".into()),
+    };
+    write_msg(&mut stream, &ack).unwrap();
+    let OlderEvent::HelloAck { child_pid, out_end } =
+        read_msg(&mut stream.as_slice()).unwrap().unwrap();
+    assert_eq!((child_pid, out_end), (42, 7));
 }

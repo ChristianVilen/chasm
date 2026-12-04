@@ -4,7 +4,7 @@ members = ["crates/*"]
 # GPUI crates stay out of default-members so plain cargo commands and `just
 # check` never build gpui. Every other crate must be a default member.
 # scripts/check-no-gpui enforces both and lists the GPUI crates.
-default-members = ["crates/chasm-core", "crates/chasm-shim-protocol", "crates/chasm", "crates/chasm-claude-rpc"]
+default-members = ["crates/chasm-core", "crates/chasm-shim-protocol", "crates/chasm-shim", "crates/chasm", "crates/chasm-claude-rpc"]
 
 [workspace.package]
 edition = "2024"

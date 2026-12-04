@@ -1587,6 +1587,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-shim"
+version = "0.1.0"
+dependencies = [
+ "chasm-claude-rpc",
+ "chasm-core",
+ "chasm-shim-protocol",
+ "libc",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-shim-protocol"
 version = "0.1.0"
 dependencies = [

@@ -55,6 +55,7 @@ fn requests() -> Vec<Request> {
             epoch: u64::MAX,
             role: Role::Controller,
             frames: false,
+            session_id: Some("01JEXAMPLE0SESSION0ID00000".into()),
         },
         Request::Hello {
             protocol: PROTOCOL,
@@ -62,6 +63,7 @@ fn requests() -> Vec<Request> {
             epoch: 0,
             role: Role::Viewer,
             frames: true,
+            session_id: None,
         },
         Request::Attach { from_offset: 42 },
         Request::Write {
@@ -147,6 +149,7 @@ fn events() -> Vec<Event> {
             pgid: 1234,
             out_start: 0,
             out_end: 4096,
+            session_id: Some("01JEXAMPLE0SESSION0ID00000".into()),
         },
         Event::HelloAck {
             protocol: PROTOCOL,
@@ -156,6 +159,7 @@ fn events() -> Vec<Event> {
             pgid: 0,
             out_start: u64::MAX,
             out_end: u64::MAX,
+            session_id: None,
         },
         Event::Data {
             offset: 4096,
@@ -216,6 +220,56 @@ fn events() -> Vec<Event> {
             signal: Some(9),
             final_offset: 0,
         },
+        Event::Refused {
+            reason: Refusal::UnsupportedProtocol,
+            req_id: None,
+            detail: String::new(),
+        },
+        Event::Refused {
+            reason: Refusal::WrongChannel,
+            req_id: None,
+            detail: String::new(),
+        },
+        Event::Refused {
+            reason: Refusal::WrongSession,
+            req_id: None,
+            detail: String::new(),
+        },
+        Event::Refused {
+            reason: Refusal::StaleEpoch,
+            req_id: None,
+            detail: "current epoch 7".into(),
+        },
+        Event::Refused {
+            reason: Refusal::Fenced,
+            req_id: None,
+            detail: String::new(),
+        },
+        Event::Refused {
+            reason: Refusal::NotController,
+            req_id: Some(u128::MAX),
+            detail: String::new(),
+        },
+        Event::Refused {
+            reason: Refusal::ChildExited,
+            req_id: None,
+            detail: String::new(),
+        },
+        Event::Refused {
+            reason: Refusal::Unavailable,
+            req_id: Some(1),
+            detail: "cannot log: disk full".into(),
+        },
+        Event::Refused {
+            reason: Refusal::Unsupported,
+            req_id: None,
+            detail: String::new(),
+        },
+        Event::Refused {
+            reason: Refusal::BadRequest,
+            req_id: None,
+            detail: String::new(),
+        },
     ]
 }
 
@@ -253,6 +307,7 @@ fn event_variant(e: &Event) -> usize {
         Event::Effect(_) => 5,
         Event::Meta(_) => 6,
         Event::Exited { .. } => 7,
+        Event::Refused { .. } => 8,
     }
 }
 
@@ -283,6 +338,21 @@ fn nested_event_variant(e: &Event) -> Option<(usize, usize)> {
                 WriteState::Accepted => 0,
                 WriteState::Written => 1,
                 WriteState::Failed => 2,
+            },
+        )),
+        Event::Refused { reason, .. } => Some((
+            3,
+            match reason {
+                Refusal::UnsupportedProtocol => 0,
+                Refusal::WrongChannel => 1,
+                Refusal::WrongSession => 2,
+                Refusal::StaleEpoch => 3,
+                Refusal::Fenced => 4,
+                Refusal::NotController => 5,
+                Refusal::ChildExited => 6,
+                Refusal::Unsupported => 7,
+                Refusal::BadRequest => 8,
+                Refusal::Unavailable => 9,
             },
         )),
         _ => None,
@@ -316,9 +386,9 @@ fn samples_cover_every_variant() {
         }),
         5
     ));
-    assert!(covers(events.iter().map(event_variant), 8));
+    assert!(covers(events.iter().map(event_variant), 9));
     let nested: Vec<_> = events.iter().filter_map(nested_event_variant).collect();
-    for (group, count) in [(0, 3), (1, 6), (2, 3)] {
+    for (group, count) in [(0, 3), (1, 6), (2, 3), (3, 10)] {
         assert!(covers(
             nested.iter().filter(|(g, _)| *g == group).map(|(_, v)| *v),
             count
