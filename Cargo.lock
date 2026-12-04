@@ -1622,6 +1622,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-build"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-claude-rpc"
 version = "0.1.0"
 dependencies = [
@@ -1642,6 +1649,7 @@ dependencies = [
 name = "chasm-daemon"
 version = "0.1.0"
 dependencies = [
+ "chasm-build",
  "chasm-claude-rpc",
  "chasm-core",
  "chasm-run",
@@ -1672,6 +1680,7 @@ name = "chasm-shim"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "chasm-build",
  "chasm-claude-rpc",
  "chasm-core",
  "chasm-run",

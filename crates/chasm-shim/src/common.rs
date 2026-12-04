@@ -34,7 +34,7 @@ macro_rules! log {
     }};
 }
 
-pub(crate) const BUILD_ID: &str = env!("CARGO_PKG_VERSION");
+pub(crate) use chasm_build::BUILD_ID;
 /// How long, after the child exits, to wait for output it may still have
 /// in flight, which a leftover descendant may hold open.
 pub(crate) const DRAIN_GRACE: Duration = Duration::from_secs(5);

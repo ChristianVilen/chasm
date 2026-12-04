@@ -1,0 +1,13 @@
+[package]
+name = "chasm-build"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The build ID every bundled binary reports, so a shim from another build
+# can be told apart from the running chasmd and UI.
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"

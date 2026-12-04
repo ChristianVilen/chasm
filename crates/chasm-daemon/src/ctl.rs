@@ -49,6 +49,10 @@ pub struct Status {
     pub epoch: u64,
     pub phase: Phase,
     pub scheduler_enabled: bool,
+    /// chasmd's build. A run whose shim reports another is from another
+    /// build.
+    #[serde(default)]
+    pub build_id: Option<String>,
     /// What keeps the scheduler off: recovery still running, a scan or
     /// database error, or a blocked run.
     #[serde(default)]
@@ -132,6 +136,9 @@ impl Status {
         let _ = writeln!(out, "epoch={}", self.epoch);
         let _ = writeln!(out, "phase={phase}");
         let _ = writeln!(out, "scheduler_enabled={}", self.scheduler_enabled);
+        if let Some(build_id) = &self.build_id {
+            let _ = writeln!(out, "build_id={build_id}");
+        }
         for blocker in &self.blockers {
             let _ = writeln!(out, "blocker={blocker:?}");
         }

@@ -243,6 +243,7 @@ impl Shared {
                 Phase::Recovering
             },
             scheduler_enabled: ready,
+            build_id: Some(chasm_build::BUILD_ID.to_owned()),
             blockers,
             runs: st.runs.values().cloned().collect(),
             outbox: rows

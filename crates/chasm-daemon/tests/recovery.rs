@@ -72,11 +72,22 @@ fn held_lock_attaches_with_a_new_epoch() {
     let status = daemon.status();
     assert_eq!(status.phase, Phase::Ready);
     assert!(status.scheduler_enabled);
+    let attached = run_state(&status, &env.run("r1"));
     assert_eq!(
-        run_state(&status, &env.run("r1")).state,
+        attached.state,
         RunState::Attached {
             child_pid: shim.child().pid
         }
+    );
+    // The shim fixture is built from the same sources as chasmd.
+    assert_eq!(attached.build_id, status.build_id);
+    assert!(
+        status
+            .build_id
+            .as_deref()
+            .is_some_and(|id| id != env!("CARGO_PKG_VERSION")),
+        "{:?}",
+        status.build_id
     );
     drop(daemon);
     let daemon = env.daemon();

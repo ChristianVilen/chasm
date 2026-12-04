@@ -9,6 +9,7 @@ license.workspace = true
 # tokio, SQLite or GPUI.
 [dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
+chasm-build = { path = "../chasm-build" }
 chasm-core = { path = "../chasm-core" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
