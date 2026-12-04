@@ -1,0 +1,67 @@
+//! Headless project and worktree catalog.
+//!
+//! A project is a git repository identified by its canonical common git dir,
+//! so every path inside it, including paths in linked worktrees, resolves to
+//! the same project. Worktrees are read from `git worktree list --porcelain
+//! -z` on each call, and new ones are created with `workmux add --headless
+//! --json`. Nothing is cached or persisted here.
+
+mod git;
+mod workmux;
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub use git::{Catalog, CatalogError, Project, Worktree, list_worktrees, parse_worktree_list};
+pub use workmux::{CreateFailure, CreateRequest, Created, FailureKind, Log, create_worktree};
+
+/// Variables that point git at a repository other than the one named by the
+/// working directory. chasm passes repositories explicitly, so these are never
+/// forwarded to git or workmux.
+const REPOSITORY_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+];
+
+/// How git and workmux are spawned.
+///
+/// `env` is the complete child environment: children start from an empty
+/// environment, so it must carry `PATH` and anything else the tools and
+/// workmux hooks need.
+#[derive(Clone, Debug)]
+pub struct Tools {
+    pub git: PathBuf,
+    pub workmux: PathBuf,
+    pub env: Vec<(OsString, OsString)>,
+}
+
+impl Tools {
+    /// `git` and `workmux` from `PATH`, with this process's environment.
+    pub fn inherit() -> Self {
+        Self {
+            git: "git".into(),
+            workmux: "workmux".into(),
+            env: std::env::vars_os().collect(),
+        }
+    }
+
+    fn command(&self, program: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env_clear()
+            .envs(
+                self.env
+                    .iter()
+                    .filter(|(key, _)| !REPOSITORY_ENV.iter().any(|name| key == name))
+                    .map(|(key, value)| (key, value)),
+            )
+            .stdin(Stdio::null());
+        cmd
+    }
+}

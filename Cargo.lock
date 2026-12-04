@@ -1630,6 +1630,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-catalog"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-claude-rpc"
 version = "0.1.0"
 dependencies = [
