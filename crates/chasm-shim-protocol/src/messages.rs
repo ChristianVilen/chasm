@@ -2,9 +2,10 @@ use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 
 /// What a shim runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShimKind {
     /// An agent CLI on pipes, spooled to `out.bin`.
+    #[default]
     Agent,
     /// A program on a PTY, rendered into [`Frame`]s.
     Pty,
@@ -26,6 +27,10 @@ pub enum Request {
         /// mismatch; `None` skips the check.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        /// The run of that session the client means to reach, checked like
+        /// `session_id` before the connection can fence a controller.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
     },
     /// Agent: stream `out.bin` from this byte offset.
     Attach {
@@ -170,6 +175,9 @@ pub enum Event {
         /// The session this shim runs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
+        /// The run of that session this shim runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
     },
     /// Agent: stdout bytes at this `out.bin` offset.
     Data {

@@ -17,6 +17,8 @@ enum NewerRequest {
         #[serde(default)]
         session_id: Option<String>,
         #[serde(default)]
+        run_id: Option<String>,
+        #[serde(default)]
         resume_token: Option<String>,
     },
 }
@@ -31,6 +33,7 @@ fn older_peer_ignores_added_field() {
         role: Role::Controller,
         frames: true,
         session_id: Some("s1".into()),
+        run_id: Some("r1".into()),
         resume_token: Some("token".into()),
     };
     write_msg(&mut stream, &newer).unwrap();
@@ -44,6 +47,7 @@ fn older_peer_ignores_added_field() {
             role: Role::Controller,
             frames: true,
             session_id: Some("s1".into()),
+            run_id: Some("r1".into()),
         }
     );
 }
@@ -58,6 +62,7 @@ fn newer_peer_defaults_missing_field() {
         role: Role::Viewer,
         frames: true,
         session_id: None,
+        run_id: None,
     };
     write_msg(&mut stream, &older).unwrap();
     let decoded: NewerRequest = read_msg(&mut stream.as_slice()).unwrap().unwrap();
@@ -70,6 +75,7 @@ fn newer_peer_defaults_missing_field() {
             role: Role::Viewer,
             frames: true,
             session_id: None,
+            run_id: None,
             resume_token: None,
         }
     );
@@ -176,7 +182,7 @@ enum OlderEvent {
 }
 
 #[test]
-fn session_id_is_optional_in_both_directions() {
+fn session_and_run_ids_are_optional_in_both_directions() {
     let mut stream = Vec::new();
     let older = OlderRequest::Hello {
         protocol: PROTOCOL,
@@ -191,6 +197,7 @@ fn session_id_is_optional_in_both_directions() {
         decoded,
         Request::Hello {
             session_id: None,
+            run_id: None,
             epoch: 3,
             ..
         }
@@ -206,6 +213,7 @@ fn session_id_is_optional_in_both_directions() {
         out_start: 0,
         out_end: 7,
         session_id: Some("s1".into()),
+        run_id: Some("r1".into()),
     };
     write_msg(&mut stream, &ack).unwrap();
     let OlderEvent::HelloAck { child_pid, out_end } =

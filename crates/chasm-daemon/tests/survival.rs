@@ -332,6 +332,7 @@ struct Pty {
     socket: PathBuf,
     channel: String,
     session: String,
+    run: String,
     child: ChildInfo,
 }
 
@@ -339,9 +340,12 @@ impl Pty {
     fn start(env: &Env, session: &str) -> Self {
         let dir = env.home.path().join("pty").join(session);
         fs::create_dir_all(&dir).unwrap();
+        let run = env.run(session);
         let intent = Intent {
             session_id: session.into(),
-            run_id: env.run(session),
+            run_id: run.clone(),
+            kind: ShimKind::Pty,
+            run_token: session_dir::new_run_token().unwrap(),
             channel: env.paths.channel.to_string(),
             argv: [
                 std::env::current_exe().unwrap().to_str().unwrap(),
@@ -367,9 +371,9 @@ impl Pty {
                 .spawn()
                 .unwrap(),
         );
-        let socket = env.paths.shim_socket_path(session).unwrap();
-        wait_until("the PTY shim's socket", || {
-            UnixStream::connect(&socket).is_ok()
+        let socket = env.paths.shim_socket_path(session, &run).unwrap();
+        wait_until("the PTY shim's socket and child", || {
+            UnixStream::connect(&socket).is_ok() && dir.join(CHILD).exists()
         });
         let child = session_dir::read_json(&dir, CHILD).unwrap().unwrap();
         Self {
@@ -378,12 +382,13 @@ impl Pty {
             socket,
             channel: env.paths.channel.to_string(),
             session: session.into(),
+            run,
             child,
         }
     }
 
     fn viewer(&self) -> Viewer {
-        Viewer::connect(&self.socket, &self.channel, &self.session)
+        Viewer::connect(&self.socket, &self.channel, &self.session, &self.run)
     }
 }
 
@@ -411,7 +416,7 @@ struct Viewer {
 }
 
 impl Viewer {
-    fn connect(socket: &Path, channel: &str, session: &str) -> Self {
+    fn connect(socket: &Path, channel: &str, session: &str, run: &str) -> Self {
         let mut stream = UnixStream::connect(socket).unwrap();
         let hello = Request::Hello {
             protocol: PROTOCOL,
@@ -420,6 +425,7 @@ impl Viewer {
             role: Role::Viewer,
             frames: true,
             session_id: Some(session.into()),
+            run_id: Some(run.into()),
         };
         write_msg(&mut stream, &hello).unwrap();
         let view = Arc::new((Mutex::new(View::default()), Condvar::new()));

@@ -21,7 +21,8 @@
 //! lock to switch controllers, so no write sent by an earlier chasmd can
 //! still be on its way into `in.log`, and every later outcome is
 //! acknowledged to this connection. If that connection closes while the
-//! shim lives on, chasmd attaches again.
+//! shim lives on, chasmd attaches again; if another controller fences it,
+//! chasmd leaves the run blocked.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -265,8 +266,8 @@ fn recover_run(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, timeo
 /// background.
 fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<(), AttachError> {
     use AttachError::{Fatal, Retry};
-    // The shim writes child.json before it binds its socket; until then the
-    // session's socket, if any, belongs to another of its runs.
+    // The shim binds its socket before it spawns the child, so a socket
+    // without child.json is a shim still starting.
     let child: Option<ChildInfo> =
         session_dir::read_json(dir, CHILD).map_err(|e| Fatal(e.to_string()))?;
     let Some(child) = child else {
@@ -274,7 +275,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
     };
     let socket = shared
         .paths
-        .shim_socket_path(session)
+        .shim_socket_path(session, run)
         .map_err(|e| Fatal(e.to_string()))?;
     let stream = UnixStream::connect(&socket).map_err(|e| Retry(format!("cannot connect: {e}")))?;
     let io_err = |e: io::Error| Retry(e.to_string());
@@ -293,14 +294,16 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         role: Role::Controller,
         frames: false,
         session_id: Some(session.to_owned()),
+        run_id: Some(run.to_owned()),
     };
     write_msg(&mut writer, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
-    let child_pid = match read_msg::<Event>(&mut reader) {
+    let (child_pid, ack_run) = match read_msg::<Event>(&mut reader) {
         Ok(Some(Event::HelloAck {
             kind: ShimKind::Agent,
             child_pid,
+            run_id,
             ..
-        })) => child_pid,
+        })) => (child_pid, run_id),
         Ok(Some(Event::HelloAck { kind, .. })) => {
             return Err(Fatal(format!("expected an agent shim, got {kind:?}")));
         }
@@ -311,11 +314,11 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         Ok(None) => return Err(Retry("shim closed the connection".into())),
         Err(e) => return Err(Retry(format!("no HelloAck: {e}"))),
     };
-    // Shim sockets are per session: this may be another run's shim, still
-    // finishing.
-    if child.pid != child_pid {
-        return Err(Retry(format!(
-            "the session's shim runs child {child_pid}, this run's is {}",
+    // The socket is the run's own; a shim that serves another run, or
+    // another child, means a hash collision or damaged files.
+    if ack_run.as_deref().is_some_and(|r| r != run) || child.pid != child_pid {
+        return Err(Fatal(format!(
+            "the socket serves run {ack_run:?} with child {child_pid}, this run's is {}",
             child.pid
         )));
     }
@@ -382,19 +385,21 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
 /// lock, or by attaching again if the shim lives on.
 fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader: impl io::Read) {
     let key = (session.to_owned(), run.to_owned());
-    let fenced = loop {
+    let fenced: Option<String> = loop {
         match read_msg::<Event>(&mut reader) {
             Ok(Some(Event::WriteAck { req_id, state })) => match state {
                 WriteState::Accepted => {}
                 WriteState::Written => shared.settle(req_id, outbox::Status::Written),
                 WriteState::Failed => shared.settle(req_id, outbox::Status::Failed),
             },
-            // Another attach to the session's socket, possibly by this
-            // chasmd for another of its runs.
+            // A controller with an epoch at least ours took over. A shim
+            // refuses a Hello meant for another run, so that is another
+            // chasmd: this one leaves the run to it rather than fence back.
             Ok(Some(Event::Refused {
                 reason: Refusal::Fenced,
+                detail,
                 ..
-            })) => break true,
+            })) => break Some(detail),
             // Not logged, and the child is gone: it can't be written now.
             Ok(Some(Event::Refused {
                 reason: Refusal::ChildExited,
@@ -422,9 +427,9 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader
                 }
             }
             Ok(Some(_)) => {}
-            Ok(None) => break false,
+            Ok(None) => break None,
             Err(e) if !e.is_fatal() => {}
-            Err(_) => break false,
+            Err(_) => break None,
         }
     };
     {
@@ -434,22 +439,23 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader
         }
         st.conns.remove(&key);
     }
-    if !fenced {
-        // A shim closes its controller connection when it exits, then keeps
-        // its lock while clients read `Exited`.
-        let deadline = Instant::now() + EXIT_TIMEOUT;
-        while Instant::now() < deadline {
-            match SessionLock::try_acquire(dir) {
-                Ok(Some(lock)) => {
-                    if shared.state().closing {
-                        return;
-                    }
-                    return recover_dead(shared, session, run, dir, &lock);
+    if let Some(detail) = fenced {
+        return shared.set_run(blocked(session, run, format!("fenced: {detail}")));
+    }
+    // A shim closes its controller connection when it exits, then keeps
+    // its lock while clients read `Exited`.
+    let deadline = Instant::now() + EXIT_TIMEOUT;
+    while Instant::now() < deadline {
+        match SessionLock::try_acquire(dir) {
+            Ok(Some(lock)) => {
+                if shared.state().closing {
+                    return;
                 }
-                Ok(None) => thread::sleep(RETRY * 2),
-                Err(e) => {
-                    return shared.set_run(blocked(session, run, format!("cannot lock: {e}")));
-                }
+                return recover_dead(shared, session, run, dir, &lock);
+            }
+            Ok(None) => thread::sleep(RETRY * 2),
+            Err(e) => {
+                return shared.set_run(blocked(session, run, format!("cannot lock: {e}")));
             }
         }
     }
@@ -563,7 +569,7 @@ fn abandon(dir: &Path) -> Result<(), String> {
 /// Ends what is left of a run whose shim died. Nothing is signaled unless
 /// the run is from this boot. The child's group is signaled only if its
 /// leader is still the process the shim started; other descendants are
-/// found by their `CHASM_RUN_ID`.
+/// found by their run token.
 fn interrupt(child: &ChildInfo) -> Result<(InterruptReason, Vec<i32>), String> {
     let boot = procs::boot_session_uuid().map_err(|e| format!("cannot read the boot UUID: {e}"))?;
     if child.boot_uuid != boot {
@@ -573,8 +579,8 @@ fn interrupt(child: &ChildInfo) -> Result<(InterruptReason, Vec<i32>), String> {
     if procs::signal_group(child) {
         signaled.push(child.pid);
     }
-    if !child.run_id.is_empty() {
-        let leftovers = procs::terminate_leftovers(&child.run_id, None, child.start_us, &boot)
+    if !child.run_token.is_empty() {
+        let leftovers = procs::terminate_leftovers(&child.run_token, None, child.start_us, &boot)
             .map_err(|e| format!("cannot look for leftover processes: {e}"))?;
         signaled.extend(leftovers.into_iter().filter(|p| *p != child.pid));
     }
@@ -582,7 +588,7 @@ fn interrupt(child: &ChildInfo) -> Result<(InterruptReason, Vec<i32>), String> {
 }
 
 /// A shim that died between spawning its child and writing `child.json`
-/// leaves the child unrecorded. It still carries the run's `CHASM_RUN_ID`,
+/// leaves the child unrecorded. It still carries the run's token,
 /// so processes with it that started after `intent.json` was written are
 /// SIGTERMed, if that was on this boot. Processes whose environment macOS
 /// withholds, such as platform binaries, can't be found this way.
@@ -590,7 +596,7 @@ fn terminate_unrecorded(dir: &Path) -> Vec<i32> {
     let Ok(Some(intent)) = session_dir::read_json::<Intent>(dir, INTENT) else {
         return Vec::new();
     };
-    if intent.run_id.is_empty() {
+    if intent.run_token.is_empty() {
         return Vec::new();
     }
     let written_us = fs::metadata(dir.join(INTENT))
@@ -608,7 +614,7 @@ fn terminate_unrecorded(dir: &Path) -> Vec<i32> {
     }
     // Allow for a coarse file timestamp.
     let not_before = written_us.saturating_sub(1_000_000);
-    procs::terminate_leftovers(&intent.run_id, None, not_before, &boot).unwrap_or_default()
+    procs::terminate_leftovers(&intent.run_token, None, not_before, &boot).unwrap_or_default()
 }
 
 /// Ends what is left of a run whose shim died and appends `Interrupted`

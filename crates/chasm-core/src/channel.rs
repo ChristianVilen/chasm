@@ -208,11 +208,17 @@ impl ChannelPaths {
         Ok(dir)
     }
 
-    /// Socket of the shim running session `session_id`:
-    /// `<runtime>/s/<id16>.sock`, where `id16` is a 64-bit hash of the ID in
-    /// hex, so any session ID gives a short, path-safe name.
-    pub fn shim_socket_path(&self, session_id: &str) -> Result<PathBuf, ChannelError> {
-        let id16 = format!("{:016x}", fnv1a64(session_id.as_bytes()));
+    /// Socket of the shim running run `run_id` of session `session_id`:
+    /// `<runtime>/s/<id16>.sock`, where `id16` is a 64-bit hash of both IDs
+    /// in hex, so any IDs give a short, path-safe name. Only the holder of
+    /// the run's lock binds it.
+    pub fn shim_socket_path(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<PathBuf, ChannelError> {
+        let key = [session_id.as_bytes(), &[0], run_id.as_bytes()].concat();
+        let id16 = format!("{:016x}", fnv1a64(&key));
         self.socket_path(&format!("{SHIM_SOCKET_DIR}/{id16}.sock"))
     }
 
@@ -411,28 +417,20 @@ mod tests {
     #[test]
     fn shim_socket_path_is_stable_and_short() {
         let paths = ChannelPaths::new(channel(&"a".repeat(48)), Path::new("/h"), u32::MAX);
-        let a = paths
-            .shim_socket_path("01JEXAMPLE0SESSION0ID00000")
-            .unwrap();
-        assert_eq!(
-            a,
-            paths
-                .shim_socket_path("01JEXAMPLE0SESSION0ID00000")
-                .unwrap()
-        );
-        assert_ne!(
-            a,
-            paths
-                .shim_socket_path("01JEXAMPLE0SESSION0ID00001")
-                .unwrap()
-        );
+        let path = |session, run| paths.shim_socket_path(session, run).unwrap();
+        let a = path("01JEXAMPLE0SESSION0ID00000", "r1");
+        assert_eq!(a, path("01JEXAMPLE0SESSION0ID00000", "r1"));
+        assert_ne!(a, path("01JEXAMPLE0SESSION0ID00001", "r1"));
+        assert_ne!(a, path("01JEXAMPLE0SESSION0ID00000", "r2"));
+        // The IDs are separated, not concatenated.
+        assert_ne!(path("ab", "c"), path("a", "bc"));
         assert_eq!(a.parent().unwrap(), paths.runtime_dir.join("s"));
         assert_eq!(a.file_name().unwrap().len(), "0123456789abcdef.sock".len());
         // Pinned: chasmd, the UI and shims from other builds must agree.
         let short = ChannelPaths::new(channel("stable"), Path::new("/h"), 501);
         assert_eq!(
-            short.shim_socket_path("").unwrap(),
-            Path::new("/tmp/chasm-501/stable/s/cbf29ce484222325.sock")
+            short.shim_socket_path("", "").unwrap(),
+            Path::new("/tmp/chasm-501/stable/s/af63bd4c8601b7df.sock")
         );
     }
 

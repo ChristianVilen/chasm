@@ -21,6 +21,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const SESSION_ID: &str = "01JF0TESTPTYSESSION00000A";
 const CLIENT_ENV: &str = "CHASM_PTY_TEST_CLIENT";
 const SCRIPT_ENV: &str = "CHASM_PTY_TEST_SCRIPT";
+const KIND: ShimKind = ShimKind::Pty;
 
 /// A PTY shim running in a fresh session directory on its own channel.
 struct Session {
@@ -38,9 +39,12 @@ impl Session {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("session");
         fs::create_dir(&dir).unwrap();
+        let run_id = format!("{SESSION_ID}:{channel}");
         let intent = Intent {
             session_id: SESSION_ID.into(),
-            run_id: format!("{SESSION_ID}:{channel}"),
+            run_id: run_id.clone(),
+            kind: KIND,
+            run_token: session_dir::new_run_token().unwrap(),
             channel: channel.clone(),
             argv,
             cwd: Some(tmp.path().to_owned()),
@@ -54,7 +58,7 @@ impl Session {
             // SAFETY: no preconditions.
             unsafe { libc::geteuid() },
         );
-        let socket = paths.shim_socket_path(SESSION_ID).unwrap();
+        let socket = paths.shim_socket_path(SESSION_ID, &run_id).unwrap();
         let shim = Command::new(env!("CARGO_BIN_EXE_chasm-shim"))
             .arg("--pty")
             .arg(&dir)
@@ -70,7 +74,7 @@ impl Session {
             shim,
         };
         let deadline = Instant::now() + TIMEOUT;
-        while UnixStream::connect(&session.socket).is_err() {
+        while UnixStream::connect(&session.socket).is_err() || !session.dir().join(CHILD).exists() {
             if let Some(status) = session.shim.try_wait().unwrap() {
                 panic!("shim exited with {status}: {}", session.stderr());
             }
@@ -147,6 +151,7 @@ fn hello(channel: &str, role: Role, frames: bool) -> Request {
         role,
         frames,
         session_id: Some(SESSION_ID.into()),
+        run_id: None,
     }
 }
 

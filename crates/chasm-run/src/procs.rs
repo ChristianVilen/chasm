@@ -8,7 +8,8 @@
 //!   change process group stay in it. This works only while the shim is
 //!   alive, since a session ID can be reused once its last member is gone.
 //! - By environment. Every process started under the child inherits
-//!   [`RUN_ID_ENV`](crate::session_dir::RUN_ID_ENV), read back through
+//!   [`RUN_ID_ENV`](crate::session_dir::RUN_ID_ENV) set to the run's
+//!   globally unique token, read back through
 //!   `KERN_PROCARGS2`. This also finds descendants that called `setsid`,
 //!   but macOS withholds the environment of platform binaries
 //!   (`/bin/sleep`, `/bin/zsh`) even from the same user.
@@ -187,14 +188,14 @@ fn environ_contains(buf: &[u8], entry: &[u8]) -> bool {
 }
 
 /// SIGTERMs every process of this user on this boot that started no earlier
-/// than `not_before_us` and either carries `CHASM_RUN_ID=<run_id>` in its
-/// environment or belongs to `session`. Pass a session only while its
-/// leader is alive, such as the shim's own. Each process's start time is
-/// read again just before it is signaled, so a pid reused in between is
-/// left alone. Does nothing if `boot_uuid` is not the current boot. Returns
-/// the pids signaled.
+/// than `not_before_us` and either carries `CHASM_RUN_ID=<run_token>` in its
+/// environment or belongs to `session`. An empty `run_token` matches no
+/// environment. Pass a session only while its leader is alive, such as the
+/// shim's own. Each process's start time is read again just before it is
+/// signaled, so a pid reused in between is left alone. Does nothing if
+/// `boot_uuid` is not the current boot. Returns the pids signaled.
 pub fn terminate_leftovers(
-    run_id: &str,
+    run_token: &str,
     session: Option<i32>,
     not_before_us: u64,
     boot_uuid: &str,
@@ -204,7 +205,7 @@ pub fn terminate_leftovers(
     }
     // SAFETY: no preconditions.
     let (uid, me) = unsafe { (libc::geteuid(), libc::getpid()) };
-    let entry = format!("{}={run_id}", crate::session_dir::RUN_ID_ENV);
+    let entry = format!("{}={run_token}", crate::session_dir::RUN_ID_ENV);
     let mut buf = vec![0; argmax()?];
     let mut signaled = Vec::new();
     for pid in all_pids()? {
@@ -217,7 +218,9 @@ pub fn terminate_leftovers(
         }
         // SAFETY: no preconditions.
         let ours = session.is_some_and(|sid| unsafe { libc::getsid(pid) } == sid)
-            || procargs(pid, &mut buf).is_some_and(|args| environ_contains(args, entry.as_bytes()));
+            || (!run_token.is_empty()
+                && procargs(pid, &mut buf)
+                    .is_some_and(|args| environ_contains(args, entry.as_bytes())));
         if ours
             && proc_info(pid).is_some_and(|again| again.start_us == info.start_us)
             // SAFETY: no preconditions.

@@ -62,7 +62,12 @@ const MAX_EVENTS: usize = 4096;
 /// Runs the shim for the session in `dir` until its child has exited and
 /// `exit.json` is written.
 pub fn run(dir: &Path) -> Result<(), String> {
-    let startup = Startup::begin(dir)?;
+    let startup = Startup::begin(dir, ShimKind::Pty)?;
+    let listener = startup
+        .socket
+        .listener
+        .try_clone()
+        .map_err(|e| e.to_string())?;
     let (cols, rows) = startup.intent.size.unwrap_or(DEFAULT_SIZE);
     let cols = cols.clamp(2, MAX_COLS);
     let rows = rows
@@ -72,7 +77,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let clone = |fd: &OwnedFd| fd.try_clone().map(File::from).map_err(|e| e.to_string());
     let (reader, writer) = (clone(&master)?, clone(&master)?);
     let (mut child, info) = spawn(&startup.intent, startup.boot_uuid.clone(), slave)?;
-    let socket = startup.publish(dir, &mut child, &info)?;
+    Startup::record_child(dir, &mut child, &info)?;
     let child_pid = info.pid;
 
     let (pty_tx, pty_rx) = mpsc::channel();
@@ -101,7 +106,6 @@ pub fn run(dir: &Path) -> Result<(), String> {
         }
     });
     thread::spawn(move || write_pty(writer, pty_rx));
-    let listener = socket.listener.try_clone().map_err(|e| e.to_string())?;
     thread::spawn({
         let shim = shim.clone();
         move || common::accept(shim, listener)
@@ -116,7 +120,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         .wait()
         .map_err(|e| format!("cannot reap the child: {e}"))?;
     shim.finish(status, read_done)?;
-    socket.remove();
+    drop(startup.socket);
     drop(startup.lock);
     Ok(())
 }
@@ -171,7 +175,7 @@ fn spawn(intent: &Intent, boot_uuid: String, slave: OwnedFd) -> Result<(Child, C
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .envs(&intent.env)
-        .env(RUN_ID_ENV, &intent.run_id)
+        .env(RUN_ID_ENV, &intent.run_token)
         .stdin(stdio(&slave)?)
         .stdout(stdio(&slave)?)
         .stderr(Stdio::from(slave));
@@ -223,6 +227,7 @@ fn spawn(intent: &Intent, boot_uuid: String, slave: OwnedFd) -> Result<(Child, C
         boot_uuid,
         start_us,
         run_id: intent.run_id.clone(),
+        run_token: intent.run_token.clone(),
     };
     Ok((child, info))
 }
@@ -713,6 +718,7 @@ impl Service for Shim {
             out_start: 0,
             out_end: st.out_end,
             session_id: Some(self.intent.session_id.clone()),
+            run_id: Some(self.intent.run_id.clone()),
         }]);
         events.extend(st.current_meta());
         st.conns.insert(

@@ -22,7 +22,7 @@ use chasm_daemon::db;
 use chasm_daemon::outbox::{self, IntentId};
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent};
 use chasm_run::{procs, run_dir};
-use chasm_shim_protocol::{Event, PROTOCOL, Request, Role, read_msg, write_msg};
+use chasm_shim_protocol::{Event, PROTOCOL, Request, Role, ShimKind, read_msg, write_msg};
 use rusqlite::Connection;
 
 pub const TIMEOUT: Duration = Duration::from_secs(20);
@@ -132,6 +132,8 @@ impl Env {
         let intent = Intent {
             session_id: session.into(),
             run_id: run.into(),
+            kind: ShimKind::Agent,
+            run_token: session_dir::new_run_token().unwrap(),
             channel: self.paths.channel.to_string(),
             argv: vec![scenario::fake_claude().to_str().unwrap().into()],
             cwd: Some(fake.path().to_owned()),
@@ -156,7 +158,7 @@ impl Env {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let socket = self.paths.shim_socket_path(session).unwrap();
+        let socket = self.paths.shim_socket_path(session, run).unwrap();
         let shim = Shim {
             dir,
             fake,
@@ -164,9 +166,10 @@ impl Env {
             socket,
             channel: self.paths.channel.to_string(),
             session: session.into(),
+            run: run.into(),
         };
-        wait_until("the shim's socket", || {
-            UnixStream::connect(&shim.socket).is_ok()
+        wait_until("the shim's socket and child", || {
+            UnixStream::connect(&shim.socket).is_ok() && shim.dir.join(CHILD).exists()
         });
         shim
     }
@@ -235,6 +238,7 @@ pub struct Shim {
     pub socket: PathBuf,
     pub channel: String,
     pub session: String,
+    pub run: String,
 }
 
 impl Shim {
@@ -254,6 +258,7 @@ impl Shim {
             role: Role::Controller,
             frames: false,
             session_id: Some(self.session.clone()),
+            run_id: Some(self.run.clone()),
         };
         write_msg(&mut stream, &hello).unwrap();
         let mut conn = (stream, reader);

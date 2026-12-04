@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chasm_core::channel::{Channel, ChannelPaths};
-use chasm_shim_protocol::{Event, PROTOCOL, Refusal, Request, Role, read_msg, write_msg};
+use chasm_shim_protocol::{Event, PROTOCOL, Refusal, Request, Role, ShimKind, read_msg, write_msg};
 
 use chasm_run::procs;
 use chasm_run::session_dir::{
@@ -43,22 +43,25 @@ pub(crate) const CLIENT_GRACE: Duration = Duration::from_secs(2);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A shim that holds its session's lock and knows what to run.
+/// A shim that holds its run's lock, knows what to run and serves its
+/// socket. Fields drop in order, so the socket is removed before the lock is
+/// released.
 pub(crate) struct Startup {
+    pub socket: BoundSocket,
     pub lock: SessionLock,
     pub intent: Intent,
-    pub paths: ChannelPaths,
-    pub socket_path: PathBuf,
     pub boot_uuid: String,
 }
 
 impl Startup {
-    /// Detaches, takes the session lock, moves stdio to `shim.log` and reads
-    /// `intent.json`. A directory whose child already ran, or that recovery
-    /// abandoned, belongs to recovery, not to a new shim. The check runs
-    /// under the session lock, so recovery's decision and the shim's are
+    /// Detaches, takes the run's lock, moves stdio to `shim.log`, reads
+    /// `intent.json` and binds the run's socket, all before anything is
+    /// spawned: a run that fails here leaves no `child.json`, so recovery
+    /// reads it as a failed spawn. A directory whose child already ran, or
+    /// that recovery abandoned, belongs to recovery, not to a new shim. The
+    /// check runs under the lock, so recovery's decision and the shim's are
     /// never both acted on.
-    pub fn begin(dir: &Path) -> Result<Self, String> {
+    pub fn begin(dir: &Path, kind: ShimKind) -> Result<Self, String> {
         detach()?;
         let lock = SessionLock::try_acquire(dir)
             .map_err(|e| format!("cannot lock {}: {e}", dir.display()))?
@@ -75,47 +78,49 @@ impl Startup {
         let intent: Intent = session_dir::read_json(dir, INTENT)
             .map_err(|e| format!("cannot read {INTENT}: {e}"))?
             .ok_or_else(|| format!("{} has no {INTENT}", dir.display()))?;
+        if intent.kind != kind {
+            return Err(format!("{INTENT} is for a {:?} shim", intent.kind));
+        }
+        if intent.run_token.is_empty() {
+            return Err(format!("{INTENT} has no run_token"));
+        }
         let channel = Channel::parse(&intent.channel).map_err(|e| e.to_string())?;
         // Only the runtime directory is used, which doesn't depend on the home.
         let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         // SAFETY: no preconditions.
         let paths = ChannelPaths::new(channel, &home, unsafe { libc::geteuid() });
         let socket_path = paths
-            .shim_socket_path(&intent.session_id)
+            .shim_socket_path(&intent.session_id, &intent.run_id)
             .map_err(|e| e.to_string())?;
         let boot_uuid =
             procs::boot_session_uuid().map_err(|e| format!("cannot read the boot UUID: {e}"))?;
+        let socket = bind(&paths, &socket_path)?;
         Ok(Self {
+            socket,
             lock,
             intent,
-            paths,
-            socket_path,
             boot_uuid,
         })
     }
 
-    /// Writes `child.json` for the spawned child and binds the socket. On
-    /// failure the child's group is killed and reaped, so nothing runs that
-    /// no one can reach.
-    pub fn publish(
-        &self,
-        dir: &Path,
-        child: &mut Child,
-        info: &ChildInfo,
-    ) -> Result<BoundSocket, String> {
-        let bound = session_dir::write_json_atomic(dir, CHILD, info)
-            .map_err(|e| format!("cannot write {CHILD}: {e}"))
-            .and_then(|()| bind(&self.paths, &self.socket_path));
-        if bound.is_err() {
+    /// Writes `child.json` for the spawned child. On failure the child's
+    /// group is killed and reaped, so nothing runs that no one can reach.
+    /// The child is unreaped until then, so its group can't have been
+    /// reused.
+    pub fn record_child(dir: &Path, child: &mut Child, info: &ChildInfo) -> Result<(), String> {
+        let written = session_dir::write_json_atomic(dir, CHILD, info)
+            .map_err(|e| format!("cannot write {CHILD}: {e}"));
+        if written.is_err() {
             // SAFETY: no preconditions; the group is the child's own.
             unsafe { libc::kill(-info.pgid, libc::SIGKILL) };
             let _ = child.wait();
         }
-        bound
+        written
     }
 }
 
-/// The shim's listening socket.
+/// The shim's listening socket, removed when dropped if it is still the one
+/// this shim bound.
 pub(crate) struct BoundSocket {
     pub listener: UnixListener,
     path: PathBuf,
@@ -124,11 +129,10 @@ pub(crate) struct BoundSocket {
     id: Option<(u64, u64)>,
 }
 
-impl BoundSocket {
-    /// Removes the socket file if it is still the one this shim bound.
-    pub fn remove(&self) {
+impl Drop for BoundSocket {
+    fn drop(&mut self) {
         if self.id.is_some()
-            && fs::metadata(&self.path).is_ok_and(|m| Some((m.dev(), m.ino())) == self.id)
+            && fs::symlink_metadata(&self.path).is_ok_and(|m| Some((m.dev(), m.ino())) == self.id)
         {
             let _ = fs::remove_file(&self.path);
         }
@@ -183,8 +187,9 @@ fn redirect_stdio(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Binds the shim's socket, replacing a stale socket file but refusing to
-/// take the path from a shim that still answers on it.
+/// Binds the run's socket. Only the holder of the run's lock binds it, so
+/// a socket file left there is a dead shim's and is replaced. One that still
+/// answers belongs to another run whose IDs hash the same; that is refused.
 fn bind(paths: &ChannelPaths, path: &Path) -> Result<BoundSocket, String> {
     paths
         .ensure_shim_socket_dir()
@@ -202,7 +207,7 @@ fn bind(paths: &ChannelPaths, path: &Path) -> Result<BoundSocket, String> {
     Ok(BoundSocket {
         listener,
         path: path.to_owned(),
-        id: fs::metadata(path).map(|m| (m.dev(), m.ino())).ok(),
+        id: fs::symlink_metadata(path).map(|m| (m.dev(), m.ino())).ok(),
     })
 }
 
@@ -230,9 +235,14 @@ pub(crate) fn wait_exited(pid: i32) -> io::Result<()> {
 }
 
 /// SIGTERMs what is left of the run after the child is gone: processes
-/// carrying its run ID, and the rest of `session` while its leader lives.
+/// carrying its run token, and the rest of `session` while its leader lives.
 pub(crate) fn terminate_leftovers(info: &ChildInfo, session: i32) {
-    match procs::terminate_leftovers(&info.run_id, Some(session), info.start_us, &info.boot_uuid) {
+    match procs::terminate_leftovers(
+        &info.run_token,
+        Some(session),
+        info.start_us,
+        &info.boot_uuid,
+    ) {
         Ok(pids) if !pids.is_empty() => log!("sent SIGTERM to leftovers {pids:?}"),
         Ok(_) => {}
         Err(e) => log!("cannot look for leftover processes: {e}"),
@@ -261,8 +271,10 @@ pub(crate) struct Hello {
     pub frames: bool,
 }
 
-/// Checks a connection's first message against the session: protocol,
-/// channel and, when given, session ID.
+/// Checks a connection's first message against the run: protocol, channel
+/// and, when given, session and run IDs. A mismatch is refused here, before
+/// [`Roles::admit`], so a client meant for another run never fences this
+/// run's controller.
 fn check_hello(
     intent: &Intent,
     first: Result<Option<Request>, chasm_shim_protocol::Error>,
@@ -274,6 +286,7 @@ fn check_hello(
         role,
         frames,
         session_id,
+        run_id,
     })) = first
     else {
         return Err(refused(Refusal::BadRequest, None, "expected Hello"));
@@ -299,6 +312,18 @@ fn check_hello(
             format!("shim session is {}", intent.session_id),
         ));
     }
+    // `WrongSession` covers the run too: a new refusal variant would not
+    // decode on older clients.
+    if run_id.is_some_and(|r| r != intent.run_id) {
+        return Err(refused(
+            Refusal::WrongSession,
+            None,
+            format!(
+                "shim run is {} of session {}",
+                intent.run_id, intent.session_id
+            ),
+        ));
+    }
     Ok(Hello {
         epoch,
         role,
@@ -320,7 +345,9 @@ impl Roles {
     /// least the highest seen takes over; the ID of the controller it fences
     /// is returned with the new ID, and the caller sends it `Fenced` and
     /// closes it. An equal epoch is accepted so the same chasmd can
-    /// reconnect; chasmd raises its epoch on every start.
+    /// reconnect; chasmd raises its epoch on every start. A shim serves one
+    /// run and refuses a `Hello` for another, so an equal epoch can't come
+    /// from chasmd attaching to a different run.
     pub fn admit(&mut self, role: Role, epoch: u64) -> Result<(u64, Option<u64>), Event> {
         let mut fenced = None;
         if role == Role::Controller {

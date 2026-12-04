@@ -56,6 +56,7 @@ fn requests() -> Vec<Request> {
             role: Role::Controller,
             frames: false,
             session_id: Some("01JEXAMPLE0SESSION0ID00000".into()),
+            run_id: Some("01JEXAMPLE0RUN0ID000000000".into()),
         },
         Request::Hello {
             protocol: PROTOCOL,
@@ -64,6 +65,7 @@ fn requests() -> Vec<Request> {
             role: Role::Viewer,
             frames: true,
             session_id: None,
+            run_id: None,
         },
         Request::Attach { from_offset: 42 },
         Request::Write {
@@ -151,6 +153,7 @@ fn events() -> Vec<Event> {
             out_start: 0,
             out_end: 4096,
             session_id: Some("01JEXAMPLE0SESSION0ID00000".into()),
+            run_id: Some("01JEXAMPLE0RUN0ID000000000".into()),
         },
         Event::HelloAck {
             protocol: PROTOCOL,
@@ -161,6 +164,7 @@ fn events() -> Vec<Event> {
             out_start: u64::MAX,
             out_end: u64::MAX,
             session_id: None,
+            run_id: None,
         },
         Event::Data {
             offset: 4096,

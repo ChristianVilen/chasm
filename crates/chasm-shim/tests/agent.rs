@@ -18,13 +18,14 @@ use chasm_run::session_dir::{
     SHIM_LOG, SessionLock,
 };
 use chasm_shim_protocol::{
-    Event, PROTOCOL, Refusal, Request, Role, WriteState, encode_msg, read_msg, write_msg,
+    Event, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, read_msg, write_msg,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const SESSION_ID: &str = "01JF0TESTSESSION000000000A";
 const RESULT: &[u8] = br#"{"type":"result""#;
 const CLIENT_ENV: &str = "CHASM_SHIM_TEST_CLIENT";
+const KIND: ShimKind = ShimKind::Agent;
 
 /// A shim running in a fresh session directory on its own channel.
 struct Session {
@@ -44,9 +45,12 @@ impl Session {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("session");
         fs::create_dir(&dir).unwrap();
+        let run_id = format!("{SESSION_ID}:{channel}");
         let intent = Intent {
             session_id: SESSION_ID.into(),
-            run_id: format!("{SESSION_ID}:{channel}"),
+            run_id: run_id.clone(),
+            kind: KIND,
+            run_token: session_dir::new_run_token().unwrap(),
             channel: channel.clone(),
             argv,
             cwd: Some(tmp.path().to_owned()),
@@ -60,7 +64,7 @@ impl Session {
             // SAFETY: no preconditions.
             unsafe { libc::geteuid() },
         );
-        let socket = paths.shim_socket_path(SESSION_ID).unwrap();
+        let socket = paths.shim_socket_path(SESSION_ID, &run_id).unwrap();
         let shim = Command::new(env!("CARGO_BIN_EXE_chasm-shim"))
             .arg("--agent")
             .arg(&dir)
@@ -100,7 +104,7 @@ impl Session {
 
     fn wait_for_socket(&mut self) {
         let deadline = Instant::now() + TIMEOUT;
-        while UnixStream::connect(&self.socket).is_err() {
+        while UnixStream::connect(&self.socket).is_err() || !self.dir().join(CHILD).exists() {
             if let Some(status) = self.shim.try_wait().unwrap() {
                 panic!("shim exited with {status}: {}", self.stderr());
             }
@@ -135,6 +139,7 @@ impl Session {
             role,
             frames: false,
             session_id: Some(SESSION_ID.into()),
+            run_id: None,
         }
     }
 
@@ -488,6 +493,7 @@ fn higher_epoch_fences_and_others_are_refused_with_a_reason() {
         role,
         frames: false,
         session_id: None,
+        run_id: None,
     };
     assert_eq!(reason(s.refused(other_channel)), Refusal::WrongChannel);
     let other_session = Request::Hello {
@@ -497,8 +503,21 @@ fn higher_epoch_fences_and_others_are_refused_with_a_reason() {
         role,
         frames: false,
         session_id: Some("another".into()),
+        run_id: None,
     };
     assert_eq!(reason(s.refused(other_session)), Refusal::WrongSession);
+    // Another run of the same session is refused before it can fence the
+    // controller at epoch 3.
+    let other_run = Request::Hello {
+        protocol: PROTOCOL,
+        channel: s.channel.clone(),
+        epoch,
+        role,
+        frames: false,
+        session_id: Some(SESSION_ID.into()),
+        run_id: Some("another-run".into()),
+    };
+    assert_eq!(reason(s.refused(other_run)), Refusal::WrongSession);
 
     // Viewers can't write; the connection stays open.
     let (mut v, _) = s.connect(Role::Viewer, 0);

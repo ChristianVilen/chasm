@@ -60,10 +60,15 @@ const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 /// Runs the shim for the session in `dir` until its child has exited and
 /// `exit.json` is written.
 pub fn run(dir: &Path) -> Result<(), String> {
-    let startup = Startup::begin(dir)?;
+    let startup = Startup::begin(dir, ShimKind::Agent)?;
+    let listener = startup
+        .socket
+        .listener
+        .try_clone()
+        .map_err(|e| e.to_string())?;
     let files = SpoolFiles::open(dir)?;
     let (mut child, info) = spawn(&startup.intent, startup.boot_uuid.clone())?;
-    let socket = startup.publish(dir, &mut child, &info)?;
+    Startup::record_child(dir, &mut child, &info)?;
     let child_pid = info.pid;
 
     let (stdin_tx, stdin_rx) = mpsc::channel();
@@ -109,7 +114,6 @@ pub fn run(dir: &Path) -> Result<(), String> {
         let shim = shim.clone();
         move || shim.flush_periodically()
     });
-    let listener = socket.listener.try_clone().map_err(|e| e.to_string())?;
     thread::spawn({
         let shim = shim.clone();
         move || common::accept(shim, listener)
@@ -123,7 +127,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         .wait()
         .map_err(|e| format!("cannot reap the child: {e}"))?;
     shim.finish(status, done_rx)?;
-    socket.remove();
+    drop(startup.socket);
     drop(startup.lock);
     Ok(())
 }
@@ -137,7 +141,7 @@ fn spawn(intent: &Intent, boot_uuid: String) -> Result<(Child, ChildInfo), Strin
     command
         .args(args)
         .envs(&intent.env)
-        .env(RUN_ID_ENV, &intent.run_id)
+        .env(RUN_ID_ENV, &intent.run_token)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -166,6 +170,7 @@ fn spawn(intent: &Intent, boot_uuid: String) -> Result<(Child, ChildInfo), Strin
         boot_uuid,
         start_us,
         run_id: intent.run_id.clone(),
+        run_token: intent.run_token.clone(),
     };
     Ok((child, info))
 }
@@ -779,6 +784,7 @@ impl Service for Shim {
             out_start: 0,
             out_end: st.out_end,
             session_id: Some(self.intent.session_id.clone()),
+            run_id: Some(self.intent.run_id.clone()),
         };
         st.conns.insert(
             id,

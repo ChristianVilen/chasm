@@ -22,7 +22,7 @@ use chasm_run::procs;
 use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, InRecord,
 };
-use chasm_shim_protocol::{Event, Request, WriteState, encode_msg, write_msg};
+use chasm_shim_protocol::{Event, Request, WriteState, encode_msg, read_msg, write_msg};
 use support::*;
 
 fn write(conn: &mut (UnixStream, BufReader<UnixStream>), row: &outbox::Row) {
@@ -87,22 +87,54 @@ fn held_lock_attaches_with_a_new_epoch() {
     ));
     assert!(alive(shim.child().pid));
 
-    // Fenced while the shim lives on, as by an attach to the session's
-    // socket for another of its runs: chasmd attaches again.
+    // Fenced by a controller with an equal epoch, as by another chasmd:
+    // this one leaves the run blocked rather than fence it back.
     let mut other = shim.controller(daemon.epoch());
+    wait_until("the run to be blocked", || {
+        matches!(
+            run_state(&daemon.status(), &env.run("r1")).state,
+            RunState::Blocked
+        )
+    });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    other
+        .0
+        .set_read_timeout(Some(std::time::Duration::from_millis(100)))
+        .unwrap();
     loop {
-        if let Event::Refused {
-            reason: chasm_shim_protocol::Refusal::Fenced,
-            ..
-        } = next(&mut other)
-        {
-            break;
+        match read_msg::<Event>(&mut other.1) {
+            Ok(Some(Event::Refused { reason, .. })) => panic!("other refused: {reason:?}"),
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the other controller was closed"),
+            Err(_) => break,
         }
     }
-    assert!(matches!(
-        run_state(&daemon.status(), &env.run("r1")).state,
-        RunState::Attached { .. }
-    ));
+    assert!(alive(shim.child().pid));
+}
+
+// A shim that can't bind its socket fails before spawning, so the run
+// reads as a failed spawn, not a crash with a child to clean up.
+#[test]
+fn bind_failure_is_a_failed_spawn() {
+    let env = Env::new();
+    let run = env.run("r1");
+    let (dir, _fake) = env.intent("s1", &run, "### hang\n");
+    env.paths.ensure_shim_socket_dir().unwrap();
+    let socket = env.paths.shim_socket_path("s1", &run).unwrap();
+    let _squatter = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let shim = Command::new(shim_bin())
+        .arg("--agent")
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!shim.success());
+    assert!(!dir.join(CHILD).exists());
+    let status = run_state(&env.daemon().status(), &run);
+    assert_eq!(status.state, RunState::SpawnFailed);
+    assert!(status.signaled.is_empty());
 }
 
 // Run table, row 2: lock free, no child.json. Also the orphan a shim leaves
@@ -112,9 +144,10 @@ fn spawn_failed_pauses_and_ends_an_unrecorded_child() {
     let env = Env::new();
     let run = env.run("r1");
     let (dir, fake) = env.intent("s1", &run, "### hang\n");
+    let intent: session_dir::Intent = session_dir::read_json(&dir, INTENT).unwrap().unwrap();
     let mut orphan = Command::new(scenario::fake_claude())
         .env("FAKE_CLAUDE_DIR", fake.path())
-        .env(session_dir::RUN_ID_ENV, &run)
+        .env(session_dir::RUN_ID_ENV, &intent.run_token)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -226,6 +259,7 @@ fn run_from_another_boot_is_not_signaled() {
             boot_uuid: "00000000-0000-0000-0000-000000000000".into(),
             start_us,
             run_id: env.run("r1"),
+            run_token: String::new(),
         },
     );
     let status = run_state(&env.daemon().status(), &env.run("r1"));
@@ -258,6 +292,7 @@ fn reused_pid_is_not_signaled() {
             boot_uuid: procs::boot_session_uuid().unwrap(),
             start_us: start_us - 1,
             run_id: env.run("r1"),
+            run_token: String::new(),
         },
     );
     let status = run_state(&env.daemon().status(), &env.run("r1"));
@@ -305,6 +340,7 @@ fn dead_run_rows_are_settled_from_in_log() {
         boot_uuid: String::new(),
         start_us: 0,
         run_id: env.run("r1"),
+        run_token: String::new(),
     };
     session_dir::write_json_atomic(&dir, CHILD, &child).unwrap();
     let exit = ExitInfo {
@@ -543,11 +579,13 @@ fn kill_9_restart_reattaches_without_duplicate_writes() {
 #[test]
 fn same_run_id_in_two_sessions_is_two_runs() {
     let env = Env::new();
-    let run = env.run("r1");
-    let a = env.shim("sa", &run, &format!(">>> {}### hang\n", user_line("a")));
-    let b = env.shim("sb", &run, &format!(">>> {}### hang\n", user_line("b")));
-    let ra = env.enqueue("sa", &run, "a", &user_line("a"));
-    let rb = env.enqueue("sb", &run, "b", &user_line("b"));
+    // The same literal run ID in both sessions, as a per-session counter
+    // would give.
+    let run = "r1";
+    let a = env.shim("sa", run, &format!(">>> {}### hang\n", user_line("a")));
+    let mut b = env.shim("sb", run, &format!(">>> {}### hang\n", user_line("b")));
+    let ra = env.enqueue("sa", run, "a", &user_line("a"));
+    let rb = env.enqueue("sb", run, "b", &user_line("b"));
     let daemon = env.daemon();
     wait_until("both writes", || {
         env.outbox_status("a") == outbox::Status::Written
@@ -568,4 +606,36 @@ fn same_run_id_in_two_sessions_is_two_runs() {
         .filter(|r| matches!(r.state, RunState::Attached { .. }))
         .count();
     assert_eq!(attached, 2);
+
+    // Ending one run ends only its own processes.
+    let mut a = a;
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(a.child().pid, libc::SIGKILL) };
+    a.wait_exit();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(alive(b.child().pid), "the other session's child survives");
+    assert!(b.process.try_wait().unwrap().is_none());
+}
+
+// Two runs of one session have a socket each and are attached side by side.
+#[test]
+fn two_runs_of_a_session_are_attached_side_by_side() {
+    let env = Env::new();
+    let (r1, r2) = (env.run("r1"), env.run("r2"));
+    let a = env.shim("s1", &r1, "### hang\n");
+    let b = env.shim("s1", &r2, "### hang\n");
+    assert_ne!(a.socket, b.socket);
+    let status = env.daemon().status();
+    assert_eq!(
+        run_state(&status, &r1).state,
+        RunState::Attached {
+            child_pid: a.child().pid
+        }
+    );
+    assert_eq!(
+        run_state(&status, &r2).state,
+        RunState::Attached {
+            child_pid: b.child().pid
+        }
+    );
 }

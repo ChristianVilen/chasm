@@ -31,7 +31,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use chasm_shim_protocol::framing::{self, HEADER_LEN};
-use chasm_shim_protocol::{Error, decode_msg};
+use chasm_shim_protocol::{Error, ShimKind, decode_msg};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -46,16 +46,24 @@ pub const OUT_IDX: &str = "out.idx";
 pub const IN_LOG: &str = "in.log";
 pub const SHIM_LOG: &str = "shim.log";
 
-/// Environment variable the shim sets in the child to [`Intent::run_id`], so
-/// leftover descendants of the run can be found after the child is gone.
+/// Environment variable the shim sets in the child to [`Intent::run_token`],
+/// so leftover descendants of the run can be found after the child is gone.
 pub const RUN_ID_ENV: &str = "CHASM_RUN_ID";
 
 /// What the shim runs. chasmd writes it before starting the shim.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Intent {
     pub session_id: String,
-    /// Unique per run of the session; the child gets it as [`RUN_ID_ENV`].
+    /// Unique per run of the session, not across sessions.
     pub run_id: String,
+    /// Which shim mode runs it. A shim refuses an intent of the other kind.
+    #[serde(default)]
+    pub kind: ShimKind,
+    /// Unique across every run on every channel ([`new_run_token`]). The
+    /// child gets it as [`RUN_ID_ENV`], and cleanup ends only processes
+    /// carrying it. A shim refuses an intent without one.
+    #[serde(default)]
+    pub run_token: String,
     /// The channel the shim serves. Hellos from other channels are refused.
     pub channel: String,
     /// Program and arguments. The program is run as given, without a shell.
@@ -87,6 +95,11 @@ pub struct ChildInfo {
     pub start_us: u64,
     #[serde(default)]
     pub run_id: String,
+    /// [`Intent::run_token`]. Empty in a record without one: then only the
+    /// identity-checked group is ended, never processes found by
+    /// environment.
+    #[serde(default)]
+    pub run_token: String,
 }
 
 /// How the child ended, written after its output is spooled.
@@ -150,6 +163,16 @@ impl InRecord {
             | InRecord::Failed { req_id, .. } => req_id,
         }
     }
+}
+
+/// A new [`Intent::run_token`]: 128 random bits in hex.
+pub fn new_run_token() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    // SAFETY: `bytes` is valid for its length, which getentropy allows.
+    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Exclusive `flock` on `shim.lock`. A running shim holds it for its whole
