@@ -1,0 +1,16 @@
+{
+  "ItemStarted": {
+    "id": "tool:toolu_11",
+    "kind": {
+      "ToolCall": {
+        "tool": "WebFetch"
+      }
+    },
+    "scope": {
+      "Agent": {
+        "task": "task_7"
+      }
+    },
+    "parent": "tool:toolu_02"
+  }
+}

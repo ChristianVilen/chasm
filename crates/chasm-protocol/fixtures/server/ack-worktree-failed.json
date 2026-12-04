@@ -1,0 +1,18 @@
+{
+  "Ack": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "result": {
+      "Rejected": {
+        "reason": {
+          "WorktreeFailed": {
+            "stage": "Hook",
+            "message": "post_create hook exited with status 1",
+            "exit_code": 1,
+            "output": "$ pnpm install\nERR_PNPM_NO_LOCKFILE\n",
+            "truncated": false
+          }
+        }
+      }
+    }
+  }
+}

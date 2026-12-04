@@ -1,0 +1,9 @@
+{
+  "RunEnded": {
+    "outcome": {
+      "Interrupted": {
+        "reason": "ShimCrash"
+      }
+    }
+  }
+}

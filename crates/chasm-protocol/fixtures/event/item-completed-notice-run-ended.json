@@ -1,0 +1,25 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "notice:2:life:0",
+      "scope": {
+        "Main": {}
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "Notice": {
+          "notice": {
+            "RunEnded": {
+              "outcome": {
+                "Interrupted": {
+                  "reason": "HostRestart"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

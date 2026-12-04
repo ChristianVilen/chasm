@@ -1,0 +1,20 @@
+{
+  "RequestOpened": {
+    "id": {
+      "run": 1,
+      "provider": "x-3"
+    },
+    "req": {
+      "Unsupported": {
+        "subtype": "mcp_oauth",
+        "raw": {
+          "type": "control_request",
+          "request_id": "x-3",
+          "request": {
+            "subtype": "mcp_oauth"
+          }
+        }
+      }
+    }
+  }
+}

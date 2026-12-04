@@ -1,0 +1,11 @@
+{
+  "ItemStarted": {
+    "id": "tool:toolu_02",
+    "kind": {
+      "Subagent": {}
+    },
+    "scope": {
+      "Main": {}
+    }
+  }
+}

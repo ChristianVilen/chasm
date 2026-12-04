@@ -1,0 +1,11 @@
+{
+  "Act": {
+    "action_id": "01JEB6QA00000000000000000A",
+    "action": {
+      "Resend": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "intent_id": "dispatch:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:y"
+      }
+    }
+  }
+}

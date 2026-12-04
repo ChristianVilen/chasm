@@ -1,0 +1,191 @@
+//! Commands and their results.
+
+use chasm_model::{RequestId, RunSeq, SessionId, TaskId, TurnId};
+use serde::{Deserialize, Serialize};
+
+use crate::index::ProjectId;
+
+/// A draft's revision; compare-and-set on it guards against overwriting a
+/// newer draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct DraftRev(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SendMode {
+    /// Runs after the current turn ends.
+    Queue,
+    /// Goes into the running turn.
+    Steer,
+}
+
+/// A command. Each names its exact target, and chasmd checks its
+/// preconditions in the same transaction that stores its receipt.
+///
+/// A receipt's payload hash covers the action as decoded and encoded again
+/// by the receiving chasmd, so fields it doesn't know and key order never
+/// make a retry look like another payload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Action {
+    /// Allocates a session; its first run launches on its first `Send`.
+    NewSession {
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
+    },
+    /// Queues or steers a prompt and clears the draft at
+    /// `consumes_draft_rev`, if given, only when it is still current.
+    Send {
+        session: SessionId,
+        text: String,
+        mode: SendMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        consumes_draft_rev: Option<DraftRev>,
+    },
+    Approve {
+        session: SessionId,
+        request: RequestId,
+    },
+    Deny {
+        session: SessionId,
+        request: RequestId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    Answer {
+        session: SessionId,
+        request: RequestId,
+        answers: Vec<QuestionAnswer>,
+    },
+    /// Interrupts `turn` if it is still the current turn.
+    Interrupt { session: SessionId, turn: TurnId },
+    StopTask {
+        session: SessionId,
+        run: RunSeq,
+        task: TaskId,
+    },
+    /// Replaces the draft if its revision is still `base_rev`.
+    SetDraft {
+        session: SessionId,
+        text: String,
+        base_rev: DraftRev,
+    },
+    /// Marks the session seen up to `turn`; marks only move forward.
+    MarkSeen { session: SessionId, turn: TurnId },
+    /// Sends an uncertain or failed prompt's text again as a new prompt,
+    /// retiring `intent_id`.
+    Resend {
+        session: SessionId,
+        intent_id: String,
+    },
+    /// Retires an uncertain or failed prompt without sending it.
+    Discard {
+        session: SessionId,
+        intent_id: String,
+    },
+    /// Creates a worktree with workmux, optionally starting an agent in it.
+    CreateWorktree {
+        project: ProjectId,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+    },
+}
+
+/// The answer to one question of a `Question` request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub question: String,
+    /// Chosen option labels.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// Free text instead of, or beside, the options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ActResult {
+    Done {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        created: Option<Created>,
+        /// The draft's revision after a `SetDraft` or a draft-consuming
+        /// `Send`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft_rev: Option<DraftRev>,
+    },
+    Rejected {
+        reason: Rejection,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Created {
+    Session {
+        session: SessionId,
+    },
+    Worktree {
+        path: String,
+        /// The session started in it, if one was asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rejection {
+    /// chasmd is still recovering; retry after `DaemonReady`. Not stored as
+    /// the action's receipt.
+    NotReady {},
+    /// The action ID was used before with another payload.
+    PayloadMismatch {},
+    /// The target doesn't exist.
+    NotFound {},
+    AlreadyResolved {},
+    /// The request's run ended.
+    Expired {},
+    NotCurrentTurn {},
+    TaskNotRunning {},
+    /// The draft moved on; this is the current one.
+    DraftConflict {
+        current: crate::live::Draft,
+    },
+    /// The request is one chasm doesn't understand: only `Deny` and
+    /// `Interrupt` apply.
+    UnsupportedRequest {},
+    /// chasmd doesn't implement this action.
+    Unsupported {},
+    WorktreeFailed(WorktreeFailure),
+    Internal {
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeFailure {
+    pub stage: WorktreeStage,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Output of the failing command or hook, bounded in size.
+    #[serde(default)]
+    pub output: String,
+    /// `output` was cut short.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorktreeStage {
+    /// workmux didn't start.
+    Spawn,
+    /// Creating the branch or worktree failed.
+    Create,
+    /// A `post_create` hook failed.
+    Hook,
+    Timeout,
+    /// workmux's output wasn't understood.
+    Parse,
+}

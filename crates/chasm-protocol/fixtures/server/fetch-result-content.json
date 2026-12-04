@@ -1,0 +1,14 @@
+{
+  "FetchResult": {
+    "req": 9,
+    "body": {
+      "Ok": {
+        "ItemContent": {
+          "text": "…more output…",
+          "offset": 65536,
+          "total": 120000
+        }
+      }
+    }
+  }
+}

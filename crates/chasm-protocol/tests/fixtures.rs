@@ -1,0 +1,660 @@
+//! Wire fixtures: every file under `fixtures/` decodes through a real frame,
+//! re-encodes to the same JSON, and together the files cover every variant
+//! of the message enums.
+//!
+//! The fixtures are reviewed wire data, written by hand: a change that
+//! alters the encoding of an existing message fails here.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chasm_model::{ActionId, CanonicalEvent, ItemBody, ItemId, ItemKind, Request};
+use chasm_protocol::wire::{self, Error};
+use chasm_protocol::{
+    ActResult, Action, AttentionLevel, ClientKind, ClientMsg, Created, DaemonPhase, FetchBody,
+    FetchError, FetchReq, Key, Op, OutboxStatus, Refusal, Rejection, ResetReason, Row, SendMode,
+    ServerMsg, SessionStatus, Topic, TopicSnapshot, WorktreeStage, model,
+};
+use chasm_shim_protocol::framing::{read_frame, write_frame};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+fn fixture_dir(kind: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(kind)
+}
+
+fn fixtures(kind: &str) -> Vec<(String, String)> {
+    let mut files: Vec<_> = fs::read_dir(fixture_dir(kind))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no {kind} fixtures");
+    files
+        .into_iter()
+        .map(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            (name, fs::read_to_string(&p).unwrap())
+        })
+        .collect()
+}
+
+fn frame(payload: &[u8]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, payload).unwrap();
+    buf
+}
+
+/// Decodes `text` from a frame, re-encodes it, and checks the JSON is
+/// unchanged and decodes to the same value.
+fn round_trip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(
+    name: &str,
+    text: &str,
+) -> T {
+    let stream = frame(text.as_bytes());
+    let mut r = stream.as_slice();
+    let msg: T = wire::read(&mut r)
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+        .unwrap();
+    assert!(
+        wire::read::<T>(&mut r).unwrap().is_none(),
+        "{name}: clean EOF"
+    );
+
+    let encoded = wire::encode(&msg).unwrap();
+    let payload = read_frame(&mut encoded.as_slice()).unwrap().unwrap();
+    let original: Value = serde_json::from_str(text).unwrap();
+    let again: Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(again, original, "{name}: re-encoding changed the JSON");
+    assert_eq!(wire::decode::<T>(&payload).unwrap(), msg, "{name}");
+    msg
+}
+
+#[test]
+fn client_fixtures_round_trip() {
+    for (name, text) in fixtures("client") {
+        round_trip::<ClientMsg>(&name, &text);
+    }
+}
+
+#[test]
+fn server_fixtures_round_trip() {
+    for (name, text) in fixtures("server") {
+        round_trip::<ServerMsg>(&name, &text);
+    }
+}
+
+#[test]
+fn event_fixtures_round_trip() {
+    for (name, text) in fixtures("event") {
+        round_trip::<CanonicalEvent>(&name, &text);
+    }
+}
+
+/// Every variant name of `T`, read from its derived `Deserialize`.
+fn variants<T: DeserializeOwned>() -> &'static [&'static str] {
+    use serde::de::{self, Visitor};
+    use std::fmt;
+
+    #[derive(Debug)]
+    struct Found(&'static [&'static str]);
+    impl fmt::Display for Found {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{:?}", self.0)
+        }
+    }
+    impl std::error::Error for Found {}
+    impl de::Error for Found {
+        fn custom<M: fmt::Display>(msg: M) -> Self {
+            panic!("not an enum: {msg}")
+        }
+    }
+
+    struct Probe;
+    impl<'de> de::Deserializer<'de> for Probe {
+        type Error = Found;
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Found> {
+            panic!("not an enum")
+        }
+        fn deserialize_enum<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            variants: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Found> {
+            Err(Found(variants))
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map struct identifier ignored_any
+        }
+    }
+
+    match T::deserialize(Probe) {
+        Err(Found(v)) => v,
+        Ok(_) => unreachable!(),
+    }
+}
+
+/// Records every enum variant a value serializes, as `(enum, variant)`.
+mod record {
+    use std::collections::BTreeSet;
+    use std::fmt;
+
+    use serde::Serialize;
+    use serde::ser;
+
+    pub type Seen = BTreeSet<(&'static str, &'static str)>;
+
+    #[derive(Debug)]
+    pub struct Never;
+    impl fmt::Display for Never {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("recording failed")
+        }
+    }
+    impl std::error::Error for Never {}
+    impl ser::Error for Never {
+        fn custom<T: fmt::Display>(msg: T) -> Self {
+            panic!("{msg}")
+        }
+    }
+
+    pub struct Rec<'a>(pub &'a mut Seen);
+
+    type R = Result<(), Never>;
+
+    macro_rules! scalars {
+        ($($f:ident: $t:ty),*) => { $(fn $f(self, _: $t) -> R { Ok(()) })* };
+    }
+
+    impl<'a, 'b> ser::Serializer for &'b mut Rec<'a> {
+        type Ok = ();
+        type Error = Never;
+        type SerializeSeq = Self;
+        type SerializeTuple = Self;
+        type SerializeTupleStruct = Self;
+        type SerializeTupleVariant = Self;
+        type SerializeMap = Self;
+        type SerializeStruct = Self;
+        type SerializeStructVariant = Self;
+
+        scalars!(serialize_bool: bool, serialize_i8: i8, serialize_i16: i16,
+            serialize_i32: i32, serialize_i64: i64, serialize_u8: u8,
+            serialize_u16: u16, serialize_u32: u32, serialize_u64: u64,
+            serialize_f32: f32, serialize_f64: f64, serialize_char: char,
+            serialize_str: &str, serialize_bytes: &[u8],
+            serialize_unit_struct: &'static str);
+
+        fn serialize_none(self) -> R {
+            Ok(())
+        }
+        fn serialize_unit(self) -> R {
+            Ok(())
+        }
+        fn serialize_some<T: ?Sized + Serialize>(self, v: &T) -> R {
+            v.serialize(self)
+        }
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(self, _: &'static str, v: &T) -> R {
+            v.serialize(self)
+        }
+        fn serialize_unit_variant(self, name: &'static str, _: u32, var: &'static str) -> R {
+            self.0.insert((name, var));
+            Ok(())
+        }
+        fn serialize_newtype_variant<T: ?Sized + Serialize>(
+            self,
+            name: &'static str,
+            _: u32,
+            var: &'static str,
+            v: &T,
+        ) -> R {
+            self.0.insert((name, var));
+            v.serialize(self)
+        }
+        fn serialize_tuple_variant(
+            self,
+            name: &'static str,
+            _: u32,
+            var: &'static str,
+            _: usize,
+        ) -> Result<Self, Never> {
+            self.0.insert((name, var));
+            Ok(self)
+        }
+        fn serialize_struct_variant(
+            self,
+            name: &'static str,
+            _: u32,
+            var: &'static str,
+            _: usize,
+        ) -> Result<Self, Never> {
+            self.0.insert((name, var));
+            Ok(self)
+        }
+        fn serialize_seq(self, _: Option<usize>) -> Result<Self, Never> {
+            Ok(self)
+        }
+        fn serialize_tuple(self, _: usize) -> Result<Self, Never> {
+            Ok(self)
+        }
+        fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self, Never> {
+            Ok(self)
+        }
+        fn serialize_map(self, _: Option<usize>) -> Result<Self, Never> {
+            Ok(self)
+        }
+        fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self, Never> {
+            Ok(self)
+        }
+    }
+
+    macro_rules! compound {
+        ($($tr:ident :: $f:ident ($($k:ident),*)),*) => {$(
+            impl ser::$tr for &mut Rec<'_> {
+                type Ok = ();
+                type Error = Never;
+                fn $f<T: ?Sized + Serialize>(&mut self, $($k: &'static str,)* v: &T) -> R {
+                    $(let _ = $k;)*
+                    v.serialize(&mut **self)
+                }
+                fn end(self) -> R {
+                    Ok(())
+                }
+            }
+        )*};
+    }
+    compound!(
+        SerializeSeq::serialize_element(),
+        SerializeTuple::serialize_element(),
+        SerializeTupleStruct::serialize_field(),
+        SerializeTupleVariant::serialize_field(),
+        SerializeStruct::serialize_field(key),
+        SerializeStructVariant::serialize_field(key)
+    );
+
+    impl ser::SerializeMap for &mut Rec<'_> {
+        type Ok = ();
+        type Error = Never;
+        fn serialize_key<T: ?Sized + Serialize>(&mut self, k: &T) -> R {
+            k.serialize(&mut **self)
+        }
+        fn serialize_value<T: ?Sized + Serialize>(&mut self, v: &T) -> R {
+            v.serialize(&mut **self)
+        }
+        fn end(self) -> R {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn fixtures_cover_every_variant() {
+    let mut seen = record::Seen::new();
+    let mut rec = record::Rec(&mut seen);
+    for (name, text) in fixtures("client") {
+        round_trip::<ClientMsg>(&name, &text)
+            .serialize(&mut rec)
+            .unwrap();
+    }
+    for (name, text) in fixtures("server") {
+        round_trip::<ServerMsg>(&name, &text)
+            .serialize(&mut rec)
+            .unwrap();
+    }
+    for (name, text) in fixtures("event") {
+        round_trip::<CanonicalEvent>(&name, &text)
+            .serialize(&mut rec)
+            .unwrap();
+    }
+
+    let enums: BTreeMap<&str, &[&str]> = BTreeMap::from([
+        ("ClientMsg", variants::<ClientMsg>()),
+        ("ServerMsg", variants::<ServerMsg>()),
+        ("Topic", variants::<Topic>()),
+        ("TopicSnapshot", variants::<TopicSnapshot>()),
+        ("Op", variants::<Op>()),
+        ("Row", variants::<Row>()),
+        ("Key", variants::<Key>()),
+        ("Action", variants::<Action>()),
+        ("ActResult", variants::<ActResult>()),
+        ("Rejection", variants::<Rejection>()),
+        ("FetchReq", variants::<FetchReq>()),
+        ("FetchBody", variants::<FetchBody>()),
+        ("CanonicalEvent", variants::<CanonicalEvent>()),
+        ("ItemBody", variants::<ItemBody>()),
+        ("ItemKind", variants::<ItemKind>()),
+        ("Request", variants::<Request>()),
+        ("Refusal", variants::<Refusal>()),
+        ("ResetReason", variants::<ResetReason>()),
+        ("Created", variants::<Created>()),
+        ("FetchError", variants::<FetchError>()),
+        ("SessionStatus", variants::<SessionStatus>()),
+        ("DaemonPhase", variants::<DaemonPhase>()),
+        ("WorktreeStage", variants::<WorktreeStage>()),
+        ("OutboxStatus", variants::<OutboxStatus>()),
+        ("AttentionLevel", variants::<AttentionLevel>()),
+        ("TurnCause", variants::<model::TurnCause>()),
+        ("Resolution", variants::<model::Resolution>()),
+        ("RunOutcome", variants::<model::RunOutcome>()),
+        ("TurnOutcome", variants::<model::TurnOutcome>()),
+        ("Notice", variants::<model::Notice>()),
+        ("ToolKind", variants::<model::ToolKind>()),
+        ("ToolOutcome", variants::<model::ToolOutcome>()),
+        ("SpoolFile", variants::<model::SpoolFile>()),
+        ("TaskKind", variants::<model::TaskKind>()),
+        ("TaskStatus", variants::<model::TaskStatus>()),
+        ("TodoStatus", variants::<model::TodoStatus>()),
+        ("RunState", variants::<model::RunState>()),
+        ("TurnState", variants::<model::TurnState>()),
+        ("Delta", variants::<model::Delta>()),
+        ("ScopeId", variants::<model::ScopeId>()),
+        ("InterruptReason", variants::<model::InterruptReason>()),
+        ("ItemStatus", variants::<model::ItemStatus>()),
+        ("ClientKind", variants::<ClientKind>()),
+        ("SendMode", variants::<SendMode>()),
+        ("Result", &["Ok", "Err"][..]),
+    ]);
+    let unlisted: Vec<_> = seen
+        .iter()
+        .filter(|(e, _)| !enums.contains_key(e))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "enums missing from this list: {unlisted:?}"
+    );
+    let missing: Vec<_> = enums
+        .iter()
+        .flat_map(|(e, vs)| vs.iter().map(move |v| (*e, *v)))
+        .filter(|ev| !seen.contains(ev))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "variants without a fixture: {missing:?}"
+    );
+}
+
+/// The fixtures' user item is the one the `Send` in `act-send-queue` makes.
+#[test]
+fn user_item_matches_its_send_action() {
+    let ClientMsg::Act { action_id, .. } =
+        round_trip::<ClientMsg>("act-send-queue", &read("client", "act-send-queue"))
+    else {
+        panic!()
+    };
+    let ServerMsg::Snapshot {
+        body: TopicSnapshot::Timeline { rows, .. },
+        ..
+    } = round_trip::<ServerMsg>("snapshot-timeline", &read("server", "snapshot-timeline"))
+    else {
+        panic!()
+    };
+    let row = &rows[0];
+    assert_eq!(row.item.id, ItemId::for_action(action_id));
+    let ItemBody::UserMessage { action, .. } = &row.item.body else {
+        panic!()
+    };
+    assert_eq!(*action, Some(action_id));
+}
+
+fn read(kind: &str, name: &str) -> String {
+    fs::read_to_string(fixture_dir(kind).join(format!("{name}.json"))).unwrap()
+}
+
+fn value(kind: &str, name: &str) -> Value {
+    serde_json::from_str(&read(kind, name)).unwrap()
+}
+
+fn decode_value<T: DeserializeOwned>(v: &Value) -> Result<T, Error> {
+    wire::read::<T>(&mut frame(&serde_json::to_vec(v).unwrap()).as_slice()).map(Option::unwrap)
+}
+
+#[test]
+fn unknown_fields_are_ignored() {
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("server", "welcome", &["Welcome"]),
+        (
+            "server",
+            "snapshot-timeline",
+            &["Snapshot", "body", "Timeline", "rows", "0", "item"],
+        ),
+        (
+            "server",
+            "snapshot-live-blocking-request",
+            &["Snapshot", "body", "Live", "live", "state"],
+        ),
+        (
+            "server",
+            "delta-index",
+            &["Delta", "ops", "0", "Upsert", "Session"],
+        ),
+        (
+            "server",
+            "ack-draft-conflict",
+            &["Ack", "result", "Rejected", "reason", "DraftConflict"],
+        ),
+        ("client", "act-send-queue", &["Act", "action", "Send"]),
+        ("client", "hello", &["Hello"]),
+        (
+            "event",
+            "run-ended-exited",
+            &["RunEnded", "outcome", "Exited"],
+        ),
+    ];
+    for (kind, name, path) in cases {
+        let original = value(kind, name);
+        let mut extended = original.clone();
+        let mut target = &mut extended;
+        for step in *path {
+            target = match step.parse::<usize>() {
+                Ok(i) => &mut target[i],
+                Err(_) => &mut target[*step],
+            };
+        }
+        target
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("{name}: {path:?} is not an object"))
+            .insert(
+                "added_later".into(),
+                serde_json::json!({"nested": [1, "x"]}),
+            );
+
+        let check = |v: &Value| match *kind {
+            "client" => serde_json::to_value(decode_value::<ClientMsg>(v).unwrap()).unwrap(),
+            "server" => serde_json::to_value(decode_value::<ServerMsg>(v).unwrap()).unwrap(),
+            _ => serde_json::to_value(decode_value::<CanonicalEvent>(v).unwrap()).unwrap(),
+        };
+        assert_ne!(extended, original, "{name}");
+        assert_eq!(
+            check(&extended),
+            original,
+            "{name}: unknown field not ignored"
+        );
+    }
+}
+
+#[test]
+fn defaulted_fields_may_be_absent() {
+    // An older peer's encoding, without the optional and defaulted fields.
+    let mut v = value("server", "snapshot-index");
+    let rows = v["Snapshot"]["body"]["Index"]["rows"]
+        .as_array_mut()
+        .unwrap();
+    for row in rows.iter_mut() {
+        let (_, record) = row.as_object_mut().unwrap().iter_mut().next().unwrap();
+        let record = record.as_object_mut().unwrap();
+        for field in [
+            "unseen",
+            "queued",
+            "draft_preview",
+            "title",
+            "attention",
+            "open_request",
+            "main",
+            "locked",
+            "prunable",
+            "branch",
+            "head",
+        ] {
+            record.remove(field);
+        }
+    }
+    let ServerMsg::Snapshot {
+        body: TopicSnapshot::Index { rows },
+        ..
+    } = decode_value::<ServerMsg>(&v).unwrap()
+    else {
+        panic!()
+    };
+    let Some(Row::Session(s)) = rows.iter().find(|r| matches!(r, Row::Session(_))) else {
+        panic!()
+    };
+    assert!(!s.unseen && s.queued == 0 && s.title.is_none());
+
+    let mut live = value("server", "snapshot-live-new-session");
+    let snap = &mut live["Snapshot"]["body"]["Live"]["live"];
+    for field in ["queued", "outbox"] {
+        snap.as_object_mut().unwrap().remove(field);
+    }
+    *snap.get_mut("state").unwrap() = serde_json::json!({});
+    decode_value::<ServerMsg>(&live).unwrap();
+}
+
+#[test]
+fn unknown_variants_fail_without_breaking_the_stream() {
+    let renamed = |kind: &str, name: &str, path: &[&str], from: &str| {
+        let mut v = value(kind, name);
+        let mut target = &mut v;
+        for step in path {
+            target = match step.parse::<usize>() {
+                Ok(i) => &mut target[i],
+                Err(_) => &mut target[*step],
+            };
+        }
+        match target {
+            Value::Object(o) => {
+                let inner = o
+                    .remove(from)
+                    .unwrap_or_else(|| panic!("{name}: no {from}"));
+                o.insert("AddedLater".into(), inner);
+            }
+            Value::String(s) => {
+                assert_eq!(s, from, "{name}");
+                *s = "AddedLater".into();
+            }
+            _ => panic!("{name}: {path:?}"),
+        }
+        v
+    };
+    let client = [
+        renamed("client", "hello", &[], "Hello"),
+        renamed("client", "act-approve", &["Act", "action"], "Approve"),
+        renamed(
+            "client",
+            "act-send-queue",
+            &["Act", "action", "Send", "mode"],
+            "Queue",
+        ),
+        renamed(
+            "client",
+            "subscribe-index",
+            &["Subscribe", "topic"],
+            "Index",
+        ),
+    ];
+    let server = [
+        renamed("server", "daemon-ready", &[], "DaemonReady"),
+        // An unknown op between known ones fails the whole delta.
+        renamed(
+            "server",
+            "delta-partial-item",
+            &["Delta", "ops", "1"],
+            "Append",
+        ),
+        renamed(
+            "server",
+            "delta-index",
+            &["Delta", "ops", "0", "Upsert"],
+            "Session",
+        ),
+        renamed("server", "ack-done", &["Ack", "result"], "Done"),
+        renamed(
+            "server",
+            "snapshot-timeline",
+            &["Snapshot", "body", "Timeline", "rows", "0", "item", "body"],
+            "UserMessage",
+        ),
+    ];
+    let event = [renamed("event", "usage", &[], "Usage")];
+
+    fn check<T: DeserializeOwned + std::fmt::Debug>(bad: &Value, next: &str) {
+        let mut stream = frame(&serde_json::to_vec(bad).unwrap());
+        stream.extend(frame(next.as_bytes()));
+        let mut r = stream.as_slice();
+        let err = wire::read::<T>(&mut r).unwrap_err();
+        assert!(matches!(err, Error::Decode(_)), "{bad}: {err}");
+        assert!(!err.is_fatal());
+        assert!(wire::read::<T>(&mut r).unwrap().is_some(), "next frame");
+    }
+    for bad in &client {
+        check::<ClientMsg>(bad, &read("client", "hello"));
+    }
+    for bad in &server {
+        check::<ServerMsg>(bad, &read("server", "daemon-ready"));
+    }
+    for bad in &event {
+        check::<CanonicalEvent>(bad, &read("event", "usage"));
+    }
+}
+
+#[test]
+fn action_ids_must_be_canonical() {
+    let mut v = value("client", "act-approve");
+    let id = v["Act"]["action_id"].as_str().unwrap().to_lowercase();
+    v["Act"]["action_id"] = id.into();
+    assert!(matches!(
+        decode_value::<ClientMsg>(&v),
+        Err(Error::Decode(_))
+    ));
+    let _: ActionId = "01JEB6Q9X1Y2Z3A4B5C6D7E8F9".parse().unwrap();
+}
+
+#[test]
+fn routing_survives_an_unknown_body() {
+    let mut act = value("client", "act-approve");
+    let action = act["Act"]["action"].as_object_mut().unwrap();
+    let inner = action.remove("Approve").unwrap();
+    action.insert("AddedLater".into(), inner);
+    let payload = serde_json::to_vec(&act).unwrap();
+    assert!(wire::decode::<ClientMsg>(&payload).is_err());
+    assert_eq!(
+        wire::routing(&payload),
+        Some(wire::Routing::Act {
+            action_id: "01JEB6Q9X1Y2Z3A4B5C6D7E8F9".parse().unwrap()
+        })
+    );
+
+    let mut delta = value("server", "delta-partial-item");
+    let op = delta["Delta"]["ops"][1].as_object_mut().unwrap();
+    let inner = op.remove("Append").unwrap();
+    op.insert("AddedLater".into(), inner);
+    let stream = frame(&serde_json::to_vec(&delta).unwrap());
+    let payload = wire::read_payload(&mut stream.as_slice()).unwrap().unwrap();
+    assert!(wire::decode::<ServerMsg>(&payload).is_err());
+    assert_eq!(
+        wire::routing(&payload),
+        Some(wire::Routing::Delta {
+            sub: chasm_protocol::SubId(3)
+        })
+    );
+    assert_eq!(
+        wire::routing(read("server", "daemon-ready").as_bytes()),
+        None
+    );
+}

@@ -1,0 +1,83 @@
+{
+  "Delta": {
+    "sub": 1,
+    "seq": 3,
+    "ops": [
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm__worktrees/contracts",
+            "project": "p-chasm",
+            "title": "Contracts phase",
+            "status": {
+              "Blocked": {}
+            },
+            "attention": {
+              "level": "NeedsInput",
+              "cause_id": "req:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:perm-1"
+            },
+            "unseen": true,
+            "queued": 1,
+            "open_request": "Bash: cargo test -p chasm-protocol",
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Project": {
+            "id": "p-chasm",
+            "name": "chasm",
+            "root": "/Users/me/code/chasm",
+            "common_git_dir": "/Users/me/code/chasm/.git"
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Worktree": {
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm__worktrees/with space",
+            "head": "2303b1b0",
+            "main": false,
+            "locked": true,
+            "prunable": false
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Daemon": {
+            "phase": {
+              "ShuttingDown": {}
+            }
+          }
+        }
+      },
+      {
+        "Remove": {
+          "Worktree": {
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm__worktrees/with space"
+          }
+        }
+      },
+      {
+        "Remove": {
+          "Session": {
+            "id": "01JEB6R2A1B2C3D4E5F6G7H8J9"
+          }
+        }
+      },
+      {
+        "Remove": {
+          "Project": {
+            "id": "p-old"
+          }
+        }
+      }
+    ]
+  }
+}

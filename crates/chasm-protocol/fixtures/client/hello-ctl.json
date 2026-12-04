@@ -1,0 +1,10 @@
+{
+  "Hello": {
+    "protocol_min": 1,
+    "protocol_max": 1,
+    "channel": "stable",
+    "client": "Ctl",
+    "build_id": "b3f1c2",
+    "build_seq": 7
+  }
+}

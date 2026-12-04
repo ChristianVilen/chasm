@@ -1,0 +1,10 @@
+{
+  "ItemDelta": {
+    "id": "tool:toolu_11",
+    "delta": {
+      "ToolInput": {
+        "partial_json": "{\"url\":\"https://"
+      }
+    }
+  }
+}

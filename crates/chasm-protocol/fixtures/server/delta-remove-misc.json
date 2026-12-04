@@ -1,0 +1,25 @@
+{
+  "Delta": {
+    "sub": 2,
+    "seq": 3,
+    "ops": [
+      {
+        "Remove": {
+          "Live": {}
+        }
+      },
+      {
+        "Remove": {
+          "Daemon": {}
+        }
+      },
+      {
+        "Remove": {
+          "Item": {
+            "id": "raw:1:out:91000"
+          }
+        }
+      }
+    ]
+  }
+}

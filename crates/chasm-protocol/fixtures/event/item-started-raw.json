@@ -1,0 +1,11 @@
+{
+  "ItemStarted": {
+    "id": "raw:1:out:91000",
+    "kind": {
+      "Raw": {}
+    },
+    "scope": {
+      "Main": {}
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "RateLimit": {
+    "limit": {
+      "status": "allowed_warning",
+      "resets_at_ms": 1764860000000
+    }
+  }
+}

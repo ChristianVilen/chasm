@@ -1,0 +1,61 @@
+//! The `Live` topic: a session's state beside its transcript.
+
+use chasm_model::{ActionId, LiveState};
+use serde::{Deserialize, Serialize};
+
+use crate::action::{DraftRev, SendMode};
+
+/// [`LiveState`] from the evidence, plus chasmd's durable state for the
+/// session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiveSnapshot {
+    pub state: LiveState,
+    pub draft: Draft,
+    /// Prompts waiting for the turn to end, oldest first.
+    #[serde(default)]
+    pub queued: Vec<QueuedPrompt>,
+    /// Writes to the agent and their delivery state.
+    #[serde(default)]
+    pub outbox: Vec<OutboxRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    pub rev: DraftRev,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedPrompt {
+    /// The `Send` that queued it.
+    pub action: ActionId,
+    pub text: String,
+    pub mode: SendMode,
+    pub queued_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxRow {
+    pub intent_id: String,
+    pub kind: String,
+    pub status: OutboxStatus,
+    pub created_ms: i64,
+    /// A prompt's text, so an uncertain prompt can be shown and resent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The action that caused the write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionId>,
+}
+
+/// Delivery state of a write, as chasmd's outbox records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutboxStatus {
+    Pending,
+    Written,
+    /// It may or may not have reached the agent; the UI offers Resend.
+    Uncertain,
+    Failed,
+    /// Its run ended before it was written.
+    Unsent,
+}

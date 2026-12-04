@@ -1,0 +1,12 @@
+{
+  "FetchResult": {
+    "req": 12,
+    "body": {
+      "Err": {
+        "Internal": {
+          "message": "archive unreadable"
+        }
+      }
+    }
+  }
+}

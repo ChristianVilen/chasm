@@ -1,0 +1,37 @@
+{
+  "FetchResult": {
+    "req": 10,
+    "body": {
+      "Ok": {
+        "Peek": {
+          "rows": [
+            {
+              "pos": 1001,
+              "rev": {
+                "epoch": 4,
+                "n": 2
+              },
+              "item": {
+                "id": "msg:msg_01:0",
+                "scope": {
+                  "Main": {}
+                },
+                "turn": {
+                  "run": 1,
+                  "n": 3
+                },
+                "status": "Complete",
+                "at_ms": 1764850050000,
+                "body": {
+                  "Reasoning": {
+                    "text": "The user wants tests run."
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

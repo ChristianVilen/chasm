@@ -1,0 +1,15 @@
+{
+  "Raw": {
+    "at": {
+      "run": 1,
+      "file": {
+        "Sidecar": {
+          "task": "task_7"
+        }
+      },
+      "offset": 0,
+      "len": 8
+    },
+    "json": {}
+  }
+}

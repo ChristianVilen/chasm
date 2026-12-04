@@ -1,0 +1,38 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "req:1:perm-0",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 3
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "Request": {
+          "id": {
+            "run": 1,
+            "provider": "perm-0"
+          },
+          "req": {
+            "Approval": {
+              "tool": "Edit",
+              "input": {
+                "file_path": "/a"
+              }
+            }
+          },
+          "resolution": {
+            "Denied": {
+              "action": "01JEB6QA00000000000000000A",
+              "message": "not now"
+            }
+          }
+        }
+      }
+    }
+  }
+}

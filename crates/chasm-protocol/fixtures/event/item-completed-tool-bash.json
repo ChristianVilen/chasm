@@ -1,0 +1,32 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "tool:toolu_20",
+      "scope": {
+        "Agent": {
+          "task": "task_7"
+        }
+      },
+      "parent": "tool:toolu_02",
+      "turn": {
+        "run": 1,
+        "n": 3
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "ToolCall": {
+          "tool": "Bash",
+          "name": "Bash",
+          "input": {
+            "n": 0
+          },
+          "result": {
+            "outcome": "Success",
+            "preview": "{}"
+          }
+        }
+      }
+    }
+  }
+}

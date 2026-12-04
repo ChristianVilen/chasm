@@ -1,0 +1,402 @@
+{
+  "Snapshot": {
+    "sub": 3,
+    "seq": 0,
+    "body": {
+      "Timeline": {
+        "rows": [
+          {
+            "pos": 1000,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "user:0193966b-a7a1-f0be-3511-65619a7721e9",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850049500,
+              "body": {
+                "UserMessage": {
+                  "text": "run the tests ✓",
+                  "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9"
+                }
+              }
+            }
+          },
+          {
+            "pos": 1001,
+            "rev": {
+              "epoch": 4,
+              "n": 2
+            },
+            "item": {
+              "id": "msg:msg_01:0",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "Reasoning": {
+                  "text": "The user wants tests run."
+                }
+              }
+            }
+          },
+          {
+            "pos": 1002,
+            "rev": {
+              "epoch": 4,
+              "n": 3
+            },
+            "item": {
+              "id": "tool:toolu_01",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "ToolCall": {
+                  "tool": "Bash",
+                  "name": "Bash",
+                  "input": {
+                    "command": "cargo test"
+                  },
+                  "result": {
+                    "outcome": "Success",
+                    "preview": "test result: ok. 3 passed",
+                    "full": {
+                      "run": 1,
+                      "file": "Out",
+                      "offset": 40960,
+                      "len": 120000
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "pos": 1003,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "tool:toolu_02",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "Subagent": {
+                  "task": "task_7",
+                  "description": "explore the repo",
+                  "prompt": "Find the framing code",
+                  "result": {
+                    "outcome": "Success",
+                    "preview": "framing.rs"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "pos": 1004,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "tool:toolu_03",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "TodoList": {
+                  "todos": [
+                    {
+                      "content": "write fixtures",
+                      "status": "Completed"
+                    },
+                    {
+                      "content": "run checks",
+                      "status": "InProgress",
+                      "active_form": "Running checks"
+                    },
+                    {
+                      "content": "commit",
+                      "status": "Pending"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "pos": 1005,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "tool:toolu_04",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "Plan": {
+                  "markdown": "1. Types\n2. Fixtures"
+                }
+              }
+            }
+          },
+          {
+            "pos": 1006,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "notice:1:out:90000",
+              "scope": {
+                "Main": {}
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "Notice": {
+                  "notice": {
+                    "Compacted": {
+                      "pre_tokens": 180000,
+                      "post_tokens": 20000
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "pos": 1007,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "raw:1:out:91000",
+              "scope": {
+                "Main": {}
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "Raw": {
+                  "at": {
+                    "run": 1,
+                    "file": "Out",
+                    "offset": 91000,
+                    "len": 64
+                  },
+                  "preview": "{\"type\":\"brand_new_frame\"}"
+                }
+              }
+            }
+          },
+          {
+            "pos": 1010,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "req:1:perm-0",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "Request": {
+                  "id": {
+                    "run": 1,
+                    "provider": "perm-0"
+                  },
+                  "req": {
+                    "Approval": {
+                      "tool": "Edit",
+                      "input": {
+                        "file_path": "/a"
+                      }
+                    }
+                  },
+                  "resolution": {
+                    "Denied": {
+                      "action": "01JEB6QA00000000000000000A",
+                      "message": "not now"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "pos": 1011,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "req:1:perm-1",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "Request": {
+                  "id": {
+                    "run": 1,
+                    "provider": "perm-1"
+                  },
+                  "req": {
+                    "Approval": {
+                      "tool": "Bash",
+                      "input": {
+                        "command": "cargo test -p chasm-protocol",
+                        "description": "Run tests"
+                      },
+                      "item": "tool:toolu_01"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "pos": 1012,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "tool:toolu_06",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "Subagent": {
+                  "description": "denied subagent",
+                  "prompt": "p"
+                }
+              }
+            }
+          },
+          {
+            "pos": 1008,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "tool:toolu_05",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "ToolCall": {
+                  "tool": "Read",
+                  "name": "Read",
+                  "input": {
+                    "file_path": "/a"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "pos": 1009,
+            "rev": {
+              "epoch": 4,
+              "n": 5
+            },
+            "item": {
+              "id": "msg:msg_02:0",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Streaming",
+              "at_ms": 1764850050000,
+              "body": {
+                "AssistantText": {
+                  "text": "All 3 tests pass. Next I'll h"
+                }
+              }
+            }
+          }
+        ],
+        "len": 1010,
+        "older": {
+          "epoch": 4,
+          "before": 1000
+        }
+      }
+    }
+  }
+}

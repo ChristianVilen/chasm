@@ -1,0 +1,12 @@
+{
+  "Refused": {
+    "reason": {
+      "Protocol": {
+        "min": 2,
+        "max": 3,
+        "build_id": "9c0ffee",
+        "build_seq": 1764990000
+      }
+    }
+  }
+}

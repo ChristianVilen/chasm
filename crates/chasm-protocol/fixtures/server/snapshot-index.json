@@ -1,0 +1,137 @@
+{
+  "Snapshot": {
+    "sub": 1,
+    "seq": 0,
+    "body": {
+      "Index": {
+        "rows": [
+          {
+            "Daemon": {
+              "phase": {
+                "Ready": {}
+              }
+            }
+          },
+          {
+            "Project": {
+              "id": "p-chasm",
+              "name": "chasm",
+              "root": "/Users/me/code/chasm",
+              "common_git_dir": "/Users/me/code/chasm/.git"
+            }
+          },
+          {
+            "Worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm",
+              "branch": "main",
+              "head": "177e110a",
+              "main": true,
+              "locked": false,
+              "prunable": false
+            }
+          },
+          {
+            "Worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/with space",
+              "head": "2303b1b0",
+              "main": false,
+              "locked": true,
+              "prunable": false
+            }
+          },
+          {
+            "Session": {
+              "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+              "cwd": "/Users/me/code/chasm__worktrees/contracts",
+              "project": "p-chasm",
+              "title": "Contracts phase",
+              "status": {
+                "Blocked": {}
+              },
+              "attention": {
+                "level": "NeedsInput",
+                "cause_id": "req:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:perm-1"
+              },
+              "unseen": true,
+              "queued": 1,
+              "open_request": "Bash: cargo test -p chasm-protocol",
+              "created_ms": 1764840000000,
+              "last_activity_ms": 1764850100000
+            }
+          },
+          {
+            "Session": {
+              "id": "01JEB6R2A1B2C3D4E5F6G7H8J9",
+              "cwd": "/Users/me/code/chasm",
+              "project": "p-chasm",
+              "status": {
+                "New": {}
+              },
+              "unseen": false,
+              "draft_preview": "look at the flaky test",
+              "queued": 0,
+              "created_ms": 1764850000000,
+              "last_activity_ms": 1764850000000
+            }
+          },
+          {
+            "Session": {
+              "id": "01JEB6S0000000000000000001",
+              "cwd": "/tmp/x",
+              "status": {
+                "Idle": {}
+              },
+              "unseen": false,
+              "queued": 0,
+              "created_ms": 1,
+              "last_activity_ms": 2
+            }
+          },
+          {
+            "Session": {
+              "id": "01JEB6S0000000000000000002",
+              "cwd": "/tmp/x",
+              "status": {
+                "Working": {}
+              },
+              "unseen": false,
+              "queued": 0,
+              "created_ms": 1,
+              "last_activity_ms": 2
+            }
+          },
+          {
+            "Session": {
+              "id": "01JEB6S0000000000000000003",
+              "cwd": "/tmp/x",
+              "status": {
+                "Ended": {}
+              },
+              "unseen": false,
+              "queued": 0,
+              "created_ms": 1,
+              "last_activity_ms": 2
+            }
+          },
+          {
+            "Session": {
+              "id": "01JEB6S0000000000000000004",
+              "cwd": "/tmp/x",
+              "status": {
+                "Failed": {
+                  "message": "claude exited with status 1"
+                }
+              },
+              "unseen": false,
+              "queued": 0,
+              "created_ms": 1,
+              "last_activity_ms": 2
+            }
+          }
+        ]
+      }
+    }
+  }
+}

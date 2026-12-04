@@ -1,0 +1,146 @@
+//! Subscriptions, their snapshots and the ops that update them.
+
+use chasm_model::{Item, ItemId, ScopeId, SessionId};
+use serde::{Deserialize, Serialize};
+
+use crate::index::{DaemonRow, ProjectId, ProjectRow, SessionSummary, WorktreeRow};
+use crate::live::LiveSnapshot;
+
+/// A subscription, chosen by the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SubId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Topic {
+    /// Sessions, projects, worktrees and the daemon phase. Rows never change
+    /// while an agent streams.
+    Index {},
+    /// One session's [`LiveSnapshot`].
+    Live { session: SessionId },
+    /// The last `tail` items of one scope of a session, then its changes.
+    Timeline {
+        session: SessionId,
+        scope: ScopeId,
+        tail: u32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum TopicSnapshot {
+    /// The topic's state is still being built, for example while chasmd
+    /// recovers; a further snapshot follows.
+    Building {
+        done: u64,
+        total: u64,
+    },
+    Index {
+        rows: Vec<Row>,
+    },
+    Live {
+        live: Box<LiveSnapshot>,
+    },
+    /// The newest rows of the scope, oldest first.
+    Timeline {
+        rows: Vec<TimelineRow>,
+        /// Items in the scope, shown or not.
+        len: u64,
+        /// The cursor for the page before `rows`; `None` if they start the
+        /// scope.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older: Option<PageCursor>,
+    },
+}
+
+/// A change to a subscription's state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Op {
+    /// Inserts the row, or replaces the row with the same [`Key`].
+    Upsert(Box<Row>),
+    /// Appends `text` to the text of a streaming assistant text or reasoning
+    /// item; nothing else is appended to (a tool call's input arrives whole,
+    /// by `Upsert`). `base_len` is the length of that text before the append,
+    /// in UTF-8 bytes; a mismatch is a bug and the client resubscribes. `rev`
+    /// is the item's revision after it.
+    Append {
+        id: ItemId,
+        rev: ItemRev,
+        base_len: u32,
+        text: String,
+    },
+    Remove(Key),
+    /// The timeline scope now holds `len` items.
+    Len {
+        len: u64,
+    },
+}
+
+/// A whole published record. Each topic holds rows of some of these kinds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Row {
+    Session(SessionSummary),
+    Project(ProjectRow),
+    Worktree(WorktreeRow),
+    Daemon(DaemonRow),
+    /// A `Live` topic's single row.
+    Live(Box<LiveSnapshot>),
+    Item(TimelineRow),
+}
+
+impl Row {
+    pub fn key(&self) -> Key {
+        match self {
+            Row::Session(s) => Key::Session { id: s.id },
+            Row::Project(p) => Key::Project { id: p.id.clone() },
+            Row::Worktree(w) => Key::Worktree {
+                project: w.project.clone(),
+                path: w.path.clone(),
+            },
+            Row::Daemon(_) => Key::Daemon {},
+            Row::Live(_) => Key::Live {},
+            Row::Item(i) => Key::Item {
+                id: i.item.id.clone(),
+            },
+        }
+    }
+}
+
+/// Identifies a row within its topic.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Key {
+    Session { id: SessionId },
+    Project { id: ProjectId },
+    Worktree { project: ProjectId, path: String },
+    Daemon {},
+    Live {},
+    Item { id: ItemId },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimelineRow {
+    pub pos: TimelinePos,
+    pub rev: ItemRev,
+    pub item: Item,
+}
+
+/// An item's place in its scope: increasing in timeline order, fixed for the
+/// item while the projection epoch holds. Not dense.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TimelinePos(pub u64);
+
+/// An item's revision: `n` grows with every change to the item within
+/// projection epoch `epoch`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ItemRev {
+    pub epoch: u64,
+    pub n: u64,
+}
+
+/// Where the next older page starts: rows strictly before `before`.
+/// Clients pass it back unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PageCursor {
+    pub epoch: u64,
+    pub before: TimelinePos,
+}

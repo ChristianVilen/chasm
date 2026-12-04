@@ -1,0 +1,11 @@
+{
+  "TaskUpdated": {
+    "task": {
+      "id": "task_7",
+      "kind": "Subagent",
+      "description": "explore the repo",
+      "status": "Completed",
+      "item": "tool:toolu_02"
+    }
+  }
+}

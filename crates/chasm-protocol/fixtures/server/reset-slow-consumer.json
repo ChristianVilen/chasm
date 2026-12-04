@@ -1,0 +1,8 @@
+{
+  "Reset": {
+    "sub": 3,
+    "reason": {
+      "SlowConsumer": {}
+    }
+  }
+}

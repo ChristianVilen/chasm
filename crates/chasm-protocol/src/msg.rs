@@ -1,0 +1,169 @@
+//! Top-level messages.
+
+use chasm_model::{ActionId, InstanceId, SessionId};
+use serde::{Deserialize, Serialize};
+
+use crate::action::{ActResult, Action};
+use crate::fetch::{FetchBody, FetchError, FetchReq};
+use crate::index::DaemonPhase;
+use crate::topic::{Op, PageCursor, SubId, TimelineRow, Topic, TopicSnapshot};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ClientMsg {
+    /// The first message on a connection.
+    Hello {
+        protocol_min: u16,
+        protocol_max: u16,
+        channel: String,
+        client: ClientKind,
+        build_id: String,
+        /// Release ordinal of the build; its compile time in dev builds.
+        build_seq: u64,
+    },
+    /// `sub` is chosen by the client and unique on its connection.
+    Subscribe {
+        sub: SubId,
+        topic: Topic,
+    },
+    Unsubscribe {
+        sub: SubId,
+    },
+    /// Asks for the page before `cursor`, answered in-stream with
+    /// [`ServerMsg::PageAdded`].
+    LoadOlder {
+        sub: SubId,
+        cursor: PageCursor,
+    },
+    Fetch {
+        req: FetchId,
+        what: FetchReq,
+    },
+    Act {
+        action_id: ActionId,
+        action: Action,
+    },
+    /// Asks chasmd to exit so a newer build can replace it. Refused when
+    /// `build_seq` is older than chasmd's own.
+    ShutdownForUpgrade {
+        build_seq: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClientKind {
+    /// The GPUI app; one per channel.
+    App,
+    /// `chasm ctl`, which acts and fetches but needn't subscribe.
+    Ctl,
+}
+
+/// Correlates a [`ClientMsg::Fetch`] with its [`ServerMsg::FetchResult`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FetchId(pub u32);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ServerMsg {
+    /// Accepts a `Hello`.
+    Welcome {
+        /// The protocol both sides speak: the highest in both ranges.
+        protocol: u16,
+        instance: InstanceId,
+        build_id: String,
+        build_seq: u64,
+        /// Changes when cached projections are rebuilt; the client then drops
+        /// every item-derived cache.
+        projection_epoch: u64,
+        phase: DaemonPhase,
+    },
+    /// Refuses a `Hello` or a `ShutdownForUpgrade`. After refusing a
+    /// `Hello`, chasmd accepts only `ShutdownForUpgrade` on the connection,
+    /// then closes it.
+    Refused {
+        reason: Refusal,
+    },
+    /// A subscription's whole state. Follows `Subscribe` and every `Reset`.
+    Snapshot {
+        sub: SubId,
+        seq: u64,
+        body: TopicSnapshot,
+    },
+    Delta {
+        sub: SubId,
+        seq: u64,
+        ops: Vec<Op>,
+    },
+    /// Rows older than everything the subscription has shown, oldest first.
+    PageAdded {
+        sub: SubId,
+        seq: u64,
+        rows: Vec<TimelineRow>,
+        /// The cursor for the next older page; `None` at the start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        older: Option<PageCursor>,
+    },
+    /// The subscription's state is discarded; a `Snapshot` follows.
+    Reset {
+        sub: SubId,
+        reason: ResetReason,
+    },
+    FetchResult {
+        req: FetchId,
+        body: Result<FetchBody, FetchError>,
+    },
+    /// The outcome of an action, sent after the ops it caused.
+    Ack {
+        action_id: ActionId,
+        result: ActResult,
+    },
+    /// An attention cause appeared. An edge event: never in a snapshot.
+    AttentionRaised {
+        /// Stable for the cause, so the client posts it once.
+        cause_id: String,
+        session: SessionId,
+        level: AttentionLevel,
+        at_ms: i64,
+    },
+    /// Recovery finished; chasmd accepts actions.
+    DaemonReady {},
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Refusal {
+    /// No protocol in common; chasmd speaks `min..=max`. Its build tells the
+    /// client whether to replace chasmd or to restart itself.
+    Protocol {
+        min: u16,
+        max: u16,
+        build_id: String,
+        build_seq: u64,
+    },
+    /// The requester's build is older than chasmd's.
+    OlderBuild { build_seq: u64 },
+    /// The hello names another channel.
+    WrongChannel { channel: String },
+    /// Another app holds this channel's UI lock.
+    UiLocked {},
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResetReason {
+    /// Too many bytes queued for the subscription.
+    SlowConsumer {},
+    /// Projections were rebuilt.
+    EpochChanged {},
+    /// A `LoadOlder` cursor is from another epoch.
+    StaleCursor {},
+    Bug {
+        detail: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AttentionLevel {
+    /// A turn finished.
+    Done,
+    /// The agent waits on the user: a request or a question.
+    NeedsInput,
+    Error,
+}

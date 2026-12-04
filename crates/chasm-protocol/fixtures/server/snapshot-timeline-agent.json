@@ -1,0 +1,44 @@
+{
+  "Snapshot": {
+    "sub": 4,
+    "seq": 0,
+    "body": {
+      "Timeline": {
+        "rows": [
+          {
+            "pos": 5,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "tool:toolu_10",
+              "scope": {
+                "Agent": {
+                  "task": "task_7"
+                }
+              },
+              "parent": "tool:toolu_02",
+              "status": "Interrupted",
+              "at_ms": 1764850050000,
+              "body": {
+                "ToolCall": {
+                  "tool": "Grep",
+                  "name": "Grep",
+                  "input": {
+                    "pattern": "read_frame"
+                  },
+                  "result": {
+                    "outcome": "Interrupted",
+                    "preview": ""
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "len": 1
+      }
+    }
+  }
+}

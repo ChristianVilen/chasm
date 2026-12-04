@@ -1,0 +1,184 @@
+{
+  "Snapshot": {
+    "sub": 2,
+    "seq": 0,
+    "body": {
+      "Live": {
+        "live": {
+          "state": {
+            "run": {
+              "Running": {
+                "run": 1
+              }
+            },
+            "last_turn": {
+              "run": 1,
+              "n": 3
+            },
+            "turn": {
+              "Running": {
+                "turn": {
+                  "run": 1,
+                  "n": 3
+                },
+                "cause": {
+                  "Prompt": {
+                    "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9"
+                  }
+                },
+                "since_ms": 1764850050000
+              }
+            },
+            "provider_session": "891de892-ff69-4ae5-b30f-ce26e342ad11",
+            "open_requests": [
+              {
+                "id": {
+                  "run": 1,
+                  "provider": "perm-1"
+                },
+                "req": {
+                  "Approval": {
+                    "tool": "Bash",
+                    "input": {
+                      "command": "cargo test -p chasm-protocol",
+                      "description": "Run tests"
+                    },
+                    "item": "tool:toolu_01"
+                  }
+                },
+                "opened_ms": 1764850090000
+              },
+              {
+                "id": {
+                  "run": 1,
+                  "provider": "q-2"
+                },
+                "req": {
+                  "Question": {
+                    "questions": [
+                      {
+                        "question": "Which database?",
+                        "header": "DB",
+                        "options": [
+                          {
+                            "label": "SQLite",
+                            "description": "embedded"
+                          },
+                          {
+                            "label": "Postgres"
+                          }
+                        ],
+                        "multi_select": false
+                      }
+                    ]
+                  }
+                },
+                "opened_ms": 1764850091000
+              },
+              {
+                "id": {
+                  "run": 1,
+                  "provider": "x-3"
+                },
+                "req": {
+                  "Unsupported": {
+                    "subtype": "mcp_oauth",
+                    "raw": {
+                      "type": "control_request",
+                      "request_id": "x-3",
+                      "request": {
+                        "subtype": "mcp_oauth"
+                      }
+                    }
+                  }
+                },
+                "opened_ms": 1764850092000
+              }
+            ],
+            "tasks": [
+              {
+                "id": "task_7",
+                "kind": "Subagent",
+                "description": "explore the repo",
+                "status": "Running",
+                "item": "tool:toolu_02"
+              },
+              {
+                "id": "bash_3",
+                "kind": "Bash",
+                "description": "npm run dev",
+                "status": "Stopped"
+              },
+              {
+                "id": "t_9",
+                "kind": "Other",
+                "description": "monitor",
+                "status": "Failed"
+              }
+            ],
+            "usage": {
+              "input_tokens": 1200,
+              "output_tokens": 340,
+              "cache_read_tokens": 50000,
+              "cache_creation_tokens": 800,
+              "context_window": 200000,
+              "cost_usd": 0.0425
+            },
+            "rate_limit": {
+              "status": "allowed",
+              "resets_at_ms": 1764860000000
+            }
+          },
+          "draft": {
+            "rev": 12,
+            "text": ""
+          },
+          "queued": [
+            {
+              "action": "01JEB6QA00000000000000000A",
+              "text": "then update the docs",
+              "mode": "Queue",
+              "queued_ms": 1764850095000
+            }
+          ],
+          "outbox": [
+            {
+              "intent_id": "dispatch:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+              "kind": "prompt",
+              "status": "Written",
+              "created_ms": 1764850049000,
+              "text": "run the tests ✓",
+              "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9"
+            },
+            {
+              "intent_id": "approve:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:perm-0",
+              "kind": "approval",
+              "status": "Uncertain",
+              "created_ms": 1764850080000
+            },
+            {
+              "intent_id": "dispatch:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:x",
+              "kind": "prompt",
+              "status": "Pending",
+              "created_ms": 1
+            },
+            {
+              "intent_id": "dispatch:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:y",
+              "kind": "prompt",
+              "status": "Failed",
+              "created_ms": 2,
+              "text": "retry me",
+              "action": "01JEB6QA00000000000000000A"
+            },
+            {
+              "intent_id": "dispatch:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:z",
+              "kind": "prompt",
+              "status": "Unsent",
+              "created_ms": 3
+            }
+          ]
+        }
+      }
+    }
+  }
+}

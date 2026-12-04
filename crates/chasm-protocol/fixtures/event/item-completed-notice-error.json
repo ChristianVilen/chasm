@@ -1,0 +1,21 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "notice:2:err:0",
+      "scope": {
+        "Main": {}
+      },
+      "status": "Interrupted",
+      "at_ms": 1764850050000,
+      "body": {
+        "Notice": {
+          "notice": {
+            "Error": {
+              "message": "API error 529"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "tool:toolu_27",
+      "scope": {
+        "Agent": {
+          "task": "task_7"
+        }
+      },
+      "parent": "tool:toolu_02",
+      "turn": {
+        "run": 1,
+        "n": 3
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "ToolCall": {
+          "tool": "WebSearch",
+          "name": "WebSearch",
+          "input": {
+            "n": 7
+          },
+          "result": {
+            "outcome": "Success",
+            "preview": "{}"
+          }
+        }
+      }
+    }
+  }
+}

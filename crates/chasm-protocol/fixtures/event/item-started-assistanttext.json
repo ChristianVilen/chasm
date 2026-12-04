@@ -1,0 +1,11 @@
+{
+  "ItemStarted": {
+    "id": "msg:msg_04:1",
+    "kind": {
+      "AssistantText": {}
+    },
+    "scope": {
+      "Main": {}
+    }
+  }
+}

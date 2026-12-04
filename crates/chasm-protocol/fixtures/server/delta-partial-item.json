@@ -1,0 +1,52 @@
+{
+  "Delta": {
+    "sub": 3,
+    "seq": 7,
+    "ops": [
+      {
+        "Upsert": {
+          "Item": {
+            "pos": 1010,
+            "rev": {
+              "epoch": 4,
+              "n": 1
+            },
+            "item": {
+              "id": "msg:msg_03:0",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Streaming",
+              "at_ms": 1764850050000,
+              "body": {
+                "AssistantText": {
+                  "text": "héllo"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "Append": {
+          "id": "msg:msg_03:0",
+          "rev": {
+            "epoch": 4,
+            "n": 2
+          },
+          "base_len": 6,
+          "text": " wörld ✓"
+        }
+      },
+      {
+        "Len": {
+          "len": 1011
+        }
+      }
+    ]
+  }
+}

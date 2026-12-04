@@ -1,0 +1,41 @@
+{
+  "Delta": {
+    "sub": 2,
+    "seq": 2,
+    "ops": [
+      {
+        "Upsert": {
+          "Live": {
+            "state": {
+              "run": {
+                "Ended": {
+                  "run": 2,
+                  "outcome": {
+                    "Exited": {
+                      "status": 0
+                    }
+                  }
+                }
+              },
+              "last_turn": {
+                "run": 2,
+                "n": 4
+              },
+              "turn": {
+                "Idle": {}
+              },
+              "open_requests": [],
+              "tasks": []
+            },
+            "draft": {
+              "rev": 3,
+              "text": "next"
+            },
+            "queued": [],
+            "outbox": []
+          }
+        }
+      }
+    ]
+  }
+}

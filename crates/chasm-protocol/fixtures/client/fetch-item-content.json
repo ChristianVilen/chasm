@@ -1,0 +1,13 @@
+{
+  "Fetch": {
+    "req": 9,
+    "what": {
+      "ItemContent": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "item": "tool:toolu_01",
+        "offset": 65536,
+        "max": 65536
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "RequestOpened": {
+    "id": {
+      "run": 1,
+      "provider": "perm-1"
+    },
+    "req": {
+      "Approval": {
+        "tool": "Bash",
+        "input": {
+          "command": "cargo test -p chasm-protocol",
+          "description": "Run tests"
+        },
+        "item": "tool:toolu_01"
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "ItemStarted": {
+    "id": "notice:1:out:90000",
+    "kind": {
+      "Notice": {}
+    },
+    "scope": {
+      "Main": {}
+    }
+  }
+}

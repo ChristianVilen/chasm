@@ -1,0 +1,44 @@
+{
+  "Delta": {
+    "sub": 3,
+    "seq": 8,
+    "ops": [
+      {
+        "Upsert": {
+          "Item": {
+            "pos": 1008,
+            "rev": {
+              "epoch": 4,
+              "n": 2
+            },
+            "item": {
+              "id": "tool:toolu_05",
+              "scope": {
+                "Main": {}
+              },
+              "turn": {
+                "run": 1,
+                "n": 3
+              },
+              "status": "Complete",
+              "at_ms": 1764850050000,
+              "body": {
+                "ToolCall": {
+                  "tool": "Read",
+                  "name": "Read",
+                  "input": {
+                    "file_path": "/a"
+                  },
+                  "result": {
+                    "outcome": "Error",
+                    "preview": "No such file"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

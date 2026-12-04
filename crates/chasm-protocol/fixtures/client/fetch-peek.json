@@ -1,0 +1,11 @@
+{
+  "Fetch": {
+    "req": 10,
+    "what": {
+      "Peek": {
+        "session": "01JEB6R2A1B2C3D4E5F6G7H8J9",
+        "tail": 5
+      }
+    }
+  }
+}

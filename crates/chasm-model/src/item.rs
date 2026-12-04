@@ -1,0 +1,195 @@
+//! Timeline items: what a session's transcript shows.
+
+use serde::{Deserialize, Serialize};
+
+use crate::event::{Request, Resolution};
+use crate::id::{ActionId, ItemId, RequestId, ScopeId, TaskId, TurnId};
+use crate::spool::SpoolPos;
+
+/// One row of a transcript. See the crate docs for item granularity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: ItemId,
+    pub scope: ScopeId,
+    /// The item this one belongs under, such as the subagent item of an
+    /// agent-scope item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ItemId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnId>,
+    pub status: ItemStatus,
+    /// When the item's first evidence was observed, in Unix milliseconds,
+    /// taken from `out.idx` or `in.log`, never from a clock.
+    pub at_ms: i64,
+    pub body: ItemBody,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ItemStatus {
+    /// Still receiving deltas. Held in memory, never written to the cache.
+    Streaming,
+    Complete,
+    /// Its run ended before the item completed.
+    Interrupted,
+}
+
+/// What an item is, without its content: announced by
+/// [`CanonicalEvent::ItemStarted`](crate::CanonicalEvent::ItemStarted).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ItemKind {
+    UserMessage {},
+    AssistantText {},
+    Reasoning {},
+    ToolCall { tool: ToolKind },
+    Subagent {},
+    TodoList {},
+    Plan {},
+    Request {},
+    Notice {},
+    Raw {},
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ItemBody {
+    UserMessage {
+        text: String,
+        /// The action that sent it, when chasm did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<ActionId>,
+    },
+    AssistantText {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    /// A tool call, and its result once it arrives.
+    ToolCall {
+        tool: ToolKind,
+        /// The provider's tool name.
+        name: String,
+        input: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<ToolResult>,
+    },
+    /// A subagent the agent started. Its own items are in
+    /// [`ScopeId::Agent`] with this item as their parent.
+    Subagent {
+        /// Known once the provider reports the task started.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<TaskId>,
+        description: String,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<ToolResult>,
+    },
+    TodoList {
+        todos: Vec<Todo>,
+    },
+    Plan {
+        markdown: String,
+    },
+    /// A blocking request and, once known, how it was resolved. Open
+    /// requests are also in [`LiveState`](crate::LiveState).
+    Request {
+        id: RequestId,
+        req: Request,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<Resolution>,
+    },
+    Notice {
+        notice: Notice,
+    },
+    /// A frame the mapper didn't recognize, shown as is.
+    Raw {
+        at: SpoolPos,
+        preview: String,
+    },
+}
+
+impl ItemBody {
+    pub fn kind(&self) -> ItemKind {
+        match self {
+            ItemBody::UserMessage { .. } => ItemKind::UserMessage {},
+            ItemBody::AssistantText { .. } => ItemKind::AssistantText {},
+            ItemBody::Reasoning { .. } => ItemKind::Reasoning {},
+            ItemBody::ToolCall { tool, .. } => ItemKind::ToolCall { tool: *tool },
+            ItemBody::Subagent { .. } => ItemKind::Subagent {},
+            ItemBody::TodoList { .. } => ItemKind::TodoList {},
+            ItemBody::Plan { .. } => ItemKind::Plan {},
+            ItemBody::Request { .. } => ItemKind::Request {},
+            ItemBody::Notice { .. } => ItemKind::Notice {},
+            ItemBody::Raw { .. } => ItemKind::Raw {},
+        }
+    }
+}
+
+/// Tool families the UI renders differently. Anything else is `Other`; the
+/// item's `name` keeps the provider's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ToolKind {
+    Bash,
+    Read,
+    Edit,
+    Write,
+    Glob,
+    Grep,
+    WebFetch,
+    WebSearch,
+    Mcp,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub outcome: ToolOutcome,
+    /// The start of the output, bounded in size.
+    pub preview: String,
+    /// The whole output, present when `preview` is cut short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full: Option<SpoolPos>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolOutcome {
+    Success,
+    Error,
+    /// The run ended before a result arrived. The tool may still have
+    /// finished outside chasm's view.
+    Interrupted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Todo {
+    pub content: String,
+    pub status: TodoStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_form: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Notice {
+    /// The agent compacted its context; token counts before and after.
+    Compacted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pre_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post_tokens: Option<u64>,
+    },
+    /// The user interrupted the turn.
+    Interrupted {},
+    /// A run ended; shown on the boundary to the next run.
+    RunEnded {
+        outcome: crate::event::RunOutcome,
+    },
+    Error {
+        message: String,
+    },
+}

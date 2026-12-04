@@ -1,0 +1,15 @@
+{
+  "Welcome": {
+    "protocol": 1,
+    "instance": "01JEB6PZZZZZZZZZZZZZZZZZZZ",
+    "build_id": "b3f1c2",
+    "build_seq": 1764800000,
+    "projection_epoch": 4,
+    "phase": {
+      "Recovering": {
+        "done": 2,
+        "total": 9
+      }
+    }
+  }
+}

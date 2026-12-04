@@ -1,0 +1,225 @@
+//! Canonical events: what the provider mapper emits and the reducer folds.
+
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use crate::Anchor;
+use crate::id::{ActionId, ItemId, RequestId, RunSeq, ScopeId, TaskId, TurnId};
+use crate::item::{Item, ItemKind, ToolResult};
+use crate::live::{RateLimitInfo, TaskState, UsageSnapshot};
+use crate::spool::SpoolPos;
+
+/// One fact about a session, in evidence order. The caller supplies each
+/// event's evidence position and time alongside it; the reducer keys items
+/// it creates itself, such as notices, by that position.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CanonicalEvent {
+    RunStarted {
+        run: RunSeq,
+        /// The provider's session ID from this run's init frame. The next
+        /// resume uses the latest one recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider_session: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resumed_from: Option<Anchor>,
+    },
+    TurnStarted {
+        turn: TurnId,
+        cause: TurnCause,
+    },
+    ItemStarted {
+        id: ItemId,
+        kind: ItemKind,
+        scope: ScopeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<ItemId>,
+    },
+    ItemDelta {
+        id: ItemId,
+        delta: Delta,
+    },
+    /// The item's authoritative state, replacing any delta state.
+    ItemCompleted {
+        item: Item,
+    },
+    /// A result for a completed tool call or subagent item, which the
+    /// reducer attaches to it.
+    ItemResult {
+        id: ItemId,
+        result: ToolResult,
+    },
+    RequestOpened {
+        id: RequestId,
+        req: Request,
+    },
+    RequestResolved {
+        id: RequestId,
+        how: Resolution,
+    },
+    TaskUpdated {
+        task: TaskState,
+    },
+    Usage {
+        usage: UsageSnapshot,
+    },
+    RateLimit {
+        limit: RateLimitInfo,
+    },
+    Compacted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pre_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        post_tokens: Option<u64>,
+    },
+    TurnEnded {
+        turn: TurnId,
+        outcome: TurnOutcome,
+    },
+    /// Every request still open resolves to [`Resolution::Expired`].
+    RunEnded {
+        outcome: RunOutcome,
+    },
+    /// A frame the mapper doesn't know, kept verbatim.
+    Raw {
+        at: SpoolPos,
+        json: RawJson,
+    },
+}
+
+/// Exact JSON text from the evidence. Compares by its text.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RawJson(pub Box<RawValue>);
+
+impl PartialEq for RawJson {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
+
+impl Eq for RawJson {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnCause {
+    /// A prompt, by the action that sent it when chasm did.
+    Prompt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<ActionId>,
+    },
+    /// A prompt sent into the running turn. Provisional until a real steer is
+    /// captured: it may turn out to join the running turn instead.
+    Steer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<ActionId>,
+    },
+    /// The agent continued on its own after a resume.
+    Resume {},
+    /// A background task finished and woke the agent.
+    Task { task: TaskId },
+}
+
+/// Text that extends a streaming item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Delta {
+    /// Extends the text of an assistant text or reasoning item.
+    Text { text: String },
+    /// Extends a tool call's input JSON, not yet parseable.
+    ToolInput { partial_json: String },
+}
+
+/// What a blocking request asks for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Request {
+    /// Permission to run a tool.
+    Approval {
+        tool: String,
+        input: serde_json::Value,
+        /// The tool call item it gates, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<ItemId>,
+    },
+    Question {
+        questions: Vec<Question>,
+    },
+    /// A request chasm doesn't understand. It can only be denied, or the turn
+    /// interrupted, so it never deadlocks a session silently.
+    Unsupported {
+        subtype: String,
+        raw: RawJson,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Resolution {
+    /// The tool was allowed. `action` is the chasm action that answered, when
+    /// one did.
+    Approved {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<ActionId>,
+    },
+    Denied {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<ActionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// A question was answered.
+    Answered {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<ActionId>,
+    },
+    /// The agent withdrew it.
+    Cancelled {},
+    /// Its run ended while it was open.
+    Expired {},
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnOutcome {
+    Completed {},
+    Interrupted {},
+    Error { message: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunOutcome {
+    /// The agent process exited, with a status or by a signal.
+    Exited {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
+    },
+    /// chasm lost the run without seeing it exit.
+    Interrupted {
+        reason: InterruptReason,
+    },
+    SpawnFailed {
+        message: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InterruptReason {
+    /// The machine restarted.
+    HostRestart,
+    /// The shim died; the agent died with it.
+    ShimCrash,
+}

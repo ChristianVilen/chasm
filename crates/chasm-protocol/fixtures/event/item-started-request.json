@@ -1,0 +1,11 @@
+{
+  "ItemStarted": {
+    "id": "req:1:perm-1",
+    "kind": {
+      "Request": {}
+    },
+    "scope": {
+      "Main": {}
+    }
+  }
+}

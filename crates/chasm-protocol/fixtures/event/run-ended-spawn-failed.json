@@ -1,0 +1,9 @@
+{
+  "RunEnded": {
+    "outcome": {
+      "SpawnFailed": {
+        "message": "claude: not found"
+      }
+    }
+  }
+}

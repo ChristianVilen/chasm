@@ -1,0 +1,9 @@
+{
+  "Refused": {
+    "reason": {
+      "WrongChannel": {
+        "channel": "stable"
+      }
+    }
+  }
+}
