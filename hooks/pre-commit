@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Formats staged files in the index only. Checks run with `just check`, so the
+# hook never stashes unstaged changes (the stash is shared across worktrees).
+set -euo pipefail
+command -v git-format-staged >/dev/null 2>&1 || {
+  echo 'error: git-format-staged is required for the pre-commit hook' >&2
+  echo 'install it or bypass with git commit --no-verify' >&2
+  exit 1
+}
+git-format-staged

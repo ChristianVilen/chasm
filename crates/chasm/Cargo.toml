@@ -1,0 +1,12 @@
+[package]
+name = "chasm"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+chasm-core = { path = "../chasm-core" }
+

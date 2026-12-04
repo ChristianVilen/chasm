@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Fails if any default workspace member depends on a gpui crate, directly or
+# transitively, on any target, through normal, build or dev dependencies, or
+# if a workspace member other than the GPUI crates below is left out of
+# default-members (and so out of `just check`). Extra arguments go to cargo
+# (e.g. --locked, --manifest-path).
+set -euo pipefail
+
+gpui_crates=(chasm-app)
+
+roots() { cargo tree "$@" --depth 0 --prefix none --format '{p}' --color never | awk 'NF { print $1 }' | sort -u; }
+
+missing="$(comm -23 <(roots "$@" --workspace) <(roots "$@") | grep -vxF -f <(printf '%s\n' "${gpui_crates[@]}") || true)"
+if [[ -n "$missing" ]]; then
+  echo 'error: workspace members missing from default-members:' >&2
+  while IFS= read -r name; do echo "  $name" >&2; done <<<"$missing"
+  echo 'add them to default-members, or to gpui_crates in this script' >&2
+  exit 1
+fi
+
+# With no package selection, cargo tree starts from the default members.
+tree="$(cargo tree "$@" --target all --all-features --edges normal,build,dev \
+  --prefix none --format '{p}' --color never)"
+
+if hits="$(grep -E '^gpui([_-][a-z0-9_-]+)? v' <<<"$tree" | sort -u)"; then
+  echo 'error: default workspace members must not depend on gpui:' >&2
+  while IFS= read -r hit; do echo "  $hit" >&2; done <<<"$hits"
+  echo 'move GPUI code to a crate outside default-members' >&2
+  exit 1
+fi

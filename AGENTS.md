@@ -1,0 +1,34 @@
+# Validation
+
+CPU is shared between parallel agents and gpui builds are slow. Unless
+explicitly asked:
+
+- Never run workspace-wide (`--workspace`) cargo commands, release builds, or
+  anything that builds `chasm-app` (`just check-app`, `just dev-app`,
+  `cargo build -p chasm-app`) unless the change touches `crates/chasm-app`.
+- `just check` is the phase gate. It covers the default members only and
+  never builds gpui; it also fails if a default member gains a gpui
+  dependency or a non-GPUI crate is missing from `default-members`
+  (`scripts/check-no-gpui`). Keep GPUI code in crates outside
+  `default-members` and list them in that script.
+- While iterating, run only tests covering the changed code, scoped to a
+  package and target with `-j 2`: `cargo test -j 2 -p chasm-core --lib`, or
+  `--test <name>` for an integration test. A bare name filter still builds
+  every test target.
+- Clippy and tests use their own target directories (`target/clippy`,
+  `target/test`); pass the same `--target-dir` when running them by hand so
+  they reuse `just check`'s builds.
+- After changing scripts or hooks, run `just shellcheck`.
+- Skip tests for trivial edits with no logic change.
+- Don't rerun after commit, rebase or merge unless relevant code changed; read
+  the saved log in `target/check-logs` after a failure instead of rerunning.
+- Report what ran and what was deferred.
+
+# Workflow
+
+- Don't run `cargo fmt` manually; the pre-commit hook formats staged Rust.
+- Install the hooks once per clone with `just install-hooks`.
+- Debug builds run on the `dev-<checkout>` channel, named after the directory
+  the workspace was built from; set `CHASM_CHANNEL` to override it
+  (`just dev-app` ignores it).
+  `chasm ctl channel` prints the resolved channel and its directories.
