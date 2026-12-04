@@ -1,4 +1,4 @@
-//! The files of one agent session directory, shared by the shim that writes
+//! The files of one session directory, shared by the shim that writes
 //! them and the recovery code that reads them after the shim is gone.
 //!
 //! | File | Written by | Content |
@@ -11,6 +11,9 @@
 //! | `in.log` | shim | Framed [`InRecord`]s, one per state of each `Write` |
 //! | `exit.json` | shim | [`ExitInfo`], once the child has exited |
 //! | `shim.log` | shim | The shim's own diagnostics |
+//!
+//! A PTY session has only `shim.lock`, `intent.json`, `child.json`,
+//! `exit.json` and `shim.log`: its output lives in the shim's terminal.
 //!
 //! JSON files are replaced whole by write-then-rename. `out.idx` and `in.log`
 //! use the checksummed frames of [`chasm_shim_protocol::framing`] with a CBOR
@@ -61,6 +64,10 @@ pub struct Intent {
     /// Variables added to the environment the shim inherited.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// PTY: the terminal's `(cols, rows)` until a client resizes it; 80x24
+    /// if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<(u16, u16)>,
 }
 
 /// The spawned child, written once it is running.
@@ -85,7 +92,8 @@ pub struct ChildInfo {
 pub struct ExitInfo {
     pub status: Option<i32>,
     pub signal: Option<i32>,
-    /// Length of `out.bin`: the end of the child's stdout.
+    /// Length of `out.bin`: the end of the child's stdout. For a PTY, the
+    /// number of bytes read from it.
     pub final_offset: u64,
 }
 

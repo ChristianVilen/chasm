@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     };
     let result = match mode.to_str() {
         Some("--agent") => chasm_shim::agent::run(Path::new(dir)),
-        Some("--pty") => Err("--pty is not implemented".to_owned()),
+        Some("--pty") => chasm_shim::pty::run(Path::new(dir)),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

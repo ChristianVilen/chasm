@@ -181,8 +181,8 @@ pub enum Event {
         req_id: u128,
         state: WriteState,
     },
-    /// PTY: rendered terminal state.
-    Frame(Frame),
+    /// PTY: rendered terminal state. Boxed: far larger than other events.
+    Frame(Box<Frame>),
     /// PTY: answer to [`Request::GetRows`]. Lines before `evicted_before`
     /// are gone from scrollback.
     Rows {
@@ -255,6 +255,8 @@ pub enum WriteState {
 pub struct Frame {
     /// Bumps on attach and on every full resync.
     pub stream_gen: u64,
+    /// Counts the frames sent on this connection; a delta follows the frame
+    /// whose `rev` is one less. See [`crate::Screen`].
     pub rev: u64,
     /// `true`: replace the client's whole state.
     pub full: bool,
@@ -262,12 +264,20 @@ pub struct Frame {
     pub size: (u16, u16),
     pub cursor: Cursor,
     pub alt_screen: bool,
+    /// Scrollback rows above the viewport, available through `GetRows`.
     pub history_len: u64,
     /// Changed viewport rows, by zero-based row index.
     pub rows: Vec<(u16, Row)>,
-    /// Changed palette entries.
+    /// Palette entries the program changed from the theme: on a full frame
+    /// all of them, on a delta those changed since. An entry going back to
+    /// the theme's color comes as a full frame.
     pub palette: Option<Vec<(u8, Rgb)>>,
     pub title: Option<String>,
+    /// Absolute line number of the oldest scrollback row, so viewport row
+    /// `r` is line `history_start + history_len + r`. Lines numbered below
+    /// it are gone.
+    #[serde(default)]
+    pub history_start: u64,
 }
 
 /// Zero-based viewport cursor position and appearance.

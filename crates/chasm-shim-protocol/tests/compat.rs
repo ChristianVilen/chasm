@@ -97,7 +97,7 @@ fn add_field_to_cells(v: &mut Value) {
 
 #[test]
 fn older_peer_ignores_added_field_nested_in_frame() {
-    let frame = Event::Frame(Frame {
+    let frame = Event::Frame(Box::new(Frame {
         stream_gen: 1,
         rev: 1,
         full: true,
@@ -110,6 +110,7 @@ fn older_peer_ignores_added_field_nested_in_frame() {
         },
         alt_screen: false,
         history_len: 0,
+        history_start: 0,
         rows: vec![(
             0,
             Row {
@@ -127,7 +128,7 @@ fn older_peer_ignores_added_field_nested_in_frame() {
         )],
         palette: None,
         title: None,
-    });
+    }));
 
     let mut value = Value::serialized(&frame).unwrap();
     let before = value.clone();

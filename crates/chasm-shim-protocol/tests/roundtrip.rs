@@ -132,6 +132,7 @@ fn events() -> Vec<Event> {
         },
         alt_screen: true,
         history_len: 10_000,
+        history_start: 42,
         rows: rows()
             .into_iter()
             .enumerate()
@@ -177,8 +178,8 @@ fn events() -> Vec<Event> {
             req_id: 2,
             state: WriteState::Failed,
         },
-        Event::Frame(frame.clone()),
-        Event::Frame(Frame {
+        Event::Frame(Box::new(frame.clone())),
+        Event::Frame(Box::new(Frame {
             full: false,
             rows: vec![],
             palette: None,
@@ -189,7 +190,7 @@ fn events() -> Vec<Event> {
                 ..frame.cursor
             },
             ..frame
-        }),
+        })),
         Event::Rows {
             from_abs_line: 7,
             evicted_before: 3,

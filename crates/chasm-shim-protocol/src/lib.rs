@@ -27,9 +27,11 @@
 
 pub mod framing;
 mod messages;
+mod screen;
 
 pub use framing::{Error, MAX_FRAME_LEN, decode_msg, encode_msg, read_msg, write_msg};
 pub use messages::*;
+pub use screen::{OutOfSync, Screen};
 
 /// Version of this protocol, exchanged in `Hello` and `HelloAck`.
 pub const PROTOCOL: u16 = 1;

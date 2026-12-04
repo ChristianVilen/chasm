@@ -1,0 +1,635 @@
+//! The PTY shim's terminal: a headless `alacritty_terminal::Term` plus what
+//! the shim adds around it. No I/O, so tests drive it directly.
+//!
+//! - Queries (DSR, DA, kitty flags, OSC 4/10/11/12 colors, text area size)
+//!   are answered here: the shim is the only terminal its program has.
+//! - Bell, OSC 52 clipboard stores and OSC 9/777 notifications become live
+//!   [`Effect`]s; title, OSC 7 cwd and OSC 133 command ends become [`Meta`].
+//!   A side parser sees the OSCs `Term` ignores.
+//! - Scrollback lines get absolute numbers that never repeat, counting the
+//!   lines evicted or cleared from history, so `GetRows` can say which lines
+//!   are gone.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
+use alacritty_terminal::vte::ansi::{self, Processor};
+use alacritty_terminal::vte::{self, Params, Perform};
+use chasm_shim_protocol::{Effect, Meta, Rgb};
+
+/// Scrollback lines kept for the primary screen.
+pub const HISTORY: usize = 10_000;
+/// Output is fed to the terminal in slices this long, so history can't
+/// outgrow the slack above [`HISTORY`] between two counts: every scrolled
+/// line takes at least one byte, and a CSI scrolls at most a screen.
+const SLICE: usize = 512;
+
+/// The colors a client paints with, used to answer color queries the
+/// program hasn't overridden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theme {
+    pub fg: Rgb,
+    pub bg: Rgb,
+    pub cursor: Rgb,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        let rgb = |r, g, b| Rgb { r, g, b };
+        Self {
+            fg: rgb(0xd4, 0xd4, 0xd4),
+            bg: rgb(0x1e, 0x1e, 0x1e),
+            cursor: rgb(0xd4, 0xd4, 0xd4),
+        }
+    }
+}
+
+/// Something feeding output produced besides a new screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// Bytes for the program: answers to its queries.
+    Reply(Vec<u8>),
+    Effect(Effect),
+    Meta(Meta),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Size {
+    cols: usize,
+    lines: usize,
+}
+
+impl Dimensions for Size {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+/// Collects the terminal's events while it is borrowed by the parser.
+#[derive(Clone, Default)]
+pub struct Events(Arc<Mutex<Vec<TermEvent>>>);
+
+impl EventListener for Events {
+    fn send_event(&self, event: TermEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+pub struct Core {
+    term: Term<Events>,
+    events: Events,
+    parser: Processor<Unbuffered>,
+    side: vte::Parser,
+    scan: SideScan,
+    theme: Theme,
+    title: String,
+    bell_seq: u64,
+    /// Absolute line number of the oldest primary scrollback line.
+    history_start: u64,
+    /// Primary history length at the last count, `None` after a resize on
+    /// the alternate screen, which reflows primary history out of sight.
+    primary_history: Option<usize>,
+    /// Screen lines the primary history's growth room was sized for.
+    slack_lines: usize,
+    /// Bumped by every change a client may need to see, except while a
+    /// synchronized update holds it.
+    rev: u64,
+    /// While the program is in a synchronized update (mode 2026), when the
+    /// hold on `rev` expires.
+    hold: Option<Instant>,
+    /// Output arrived while `rev` was held.
+    held_change: bool,
+}
+
+/// Longest a synchronized update holds back frames, as in other terminals.
+const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
+
+/// Makes the parser apply every byte as it arrives. Synchronized updates
+/// are held back from clients by [`Core`] instead, so the grid, and the
+/// history count, never lag the output.
+#[derive(Default)]
+struct Unbuffered;
+
+impl ansi::Timeout for Unbuffered {
+    fn set_timeout(&mut self, _: Duration) {}
+    fn clear_timeout(&mut self) {}
+    fn pending_timeout(&self) -> bool {
+        false
+    }
+}
+
+impl Core {
+    pub fn new(cols: u16, rows: u16) -> Self {
+        let size = Size {
+            cols: usize::from(cols.max(2)),
+            lines: usize::from(rows.max(1)),
+        };
+        let events = Events::default();
+        let config = Config {
+            scrolling_history: HISTORY + SLICE * size.lines,
+            kitty_keyboard: true,
+            osc52: Osc52::OnlyCopy,
+            ..Config::default()
+        };
+        Self {
+            term: Term::new(config, &size, events.clone()),
+            events,
+            parser: Processor::new(),
+            side: vte::Parser::new(),
+            scan: SideScan::default(),
+            theme: Theme::default(),
+            title: String::new(),
+            bell_seq: 0,
+            history_start: 0,
+            primary_history: Some(0),
+            slack_lines: size.lines,
+            rev: 0,
+            hold: None,
+            held_change: false,
+        }
+    }
+
+    pub fn term(&self) -> &Term<Events> {
+        &self.term
+    }
+
+    pub fn mode(&self) -> TermMode {
+        *self.term.mode()
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    pub fn history_start(&self) -> u64 {
+        self.history_start
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+    }
+
+    /// Processes program output.
+    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<Output>) {
+        if bytes.is_empty() {
+            return;
+        }
+        let mut start = 0;
+        for i in 0..bytes.len() {
+            self.side.advance(&mut self.scan, &bytes[i..=i]);
+            if self.scan.boundary {
+                // Count what came before the sequence, then the sequence
+                // alone: lines added in the same write must not be taken
+                // for kept ones, and the primary screen's history can only
+                // be counted while it is the active screen.
+                self.scan.boundary = false;
+                self.advance(&bytes[start..i], out);
+                self.advance(&bytes[i..=i], out);
+                start = i + 1;
+            } else if i + 1 - start == SLICE {
+                self.advance(&bytes[start..=i], out);
+                start = i + 1;
+            }
+        }
+        self.advance(&bytes[start..], out);
+        // After the bytes, so a synchronized update they start is held
+        // from its first byte.
+        self.changed();
+    }
+
+    fn advance(&mut self, bytes: &[u8], out: &mut Vec<Output>) {
+        if !bytes.is_empty() {
+            self.parser.advance(&mut self.term, bytes);
+        }
+        self.count_history();
+        self.drain_events(out);
+        out.append(&mut self.scan.out);
+        match self.scan.sync.take() {
+            Some(true) => self.hold = Some(Instant::now() + SYNC_TIMEOUT),
+            // `feed` publishes the held changes along with its own.
+            Some(false) => self.hold = None,
+            None => {}
+        }
+    }
+
+    fn changed(&mut self) {
+        if self.hold.is_some() {
+            self.held_change = true;
+        } else {
+            self.held_change = false;
+            self.rev += 1;
+        }
+    }
+
+    /// While the program is in a synchronized update, when it times out.
+    pub fn sync_deadline(&self) -> Option<Instant> {
+        self.hold
+    }
+
+    /// Ends a synchronized update: what it changed becomes visible.
+    pub fn stop_sync(&mut self) {
+        self.hold = None;
+        if std::mem::take(&mut self.held_change) {
+            self.rev += 1;
+        }
+    }
+
+    /// Resizes the terminal. Every line gets a new number: reflow changes
+    /// what the old numbers referred to.
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        let size = Size {
+            cols: usize::from(cols.max(2)),
+            lines: usize::from(rows.max(1)),
+        };
+        let grid = self.term.grid();
+        if (grid.columns(), grid.screen_lines()) == (size.cols, size.lines) {
+            return;
+        }
+        let old_lines = grid.screen_lines() as u64;
+        let old_history = if self.on_alt_screen() {
+            self.primary_history.unwrap_or(0)
+        } else {
+            grid.history_size()
+        };
+        self.history_start += old_history as u64 + old_lines;
+        self.term.resize(size);
+        self.primary_history = if self.on_alt_screen() {
+            None
+        } else {
+            Some(self.term.grid().history_size())
+        };
+        self.count_history();
+        self.rev += 1;
+    }
+
+    fn on_alt_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Trims primary history to [`HISTORY`], counting what it drops, and
+    /// counts lines cleared from it.
+    fn count_history(&mut self) {
+        if self.on_alt_screen() {
+            return;
+        }
+        let grid = self.term.grid();
+        let now = grid.history_size();
+        let lines = grid.screen_lines();
+        match self.primary_history {
+            Some(last) if now < last => self.history_start += (last - now) as u64,
+            _ => {}
+        }
+        if now > HISTORY {
+            self.history_start += (now - HISTORY) as u64;
+            self.term.grid_mut().update_history(HISTORY);
+        }
+        if now > HISTORY || self.slack_lines != lines {
+            // Room to grow past HISTORY until the next count.
+            self.term.grid_mut().update_history(HISTORY + SLICE * lines);
+            self.slack_lines = lines;
+        }
+        self.primary_history = Some(now.min(HISTORY));
+    }
+
+    fn drain_events(&mut self, out: &mut Vec<Output>) {
+        let events = std::mem::take(&mut *self.events.0.lock().unwrap());
+        for event in events {
+            match event {
+                TermEvent::PtyWrite(text) => out.push(Output::Reply(text.into_bytes())),
+                TermEvent::ColorRequest(index, format) => {
+                    let color =
+                        self.term.colors()[index].unwrap_or_else(|| self.default_color(index));
+                    let color = ansi::Rgb {
+                        r: color.r,
+                        g: color.g,
+                        b: color.b,
+                    };
+                    out.push(Output::Reply(format(color).into_bytes()));
+                }
+                TermEvent::TextAreaSizeRequest(format) => {
+                    let grid = self.term.grid();
+                    let size = WindowSize {
+                        num_lines: grid.screen_lines() as u16,
+                        num_cols: grid.columns() as u16,
+                        cell_width: 0,
+                        cell_height: 0,
+                    };
+                    out.push(Output::Reply(format(size).into_bytes()));
+                }
+                TermEvent::Bell => {
+                    self.bell_seq += 1;
+                    out.push(Output::Effect(Effect::Bell));
+                    out.push(Output::Meta(Meta::Bell { seq: self.bell_seq }));
+                }
+                TermEvent::ClipboardStore(_, text) => {
+                    out.push(Output::Effect(Effect::Clipboard(text)));
+                }
+                TermEvent::Title(title) => self.set_title(title, out),
+                TermEvent::ResetTitle => self.set_title(String::new(), out),
+                _ => {}
+            }
+        }
+    }
+
+    fn set_title(&mut self, title: String, out: &mut Vec<Output>) {
+        if title != self.title {
+            self.title.clone_from(&title);
+            out.push(Output::Meta(Meta::Title(title)));
+        }
+    }
+
+    /// The color answering a query for palette `index` that the program
+    /// hasn't set: the theme's, or xterm's default palette.
+    fn default_color(&self, index: usize) -> ansi::Rgb {
+        let rgb = match index {
+            0..=255 => xterm_color(index as u8),
+            i if i == ansi::NamedColor::Background as usize => self.theme.bg,
+            i if i == ansi::NamedColor::Cursor as usize => self.theme.cursor,
+            _ => self.theme.fg,
+        };
+        ansi::Rgb {
+            r: rgb.r,
+            g: rgb.g,
+            b: rgb.b,
+        }
+    }
+}
+
+/// xterm's default 256-color palette.
+pub fn xterm_color(i: u8) -> Rgb {
+    const BASE: [(u8, u8, u8); 16] = [
+        (0x00, 0x00, 0x00),
+        (0xcd, 0x00, 0x00),
+        (0x00, 0xcd, 0x00),
+        (0xcd, 0xcd, 0x00),
+        (0x00, 0x00, 0xee),
+        (0xcd, 0x00, 0xcd),
+        (0x00, 0xcd, 0xcd),
+        (0xe5, 0xe5, 0xe5),
+        (0x7f, 0x7f, 0x7f),
+        (0xff, 0x00, 0x00),
+        (0x00, 0xff, 0x00),
+        (0xff, 0xff, 0x00),
+        (0x5c, 0x5c, 0xff),
+        (0xff, 0x00, 0xff),
+        (0x00, 0xff, 0xff),
+        (0xff, 0xff, 0xff),
+    ];
+    let (r, g, b) = match i {
+        0..=15 => BASE[usize::from(i)],
+        16..=231 => {
+            let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+            let n = i - 16;
+            (level(n / 36), level(n / 6 % 6), level(n % 6))
+        }
+        _ => {
+            let v = 8 + (i - 232) * 10;
+            (v, v, v)
+        }
+    };
+    Rgb { r, g, b }
+}
+
+/// Watches the output for what `Term` doesn't report: OSC 7, 9, 133 and
+/// 777, synchronized updates, and the sequences that clear scrollback or
+/// switch screens.
+#[derive(Default)]
+struct SideScan {
+    out: Vec<Output>,
+    /// The byte just parsed ended a sequence that clears history or
+    /// switches screens.
+    boundary: bool,
+    /// The last synchronized update start (`true`) or end seen.
+    sync: Option<bool>,
+}
+
+impl Perform for SideScan {
+    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
+        let text = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+        let rest = |from: usize| -> String {
+            let parts: Vec<String> = params.iter().skip(from).map(|p| text(p)).collect();
+            parts.join(";")
+        };
+        match params {
+            [b"7", ..] => {
+                if let Some(path) = file_url_path(&rest(1)) {
+                    self.out.push(Output::Meta(Meta::Cwd(path)));
+                }
+            }
+            // OSC 9;4 is ConEmu's progress report, not a notification.
+            [b"9", body, ..] if *body != b"4" => {
+                self.out.push(Output::Effect(Effect::Notify {
+                    title: String::new(),
+                    body: rest(1),
+                }));
+            }
+            [b"777", b"notify", title, ..] => {
+                self.out.push(Output::Effect(Effect::Notify {
+                    title: text(title),
+                    body: rest(3),
+                }));
+            }
+            [b"133", kind, status @ ..] if kind.first() == Some(&b'D') => {
+                let status = status
+                    .first()
+                    .and_then(|s| std::str::from_utf8(s).ok()?.parse().ok());
+                self.out
+                    .push(Output::Meta(Meta::CommandFinished { status }));
+            }
+            _ => {}
+        }
+    }
+
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, c: char) {
+        let first = params.iter().next().and_then(|p| p.first().copied());
+        let switches_screen = intermediates == b"?"
+            && matches!(c, 'h' | 'l')
+            && params
+                .iter()
+                .any(|p| matches!(p.first(), Some(47 | 1047 | 1049)));
+        if (c == 'J' && intermediates.is_empty() && first == Some(3)) || switches_screen {
+            self.boundary = true;
+        }
+        if intermediates == b"?"
+            && matches!(c, 'h' | 'l')
+            && params.iter().any(|p| p.first() == Some(&2026))
+        {
+            self.sync = Some(c == 'h');
+        }
+    }
+
+    fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
+        if byte == b'c' && intermediates.is_empty() {
+            self.boundary = true;
+        }
+    }
+}
+
+/// The path of a `file://host/path` URL, percent-decoded.
+fn file_url_path(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("file://")?;
+    let path = &rest[rest.find('/')?..];
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(h), Some(l)) = (
+                bytes.get(i + 1).and_then(|&b| hex(b)),
+                bytes.get(i + 2).and_then(|&b| hex(b)),
+            )
+        {
+            decoded.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(String::from_utf8_lossy(&decoded).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn feed(core: &mut Core, bytes: &[u8]) -> Vec<Output> {
+        let mut out = Vec::new();
+        core.feed(bytes, &mut out);
+        out
+    }
+
+    fn replies(out: &[Output]) -> String {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Reply(b) => Some(String::from_utf8_lossy(b).into_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn answers_queries() {
+        let mut core = Core::new(20, 5);
+        core.set_theme(Theme {
+            fg: Rgb { r: 1, g: 2, b: 3 },
+            bg: Rgb {
+                r: 0x12,
+                g: 0x34,
+                b: 0x56,
+            },
+            cursor: Rgb { r: 7, g: 8, b: 9 },
+        });
+        let out = feed(
+            &mut core,
+            b"ab\x1b[6n\x1b[5n\x1b[c\x1b]11;?\x07\x1b]10;?\x1b\\",
+        );
+        assert_eq!(
+            replies(&out),
+            "\x1b[1;3R\x1b[0n\x1b[?6c\x1b]11;rgb:1212/3434/5656\x07\x1b]10;rgb:0101/0202/0303\x1b\\"
+        );
+        // An override set by the program wins over the theme.
+        let out = feed(&mut core, b"\x1b]11;#ffffff\x07\x1b]11;?\x07\x1b]12;?\x07");
+        assert_eq!(
+            replies(&out),
+            "\x1b]11;rgb:ffff/ffff/ffff\x07\x1b]12;rgb:0707/0808/0909\x07"
+        );
+        let out = feed(&mut core, b"\x1b[>1u\x1b[?u\x1b[18t");
+        assert_eq!(replies(&out), "\x1b[?1u\x1b[8;5;20t");
+    }
+
+    #[test]
+    fn reports_effects_and_meta() {
+        let mut core = Core::new(20, 5);
+        let out = feed(
+            &mut core,
+            b"\x07\x1b]52;c;aGk=\x07\x1b]0;hello\x07\x1b]7;file://host/tmp/a%20b\x07\
+              \x1b]9;done\x07\x1b]9;4;1;50\x07\x1b]777;notify;T;B;C\x07\x1b]133;D;2\x07",
+        );
+        assert_eq!(
+            out,
+            [
+                Output::Effect(Effect::Bell),
+                Output::Meta(Meta::Bell { seq: 1 }),
+                Output::Effect(Effect::Clipboard("hi".into())),
+                Output::Meta(Meta::Title("hello".into())),
+                Output::Meta(Meta::Cwd("/tmp/a b".into())),
+                Output::Effect(Effect::Notify {
+                    title: String::new(),
+                    body: "done".into()
+                }),
+                Output::Effect(Effect::Notify {
+                    title: "T".into(),
+                    body: "B;C".into()
+                }),
+                Output::Meta(Meta::CommandFinished { status: Some(2) }),
+            ]
+        );
+    }
+
+    #[test]
+    fn numbers_history_lines_across_eviction_and_clears() {
+        let mut core = Core::new(10, 3);
+        let line = |n: usize| format!("{n}\r\n");
+        let text: String = (0..HISTORY + 50).map(line).collect();
+        feed(&mut core, text.as_bytes());
+        // Lines 0..=HISTORY+49 were written and the cursor sits on an empty
+        // last row, so two of them are on screen and the rest in history.
+        let grid = core.term().grid();
+        assert_eq!(grid.history_size(), HISTORY);
+        assert_eq!(core.history_start(), (HISTORY + 50 - 2 - HISTORY) as u64);
+        // A clear and new lines in one write: the cleared lines are gone
+        // and the new ones continue the numbering.
+        feed(&mut core, b"\x1b[3Ja\r\nb\r\n");
+        assert_eq!(core.term().grid().history_size(), 2);
+        assert_eq!(core.history_start(), (HISTORY + 48) as u64);
+    }
+
+    #[test]
+    fn synchronized_updates_hold_the_revision_and_keep_the_count() {
+        let mut core = Core::new(10, 3);
+        feed(&mut core, b"1\r\n2\r\n3\r\n4\r\n");
+        let (start, rev) = (core.history_start(), core.rev());
+        assert_eq!(core.term().grid().history_size(), 2);
+        // A full redraw that clears scrollback and writes as many lines
+        // back, as some programs do on every update.
+        feed(
+            &mut core,
+            b"\x1b[?2026h\x1b[2J\x1b[3J\x1b[Ha\r\nb\r\nc\r\nd\r\n",
+        );
+        assert_eq!(core.rev(), rev, "held until the update ends");
+        assert!(core.sync_deadline().is_some());
+        feed(&mut core, b"e\x1b[?2026l");
+        assert_eq!(core.rev(), rev + 1);
+        assert!(core.sync_deadline().is_none());
+        // The cleared lines' numbers are not reused: 2J scrolled the
+        // screen's two lines into history, and 3J cleared all four.
+        assert_eq!(core.term().grid().history_size(), 2);
+        assert_eq!(core.history_start(), start + 4);
+        // An update that never ends is shown once it times out.
+        feed(&mut core, b"\x1b[?2026hf");
+        assert_eq!(core.rev(), rev + 1);
+        core.stop_sync();
+        assert_eq!(core.rev(), rev + 2);
+        // Resizing to the same size changes nothing.
+        let start = core.history_start();
+        core.resize(10, 3);
+        assert_eq!((core.history_start(), core.rev()), (start, rev + 2));
+    }
+}

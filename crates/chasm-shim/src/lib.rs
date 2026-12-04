@@ -7,5 +7,9 @@
 #[macro_use]
 mod common;
 pub mod agent;
+pub mod encode;
+pub mod frames;
 pub mod procs;
+pub mod pty;
 pub mod session_dir;
+pub mod vt;
