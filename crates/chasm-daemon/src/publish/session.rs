@@ -1,0 +1,877 @@
+//! A session actor's subscriptions: its `Live` and `Timeline` topics, its
+//! fetches, and the facts it reports to the index.
+//!
+//! The actor calls in from its own thread with the items it holds, so a
+//! snapshot and the registration of its subscription happen in one turn,
+//! between two changes: nothing is missed or sent twice.
+//!
+//! # Positions and revisions
+//!
+//! A row's [`TimelinePos`] is its item's [`ItemSeq`]: fixed for good, and
+//! new items take the next one. An actor numbers revisions from its start
+//! time, in microseconds: an item it hasn't changed has that base, and each
+//! change takes the next value. So within a projection epoch
+//! ([`cache::epoch`]) an item's revision only grows, across actors too, and
+//! one revision is one content.
+//!
+//! # Windows
+//!
+//! A timeline subscription shows its scope's rows from its window start,
+//! the `older` cursor of its latest snapshot or page, up. Changes to rows
+//! below it aren't sent; `Len` counts the whole scope.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use chasm_model::reducer::{ItemChange, ItemSeq};
+use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile};
+use chasm_protocol::{
+    Draft, DraftRev, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op,
+    OutboxRow, OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos,
+    TimelineRow, Topic, TopicSnapshot,
+};
+use rusqlite::Connection;
+
+use super::SessionFacts;
+use super::out::{Conn, ConnId};
+use crate::cache;
+use crate::source::RunSource;
+
+/// Bytes of items a snapshot carries at most; the rest are on older pages.
+const SNAPSHOT_BYTES: usize = 1 << 20;
+/// Bytes of items one page carries at most.
+const PAGE_BYTES: usize = 1 << 20;
+/// Rows of one page, unless `CHASM_PAGE_ROWS` sets another.
+const PAGE_ROWS: usize = 200;
+/// Rows of a snapshot or peek at most, whatever the tail asked.
+const MAX_TAIL: u32 = 2000;
+/// Bytes of one `ItemContent` chunk at most.
+const CHUNK_BYTES: u32 = 1 << 20;
+
+fn page_rows() -> usize {
+    std::env::var("CHASM_PAGE_ROWS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(PAGE_ROWS)
+}
+
+/// What a session actor holds of its items: the cache, items final since
+/// the last commit, and items that may still change.
+pub struct Items<'a> {
+    pub cache: &'a Connection,
+    pub writer: &'a cache::Writer,
+    pub session: &'a str,
+    /// Items not committed yet, any seq; a later entry replaces an earlier
+    /// one of the same seq.
+    pub newer: Vec<(ItemSeq, &'a Item)>,
+    /// Commits were sent that the cache may not hold yet.
+    pub unflushed: &'a Cell<bool>,
+}
+
+impl Items<'_> {
+    fn cache(&self) -> &Connection {
+        if self.unflushed.replace(false) {
+            self.writer.flush();
+        }
+        self.cache
+    }
+
+    fn newer(&self, id: &ItemId) -> Option<(ItemSeq, &Item)> {
+        self.newer
+            .iter()
+            .rev()
+            .find(|(_, item)| item.id == *id)
+            .map(|(seq, item)| (*seq, *item))
+    }
+
+    fn item(&self, id: &ItemId) -> Result<Option<(ItemSeq, Item)>, String> {
+        if let Some((seq, item)) = self.newer(id) {
+            return Ok(Some((seq, item.clone())));
+        }
+        cache::item(self.cache(), self.session, id.as_str())
+    }
+
+    /// The newest `limit` items of `scope` before `before`, oldest first, at
+    /// most `max_bytes` of them (but at least one), and whether older ones
+    /// exist.
+    fn window(
+        &self,
+        scope: &ScopeId,
+        before: Option<ItemSeq>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<(Vec<(ItemSeq, Item)>, bool), String> {
+        // One more than asked tells whether there are older ones. The newest
+        // `limit + 1` of the cache's and the newer items together are the
+        // scope's newest, as every newer item is in the merge.
+        let mut merged: BTreeMap<ItemSeq, Item> =
+            cache::scope_items(self.cache(), self.session, scope, before, limit + 1)?
+                .into_iter()
+                .collect();
+        for (seq, item) in &self.newer {
+            if item.scope == *scope && before.is_none_or(|b| *seq < b) {
+                merged.insert(*seq, (*item).clone());
+            }
+        }
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        let total = merged.len();
+        while rows.len() < limit {
+            let Some((seq, item)) = merged.pop_last() else {
+                break;
+            };
+            bytes += serde_json::to_vec(&item).map_or(0, |v| v.len());
+            if bytes > max_bytes && !rows.is_empty() {
+                break;
+            }
+            rows.push((seq, item));
+        }
+        let more = total > rows.len();
+        rows.reverse();
+        Ok((rows, more))
+    }
+}
+
+/// Items per scope, by [`cache::scope_key`], and the seq the next new item
+/// takes.
+struct Counts {
+    scopes: HashMap<String, u64>,
+    next: ItemSeq,
+}
+
+enum SubKind {
+    Live,
+    Timeline {
+        scope: ScopeId,
+        /// The window start: rows below it aren't shown.
+        older: Option<PageCursor>,
+    },
+}
+
+struct Sub {
+    conn: Arc<Conn>,
+    sub: SubId,
+    kind: SubKind,
+}
+
+impl Sub {
+    fn low(&self) -> ItemSeq {
+        match &self.kind {
+            SubKind::Timeline { older: Some(c), .. } => ItemSeq(c.before.0),
+            _ => ItemSeq(0),
+        }
+    }
+}
+
+pub struct SessionPub {
+    session: SessionId,
+    epoch: u64,
+    subs: Vec<Sub>,
+    /// The revision of items this actor hasn't changed.
+    base: u64,
+    rev: u64,
+    revs: HashMap<ItemId, u64>,
+    /// Kept up to date from the first subscription on.
+    counts: Option<Counts>,
+    /// The live snapshot last published, and the outbox rows it carries.
+    live: Option<LiveSnapshot>,
+    outbox: Option<Vec<OutboxRow>>,
+    facts: Option<SessionFacts>,
+}
+
+impl SessionPub {
+    pub fn new(session: SessionId, epoch: u64) -> Self {
+        let base = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as u64);
+        Self {
+            session,
+            epoch,
+            subs: Vec::new(),
+            base,
+            rev: base,
+            revs: HashMap::new(),
+            counts: None,
+            live: None,
+            outbox: None,
+            facts: None,
+        }
+    }
+
+    /// Whether any subscription is open. Drops those of closed
+    /// connections first.
+    pub fn subscribed(&mut self) -> bool {
+        self.subs.retain(|s| !s.conn.is_closed());
+        !self.subs.is_empty()
+    }
+
+    fn rev(&self, id: &ItemId) -> ItemRev {
+        ItemRev {
+            epoch: self.epoch,
+            n: self.revs.get(id).copied().unwrap_or(self.base),
+        }
+    }
+
+    fn row(&self, seq: ItemSeq, item: Item) -> TimelineRow {
+        TimelineRow {
+            pos: TimelinePos(seq.0),
+            rev: self.rev(&item.id),
+            item,
+        }
+    }
+
+    fn cursor(&self, before: ItemSeq) -> PageCursor {
+        PageCursor {
+            epoch: self.epoch,
+            before: TimelinePos(before.0),
+        }
+    }
+
+    fn counts(&mut self, items: &Items) -> Result<&Counts, String> {
+        if self.counts.is_none() {
+            let (mut scopes, max) =
+                cache::counts(items.cache(), items.session).map_err(|e| e.to_string())?;
+            let mut next = max.map_or(ItemSeq(0), |s| ItemSeq(s.0 + 1));
+            let mut seen = std::collections::HashSet::new();
+            for (seq, item) in &items.newer {
+                if *seq >= next {
+                    next = ItemSeq(seq.0 + 1);
+                }
+                if seen.insert(*seq)
+                    && cache::item(items.cache(), items.session, item.id.as_str())?.is_none()
+                {
+                    *scopes.entry(cache::scope_key(&item.scope)).or_default() += 1;
+                }
+            }
+            self.counts = Some(Counts { scopes, next });
+        }
+        Ok(self.counts.as_ref().unwrap())
+    }
+
+    fn timeline_snapshot(
+        &mut self,
+        items: &Items,
+        scope: &ScopeId,
+        tail: u32,
+    ) -> Result<TopicSnapshot, String> {
+        let (len, next) = {
+            let counts = self.counts(items)?;
+            let len = counts.scopes.get(&cache::scope_key(scope)).copied();
+            (len.unwrap_or(0), counts.next)
+        };
+        let (rows, more) = items.window(scope, None, tail as usize, SNAPSHOT_BYTES)?;
+        let older = more.then(|| self.cursor(rows.first().map_or(next, |(seq, _)| *seq)));
+        Ok(TopicSnapshot::Timeline {
+            rows: rows
+                .into_iter()
+                .map(|(seq, item)| self.row(seq, item))
+                .collect(),
+            len,
+            older,
+        })
+    }
+
+    fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> LiveSnapshot {
+        if self.outbox.is_none() {
+            self.outbox = Some(
+                outbox_rows(db, &self.session.to_string())
+                    .inspect_err(|e| eprintln!("chasmd: session {}: {e}", self.session))
+                    .unwrap_or_default(),
+            );
+        }
+        LiveSnapshot {
+            state: live.clone(),
+            draft: Draft {
+                rev: DraftRev(0),
+                text: String::new(),
+            },
+            queued: Vec::new(),
+            outbox: self.outbox.clone().unwrap_or_default(),
+        }
+    }
+
+    /// Registers a subscription and queues its snapshot.
+    pub fn subscribe(
+        &mut self,
+        conn: Arc<Conn>,
+        sub: SubId,
+        topic: Topic,
+        items: &Items,
+        live: &LiveState,
+        db: &Connection,
+    ) {
+        match topic {
+            Topic::Live { .. } => {
+                // Subscriptions already open get the state first, so the
+                // new one doesn't become their baseline.
+                self.live_changed(live, db);
+                let snapshot = match self.live.clone() {
+                    Some(snapshot) => snapshot,
+                    None => self.live_snapshot(live, db),
+                };
+                self.live = Some(snapshot.clone());
+                if conn.subscribe(
+                    sub,
+                    TopicSnapshot::Live {
+                        live: Box::new(snapshot),
+                    },
+                ) {
+                    self.subs.push(Sub {
+                        conn,
+                        sub,
+                        kind: SubKind::Live,
+                    });
+                }
+            }
+            Topic::Timeline { scope, tail, .. } => {
+                let snapshot = match self.timeline_snapshot(items, &scope, tail.min(MAX_TAIL)) {
+                    Ok(snapshot) => snapshot,
+                    Err(e) => {
+                        eprintln!("chasmd: session {}: {e}", self.session);
+                        conn.close();
+                        return;
+                    }
+                };
+                let TopicSnapshot::Timeline { older, .. } = &snapshot else {
+                    unreachable!()
+                };
+                let older = *older;
+                if conn.subscribe(sub, snapshot) {
+                    self.subs.push(Sub {
+                        conn,
+                        sub,
+                        kind: SubKind::Timeline { scope, older },
+                    });
+                }
+            }
+            Topic::Index {} | Topic::Workspace {} => unreachable!("global topics"),
+        }
+    }
+
+    /// Forgets a subscription; its connection has already dropped it.
+    pub fn unsubscribe(&mut self, conn: ConnId, sub: SubId) {
+        self.subs.retain(|s| !(s.conn.id == conn && s.sub == sub));
+    }
+
+    /// Forgets every subscription of a closed connection.
+    pub fn closed(&mut self, conn: ConnId) {
+        self.subs.retain(|s| s.conn.id != conn);
+    }
+
+    /// Answers a `LoadOlder`: the page before `cursor` if it is the
+    /// subscription's window start, a reset if it is of another epoch, and
+    /// nothing otherwise.
+    pub fn load_older(&mut self, conn: ConnId, sub: SubId, cursor: PageCursor, items: &Items) {
+        let Some(ix) = self
+            .subs
+            .iter()
+            .position(|s| s.conn.id == conn && s.sub == sub)
+        else {
+            return;
+        };
+        let SubKind::Timeline { scope, older } = &self.subs[ix].kind else {
+            return;
+        };
+        let scope = scope.clone();
+        if cursor.epoch != self.epoch {
+            self.reset(ix, ResetReason::StaleCursor {}, items);
+            return;
+        }
+        if *older != Some(cursor) {
+            return;
+        }
+        let before = ItemSeq(cursor.before.0);
+        let (rows, more) = match items.window(&scope, Some(before), page_rows(), PAGE_BYTES) {
+            Ok(page) => page,
+            Err(e) => {
+                eprintln!("chasmd: session {}: {e}", self.session);
+                self.subs[ix].conn.close();
+                return;
+            }
+        };
+        let older = more.then(|| self.cursor(rows.first().map_or(before, |(seq, _)| *seq)));
+        let rows = rows
+            .into_iter()
+            .map(|(seq, item)| self.row(seq, item))
+            .collect();
+        let s = &mut self.subs[ix];
+        if s.conn.push_page(sub, rows, older) {
+            s.kind = SubKind::Timeline { scope, older };
+        }
+    }
+
+    fn reset(&mut self, ix: usize, reason: ResetReason, items: &Items) {
+        let SubKind::Timeline { scope, .. } = &self.subs[ix].kind else {
+            return;
+        };
+        let scope = scope.clone();
+        let tail = self.tail_of(ix);
+        match self.timeline_snapshot(items, &scope, tail) {
+            Ok(snapshot) => {
+                let TopicSnapshot::Timeline { older, .. } = &snapshot else {
+                    unreachable!()
+                };
+                let older = *older;
+                let s = &mut self.subs[ix];
+                s.conn.reset(s.sub, reason, snapshot);
+                s.kind = SubKind::Timeline { scope, older };
+            }
+            Err(e) => {
+                eprintln!("chasmd: session {}: {e}", self.session);
+                self.subs[ix].conn.close();
+            }
+        }
+    }
+
+    /// How many rows a fresh snapshot of subscription `ix` shows: every row
+    /// it shows now, up to [`MAX_TAIL`] and the snapshot's bytes, so a reset
+    /// takes loaded pages away only past those.
+    fn tail_of(&self, ix: usize) -> u32 {
+        let low = self.subs[ix].low();
+        let next = self.counts.as_ref().map_or(ItemSeq(0), |c| c.next);
+        (next.0.saturating_sub(low.0)).clamp(1, u64::from(MAX_TAIL)) as u32
+    }
+
+    /// Publishes a batch of item changes, which `items` already holds
+    /// with the whole batch applied. Each subscription gets the batch in
+    /// one push, so a reset the queue chooses shows the state after it.
+    pub fn changes(&mut self, changes: &[ItemChange], items: &Items) {
+        let mut revs = Vec::with_capacity(changes.len());
+        let mut grown = Vec::new();
+        for change in changes {
+            self.rev += 1;
+            let id = match change {
+                ItemChange::Upsert { item, .. } => &item.id,
+                ItemChange::Append { id, .. } => id,
+            };
+            self.revs.insert(id.clone(), self.rev);
+            revs.push(ItemRev {
+                epoch: self.epoch,
+                n: self.rev,
+            });
+            if let (ItemChange::Upsert { seq, item }, Some(counts)) = (change, &mut self.counts)
+                && *seq >= counts.next
+            {
+                counts.next = ItemSeq(seq.0 + 1);
+                *counts
+                    .scopes
+                    .entry(cache::scope_key(&item.scope))
+                    .or_default() += 1;
+                grown.push(&item.scope);
+            }
+        }
+        if self.counts.is_none() {
+            return;
+        }
+        for ix in 0..self.subs.len() {
+            let s = &self.subs[ix];
+            let SubKind::Timeline { scope, .. } = &s.kind else {
+                continue;
+            };
+            let low = s.low();
+            let mut ops = Vec::new();
+            for (change, rev) in changes.iter().zip(&revs) {
+                match change {
+                    ItemChange::Upsert { seq, item } if item.scope == *scope && *seq >= low => {
+                        ops.push(Op::Upsert(Box::new(Row::Item(TimelineRow {
+                            pos: TimelinePos(seq.0),
+                            rev: *rev,
+                            item: item.clone(),
+                        }))));
+                    }
+                    ItemChange::Append {
+                        id,
+                        scope: item_scope,
+                        base_len,
+                        text,
+                    } if item_scope == scope
+                        && items.newer(id).is_some_and(|(seq, _)| seq >= low) =>
+                    {
+                        ops.push(Op::Append {
+                            id: id.clone(),
+                            rev: *rev,
+                            base_len: *base_len as u32,
+                            text: text.clone(),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            if grown.contains(&scope) {
+                let len = self.counts.as_ref().unwrap().scopes[&cache::scope_key(scope)];
+                ops.push(Op::Len { len });
+            }
+            if !ops.is_empty() {
+                self.push(ix, ops, items);
+            }
+        }
+        self.subs.retain(|s| !s.conn.is_closed());
+    }
+
+    /// Queues `ops` for subscription `ix`. A reset the queue chose takes
+    /// its snapshot from now, after every change so far.
+    fn push(&mut self, ix: usize, ops: Vec<Op>, items: &Items) {
+        let SubKind::Timeline { scope, .. } = &self.subs[ix].kind else {
+            return;
+        };
+        let scope = scope.clone();
+        let tail = self.tail_of(ix);
+        let conn = self.subs[ix].conn.clone();
+        let sub = self.subs[ix].sub;
+        let mut built = None;
+        let mut failed = false;
+        let pushed = conn.push_ops(sub, ops, || {
+            match self.timeline_snapshot(items, &scope, tail) {
+                Ok(snapshot) => {
+                    if let TopicSnapshot::Timeline { older, .. } = &snapshot {
+                        built = Some(*older);
+                    }
+                    snapshot
+                }
+                Err(e) => {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                    // Closed below: the queue is locked while this runs.
+                    failed = true;
+                    TopicSnapshot::Timeline {
+                        rows: Vec::new(),
+                        len: 0,
+                        older: None,
+                    }
+                }
+            }
+        });
+        if failed {
+            conn.close();
+        } else if pushed.is_some()
+            && let Some(older) = built
+        {
+            self.subs[ix].kind = SubKind::Timeline { scope, older };
+        }
+    }
+
+    /// The outbox changed: re-read on next [`Self::live_changed`].
+    pub fn outbox_changed(&mut self) {
+        self.outbox = None;
+    }
+
+    /// Publishes the live snapshot to `Live` subscriptions if it changed.
+    pub fn live_changed(&mut self, live: &LiveState, db: &Connection) {
+        if !self.subs.iter().any(|s| matches!(s.kind, SubKind::Live)) {
+            self.live = None;
+            self.outbox = None;
+            return;
+        }
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|l| l.state == *live && self.outbox.as_ref() == Some(&l.outbox))
+        {
+            return;
+        }
+        let snapshot = self.live_snapshot(live, db);
+        if self.live.as_ref() == Some(&snapshot) {
+            return;
+        }
+        self.live = Some(snapshot.clone());
+        self.subs.retain(|s| !s.conn.is_closed());
+        for s in &self.subs {
+            if matches!(s.kind, SubKind::Live) {
+                let snapshot = snapshot.clone();
+                s.conn.push_ops(
+                    s.sub,
+                    vec![Op::Upsert(Box::new(Row::Live(Box::new(snapshot.clone()))))],
+                    || TopicSnapshot::Live {
+                        live: Box::new(snapshot),
+                    },
+                );
+            }
+        }
+    }
+
+    /// The facts to report to the index, if they changed since the last
+    /// report.
+    pub fn facts(&mut self, live: &LiveState, at_ms: i64) -> Option<SessionFacts> {
+        let facts = SessionFacts::from_live(&self.session, live, at_ms);
+        if self.facts.as_ref().is_some_and(|f| f.same_state(&facts)) {
+            return None;
+        }
+        self.facts = Some(facts.clone());
+        Some(facts)
+    }
+
+    /// Answers a fetch.
+    pub fn fetch(
+        &mut self,
+        conn: &Conn,
+        req: FetchId,
+        what: FetchReq,
+        items: &Items,
+        source: &dyn RunSource,
+    ) {
+        let body = match what {
+            FetchReq::Peek { tail, .. } => items
+                .window(
+                    &ScopeId::Main {},
+                    None,
+                    tail.min(MAX_TAIL) as usize,
+                    SNAPSHOT_BYTES,
+                )
+                .map(|(rows, _)| FetchBody::Peek {
+                    rows: rows
+                        .into_iter()
+                        .map(|(seq, item)| self.row(seq, item))
+                        .collect(),
+                })
+                .map_err(|message| FetchError::Internal { message }),
+            FetchReq::ItemContent {
+                item, offset, max, ..
+            } => item_content(items, source, items.session, &item, offset, max),
+        };
+        conn.push_global(ServerMsg::FetchResult { req, body });
+    }
+}
+
+/// A chunk of an item's full content: a tool's whole output, read from the
+/// line that carried it if the item holds only a preview, or the item's
+/// text.
+fn item_content(
+    items: &Items,
+    source: &dyn RunSource,
+    session: &str,
+    id: &ItemId,
+    offset: u64,
+    max: u32,
+) -> Result<FetchBody, FetchError> {
+    let internal = |message: String| FetchError::Internal { message };
+    let Some((_, item)) = items.item(id).map_err(internal)? else {
+        return Err(FetchError::NotFound {});
+    };
+    let text = match &item.body {
+        ItemBody::ToolCall {
+            result: Some(result),
+            ..
+        }
+        | ItemBody::Subagent {
+            result: Some(result),
+            ..
+        } => match &result.full {
+            Some(pos) if pos.file == SpoolFile::Out => {
+                let mut line = Vec::new();
+                source
+                    .read_out(
+                        session,
+                        pos.run,
+                        pos.offset,
+                        Some(pos.offset + pos.len),
+                        &mut |_, chunk| {
+                            line.extend_from_slice(chunk);
+                            Ok(())
+                        },
+                    )
+                    .map_err(|e| internal(e.to_string()))?;
+                let tool_use_id = id.as_str().strip_prefix("tool:").unwrap_or_default();
+                tool_output(&line, tool_use_id).unwrap_or_else(|| result.preview.clone())
+            }
+            _ => result.preview.clone(),
+        },
+        ItemBody::AssistantText { text }
+        | ItemBody::Reasoning { text }
+        | ItemBody::UserMessage { text, .. } => text.clone(),
+        ItemBody::Plan { markdown } => markdown.clone(),
+        _ => return Err(FetchError::NotFound {}),
+    };
+    Ok(chunk(&text, offset, max.min(CHUNK_BYTES)))
+}
+
+/// Up to `max` bytes of `text` from `offset`, moved back to a character
+/// boundary. A character longer than `max` is returned whole, so a reader
+/// continuing after each chunk reaches the end.
+fn chunk(text: &str, offset: u64, max: u32) -> FetchBody {
+    let total = text.len() as u64;
+    let mut start = (offset.min(total)) as usize;
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = start.saturating_add(max as usize).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == start && start < text.len() {
+        end = start + 1;
+        while !text.is_char_boundary(end) {
+            end += 1;
+        }
+    }
+    FetchBody::ItemContent {
+        text: text[start..end].to_owned(),
+        offset: start as u64,
+        total,
+    }
+}
+
+/// The output of the `tool_result` block for `tool_use_id` in a provider
+/// line.
+fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
+    let blocks = json["message"]["content"].as_array()?;
+    let block = blocks
+        .iter()
+        .find(|b| b["type"] == "tool_result" && b["tool_use_id"] == tool_use_id)?;
+    Some(chasm_claude::content_text(&block["content"]))
+}
+
+/// The session's outbox rows, oldest first.
+fn outbox_rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<OutboxRow>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT intent_id, kind, status, created_at, payload, action_id FROM outbox \
+         WHERE session_id = ?1 ORDER BY created_at, intent_id",
+    )?;
+    stmt.query_map([session], |r| {
+        let status: String = r.get(2)?;
+        let kind: String = r.get(1)?;
+        let payload: Vec<u8> = r.get(4)?;
+        let action: Option<String> = r.get(5)?;
+        Ok(OutboxRow {
+            intent_id: r.get(0)?,
+            status: match status.as_str() {
+                "pending" => OutboxStatus::Pending,
+                "written" => OutboxStatus::Written,
+                "uncertain" => OutboxStatus::Uncertain,
+                "failed" => OutboxStatus::Failed,
+                _ => OutboxStatus::Unsent,
+            },
+            created_ms: r.get(3)?,
+            text: prompt_text(&kind, &payload),
+            action: action.and_then(|a| a.parse().ok()),
+            kind,
+        })
+    })?
+    .collect()
+}
+
+/// A user message's text, from the stream-json line written for it.
+fn prompt_text(kind: &str, payload: &[u8]) -> Option<String> {
+    if kind == "approve" {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_slice(payload.trim_ascii_end()).ok()?;
+    if json["type"] != "user" {
+        return None;
+    }
+    Some(chasm_claude::content_text(&json["message"]["content"]))
+}
+
+impl Drop for SessionPub {
+    /// An actor that panics leaves its subscriptions without updates:
+    /// closing their connections has the clients subscribe again.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            for s in &self.subs {
+                s.conn.close();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(body: FetchBody) -> (String, u64) {
+        match body {
+            FetchBody::ItemContent { text, offset, .. } => (text, offset),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A live subscription opened in the same actor turn as a state change
+    /// doesn't keep the change from subscriptions already open.
+    #[test]
+    fn a_new_live_subscription_does_not_swallow_a_change() {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        use chasm_model::{RunSeq, RunState};
+        use chasm_protocol::queue::Limits;
+        use chasm_protocol::wire;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(cache::CACHE_FILE);
+        let writer = cache::Writer::spawn(cache::open(&path, "1").unwrap());
+        let reader = cache::open_reader(&path).unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let session: SessionId = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
+        let unflushed = Cell::new(false);
+        let items = Items {
+            cache: &reader,
+            writer: &writer,
+            session: "01M91M5TCT9HJRT52DHQ2HS1QE",
+            newer: Vec::new(),
+            unflushed: &unflushed,
+        };
+        let conn = |stream: UnixStream| {
+            let conn = Arc::new(Conn::new(stream, Limits::default()));
+            let writer = conn.clone();
+            std::thread::spawn(move || writer.run_writer());
+            conn
+        };
+        let (a, a_peer) = UnixStream::pair().unwrap();
+        let (b, _b_peer) = UnixStream::pair().unwrap();
+        a_peer
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut a_peer = BufReader::new(a_peer);
+        let before = LiveState::default();
+        let after = LiveState {
+            run: RunState::Running { run: RunSeq(1) },
+            ..LiveState::default()
+        };
+        let topic = Topic::Live { session };
+        let mut publish = SessionPub::new(session, 1);
+        publish.subscribe(conn(a), SubId(0), topic.clone(), &items, &before, &db);
+        publish.subscribe(conn(b), SubId(0), topic, &items, &after, &db);
+        publish.live_changed(&after, &db);
+
+        let mut shown = None;
+        while shown.as_ref() != Some(&after) {
+            match wire::read::<ServerMsg>(&mut a_peer).unwrap() {
+                Some(ServerMsg::Snapshot {
+                    body: TopicSnapshot::Live { live },
+                    ..
+                }) => shown = Some(live.state),
+                Some(ServerMsg::Delta { ops, .. }) => {
+                    for op in ops {
+                        if let Op::Upsert(row) = op
+                            && let Row::Live(live) = *row
+                        {
+                            shown = Some(live.state);
+                        }
+                    }
+                }
+                other => panic!("the first subscription never saw the change: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn chunks_reach_the_end_of_text_with_wide_characters() {
+        let s = "aé✓😀b";
+        for max in 1..6 {
+            let mut offset = 0;
+            let mut out = String::new();
+            while (offset as usize) < s.len() {
+                let (t, at) = text(chunk(s, offset, max));
+                assert_eq!(at, offset);
+                assert!(!t.is_empty(), "max {max} stalls at {offset}");
+                offset += t.len() as u64;
+                out += &t;
+            }
+            assert_eq!(out, s);
+        }
+        // An offset inside a character starts at it.
+        assert_eq!(text(chunk(s, 2, 2)), ("é".to_owned(), 1));
+    }
+}

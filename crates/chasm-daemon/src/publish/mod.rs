@@ -1,0 +1,451 @@
+//! chasmd's side of the sync protocol ([`chasm_protocol`]) on `chasmd.sock`.
+//!
+//! Every connection says `Hello` first. chasmd refuses another channel, a
+//! protocol range it doesn't speak, and an app while another holds the
+//! channel's `ui.lock`. An older client is otherwise accepted: only
+//! `ShutdownForUpgrade` compares builds, and chasmd never exits for an older
+//! one, judged by the lower of the build in its `Hello` and in the request.
+//! A client refused for its protocol may still ask, so a newer app can
+//! replace chasmd; one refused for another channel or the UI lock may not.
+//! A refused connection is closed after.
+//!
+//! Each connection has a reader thread, which routes requests, and a writer
+//! thread draining its [`out::Conn`] queue. Topics are published by the
+//! actors that own their state: `Index` and `Workspace` by the
+//! [`global`] actor, a session's `Live` and `Timeline` by its session actor
+//! ([`session`]). Neither waits for a client.
+//!
+//! `chasm ctl` is a `Ctl` client: its requests ([`crate::ctl`]) are answered
+//! by [`ctl`]. Actions aren't implemented: every `Act` is rejected as
+//! `Unsupported`.
+
+pub mod catalog;
+pub mod ctl;
+pub mod global;
+pub mod out;
+pub mod session;
+
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::BufReader;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Weak};
+use std::thread;
+use std::time::Duration;
+
+use chasm_model::{InstanceId, LiveState, RunState, SessionId, TurnState};
+use chasm_protocol::queue::Limits;
+use chasm_protocol::{
+    ActResult, Attention, AttentionLevel, ClientKind, ClientMsg, FetchError, FetchReq, PROTOCOL,
+    Refusal, Rejection, ServerMsg, SessionStatus, SubId, Topic, wire,
+};
+
+use self::global::GlobalMsg;
+use self::out::Conn;
+use crate::Shared;
+
+/// The lock an app holds for as long as it is connected.
+pub const UI_LOCK: &str = "ui.lock";
+/// How long a connection may take to say `Hello`.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a session actor tells the index about its session. Changes on
+/// state transitions only, never while text streams.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionFacts {
+    pub status: SessionStatus,
+    pub attention: Option<Attention>,
+    /// One line describing the oldest open request.
+    pub open_request: Option<String>,
+    /// When the latest evidence behind these facts was observed.
+    pub last_activity_ms: i64,
+}
+
+impl SessionFacts {
+    /// The facts `live` shows of `session`, as of `at_ms`. Attention cause
+    /// IDs name the session, as clients deduplicate them across sessions.
+    pub fn from_live(session: &SessionId, live: &LiveState, at_ms: i64) -> Self {
+        let request = live.open_requests.first();
+        let (status, run) = match &live.run {
+            RunState::NotStarted {} => (SessionStatus::New {}, None),
+            RunState::Running { run } if request.is_some() => {
+                (SessionStatus::Blocked {}, Some(run))
+            }
+            RunState::Running { run } => match live.turn {
+                TurnState::Running { .. } => (SessionStatus::Working {}, Some(run)),
+                TurnState::Idle {} => (SessionStatus::Idle {}, Some(run)),
+            },
+            RunState::Ended { run, outcome } => match outcome {
+                chasm_model::RunOutcome::SpawnFailed { message } => (
+                    SessionStatus::Failed {
+                        message: message.clone(),
+                    },
+                    Some(run),
+                ),
+                _ => (SessionStatus::Ended {}, Some(run)),
+            },
+        };
+        let attention = if let Some(request) = request {
+            Some(Attention {
+                level: AttentionLevel::NeedsInput,
+                cause_id: format!("req:{session}:{}:{}", request.id.run, request.id.provider),
+            })
+        } else if let (SessionStatus::Failed { .. }, Some(run)) = (&status, run) {
+            Some(Attention {
+                level: AttentionLevel::Error,
+                cause_id: format!("run:{session}:{run}:failed"),
+            })
+        } else if let (TurnState::Idle {}, Some(turn)) = (&live.turn, live.last_turn) {
+            Some(Attention {
+                level: AttentionLevel::Done,
+                cause_id: format!("turn:{session}:{}:{}", turn.run, turn.n),
+            })
+        } else {
+            None
+        };
+        Self {
+            status,
+            attention,
+            open_request: request.map(|r| request_line(&r.req)),
+            last_activity_ms: at_ms,
+        }
+    }
+
+    /// Whether `other` shows the same state, whenever observed.
+    pub fn same_state(&self, other: &Self) -> bool {
+        self.status == other.status
+            && self.attention == other.attention
+            && self.open_request == other.open_request
+    }
+}
+
+fn request_line(req: &chasm_model::Request) -> String {
+    match req {
+        chasm_model::Request::Approval { tool, .. } => format!("approve {tool}"),
+        chasm_model::Request::Question { questions } => questions
+            .first()
+            .map_or_else(|| "a question".to_owned(), |q| q.question.clone()),
+        chasm_model::Request::Unsupported { subtype, .. } => format!("{subtype} request"),
+    }
+}
+
+/// The global actor and catalog, started with chasmd.
+pub struct Publisher {
+    pub global: Sender<GlobalMsg>,
+}
+
+impl Publisher {
+    /// Starts the global actor and the catalog thread.
+    pub fn start(shared: &Arc<Shared>) -> Result<Self, String> {
+        let db_path = shared.paths.data_dir.join(crate::db::DB_FILE);
+        let db = crate::db::open(&db_path).map_err(|e| e.to_string())?;
+        let (tx, rx) = mpsc::channel();
+        let setup = global::Setup {
+            shared: Arc::downgrade(shared),
+            db,
+            cache_path: shared.paths.data_dir.join(crate::cache::CACHE_FILE),
+            instance: InstanceId(ulid::Ulid::generate()),
+            projection_epoch: shared.engine().projection_epoch(),
+            catalog: catalog::spawn(db_path, tx.clone()),
+        };
+        thread::Builder::new()
+            .name("chasmd-global".into())
+            .spawn(move || global::run(setup, rx))
+            .map_err(|e| e.to_string())?;
+        shared.engine().set_global(tx.clone());
+        Ok(Self { global: tx })
+    }
+}
+
+/// Serves `listener` in the background. `shutdown` is sent when a client
+/// stops chasmd.
+pub fn serve(shared: &Arc<Shared>, listener: UnixListener, shutdown: Sender<()>) {
+    let shared = Arc::downgrade(shared);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let shutdown = shutdown.clone();
+            thread::spawn(move || serve_conn(&shared, stream, &shutdown));
+        }
+    });
+}
+
+/// A connection's queue bounds; `CHASM_SUB_BYTES` sets another
+/// subscription bound.
+fn limits() -> Limits {
+    let mut limits = Limits::default();
+    if let Some(bytes) = std::env::var("CHASM_SUB_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        limits.sub_bytes = bytes;
+    }
+    limits
+}
+
+/// Where a subscription's requests go.
+#[derive(Clone)]
+enum Route {
+    Global,
+    Session(String),
+}
+
+fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
+    let (Ok(read), Ok(write)) = (stream.try_clone(), stream.try_clone()) else {
+        return;
+    };
+    let conn = Arc::new(Conn::new(write, limits()));
+    let writer = conn.clone();
+    thread::spawn(move || writer.run_writer());
+    let _ = read.set_read_timeout(Some(HELLO_TIMEOUT));
+    let mut reader = BufReader::new(read);
+    let (_ui_lock, build_seq) = match hello(shared, &conn, &mut reader) {
+        Hello::Accepted { ui_lock, build_seq } => (ui_lock, build_seq),
+        Hello::Refused {
+            may_upgrade: Some(build_seq),
+        } => {
+            after_refusal(shared, &conn, &mut reader, build_seq, shutdown);
+            conn.close_when_drained();
+            return;
+        }
+        Hello::Refused { may_upgrade: None } | Hello::Dropped => {
+            conn.close_when_drained();
+            return;
+        }
+    };
+    let _ = reader.get_ref().set_read_timeout(None);
+    let mut routes: HashMap<SubId, Route> = HashMap::new();
+    let weak = Arc::downgrade(shared);
+    while let Ok(Some(payload)) = wire::read_payload(&mut reader) {
+        let msg = match wire::decode::<ClientMsg>(&payload) {
+            Ok(msg) => msg,
+            Err(e) => {
+                // An action this chasmd doesn't know is still answered.
+                if let Some(wire::Routing::Act { action_id }) = wire::routing(&payload) {
+                    conn.push_global(ServerMsg::Ack {
+                        action_id,
+                        result: ActResult::Rejected {
+                            reason: Rejection::Unsupported {},
+                        },
+                    });
+                    continue;
+                }
+                eprintln!("chasmd: closing a connection that sent {e}");
+                break;
+            }
+        };
+        if !handle(&weak, &conn, &mut routes, build_seq, msg, shutdown) {
+            break;
+        }
+    }
+    // What was queued, such as a refusal, still goes out.
+    conn.close_when_drained();
+    shared.publish(GlobalMsg::Closed(conn.id));
+    let sessions: std::collections::HashSet<String> = routes
+        .into_values()
+        .filter_map(|r| match r {
+            Route::Session(session) => Some(session),
+            Route::Global => None,
+        })
+        .collect();
+    for session in sessions {
+        shared.engine().closed(&session, conn.id);
+    }
+}
+
+/// Handles one message of an accepted connection; `false` ends it.
+fn handle(
+    shared: &Weak<Shared>,
+    conn: &Arc<Conn>,
+    routes: &mut HashMap<SubId, Route>,
+    build_seq: u64,
+    msg: ClientMsg,
+    shutdown: &Sender<()>,
+) -> bool {
+    let Some(shared) = shared.upgrade() else {
+        return false;
+    };
+    match msg {
+        ClientMsg::Hello { .. } => return false,
+        ClientMsg::Subscribe { sub, .. } if routes.contains_key(&sub) => {
+            eprintln!("chasmd: closing a connection that reused subscription {sub:?}");
+            return false;
+        }
+        ClientMsg::Subscribe { sub, topic } => match &topic {
+            Topic::Index {} | Topic::Workspace {} => {
+                routes.insert(sub, Route::Global);
+                shared.publish(GlobalMsg::Subscribe {
+                    conn: conn.clone(),
+                    sub,
+                    topic,
+                });
+            }
+            Topic::Live { session } | Topic::Timeline { session, .. } => {
+                let session = session.to_string();
+                routes.insert(sub, Route::Session(session.clone()));
+                shared
+                    .engine()
+                    .subscribe(&session, conn.clone(), sub, topic);
+            }
+        },
+        ClientMsg::Unsubscribe { sub } => match routes.remove(&sub) {
+            Some(Route::Global) => shared.publish(GlobalMsg::Unsubscribe { conn: conn.id, sub }),
+            Some(Route::Session(session)) => shared.engine().unsubscribe(&session, conn, sub),
+            None => {}
+        },
+        ClientMsg::LoadOlder { sub, cursor } => {
+            if let Some(Route::Session(session)) = routes.get(&sub) {
+                shared
+                    .engine()
+                    .load_older(session, conn.clone(), sub, cursor);
+            }
+        }
+        ClientMsg::Fetch { req, what } => {
+            let session = match &what {
+                FetchReq::ItemContent { session, .. } | FetchReq::Peek { session, .. } => {
+                    session.to_string()
+                }
+            };
+            if !shared.engine().fetch(&session, conn.clone(), req, what) {
+                conn.push_global(ServerMsg::FetchResult {
+                    req,
+                    body: Err(FetchError::NotFound {}),
+                });
+            }
+        }
+        ClientMsg::Act { action_id, .. } => {
+            conn.push_global(ServerMsg::Ack {
+                action_id,
+                result: ActResult::Rejected {
+                    reason: Rejection::Unsupported {},
+                },
+            });
+        }
+        ClientMsg::ShutdownForUpgrade { build_seq: asked } => {
+            shutdown_for_upgrade(&shared, conn, asked.min(build_seq), shutdown);
+            return false;
+        }
+        ClientMsg::Ctl { req, request } => {
+            ctl::spawn(shared.clone(), conn.clone(), req, request, shutdown.clone());
+        }
+    }
+    true
+}
+
+/// How a connection's `Hello` went.
+enum Hello {
+    /// An app's connection holds the UI lock.
+    Accepted {
+        ui_lock: Option<File>,
+        build_seq: u64,
+    },
+    /// The build to judge a `ShutdownForUpgrade` by, if the client may
+    /// still ask.
+    Refused { may_upgrade: Option<u64> },
+    /// No `Hello` came.
+    Dropped,
+}
+
+/// Reads the `Hello` and welcomes or refuses it.
+fn hello(shared: &Arc<Shared>, conn: &Arc<Conn>, reader: &mut BufReader<UnixStream>) -> Hello {
+    let Ok(Some(ClientMsg::Hello {
+        protocol_min,
+        protocol_max,
+        channel,
+        client,
+        build_seq,
+        ..
+    })) = wire::read::<ClientMsg>(reader)
+    else {
+        return Hello::Dropped;
+    };
+    let ours = shared.paths.channel.to_string();
+    let refusal = if channel != ours {
+        Some(Refusal::WrongChannel { channel: ours })
+    } else if !(protocol_min..=protocol_max).contains(&PROTOCOL) {
+        Some(Refusal::Protocol {
+            min: PROTOCOL,
+            max: PROTOCOL,
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+        })
+    } else {
+        None
+    };
+    if let Some(reason) = refusal {
+        let may_upgrade = matches!(reason, Refusal::Protocol { .. }).then_some(build_seq);
+        conn.push_global(ServerMsg::Refused { reason });
+        return Hello::Refused { may_upgrade };
+    }
+    let ui_lock = match client {
+        ClientKind::App => match ui_lock(shared) {
+            Some(lock) => Some(lock),
+            None => {
+                conn.push_global(ServerMsg::Refused {
+                    reason: Refusal::UiLocked {},
+                });
+                return Hello::Refused { may_upgrade: None };
+            }
+        },
+        ClientKind::Ctl => None,
+    };
+    let (done, welcomed) = mpsc::channel();
+    shared.publish(GlobalMsg::Welcome {
+        conn: conn.clone(),
+        protocol: PROTOCOL,
+        done,
+    });
+    if welcomed.recv().is_err() {
+        return Hello::Dropped;
+    }
+    Hello::Accepted { ui_lock, build_seq }
+}
+
+/// Takes the channel's UI lock without waiting; `None` if an app holds it.
+fn ui_lock(shared: &Shared) -> Option<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(shared.paths.data_dir.join(UI_LOCK))
+        .inspect_err(|e| eprintln!("chasmd: cannot open {UI_LOCK}: {e}"))
+        .ok()?;
+    file.try_lock().is_ok().then_some(file)
+}
+
+/// After a refused `Hello` from `build_seq`, waits for a
+/// `ShutdownForUpgrade`.
+fn after_refusal(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    reader: &mut BufReader<UnixStream>,
+    build_seq: u64,
+    shutdown: &Sender<()>,
+) {
+    if let Ok(Some(ClientMsg::ShutdownForUpgrade { build_seq: asked })) = wire::read(reader) {
+        shutdown_for_upgrade(shared, conn, asked.min(build_seq), shutdown);
+    }
+}
+
+/// Stops chasmd for a build at least as new as this one; refuses an older
+/// one.
+fn shutdown_for_upgrade(shared: &Shared, conn: &Conn, build_seq: u64, shutdown: &Sender<()>) {
+    if build_seq < chasm_build::BUILD_SEQ {
+        conn.push_global(ServerMsg::Refused {
+            reason: Refusal::OlderBuild {
+                build_seq: chasm_build::BUILD_SEQ,
+            },
+        });
+        return;
+    }
+    shared.stop();
+    conn.close_when_drained();
+    let _ = shutdown.send(());
+}

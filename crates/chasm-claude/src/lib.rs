@@ -65,4 +65,4 @@ mod tools;
 
 pub use lines::LineSplitter;
 pub use mapper::Mapper;
-pub use tools::PREVIEW_MAX;
+pub use tools::{PREVIEW_MAX, content_text};

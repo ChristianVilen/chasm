@@ -1,0 +1,11 @@
+{
+  "Snapshot": {
+    "sub": 4,
+    "seq": 0,
+    "body": {
+      "Workspace": {
+        "ui_state": "{\"sidebar_width\":240}"
+      }
+    }
+  }
+}

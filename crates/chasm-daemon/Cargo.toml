@@ -9,16 +9,17 @@ license.workspace = true
 # SQLite connection behind a mutex. Sessions number in the tens.
 [dependencies]
 chasm-build = { path = "../chasm-build" }
+chasm-catalog = { path = "../chasm-catalog" }
 chasm-claude = { path = "../chasm-claude" }
 chasm-core = { path = "../chasm-core" }
 chasm-model = { path = "../chasm-model" }
+chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 libc = "0.2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_bytes = "0.11"
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 ulid = { version = "3", default-features = false, features = ["std"] }
 
@@ -29,8 +30,5 @@ test = false
 
 [dev-dependencies]
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }
+chasm-client = { path = "../chasm-client" }
 tempfile = "3"
-
-# Used only through `#[serde(with = "serde_bytes")]`, which machete can't see.
-[package.metadata.cargo-machete]
-ignored = ["serde_bytes"]

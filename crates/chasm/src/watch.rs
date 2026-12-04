@@ -1,0 +1,99 @@
+//! `chasm ctl watch`: follows one topic as a `Ctl` client and prints every
+//! message of it as a JSON line, checking each against a store; a message
+//! the store can't apply is reported and the topic subscribed again.
+
+use std::io::{self, Write as _};
+
+use anyhow::{Result, bail};
+use chasm_client::{ChannelConnector, Client, Config, Event, Store};
+use chasm_core::channel::ChannelPaths;
+use chasm_model::{ScopeId, SessionId, TaskId};
+use chasm_protocol::{ClientKind, Topic};
+
+pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<()> {
+    let topic = parse_topic(topic, scope, tail)?;
+    let config = Config {
+        channel: paths.channel.to_string(),
+        kind: ClientKind::Ctl,
+        build_id: chasm_build::BUILD_ID.to_owned(),
+        build_seq: chasm_build::BUILD_SEQ,
+    };
+    let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
+    let handle = client.subscribe(topic.clone());
+    let mut store = Store::new();
+    store.track(handle, topic);
+    let mut stdout = io::stdout().lock();
+    while let Some(event) = events.recv() {
+        if let Err(desync) = store.apply(&event) {
+            eprintln!("chasm: out of sync ({:?}); subscribing again", desync.kind);
+            client.resync(desync.handle, desync.sub);
+        }
+        let line = match &event {
+            Event::Topic { msg, .. } => serde_json::to_string(msg)?,
+            Event::Welcome {
+                instance,
+                build_id,
+                build_seq,
+                projection_epoch,
+                phase,
+            } => serde_json::json!({ "Welcome": {
+                "instance": instance,
+                "build_id": build_id,
+                "build_seq": build_seq,
+                "projection_epoch": projection_epoch,
+                "phase": phase,
+            }})
+            .to_string(),
+            Event::Attention {
+                cause_id,
+                session,
+                level,
+                at_ms,
+            } => serde_json::json!({ "AttentionRaised": {
+                "cause_id": cause_id,
+                "session": session,
+                "level": level,
+                "at_ms": at_ms,
+            }})
+            .to_string(),
+            Event::DaemonReady => r#"{"DaemonReady":{}}"#.to_owned(),
+            Event::State(state) => {
+                eprintln!("chasm: {state:?}");
+                continue;
+            }
+            Event::ConnectFailed(e) => {
+                eprintln!("chasm: cannot connect: {e}");
+                continue;
+            }
+            Event::Resubscribed { .. } | Event::Ack { .. } | Event::Fetched { .. } => continue,
+        };
+        writeln!(stdout, "{line}")?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+fn parse_topic(topic: &str, scope: &str, tail: u32) -> Result<Topic> {
+    let session = |s: &str| s.parse::<SessionId>().map_err(anyhow::Error::msg);
+    Ok(match topic.split_once(':') {
+        None if topic == "index" => Topic::Index {},
+        None if topic == "workspace" => Topic::Workspace {},
+        Some(("live", s)) => Topic::Live {
+            session: session(s)?,
+        },
+        Some(("timeline", s)) => Topic::Timeline {
+            session: session(s)?,
+            scope: match scope.split_once(':') {
+                None if scope == "main" => ScopeId::Main {},
+                Some(("agent", task)) => ScopeId::Agent {
+                    task: TaskId(task.to_owned()),
+                },
+                _ => bail!("unknown scope {scope:?}: use main or agent:<task>"),
+            },
+            tail,
+        },
+        _ => bail!(
+            "unknown topic {topic:?}: use index, workspace, live:<session> or timeline:<session>"
+        ),
+    })
+}

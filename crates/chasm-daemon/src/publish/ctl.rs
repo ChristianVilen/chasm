@@ -1,0 +1,145 @@
+//! Answers `chasm ctl` requests ([`crate::ctl`]) arriving as
+//! [`ClientMsg::Ctl`](chasm_protocol::ClientMsg::Ctl). Each runs on its own
+//! thread, as some wait on a run or an actor, and answers with a
+//! `CtlResult` on its connection.
+
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::Duration;
+
+use chasm_model::reducer::ItemSeq;
+use chasm_model::{RawJson, SessionId};
+use chasm_protocol::{FetchId, ServerMsg};
+
+use super::global::GlobalMsg;
+use super::out::Conn;
+use crate::ctl::{Request, Response, TimelinePage};
+use crate::{Shared, launch, live, resume};
+
+/// Items in one `Timeline` page.
+const TIMELINE_PAGE: usize = 500;
+/// How long a `Shutdown` answer may take to reach `chasm ctl`.
+const DRAIN: Duration = Duration::from_secs(2);
+
+pub fn spawn(
+    shared: Arc<Shared>,
+    conn: Arc<Conn>,
+    req: FetchId,
+    request: RawJson,
+    shutdown: Sender<()>,
+) {
+    thread::spawn(move || {
+        let response = match serde_json::from_str::<Request>(request.0.get()) {
+            Ok(request) => answer(&shared, request),
+            Err(e) => Response::Error(format!("not a request this chasmd knows: {e}")),
+        };
+        let stop = matches!(response, Response::ShuttingDown);
+        let response = serde_json::value::to_raw_value(&response).unwrap_or_else(|e| {
+            serde_json::value::to_raw_value(&Response::Error(format!(
+                "cannot encode the response: {e}"
+            )))
+            .expect("a string encodes")
+        });
+        let response = RawJson(response);
+        conn.push_global(ServerMsg::CtlResult { req, response });
+        if stop {
+            conn.close_when_drained();
+            conn.wait_closed(DRAIN);
+            let _ = shutdown.send(());
+        }
+    });
+}
+
+fn answer(shared: &Arc<Shared>, request: Request) -> Response {
+    match request {
+        Request::Status => Response::Status(shared.status()),
+        Request::Shutdown => {
+            shared.stop();
+            Response::ShuttingDown
+        }
+        Request::SessionNew { cwd } => match launch::new_session(shared, &cwd) {
+            Ok((session_id, run_id, state)) => {
+                if let Ok(id) = session_id.parse::<SessionId>() {
+                    shared.publish(GlobalMsg::Session(id));
+                }
+                Response::SessionStarted {
+                    session_id,
+                    run_id,
+                    state,
+                }
+            }
+            Err(e) => Response::Error(e),
+        },
+        Request::SendRaw {
+            session_id,
+            json,
+            nonce,
+        } => match live::send_raw(shared, &session_id, &json, &nonce) {
+            Ok((intent_id, run_id)) => Response::Sent { intent_id, run_id },
+            Err(e) => Response::Error(e),
+        },
+        Request::Tail {
+            session_id,
+            from_offset,
+        } => match live::tail(shared, &session_id, from_offset) {
+            Ok(tail) => Response::Tail(tail),
+            Err(e) => Response::Error(e),
+        },
+        Request::Timeline {
+            session_id,
+            after_seq,
+        } => match shared
+            .engine()
+            .timeline(&session_id, after_seq.map(ItemSeq), TIMELINE_PAGE)
+        {
+            Ok(items) => Response::Timeline(TimelinePage {
+                items: items.into_iter().map(|(seq, item)| (seq.0, item)).collect(),
+            }),
+            Err(e) => Response::Error(e),
+        },
+        Request::Live { session_id } => match shared.engine().live(&session_id) {
+            Ok(live) => Response::Live(live),
+            Err(e) => Response::Error(e),
+        },
+        Request::Resume { session_id } => match resume::resume(shared, &session_id) {
+            Ok(resume::Resumed::Started {
+                run_id,
+                state,
+                check,
+            }) => Response::Resumed {
+                run_id,
+                state,
+                check,
+            },
+            Ok(resume::Resumed::Blocked { check, detail }) => {
+                Response::ResumeBlocked { check, detail }
+            }
+            Err(e) => Response::Error(e),
+        },
+        Request::ProjectAdd { path } => {
+            let tools = chasm_catalog::Tools::inherit();
+            // Its own connection: git runs while it is used.
+            let registered = crate::db::open(&shared.paths.data_dir.join(crate::db::DB_FILE))
+                .map_err(|e| e.to_string())
+                .and_then(|db| super::catalog::register(&db, &tools, &path));
+            match registered {
+                Ok((row, worktrees)) => {
+                    let response = Response::ProjectAdded {
+                        project_id: row.id.0.clone(),
+                        name: row.name.clone(),
+                        root: row.root.clone(),
+                        worktrees: worktrees.iter().map(|w| w.path.clone()).collect(),
+                    };
+                    shared.publish(GlobalMsg::Project { row, worktrees });
+                    response
+                }
+                Err(e) => Response::Error(e),
+            }
+        }
+        Request::ProjectRefresh => {
+            shared.publish(GlobalMsg::Refresh);
+            Response::Done
+        }
+    }
+}

@@ -290,13 +290,14 @@ pub(crate) fn send_raw(
             },
         )?;
     }
+    shared.engine.outbox_changed(session);
     kick(shared, &(session.to_owned(), run.clone()));
     Ok((intent_id, run))
 }
 
 /// Bytes of lines returned by one [`tail`], well under a ctl frame's
 /// limit. A longer line is returned alone.
-const TAIL_BYTES: usize = 4 << 20;
+const TAIL_BYTES: usize = 2 << 20;
 
 /// `chasm ctl tail`: up to [`TAIL_LINES`] complete lines of the session's
 /// current run from `from_offset`, a line boundary, read from its `out.bin`.

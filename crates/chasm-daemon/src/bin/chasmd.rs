@@ -59,7 +59,7 @@ fn main() -> ExitCode {
             let _ = stop_tx.send(());
         }
     });
-    if let Err(e) = daemon.serve_ctl(stop_tx) {
+    if let Err(e) = daemon.serve(stop_tx) {
         eprintln!("chasmd: cannot serve chasmd.sock: {e}");
         return ExitCode::FAILURE;
     }

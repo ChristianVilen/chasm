@@ -1,0 +1,765 @@
+//! The sync protocol end to end: a real chasmd, shims and fake-claude runs,
+//! followed by `chasm-client` stores.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::BufReader;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use chasm_client::{
+    Applied, ChannelConnector, Client, Config, Event, Events, Store, TopicHandle, View,
+};
+use chasm_core::channel::ChannelPaths;
+use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_daemon::singleton::SOCKET;
+use chasm_model::{Item, ItemStatus, ScopeId, SessionId};
+use chasm_protocol::{
+    ActResult, Action, ClientKind, ClientMsg, ItemRev, Key, LiveSnapshot, Op, PROTOCOL, Refusal,
+    Rejection, Row, ServerMsg, SessionStatus, Topic, TopicSnapshot, wire,
+};
+use support::live::Live;
+use support::{TIMEOUT, wait_until};
+
+const INIT: &str =
+    r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
+const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
+
+fn user(n: usize) -> String {
+    format!(
+        r#"{{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-{n:012}","message":{{"role":"user","content":"turn {n}"}}}}"#
+    )
+}
+
+fn event(json: &str, uuid: &str) -> String {
+    format!(
+        r#"{{"type":"stream_event","event":{json},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"{uuid}"}}"#
+    )
+}
+
+/// A script of `turns` turns, each streaming `deltas` text deltas, then
+/// making a tool call and answering after it.
+fn script(turns: usize, deltas: usize, pause_every: usize) -> String {
+    let mut s = format!(
+        ">>> {INIT}\n{}\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#
+    );
+    for t in 0..turns {
+        s += &format!(">>> {}\n", user(t));
+        if t == 0 {
+            s += &format!(
+                r#"{{"type":"system","subtype":"init","cwd":"/tmp","session_id":"{SID}","tools":["Bash"],"model":"m","permissionMode":"default","uuid":"init-u"}}"#
+            );
+            s += "\n";
+        }
+        let msg = format!("msg_{t}");
+        s += &event(
+            &format!(
+                r#"{{"type":"message_start","message":{{"model":"m","id":"{msg}","type":"message","role":"assistant","content":[]}}}}"#
+            ),
+            &format!("t{t}-start"),
+        );
+        s += "\n";
+        s += &event(
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+            &format!("t{t}-cbs"),
+        );
+        s += "\n";
+        let mut text = String::new();
+        for d in 0..deltas {
+            let piece = format!("w{d}é ");
+            text += &piece;
+            s += &event(
+                &format!(
+                    r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"{piece}"}}}}"#
+                ),
+                &format!("t{t}-d{d}"),
+            );
+            s += "\n";
+            if pause_every > 0 && d % pause_every == pause_every - 1 {
+                s += "### sleep 3\n";
+            }
+        }
+        s += &event(
+            r#"{"type":"content_block_stop","index":0}"#,
+            &format!("t{t}-cbe"),
+        );
+        s += "\n";
+        s += &format!(
+            r#"{{"type":"assistant","message":{{"model":"m","id":"{msg}","type":"message","role":"assistant","content":[{{"type":"text","text":"{text}"}},{{"type":"tool_use","id":"toolu_{t}","name":"Bash","input":{{"command":"ls"}}}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"t{t}-a"}}"#
+        );
+        s += "\n";
+        s += &format!(
+            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_{t}","content":"file-{t}","is_error":false}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"t{t}-r"}}"#
+        );
+        s += "\n";
+        s += &format!(
+            r#"{{"type":"assistant","message":{{"model":"m","id":"{msg}b","type":"message","role":"assistant","content":[{{"type":"text","text":"done {t}"}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"t{t}-b"}}"#
+        );
+        s += "\n";
+        s += &format!(
+            r#"{{"type":"result","subtype":"success","is_error":false,"result":"done {t}","stop_reason":"end_turn","num_turns":1,"session_id":"{SID}"}}"#
+        );
+        s += "\n";
+    }
+    s + "### eof\n"
+}
+
+fn config(paths: &ChannelPaths, kind: ClientKind) -> Config {
+    Config {
+        channel: paths.channel.to_string(),
+        kind,
+        build_id: chasm_build::BUILD_ID.to_owned(),
+        build_seq: chasm_build::BUILD_SEQ,
+    }
+}
+
+fn client(live: &Live, kind: ClientKind) -> (Client, Events) {
+    Client::start(
+        config(&live.env.paths, kind),
+        ChannelConnector::new(live.env.paths.clone(), false),
+    )
+}
+
+fn timeline(session: SessionId, tail: u32) -> Topic {
+    Topic::Timeline {
+        session,
+        scope: ScopeId::Main {},
+        tail,
+    }
+}
+
+/// Small xorshift, seeded per run and printed, so a failure replays.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// Applies `event` to `store`, panicking on a desync.
+fn apply(store: &mut Store, event: &Event, ctx: &str) -> Applied {
+    store
+        .apply(event)
+        .unwrap_or_else(|d| panic!("{ctx}: desync {d:?} on {event:?}"))
+}
+
+type Rows = BTreeMap<u64, (ItemRev, Item)>;
+
+/// The timeline rows a store shows, once it shows every one.
+fn rows(store: &Store, handle: TopicHandle) -> Option<Rows> {
+    let state = store.get(handle)?;
+    let View::Timeline(view) = &state.view else {
+        return None;
+    };
+    if view.older.is_some() {
+        return None;
+    }
+    Some(
+        view.rows
+            .iter()
+            .map(|(pos, row)| (pos.0, (row.rev, row.item.clone())))
+            .collect(),
+    )
+}
+
+fn live_view(store: &Store, handle: TopicHandle) -> Option<LiveSnapshot> {
+    match &store.get(handle)?.view {
+        View::Live(live) => live.as_deref().cloned(),
+        _ => None,
+    }
+}
+
+/// What a new client's fresh subscriptions show: the whole main timeline,
+/// loading every older page, and the live state.
+fn fresh(live: &Live, session: SessionId) -> (Rows, LiveSnapshot) {
+    let (client, events) = client(live, ClientKind::Ctl);
+    let topic = timeline(session, 2);
+    let handle = client.subscribe(topic.clone());
+    let live_topic = Topic::Live { session };
+    let live_handle = client.subscribe(live_topic.clone());
+    let mut store = Store::new();
+    store.track(handle, topic);
+    store.track(live_handle, live_topic);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("fresh snapshot");
+        apply(&mut store, &event, "fresh");
+        if let (Some(rows), Some(live)) = (rows(&store, handle), live_view(&store, live_handle)) {
+            return (rows, live);
+        }
+        if let Some((sub, cursor)) = store.begin_load_older(handle) {
+            client.load_older(handle, sub, cursor);
+        }
+    }
+}
+
+fn sid_of(s: &str) -> SessionId {
+    s.parse().unwrap()
+}
+
+/// The main-scope items `chasm ctl timeline` lists.
+fn ctl_timeline(live: &Live, session: &str) -> BTreeMap<u64, Item> {
+    live.timeline(session)
+        .into_iter()
+        .filter(|(_, item)| item.scope == ScopeId::Main {})
+        .collect()
+}
+
+/// An app connection, once welcomed, and its events up to the welcome.
+fn connect_app(live: &Live, deadline: Instant) -> (Client, Events, Vec<Event>) {
+    loop {
+        assert!(Instant::now() < deadline, "no app connection");
+        let (client, events) = client(live, ClientKind::App);
+        let mut seen = Vec::new();
+        while let Ok(event) = events.recv_timeout(TIMEOUT) {
+            match event {
+                Event::Welcome { .. } => {
+                    seen.push(event);
+                    return (client, events, seen);
+                }
+                Event::State(chasm_client::ConnState::Incompatible(_)) => break,
+                event => seen.push(event),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A store following a session's timeline and live state while the session
+/// runs, resubscribing, loading older pages, reconnecting and being reset
+/// at random, ends where a fresh subscription and `chasm ctl timeline` do.
+/// A second live subscription stays open throughout.
+#[test]
+fn a_store_under_random_resubscribes_matches_a_fresh_snapshot() {
+    const TURNS: usize = 10;
+    let seed = std::env::var("SYNC_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64
+                | 1
+        });
+    eprintln!("SYNC_SEED={seed}");
+    let mut rng = Rng(seed);
+    // Small pages, so the store pages often, and a small subscription
+    // bound, so slow-consumer resets happen.
+    let live = Live::with_vars(
+        &[&script(TURNS, 60, 4)],
+        &[("CHASM_PAGE_ROWS", "3"), ("CHASM_SUB_BYTES", "1500")],
+    );
+    let (session, _) = live.new_session();
+    let sid = sid_of(&session);
+    let ctx = format!("seed {seed}");
+    let deadline = Instant::now() + Duration::from_secs(90);
+
+    let (mut client, mut events, _) = connect_app(&live, deadline);
+    let mut store = Store::new();
+    let live_topic = Topic::Live { session: sid };
+    let mount = |client: &Client, store: &mut Store, tail: u32| {
+        let topic = timeline(sid, tail);
+        let handle = client.subscribe(topic.clone());
+        store.track(handle, topic);
+        let live_handle = client.subscribe(live_topic.clone());
+        store.track(live_handle, live_topic.clone());
+        (handle, live_handle)
+    };
+    let (mut handle, mut live_handle) = mount(&client, &mut store, 1 + rng.below(4) as u32);
+    let mut steady = client.subscribe(live_topic.clone());
+    store.track(steady, live_topic.clone());
+    live.sent(&session, INIT);
+    let mut turn = 0;
+    let mut seen_turns = 0;
+    let mut actions = 0;
+    let mut resets = 0;
+    let mut on = |store: &mut Store, event: &Event| {
+        if matches!(
+            event,
+            Event::Topic {
+                msg: ServerMsg::Reset { .. },
+                ..
+            }
+        ) {
+            resets += 1;
+        }
+        apply(store, event, &ctx);
+    };
+    loop {
+        assert!(Instant::now() < deadline, "{ctx}: timed out");
+        if let Ok(event) = events.recv_timeout(Duration::from_millis(2)) {
+            on(&mut store, &event);
+        }
+        // Each turn starts once the one before has ended.
+        let done_turns = live_view(&store, steady).map_or(seen_turns, |l| {
+            l.state
+                .last_turn
+                .filter(|_| matches!(l.state.turn, chasm_model::TurnState::Idle {}))
+                .map_or(0, |t| t.n as usize)
+        });
+        seen_turns = seen_turns.max(done_turns);
+        if turn < TURNS && seen_turns == turn {
+            live.sent(&session, &user(turn));
+            turn += 1;
+        }
+        match rng.below(12) {
+            0 => {
+                if let Some(sub) = store.get(handle).and_then(|s| s.sub()) {
+                    client.resync(handle, sub);
+                    actions += 1;
+                }
+            }
+            1 | 2 => {
+                if let Some((sub, cursor)) = store.begin_load_older(handle) {
+                    client.load_older(handle, sub, cursor);
+                    actions += 1;
+                }
+            }
+            3 => {
+                client.unsubscribe(handle);
+                client.unsubscribe(live_handle);
+                store.untrack(handle);
+                store.untrack(live_handle);
+                (handle, live_handle) = mount(&client, &mut store, 1 + rng.below(4) as u32);
+                actions += 1;
+            }
+            4 if rng.below(4) == 0 => {
+                // A new connection: the app's lock goes with the old one.
+                drop(client);
+                drop(events);
+                store = Store::new();
+                let seen;
+                (client, events, seen) = connect_app(&live, deadline);
+                for event in &seen {
+                    on(&mut store, event);
+                }
+                (handle, live_handle) = mount(&client, &mut store, 1 + rng.below(4) as u32);
+                steady = client.subscribe(live_topic.clone());
+                store.track(steady, live_topic.clone());
+                actions += 1;
+            }
+            _ => {}
+        }
+        if turn == TURNS && seen_turns == TURNS {
+            break;
+        }
+    }
+    // Drain and page to the start, until the store shows what a fresh
+    // subscription does.
+    let want = ctl_timeline(&live, &session);
+    assert!(want.values().all(|i| i.status != ItemStatus::Streaming));
+    let mut last = None;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "{ctx}: the store never matched a fresh snapshot: {last:#?}"
+        );
+        while let Ok(event) = events.recv_timeout(Duration::from_millis(50)) {
+            on(&mut store, &event);
+        }
+        if let Some((sub, cursor)) = store.begin_load_older(handle) {
+            client.load_older(handle, sub, cursor);
+            continue;
+        }
+        let got = (
+            rows(&store, handle),
+            live_view(&store, live_handle),
+            live_view(&store, steady),
+        );
+        let (rows, fresh_live) = fresh(&live, sid);
+        let items: BTreeMap<u64, Item> = rows.iter().map(|(p, (_, i))| (*p, i.clone())).collect();
+        assert_eq!(items, want, "{ctx}: a fresh subscription differs from ctl");
+        let fresh = (Some(rows), Some(fresh_live.clone()), Some(fresh_live));
+        if got == fresh {
+            break;
+        }
+        last = Some((got, fresh));
+    }
+    eprintln!("{actions} random actions, {resets} resets");
+    assert!(actions >= 20, "{ctx}: only {actions} random actions");
+    assert!(resets > 0, "{ctx}: no resets");
+}
+
+/// Thousands of streamed text deltas reach the timeline but never touch the
+/// index: its session row changes only when the turn starts and ends.
+#[test]
+fn text_floods_do_not_touch_the_index() {
+    const DELTAS: usize = 2000;
+    let live = Live::new(&[&script(1, DELTAS, 20)]);
+    let (session, _) = live.new_session();
+    let sid = sid_of(&session);
+    let (client, events) = client(&live, ClientKind::Ctl);
+    let index = client.subscribe(Topic::Index {});
+    let tl = client.subscribe(timeline(sid, 5));
+    let mut store = Store::new();
+    store.track(index, Topic::Index {});
+    store.track(tl, timeline(sid, 5));
+    live.sent(&session, INIT);
+    live.sent(&session, &user(0));
+    let mut index_ops = 0;
+    let mut appends = 0;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(Instant::now() < deadline, "timed out");
+        let Ok(event) = events.recv_timeout(Duration::from_millis(100)) else {
+            continue;
+        };
+        apply(&mut store, &event, "flood");
+        if let Event::Topic {
+            handle,
+            msg: ServerMsg::Delta { ops, .. },
+        } = &event
+        {
+            if *handle == index {
+                index_ops += ops
+                    .iter()
+                    .filter(|op| matches!(op, Op::Upsert(r) if matches!(**r, Row::Session(_))))
+                    .count();
+            } else {
+                appends += ops
+                    .iter()
+                    .filter(|op| matches!(op, Op::Append { .. }))
+                    .count();
+            }
+        }
+        let View::Index(rows) = &store.get(index).unwrap().view else {
+            continue;
+        };
+        let done = matches!(
+            rows.get(&Key::Session { id: sid }),
+            Some(Row::Session(s)) if s.status == SessionStatus::Idle {}
+                && s.attention.is_some()
+        );
+        if done {
+            break;
+        }
+    }
+    eprintln!("{appends} appends, {index_ops} session upserts");
+    assert!(appends > 10, "the text streamed in appends: {appends}");
+    assert!(
+        index_ops <= 6,
+        "the index changed {index_ops} times for one turn"
+    );
+}
+
+/// A raw protocol connection.
+struct Raw {
+    write: UnixStream,
+    read: BufReader<UnixStream>,
+}
+
+impl Raw {
+    fn connect(paths: &ChannelPaths) -> Self {
+        let stream = UnixStream::connect(paths.socket_path(SOCKET).unwrap()).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        Self {
+            write: stream.try_clone().unwrap(),
+            read: BufReader::new(stream),
+        }
+    }
+
+    fn hello(paths: &ChannelPaths, client: ClientKind, protocol: u16, build_seq: u64) -> Self {
+        let mut raw = Self::connect(paths);
+        raw.send(&ClientMsg::Hello {
+            protocol_min: protocol,
+            protocol_max: protocol,
+            channel: paths.channel.to_string(),
+            client,
+            build_id: "test".into(),
+            build_seq,
+        });
+        raw
+    }
+
+    fn send(&mut self, msg: &ClientMsg) {
+        wire::write(&mut self.write, msg).unwrap();
+    }
+
+    /// Sends `msg` if chasmd hasn't closed the connection yet.
+    fn try_send(&mut self, msg: &ClientMsg) {
+        let _ = wire::write(&mut self.write, msg);
+    }
+
+    fn recv(&mut self) -> Option<ServerMsg> {
+        wire::read(&mut self.read).unwrap()
+    }
+}
+
+/// chasmd refuses to stop for an older build, welcomes an older client, and
+/// refuses a protocol it doesn't speak; an app is refused while another
+/// holds the UI lock; actions are unsupported.
+#[test]
+fn skew_ui_lock_and_actions() {
+    let live = Live::new(&[]);
+    let paths = &live.env.paths;
+    let ours = chasm_build::BUILD_SEQ;
+
+    // An older ctl is welcomed; its upgrade request is refused, judged by
+    // the build its hello named.
+    let mut old = Raw::hello(paths, ClientKind::Ctl, PROTOCOL, 0);
+    assert!(matches!(old.recv(), Some(ServerMsg::Welcome { build_seq, .. }) if build_seq == ours));
+    old.send(&ClientMsg::ShutdownForUpgrade {
+        build_seq: ours + 1,
+    });
+    assert_eq!(
+        old.recv(),
+        Some(ServerMsg::Refused {
+            reason: Refusal::OlderBuild { build_seq: ours }
+        })
+    );
+    assert_eq!(old.recv(), None, "closed after the refusal");
+
+    // Another protocol is refused, and so is its older build's upgrade.
+    let mut other = Raw::hello(paths, ClientKind::App, PROTOCOL + 1, 0);
+    assert!(matches!(
+        other.recv(),
+        Some(ServerMsg::Refused {
+            reason: Refusal::Protocol {
+                min: PROTOCOL,
+                max: PROTOCOL,
+                ..
+            }
+        })
+    ));
+    other.send(&ClientMsg::ShutdownForUpgrade { build_seq: 0 });
+    assert!(matches!(
+        other.recv(),
+        Some(ServerMsg::Refused {
+            reason: Refusal::OlderBuild { .. }
+        })
+    ));
+    assert_eq!(other.recv(), None);
+
+    // Another channel's client can't stop this chasmd.
+    let mut stranger = Raw::connect(paths);
+    stranger.send(&ClientMsg::Hello {
+        protocol_min: PROTOCOL,
+        protocol_max: PROTOCOL,
+        channel: "elsewhere".into(),
+        client: ClientKind::App,
+        build_id: "test".into(),
+        build_seq: u64::MAX,
+    });
+    assert!(matches!(
+        stranger.recv(),
+        Some(ServerMsg::Refused {
+            reason: Refusal::WrongChannel { .. }
+        })
+    ));
+    stranger.try_send(&ClientMsg::ShutdownForUpgrade {
+        build_seq: u64::MAX,
+    });
+    assert_eq!(stranger.recv(), None);
+
+    // One app per channel, and a second can't stop chasmd under the first.
+    let mut app = Raw::hello(paths, ClientKind::App, PROTOCOL, ours);
+    assert!(matches!(app.recv(), Some(ServerMsg::Welcome { .. })));
+    let mut second = Raw::hello(paths, ClientKind::App, PROTOCOL, u64::MAX);
+    assert_eq!(
+        second.recv(),
+        Some(ServerMsg::Refused {
+            reason: Refusal::UiLocked {}
+        })
+    );
+    second.try_send(&ClientMsg::ShutdownForUpgrade {
+        build_seq: u64::MAX,
+    });
+    assert_eq!(second.recv(), None);
+    assert!(live.env.status().is_some(), "chasmd still serves");
+
+    // Actions are rejected, also ones this chasmd can't decode.
+    let action_id = chasm_client::new_action_id();
+    app.send(&ClientMsg::Act {
+        action_id,
+        action: Action::NewSession {
+            cwd: "/tmp".into(),
+            project: None,
+        },
+    });
+    assert_eq!(
+        app.recv(),
+        Some(ServerMsg::Ack {
+            action_id,
+            result: ActResult::Rejected {
+                reason: Rejection::Unsupported {}
+            }
+        })
+    );
+    let future = format!(r#"{{"Act":{{"action_id":"{action_id}","action":{{"Teleport":{{}}}}}}}}"#);
+    let mut frame = Vec::new();
+    chasm_shim_protocol::framing::write_frame(&mut frame, future.as_bytes()).unwrap();
+    std::io::Write::write_all(&mut app.write, &frame).unwrap();
+    assert!(matches!(
+        app.recv(),
+        Some(ServerMsg::Ack {
+            result: ActResult::Rejected {
+                reason: Rejection::Unsupported {}
+            },
+            ..
+        })
+    ));
+
+    // The lock goes with the connection.
+    drop(app);
+    wait_until("the UI lock to be free", || {
+        let mut next = Raw::hello(paths, ClientKind::App, PROTOCOL, ours);
+        matches!(next.recv(), Some(ServerMsg::Welcome { .. }))
+    });
+
+    // An upgrade from this build or a newer one stops chasmd.
+    let mut newer = Raw::hello(paths, ClientKind::Ctl, PROTOCOL, ours + 1);
+    assert!(matches!(newer.recv(), Some(ServerMsg::Welcome { .. })));
+    newer.send(&ClientMsg::ShutdownForUpgrade {
+        build_seq: ours + 1,
+    });
+    wait_until("chasmd to stop", || live.env.status().is_none());
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// The index shows sessions as they start and exit, a project added by
+/// `chasm ctl project add` with its worktrees, and which sessions are in it.
+#[test]
+fn the_index_follows_sessions_and_projects() {
+    let live = Live::new(&[&format!(
+        ">>> {INIT}\n{}\n### exit 0\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#
+    )]);
+    let (client, events) = client(&live, ClientKind::Ctl);
+    let index = client.subscribe(Topic::Index {});
+    let mut store = Store::new();
+    store.track(index, Topic::Index {});
+    let wait = |store: &mut Store, what: &str, cond: &dyn Fn(&BTreeMap<String, Row>) -> bool| {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let View::Index(rows) = &store.get(index).unwrap().view {
+                let rows = rows
+                    .iter()
+                    .map(|(k, r)| (format!("{k:?}"), r.clone()))
+                    .collect();
+                if cond(&rows) {
+                    return rows;
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = events
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+            apply(store, &event, what);
+        }
+    };
+    wait(&mut store, "the daemon row", &|rows| {
+        rows.values()
+            .any(|r| matches!(r, Row::Daemon(d) if d.phase == chasm_protocol::DaemonPhase::Ready {}))
+    });
+
+    let repo = live.env.home.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    );
+    git(
+        &repo,
+        &["worktree", "add", "-q", "../repo-wt", "-b", "feature"],
+    );
+    let Response::ProjectAdded {
+        project_id,
+        worktrees,
+        ..
+    } = live.ctl(Ctl::ProjectAdd { path: repo.clone() })
+    else {
+        panic!("not added");
+    };
+    assert_eq!(worktrees.len(), 2, "{worktrees:?}");
+    let rows = wait(&mut store, "the project and its worktrees", &|rows| {
+        rows.values()
+            .filter(|r| matches!(r, Row::Worktree(_)))
+            .count()
+            == 2
+    });
+    assert!(
+        rows.values()
+            .any(|r| matches!(r, Row::Project(p) if p.id.0 == project_id))
+    );
+
+    // A session in the linked worktree belongs to the project.
+    let cwd = live.env.home.path().join("repo-wt").canonicalize().unwrap();
+    let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew { cwd }) else {
+        panic!("not started");
+    };
+    let sid = sid_of(&session_id);
+    wait(&mut store, "the session in the project", &|rows| {
+        rows.values().any(|r| {
+            matches!(r, Row::Session(s) if s.id == sid
+                && s.project.as_ref().is_some_and(|p| p.0 == project_id))
+        })
+    });
+    live.sent(&session_id, INIT);
+    wait(&mut store, "the session to end", &|rows| {
+        rows.values().any(
+            |r| matches!(r, Row::Session(s) if s.id == sid && s.status == SessionStatus::Ended {}),
+        )
+    });
+
+    // A worktree removed outside chasm goes on refresh.
+    git(&repo, &["worktree", "remove", "--force", "../repo-wt"]);
+    assert_eq!(live.ctl(Ctl::ProjectRefresh), Response::Done);
+    wait(&mut store, "the removed worktree to go", &|rows| {
+        rows.values()
+            .filter(|r| matches!(r, Row::Worktree(_)))
+            .count()
+            == 1
+    });
+}
+
+/// `Workspace` is one opaque blob, absent until the app stores one.
+#[test]
+fn the_workspace_topic_starts_empty() {
+    let live = Live::new(&[]);
+    let mut raw = Raw::hello(&live.env.paths, ClientKind::Ctl, PROTOCOL, 0);
+    assert!(matches!(raw.recv(), Some(ServerMsg::Welcome { .. })));
+    raw.send(&ClientMsg::Subscribe {
+        sub: chasm_protocol::SubId(1),
+        topic: Topic::Workspace {},
+    });
+    assert!(matches!(
+        raw.recv(),
+        Some(ServerMsg::Snapshot {
+            body: TopicSnapshot::Workspace { ui_state: None },
+            ..
+        })
+    ));
+}

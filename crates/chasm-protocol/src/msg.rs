@@ -1,6 +1,6 @@
 //! Top-level messages.
 
-use chasm_model::{ActionId, InstanceId, SessionId};
+use chasm_model::{ActionId, InstanceId, RawJson, SessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{ActResult, Action};
@@ -49,6 +49,14 @@ pub enum ClientMsg {
     /// `build_seq` is older than chasmd's own.
     ShutdownForUpgrade {
         build_seq: u64,
+    },
+    /// An administrative request from `chasm ctl`, answered by
+    /// [`ServerMsg::CtlResult`]. `request` is chasmd's own ctl request type
+    /// as exact JSON text: an inspection and debugging surface outside this protocol's
+    /// compatibility rules, which only tools built with chasmd use.
+    Ctl {
+        req: FetchId,
+        request: RawJson,
     },
 }
 
@@ -129,6 +137,11 @@ pub enum ServerMsg {
     },
     /// Recovery finished; chasmd accepts actions.
     DaemonReady {},
+    /// The answer to a [`ClientMsg::Ctl`]: chasmd's ctl response as JSON.
+    CtlResult {
+        req: FetchId,
+        response: RawJson,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

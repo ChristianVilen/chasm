@@ -12,7 +12,7 @@
 //! are every item up to it in its final form, apart from items that may
 //! still change, which the checkpointed state holds.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -20,7 +20,7 @@ use std::thread;
 use std::time::Duration;
 
 use chasm_model::reducer::ItemSeq;
-use chasm_model::{Item, RunSeq};
+use chasm_model::{Item, RunSeq, ScopeId};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub const CACHE_FILE: &str = "cache.sqlite";
@@ -28,7 +28,7 @@ pub const CACHE_FILE: &str = "cache.sqlite";
 /// The projection's version. Raise it whenever the mapper, the reducer or
 /// the session engine would make other items or state from the same
 /// evidence: the cache of an older version is dropped and rebuilt.
-pub const PROJECTION_VERSION: u32 = 1;
+pub const PROJECTION_VERSION: u32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -40,9 +40,12 @@ CREATE TABLE timeline_items (
   session_id TEXT NOT NULL,
   seq        INTEGER NOT NULL,
   item_id    TEXT NOT NULL,
+  scope      TEXT NOT NULL,          -- the item's ScopeId as JSON
   item       TEXT NOT NULL,          -- chasm_model::Item as JSON
   PRIMARY KEY (session_id, seq)
 ) WITHOUT ROWID;
+CREATE INDEX timeline_items_scope ON timeline_items (session_id, scope, seq);
+CREATE INDEX timeline_items_id ON timeline_items (session_id, item_id);
 -- Where each session's projection stands: the next line to decode, and the
 -- engine's state there.
 CREATE TABLE projection_meta (
@@ -109,8 +112,34 @@ pub fn open(path: &Path, version: &str) -> rusqlite::Result<Connection> {
         "INSERT INTO meta (key, value) VALUES ('version', ?1)",
         [version],
     )?;
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES ('epoch', ?1)",
+        [new_epoch().to_string()],
+    )?;
     tx.commit()?;
     Ok(conn)
+}
+
+/// A random projection epoch for a new cache: at most 2^52, so it stays
+/// exact as a JSON number everywhere, and never 0.
+fn new_epoch() -> u64 {
+    (ulid::Ulid::generate().random() as u64 & ((1 << 52) - 1)) | 1
+}
+
+/// The cache's projection epoch, chosen when the file was created: the
+/// items' ordinals and contents hold for as long as it does.
+pub fn epoch(conn: &Connection) -> rusqlite::Result<u64> {
+    let value: String = conn.query_row("SELECT value FROM meta WHERE key = 'epoch'", [], |r| {
+        r.get(0)
+    })?;
+    value
+        .parse()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
+/// How a scope is keyed in the cache.
+pub fn scope_key(scope: &ScopeId) -> String {
+    serde_json::to_string(scope).expect("a scope serializes")
 }
 
 /// A reading connection to a cache [`open`] has created.
@@ -163,8 +192,15 @@ pub fn items(
         )
         .map_err(|e| e.to_string())?;
     let after = after.map_or(-1, |s| s.0 as i64);
+    decode_rows(&mut stmt, params![session, after, limit as i64])
+}
+
+fn decode_rows(
+    stmt: &mut rusqlite::CachedStatement<'_>,
+    params: impl rusqlite::Params,
+) -> Result<Vec<(ItemSeq, Item)>, String> {
     let rows = stmt
-        .query_map(params![session, after, limit as i64], |r| {
+        .query_map(params, |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })
         .map_err(|e| e.to_string())?;
@@ -175,6 +211,65 @@ pub fn items(
         items.push((ItemSeq(seq as u64), item));
     }
     Ok(items)
+}
+
+/// Up to `limit` committed items of one scope of `session` before
+/// `before`, or from the newest, newest first.
+pub fn scope_items(
+    conn: &Connection,
+    session: &str,
+    scope: &ScopeId,
+    before: Option<ItemSeq>,
+    limit: usize,
+) -> Result<Vec<(ItemSeq, Item)>, String> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT seq, item FROM timeline_items \
+             WHERE session_id = ?1 AND scope = ?2 AND seq < ?3 \
+             ORDER BY seq DESC LIMIT ?4",
+        )
+        .map_err(|e| e.to_string())?;
+    let before = before.map_or(i64::MAX, |s| s.0 as i64);
+    decode_rows(
+        &mut stmt,
+        params![session, scope_key(scope), before, limit as i64],
+    )
+}
+
+/// The committed item `id` of `session`, if any.
+pub fn item(conn: &Connection, session: &str, id: &str) -> Result<Option<(ItemSeq, Item)>, String> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT seq, item FROM timeline_items WHERE session_id = ?1 AND item_id = ?2",
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(decode_rows(&mut stmt, params![session, id])?.pop())
+}
+
+/// Committed items of `session` by scope key, and the highest ordinal.
+pub fn counts(
+    conn: &Connection,
+    session: &str,
+) -> rusqlite::Result<(HashMap<String, u64>, Option<ItemSeq>)> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT scope, COUNT(*), MAX(seq) FROM timeline_items WHERE session_id = ?1 \
+         GROUP BY scope",
+    )?;
+    let mut counts = HashMap::new();
+    let mut max: Option<ItemSeq> = None;
+    let rows = stmt.query_map([session], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)? as u64,
+            r.get::<_, i64>(2)? as u64,
+        ))
+    })?;
+    for row in rows {
+        let (scope, n, top) = row?;
+        counts.insert(scope, n);
+        max = max.max(Some(ItemSeq(top)));
+    }
+    Ok((counts, max))
 }
 
 pub enum Cmd {
@@ -278,14 +373,20 @@ fn commit(
     {
         let mut upsert = tx
             .prepare_cached(
-                "INSERT OR REPLACE INTO timeline_items (session_id, seq, item_id, item) \
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR REPLACE INTO timeline_items (session_id, seq, item_id, scope, item) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
             )
             .map_err(|e| e.to_string())?;
         for (seq, item) in rows {
             let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
             upsert
-                .execute(params![session, seq.0 as i64, item.id.as_str(), json])
+                .execute(params![
+                    session,
+                    seq.0 as i64,
+                    item.id.as_str(),
+                    scope_key(&item.scope),
+                    json
+                ])
                 .map_err(|e| e.to_string())?;
         }
     }

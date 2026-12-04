@@ -10,6 +10,8 @@ use chasm_core::daemon::{self, ALREADY_RUNNING};
 use chasm_daemon::ctl::{self, Phase, Response};
 use chasm_run::session_dir;
 
+mod watch;
+
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Parser)]
@@ -61,6 +63,28 @@ enum Ctl {
     Live { session: String },
     /// Continue a session whose current run has ended in a new run
     Resume { session: String },
+    /// Manage the projects shown in the sidebar
+    #[command(subcommand)]
+    Project(Project),
+    /// Subscribe to a topic and print its snapshots and deltas as JSON lines
+    Watch {
+        /// `index`, `workspace`, `live:<session>` or `timeline:<session>`
+        topic: String,
+        /// A timeline's scope: `main` or `agent:<task>`
+        #[arg(long, default_value = "main")]
+        scope: String,
+        /// Rows of a timeline's first snapshot
+        #[arg(long, default_value_t = 50)]
+        tail: u32,
+    },
+}
+
+#[derive(Subcommand)]
+enum Project {
+    /// Register the git project containing a path
+    Add { path: PathBuf },
+    /// Read every project's worktrees again
+    Refresh,
 }
 
 #[derive(Subcommand)]
@@ -183,6 +207,30 @@ fn main() -> Result<ExitCode> {
                 other => bail!("unexpected response {other:?}"),
             }
         }
+        Ctl::Project(Project::Add { path }) => {
+            let path = std::path::absolute(&path)?;
+            match request(&paths, ctl::Request::ProjectAdd { path })? {
+                Response::ProjectAdded {
+                    project_id,
+                    name,
+                    root,
+                    worktrees,
+                } => {
+                    println!("project={project_id}");
+                    println!("name={name}");
+                    println!("root={root}");
+                    for worktree in worktrees {
+                        println!("worktree={worktree}");
+                    }
+                }
+                other => bail!("unexpected response {other:?}"),
+            }
+        }
+        Ctl::Project(Project::Refresh) => match request(&paths, ctl::Request::ProjectRefresh)? {
+            Response::Done => {}
+            other => bail!("unexpected response {other:?}"),
+        },
+        Ctl::Watch { topic, scope, tail } => watch::run(&paths, &topic, &scope, tail)?,
     }
     Ok(ExitCode::SUCCESS)
 }

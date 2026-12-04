@@ -49,8 +49,11 @@
 //!
 //! - `ReadSpool` is [`FetchReq::ItemContent`]: chasmd serves an item's
 //!   decoded text in chunks, so the UI never parses provider frames.
-//! - `Verify` and the `Workspace` topic are left out until they are built;
-//!   they arrive as new variants.
+//! - `Verify` is left out until it is built; it arrives as a new variant.
+//! - The `Workspace` topic is one opaque UI state blob for now; windows,
+//!   splits and pane bindings arrive as new rows.
+//! - `chasm ctl` speaks this protocol too, as [`ClientKind::Ctl`]: its
+//!   administrative requests travel as JSON in [`ClientMsg::Ctl`].
 //! - [`ServerMsg::Refused`] answers a `Hello` or `ShutdownForUpgrade` chasmd
 //!   won't accept.
 

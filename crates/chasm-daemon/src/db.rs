@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_outbox_seq.sql"),
     include_str!("../migrations/0004_sessions.sql"),
     include_str!("../migrations/0005_session_engine.sql"),
+    include_str!("../migrations/0006_projects.sql"),
 ];
 
 #[derive(Debug)]

@@ -57,6 +57,8 @@ pub enum View {
     /// `None` once removed.
     Live(Option<Box<LiveSnapshot>>),
     Timeline(TimelineView),
+    /// The stored UI state, if any. Replaced only by snapshots.
+    Workspace(Option<String>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -384,6 +386,9 @@ fn snapshot_view(
             Ok(view)
         }
         (Topic::Live { .. }, TopicSnapshot::Live { live }) => Ok(View::Live(Some(live.clone()))),
+        (Topic::Workspace {}, TopicSnapshot::Workspace { ui_state }) => {
+            Ok(View::Workspace(ui_state.clone()))
+        }
         (Topic::Timeline { scope, .. }, TopicSnapshot::Timeline { rows, len, older }) => {
             let mut view = TimelineView {
                 len: *len,

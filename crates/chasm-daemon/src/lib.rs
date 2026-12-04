@@ -6,7 +6,8 @@
 //! 1. take `chasmd.lock` ([`singleton`]); a second chasmd on the channel stops
 //!    here;
 //! 2. migrate `chasm.sqlite` and raise the epoch ([`db`]);
-//! 3. publish `chasmd.sock` and answer [`ctl`] requests;
+//! 3. publish `chasmd.sock` and serve the sync protocol ([`publish`]),
+//!    including `chasm ctl`'s requests ([`ctl`]);
 //! 4. scan every run, attach to live shims with the new epoch, fold and
 //!    reconcile the outbox ([`recovery`]);
 //! 5. enable the scheduler once the scan has finished with no scan or
@@ -25,6 +26,7 @@ pub mod launch;
 mod live;
 pub mod outbox;
 pub mod projector;
+pub mod publish;
 pub mod recovery;
 pub mod resume;
 pub mod seal;
@@ -36,20 +38,19 @@ pub mod spool;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufReader};
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chasm_core::channel::ChannelPaths;
-use chasm_model::reducer::ItemSeq;
-use chasm_shim_protocol::{read_msg, write_msg};
+use chasm_protocol::DaemonPhase;
 use rusqlite::Connection;
 
 use crate::ctl::{OutboxEntry, Phase, RunState, RunStatus, Status};
 use crate::live::{Link, Retry};
+use crate::publish::Publisher;
+use crate::publish::global::GlobalMsg;
 use crate::session::Engine;
 use crate::singleton::{DaemonLock, SocketGuard};
 use crate::sink::{LineFeed, RunKey, RunSink};
@@ -93,6 +94,7 @@ pub struct Shared {
     engine: Arc<Engine>,
     /// Each agent run's position in its output.
     feeds: Mutex<HashMap<RunKey, Arc<Mutex<LineFeed>>>>,
+    publisher: OnceLock<Publisher>,
 }
 
 #[derive(Default)]
@@ -196,7 +198,11 @@ impl Daemon {
             state: Mutex::new(State::default()),
             engine,
             feeds: Mutex::default(),
+            publisher: OnceLock::new(),
         });
+        let publisher =
+            Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;
+        let _ = shared.publisher.set(publisher);
         Ok(Self {
             shared,
             socket,
@@ -220,109 +226,22 @@ impl Daemon {
         let mut st = self.shared.state();
         st.errors.extend(errors);
         st.recovered = true;
-        st.blockers()
+        let blockers = st.blockers();
+        drop(st);
+        self.shared.publish(GlobalMsg::Phase);
+        blockers
     }
 
     pub fn status(&self) -> Status {
         self.shared.status()
     }
 
-    /// Answers ctl requests on `chasmd.sock` in the background. `Shutdown`
+    /// Serves `chasmd.sock` in the background. A client stopping chasmd
     /// sends on `shutdown`.
-    pub fn serve_ctl(&self, shutdown: Sender<()>) -> io::Result<()> {
+    pub fn serve(&self, shutdown: Sender<()>) -> io::Result<()> {
         let listener = self.socket.listener.try_clone()?;
-        let shared = self.shared.clone();
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let shared = shared.clone();
-                let shutdown = shutdown.clone();
-                thread::spawn(move || serve_ctl_conn(&shared, stream, &shutdown));
-            }
-        });
+        publish::serve(&self.shared, listener, shutdown);
         Ok(())
-    }
-}
-
-/// Items in one `Timeline` page.
-const TIMELINE_PAGE: usize = 500;
-
-fn serve_ctl_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
-    let Ok(mut writer) = stream.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(stream);
-    while let Ok(Some(request)) = read_msg::<ctl::Request>(&mut reader) {
-        let response = match request {
-            ctl::Request::Status => ctl::Response::Status(shared.status()),
-            ctl::Request::Shutdown => {
-                shared.state().stopping = true;
-                ctl::Response::ShuttingDown
-            }
-            ctl::Request::SessionNew { cwd } => match launch::new_session(shared, &cwd) {
-                Ok((session_id, run_id, state)) => ctl::Response::SessionStarted {
-                    session_id,
-                    run_id,
-                    state,
-                },
-                Err(e) => ctl::Response::Error(e),
-            },
-            ctl::Request::SendRaw {
-                session_id,
-                json,
-                nonce,
-            } => match live::send_raw(shared, &session_id, &json, &nonce) {
-                Ok((intent_id, run_id)) => ctl::Response::Sent { intent_id, run_id },
-                Err(e) => ctl::Response::Error(e),
-            },
-            ctl::Request::Tail {
-                session_id,
-                from_offset,
-            } => match live::tail(shared, &session_id, from_offset) {
-                Ok(tail) => ctl::Response::Tail(tail),
-                Err(e) => ctl::Response::Error(e),
-            },
-            ctl::Request::Timeline {
-                session_id,
-                after_seq,
-            } => match shared
-                .engine
-                .timeline(&session_id, after_seq.map(ItemSeq), TIMELINE_PAGE)
-            {
-                Ok(items) => ctl::Response::Timeline(ctl::TimelinePage {
-                    items: items.into_iter().map(|(seq, item)| (seq.0, item)).collect(),
-                }),
-                Err(e) => ctl::Response::Error(e),
-            },
-            ctl::Request::Live { session_id } => match shared.engine.live(&session_id) {
-                Ok(live) => ctl::Response::Live(live),
-                Err(e) => ctl::Response::Error(e),
-            },
-            ctl::Request::Resume { session_id } => match resume::resume(shared, &session_id) {
-                Ok(resume::Resumed::Started {
-                    run_id,
-                    state,
-                    check,
-                }) => ctl::Response::Resumed {
-                    run_id,
-                    state,
-                    check,
-                },
-                Ok(resume::Resumed::Blocked { check, detail }) => {
-                    ctl::Response::ResumeBlocked { check, detail }
-                }
-                Err(e) => ctl::Response::Error(e),
-            },
-        };
-        let stop = matches!(response, ctl::Response::ShuttingDown);
-        if write_msg(&mut writer, &response).is_err() {
-            return;
-        }
-        if stop {
-            let _ = shutdown.send(());
-            return;
-        }
     }
 }
 
@@ -375,6 +294,31 @@ impl Shared {
 
     pub fn engine(&self) -> &Arc<Engine> {
         &self.engine
+    }
+
+    /// Sends `msg` to the global actor.
+    pub fn publish(&self, msg: GlobalMsg) {
+        if let Some(publisher) = self.publisher.get() {
+            let _ = publisher.global.send(msg);
+        }
+    }
+
+    /// Stops taking work, for a `Shutdown` or an upgrade.
+    pub fn stop(&self) {
+        self.state().stopping = true;
+        self.publish(GlobalMsg::Phase);
+    }
+
+    /// The phase clients see.
+    pub fn daemon_phase(&self) -> DaemonPhase {
+        let st = self.state();
+        if st.stopping {
+            DaemonPhase::ShuttingDown {}
+        } else if st.global_blockers().is_empty() {
+            DaemonPhase::Ready {}
+        } else {
+            DaemonPhase::Recovering { done: 0, total: 0 }
+        }
     }
 
     /// Runs `f` on the database. For tests and tools that seed or inspect

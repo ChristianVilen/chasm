@@ -24,6 +24,8 @@ pub enum Topic {
         scope: ScopeId,
         tail: u32,
     },
+    /// The app's window and pane state, an opaque blob chasmd stores for it.
+    Workspace {},
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +52,12 @@ pub enum TopicSnapshot {
         /// scope.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         older: Option<PageCursor>,
+    },
+    /// The stored UI state; `None` before the app stored any. It changes
+    /// only by a further snapshot.
+    Workspace {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ui_state: Option<String>,
     },
 }
 

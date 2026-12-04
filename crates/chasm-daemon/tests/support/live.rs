@@ -1,0 +1,214 @@
+//! A real chasmd whose agent runs are fake-claude playing scripts, driven
+//! over the ctl socket as `chasm ctl` does.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::Child;
+
+use chasm_claude_rpc::scenario;
+use chasm_daemon::ctl::{self, Request as Ctl, Response, RunState, TailSnapshot};
+use chasm_model::{Item, LiveState};
+use chasm_run::run_dir;
+use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT};
+
+use super::{Env, shim_bin, wait_until};
+
+/// A chasmd that starts claude as fake-claude playing the scripts in
+/// `fake`, and kills what it started when dropped.
+pub struct Live {
+    pub env: Env,
+    pub fake: tempfile::TempDir,
+    pub claude: PathBuf,
+    pub chasmd: Option<Child>,
+    /// Set in chasmd's environment besides the harness's own.
+    pub vars: Vec<(&'static str, &'static str)>,
+}
+
+/// Set in chasmd's environment, so a test can tell the child didn't get it.
+pub const SENTINEL: &str = "CHASM_TEST_SENTINEL";
+/// A credential the child gets that isn't written to `intent.json`.
+pub const API_KEY: (&str, &str) = ("ANTHROPIC_API_KEY", "sk-test-not-persisted");
+
+impl Live {
+    pub fn new(scripts: &[&str]) -> Self {
+        Self::with_vars(scripts, &[])
+    }
+
+    pub fn with_vars(scripts: &[&str], vars: &[(&'static str, &'static str)]) -> Self {
+        let env = Env::new();
+        let fake = tempfile::tempdir().unwrap();
+        for (n, script) in scripts.iter().enumerate() {
+            fs::write(fake.path().join(format!("script-{n}")), script).unwrap();
+        }
+        // child_env passes no FAKE_CLAUDE_DIR, so a wrapper sets it.
+        let claude = env.home.path().join("claude");
+        fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\nFAKE_CLAUDE_DIR='{}' exec '{}' \"$@\"\n",
+                fake.path().display(),
+                scenario::fake_claude().display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut live = Self {
+            env,
+            fake,
+            claude,
+            chasmd: None,
+            vars: vars.to_vec(),
+        };
+        live.start();
+        live
+    }
+
+    pub fn start(&mut self) {
+        let mut vars = vec![
+            ("CHASM_SHIM_BIN", shim_bin().as_os_str()),
+            ("CHASM_CLAUDE_BIN", self.claude.as_os_str()),
+            (SENTINEL, OsStr::new("1")),
+            (API_KEY.0, OsStr::new(API_KEY.1)),
+            // Where fake-claude keeps its session transcripts.
+            ("CLAUDE_CONFIG_DIR", self.fake.path().as_os_str()),
+        ];
+        vars.extend(self.vars.iter().map(|(k, v)| (*k, OsStr::new(v))));
+        let chasmd = self.env.chasmd_with(&vars);
+        let pid = chasmd.id();
+        self.chasmd = Some(chasmd);
+        wait_until("chasmd to serve", || {
+            self.env
+                .status()
+                .is_some_and(|s| s.pid == pid && s.scheduler_enabled)
+        });
+    }
+
+    pub fn kill9(&mut self) {
+        let mut chasmd = self.chasmd.take().unwrap();
+        chasmd.kill().unwrap();
+        chasmd.wait().unwrap();
+    }
+
+    pub fn ctl(&self, request: Ctl) -> Response {
+        ctl::request(&self.env.paths, &request).unwrap()
+    }
+
+    pub fn new_session(&self) -> (String, String) {
+        let cwd = self.env.home.path().join(format!("proj-{}", now_ns()));
+        fs::create_dir(&cwd).unwrap();
+        match self.ctl(Ctl::SessionNew { cwd }) {
+            Response::SessionStarted {
+                session_id,
+                run_id,
+                state: RunState::Attached { .. },
+            } => (session_id, run_id),
+            other => panic!("{other:?}\n{}", self.log()),
+        }
+    }
+
+    pub fn send(&self, session: &str, json: &str) -> Response {
+        self.ctl(Ctl::SendRaw {
+            session_id: session.into(),
+            json: json.trim_end().into(),
+            nonce: format!("n{}", now_ns()),
+        })
+    }
+
+    pub fn sent(&self, session: &str, json: &str) -> String {
+        match self.send(session, json) {
+            Response::Sent { intent_id, .. } => intent_id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Every line the sink has of the session's run.
+    pub fn tail(&self, session: &str) -> TailSnapshot {
+        let mut all = TailSnapshot::default();
+        loop {
+            let Response::Tail(tail) = self.ctl(Ctl::Tail {
+                session_id: session.into(),
+                from_offset: all.next_offset,
+            }) else {
+                panic!("not a tail");
+            };
+            let done = tail.lines.is_empty();
+            all.lines.extend(tail.lines);
+            all = TailSnapshot {
+                lines: all.lines,
+                ..tail
+            };
+            if done {
+                return all;
+            }
+        }
+    }
+
+    /// The session's whole timeline, as items with their ordinals.
+    pub fn timeline(&self, session: &str) -> Vec<(u64, Item)> {
+        let mut items: Vec<(u64, Item)> = Vec::new();
+        loop {
+            let after_seq = items.last().map(|(seq, _)| *seq);
+            match self.ctl(Ctl::Timeline {
+                session_id: session.into(),
+                after_seq,
+            }) {
+                Response::Timeline(page) if page.items.is_empty() => return items,
+                Response::Timeline(page) => items.extend(page.items),
+                other => panic!("{other:?}\n{}", self.log()),
+            }
+        }
+    }
+
+    pub fn live_state(&self, session: &str) -> LiveState {
+        match self.ctl(Ctl::Live {
+            session_id: session.into(),
+        }) {
+            Response::Live(live) => live,
+            other => panic!("{other:?}\n{}", self.log()),
+        }
+    }
+
+    pub fn dir(&self, session: &str, run: &str) -> PathBuf {
+        run_dir(&self.env.paths, session, run)
+    }
+
+    pub fn log(&self) -> String {
+        fs::read_to_string(self.env.chasmd_log()).unwrap_or_default()
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        if let Some(mut chasmd) = self.chasmd.take() {
+            let _ = chasmd.kill();
+            let _ = chasmd.wait();
+        }
+        // End the agents of runs that haven't exited.
+        let sessions = self.env.paths.data_dir.join("sessions");
+        for session in fs::read_dir(&sessions).into_iter().flatten().flatten() {
+            for run in fs::read_dir(session.path().join("runs"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let dir = run.path();
+                if let Ok(Some(child)) = session_dir::read_json::<ChildInfo>(&dir, CHILD)
+                    && !dir.join(EXIT).exists()
+                {
+                    // SAFETY: no preconditions.
+                    unsafe { libc::kill(-child.pgid, libc::SIGKILL) };
+                }
+            }
+        }
+        let _ = &self.fake;
+    }
+}
+
+pub fn now_ns() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}

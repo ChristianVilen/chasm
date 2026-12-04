@@ -332,6 +332,8 @@ impl ClientCore {
                 level,
                 at_ms,
             }),
+            // Ctl's requests aren't made through the core.
+            ServerMsg::CtlResult { .. } => {}
             ServerMsg::DaemonReady {} => {
                 let was_ready = self.daemon_ready;
                 self.daemon_ready = true;

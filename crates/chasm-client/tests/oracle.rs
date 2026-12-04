@@ -362,6 +362,7 @@ fn check(client: &Client, publisher: &Publisher, ctx: &str) {
                 assert_eq!(got, expected, "{ctx}: timeline rows from {low:?}");
                 assert_eq!(view.len, publisher.len(), "{ctx}: timeline len");
             }
+            View::Workspace(_) => {}
             View::Empty => panic!("{ctx}: {handle:?} has no view"),
         }
     }

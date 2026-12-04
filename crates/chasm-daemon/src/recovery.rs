@@ -421,6 +421,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             match outbox::reconcile(state.evidence(row.req_id), Run::Alive) {
                 Action::Mark(status) => {
                     outbox::resolve(&db, row.req_id, status).map_err(|e| Fatal(e.to_string()))?;
+                    shared.engine.outbox_changed(session);
                     st.retry.remove(&row.req_id);
                 }
                 // The shim answers a `req_id` it has seen with its current
@@ -765,6 +766,7 @@ fn reconcile_dead(
     for row in rows {
         if let Action::Mark(status) = outbox::reconcile(state.evidence(row.req_id), liveness) {
             outbox::resolve(&db, row.req_id, status).map_err(|e| e.to_string())?;
+            shared.engine.outbox_changed(session);
             st.awaiting.remove(&row.req_id);
         }
     }
@@ -945,6 +947,13 @@ impl Shared {
         let db = self.db();
         match outbox::resolve(&db, req_id, status) {
             Ok(_) => {
+                if let Ok(session) = db.query_row(
+                    "SELECT session_id FROM outbox WHERE req_id = ?1",
+                    [req_id.to_be_bytes().as_slice()],
+                    |r| r.get::<_, String>(0),
+                ) {
+                    self.engine.outbox_changed(&session);
+                }
                 let mut st = self.state();
                 st.awaiting.remove(&req_id);
                 st.retry.remove(&req_id);

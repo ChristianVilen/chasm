@@ -1,17 +1,19 @@
-//! The control requests `chasm ctl` sends to chasmd over `chasmd.sock`, framed
-//! like the shim protocol. Fields are only added, as optional fields with
-//! defaults, so a `chasm` and a chasmd from different builds understand each
-//! other.
+//! The control requests `chasm ctl` sends to chasmd over `chasmd.sock`: JSON
+//! carried in the sync protocol's [`ClientMsg::Ctl`] and
+//! [`ServerMsg::CtlResult`] on a [`ClientKind::Ctl`] connection. Fields are
+//! only added, as optional fields with defaults, so a `chasm` and a chasmd
+//! from different builds understand each other.
 
 use std::fmt::Write as _;
-use std::io;
+use std::io::{self, BufReader};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
-use chasm_model::{Item, ItemBody, LiveState, ScopeId};
-use chasm_shim_protocol::{ShimKind, read_msg, write_msg};
+use chasm_model::{Item, ItemBody, LiveState, RawJson, ScopeId};
+use chasm_protocol::{ClientKind, ClientMsg, FetchId, PROTOCOL, ServerMsg, wire};
+use chasm_shim_protocol::ShimKind;
 use serde::{Deserialize, Serialize};
 
 use crate::outbox;
@@ -61,6 +63,12 @@ pub enum Request {
     Resume {
         session_id: String,
     },
+    /// Register the git project containing `path` and list its worktrees.
+    ProjectAdd {
+        path: PathBuf,
+    },
+    /// Read every registered project's worktrees again.
+    ProjectRefresh,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,7 +89,7 @@ pub enum Response {
     },
     Tail(TailSnapshot),
     Timeline(TimelinePage),
-    Live(#[serde(with = "json_text")] LiveState),
+    Live(LiveState),
     /// The session continues in `run_id`.
     Resumed {
         run_id: String,
@@ -93,6 +101,15 @@ pub enum Response {
         check: Check,
         detail: String,
     },
+    /// The project is registered.
+    ProjectAdded {
+        project_id: String,
+        name: String,
+        root: String,
+        worktrees: Vec<String>,
+    },
+    /// The request was accepted.
+    Done,
     /// The request was refused or failed.
     Error(String),
 }
@@ -101,28 +118,7 @@ pub enum Response {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TimelinePage {
     /// Each item with its ordinal in the session.
-    #[serde(with = "json_text")]
     pub items: Vec<(u64, Item)>,
-}
-
-/// Session state on the socket as its JSON text: it holds the agent's raw
-/// JSON ([`chasm_model::RawJson`]), which only `serde_json` can decode.
-mod json_text {
-    use serde::de::{DeserializeOwned, Error as _};
-    use serde::ser::Error as _;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<T: Serialize, S: Serializer>(value: &T, s: S) -> Result<S::Ok, S::Error> {
-        serde_json::to_string(value)
-            .map_err(S::Error::custom)?
-            .serialize(s)
-    }
-
-    pub fn deserialize<'de, T: DeserializeOwned, D: Deserializer<'de>>(
-        d: D,
-    ) -> Result<T, D::Error> {
-        serde_json::from_str(&String::deserialize(d)?).map_err(D::Error::custom)
-    }
 }
 
 /// One item as `chasm ctl timeline` prints it: a header line, then the
@@ -193,8 +189,39 @@ pub struct TailLine {
     /// Where the line starts in the run's `out.bin`.
     pub offset: u64,
     /// The line, with its `\n`.
-    #[serde(with = "serde_bytes")]
+    #[serde(with = "hex")]
     pub bytes: Vec<u8>,
+}
+
+/// Bytes as a hex string: output lines needn't be UTF-8.
+mod hex {
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        let mut text = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            text.push(char::from_digit((b >> 4) as u32, 16).unwrap());
+            text.push(char::from_digit((b & 15) as u32, 16).unwrap());
+        }
+        s.serialize_str(&text)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = <&str>::deserialize(d)?;
+        let digit = |c: u8| {
+            (c as char)
+                .to_digit(16)
+                .ok_or_else(|| D::Error::custom("not hex"))
+        };
+        text.as_bytes()
+            .chunks(2)
+            .map(|pair| match pair {
+                [hi, lo] => Ok((digit(*hi)? << 4 | digit(*lo)?) as u8),
+                _ => Err(D::Error::custom("odd hex length")),
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,19 +421,50 @@ fn opt(v: Option<i32>) -> String {
 /// `ConnectionRefused` if none is running.
 pub fn request(paths: &ChannelPaths, request: &Request) -> io::Result<Response> {
     let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
-    let mut stream = UnixStream::connect(path)?;
+    let stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
-    write_msg(&mut stream, request).map_err(io::Error::other)?;
-    read_msg(&mut stream)
-        .map_err(io::Error::other)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "chasmd closed the connection"))
+    let mut writer = stream.try_clone()?;
+    let mut reader = BufReader::new(stream);
+    let req = FetchId(1);
+    for msg in [
+        ClientMsg::Hello {
+            protocol_min: PROTOCOL,
+            protocol_max: PROTOCOL,
+            channel: paths.channel.to_string(),
+            client: ClientKind::Ctl,
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+        },
+        ClientMsg::Ctl {
+            req,
+            request: RawJson(serde_json::value::to_raw_value(request).map_err(io::Error::other)?),
+        },
+    ] {
+        wire::write(&mut writer, &msg).map_err(io::Error::other)?;
+    }
+    loop {
+        let Some(msg) = wire::read::<ServerMsg>(&mut reader).map_err(io::Error::other)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "chasmd closed the connection",
+            ));
+        };
+        match msg {
+            ServerMsg::CtlResult { req: r, response } if r == req => {
+                return serde_json::from_str(response.0.get()).map_err(io::Error::other);
+            }
+            ServerMsg::Refused { reason } => {
+                return Err(io::Error::other(format!("chasmd refused: {reason:?}")));
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use chasm_model::{OpenRequest, Request as ModelRequest};
-    use chasm_shim_protocol::{read_msg, write_msg};
 
     use super::*;
 
@@ -425,9 +483,31 @@ mod tests {
             }],
             ..LiveState::default()
         };
-        let mut buf = Vec::new();
-        write_msg(&mut buf, &Response::Live(live.clone())).unwrap();
-        let back: Response = read_msg(&mut buf.as_slice()).unwrap().unwrap();
+        // As carried in a `CtlResult`.
+        let msg = ServerMsg::CtlResult {
+            req: FetchId(1),
+            response: RawJson(
+                serde_json::value::to_raw_value(&Response::Live(live.clone())).unwrap(),
+            ),
+        };
+        let frame = wire::encode(&msg).unwrap();
+        let back = wire::read::<ServerMsg>(&mut frame.as_slice())
+            .unwrap()
+            .unwrap();
+        let ServerMsg::CtlResult { response, .. } = back else {
+            panic!()
+        };
+        let back: Response = serde_json::from_str(response.0.get()).unwrap();
         assert_eq!(back, Response::Live(live));
+    }
+
+    #[test]
+    fn tail_lines_keep_their_bytes() {
+        let line = TailLine {
+            offset: 3,
+            bytes: b"\xff{\"a\":1}\n".to_vec(),
+        };
+        let json = serde_json::to_string(&line).unwrap();
+        assert_eq!(serde_json::from_str::<TailLine>(&json).unwrap(), line);
     }
 }

@@ -26,6 +26,8 @@ use chasm_run::{procs, run_dir};
 use chasm_shim_protocol::{Event, PROTOCOL, Request, Role, ShimKind, read_msg, write_msg};
 use rusqlite::Connection;
 
+pub mod live;
+
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn shim_bin() -> &'static Path {

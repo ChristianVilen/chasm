@@ -35,6 +35,12 @@
 //! connections to `chasm.sqlite` and the cache. Callers that wait for an
 //! actor must not hold the database or state locks.
 //!
+//! # Subscriptions
+//!
+//! An actor also publishes its session's `Live` and `Timeline` topics
+//! ([`crate::publish::session`]) and reports its facts to the index. An
+//! actor with a subscription doesn't exit.
+//!
 //! # Action attribution
 //!
 //! Claude's echo of a user message and its echo of an answer to a request
@@ -45,12 +51,13 @@
 //! writing to the child, so the record of anything Claude echoes is on
 //! disk before the echo. The turn a prompt starts is left unattributed.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,12 +68,16 @@ use chasm_model::{
     ActionId, CanonicalEvent, InterruptReason, Item, ItemBody, ItemStatus, LiveState, Resolution,
     RunOutcome, RunSeq, SessionId,
 };
+use chasm_protocol::{FetchId, FetchReq, LiveSnapshot, PageCursor, SubId, Topic, TopicSnapshot};
 use chasm_run::session_dir::InRecord;
 use rusqlite::Connection;
 
 use crate::cache::{self, Checkpoint};
 use crate::claude_jsonl;
 use crate::projector::Projector;
+use crate::publish::global::GlobalMsg;
+use crate::publish::out::{Conn, ConnId};
+use crate::publish::session::{Items, SessionPub};
 use crate::recovery;
 use crate::seal::{self, End};
 use crate::sink::{RunKey, RunSink};
@@ -99,6 +110,27 @@ enum Msg {
         reply: Sender<Result<Vec<(ItemSeq, Item)>, String>>,
     },
     Live(Sender<Result<LiveState, String>>),
+    Subscribe {
+        conn: Arc<Conn>,
+        sub: SubId,
+        topic: Topic,
+    },
+    Unsubscribe {
+        conn: ConnId,
+        sub: SubId,
+    },
+    LoadOlder {
+        conn: ConnId,
+        sub: SubId,
+        cursor: PageCursor,
+    },
+    Fetch {
+        conn: Arc<Conn>,
+        req: FetchId,
+        what: FetchReq,
+    },
+    OutboxChanged,
+    Closed(ConnId),
 }
 
 /// A running actor's queue, by its session.
@@ -134,6 +166,10 @@ pub struct Engine {
     db: Mutex<Connection>,
     actors: Mutex<HashMap<String, Mailbox>>,
     counts: Mutex<HashMap<RunKey, Counts>>,
+    /// The cache's, for item revisions and page cursors.
+    projection_epoch: u64,
+    /// Where actors report their sessions' facts.
+    global: OnceLock<Sender<GlobalMsg>>,
 }
 
 /// The session and run a key names, if it is a chasm session's run.
@@ -155,6 +191,7 @@ impl Engine {
         let version = cache::version(paths.channel.as_str());
         let conn = cache::open(&cache_path, &version)
             .map_err(|e| format!("cannot open {}: {e}", cache::CACHE_FILE))?;
+        let projection_epoch = cache::epoch(&conn).map_err(|e| e.to_string())?;
         let reader = cache::open_reader(&cache_path).map_err(|e| e.to_string())?;
         let db = open_db(&paths).map_err(|e| e.to_string())?;
         Ok(Arc::new_cyclic(|this| Self {
@@ -167,7 +204,97 @@ impl Engine {
             db: Mutex::new(db),
             actors: Mutex::default(),
             counts: Mutex::default(),
+            projection_epoch,
+            global: OnceLock::new(),
         }))
+    }
+
+    pub fn projection_epoch(&self) -> u64 {
+        self.projection_epoch
+    }
+
+    /// Where actors report facts from now on.
+    pub fn set_global(&self, global: Sender<GlobalMsg>) {
+        let _ = self.global.set(global);
+    }
+
+    /// Whether `session` has a run directory, which every chasm session
+    /// has.
+    fn exists(&self, session: &str) -> bool {
+        let dir = self.source.dir(session, RunSeq(1));
+        dir.parent().is_some_and(|runs| runs.exists())
+    }
+
+    /// Sends `msg` to the session's actor if one is running.
+    fn tell(&self, session: &str, msg: Msg) -> bool {
+        let actors = self.actors.lock().unwrap();
+        actors
+            .get(session)
+            .is_some_and(|(tx, _)| tx.send(msg).is_ok())
+    }
+
+    /// Subscribes `conn` to a session topic. A session with no runs has
+    /// nothing to show.
+    pub fn subscribe(&self, session: &str, conn: Arc<Conn>, sub: SubId, topic: Topic) {
+        if self.exists(session) {
+            self.send(session, Msg::Subscribe { conn, sub, topic });
+            return;
+        }
+        let snapshot = match topic {
+            Topic::Live { .. } => TopicSnapshot::Live {
+                live: Box::new(LiveSnapshot {
+                    state: LiveState::default(),
+                    draft: chasm_protocol::Draft {
+                        rev: chasm_protocol::DraftRev(0),
+                        text: String::new(),
+                    },
+                    queued: Vec::new(),
+                    outbox: Vec::new(),
+                }),
+            },
+            _ => TopicSnapshot::Timeline {
+                rows: Vec::new(),
+                len: 0,
+                older: None,
+            },
+        };
+        conn.subscribe(sub, snapshot);
+    }
+
+    /// Ends a subscription: the connection drops it at once, and the
+    /// actor forgets it.
+    pub fn unsubscribe(&self, session: &str, conn: &Conn, sub: SubId) {
+        conn.unsubscribe(sub);
+        self.tell(session, Msg::Unsubscribe { conn: conn.id, sub });
+    }
+
+    /// Has the session's actor forget a closed connection's subscriptions.
+    pub fn closed(&self, session: &str, conn: ConnId) {
+        self.tell(session, Msg::Closed(conn));
+    }
+
+    pub fn load_older(&self, session: &str, conn: Arc<Conn>, sub: SubId, cursor: PageCursor) {
+        let msg = Msg::LoadOlder {
+            conn: conn.id,
+            sub,
+            cursor,
+        };
+        self.tell(session, msg);
+    }
+
+    /// Has the session's actor answer a fetch; `false` if there is no such
+    /// session.
+    pub fn fetch(&self, session: &str, conn: Arc<Conn>, req: FetchId, what: FetchReq) -> bool {
+        if !self.exists(session) {
+            return false;
+        }
+        self.send(session, Msg::Fetch { conn, req, what });
+        true
+    }
+
+    /// Tells the session's actor, if running, that its outbox changed.
+    pub fn outbox_changed(&self, session: &str) {
+        self.tell(session, Msg::OutboxChanged);
     }
 
     pub fn source(&self) -> &Arc<dyn RunSource> {
@@ -205,14 +332,16 @@ impl Engine {
         let Some(engine) = self.this.upgrade() else {
             return;
         };
+        let Ok(id) = session.parse::<SessionId>() else {
+            return;
+        };
         let session = session.to_owned();
-        thread::spawn(move || Actor::new(engine, session, backlog).run(rx));
+        thread::spawn(move || Actor::new(engine, id, session, backlog).run(rx));
     }
 
     fn ask<T>(&self, session: &str, msg: impl FnOnce(Sender<T>) -> Msg) -> Result<T, String> {
         let session = session.parse::<SessionId>()?.to_string();
-        let dir = self.source.dir(&session, RunSeq(1));
-        if !dir.parent().is_some_and(|runs| runs.exists()) {
+        if !self.exists(&session) {
             return Err(format!("no session {session}"));
         }
         let (tx, rx) = mpsc::channel();
@@ -372,10 +501,14 @@ struct Actor {
     dirty: bool,
     db: Option<Connection>,
     cache: Option<Connection>,
+    publish: SessionPub,
+    /// Commits were sent since the writer was last flushed.
+    unflushed: Cell<bool>,
 }
 
 impl Actor {
-    fn new(engine: Arc<Engine>, session: String, backlog: Arc<Backlog>) -> Self {
+    fn new(engine: Arc<Engine>, id: SessionId, session: String, backlog: Arc<Backlog>) -> Self {
+        let publish = SessionPub::new(id, engine.projection_epoch);
         Self {
             engine,
             session,
@@ -387,6 +520,8 @@ impl Actor {
             dirty: false,
             db: None,
             cache: None,
+            publish,
+            unflushed: Cell::new(false),
         }
     }
 
@@ -421,14 +556,55 @@ impl Actor {
                 eprintln!("chasmd: session {}: {e}", self.session);
             }
             self.commit();
+            self.publish_state();
         }
     }
 
-    /// Whether the session has no run being decoded.
-    fn idle(&self) -> bool {
-        self.projector
-            .as_ref()
-            .is_none_or(|p| p.cursor().run.is_none() || p.cursor().ended)
+    /// Whether the session has no run being decoded and no subscription.
+    fn idle(&mut self) -> bool {
+        !self.publish.subscribed()
+            && self
+                .projector
+                .as_ref()
+                .is_none_or(|p| p.cursor().run.is_none() || p.cursor().ended)
+    }
+
+    /// The publisher, and the items it publishes from. Only once loaded.
+    fn split(&mut self) -> (&mut SessionPub, Items<'_>) {
+        let projector = self.projector.as_ref().expect("loaded");
+        let items = Items {
+            cache: self.cache.as_ref().expect("loaded"),
+            writer: &self.engine.writer,
+            session: &self.session,
+            newer: self
+                .pending
+                .iter()
+                .map(|(seq, item)| (*seq, item))
+                .chain(projector.open_items())
+                .collect(),
+            unflushed: &self.unflushed,
+        };
+        (&mut self.publish, items)
+    }
+
+    /// Publishes the live state and reports changed facts to the index.
+    fn publish_state(&mut self) {
+        if self.projector.is_none() {
+            return;
+        }
+        if self.db().is_err() {
+            return;
+        }
+        let live = self.projector().live().clone();
+        let db = self.db.as_ref().unwrap();
+        self.publish.live_changed(&live, db);
+        let at_ms = self.io.as_ref().map_or(0, |io| io.last_ms);
+        if let Some(facts) = self.publish.facts(&live, at_ms)
+            && let Some(global) = self.engine.global.get()
+            && let Ok(session) = self.session.parse()
+        {
+            let _ = global.send(GlobalMsg::Facts { session, facts });
+        }
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -455,6 +631,51 @@ impl Actor {
                 let live = self.catch_up().map(|()| self.projector().live().clone());
                 let _ = reply.send(live);
             }
+            Msg::Subscribe { conn, sub, topic } => {
+                // A snapshot shows every run whose end is recorded.
+                if let Err(e) = self.catch_up() {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                    if self.projector.is_none() {
+                        conn.close();
+                        return;
+                    }
+                }
+                self.commit();
+                if self.db().is_err() {
+                    conn.close();
+                    return;
+                }
+                let live = self.projector().live().clone();
+                let db = self.db.take().expect("opened");
+                let (publish, items) = self.split();
+                publish.subscribe(conn, sub, topic, &items, &live, &db);
+                self.db = Some(db);
+            }
+            Msg::Unsubscribe { conn, sub } => self.publish.unsubscribe(conn, sub),
+            Msg::Closed(conn) => self.publish.closed(conn),
+            Msg::LoadOlder { conn, sub, cursor } => {
+                if self.projector.is_some() {
+                    let (publish, items) = self.split();
+                    publish.load_older(conn, sub, cursor, &items);
+                }
+            }
+            Msg::Fetch { conn, req, what } => {
+                // As a snapshot would show it.
+                if let Err(e) = self.catch_up() {
+                    if self.projector.is_none() {
+                        conn.push_global(chasm_protocol::ServerMsg::FetchResult {
+                            req,
+                            body: Err(chasm_protocol::FetchError::Internal { message: e }),
+                        });
+                        return;
+                    }
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                }
+                let source = self.engine.source.clone();
+                let (publish, items) = self.split();
+                publish.fetch(&conn, req, what, &items, &*source);
+            }
+            Msg::OutboxChanged => self.publish.outbox_changed(),
         }
     }
 
@@ -773,15 +994,21 @@ impl Actor {
         Ok(())
     }
 
+    /// Takes the changes the projector made: final items wait for the
+    /// next commit, and every change is published.
     fn collect(&mut self, changes: Vec<ItemChange>) {
-        for change in changes {
+        for change in &changes {
             if let ItemChange::Upsert { seq, item } = change {
                 if item.status == ItemStatus::Streaming {
-                    self.pending.remove(&seq);
+                    self.pending.remove(seq);
                 } else {
-                    self.pending.insert(seq, item);
+                    self.pending.insert(*seq, item.clone());
                 }
             }
+        }
+        if !changes.is_empty() && self.cache.is_some() {
+            let (publish, items) = self.split();
+            publish.changes(&changes, &items);
         }
     }
 
@@ -806,6 +1033,7 @@ impl Actor {
                 state: p.checkpoint(),
             },
         });
+        self.unflushed.set(true);
         self.uncommitted = 0;
         self.dirty = false;
     }

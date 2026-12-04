@@ -285,7 +285,9 @@ impl Publisher {
                 };
                 conn.queue.push_global(ServerMsg::Ack { action_id, result })
             }
-            ClientMsg::Fetch { .. } | ClientMsg::ShutdownForUpgrade { .. } => Ok(()),
+            ClientMsg::Fetch { .. }
+            | ClientMsg::ShutdownForUpgrade { .. }
+            | ClientMsg::Ctl { .. } => Ok(()),
         }
     }
 
@@ -651,6 +653,7 @@ fn snapshot(p: &Publisher, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
             };
             (body, low(older))
         }
+        Topic::Workspace {} => (TopicSnapshot::Workspace { ui_state: None }, TimelinePos(0)),
     }
 }
 
