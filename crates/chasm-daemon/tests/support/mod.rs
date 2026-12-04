@@ -203,7 +203,12 @@ impl Env {
             session: session.into(),
             run: run.into(),
         };
+        let mut shim = shim;
         wait_until("the shim's socket and child", || {
+            if let Some(status) = shim.process.try_wait().unwrap() {
+                let log = fs::read_to_string(shim.dir.join("shim.log")).unwrap_or_default();
+                panic!("the shim exited with {status}:\n{log}");
+            }
             UnixStream::connect(&shim.socket).is_ok() && shim.dir.join(CHILD).exists()
         });
         shim

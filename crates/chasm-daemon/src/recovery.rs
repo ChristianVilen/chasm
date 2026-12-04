@@ -181,7 +181,8 @@ fn scan(paths: &ChannelPaths) -> Scan {
 }
 
 /// Recovers every run, then settles pending rows whose run has no
-/// directory. Returns what recovery couldn't do: a listing that failed, so
+/// directory: `unsent` if the run was recorded as a failed spawn,
+/// `uncertain` otherwise. Returns what recovery couldn't do: a listing that failed, so
 /// runs may exist unseen, or an outbox query that failed. Rows of runs
 /// that may exist but couldn't be listed stay pending.
 pub(crate) fn recover_all(shared: &Arc<Shared>) -> Vec<String> {
@@ -209,13 +210,17 @@ pub(crate) fn recover_all(shared: &Arc<Shared>) -> Vec<String> {
             shared.set_run(blocked(&session, &run, why));
             continue;
         }
-        match reconcile_dead(
-            shared,
-            &session,
-            &run,
-            &ControlState::default(),
-            Run::NeverStarted,
-        ) {
+        // Without its directory nothing shows whether a child read the
+        // rows, unless the run was recorded as never having started one.
+        let liveness = match shared.with_db(|db| seal::ended(db, &session, &run)) {
+            Ok(Some(End::SpawnFailed)) => Run::NeverStarted,
+            Ok(_) => Run::Dead,
+            Err(e) => {
+                shared.set_run(blocked(&session, &run, e.to_string()));
+                continue;
+            }
+        };
+        match reconcile_dead(shared, &session, &run, &ControlState::default(), liveness) {
             Ok(()) => shared.set_run(status(&session, &run, RunState::Missing)),
             Err(e) => shared.set_run(blocked(&session, &run, e)),
         }
@@ -466,19 +471,13 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader
                 detail,
                 ..
             })) => break Some(detail),
-            // Not logged, and the child is gone: it can't be written now.
             Ok(Some(Event::Refused {
-                reason: Refusal::ChildExited,
+                reason,
                 req_id: Some(req_id),
                 ..
-            })) => shared.settle(req_id, outbox::Status::Uncertain),
-            // Not logged, and never will be: `enqueue` keeps payloads within
-            // the shim's limits, so this is a row no shim accepts.
-            Ok(Some(Event::Refused {
-                reason: Refusal::BadRequest,
-                req_id: Some(req_id),
-                ..
-            })) => shared.settle(req_id, outbox::Status::Failed),
+            })) if refused_write(reason).is_some() => {
+                shared.settle(req_id, refused_write(reason).unwrap());
+            }
             Ok(Some(Event::Refused {
                 reason,
                 req_id,
@@ -635,6 +634,23 @@ fn reconcile_dead(
     Ok(())
 }
 
+/// The outcome of a write the shim refused, if the refusal settles it. A
+/// shim answers a `req_id` it has logged with its logged state, so a
+/// refusal is for a write that was never logged and never reached the
+/// child.
+fn refused_write(reason: Refusal) -> Option<outbox::Status> {
+    match reason {
+        // The child is gone, so it never will be written.
+        Refusal::ChildExited => Some(outbox::Status::Unsent),
+        // `enqueue` keeps payloads within the shim's limits, so this is a
+        // row no shim accepts.
+        Refusal::BadRequest => Some(outbox::Status::Failed),
+        // Unavailable, NotController and the rest may pass: the row stays
+        // pending.
+        _ => None,
+    }
+}
+
 /// Marks a run that never recorded a child so that no shim starts it
 /// later: a shim checks for [`ABANDONED`] under the run's lock, which the
 /// caller holds.
@@ -772,6 +788,26 @@ impl Shared {
                 eprintln!("chasmd: {e}");
                 self.state().errors.push(e);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_writes() {
+        use outbox::Status::*;
+        let cases = [
+            (Refusal::ChildExited, Some(Unsent)),
+            (Refusal::BadRequest, Some(Failed)),
+            (Refusal::Unavailable, None),
+            (Refusal::NotController, None),
+            (Refusal::Fenced, None),
+        ];
+        for (reason, outcome) in cases {
+            assert_eq!(refused_write(reason), outcome, "{reason:?}");
         }
     }
 }

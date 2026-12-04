@@ -391,6 +391,15 @@ fn dead_run_rows_are_settled_from_in_log() {
     let (written, failed, accepted) = (row("w"), row("f"), row("a"));
     row("m");
     env.enqueue("s2", &env.run("r-gone"), "gone", "x");
+    env.enqueue("s3", &env.run("r-failed"), "failed-spawn", "x");
+    seal::record_end(
+        &env.db(),
+        "s3",
+        &env.run("r-failed"),
+        seal::End::SpawnFailed,
+        0,
+    )
+    .unwrap();
     let accept = |req_id, obs_seq| InRecord::Accepted {
         req_id,
         epoch: 1,
@@ -429,12 +438,14 @@ fn dead_run_rows_are_settled_from_in_log() {
     assert_eq!(env.outbox_status("f"), outbox::Status::Failed);
     assert_eq!(env.outbox_status("a"), outbox::Status::Uncertain);
     assert_eq!(env.outbox_status("m"), outbox::Status::Uncertain);
-    // No directory: the run never started, so nothing was sent.
-    assert_eq!(env.outbox_status("gone"), outbox::Status::Unsent);
+    // No directory: nothing shows whether a child read it.
+    assert_eq!(env.outbox_status("gone"), outbox::Status::Uncertain);
     assert_eq!(
         run_state(&daemon.status(), &env.run("r-gone")).state,
         RunState::Missing
     );
+    // No directory, but recorded as a failed spawn: nothing was sent.
+    assert_eq!(env.outbox_status("failed-spawn"), outbox::Status::Unsent);
 }
 
 // Outbox table, every row whose shim is alive.

@@ -284,8 +284,8 @@ pub enum Run {
     Alive,
     /// Its child was recorded and is gone.
     Dead,
-    /// No child was ever recorded, and none can be: the run directory is
-    /// missing, or recovery abandoned it.
+    /// No child was ever recorded, and none can be: recovery abandoned the
+    /// run, or recorded it as a failed spawn before its directory went.
     NeverStarted,
 }
 
