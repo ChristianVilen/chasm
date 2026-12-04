@@ -59,6 +59,8 @@ impl std::error::Error for StartError {}
 /// shims running, and unlinks `chasmd.sock` if it is still ours.
 pub struct Daemon {
     shared: Arc<Shared>,
+    // Fields drop in order: the socket goes before the lock, so whoever
+    // finds the lock free also finds no stale socket of ours.
     socket: SocketGuard,
     _lock: DaemonLock,
 }

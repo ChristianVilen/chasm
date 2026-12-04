@@ -109,3 +109,56 @@ fn start_status_and_stop_a_live_chasmd() {
     let uid = current_uid();
     let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
 }
+
+#[test]
+fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
+    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASMD_BIN");
+    let channel = format!("test-ctl-held-{}", std::process::id());
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = home
+        .path()
+        .join("Library/Application Support/chasm")
+        .join(&channel);
+    std::fs::create_dir_all(&data_dir).unwrap();
+    // A chasmd that has unlinked its socket and not yet let go of the lock.
+    let lock = chasm_daemon::singleton::DaemonLock::try_acquire(&data_dir)
+        .unwrap()
+        .unwrap();
+    let ctl = |sub: &str| {
+        Command::new(env!("CARGO_BIN_EXE_chasm"))
+            .args(["ctl", sub])
+            .env("CHASM_CHANNEL", &channel)
+            .env("CHASMD_BIN", &chasmd)
+            .env("HOME", home.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut start = ctl("start");
+    // Wait until the chasmd it started has given up on the lock.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let log = std::fs::read_to_string(data_dir.join("chasmd.log")).unwrap_or_default();
+        if log.contains("another chasmd is running") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{log}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(start.try_wait().unwrap().is_none(), "start gave up");
+    drop(lock);
+    let out = start.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("phase=ready\n"), "{stdout}");
+    let stop = ctl("stop").wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&stop.stdout), "stopped\n");
+    let uid = current_uid();
+    let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
+}
