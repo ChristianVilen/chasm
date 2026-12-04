@@ -149,12 +149,10 @@ fn spawn(intent: &Intent, boot_uuid: String) -> Result<(Child, ChildInfo), Strin
     if let Some(cwd) = &intent.cwd {
         command.current_dir(cwd);
     }
-    // SAFETY: `signal` is async-signal-safe. Ignored signals stay ignored
-    // across exec; the child and its descendants get the defaults back.
+    // SAFETY: reset_child_signals is async-signal-safe.
     unsafe {
         command.pre_exec(|| {
-            libc::signal(libc::SIGHUP, libc::SIG_DFL);
-            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            common::reset_child_signals();
             Ok(())
         });
     }

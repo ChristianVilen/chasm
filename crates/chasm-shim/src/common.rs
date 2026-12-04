@@ -139,6 +139,34 @@ impl Drop for BoundSocket {
     }
 }
 
+/// Gives a child about to exec the default disposition of the signals a
+/// launcher or the shim may ignore, and an empty signal mask: both survive
+/// exec, and `Command` passes the mask on. Async-signal-safe, for
+/// `pre_exec`.
+pub(crate) fn reset_child_signals() {
+    // SAFETY: signal, sigemptyset and sigprocmask are async-signal-safe and
+    // `none` is initialized by sigemptyset before use.
+    unsafe {
+        for sig in [
+            libc::SIGHUP,
+            libc::SIGPIPE,
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGTERM,
+            libc::SIGTSTP,
+            libc::SIGTTIN,
+            libc::SIGTTOU,
+            libc::SIGCHLD,
+            libc::SIGXFSZ,
+        ] {
+            libc::signal(sig, libc::SIG_DFL);
+        }
+        let mut none = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&mut none);
+        libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+    }
+}
+
 /// Leaves the launcher's session and process group, so the shim survives
 /// its parent's group being signaled. Ignores SIGHUP and SIGPIPE and closes
 /// inherited descriptors, so neither the shim nor the child keeps the

@@ -40,12 +40,15 @@ struct Session {
 
 impl Session {
     fn start(argv: Vec<String>, env: BTreeMap<String, String>) -> Self {
-        Self::start_limited(argv, env, None)
+        Self::start_with(argv, env, None)
     }
 
-    /// Starts the shim with `RLIMIT_FSIZE` at `fsize` bytes, if given, and
-    /// `SIGXFSZ` ignored, so writes past it fail with `EFBIG`.
-    fn start_limited(argv: Vec<String>, env: BTreeMap<String, String>, fsize: Option<u64>) -> Self {
+    /// Starts the shim with `setup` run in it before exec.
+    fn start_with(
+        argv: Vec<String>,
+        env: BTreeMap<String, String>,
+        setup: Option<fn() -> std::io::Result<()>>,
+    ) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let channel = format!("test-shim-{}-{n}", std::process::id());
@@ -79,21 +82,9 @@ impl Session {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(File::create(tmp.path().join("shim.stderr")).unwrap());
-        if let Some(fsize) = fsize {
-            // SAFETY: setrlimit and signal are async-signal-safe.
-            unsafe {
-                command.pre_exec(move || {
-                    let limit = libc::rlimit {
-                        rlim_cur: fsize,
-                        rlim_max: fsize,
-                    };
-                    libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
-                    if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+        if let Some(setup) = setup {
+            // SAFETY: callers pass async-signal-safe setups.
+            unsafe { command.pre_exec(setup) };
         }
         let shim = command.spawn().unwrap();
         let mut session = Self {
@@ -675,6 +666,21 @@ exec /bin/sleep 600"#;
 #[test]
 fn broken_spool_refuses_writes_and_records_the_gap() {
     const LIMIT: u64 = 64 << 10;
+    // Writes past the limit fail with EFBIG instead of raising SIGXFSZ.
+    fn limit_file_size() -> std::io::Result<()> {
+        let limit = libc::rlimit {
+            rlim_cur: LIMIT,
+            rlim_max: LIMIT,
+        };
+        // SAFETY: signal and setrlimit are async-signal-safe.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
     let fake = tempfile::tempdir().unwrap();
     fs::write(fake.path().join("script-0"), "### big 200000\n### hang\n").unwrap();
     let env = BTreeMap::from([(
@@ -682,7 +688,7 @@ fn broken_spool_refuses_writes_and_records_the_gap() {
         fake.path().to_str().unwrap().to_owned(),
     )]);
     let argv = vec![scenario::fake_claude().to_str().unwrap().into()];
-    let mut s = Session::start_limited(argv, env, Some(LIMIT));
+    let mut s = Session::start_with(argv, env, Some(limit_file_size));
     let deadline = Instant::now() + TIMEOUT;
     let broken = loop {
         if let Some(broken) = session_dir::read_json::<SpoolBroken>(&s.dir(), SPOOL_BROKEN).unwrap()
@@ -724,4 +730,33 @@ fn broken_spool_refuses_writes_and_records_the_gap() {
     unsafe { libc::kill(s.child().pid, libc::SIGKILL) };
     let exit = s.wait_exit();
     assert_eq!(exit.spool_broken_at, Some(broken.out_offset));
+}
+
+// A signal mask the shim inherits doesn't reach the child: blocked SIGTERM
+// would keep it from ever being stopped.
+#[test]
+fn child_starts_with_an_empty_signal_mask() {
+    fn block_sigterm() -> std::io::Result<()> {
+        // SAFETY: sigemptyset, sigaddset and sigprocmask are
+        // async-signal-safe and `set` is initialized before use.
+        unsafe {
+            let mut set = std::mem::zeroed::<libc::sigset_t>();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGTERM);
+            libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        }
+        Ok(())
+    }
+    let fake = tempfile::tempdir().unwrap();
+    fs::write(fake.path().join("script-0"), "### hang\n").unwrap();
+    let env = BTreeMap::from([(
+        "FAKE_CLAUDE_DIR".to_owned(),
+        fake.path().to_str().unwrap().to_owned(),
+    )]);
+    let argv = vec![scenario::fake_claude().to_str().unwrap().into()];
+    let mut s = Session::start_with(argv, env, Some(block_sigterm));
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(s.child().pid, libc::SIGTERM) };
+    let exit = s.wait_exit();
+    assert_eq!(exit.signal, Some(libc::SIGTERM));
 }

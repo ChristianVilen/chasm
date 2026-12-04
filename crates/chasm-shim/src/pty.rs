@@ -193,23 +193,7 @@ fn spawn(intent: &Intent, boot_uuid: String, slave: OwnedFd) -> Result<(Child, C
             if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
                 return Err(io::Error::last_os_error());
             }
-            // Ignored signals stay ignored across exec; a shell and its
-            // jobs need the defaults back.
-            for sig in [
-                libc::SIGHUP,
-                libc::SIGPIPE,
-                libc::SIGINT,
-                libc::SIGQUIT,
-                libc::SIGTSTP,
-                libc::SIGTTIN,
-                libc::SIGTTOU,
-                libc::SIGCHLD,
-            ] {
-                libc::signal(sig, libc::SIG_DFL);
-            }
-            let mut none = std::mem::zeroed::<libc::sigset_t>();
-            libc::sigemptyset(&mut none);
-            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            common::reset_child_signals();
             Ok(())
         });
     }
