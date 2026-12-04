@@ -1,0 +1,10 @@
+# claude dies of SIGKILL mid-turn, partway through writing a record,
+# with a tool call open and no result.
+>>> {"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}
+{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]}]}}}
+>>> {"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"e1f0a3c6-2b8d-4c57-8a9e-4d6b2f1c0a73","message":{"role":"user","content":"run the tests"}}
+{"type":"system","subtype":"init","cwd":"/tmp/project","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}
+{"type":"user","message":{"role":"user","content":"run the tests"},"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","parent_tool_use_id":null,"uuid":"e1f0a3c6-2b8d-4c57-8a9e-4d6b2f1c0a73","isReplay":true}
+{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_c1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_c1","name":"Bash","input":{"command":"cargo test"}}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"msg_c1-u"}
+### raw "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_c2\",\"content\":[{\"type\":\"te"
+### kill

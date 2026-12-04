@@ -1,0 +1,363 @@
+//! Runs each checked-in scenario through `fake-claude` and reads its stdout
+//! with the crate's framing and protocol code.
+
+use std::io::{Read, Write};
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Duration;
+
+use chasm_claude_rpc::framing::{Closed, Malformed, read_records};
+use chasm_claude_rpc::protocol::{
+    Content, Init, control_request, control_success, permission_allow, result_error, user_message,
+};
+use chasm_claude_rpc::scenario;
+use serde_json::{Value, json};
+
+const MAX_RECORD: usize = 1 << 20;
+const TIMEOUT: Duration = Duration::from_secs(10);
+const SESSION: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
+
+type Record = Result<Value, Malformed>;
+
+/// Counts reads that start partway through a UTF-8 character, that is,
+/// reads whose previous one ended inside it.
+struct Tap<R> {
+    inner: R,
+    mid_char: Arc<AtomicUsize>,
+}
+
+impl<R: Read> Read for Tap<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 && (0x80..0xC0).contains(&buf[0]) {
+            self.mid_char.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(n)
+    }
+}
+
+/// A running fake-claude whose stdout records arrive on a channel.
+struct Fake {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    records: Receiver<Result<Record, Closed>>,
+    mid_char: Arc<AtomicUsize>,
+}
+
+impl Fake {
+    fn start(dir: &Path, args: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fake-claude"))
+            .args(args)
+            .env("FAKE_CLAUDE_DIR", dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mid_char = Arc::new(AtomicUsize::new(0));
+        let stdout = Tap {
+            inner: child.stdout.take().unwrap(),
+            mid_char: mid_char.clone(),
+        };
+        let (tx, records) = channel();
+        std::thread::spawn(move || {
+            let closed = read_records(stdout, MAX_RECORD, |record| {
+                let _ = tx.send(Ok(record));
+            });
+            let _ = tx.send(Err(closed));
+        });
+        Self {
+            stdin: child.stdin.take(),
+            child,
+            records,
+            mid_char,
+        }
+    }
+
+    /// Starts the fake and completes the `initialize` exchange every
+    /// scenario opens with.
+    fn initialized(dir: &Path, args: &[&str]) -> (Self, Init) {
+        let mut fake = Self::start(dir, args);
+        fake.send(&control_request("req-7", json!({"subtype": "initialize"})));
+        let response = fake.next();
+        assert_eq!(response["response"]["subtype"], "success");
+        assert_eq!(response["response"]["request_id"], "req-7");
+        let init = Init::parse(&response["response"]["response"]);
+        (fake, init)
+    }
+
+    fn send(&mut self, line: &str) {
+        self.stdin
+            .as_mut()
+            .unwrap()
+            .write_all(line.as_bytes())
+            .unwrap();
+    }
+
+    /// The next record, failing if stdout ends first.
+    fn next(&self) -> Value {
+        match self.records.recv_timeout(TIMEOUT).unwrap() {
+            Ok(record) => record.unwrap(),
+            Err(closed) => panic!("stdout closed early: {closed:?}"),
+        }
+    }
+
+    /// Closes stdin and returns the remaining records and the exit status.
+    fn finish(mut self) -> (Vec<Record>, ExitStatus) {
+        self.stdin = None;
+        let mut rest = Vec::new();
+        loop {
+            match self.records.recv_timeout(TIMEOUT).unwrap() {
+                Ok(record) => rest.push(record),
+                Err(closed) => {
+                    assert_eq!(closed, Closed::Eof);
+                    break;
+                }
+            }
+        }
+        let status = self.child.wait().unwrap();
+        (rest, status)
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn installed(name: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    scenario::install(name, dir.path()).unwrap();
+    dir
+}
+
+fn prompt(text: &str, uuid: &str) -> String {
+    user_message(&[Content::Text(text.into())], Some(uuid))
+}
+
+fn all_json(records: Vec<Record>) -> Vec<Value> {
+    records.into_iter().map(Result::unwrap).collect()
+}
+
+fn position(frames: &[Value], pred: impl Fn(&Value) -> bool) -> usize {
+    frames.iter().position(pred).expect("a matching frame")
+}
+
+fn kind(frame: &Value) -> (&str, &str) {
+    (
+        frame["type"].as_str().unwrap_or(""),
+        frame["subtype"].as_str().unwrap_or(""),
+    )
+}
+
+#[test]
+fn every_scenario_is_listed() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios");
+    let mut found: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    found.sort();
+    let mut listed = scenario::NAMES.to_vec();
+    listed.sort();
+    assert_eq!(found, listed);
+}
+
+#[test]
+fn streaming_reassembles_records_split_across_writes() {
+    let dir = installed("streaming");
+    let (mut fake, init) = Fake::initialized(dir.path(), &[]);
+    assert_eq!(init.models[0].value, "haiku");
+    assert_eq!(init.models[0].effort_levels, ["low", "high"]);
+
+    let uuid = "8b1e3c52-6d4f-4a19-b7e0-2c5f9a3d1e68";
+    fake.send(&prompt("say hello", uuid));
+    let mid_char = fake.mid_char.clone();
+    let (records, status) = fake.finish();
+    assert!(status.success());
+    assert!(
+        mid_char.load(Ordering::SeqCst) > 0,
+        "no write ended inside a character"
+    );
+    let frames = all_json(records);
+    let kinds: Vec<_> = frames.iter().map(kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("system", "init"),
+            ("user", ""),
+            ("stream_event", ""),
+            ("stream_event", ""),
+            ("stream_event", ""),
+            ("stream_event", ""),
+            ("stream_event", ""),
+            ("assistant", ""),
+            ("stream_event", ""),
+            ("result", "success"),
+        ]
+    );
+    assert_eq!(frames[1]["uuid"], uuid);
+    assert_eq!(frames[1]["isReplay"], true);
+    let streamed: String = frames
+        .iter()
+        .filter(|frame| frame["event"]["index"] == 0)
+        .filter_map(|frame| frame["event"]["delta"]["text"].as_str())
+        .collect();
+    assert_eq!(streamed, "héllo wörld ✓\u{2028}");
+    assert_eq!(frames[7]["message"]["content"][0]["text"], streamed);
+    assert_eq!(result_error(&frames[9]), None);
+}
+
+#[test]
+fn approval_stays_pending_until_answered() {
+    let dir = installed("approval-pending");
+    let (mut fake, _) = Fake::initialized(dir.path(), &[]);
+    fake.send(&prompt(
+        "list the files",
+        "c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2",
+    ));
+    let request = loop {
+        let frame = fake.next();
+        assert_ne!(frame["type"], "result", "the turn ended unanswered");
+        if frame["type"] == "control_request" {
+            break frame;
+        }
+    };
+    assert_eq!(request["request"]["subtype"], "can_use_tool");
+    assert_eq!(request["request"]["tool_use_id"], "toolu_a1");
+
+    // Nothing more comes and claude stays up while the request is open.
+    assert!(matches!(
+        fake.records.recv_timeout(Duration::from_millis(200)),
+        Err(RecvTimeoutError::Timeout)
+    ));
+    assert!(fake.child.try_wait().unwrap().is_none());
+
+    let id = request["request_id"].as_str().unwrap();
+    let input = request["request"]["input"].clone();
+    fake.send(&control_success(id, permission_allow(input)));
+    let (records, status) = fake.finish();
+    assert!(status.success());
+    let frames = all_json(records);
+    assert_eq!(
+        frames[0]["message"]["content"][0]["tool_use_id"],
+        "toolu_a1"
+    );
+    let result = frames.last().unwrap();
+    assert_eq!(kind(result), ("result", "success"));
+    assert_eq!(result_error(result), None);
+}
+
+#[test]
+fn background_task_outlives_the_turn() {
+    let dir = installed("background-task");
+    let (mut fake, _) = Fake::initialized(dir.path(), &[]);
+    fake.send(&prompt(
+        "run the build in the background",
+        "5d92b0e7-71c4-4f3a-9e86-b3a1c0d8e254",
+    ));
+    let (records, status) = fake.finish();
+    assert!(status.success());
+    let frames = all_json(records);
+    let started = position(&frames, |f| kind(f) == ("system", "task_started"));
+    let result = position(&frames, |f| f["type"] == "result");
+    let notified = position(&frames, |f| kind(f) == ("system", "task_notification"));
+    assert!(started < result && result < notified);
+    assert_eq!(frames[started]["is_backgrounded"], true);
+    assert_eq!(frames[started]["task_id"], frames[notified]["task_id"]);
+    assert_eq!(frames[started]["tool_use_id"], "toolu_b1");
+    assert_eq!(frames[notified]["status"], "completed");
+    assert_eq!(result_error(&frames[result]), None);
+}
+
+#[test]
+fn crash_mid_turn_leaves_a_torn_record_and_no_result() {
+    let dir = installed("crash-mid-turn");
+    let (mut fake, _) = Fake::initialized(dir.path(), &[]);
+    fake.send(&prompt(
+        "run the tests",
+        "e1f0a3c6-2b8d-4c57-8a9e-4d6b2f1c0a73",
+    ));
+    let (mut records, status) = fake.finish();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    let torn = records.pop().unwrap().unwrap_err();
+    assert!(torn.bytes.starts_with(br#"{"type":"assistant""#));
+    let frames = all_json(records);
+    assert!(frames.iter().all(|f| f["type"] != "result"));
+    let call = frames.last().unwrap();
+    assert_eq!(call["message"]["content"][0]["type"], "tool_use");
+}
+
+#[test]
+fn resume_keeps_the_session_id() {
+    let dir = installed("resume");
+    let (mut first, _) = Fake::initialized(dir.path(), &[]);
+    first.send(&prompt(
+        "run sleep 60 && echo done",
+        "6a3f9d21-8c0e-4b75-b1d4-9e2c7a5f3b80",
+    ));
+    let (records, status) = first.finish();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    let first = all_json(records);
+    assert!(first.iter().all(|f| f["type"] != "result"));
+    assert_eq!(kind(&first[0]), ("system", "init"));
+    let session = first[0]["session_id"].as_str().unwrap().to_owned();
+    assert_eq!(session, SESSION);
+    let assistant = first.last().unwrap();
+    let call = &assistant["message"]["content"][0];
+    assert_eq!(call["type"], "tool_use");
+
+    // Not the script's uuid: the fake maps it to the one sent.
+    let uuid = "0f9e8d7c-6b5a-4938-a271-605f4e3d2c1b";
+    let (mut second, _) = Fake::initialized(dir.path(), &["--resume", &session]);
+    second.send(&prompt("what happened to the command?", uuid));
+    let (records, status) = second.finish();
+    assert!(status.success());
+    let second = all_json(records);
+    assert_eq!(kind(&second[0]), ("system", "init"));
+    assert_eq!(second[0]["session_id"], session);
+    assert_eq!(second[1]["uuid"], uuid);
+    let result = second.last().unwrap();
+    assert_eq!(kind(result), ("result", "success"));
+    assert_eq!(result["session_id"], session);
+    assert_eq!(result_error(result), None);
+    // The synthetic lines go to the session JSONL only.
+    let stdout = serde_json::to_string(&second).unwrap();
+    assert!(!stdout.contains("<synthetic>") && !stdout.contains("interrupted"));
+
+    let path = dir
+        .path()
+        .join("projects/-tmp-project")
+        .join(format!("{session}.jsonl"));
+    let mut lines = Vec::new();
+    let closed = read_records(std::fs::File::open(path).unwrap(), MAX_RECORD, |line| {
+        lines.push(line.unwrap())
+    });
+    assert_eq!(closed, Closed::Eof);
+    let prompt = position(&lines, |line| line["uuid"] == uuid);
+    let [interrupted, synthetic] = [&lines[prompt - 2], &lines[prompt - 1]];
+    assert_eq!(interrupted["toolDenialKind"], "interrupted");
+    assert_eq!(interrupted["parentUuid"], assistant["uuid"]);
+    let block = &interrupted["message"]["content"][0];
+    assert_eq!(block["tool_use_id"], call["id"]);
+    assert_eq!(block["is_error"], true);
+    assert_eq!(synthetic["message"]["model"], "<synthetic>");
+    assert_eq!(lines[prompt]["parentUuid"], synthetic["uuid"]);
+}
+
+#[test]
+fn resume_requires_the_session_id() {
+    let dir = installed("resume");
+    std::fs::rename(dir.path().join("script-1"), dir.path().join("script-0")).unwrap();
+    let fake = Fake::start(dir.path(), &["--resume", "another-session"]);
+    let (records, status) = fake.finish();
+    assert!(records.is_empty());
+    assert_eq!(status.code(), Some(99));
+}

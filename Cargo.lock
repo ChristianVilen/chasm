@@ -1519,6 +1519,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-claude-rpc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-core"
 version = "0.1.0"
 dependencies = [

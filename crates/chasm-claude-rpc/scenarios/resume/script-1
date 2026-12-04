@@ -1,0 +1,15 @@
+# Started with --resume: the session id stays the same. Before the new
+# user message, claude closes the cut-off call in the session JSONL with
+# an interrupted tool_result and a synthetic reply; neither is printed.
+### args --resume 3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915
+>>> {"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}
+{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]}]}}}
+>>> {"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"b07e4c18-3d9a-4f62-8e51-0c4a7b2d9f36","message":{"role":"user","content":"what happened to the command?"}}
+### append $FAKE_CLAUDE_DIR/projects/-tmp-project/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl {"type":"user","uuid":"syn-1","parentUuid":"2d8b5f03-9e1c-4a76-b4f8-1c7e0a6d3b92","sessionId":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","toolDenialKind":"interrupted","message":{"role":"user","content":[{"type":"tool_result","content":"[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]","is_error":true,"tool_use_id":"toolu_r1"}]}}
+### append $FAKE_CLAUDE_DIR/projects/-tmp-project/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl {"type":"assistant","uuid":"syn-2","parentUuid":"syn-1","sessionId":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"No response requested."}]}}
+### append $FAKE_CLAUDE_DIR/projects/-tmp-project/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl {"type":"user","uuid":"b07e4c18-3d9a-4f62-8e51-0c4a7b2d9f36","parentUuid":"syn-2","sessionId":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","message":{"role":"user","content":"what happened to the command?"}}
+{"type":"system","subtype":"init","cwd":"/tmp/project","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}
+{"type":"user","message":{"role":"user","content":"what happened to the command?"},"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","parent_tool_use_id":null,"uuid":"b07e4c18-3d9a-4f62-8e51-0c4a7b2d9f36","isReplay":true}
+{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_r2","type":"message","role":"assistant","content":[{"type":"text","text":"The session ended before it returned, so its outcome is unknown."}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"msg_r2-u"}
+{"type":"result","subtype":"success","is_error":false,"result":"The session ended before it returned, so its outcome is unknown.","terminal_reason":"completed","stop_reason":"end_turn","num_turns":1,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"}
+### eof

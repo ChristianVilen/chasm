@@ -1,0 +1,17 @@
+# A Bash call started in the background: its task_started frame comes
+# during the turn and its task_notification after the turn's result.
+# Unverified: no background task has been captured yet. The task frames
+# follow the captured foreground subagent ones, and real claude may start
+# a new turn after the notification.
+>>> {"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}
+{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]}]}}}
+>>> {"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"5d92b0e7-71c4-4f3a-9e86-b3a1c0d8e254","message":{"role":"user","content":"run the build in the background"}}
+{"type":"system","subtype":"init","cwd":"/tmp/project","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}
+{"type":"user","message":{"role":"user","content":"run the build in the background"},"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","parent_tool_use_id":null,"uuid":"5d92b0e7-71c4-4f3a-9e86-b3a1c0d8e254","isReplay":true}
+{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_b1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_b1","name":"Bash","input":{"command":"make","run_in_background":true}}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"msg_b1-u"}
+{"type":"system","subtype":"task_started","task_id":"bq7x2k9m1","tool_use_id":"toolu_b1","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","description":"make","task_type":"local_bash","is_backgrounded":true,"uuid":"t1"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_b1","type":"tool_result","content":"Command running in background with ID: bq7x2k9m1","is_error":false}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"toolu_b1-r"}
+{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_b2","type":"message","role":"assistant","content":[{"type":"text","text":"The build is running in the background."}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"msg_b2-u"}
+{"type":"result","subtype":"success","is_error":false,"result":"The build is running in the background.","terminal_reason":"completed","stop_reason":"end_turn","num_turns":1,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"}
+{"type":"system","subtype":"task_notification","task_id":"bq7x2k9m1","tool_use_id":"toolu_b1","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","status":"completed","output_file":"/tmp/tasks/bq7x2k9m1.output","summary":"make finished","uuid":"t2"}
+### eof

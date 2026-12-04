@@ -1,0 +1,11 @@
+# The first process: claude records a tool call in the session JSONL,
+# then dies of SIGKILL before its result.
+>>> {"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}
+{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","supportedEffortLevels":["low","high"]}]}}}
+>>> {"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"6a3f9d21-8c0e-4b75-b1d4-9e2c7a5f3b80","message":{"role":"user","content":"run sleep 60 && echo done"}}
+{"type":"system","subtype":"init","cwd":"/tmp/project","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}
+{"type":"user","message":{"role":"user","content":"run sleep 60 && echo done"},"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","parent_tool_use_id":null,"uuid":"6a3f9d21-8c0e-4b75-b1d4-9e2c7a5f3b80","isReplay":true}
+### append $FAKE_CLAUDE_DIR/projects/-tmp-project/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl {"type":"user","uuid":"6a3f9d21-8c0e-4b75-b1d4-9e2c7a5f3b80","parentUuid":null,"sessionId":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","message":{"role":"user","content":"run sleep 60 && echo done"}}
+{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_r1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_r1","name":"Bash","input":{"command":"sleep 60 && echo done"}}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"2d8b5f03-9e1c-4a76-b4f8-1c7e0a6d3b92"}
+### append $FAKE_CLAUDE_DIR/projects/-tmp-project/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl {"type":"assistant","uuid":"2d8b5f03-9e1c-4a76-b4f8-1c7e0a6d3b92","parentUuid":"6a3f9d21-8c0e-4b75-b1d4-9e2c7a5f3b80","sessionId":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","message":{"model":"claude-haiku-5-5","id":"msg_r1","role":"assistant","content":[{"type":"tool_use","id":"toolu_r1","name":"Bash","input":{"command":"sleep 60 && echo done"}}]}}
+### kill
