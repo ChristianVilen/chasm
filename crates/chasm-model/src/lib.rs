@@ -1,8 +1,8 @@
 //! The event and transcript model of a chasm session, as types.
 //!
-//! A provider mapper turns raw evidence into [`CanonicalEvent`]s; a reducer
-//! folds them into [`Item`]s and a [`LiveState`]. This crate holds only the
-//! types: no I/O, no clocks, no ID generation.
+//! A provider mapper turns raw evidence into [`CanonicalEvent`]s; the
+//! [`reducer`] folds them into [`Item`]s and a [`LiveState`]. This crate holds
+//! the types and the reducer: no I/O, no clocks, no ID generation.
 //!
 //! # Identity
 //!
@@ -63,6 +63,7 @@ mod event;
 mod id;
 mod item;
 mod live;
+pub mod reducer;
 mod spool;
 
 use serde::{Deserialize, Serialize};

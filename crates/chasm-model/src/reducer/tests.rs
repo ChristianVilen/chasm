@@ -1,0 +1,892 @@
+use std::collections::BTreeMap;
+
+use serde_json::json;
+
+use super::*;
+use crate::event::{Request, RunOutcome, TurnCause};
+use crate::id::{RequestId, TaskId};
+use crate::item::ToolKind;
+use crate::live::{TaskKind, TaskState};
+use crate::spool::SpoolFile;
+
+mod props;
+
+/// What a consumer holds: the latest form of every item it was handed.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Rows(BTreeMap<ItemId, (ItemSeq, Item)>);
+
+impl Rows {
+    /// Applies changes as the timeline does: every upsert, and appends
+    /// checked against the text it extends.
+    fn view(&mut self, changes: &[ItemChange]) {
+        for change in changes {
+            match change {
+                ItemChange::Upsert { seq, item } => self.upsert(*seq, item),
+                ItemChange::Append {
+                    id,
+                    scope,
+                    base_len,
+                    text,
+                } => {
+                    let (_, item) = self.0.get_mut(id).expect("append to an unknown item");
+                    assert_eq!(&item.scope, scope);
+                    assert_eq!(item.status, ItemStatus::Streaming, "append to {id}");
+                    let (ItemBody::AssistantText { text: buf } | ItemBody::Reasoning { text: buf }) =
+                        &mut item.body
+                    else {
+                        panic!("append to a non-text item {id}");
+                    };
+                    assert_eq!(buf.len(), *base_len, "append base of {id}");
+                    buf.push_str(text);
+                }
+            }
+        }
+    }
+
+    /// Applies changes as the cache does: only committable upserts.
+    fn commit(&mut self, changes: &[ItemChange]) {
+        for change in changes {
+            if let ItemChange::Upsert { seq, item } = change
+                && item.status != ItemStatus::Streaming
+            {
+                self.upsert(*seq, item);
+            }
+        }
+    }
+
+    fn upsert(&mut self, seq: ItemSeq, item: &Item) {
+        match self.0.get_mut(&item.id) {
+            Some(row) => {
+                assert_eq!(row.0, seq, "{} changed seq", item.id);
+                row.1 = item.clone();
+            }
+            None => {
+                self.0.insert(item.id.clone(), (seq, item.clone()));
+            }
+        }
+    }
+
+    fn get(&self, id: &ItemId) -> &Item {
+        &self.0.get(id).unwrap_or_else(|| panic!("no item {id}")).1
+    }
+
+    fn in_order(&self) -> Vec<&Item> {
+        let mut rows: Vec<_> = self.0.values().collect();
+        rows.sort_by_key(|(seq, _)| *seq);
+        rows.into_iter().map(|(_, item)| item).collect()
+    }
+}
+
+/// Folds events, giving each the next evidence position.
+struct Fold {
+    state: State,
+    view: Rows,
+    run: u32,
+    offset: u64,
+}
+
+impl Fold {
+    fn new() -> Self {
+        Fold {
+            state: State::default(),
+            view: Rows::default(),
+            run: 1,
+            offset: 0,
+        }
+    }
+
+    /// Folds `event` as evidence of the latest run started.
+    fn ev(&mut self, event: CanonicalEvent) -> Vec<ItemChange> {
+        if let CanonicalEvent::RunStarted { run, .. } = &event {
+            self.run = self.run.max(run.0);
+        }
+        self.ev_in(self.run, event)
+    }
+
+    fn ev_in(&mut self, run: u32, event: CanonicalEvent) -> Vec<ItemChange> {
+        let ev = evidence(run, self.offset);
+        self.offset += 100;
+        let changes = self.state.apply(&ev, event);
+        self.view.view(&changes);
+        changes
+    }
+
+    fn live(&self) -> &LiveState {
+        self.state.live()
+    }
+}
+
+fn evidence(run: u32, offset: u64) -> Evidence {
+    Evidence {
+        pos: SpoolPos {
+            run: RunSeq(run),
+            file: SpoolFile::Out,
+            offset,
+            len: 10,
+        },
+        at_ms: 1_000 + offset as i64,
+    }
+}
+
+fn run_started(run: u32) -> CanonicalEvent {
+    CanonicalEvent::RunStarted {
+        run: RunSeq(run),
+        provider_session: Some(format!("ps-{run}")),
+        resumed_from: None,
+    }
+}
+
+fn turn(run: u32, n: u32) -> TurnId {
+    TurnId {
+        run: RunSeq(run),
+        n,
+    }
+}
+
+fn turn_started(run: u32, n: u32, cause: TurnCause) -> CanonicalEvent {
+    CanonicalEvent::TurnStarted {
+        turn: turn(run, n),
+        cause,
+    }
+}
+
+fn prompt() -> TurnCause {
+    TurnCause::Prompt { action: None }
+}
+
+fn turn_ended(run: u32, n: u32, outcome: TurnOutcome) -> CanonicalEvent {
+    CanonicalEvent::TurnEnded {
+        turn: turn(run, n),
+        outcome,
+    }
+}
+
+fn run_ended() -> CanonicalEvent {
+    CanonicalEvent::RunEnded {
+        outcome: RunOutcome::Exited {
+            status: Some(0),
+            signal: None,
+        },
+    }
+}
+
+fn started(id: &ItemId, kind: ItemKind, scope: ScopeId, parent: Option<ItemId>) -> CanonicalEvent {
+    CanonicalEvent::ItemStarted {
+        id: id.clone(),
+        kind,
+        scope,
+        parent,
+    }
+}
+
+fn text_delta(id: &ItemId, text: &str) -> CanonicalEvent {
+    CanonicalEvent::ItemDelta {
+        id: id.clone(),
+        delta: Delta::Text { text: text.into() },
+    }
+}
+
+fn completed(
+    id: &ItemId,
+    scope: ScopeId,
+    parent: Option<ItemId>,
+    body: ItemBody,
+) -> CanonicalEvent {
+    CanonicalEvent::ItemCompleted {
+        item: Item {
+            id: id.clone(),
+            scope,
+            parent,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms: 7,
+            body,
+        },
+    }
+}
+
+fn text(text: &str) -> ItemBody {
+    ItemBody::AssistantText { text: text.into() }
+}
+
+fn bash(cmd: &str) -> ItemBody {
+    ItemBody::ToolCall {
+        tool: ToolKind::Bash,
+        name: "Bash".into(),
+        input: json!({ "command": cmd }),
+        result: None,
+    }
+}
+
+fn ok(preview: &str) -> ToolResult {
+    ToolResult {
+        outcome: ToolOutcome::Success,
+        preview: preview.into(),
+        full: None,
+    }
+}
+
+fn main() -> ScopeId {
+    ScopeId::Main {}
+}
+
+fn request(run: u32, provider: &str) -> RequestId {
+    RequestId {
+        run: RunSeq(run),
+        provider: provider.into(),
+    }
+}
+
+fn approval() -> Request {
+    Request::Approval {
+        tool: "Bash".into(),
+        input: json!({ "command": "rm -rf build" }),
+        item: None,
+    }
+}
+
+fn result_of(item: &Item) -> Option<&ToolResult> {
+    match &item.body {
+        ItemBody::ToolCall { result, .. } | ItemBody::Subagent { result, .. } => result.as_ref(),
+        _ => None,
+    }
+}
+
+fn notices(rows: &Rows) -> Vec<Notice> {
+    rows.in_order()
+        .into_iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Notice { notice } => Some(notice.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn deltas_stream_then_the_completed_item_replaces_them() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let msg = ItemId::message_block("m1", 0);
+    f.ev(started(&msg, ItemKind::AssistantText {}, main(), None));
+    f.ev(text_delta(&msg, "hé"));
+    let changes = f.ev(text_delta(&msg, "llo"));
+    assert_eq!(
+        changes,
+        [ItemChange::Append {
+            id: msg.clone(),
+            scope: main(),
+            base_len: 3,
+            text: "llo".into(),
+        }]
+    );
+    assert!(!f.state.at_watermark());
+
+    // The final text differs from the deltas; it wins.
+    f.ev(completed(&msg, main(), None, text("hello, world")));
+    let item = f.view.get(&msg);
+    assert_eq!(item.body, text("hello, world"));
+    assert_eq!(item.status, ItemStatus::Complete);
+    assert_eq!(item.turn, Some(turn(1, 1)));
+    assert!(f.state.at_watermark());
+
+    // A late start or delta can't reopen it.
+    assert!(
+        f.ev(started(&msg, ItemKind::AssistantText {}, main(), None))
+            .is_empty()
+    );
+    assert!(f.ev(text_delta(&msg, "!")).is_empty());
+    assert!(
+        f.ev(completed(&msg, main(), None, text("other")))
+            .is_empty()
+    );
+}
+
+#[test]
+fn interrupt_ends_streaming_items_and_leaves_a_notice() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let msg = ItemId::message_block("m1", 0);
+    f.ev(started(&msg, ItemKind::AssistantText {}, main(), None));
+    f.ev(text_delta(&msg, "Let me"));
+    f.ev(turn_ended(1, 1, TurnOutcome::Interrupted {}));
+
+    let item = f.view.get(&msg);
+    assert_eq!(item.status, ItemStatus::Interrupted);
+    assert_eq!(item.body, text("Let me"));
+    assert_eq!(notices(&f.view), [Notice::Interrupted {}]);
+    assert_eq!(f.live().turn, TurnState::Idle {});
+    assert_eq!(f.live().last_turn, Some(turn(1, 1)));
+    assert!(f.state.at_watermark());
+
+    // The session goes on with a new turn.
+    f.ev(turn_started(1, 2, prompt()));
+    assert!(matches!(f.live().turn, TurnState::Running { turn: t, .. } if t == turn(1, 2)));
+}
+
+#[test]
+fn steer_supersedes_the_running_turn() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let first = ItemId::message_block("m1", 0);
+    f.ev(started(&first, ItemKind::AssistantText {}, main(), None));
+    f.ev(text_delta(&first, "Working"));
+    let steer = TurnCause::Steer { action: None };
+    f.ev(turn_started(1, 2, steer.clone()));
+    assert_eq!(f.live().last_turn, Some(turn(1, 2)));
+    assert!(matches!(
+        &f.live().turn,
+        TurnState::Running { turn: t, cause, .. } if *t == turn(1, 2) && *cause == steer
+    ));
+
+    // The steered turn's streaming item stays open and keeps its turn.
+    f.ev(text_delta(&first, " on it"));
+    f.ev(completed(&first, main(), None, text("Working on it")));
+    assert_eq!(f.view.get(&first).turn, Some(turn(1, 1)));
+
+    // A late end of the superseded turn doesn't idle the new one.
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    assert!(matches!(f.live().turn, TurnState::Running { turn: t, .. } if t == turn(1, 2)));
+    // Nor can the old turn start again.
+    f.ev(turn_started(1, 1, prompt()));
+    assert_eq!(f.live().last_turn, Some(turn(1, 2)));
+
+    f.ev(turn_ended(1, 2, TurnOutcome::Completed {}));
+    assert_eq!(f.live().turn, TurnState::Idle {});
+}
+
+#[test]
+fn compaction_adds_a_notice_and_keeps_earlier_items() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let msg = ItemId::message_block("m1", 0);
+    f.ev(completed(&msg, main(), None, text("before")));
+    let changes = f.ev(CanonicalEvent::Compacted {
+        pre_tokens: Some(150_000),
+        post_tokens: Some(12_000),
+    });
+    let [ItemChange::Upsert { item, .. }] = changes.as_slice() else {
+        panic!("expected one notice: {changes:?}");
+    };
+    assert_eq!(item.id.as_str(), "notice:1:out:300");
+    assert_eq!(
+        notices(&f.view),
+        [Notice::Compacted {
+            pre_tokens: Some(150_000),
+            post_tokens: Some(12_000),
+        }]
+    );
+    assert_eq!(f.view.get(&msg).body, text("before"));
+    assert_eq!(f.view.in_order().len(), 2);
+}
+
+#[test]
+fn tool_call_is_upserted_by_its_result() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let tool = ItemId::tool("toolu_1");
+    f.ev(started(
+        &tool,
+        ItemKind::ToolCall {
+            tool: ToolKind::Bash,
+        },
+        main(),
+        None,
+    ));
+    f.ev(CanonicalEvent::ItemDelta {
+        id: tool.clone(),
+        delta: Delta::ToolInput {
+            partial_json: r#"{"comm"#.into(),
+        },
+    });
+    let first = f.ev(completed(&tool, main(), None, bash("ls")));
+    let [ItemChange::Upsert { seq, item }] = first.as_slice() else {
+        panic!("{first:?}");
+    };
+    assert_eq!(item.status, ItemStatus::Complete);
+    assert_eq!(result_of(item), None);
+    // The completed call is committable and awaits its result across the
+    // watermark.
+    assert!(f.state.at_watermark());
+
+    let second = f.ev(CanonicalEvent::ItemResult {
+        id: tool.clone(),
+        result: ok("a.txt"),
+    });
+    let [ItemChange::Upsert { seq: seq2, item }] = second.as_slice() else {
+        panic!("{second:?}");
+    };
+    assert_eq!(seq, seq2);
+    assert_eq!(result_of(item), Some(&ok("a.txt")));
+    assert_eq!(f.view.in_order().len(), 1);
+
+    // A repeated result changes nothing.
+    assert!(
+        f.ev(CanonicalEvent::ItemResult {
+            id: tool,
+            result: ok("b.txt"),
+        })
+        .is_empty()
+    );
+}
+
+#[test]
+fn subagent_items_are_scoped_under_it() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let sub = ItemId::tool("toolu_task");
+    let task = TaskId("a1".into());
+    let agent = ScopeId::Agent { task: task.clone() };
+    f.ev(completed(
+        &sub,
+        main(),
+        None,
+        ItemBody::Subagent {
+            task: None,
+            description: "explore".into(),
+            prompt: "look around".into(),
+            result: None,
+        },
+    ));
+    f.ev(CanonicalEvent::TaskUpdated {
+        task: TaskState {
+            id: task.clone(),
+            kind: TaskKind::Subagent,
+            description: "explore".into(),
+            status: TaskStatus::Running,
+            item: Some(sub.clone()),
+        },
+    });
+    assert!(matches!(
+        &f.view.get(&sub).body,
+        ItemBody::Subagent { task: Some(t), .. } if *t == task
+    ));
+
+    let child_tool = ItemId::tool("toolu_child");
+    f.ev(completed(
+        &child_tool,
+        agent.clone(),
+        Some(sub.clone()),
+        bash("ls"),
+    ));
+    f.ev(CanonicalEvent::ItemResult {
+        id: child_tool.clone(),
+        result: ok("x"),
+    });
+    let child_text = ItemId::message_block("m_child", 0);
+    f.ev(started(
+        &child_text,
+        ItemKind::AssistantText {},
+        agent.clone(),
+        Some(sub.clone()),
+    ));
+    f.ev(text_delta(&child_text, "half"));
+
+    let child = f.view.get(&child_tool);
+    assert_eq!(child.scope, agent);
+    assert_eq!(child.parent.as_ref(), Some(&sub));
+
+    // The task ends; its unfinished stream is closed.
+    f.ev(CanonicalEvent::TaskUpdated {
+        task: TaskState {
+            id: task.clone(),
+            kind: TaskKind::Subagent,
+            description: "explore".into(),
+            status: TaskStatus::Completed,
+            item: Some(sub.clone()),
+        },
+    });
+    assert_eq!(f.view.get(&child_text).status, ItemStatus::Interrupted);
+    f.ev(CanonicalEvent::ItemResult {
+        id: sub.clone(),
+        result: ok("found it"),
+    });
+    assert_eq!(result_of(f.view.get(&sub)), Some(&ok("found it")));
+    assert_eq!(f.live().tasks.len(), 1);
+    assert_eq!(f.live().tasks[0].status, TaskStatus::Completed);
+}
+
+#[test]
+fn background_task_outlives_its_turn() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let sub = ItemId::tool("toolu_bg");
+    let task = TaskId("bg1".into());
+    let agent = ScopeId::Agent { task: task.clone() };
+    let body = ItemBody::Subagent {
+        task: None,
+        description: "long job".into(),
+        prompt: "go".into(),
+        result: None,
+    };
+    f.ev(completed(&sub, main(), None, body));
+    let running = TaskState {
+        id: task.clone(),
+        kind: TaskKind::Subagent,
+        description: "long job".into(),
+        status: TaskStatus::Running,
+        item: Some(sub.clone()),
+    };
+    f.ev(CanonicalEvent::TaskUpdated {
+        task: running.clone(),
+    });
+    let child = ItemId::message_block("m_bg", 0);
+    f.ev(started(
+        &child,
+        ItemKind::AssistantText {},
+        agent.clone(),
+        Some(sub.clone()),
+    ));
+    f.ev(text_delta(&child, "still "));
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+
+    // The turn is over, but the task, its stream and its result are not.
+    assert_eq!(f.live().turn, TurnState::Idle {});
+    assert_eq!(f.live().tasks[0].status, TaskStatus::Running);
+    assert_eq!(f.view.get(&child).status, ItemStatus::Streaming);
+    assert_eq!(result_of(f.view.get(&sub)), None);
+
+    f.ev(text_delta(&child, "going"));
+    f.ev(completed(
+        &child,
+        agent,
+        Some(sub.clone()),
+        text("still going"),
+    ));
+    // A checkpoint here carries the subagent awaiting its result.
+    assert!(f.state.at_watermark());
+    let restored: State = serde_json::from_str(&serde_json::to_string(&f.state).unwrap()).unwrap();
+    assert_eq!(restored, f.state);
+    f.state = restored;
+
+    f.ev(CanonicalEvent::TaskUpdated {
+        task: TaskState {
+            status: TaskStatus::Completed,
+            ..running
+        },
+    });
+    f.ev(turn_started(1, 2, TurnCause::Task { task }));
+    f.ev(CanonicalEvent::ItemResult {
+        id: sub.clone(),
+        result: ok("done"),
+    });
+    let item = f.view.get(&sub);
+    assert_eq!(result_of(item), Some(&ok("done")));
+    assert_eq!(item.turn, Some(turn(1, 1)));
+    assert_eq!(f.live().tasks[0].status, TaskStatus::Completed);
+}
+
+#[test]
+fn run_end_expires_requests_and_interrupts_what_is_open() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let tool = ItemId::tool("toolu_1");
+    f.ev(completed(&tool, main(), None, bash("make")));
+    let req = request(1, "perm-1");
+    f.ev(CanonicalEvent::RequestOpened {
+        id: req.clone(),
+        req: approval(),
+    });
+    assert_eq!(f.live().open_requests.len(), 1);
+    assert_eq!(f.live().open_requests[0].opened_ms, 1_300);
+    let msg = ItemId::message_block("m1", 0);
+    f.ev(started(&msg, ItemKind::AssistantText {}, main(), None));
+    f.ev(CanonicalEvent::TaskUpdated {
+        task: TaskState {
+            id: TaskId("b1".into()),
+            kind: TaskKind::Bash,
+            description: "server".into(),
+            status: TaskStatus::Running,
+            item: None,
+        },
+    });
+    let outcome = RunOutcome::Exited {
+        status: Some(0),
+        signal: None,
+    };
+    f.ev(run_ended());
+
+    let live = f.live();
+    assert_eq!(
+        live.run,
+        RunState::Ended {
+            run: RunSeq(1),
+            outcome: outcome.clone()
+        }
+    );
+    assert!(live.open_requests.is_empty());
+    assert_eq!(live.turn, TurnState::Idle {});
+    assert_eq!(live.tasks[0].status, TaskStatus::Stopped);
+    assert_eq!(
+        result_of(f.view.get(&tool)).map(|r| r.outcome),
+        Some(ToolOutcome::Interrupted)
+    );
+    assert_eq!(f.view.get(&msg).status, ItemStatus::Interrupted);
+    assert!(matches!(
+        &f.view.get(&ItemId::request(&req)).body,
+        ItemBody::Request {
+            resolution: Some(Resolution::Expired {}),
+            ..
+        }
+    ));
+    assert_eq!(notices(&f.view), [Notice::RunEnded { outcome }]);
+    assert!(f.state.open.is_empty());
+}
+
+#[test]
+fn replaying_a_closed_run_never_reopens_a_request() {
+    let req = request(1, "perm-1");
+    let run1 = vec![
+        run_started(1),
+        turn_started(1, 1, prompt()),
+        CanonicalEvent::RequestOpened {
+            id: req.clone(),
+            req: approval(),
+        },
+        turn_ended(1, 1, TurnOutcome::Completed {}),
+        run_ended(),
+    ];
+    let expired = |f: &Fold| {
+        assert!(f.live().open_requests.is_empty());
+        assert!(matches!(
+            &f.view.get(&ItemId::request(&req)).body,
+            ItemBody::Request {
+                resolution: Some(Resolution::Expired {}),
+                ..
+            }
+        ));
+    };
+
+    let mut f = Fold::new();
+    for e in run1.clone() {
+        f.ev(e);
+    }
+    expired(&f);
+    let after_run1 = f.state.clone();
+
+    // The ended run's evidence again, as after a restart.
+    for e in run1.clone() {
+        assert!(f.ev(e).is_empty());
+    }
+    assert_eq!(f.state, after_run1);
+    expired(&f);
+
+    // And again while a later run is running, as evidence of either run.
+    f.ev(run_started(2));
+    for e in run1 {
+        assert!(f.ev_in(1, e.clone()).is_empty());
+        if !matches!(e, CanonicalEvent::RunEnded { .. }) {
+            assert!(f.ev(e).is_empty());
+        }
+    }
+    expired(&f);
+    assert_eq!(f.live().run, RunState::Running { run: RunSeq(2) });
+
+    // Within a run, a resolved request can't open again either.
+    let req2 = request(2, "perm-2");
+    let open = CanonicalEvent::RequestOpened {
+        id: req2.clone(),
+        req: approval(),
+    };
+    f.ev(open.clone());
+    assert_eq!(f.live().open_requests.len(), 1);
+    f.ev(CanonicalEvent::RequestResolved {
+        id: req2.clone(),
+        how: Resolution::Approved { action: None },
+    });
+    assert!(f.ev(open).is_empty());
+    assert!(f.live().open_requests.is_empty());
+    assert!(matches!(
+        &f.view.get(&ItemId::request(&req2)).body,
+        ItemBody::Request {
+            resolution: Some(Resolution::Approved { .. }),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_run_without_a_recorded_end_closes_when_the_next_starts() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let req = request(1, "perm-1");
+    f.ev(CanonicalEvent::RequestOpened {
+        id: req.clone(),
+        req: approval(),
+    });
+    f.ev(CanonicalEvent::RunStarted {
+        run: RunSeq(2),
+        provider_session: None,
+        resumed_from: None,
+    });
+    assert_eq!(f.live().run, RunState::Running { run: RunSeq(2) });
+    assert_eq!(f.live().provider_session.as_deref(), Some("ps-1"));
+    assert!(f.live().open_requests.is_empty());
+    assert!(matches!(
+        &f.view.get(&ItemId::request(&req)).body,
+        ItemBody::Request {
+            resolution: Some(Resolution::Expired {}),
+            ..
+        }
+    ));
+    assert!(notices(&f.view).is_empty());
+
+    // The same run reported again fills in its provider session.
+    f.ev(run_started(2));
+    assert_eq!(f.live().provider_session.as_deref(), Some("ps-2"));
+}
+
+#[test]
+fn events_outside_a_run_are_ignored_except_late_raw() {
+    let raw = |json: String| {
+        crate::event::RawJson(serde_json::value::RawValue::from_string(json).unwrap())
+    };
+    let mut f = Fold::new();
+    assert!(f.ev(turn_started(1, 1, prompt())).is_empty());
+    assert!(
+        f.ev(CanonicalEvent::RequestOpened {
+            id: request(1, "x"),
+            req: approval(),
+        })
+        .is_empty()
+    );
+    assert!(
+        f.ev(CanonicalEvent::Raw {
+            at: evidence(1, 1).pos,
+            json: raw("{}".into()),
+        })
+        .is_empty()
+    );
+    assert_eq!(f.state, State::default());
+
+    // A start carried by another run's evidence is ignored too.
+    assert!(f.ev_in(2, run_started(1)).is_empty());
+    assert_eq!(f.state, State::default());
+
+    f.ev(run_started(1));
+    let sub = ItemId::tool("toolu_task");
+    let task = TaskId("a1".into());
+    f.ev(CanonicalEvent::TaskUpdated {
+        task: TaskState {
+            id: task.clone(),
+            kind: TaskKind::Subagent,
+            description: "explore".into(),
+            status: TaskStatus::Running,
+            item: Some(sub.clone()),
+        },
+    });
+    f.ev(run_ended());
+
+    // Frames after the run's end are still shown.
+    let long = format!(r#"{{"type":"mystery","pad":"{}"}}"#, "é".repeat(2000));
+    let at = evidence(1, 5).pos;
+    let changes = f.ev(CanonicalEvent::Raw {
+        at: at.clone(),
+        json: raw(long),
+    });
+    let [ItemChange::Upsert { item, .. }] = changes.as_slice() else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(item.scope, main());
+    let ItemBody::Raw { at: got, preview } = &item.body else {
+        panic!("{item:?}");
+    };
+    assert_eq!(got, &at);
+    assert!(preview.len() <= RAW_PREVIEW_BYTES && preview.starts_with(r#"{"type":"mystery""#));
+
+    // A subagent transcript's frame goes under the subagent.
+    let side = SpoolPos {
+        file: SpoolFile::Sidecar { task: task.clone() },
+        ..at
+    };
+    let changes = f.ev(CanonicalEvent::Raw {
+        at: side,
+        json: raw("{}".into()),
+    });
+    let [ItemChange::Upsert { item, .. }] = changes.as_slice() else {
+        panic!("{changes:?}");
+    };
+    assert_eq!(item.scope, ScopeId::Agent { task });
+    assert_eq!(item.parent, Some(sub));
+}
+
+#[test]
+fn completion_keeps_what_the_reducer_already_knows() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let sub = ItemId::tool("toolu_task");
+    let task = TaskId("a1".into());
+    f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
+    let started_ms = f.view.get(&sub).at_ms;
+    // The task and the result arrive before the call's final frame.
+    f.ev(CanonicalEvent::TaskUpdated {
+        task: TaskState {
+            id: task.clone(),
+            kind: TaskKind::Subagent,
+            description: "explore".into(),
+            status: TaskStatus::Running,
+            item: Some(sub.clone()),
+        },
+    });
+    f.ev(CanonicalEvent::ItemResult {
+        id: sub.clone(),
+        result: ok("early"),
+    });
+    f.ev(completed(
+        &sub,
+        main(),
+        None,
+        ItemBody::Subagent {
+            task: None,
+            description: "explore".into(),
+            prompt: "look".into(),
+            result: None,
+        },
+    ));
+    let item = f.view.get(&sub);
+    assert_eq!(item.at_ms, started_ms);
+    assert_eq!(item.status, ItemStatus::Complete);
+    assert!(matches!(
+        &item.body,
+        ItemBody::Subagent { task: Some(t), result: Some(r), prompt, .. }
+            if *t == task && *r == ok("early") && prompt == "look"
+    ));
+    // Nothing left waiting, so the run's end can't mark it interrupted.
+    assert!(f.state.open.is_empty());
+
+    // A later update without the item keeps the task's link.
+    f.ev(CanonicalEvent::TaskUpdated {
+        task: TaskState {
+            id: task,
+            kind: TaskKind::Subagent,
+            description: "explore".into(),
+            status: TaskStatus::Completed,
+            item: None,
+        },
+    });
+    assert_eq!(f.live().tasks[0].item, Some(sub));
+
+    // A completion can't stand in for a request.
+    let req = request(1, "p");
+    f.ev(completed(
+        &ItemId::request(&req),
+        main(),
+        None,
+        ItemBody::Request {
+            id: req,
+            req: approval(),
+            resolution: None,
+        },
+    ));
+    assert!(f.state.open.is_empty());
+    assert_eq!(f.view.in_order().len(), 1);
+}

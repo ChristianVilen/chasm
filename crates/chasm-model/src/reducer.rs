@@ -1,0 +1,715 @@
+//! The reducer: folds [`CanonicalEvent`]s into items and a [`LiveState`].
+//!
+//! Pure: no I/O, no clocks, nothing provider-specific. The caller supplies
+//! each event's [`Evidence`], and every output is a function of the events
+//! and their evidence alone, so a rebuild yields the same items, ordinals and
+//! state.
+//!
+//! # Memory and checkpoints
+//!
+//! [`State`] holds only items the reducer can still change: streaming items,
+//! tool calls and subagents awaiting their result, and requests awaiting an
+//! answer. Every other item has been handed to the caller as an
+//! [`ItemChange::Upsert`] and is never needed again.
+//!
+//! A point where [`State::at_watermark`] holds has no streaming item, so
+//! every item emitted so far is in a committable form. Items that may still
+//! change there, such as a tool call awaiting its result, a background
+//! subagent or an unanswered request, are complete and held in `State`, so
+//! a checkpoint can be taken while a background task runs.
+//! The caller may checkpoint there: commit the non-streaming upserts and the
+//! serialized `State` together, then later deserialize it and fold the
+//! evidence after that point. The result equals folding everything in one go.
+//! A checkpoint is keyed by the reducer version, not a wire format.
+//!
+//! # Item fields the reducer owns
+//!
+//! An item's `turn` is the turn running when the reducer first saw it. Once
+//! an item has started, its scope, start time and attached task and result
+//! survive its [`CanonicalEvent::ItemCompleted`], which otherwise replaces
+//! it whole; an item completed without a start keeps the completion's
+//! `at_ms`. Requests, notices and raw items come only from their own events.
+//!
+//! # Run fencing
+//!
+//! An event applies only while a run is running, and only if its evidence
+//! and any run-scoped ID it carries (a turn, a request) belong to that run.
+//! [`CanonicalEvent::RunStarted`] starts a later run instead, and
+//! [`CanonicalEvent::Raw`] also applies after the latest run ends. So chasmd
+//! folds a run's `RunStarted` before any other evidence of it. A run never runs again once it ends or a later run
+//! starts, so replaying a closed run's evidence changes nothing: it can't
+//! reopen a request, restart a turn or re-emit an item. Within a run, an item
+//! or request that has closed ignores later events that would reopen it.
+//!
+//! Item IDs are unique within a session. The reducer remembers closed items
+//! only until the next run starts, so an ID reused by a later run's evidence
+//! would emit a second item with a new [`ItemSeq`].
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::event::{CanonicalEvent, Delta, Resolution, TurnOutcome};
+use crate::id::{AtKind, ItemId, RunSeq, ScopeId, TurnId};
+use crate::item::{Item, ItemBody, ItemKind, ItemStatus, Notice, ToolOutcome, ToolResult};
+use crate::live::{LiveState, OpenRequest, RunState, TaskState, TaskStatus, TurnState};
+use crate::spool::{SpoolFile, SpoolPos};
+
+/// Bound on a raw item's preview, in UTF-8 bytes.
+pub const RAW_PREVIEW_BYTES: usize = 2048;
+
+/// Where and when an event's evidence was observed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    /// The evidence the event came from: its run is the run the event
+    /// belongs to. Items the reducer creates itself, such as notices, are
+    /// keyed by it.
+    pub pos: SpoolPos,
+    /// Unix milliseconds from `out.idx`, `in.log` or `life.log`.
+    pub at_ms: i64,
+}
+
+/// An item's ordinal in its session, assigned by the reducer when it first
+/// sees the item. Increasing in timeline order across all scopes and never
+/// reused, so it can serve as the item's timeline position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ItemSeq(pub u64);
+
+/// A change to the transcript.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ItemChange {
+    /// The whole item, new or changed. An item keeps its `seq` for good. One
+    /// whose status isn't [`ItemStatus::Streaming`] is in a form that may be
+    /// committed; a later upsert of the same ID replaces it.
+    Upsert { seq: ItemSeq, item: Item },
+    /// Text appended to a streaming assistant text or reasoning item.
+    /// `base_len` is the text's length before it, in UTF-8 bytes.
+    Append {
+        id: ItemId,
+        scope: ScopeId,
+        base_len: usize,
+        text: String,
+    },
+}
+
+/// The reducer's state for one session. See the module docs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    live: LiveState,
+    #[serde(default)]
+    next_seq: u64,
+    /// Items that may still change, in `seq` order.
+    #[serde(default)]
+    open: Vec<OpenItem>,
+    /// Items of the current run that can no longer change.
+    #[serde(default)]
+    closed: BTreeSet<ItemId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct OpenItem {
+    seq: ItemSeq,
+    item: Item,
+}
+
+impl OpenItem {
+    fn is_streaming(&self) -> bool {
+        self.item.status == ItemStatus::Streaming
+    }
+
+    fn upsert(&self) -> ItemChange {
+        ItemChange::Upsert {
+            seq: self.seq,
+            item: self.item.clone(),
+        }
+    }
+}
+
+impl State {
+    pub fn live(&self) -> &LiveState {
+        &self.live
+    }
+
+    /// No item is streaming: a safe point to checkpoint.
+    pub fn at_watermark(&self) -> bool {
+        !self.open.iter().any(OpenItem::is_streaming)
+    }
+
+    /// Folds one event and returns the item changes it causes, in order.
+    pub fn apply(&mut self, ev: &Evidence, event: CanonicalEvent) -> Vec<ItemChange> {
+        let mut out = Vec::new();
+        if let CanonicalEvent::Raw { at, json } = event {
+            if self.latest_run() == Some(ev.pos.run) {
+                self.raw(ev, at, json.0.get(), &mut out);
+            }
+            return out;
+        }
+        if let CanonicalEvent::RunStarted {
+            run,
+            provider_session,
+            resumed_from: _,
+        } = event
+        {
+            if run == ev.pos.run {
+                self.run_started(run, provider_session, &mut out);
+            }
+            return out;
+        }
+        let Some(run) = self.running_run().filter(|run| *run == ev.pos.run) else {
+            return out;
+        };
+        match event {
+            CanonicalEvent::RunStarted { .. } | CanonicalEvent::Raw { .. } => {
+                unreachable!("handled above")
+            }
+            CanonicalEvent::TurnStarted { turn, cause } => {
+                if turn.run == run && self.live.last_turn.is_none_or(|last| turn > last) {
+                    self.live.turn = TurnState::Running {
+                        turn,
+                        cause,
+                        since_ms: ev.at_ms,
+                    };
+                    self.live.last_turn = Some(turn);
+                }
+            }
+            CanonicalEvent::TurnEnded { turn, outcome } => {
+                self.turn_ended(ev, turn, outcome, &mut out);
+            }
+            CanonicalEvent::ItemStarted {
+                id,
+                kind,
+                scope,
+                parent,
+            } => {
+                if self.is_known(&id) {
+                    return out;
+                }
+                let Some(body) = empty_body(kind) else {
+                    return out;
+                };
+                let item = Item {
+                    id,
+                    scope,
+                    parent,
+                    turn: self.current_turn(),
+                    status: ItemStatus::Streaming,
+                    at_ms: ev.at_ms,
+                    body,
+                };
+                self.open_item(item, &mut out);
+            }
+            CanonicalEvent::ItemDelta { id, delta } => {
+                let Delta::Text { text } = delta else {
+                    // Tool input arrives whole with its completion.
+                    return out;
+                };
+                let Some(open) = self.open.iter_mut().find(|o| o.item.id == id) else {
+                    return out;
+                };
+                if !open.is_streaming() {
+                    return out;
+                }
+                if let ItemBody::AssistantText { text: buf } | ItemBody::Reasoning { text: buf } =
+                    &mut open.item.body
+                {
+                    let base_len = buf.len();
+                    buf.push_str(&text);
+                    out.push(ItemChange::Append {
+                        id,
+                        scope: open.item.scope.clone(),
+                        base_len,
+                        text,
+                    });
+                }
+            }
+            CanonicalEvent::ItemCompleted { item } => self.item_completed(item, &mut out),
+            CanonicalEvent::ItemResult { id, result } => {
+                let Some(ix) = self.open.iter().position(|o| o.item.id == id) else {
+                    return out;
+                };
+                let open = &mut self.open[ix];
+                if !matches!(
+                    open.item.body,
+                    ItemBody::ToolCall { result: None, .. }
+                        | ItemBody::Subagent { result: None, .. }
+                ) {
+                    return out;
+                }
+                set_result(&mut open.item, result);
+                if open.is_streaming() {
+                    // Kept for its completion, which carries it over.
+                    out.push(open.upsert());
+                } else {
+                    self.close(ix, &mut out);
+                }
+            }
+            CanonicalEvent::RequestOpened { id, req } => {
+                let item_id = ItemId::request(&id);
+                if id.run != run || self.is_known(&item_id) {
+                    return out;
+                }
+                self.live.open_requests.push(OpenRequest {
+                    id: id.clone(),
+                    req: req.clone(),
+                    opened_ms: ev.at_ms,
+                });
+                let item = Item {
+                    id: item_id,
+                    scope: ScopeId::Main {},
+                    parent: None,
+                    turn: self.current_turn(),
+                    status: ItemStatus::Complete,
+                    at_ms: ev.at_ms,
+                    body: ItemBody::Request {
+                        id,
+                        req,
+                        resolution: None,
+                    },
+                };
+                self.open_item(item, &mut out);
+            }
+            CanonicalEvent::RequestResolved { id, how } => {
+                let item_id = ItemId::request(&id);
+                let Some(ix) = self.open.iter().position(|o| o.item.id == item_id) else {
+                    return out;
+                };
+                if let ItemBody::Request { resolution, .. } = &mut self.open[ix].item.body {
+                    *resolution = Some(how);
+                }
+                self.live.open_requests.retain(|r| r.id != id);
+                self.close(ix, &mut out);
+            }
+            CanonicalEvent::TaskUpdated { task } => self.task_updated(task, &mut out),
+            CanonicalEvent::Usage { usage } => self.live.usage = Some(usage),
+            CanonicalEvent::RateLimit { limit } => self.live.rate_limit = Some(limit),
+            CanonicalEvent::Compacted {
+                pre_tokens,
+                post_tokens,
+            } => {
+                let notice = Notice::Compacted {
+                    pre_tokens,
+                    post_tokens,
+                };
+                self.notice(ev, notice, self.current_turn(), &mut out);
+            }
+            CanonicalEvent::RunEnded { outcome } => {
+                self.close_run(&mut out);
+                let notice = Notice::RunEnded {
+                    outcome: outcome.clone(),
+                };
+                self.notice(ev, notice, None, &mut out);
+                self.live.run = RunState::Ended { run, outcome };
+            }
+        }
+        out
+    }
+
+    fn running_run(&self) -> Option<RunSeq> {
+        match self.live.run {
+            RunState::Running { run } => Some(run),
+            _ => None,
+        }
+    }
+
+    fn latest_run(&self) -> Option<RunSeq> {
+        match self.live.run {
+            RunState::NotStarted {} => None,
+            RunState::Running { run } | RunState::Ended { run, .. } => Some(run),
+        }
+    }
+
+    fn current_turn(&self) -> Option<TurnId> {
+        match self.live.turn {
+            TurnState::Running { turn, .. } => Some(turn),
+            TurnState::Idle {} => None,
+        }
+    }
+
+    fn is_known(&self, id: &ItemId) -> bool {
+        self.closed.contains(id) || self.open.iter().any(|o| &o.item.id == id)
+    }
+
+    fn next_seq(&mut self) -> ItemSeq {
+        let seq = ItemSeq(self.next_seq);
+        self.next_seq += 1;
+        seq
+    }
+
+    /// Emits a new item that can still change and keeps it.
+    fn open_item(&mut self, item: Item, out: &mut Vec<ItemChange>) {
+        let open = OpenItem {
+            seq: self.next_seq(),
+            item,
+        };
+        out.push(open.upsert());
+        self.open.push(open);
+    }
+
+    /// Emits a new item that is final.
+    fn final_item(&mut self, item: Item, out: &mut Vec<ItemChange>) {
+        let seq = self.next_seq();
+        self.closed.insert(item.id.clone());
+        out.push(ItemChange::Upsert { seq, item });
+    }
+
+    /// Emits the open item at `ix` in its final form and drops it.
+    fn close(&mut self, ix: usize, out: &mut Vec<ItemChange>) {
+        let open = self.open.remove(ix);
+        out.push(open.upsert());
+        self.closed.insert(open.item.id);
+    }
+
+    fn run_started(
+        &mut self,
+        run: RunSeq,
+        provider_session: Option<String>,
+        out: &mut Vec<ItemChange>,
+    ) {
+        match self.live.run {
+            // The same run again, such as its init frame after chasmd recorded
+            // the spawn: only fills in what it reports.
+            RunState::Running { run: current } if current == run => {
+                if provider_session.is_some() {
+                    self.live.provider_session = provider_session;
+                }
+                return;
+            }
+            RunState::Running { run: current } | RunState::Ended { run: current, .. }
+                if run <= current =>
+            {
+                return;
+            }
+            RunState::Running { .. } => {
+                // The previous run's end was never recorded. Close it without
+                // inventing an outcome.
+                self.close_run(out);
+            }
+            _ => {}
+        }
+        self.live.run = RunState::Running { run };
+        self.live.turn = TurnState::Idle {};
+        self.live.tasks.clear();
+        self.closed.clear();
+        if provider_session.is_some() {
+            self.live.provider_session = provider_session;
+        }
+    }
+
+    fn turn_ended(
+        &mut self,
+        ev: &Evidence,
+        turn: TurnId,
+        outcome: TurnOutcome,
+        out: &mut Vec<ItemChange>,
+    ) {
+        // Only the running turn, or one a steer superseded, can end.
+        let Some(current) = self.current_turn() else {
+            return;
+        };
+        if turn > current || turn.run != current.run {
+            return;
+        }
+        // Main-scope items of the turn that never completed won't. Subagent
+        // items may outlive the turn; their task's end closes them.
+        let mut ix = 0;
+        while ix < self.open.len() {
+            let open = &self.open[ix];
+            if open.is_streaming()
+                && open.item.scope == (ScopeId::Main {})
+                && open.item.turn.is_none_or(|t| t <= turn)
+            {
+                self.open[ix].item.status = ItemStatus::Interrupted;
+                self.close(ix, out);
+            } else {
+                ix += 1;
+            }
+        }
+        match outcome {
+            TurnOutcome::Completed {} => {}
+            TurnOutcome::Interrupted {} => {
+                self.notice(ev, Notice::Interrupted {}, Some(turn), out);
+            }
+            TurnOutcome::Error { message } => {
+                self.notice(ev, Notice::Error { message }, Some(turn), out);
+            }
+        }
+        if turn == current {
+            self.live.turn = TurnState::Idle {};
+        }
+    }
+
+    fn item_completed(&mut self, mut item: Item, out: &mut Vec<ItemChange>) {
+        // Requests, notices and raw items come only from their own events.
+        let reducer_owned = matches!(
+            item.body,
+            ItemBody::Request { .. } | ItemBody::Notice { .. } | ItemBody::Raw { .. }
+        );
+        if reducer_owned || self.closed.contains(&item.id) {
+            return;
+        }
+        if item.status == ItemStatus::Streaming {
+            item.status = ItemStatus::Complete;
+        }
+        self.link_task(&mut item);
+        match self.open.iter().position(|o| o.item.id == item.id) {
+            Some(ix) => {
+                let open = &mut self.open[ix];
+                if !open.is_streaming() {
+                    // Already complete, awaiting a result or an answer.
+                    return;
+                }
+                // The completed body replaces the streamed one; where the item
+                // sits, when it started and what was already attached stay.
+                item.scope = open.item.scope.clone();
+                item.parent = item.parent.or_else(|| open.item.parent.clone());
+                item.turn = open.item.turn;
+                item.at_ms = open.item.at_ms;
+                carry_attachments(&open.item.body, &mut item.body);
+                open.item = item;
+                if awaiting_result(&open.item) {
+                    out.push(open.upsert());
+                } else {
+                    self.close(ix, out);
+                }
+            }
+            None => {
+                item.turn = self.current_turn();
+                if awaiting_result(&item) {
+                    self.open_item(item, out);
+                } else {
+                    self.final_item(item, out);
+                }
+            }
+        }
+    }
+
+    fn task_updated(&mut self, task: TaskState, out: &mut Vec<ItemChange>) {
+        if let Some(item_id) = &task.item
+            && let Some(open) = self.open.iter_mut().find(|o| &o.item.id == item_id)
+            && let ItemBody::Subagent {
+                task: slot @ None, ..
+            } = &mut open.item.body
+        {
+            *slot = Some(task.id.clone());
+            out.push(open.upsert());
+        }
+        if task.status != TaskStatus::Running {
+            // A finished subagent streams nothing more.
+            let scope = ScopeId::Agent {
+                task: task.id.clone(),
+            };
+            self.interrupt_streaming(|item| item.scope == scope, out);
+        }
+        match self.live.tasks.iter_mut().find(|t| t.id == task.id) {
+            Some(slot) => {
+                let item = task.item.clone().or_else(|| slot.item.take());
+                *slot = TaskState { item, ..task };
+            }
+            None => self.live.tasks.push(task),
+        }
+    }
+
+    /// Fills in a subagent item's task from a task already linked to it.
+    fn link_task(&self, item: &mut Item) {
+        if let ItemBody::Subagent {
+            task: slot @ None, ..
+        } = &mut item.body
+            && let Some(task) = self
+                .live
+                .tasks
+                .iter()
+                .find(|t| t.item.as_ref() == Some(&item.id))
+        {
+            *slot = Some(task.id.clone());
+        }
+    }
+
+    /// Ends the running run's open items: streaming items are interrupted,
+    /// results that never came are marked interrupted, and open requests
+    /// expire.
+    fn close_run(&mut self, out: &mut Vec<ItemChange>) {
+        for mut open in std::mem::take(&mut self.open) {
+            if open.is_streaming() {
+                open.item.status = ItemStatus::Interrupted;
+            } else if awaiting_result(&open.item) {
+                set_result(
+                    &mut open.item,
+                    ToolResult {
+                        outcome: ToolOutcome::Interrupted,
+                        preview: String::new(),
+                        full: None,
+                    },
+                );
+            } else if let ItemBody::Request { resolution, .. } = &mut open.item.body {
+                *resolution = Some(Resolution::Expired {});
+            }
+            out.push(open.upsert());
+        }
+        self.live.open_requests.clear();
+        for task in &mut self.live.tasks {
+            if task.status == TaskStatus::Running {
+                task.status = TaskStatus::Stopped;
+            }
+        }
+        self.live.turn = TurnState::Idle {};
+    }
+
+    fn interrupt_streaming(&mut self, filter: impl Fn(&Item) -> bool, out: &mut Vec<ItemChange>) {
+        let mut ix = 0;
+        while ix < self.open.len() {
+            if self.open[ix].is_streaming() && filter(&self.open[ix].item) {
+                self.open[ix].item.status = ItemStatus::Interrupted;
+                self.close(ix, out);
+            } else {
+                ix += 1;
+            }
+        }
+    }
+
+    fn notice(
+        &mut self,
+        ev: &Evidence,
+        notice: Notice,
+        turn: Option<TurnId>,
+        out: &mut Vec<ItemChange>,
+    ) {
+        let id = ItemId::at(AtKind::Notice, &ev.pos);
+        if self.is_known(&id) {
+            return;
+        }
+        let item = Item {
+            id,
+            scope: ScopeId::Main {},
+            parent: None,
+            turn,
+            status: ItemStatus::Complete,
+            at_ms: ev.at_ms,
+            body: ItemBody::Notice { notice },
+        };
+        self.final_item(item, out);
+    }
+
+    fn raw(&mut self, ev: &Evidence, at: SpoolPos, json: &str, out: &mut Vec<ItemChange>) {
+        let id = ItemId::at(AtKind::Raw, &at);
+        if self.is_known(&id) {
+            return;
+        }
+        // A subagent transcript's frames belong to that subagent.
+        let (scope, parent) = match &at.file {
+            SpoolFile::Sidecar { task } => {
+                let parent = self.live.tasks.iter().find(|t| &t.id == task);
+                let parent = parent.and_then(|t| t.item.clone());
+                (ScopeId::Agent { task: task.clone() }, parent)
+            }
+            _ => (ScopeId::Main {}, None),
+        };
+        let item = Item {
+            id,
+            scope,
+            parent,
+            turn: self.current_turn(),
+            status: ItemStatus::Complete,
+            at_ms: ev.at_ms,
+            body: ItemBody::Raw {
+                at,
+                preview: truncate(json, RAW_PREVIEW_BYTES).to_owned(),
+            },
+        };
+        self.final_item(item, out);
+    }
+}
+
+/// The body a streaming item of `kind` starts with, or `None` for kinds the
+/// reducer only creates from their own events.
+fn empty_body(kind: ItemKind) -> Option<ItemBody> {
+    Some(match kind {
+        ItemKind::UserMessage {} => ItemBody::UserMessage {
+            text: String::new(),
+            action: None,
+        },
+        ItemKind::AssistantText {} => ItemBody::AssistantText {
+            text: String::new(),
+        },
+        ItemKind::Reasoning {} => ItemBody::Reasoning {
+            text: String::new(),
+        },
+        ItemKind::ToolCall { tool } => ItemBody::ToolCall {
+            tool,
+            name: String::new(),
+            input: serde_json::Value::Null,
+            result: None,
+        },
+        ItemKind::Subagent {} => ItemBody::Subagent {
+            task: None,
+            description: String::new(),
+            prompt: String::new(),
+            result: None,
+        },
+        ItemKind::TodoList {} => ItemBody::TodoList { todos: Vec::new() },
+        ItemKind::Plan {} => ItemBody::Plan {
+            markdown: String::new(),
+        },
+        ItemKind::Request {} | ItemKind::Notice {} | ItemKind::Raw {} => return None,
+    })
+}
+
+/// A complete tool call or subagent whose result hasn't arrived.
+fn awaiting_result(item: &Item) -> bool {
+    item.status == ItemStatus::Complete
+        && matches!(
+            item.body,
+            ItemBody::ToolCall { result: None, .. } | ItemBody::Subagent { result: None, .. }
+        )
+}
+
+/// Copies what other events attached to a streaming item onto its completed
+/// body, where the completion lacks it.
+fn carry_attachments(from: &ItemBody, to: &mut ItemBody) {
+    match (from, to) {
+        (
+            ItemBody::ToolCall {
+                result: Some(r), ..
+            },
+            ItemBody::ToolCall { result, .. },
+        ) => {
+            result.get_or_insert_with(|| r.clone());
+        }
+        (
+            ItemBody::Subagent {
+                task: from_task,
+                result: from_result,
+                ..
+            },
+            ItemBody::Subagent { task, result, .. },
+        ) => {
+            if task.is_none() {
+                task.clone_from(from_task);
+            }
+            if result.is_none() {
+                result.clone_from(from_result);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn set_result(item: &mut Item, new: ToolResult) {
+    if let ItemBody::ToolCall { result, .. } | ItemBody::Subagent { result, .. } = &mut item.body {
+        *result = Some(new);
+    }
+}
+
+fn truncate(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+#[cfg(test)]
+mod tests;
