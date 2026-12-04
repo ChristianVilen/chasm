@@ -8,9 +8,11 @@
 //! other crates, and [`cargo_bin`] finds any other workspace binary.
 
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Every scenario, by directory name.
 pub const NAMES: &[&str] = &[
@@ -99,7 +101,10 @@ fn stable_copy(exe: &Path, name: &str, dir: &Path) -> io::Result<PathBuf> {
     let mut tries = 0;
     loop {
         let attempt = (|| -> io::Result<PathBuf> {
-            let meta = std::fs::metadata(exe)?;
+            // Read through one handle, so the bytes copied are those the
+            // name was taken from even if cargo relinks `exe` meanwhile.
+            let mut source = std::fs::File::open(exe)?;
+            let meta = source.metadata()?;
             let mtime = meta
                 .modified()?
                 .duration_since(std::time::UNIX_EPOCH)
@@ -107,8 +112,16 @@ fn stable_copy(exe: &Path, name: &str, dir: &Path) -> io::Result<PathBuf> {
                 .as_nanos();
             let stable = dir.join(format!("{name}-{}-{mtime}", meta.len()));
             if !stable.exists() {
-                let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
-                std::fs::copy(exe, &tmp)?;
+                static SEQ: AtomicU64 = AtomicU64::new(0);
+                let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+                let tmp = dir.join(format!("{name}.{}.{seq}.tmp", std::process::id()));
+                let mut copy = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o755)
+                    .open(&tmp)?;
+                io::copy(&mut source, &mut copy)?;
+                drop(copy);
                 std::fs::rename(&tmp, &stable)?;
             }
             Ok(stable)
