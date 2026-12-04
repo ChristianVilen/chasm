@@ -60,6 +60,11 @@ pub fn fake_claude() -> &'static Path {
 /// `target/fixtures`. The separate target directory keeps that build from
 /// invalidating, or waiting on, the build running the tests. Panics if the
 /// build fails. Callers cache the result.
+///
+/// Cargo links the binary into `debug/` again on every build, removing it
+/// first, so another test's build can make that path briefly missing. The
+/// path returned is a copy named by the binary's length and modification
+/// time, which no build replaces.
 pub fn cargo_bin(package: &str, bin: &str, env: &str) -> PathBuf {
     if let Some(path) = std::env::var_os(env) {
         return path.into();
@@ -81,7 +86,41 @@ pub fn cargo_bin(package: &str, bin: &str, env: &str) -> PathBuf {
         .output()
         .unwrap_or_else(|e| panic!("run cargo build for {bin}: {e}"));
     assert!(output.status.success(), "cargo build for {bin} failed");
-    executable(&output.stdout, bin).unwrap_or_else(|| panic!("cargo reported no {bin} executable"))
+    let exe = executable(&output.stdout, bin)
+        .unwrap_or_else(|| panic!("cargo reported no {bin} executable"));
+    stable_copy(&exe, bin, &workspace.join("target/fixtures/bin"))
+        .unwrap_or_else(|e| panic!("cannot copy {}: {e}", exe.display()))
+}
+
+/// Copies `exe` into `dir` under a name unique to its contents' version,
+/// unless that copy exists. Retries while a concurrent build re-links it.
+fn stable_copy(exe: &Path, name: &str, dir: &Path) -> io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let mut tries = 0;
+    loop {
+        let attempt = (|| -> io::Result<PathBuf> {
+            let meta = std::fs::metadata(exe)?;
+            let mtime = meta
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let stable = dir.join(format!("{name}-{}-{mtime}", meta.len()));
+            if !stable.exists() {
+                let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+                std::fs::copy(exe, &tmp)?;
+                std::fs::rename(&tmp, &stable)?;
+            }
+            Ok(stable)
+        })();
+        match attempt {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// The executable of binary target `name` in `cargo --message-format=json`
