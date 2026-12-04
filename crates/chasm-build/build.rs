@@ -15,6 +15,11 @@ fn main() {
             let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
             let workspace = Path::new(&manifest_dir).ancestors().nth(2).unwrap();
             let inputs = id::inputs(workspace).expect("list the workspace sources");
+            // `crates` itself, so a new crate is noticed.
+            println!(
+                "cargo:rerun-if-changed={}",
+                workspace.join("crates").display()
+            );
             for input in &inputs {
                 println!("cargo:rerun-if-changed={}", input.display());
             }

@@ -5,11 +5,15 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// What goes into a binary: the workspace manifest and lockfile, and each
-/// crate's manifest, build script, `src/` and `migrations/`. Tests are left
-/// out, so editing them keeps the ID.
+/// What goes into a binary: the workspace manifest, lockfile and
+/// toolchain, and each crate's manifest, build script, `src/` and
+/// `migrations/`. Tests are left out, so editing them keeps the ID.
 pub fn inputs(workspace: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut inputs = vec![workspace.join("Cargo.toml"), workspace.join("Cargo.lock")];
+    let mut inputs = vec![
+        workspace.join("Cargo.toml"),
+        workspace.join("Cargo.lock"),
+        workspace.join("rust-toolchain.toml"),
+    ];
     for entry in fs::read_dir(workspace.join("crates"))? {
         let dir = entry?.path();
         if !dir.is_dir() {
@@ -28,9 +32,16 @@ pub fn inputs(workspace: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 /// FNV-1a over every file under `inputs`, in path order: each one's path
-/// relative to `workspace`, length and contents.
+/// relative to `workspace`, length and contents. Hidden files, such as
+/// editor swap files and `.DS_Store`, are skipped.
 pub fn source_hash(workspace: &Path, inputs: &[PathBuf]) -> io::Result<u64> {
     fn collect(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+        if path
+            .file_name()
+            .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."))
+        {
+            return Ok(());
+        }
         if path.is_dir() {
             for entry in fs::read_dir(path)? {
                 collect(&entry?.path(), files)?;

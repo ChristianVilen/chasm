@@ -46,7 +46,12 @@ mod tests {
             workspace("fn b() {}", "#[test] fn t() {}"),
             workspace("fn a() {}", "#[test] fn u() {}"),
         );
-        assert_eq!(hash(a.path()), hash(same.path()));
+        fs::write(same.path().join("crates/a/src/.lib.rs.swp"), "editor state").unwrap();
+        assert_eq!(
+            hash(a.path()),
+            hash(same.path()),
+            "hidden files aren't inputs"
+        );
         assert_ne!(hash(a.path()), hash(other.path()));
         assert_eq!(hash(a.path()), hash(retested.path()), "tests aren't inputs");
     }
