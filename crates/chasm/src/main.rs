@@ -152,15 +152,19 @@ fn start(paths: &ChannelPaths) -> Result<()> {
             }
             bail!("chasmd exited with {exit}; see {}", log_path.display());
         }
-        if let Some(status) = status(paths)?
-            && status.pid == child.id()
+        let current = status(paths)?.filter(|s| s.pid == child.id());
+        if let Some(status) = &current
             && status.phase == Phase::Ready
         {
             print!("{}", status.to_lines());
             return Ok(());
         }
         if Instant::now() >= deadline {
-            bail!("chasmd did not finish recovery; see {}", log_path.display());
+            bail!(
+                "chasmd did not finish recovery{}; see {}",
+                blockers(current.as_ref()),
+                log_path.display()
+            );
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -169,14 +173,30 @@ fn start(paths: &ChannelPaths) -> Result<()> {
 /// Polls until the channel's chasmd has finished recovery.
 fn wait_ready(paths: &ChannelPaths, deadline: Instant) -> Result<ctl::Status> {
     loop {
-        if let Some(status) = status(paths)?
+        let current = status(paths)?;
+        if let Some(status) = &current
             && status.phase == Phase::Ready
         {
-            return Ok(status);
+            return Ok(current.unwrap());
         }
         if Instant::now() >= deadline {
-            bail!("chasmd did not finish recovery on channel {}", paths.channel);
+            bail!(
+                "chasmd did not finish recovery on channel {}{}",
+                paths.channel,
+                blockers(current.as_ref())
+            );
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// What a chasmd that isn't ready reports as keeping its scheduler off, as
+/// a suffix for an error.
+fn blockers(status: Option<&ctl::Status>) -> String {
+    match status {
+        Some(status) if !status.blockers.is_empty() => {
+            format!(":\n  {}", status.blockers.join("\n  "))
+        }
+        _ => String::new(),
     }
 }

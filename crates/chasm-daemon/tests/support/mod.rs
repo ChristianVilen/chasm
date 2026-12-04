@@ -119,9 +119,14 @@ impl Env {
 
     /// Starts, recovers and returns an in-process daemon.
     pub fn daemon(&self) -> Daemon {
-        let daemon = Daemon::start(self.paths.clone()).unwrap();
+        let daemon = self.daemon_unrecovered();
         daemon.recover();
         daemon
+    }
+
+    /// Starts an in-process daemon without recovering.
+    pub fn daemon_unrecovered(&self) -> Daemon {
+        Daemon::start(self.paths.clone()).unwrap()
     }
 
     /// Writes `intent.json` for a run that runs fake-claude with `script`.

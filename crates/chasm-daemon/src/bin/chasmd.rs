@@ -63,8 +63,13 @@ fn main() -> ExitCode {
         eprintln!("chasmd: cannot serve chasmd.sock: {e}");
         return ExitCode::FAILURE;
     }
-    daemon.recover();
-    eprint!("chasmd: recovered\n{}", daemon.status().to_lines());
+    let blockers = daemon.recover();
+    if blockers.is_empty() {
+        eprintln!("chasmd: recovered; the scheduler is enabled");
+    } else {
+        eprintln!("chasmd: recovered; the scheduler stays off until blockers clear");
+    }
+    eprint!("{}", daemon.status().to_lines());
     let _ = stop_rx.recv();
     eprintln!("chasmd: shutting down");
     drop(daemon);

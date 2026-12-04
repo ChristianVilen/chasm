@@ -9,7 +9,8 @@
 //! 3. publish `chasmd.sock` and answer [`ctl`] requests;
 //! 4. scan every run, attach to live shims with the new epoch, fold and
 //!    reconcile the outbox ([`recovery`]);
-//! 5. enable the scheduler.
+//! 5. enable the scheduler, once nothing recovery requires is outstanding:
+//!    no scan or database error and no blocked run.
 
 pub mod ctl;
 pub mod db;
@@ -33,7 +34,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_shim_protocol::{read_msg, write_msg};
 use rusqlite::Connection;
 
-use crate::ctl::{OutboxEntry, Phase, RunStatus, Status};
+use crate::ctl::{OutboxEntry, Phase, RunState, RunStatus, Status};
 use crate::singleton::{DaemonLock, SocketGuard};
 
 #[derive(Debug)]
@@ -72,8 +73,11 @@ pub struct Shared {
 
 #[derive(Default)]
 struct State {
-    phase: Phase,
-    scheduler_enabled: bool,
+    /// The startup scan has finished.
+    recovered: bool,
+    /// What recovery or a shim connection couldn't do, which a restart has
+    /// to retry.
+    errors: Vec<String>,
     /// By `(session_id, run_id)`.
     runs: BTreeMap<(String, String), RunStatus>,
     /// Pending `req_id`s the shim will acknowledge.
@@ -83,6 +87,27 @@ struct State {
     conns: HashMap<(String, String), UnixStream>,
     /// Set when the daemon stops; nothing acts on a run after that.
     closing: bool,
+}
+
+impl State {
+    /// What keeps the scheduler off. Empty once recovery has finished with
+    /// no errors and no run is blocked.
+    fn blockers(&self) -> Vec<String> {
+        let mut blockers = Vec::new();
+        if !self.recovered {
+            blockers.push("recovery is running".to_owned());
+        }
+        blockers.extend(self.errors.iter().cloned());
+        for run in self.runs.values() {
+            if run.state == RunState::Blocked {
+                blockers.push(format!(
+                    "run {} of session {} is blocked: {}",
+                    run.run_id, run.session_id, run.detail
+                ));
+            }
+        }
+        blockers
+    }
 }
 
 impl Daemon {
@@ -121,12 +146,15 @@ impl Daemon {
         &self.shared
     }
 
-    /// Steps 4 and 5: recovers every run, then enables the scheduler.
-    pub fn recover(&self) {
-        recovery::recover_all(&self.shared);
+    /// Steps 4 and 5: recovers every run. Returns what keeps the scheduler
+    /// off; it is enabled once that is empty, which may be later, when a
+    /// background attach succeeds.
+    pub fn recover(&self) -> Vec<String> {
+        let errors = recovery::recover_all(&self.shared);
         let mut st = self.shared.state();
-        st.phase = Phase::Ready;
-        st.scheduler_enabled = true;
+        st.errors.extend(errors);
+        st.recovered = true;
+        st.blockers()
     }
 
     pub fn status(&self) -> Status {
@@ -198,16 +226,27 @@ impl Shared {
     }
 
     pub fn status(&self) -> Status {
-        let rows = outbox::summaries(&self.db()).unwrap_or_default();
+        let rows = outbox::summaries(&self.db());
         let st = self.state();
+        let mut blockers = st.blockers();
+        if let Err(e) = &rows {
+            blockers.push(format!("cannot list the outbox: {e}"));
+        }
+        let ready = blockers.is_empty();
         Status {
             pid: std::process::id(),
             channel: self.paths.channel.to_string(),
             epoch: self.epoch,
-            phase: st.phase,
-            scheduler_enabled: st.scheduler_enabled,
+            phase: if ready {
+                Phase::Ready
+            } else {
+                Phase::Recovering
+            },
+            scheduler_enabled: ready,
+            blockers,
             runs: st.runs.values().cloned().collect(),
             outbox: rows
+                .unwrap_or_default()
                 .into_iter()
                 .map(|row| OutboxEntry {
                     awaiting_ack: row.status == outbox::Status::Pending

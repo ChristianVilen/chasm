@@ -677,3 +677,109 @@ fn two_runs_of_a_session_are_attached_side_by_side() {
         }
     );
 }
+
+// Rule 5: a shim that holds its lock but answers only after recovery's
+// attach timeout keeps the scheduler off until chasmd attaches to it in the
+// background.
+#[test]
+fn delayed_shim_keeps_the_gate_closed_until_attached() {
+    let env = Env::new();
+    let run = env.run("r1");
+    let (dir, _fake) = env.intent("s1", &run, "### hang\n");
+    let _lock = session_dir::SessionLock::try_acquire(&dir)
+        .unwrap()
+        .unwrap();
+    let mut sleeper = sleeper(&[]);
+    let pid = sleeper.id() as i32;
+    let child = ChildInfo {
+        pid,
+        pgid: pid,
+        boot_uuid: procs::boot_session_uuid().unwrap(),
+        start_us: procs::proc_info(pid).unwrap().start_us,
+        run_id: run.clone(),
+        run_token: String::new(),
+    };
+    session_dir::write_json_atomic(&dir, CHILD, &child).unwrap();
+
+    let daemon = env.daemon_unrecovered();
+    let blockers = daemon.recover();
+    assert!(!blockers.is_empty());
+    let status = daemon.status();
+    assert_eq!(status.phase, Phase::Recovering);
+    assert!(!status.scheduler_enabled);
+    assert_eq!(run_state(&status, &run).state, RunState::Blocked);
+    assert!(
+        sleeper.try_wait().unwrap().is_none(),
+        "a held lock is a live run"
+    );
+
+    // The shim's socket appears late; chasmd attaches and opens the gate.
+    env.paths.ensure_shim_socket_dir().unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(env.paths.shim_socket_path("s1", &run).unwrap())
+            .unwrap();
+    let (mut conn, _) = listener.accept().unwrap();
+    let mut reader = BufReader::new(conn.try_clone().unwrap());
+    let hello: Request = read_msg(&mut reader).unwrap().unwrap();
+    assert!(
+        matches!(hello, Request::Hello { epoch: 1, .. }),
+        "{hello:?}"
+    );
+    let ack = Event::HelloAck {
+        protocol: chasm_shim_protocol::PROTOCOL,
+        kind: chasm_shim_protocol::ShimKind::Agent,
+        build_id: "test".into(),
+        child_pid: pid,
+        pgid: pid,
+        out_start: 0,
+        out_end: 0,
+        session_id: Some("s1".into()),
+        run_id: Some(run.clone()),
+    };
+    write_msg(&mut conn, &ack).unwrap();
+    wait_until("the gate to open", || daemon.status().scheduler_enabled);
+    let status = daemon.status();
+    assert_eq!(status.phase, Phase::Ready);
+    assert!(status.blockers.is_empty(), "{:?}", status.blockers);
+    assert_eq!(
+        run_state(&status, &run).state,
+        RunState::Attached { child_pid: pid }
+    );
+    drop(daemon);
+    sleeper.kill().unwrap();
+    let _ = sleeper.wait();
+}
+
+/// Restores a directory's mode when dropped.
+struct Mode(PathBuf, u32);
+
+impl Drop for Mode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+}
+
+// Rule 5: runs that can't be listed may be live, so the scheduler stays
+// off.
+#[test]
+fn unreadable_runs_directory_keeps_the_gate_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let dir = env.run_dir("s1", &env.run("r1"));
+    let runs = dir.parent().unwrap().to_owned();
+    let _restore = Mode(runs.clone(), 0o755);
+    fs::set_permissions(&runs, fs::Permissions::from_mode(0o000)).unwrap();
+    let daemon = env.daemon_unrecovered();
+    let blockers = daemon.recover();
+    assert!(
+        blockers
+            .iter()
+            .any(|b| b.contains("cannot list the runs of session s1")),
+        "{blockers:?}"
+    );
+    let status = daemon.status();
+    assert_eq!(status.phase, Phase::Recovering);
+    assert!(!status.scheduler_enabled);
+    assert_eq!(status.blockers, blockers);
+}

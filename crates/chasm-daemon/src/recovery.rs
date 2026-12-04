@@ -55,9 +55,11 @@ use crate::{Shared, now_ms};
 /// Framed [`LifeRecord`]s: facts about the run that chasmd observed.
 pub const LIFE_LOG: &str = "life.log";
 
-/// How long a live shim may take to answer: it holds its lock before it
-/// binds its socket.
+/// How long recovery waits for a live shim to answer before it marks the
+/// run blocked and goes on retrying in the background.
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest wait between background attach attempts.
+const MAX_RETRY: Duration = Duration::from_secs(2);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a shim may take to release its lock after closing its
 /// controller connection: it gives clients time to read `Exited`.
@@ -179,23 +181,29 @@ fn scan(paths: &ChannelPaths) -> Scan {
 }
 
 /// Recovers every run, then settles pending rows whose run has no
-/// directory: it never started, so they are `unsent`. Rows of runs that
-/// may exist but couldn't be listed stay pending.
-pub(crate) fn recover_all(shared: &Arc<Shared>) {
+/// directory. Returns what recovery couldn't do: a listing that failed, so
+/// runs may exist unseen, or an outbox query that failed. Rows of runs
+/// that may exist but couldn't be listed stay pending.
+pub(crate) fn recover_all(shared: &Arc<Shared>) -> Vec<String> {
     let scan = scan(&shared.paths);
-    for why in scan
+    let mut errors: Vec<String> = scan
         .sessions_error
         .iter()
         .chain(scan.session_errors.values())
-    {
-        eprintln!("chasmd: {why}");
-    }
+        .cloned()
+        .collect();
     let mut seen = HashSet::new();
     for (session, run, dir) in &scan.runs {
         recover_run(shared, session, run, dir, ATTACH_TIMEOUT);
         seen.insert((session.clone(), run.clone()));
     }
-    let pending = outbox::pending_runs(&shared.db()).unwrap_or_default();
+    let pending = match outbox::pending_runs(&shared.db()) {
+        Ok(pending) => pending,
+        Err(e) => {
+            errors.push(format!("cannot list pending intents: {e}"));
+            Vec::new()
+        }
+    };
     for (session, run) in pending.into_iter().filter(|key| !seen.contains(key)) {
         if let Some(why) = scan.unlisted(&session) {
             shared.set_run(blocked(&session, &run, why));
@@ -212,6 +220,10 @@ pub(crate) fn recover_all(shared: &Arc<Shared>) {
             Err(e) => shared.set_run(blocked(&session, &run, e)),
         }
     }
+    for e in &errors {
+        eprintln!("chasmd: {e}");
+    }
+    errors
 }
 
 fn status(session: &str, run: &str, state: RunState) -> RunStatus {
@@ -244,27 +256,57 @@ enum AttachError {
 
 /// Attaches to the run's shim if it holds the run's lock, or handles the
 /// run as ended once the lock is free. A shim that holds its lock but
-/// can't be attached to within `timeout` leaves the run blocked.
+/// can't be attached to within `timeout` leaves the run blocked while a
+/// background thread keeps trying, until it attaches, the lock is free or
+/// chasmd stops.
 fn recover_run(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, timeout: Duration) {
     let deadline = Instant::now() + timeout;
-    loop {
-        if shared.state().closing {
-            return;
+    let last = loop {
+        match recover_once(shared, session, run, dir) {
+            None => return,
+            Some(last) if Instant::now() >= deadline => break last,
+            Some(_) => thread::sleep(RETRY),
         }
-        let last = match SessionLock::try_acquire(dir) {
-            Err(e) => return shared.set_run(blocked(session, run, format!("cannot lock: {e}"))),
-            Ok(Some(lock)) => return recover_dead(shared, session, run, dir, &lock),
-            Ok(None) => match attach(shared, session, run, dir) {
-                Ok(()) => return,
-                Err(AttachError::Fatal(e)) => return shared.set_run(blocked(session, run, e)),
-                Err(AttachError::Retry(e)) => e,
-            },
-        };
-        if Instant::now() >= deadline {
-            return shared.set_run(blocked(session, run, last));
+    };
+    shared.set_run(blocked(session, run, format!("retrying attach: {last}")));
+    let (shared, session, run, dir) = (
+        shared.clone(),
+        session.to_owned(),
+        run.to_owned(),
+        dir.to_owned(),
+    );
+    thread::spawn(move || {
+        let mut delay = RETRY;
+        loop {
+            thread::sleep(delay);
+            delay = (delay * 2).min(MAX_RETRY);
+            match recover_once(&shared, &session, &run, &dir) {
+                None => return,
+                Some(last) => {
+                    shared.set_run(blocked(&session, &run, format!("retrying attach: {last}")))
+                }
+            }
         }
-        thread::sleep(RETRY);
+    });
+}
+
+/// One look at the run's lock: attaches, or handles the run as ended, or
+/// marks it blocked for good. Returns why to try again, while the shim
+/// holds its lock but couldn't be attached to.
+fn recover_once(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Option<String> {
+    if shared.state().closing {
+        return None;
     }
+    match SessionLock::try_acquire(dir) {
+        Err(e) => shared.set_run(blocked(session, run, format!("cannot lock: {e}"))),
+        Ok(Some(lock)) => recover_dead(shared, session, run, dir, &lock),
+        Ok(None) => match attach(shared, session, run, dir) {
+            Ok(()) => {}
+            Err(AttachError::Fatal(e)) => shared.set_run(blocked(session, run, e)),
+            Err(AttachError::Retry(e)) => return Some(e),
+        },
+    }
+    None
 }
 
 /// Becomes the controller of the live shim of `run`, folds its spool and
@@ -476,6 +518,9 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader
     if let Some(detail) = fenced {
         return shared.set_run(blocked(session, run, format!("fenced: {detail}")));
     }
+    // Until the run is attached again or recorded as ended, its rows can't
+    // be acknowledged.
+    shared.set_run(blocked(session, run, "the controller connection closed"));
     // A shim closes its controller connection when it exits, then keeps
     // its lock while clients read `Exited`.
     let deadline = Instant::now() + EXIT_TIMEOUT;
@@ -713,10 +758,20 @@ impl Shared {
         self.state().runs.insert(key, status);
     }
 
-    /// Records a `WriteAck`'s outcome for a pending row.
+    /// Records a `WriteAck`'s outcome for a pending row. If it can't be
+    /// stored the row stays pending and awaited, for the next chasmd to
+    /// reconcile, and the scheduler stays off.
     fn settle(&self, req_id: u128, status: outbox::Status) {
         let db = self.db();
-        let _ = outbox::resolve(&db, req_id, status);
-        self.state().awaiting.remove(&req_id);
+        match outbox::resolve(&db, req_id, status) {
+            Ok(_) => {
+                self.state().awaiting.remove(&req_id);
+            }
+            Err(e) => {
+                let e = format!("cannot record the outcome of {req_id:032x}: {e}");
+                eprintln!("chasmd: {e}");
+                self.state().errors.push(e);
+            }
+        }
     }
 }

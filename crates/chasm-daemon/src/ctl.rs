@@ -34,9 +34,11 @@ pub enum Response {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     #[default]
-    /// Scanning sessions and reconciling the outbox; nothing is scheduled.
+    /// Scanning sessions and reconciling the outbox, or waiting on work
+    /// recovery requires ([`Status::blockers`]); nothing is scheduled.
     Recovering,
-    /// Recovery finished and the scheduler is enabled.
+    /// Recovery finished with nothing outstanding and the scheduler is
+    /// enabled.
     Ready,
 }
 
@@ -47,6 +49,10 @@ pub struct Status {
     pub epoch: u64,
     pub phase: Phase,
     pub scheduler_enabled: bool,
+    /// What keeps the scheduler off: recovery still running, a scan or
+    /// database error, or a blocked run.
+    #[serde(default)]
+    pub blockers: Vec<String>,
     pub runs: Vec<RunStatus>,
     pub outbox: Vec<OutboxEntry>,
 }
@@ -122,6 +128,9 @@ impl Status {
         let _ = writeln!(out, "epoch={}", self.epoch);
         let _ = writeln!(out, "phase={phase}");
         let _ = writeln!(out, "scheduler_enabled={}", self.scheduler_enabled);
+        for blocker in &self.blockers {
+            let _ = writeln!(out, "blocker={blocker:?}");
+        }
         for run in &self.runs {
             let state = match &run.state {
                 RunState::Attached { child_pid } => format!("attached child_pid={child_pid}"),
