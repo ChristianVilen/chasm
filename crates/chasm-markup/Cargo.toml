@@ -1,0 +1,19 @@
+[package]
+name = "chasm-markup"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Keeps the vendored source and its tests on the crate name they were written
+# against.
+[lib]
+name = "markup"
+
+[dependencies]
+syntect = { version = "5.3", default-features = false, features = ["parsing", "dump-load", "regex-fancy"] }
+two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
+comrak = { version = "0.59", default-features = false }
+
+[dev-dependencies]
+insta = "1.49"

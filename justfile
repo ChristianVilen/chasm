@@ -14,7 +14,8 @@ check:
 check-fast-readonly:
     @checkle run fast-readonly
 
-# Run clippy on the GPUI app (builds gpui)
+# Run clippy and tests on chasm-app, chasm-editor, chasm-markup-view and chasm-ui
+# (builds gpui)
 check-app:
     @checkle run app
 

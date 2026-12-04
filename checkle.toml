@@ -8,7 +8,8 @@ name = "no-gpui"
 command = ["scripts/check-no-gpui"]
 
 # Without --workspace, clippy and tests cover the default members only, so
-# they never build gpui. `just check-app` covers chasm-app.
+# they never build gpui. `just check-app` lints and tests chasm-app,
+# chasm-editor, chasm-markup-view and chasm-ui.
 [[check]]
 name = "clippy"
 mode = "cargo"
@@ -20,9 +21,14 @@ mode = "nextest"
 command = ["cargo", "nextest", "run", "--build-jobs", "2", "--target-dir", "target/test", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
 [[check]]
+name = "test-app"
+mode = "nextest"
+command = ["cargo", "nextest", "run", "--build-jobs", "2", "--target-dir", "target/test", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-ui", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+
+[[check]]
 name = "clippy-app"
 mode = "cargo"
-command = ["cargo", "clippy", "-j", "2", "--message-format=json", "--target-dir", "target/clippy", "-p", "chasm-app", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+command = ["cargo", "clippy", "-j", "2", "--message-format=json", "--target-dir", "target/clippy", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-ui", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
 # `just check` runs no-gpui before this group, so a gpui dependency fails
 # before clippy and tests start building it.
@@ -36,4 +42,4 @@ checks = ["format-check", "no-gpui", "cargo-machete"]
 
 [[group]]
 name = "app"
-checks = ["clippy-app"]
+checks = ["clippy-app", "test-app"]

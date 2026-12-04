@@ -1,0 +1,1015 @@
+//! Renders a [`markup::Document`] as GPUI elements.
+//!
+//! Callers parse when the text changes and keep the document; they own
+//! scrolling, padding and backgrounds around the body.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Window, div,
+    prelude::*, px, relative, rgba, svg,
+};
+use markup::highlight::Token;
+use markup::{AlertKind, Alignment, Block, Document, List, Span, Table};
+
+use chasm_ui::assets::{
+    ALERT_CAUTION_ICON, ALERT_IMPORTANT_ICON, ALERT_NOTE_ICON, ALERT_TIP_ICON, ALERT_WARNING_ICON,
+    CHECK_ICON,
+};
+use chasm_ui::inline_text::{Chip, InlineText, Segment, is_emoji};
+use chasm_ui::selectable::{Select, TextRegistry, TextSelection};
+
+/// Visual parameters of a markdown body.
+pub struct MarkupStyle {
+    /// The page background behind the body.
+    pub background: Hsla,
+    pub font_family: SharedString,
+    pub mono_family: SharedString,
+    pub text_size: Pixels,
+    /// Relative to `text_size`.
+    pub line_height: f32,
+    /// Heading font sizes for levels 1 to 6, relative to `text_size`.
+    pub heading_scale: [f32; 6],
+    /// Levels up to this one get a rule underneath.
+    pub heading_rule_max_level: u8,
+    pub heading_weight: FontWeight,
+    /// Relative to the heading's size.
+    pub heading_line_height: f32,
+    /// Level 6 headings take `muted_color`.
+    pub muted_h6: bool,
+    pub block_gap: Pixels,
+    pub heading_gap: Pixels,
+    pub strong_weight: FontWeight,
+    /// Gap between items of a tight list.
+    pub tight_item_gap: Pixels,
+    /// Gap between two blocks of running text (paragraphs, headings and
+    /// lists); other blocks are `block_gap` apart.
+    pub text_gap: Pixels,
+    /// Offset of an item's text from the list's left edge.
+    pub list_indent: Pixels,
+    pub bullet: Bullet,
+    /// Space between an ordered item's number and its text.
+    pub ordered_marker_gap: Pixels,
+    pub text_color: Hsla,
+    pub muted_color: Hsla,
+    pub link_color: Hsla,
+    pub link_underline: bool,
+    pub border_color: Hsla,
+    pub heading_rule_color: Hsla,
+    pub inline_code: InlineBox,
+    /// Emoji size relative to the text.
+    pub emoji_scale: f32,
+    pub code_background: Hsla,
+    pub code_text_size: Pixels,
+    pub code_line_height: f32,
+    pub code_padding: Pixels,
+    pub code_border: Option<Hsla>,
+    /// Wrap long code lines instead of scrolling them sideways.
+    pub code_wraps: bool,
+    /// Colors of code in a language with a grammar; `None` leaves code
+    /// uncolored.
+    pub syntax: Option<SyntaxColors>,
+    pub radius: Pixels,
+    pub quote_bar_width: Pixels,
+    pub quote_bar_color: Hsla,
+    pub quote_bar_radius: Pixels,
+    pub quote_padding: Pixels,
+    pub quote_text_color: Hsla,
+    /// How ordered lists number their items at list depths 0, 1 and 2,
+    /// repeating deeper down.
+    pub numbering: [Numbering; 3],
+    pub table_stripe: Hsla,
+    /// Horizontal and vertical padding of a table cell.
+    pub table_cell_padding: (Pixels, Pixels),
+    /// Space above and below a thematic break.
+    pub rule_padding: Pixels,
+    pub rule_height: Pixels,
+    pub rule_color: Hsla,
+    pub checkbox_checked: Hsla,
+    pub checkbox_unchecked_background: Hsla,
+    pub checkbox_unchecked_border: Hsla,
+    pub alert_colors: AlertColors,
+    /// Called with the path of a task list item whose checkbox is clicked;
+    /// `None` leaves checkboxes inert.
+    pub on_task: Option<TaskClick>,
+}
+
+/// Toggles the task list item at a path of block, item and cell indexes.
+pub type TaskClick = Rc<dyn Fn(&[usize], &mut Window, &mut App)>;
+
+#[derive(Clone, Copy)]
+pub enum Numbering {
+    Decimal,
+    /// a, b, … z, aa.
+    Alpha,
+    /// Lowercase roman numerals.
+    Roman,
+}
+
+/// Bullets are a disc, a ring and a square by depth, like CSS list markers.
+pub struct Bullet {
+    pub size: Pixels,
+    /// Offset of the bullet's left edge from the list's left edge.
+    pub left: Pixels,
+    /// Offset of the bullet's top edge from the top of the item's first
+    /// line.
+    pub top: Pixels,
+    pub ring_width: Pixels,
+}
+
+/// Colors of highlighted code by [`Token`] class.
+pub struct SyntaxColors {
+    pub comment: Hsla,
+    pub constant: Hsla,
+    pub entity: Hsla,
+    pub tag: Hsla,
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub variable: Hsla,
+    pub heading: Hsla,
+    pub list_marker: Hsla,
+    pub inserted: Hsla,
+    pub deleted: Hsla,
+    pub changed: Hsla,
+    pub diff_range: Hsla,
+    pub invalid: Hsla,
+}
+
+impl SyntaxColors {
+    /// Primer's `prettylights` syntax colors, as GitHub highlights code.
+    fn github(dark: bool) -> Self {
+        let c = |light: u32, dark_hex: u32| -> Hsla {
+            rgba(if dark { dark_hex } else { light }).into()
+        };
+        Self {
+            comment: c(0x59636eff, 0x9198a1ff),
+            constant: c(0x0550aeff, 0x79c0ffff),
+            entity: c(0x6639baff, 0xd2a8ffff),
+            tag: c(0x116329ff, 0x7ee787ff),
+            keyword: c(0xcf222eff, 0xff7b72ff),
+            string: c(0x0a3069ff, 0xa5d6ffff),
+            variable: c(0x953800ff, 0xffa657ff),
+            heading: c(0x0550aeff, 0x1f6febff),
+            list_marker: c(0x3b2300ff, 0xf2cc60ff),
+            inserted: c(0x116329ff, 0xaff5b4ff),
+            deleted: c(0x82071eff, 0xffdcd7ff),
+            changed: c(0x953800ff, 0xffdfb6ff),
+            diff_range: c(0x8250dfff, 0xd2a8ffff),
+            invalid: c(0x82071eff, 0xf85149ff),
+        }
+    }
+
+    /// `segment` drawn as `token`.
+    fn style(&self, segment: &mut Segment, token: Token) {
+        let (color, bold) = match token {
+            Token::Comment => (Some(self.comment), false),
+            Token::Constant => (Some(self.constant), false),
+            Token::Entity => (Some(self.entity), false),
+            Token::Tag => (Some(self.tag), false),
+            Token::Keyword => (Some(self.keyword), false),
+            Token::String => (Some(self.string), false),
+            Token::Variable => (Some(self.variable), false),
+            Token::RegexpEscape => (Some(self.tag), true),
+            Token::Heading => (Some(self.heading), true),
+            Token::ListMarker => (Some(self.list_marker), false),
+            Token::Bold => (None, true),
+            Token::Italic => (None, false),
+            Token::Inserted => (Some(self.inserted), false),
+            Token::Deleted => (Some(self.deleted), false),
+            Token::Changed => (Some(self.changed), false),
+            Token::DiffRange => (Some(self.diff_range), true),
+            Token::Invalid => (Some(self.invalid), false),
+        };
+        segment.color = color;
+        segment.weight = bold.then_some(FontWeight::BOLD);
+        segment.italic = token == Token::Italic;
+    }
+}
+
+/// A run drawn in a box of its own, such as inline code.
+pub struct InlineBox {
+    /// Font size relative to the surrounding text.
+    pub scale: f32,
+    /// `None` keeps the surrounding color.
+    pub color: Option<Hsla>,
+    pub chip: Chip,
+}
+
+pub struct AlertColors {
+    pub note: Hsla,
+    pub tip: Hsla,
+    pub important: Hsla,
+    pub warning: Hsla,
+    pub caution: Hsla,
+}
+
+impl AlertColors {
+    fn get(&self, kind: AlertKind) -> Hsla {
+        match kind {
+            AlertKind::Note => self.note,
+            AlertKind::Tip => self.tip,
+            AlertKind::Important => self.important,
+            AlertKind::Warning => self.warning,
+            AlertKind::Caution => self.caution,
+        }
+    }
+}
+
+impl InlineBox {
+    fn zoomed(self, zoom: f32) -> Self {
+        Self {
+            chip: self.chip.zoomed(zoom),
+            ..self
+        }
+    }
+}
+
+impl MarkupStyle {
+    /// The style with its text and the space between and around blocks
+    /// scaled by `zoom`. Rules, borders and corners keep their size.
+    pub fn zoomed(self, zoom: f32) -> Self {
+        let (pad_x, pad_y) = self.table_cell_padding;
+        Self {
+            text_size: self.text_size * zoom,
+            block_gap: self.block_gap * zoom,
+            heading_gap: self.heading_gap * zoom,
+            tight_item_gap: self.tight_item_gap * zoom,
+            text_gap: self.text_gap * zoom,
+            list_indent: self.list_indent * zoom,
+            bullet: Bullet {
+                size: self.bullet.size * zoom,
+                left: self.bullet.left * zoom,
+                top: self.bullet.top * zoom,
+                ring_width: self.bullet.ring_width,
+            },
+            ordered_marker_gap: self.ordered_marker_gap * zoom,
+            inline_code: self.inline_code.zoomed(zoom),
+            code_text_size: self.code_text_size * zoom,
+            code_padding: self.code_padding * zoom,
+            quote_padding: self.quote_padding * zoom,
+            table_cell_padding: (pad_x * zoom, pad_y * zoom),
+            rule_padding: self.rule_padding * zoom,
+            ..self
+        }
+    }
+
+    /// GitHub's markdown body in Primer's light or dark colors.
+    pub fn github(dark: bool) -> Self {
+        let c = |light: u32, dark_hex: u32| -> Hsla {
+            rgba(if dark { dark_hex } else { light }).into()
+        };
+        Self {
+            background: c(0xffffffff, 0x0d1117ff),
+            font_family: editor::platform::ui_font(),
+            mono_family: chasm_ui::theme::MONO.into(),
+            text_size: px(14.),
+            line_height: 1.5,
+            heading_scale: [2., 1.5, 1.25, 1., 0.875, 0.85],
+            heading_rule_max_level: 2,
+            heading_weight: FontWeight::SEMIBOLD,
+            heading_line_height: 1.25,
+            muted_h6: true,
+            block_gap: px(16.),
+            heading_gap: px(24.),
+            strong_weight: FontWeight::SEMIBOLD,
+            tight_item_gap: px(3.5),
+            text_gap: px(16.),
+            list_indent: px(28.),
+            bullet: Bullet {
+                size: px(5.),
+                left: px(14.),
+                top: px(9.),
+                ring_width: px(1.),
+            },
+            ordered_marker_gap: px(6.),
+            text_color: c(0x1f2328ff, 0xe6edf3ff),
+            muted_color: c(0x59636eff, 0x9198a1ff),
+            link_color: c(0x0969daff, 0x4493f8ff),
+            link_underline: false,
+            border_color: c(0xd1d9e0ff, 0x3d444dff),
+            heading_rule_color: c(0xd1d9e0b3, 0x3d444db3),
+            // `code` is 85% with .2em .4em padding in its own size.
+            inline_code: InlineBox {
+                scale: 0.85,
+                color: None,
+                chip: Chip {
+                    background: c(0x818b981f, 0x656c7633),
+                    border: None,
+                    radius: px(6.),
+                    pad_x: px(14. * 0.85 * 0.4),
+                    pad_top: px(14. * 0.85 * 0.2),
+                    pad_bottom: px(14. * 0.85 * 0.2),
+                    icon: None,
+                },
+            },
+            emoji_scale: 1.,
+            code_background: c(0xf6f8faff, 0x151b23ff),
+            code_text_size: px(11.9),
+            code_line_height: 1.45,
+            code_padding: px(16.),
+            code_border: None,
+            code_wraps: false,
+            syntax: Some(SyntaxColors::github(dark)),
+            radius: px(6.),
+            quote_bar_width: px(3.5),
+            quote_bar_color: c(0xd1d9e0ff, 0x3d444dff),
+            quote_bar_radius: px(0.),
+            quote_padding: px(14.),
+            quote_text_color: c(0x59636eff, 0x9198a1ff),
+            numbering: [Numbering::Decimal, Numbering::Roman, Numbering::Alpha],
+            table_stripe: c(0xf6f8faff, 0x151b23ff),
+            table_cell_padding: (px(13.), px(6.)),
+            rule_padding: px(8.),
+            rule_height: px(1.),
+            rule_color: c(0xd1d9e0ff, 0x3d444dff),
+            checkbox_checked: c(0x0969daff, 0x4493f8ff),
+            // The browser's own checkbox.
+            checkbox_unchecked_background: c(0xffffffff, 0x3b3b3bff),
+            checkbox_unchecked_border: c(0x767676ff, 0x858585ff),
+            alert_colors: AlertColors {
+                note: c(0x0969daff, 0x4493f8ff),
+                tip: c(0x1a7f37ff, 0x3fb950ff),
+                important: c(0x8250dfff, 0xab7df8ff),
+                warning: c(0x9a6700ff, 0xd29922ff),
+                caution: c(0xd1242fff, 0xf85149ff),
+            },
+            on_task: None,
+        }
+    }
+}
+
+/// Starts loading the highlighting grammars in the background, so the first
+/// code block doesn't wait for them. Call once at startup.
+pub fn init(cx: &mut App) {
+    cx.background_executor()
+        .spawn(async { markup::highlight::load() })
+        .detach();
+}
+
+/// Makes a body's text selectable as body `body` of a surface's selection,
+/// highlighted in `color`.
+#[derive(Clone)]
+pub struct SelectBody {
+    pub state: Entity<TextSelection>,
+    pub body: usize,
+    pub color: Hsla,
+    pub registry: Option<TextRegistry>,
+}
+
+/// Renders `doc` at the width its parent gives it. `id` must be unique among
+/// bodies shown together, such as chat messages in one list.
+pub fn render(
+    doc: &Document,
+    style: &MarkupStyle,
+    id: impl Into<ElementId>,
+    select: Option<SelectBody>,
+) -> AnyElement {
+    let mut renderer = Renderer::new(style, select);
+    let blocks = renderer.body(doc);
+    root(style).id(id).children(blocks).into_any_element()
+}
+
+/// [`render`] with the text in its parent's color, for a body on a surface
+/// whose text color changes, such as a highlighted row. Bullets, links and
+/// other marks keep the style's colors.
+pub fn render_in_parent_color(
+    doc: &Document,
+    style: &MarkupStyle,
+    id: impl Into<ElementId>,
+) -> AnyElement {
+    let mut renderer = Renderer::new(style, None);
+    let blocks = renderer.body(doc);
+    uncolored_root(style)
+        .id(id)
+        .children(blocks)
+        .into_any_element()
+}
+
+/// The body's container, in the style's text settings.
+fn root(style: &MarkupStyle) -> Div {
+    uncolored_root(style).text_color(style.text_color)
+}
+
+fn uncolored_root(style: &MarkupStyle) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .font_family(style.font_family.clone())
+        .text_size(style.text_size)
+        .line_height(relative(style.line_height))
+}
+
+struct Renderer<'a> {
+    style: &'a MarkupStyle,
+    /// Element ids are scoped by the body's root id, so a counter suffices.
+    next_id: u64,
+    list_depth: usize,
+    /// Font size of the heading whose text is being rendered.
+    heading_size: Option<Pixels>,
+    select: Option<SelectBody>,
+    /// Selectable paragraphs rendered so far, which numbers the next.
+    paragraphs: usize,
+    /// The node being rendered, as a path of block, item and cell indexes.
+    path: Vec<usize>,
+}
+
+impl<'a> Renderer<'a> {
+    fn new(style: &'a MarkupStyle, select: Option<SelectBody>) -> Self {
+        Self {
+            style,
+            next_id: 0,
+            list_depth: 0,
+            heading_size: None,
+            select,
+            paragraphs: 0,
+            path: Vec::new(),
+        }
+    }
+
+    fn body(&mut self, doc: &Document) -> Vec<AnyElement> {
+        self.blocks(&doc.blocks, self.style.block_gap)
+    }
+
+    /// What makes the next paragraph selectable, in reading order.
+    fn select(&mut self) -> Option<Select> {
+        let body = self.select.as_ref()?;
+        self.paragraphs += 1;
+        Some(Select {
+            state: body.state.clone(),
+            key: (body.body, self.paragraphs),
+            color: body.color,
+            registry: body.registry.clone(),
+        })
+    }
+
+    /// `text` in the surrounding style, selectable like other paragraphs.
+    fn plain(&mut self, text: &str) -> InlineText {
+        let segment = Segment {
+            text: SharedString::from(text.to_owned()),
+            ..Segment::default()
+        };
+        InlineText::new(vec![segment]).selectable(self.select())
+    }
+
+    /// `text`, code in `lang`, in the surrounding style, highlighted when the
+    /// style has [`MarkupStyle::syntax`] colors and `lang` a grammar.
+    fn code(&mut self, lang: Option<&str>, text: &str) -> InlineText {
+        let highlighted = self
+            .style
+            .syntax
+            .as_ref()
+            .zip(lang)
+            .and_then(|(colors, lang)| Some((colors, markup::highlight::highlight(lang, text)?)));
+        let Some((colors, tokens)) = highlighted else {
+            return self.plain(text);
+        };
+        let placed = |at: usize, end: usize| Segment {
+            text: SharedString::from(text[at..end].to_owned()),
+            ..Segment::default()
+        };
+        let mut segments = Vec::with_capacity(tokens.len() * 2 + 1);
+        let mut at = 0;
+        for (range, token) in tokens.iter() {
+            if at < range.start {
+                segments.push(placed(at, range.start));
+            }
+            let mut token_segment = placed(range.start, range.end);
+            colors.style(&mut token_segment, *token);
+            segments.push(token_segment);
+            at = range.end;
+        }
+        if at < text.len() || segments.is_empty() {
+            segments.push(placed(at, text.len()));
+        }
+        InlineText::new(segments).selectable(self.select())
+    }
+
+    fn id(&mut self) -> ElementId {
+        self.next_id += 1;
+        ElementId::Integer(self.next_id)
+    }
+
+    fn gap_before(&self, block: &Block, prev: Option<&Block>, gap: Pixels) -> Pixels {
+        match block {
+            _ if prev.is_none() => px(0.),
+            Block::Heading { .. } => self.style.heading_gap,
+            _ if prev.is_some_and(is_text) && is_text(block) => self.style.text_gap.min(gap),
+            _ => gap,
+        }
+    }
+
+    /// Renders sibling blocks, separated by `gap` (wider above headings).
+    fn blocks(&mut self, blocks: &[Block], gap: Pixels) -> Vec<AnyElement> {
+        let mut prev: Option<&Block> = None;
+        blocks
+            .iter()
+            .enumerate()
+            .map(|(ix, block)| {
+                let gap = self.gap_before(block, prev, gap);
+                prev = Some(block);
+                self.path.push(ix);
+                let block = self.block(block);
+                self.path.pop();
+                div().w_full().pt(gap).child(block).into_any_element()
+            })
+            .collect()
+    }
+
+    fn block(&mut self, block: &Block) -> AnyElement {
+        let style = self.style;
+        match block {
+            Block::Paragraph(spans) => self.text(spans),
+            Block::Heading { level, spans } => {
+                let scale = style.heading_scale[(*level as usize).clamp(1, 6) - 1];
+                self.heading_size = Some(style.text_size * scale);
+                let text = self.text(spans);
+                self.heading_size = None;
+                div()
+                    .text_size(style.text_size * scale)
+                    .line_height(relative(style.heading_line_height))
+                    .font_weight(style.heading_weight)
+                    .when(*level == 6 && style.muted_h6, |this| {
+                        this.text_color(style.muted_color)
+                    })
+                    .when(*level <= style.heading_rule_max_level, |this| {
+                        this.pb(style.text_size * scale * 0.3)
+                            .border_b_1()
+                            .border_color(style.heading_rule_color)
+                    })
+                    .child(text)
+                    .into_any_element()
+            }
+            Block::List(list) => self.list(list),
+            Block::Quote(blocks) => div()
+                .relative()
+                .pl(style.quote_bar_width + style.quote_padding)
+                .pr(style.quote_padding)
+                .text_color(style.quote_text_color)
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(style.quote_bar_width)
+                        .rounded(style.quote_bar_radius)
+                        .bg(style.quote_bar_color),
+                )
+                .children(self.blocks(blocks, style.block_gap))
+                .into_any_element(),
+            Block::Alert { kind, blocks } => {
+                let color = style.alert_colors.get(*kind);
+                div()
+                    .border_l(style.quote_bar_width)
+                    .border_color(color)
+                    .py(px(8.))
+                    .px(px(16.))
+                    .child(
+                        // A one-line-high title with its octicon, a
+                        // paragraph's margin above the body.
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .mb(px(16.))
+                            .line_height(relative(1.))
+                            .text_color(color)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(
+                                svg()
+                                    .path(alert_icon(*kind))
+                                    .size(px(16.))
+                                    .flex_none()
+                                    .text_color(color),
+                            )
+                            .child(kind.label()),
+                    )
+                    .children(self.blocks(blocks, style.block_gap))
+                    .into_any_element()
+            }
+            Block::Code { lang, text } if style.code_wraps => self
+                .code_box()
+                .font_family(style.mono_family.clone())
+                .text_size(style.code_text_size)
+                .line_height(relative(style.code_line_height))
+                .child(self.code(lang.as_deref(), text))
+                .into_any_element(),
+            Block::Code { lang, text } => self
+                .code_box()
+                .id(self.id())
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .flex()
+                .child(
+                    // Unshrunk so long lines widen the content and scroll.
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .font_family(style.mono_family.clone())
+                        .text_size(style.code_text_size)
+                        .line_height(relative(style.code_line_height))
+                        .child(self.code(lang.as_deref(), text)),
+                )
+                .into_any_element(),
+            Block::Table(table) => self.table(table),
+            Block::Rule => div()
+                .py(style.rule_padding)
+                .child(div().h(style.rule_height).bg(style.rule_color))
+                .into_any_element(),
+            Block::Html(html) => div()
+                .text_color(style.muted_color)
+                .font_family(style.mono_family.clone())
+                .text_size(style.code_text_size)
+                .child(self.plain(html))
+                .into_any_element(),
+        }
+    }
+
+    fn code_box(&self) -> gpui::Div {
+        let style = self.style;
+        div()
+            .p(style.code_padding)
+            .rounded(style.radius)
+            .bg(style.code_background)
+            .when_some(style.code_border, |this, color| {
+                this.border_1().border_color(color)
+            })
+    }
+
+    fn list(&mut self, list: &List) -> AnyElement {
+        let style = self.style;
+        let (item_gap, inner_gap) = if list.tight {
+            (style.tight_item_gap, px(0.))
+        } else {
+            (style.block_gap, style.block_gap)
+        };
+        let bullet_kind = self.list_depth % 3;
+        let numbering = style.numbering[self.list_depth % 3];
+        self.list_depth += 1;
+        let items = list
+            .items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                self.path.push(ix);
+                let marker = match (item.task, list.start) {
+                    // GitHub pulls the checkbox 1.4em left of the text.
+                    (Some(checked), _) => div()
+                        .pl(style.list_indent - style.text_size * 1.4)
+                        .child(self.checkbox(checked))
+                        .into_any_element(),
+                    (None, Some(start)) => div()
+                        .flex()
+                        .justify_end()
+                        .pr(style.ordered_marker_gap)
+                        .child(format!("{}.", ordered_marker(start + ix as u64, numbering)))
+                        .into_any_element(),
+                    (None, None) => bullet(&style.bullet, bullet_kind, style.text_color),
+                };
+                let blocks = self.blocks(&item.blocks, inner_gap);
+                self.path.pop();
+                div()
+                    .when(ix > 0, |this| this.pt(item_gap))
+                    .flex()
+                    .child(div().w(style.list_indent).flex_none().child(marker))
+                    .child(div().flex_1().min_w_0().flex().flex_col().children(blocks))
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        self.list_depth -= 1;
+        div().flex().flex_col().children(items).into_any_element()
+    }
+
+    /// The checkbox of the task list item at `self.path`, which toggles
+    /// it when the style takes clicks.
+    fn checkbox(&mut self, checked: bool) -> AnyElement {
+        let style = self.style;
+        let size = px(13.);
+        // Centered on the text rather than the line box, whose center sits
+        // above the text's because of the space reserved for descenders.
+        let top = (style.text_size * style.line_height - size) / 2. + px(1.);
+        let check = div()
+            .size(size)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.))
+            .border_1()
+            .when_else(
+                checked,
+                |this| {
+                    this.bg(style.checkbox_checked)
+                        .border_color(style.checkbox_checked)
+                        .child(
+                            svg()
+                                .path(CHECK_ICON)
+                                .size(px(11.))
+                                .text_color(gpui::white()),
+                        )
+                },
+                |this| {
+                    this.bg(style.checkbox_unchecked_background)
+                        .border_color(style.checkbox_unchecked_border)
+                },
+            );
+        let check = match style.on_task.clone() {
+            Some(on_task) => {
+                let path = self.path.clone();
+                check
+                    .id(self.id())
+                    .cursor_pointer()
+                    // Keeps the click from starting a text selection.
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_task(&path, window, cx);
+                    })
+                    .into_any_element()
+            }
+            None => check.into_any_element(),
+        };
+        div()
+            .h(style.text_size * style.line_height)
+            .pt(top)
+            .child(check)
+            .into_any_element()
+    }
+
+    fn table(&mut self, table: &Table) -> AnyElement {
+        let style = self.style;
+        let columns = table.alignments.len();
+        let rows = std::iter::once(&table.header).chain(&table.rows);
+        let mut cells = Vec::new();
+        for (row_ix, row) in rows.enumerate() {
+            for (col_ix, spans) in row.iter().enumerate() {
+                let (pad_x, pad_y) = style.table_cell_padding;
+                let cell = div()
+                    .px(pad_x)
+                    .py(pad_y)
+                    .border_r_1()
+                    .border_b_1()
+                    .border_color(style.border_color)
+                    .when(row_ix == 0, |this| {
+                        this.border_t_1().font_weight(style.strong_weight)
+                    })
+                    .when(col_ix == 0, |this| this.border_l_1())
+                    // Body rows alternate, starting unshaded.
+                    .when(row_ix > 0 && row_ix % 2 == 0, |this| {
+                        this.bg(style.table_stripe)
+                    });
+                let cell = match table.alignments.get(col_ix) {
+                    // Header cells default to centered, as in browsers.
+                    Some(Alignment::None) if row_ix == 0 => cell.text_center(),
+                    Some(Alignment::Center) => cell.text_center(),
+                    Some(Alignment::Right) => cell.text_right(),
+                    _ => cell,
+                };
+                self.path.extend([row_ix, col_ix]);
+                cells.push(cell.child(self.text(spans)));
+                self.path.truncate(self.path.len() - 2);
+            }
+        }
+        div()
+            .id(self.id())
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .flex()
+            .child(
+                // Like GitHub, the table takes its max-content width and
+                // scrolls instead of wrapping cells.
+                div()
+                    .flex_none()
+                    .grid()
+                    .grid_cols_max_content(columns as u16)
+                    .children(cells),
+            )
+            .into_any_element()
+    }
+
+    /// Inline content as one wrapped paragraph; web and mail links open on
+    /// click.
+    fn text(&mut self, spans: &[Span]) -> AnyElement {
+        let segments = self.segments(spans);
+        InlineText::new(segments)
+            .selectable(self.select())
+            .into_any_element()
+    }
+
+    /// How `spans` show.
+    fn segments(&self, spans: &[Span]) -> Vec<Segment> {
+        let style = self.style;
+        let mut segments = Vec::new();
+        for span in spans {
+            let base = Segment {
+                weight: span.style.strong.then_some(style.strong_weight),
+                italic: span.style.emph,
+                strike: span.style.strike,
+                link: span
+                    .link
+                    .as_deref()
+                    .filter(|url| is_openable(url))
+                    .map(|url| url.to_owned().into()),
+                ..Segment::default()
+            };
+            if span.style.code {
+                // Code in a heading keeps the heading's size, with less
+                // padding.
+                let heading_code = self.heading_size.map(|size| InlineBox {
+                    scale: 1.,
+                    color: style.inline_code.color,
+                    chip: Chip {
+                        pad_x: size * 0.2,
+                        pad_top: px(0.),
+                        pad_bottom: px(0.),
+                        ..style.inline_code.chip.clone()
+                    },
+                });
+                let inline = heading_code.as_ref().unwrap_or(&style.inline_code);
+                segments.push(Segment {
+                    text: span.text.clone().into(),
+                    scale: Some(inline.scale),
+                    color: inline.color,
+                    chip: Some(inline.chip.clone()),
+                    family: Some(style.mono_family.clone()),
+                    ..base
+                });
+            } else if span.link.is_some() {
+                segments.push(Segment {
+                    text: span.text.clone().into(),
+                    color: Some(style.link_color),
+                    underline: style.link_underline,
+                    ..base
+                });
+            } else {
+                for (run, kind) in runs(&span.text) {
+                    segments.push(Segment {
+                        text: run.to_owned().into(),
+                        scale: (kind == Run::Emoji).then_some(style.emoji_scale),
+                        ..base.clone()
+                    });
+                }
+            }
+        }
+        segments
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Run {
+    Text,
+    Emoji,
+}
+
+/// Splits plain text into emoji and other text.
+fn runs(text: &str) -> Vec<(&str, Run)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((ix, c)) = chars.next() {
+        if !is_emoji(c) {
+            continue;
+        }
+        let mut end = ix + c.len_utf8();
+        // Variation selectors, joiners and the pictographs they join.
+        while let Some(&(at, n)) = chars.peek() {
+            if !(is_emoji(n) || matches!(n, '\u{fe0f}' | '\u{200d}' | '\u{20e3}')) {
+                break;
+            }
+            end = at + n.len_utf8();
+            chars.next();
+        }
+        if start < ix {
+            out.push((&text[start..ix], Run::Text));
+        }
+        out.push((&text[ix..end], Run::Emoji));
+        start = end;
+    }
+    if start < text.len() {
+        out.push((&text[start..], Run::Text));
+    }
+    out
+}
+
+fn alert_icon(kind: AlertKind) -> &'static str {
+    match kind {
+        AlertKind::Note => ALERT_NOTE_ICON,
+        AlertKind::Tip => ALERT_TIP_ICON,
+        AlertKind::Important => ALERT_IMPORTANT_ICON,
+        AlertKind::Warning => ALERT_WARNING_ICON,
+        AlertKind::Caution => ALERT_CAUTION_ICON,
+    }
+}
+
+fn is_text(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::Paragraph(_) | Block::Heading { .. } | Block::List(_)
+    )
+}
+
+/// A disc, ring or square (`kind` 0, 1, 2) in CSS list marker style.
+fn bullet(bullet: &Bullet, kind: usize, color: Hsla) -> AnyElement {
+    let shape = div().size(bullet.size).ml(bullet.left).mt(bullet.top);
+    match kind {
+        1 => shape
+            .rounded_full()
+            .border(bullet.ring_width)
+            .border_color(color),
+        0 => shape.rounded_full().bg(color),
+        _ => shape.bg(color),
+    }
+    .into_any_element()
+}
+
+/// The marker for item `number` of an ordered list; numbers out of the
+/// numbering's range fall back to decimal.
+fn ordered_marker(number: u64, numbering: Numbering) -> String {
+    match numbering {
+        Numbering::Alpha if number > 0 => {
+            let mut n = number;
+            let mut letters = Vec::new();
+            while n > 0 {
+                n -= 1;
+                letters.push(b'a' + (n % 26) as u8);
+                n /= 26;
+            }
+            letters.iter().rev().map(|&b| b as char).collect()
+        }
+        Numbering::Roman if (1..4000).contains(&number) => {
+            let mut n = number;
+            let mut out = String::new();
+            for (value, numeral) in [
+                (1000, "m"),
+                (900, "cm"),
+                (500, "d"),
+                (400, "cd"),
+                (100, "c"),
+                (90, "xc"),
+                (50, "l"),
+                (40, "xl"),
+                (10, "x"),
+                (9, "ix"),
+                (5, "v"),
+                (4, "iv"),
+                (1, "i"),
+            ] {
+                while n >= value {
+                    out.push_str(numeral);
+                    n -= value;
+                }
+            }
+            out
+        }
+        _ => number.to_string(),
+    }
+}
+
+/// Only web and mail links open. Drafts are agent-written, so other schemes
+/// (`file:`, custom app URLs) and relative links stay inert.
+fn is_openable(url: &str) -> bool {
+    ["https://", "http://", "mailto:"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Numbering::{Alpha, Decimal, Roman};
+    use super::{Run, is_openable, ordered_marker, runs};
+
+    #[test]
+    fn numbers_ordered_items() {
+        assert_eq!(ordered_marker(3, Decimal), "3");
+        assert_eq!(ordered_marker(1, Alpha), "a");
+        assert_eq!(ordered_marker(27, Alpha), "aa");
+        assert_eq!(ordered_marker(4, Roman), "iv");
+        assert_eq!(ordered_marker(14, Roman), "xiv");
+        assert_eq!(ordered_marker(0, Alpha), "0");
+        assert_eq!(ordered_marker(4000, Roman), "4000");
+    }
+
+    #[test]
+    fn splits_emoji() {
+        assert_eq!(
+            runs("Hi @raine. 🎉👍🏽 a@b.c"),
+            [
+                ("Hi @raine. ", Run::Text),
+                ("🎉👍🏽", Run::Emoji),
+                (" a@b.c", Run::Text),
+            ]
+        );
+    }
+
+    #[test]
+    fn opens_only_web_and_mail_links() {
+        assert!(is_openable("https://example.com"));
+        assert!(is_openable("HTTP://example.com"));
+        assert!(is_openable("mailto:a@example.com"));
+        assert!(!is_openable("file:///etc/hosts"));
+        assert!(!is_openable("javascript:alert(1)"));
+        assert!(!is_openable("docs/design.md"));
+        assert!(!is_openable("#section"));
+        assert!(!is_openable("ht"));
+    }
+}
