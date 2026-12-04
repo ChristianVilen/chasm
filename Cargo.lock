@@ -1607,6 +1607,7 @@ dependencies = [
  "chasm-claude-rpc",
  "chasm-core",
  "chasm-daemon",
+ "chasm-run",
  "libc",
  "tempfile",
 ]

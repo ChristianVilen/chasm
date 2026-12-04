@@ -10,6 +10,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 chasm-core = { path = "../chasm-core" }
 chasm-daemon = { path = "../chasm-daemon" }
+chasm-run = { path = "../chasm-run" }
 libc = "0.2"
 
 [dev-dependencies]

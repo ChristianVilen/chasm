@@ -76,15 +76,32 @@ fn status_and_stop_without_chasmd() {
 
 #[test]
 fn start_status_and_stop_a_live_chasmd() {
+    use std::os::unix::fs::PermissionsExt;
     let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASMD_BIN");
     let channel = format!("test-ctl-live-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
+    // chasmd by way of a script that records the environment it got.
+    let env_dump = home.path().join("chasmd.env");
+    let wrapper = home.path().join("chasmd");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nenv > '{}'\nexec '{}' \"$@\"\n",
+            env_dump.display(),
+            chasmd.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |sub: &str| {
         let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
             .args(["ctl", sub])
             .env("CHASM_CHANNEL", &channel)
-            .env("CHASMD_BIN", &chasmd)
+            .env("CHASMD_BIN", &wrapper)
             .env("HOME", home.path())
+            // As in a chasm terminal, whose run's cleanup must not reach a
+            // chasmd started from it.
+            .env("CHASM_RUN_ID", "0123456789abcdef")
             .output()
             .unwrap();
         let stdout = String::from_utf8(out.stdout).unwrap();
@@ -97,6 +114,9 @@ fn start_status_and_stop_a_live_chasmd() {
     };
     let started = run("start");
     assert!(started.contains("epoch=1\nphase=ready\n"), "{started}");
+    let env = std::fs::read_to_string(&env_dump).unwrap();
+    assert!(env.contains("CHASM_CHANNEL="), "{env}");
+    assert!(!env.contains("CHASM_RUN_ID="), "{env}");
     let again = run("start");
     assert!(again.starts_with("already running\n"), "{again}");
     assert!(run("status").contains("scheduler_enabled=true\n"));
@@ -136,17 +156,7 @@ fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
             .unwrap()
     };
     let mut start = ctl("start");
-    // Wait until the chasmd it started has given up on the lock.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let log = std::fs::read_to_string(data_dir.join("chasmd.log")).unwrap_or_default();
-        if log.contains("another chasmd is running") {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "{log}");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(start.try_wait().unwrap().is_none(), "start gave up");
     drop(lock);
     let out = start.wait_with_output().unwrap();
@@ -161,4 +171,45 @@ fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
     assert_eq!(String::from_utf8_lossy(&stop.stdout), "stopped\n");
     let uid = current_uid();
     let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
+}
+
+#[test]
+fn stop_waits_for_a_chasmd_that_holds_the_lock() {
+    let channel = format!("test-ctl-stopping-{}", std::process::id());
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = home
+        .path()
+        .join("Library/Application Support/chasm")
+        .join(&channel);
+    std::fs::create_dir_all(&data_dir).unwrap();
+    // A chasmd that has unlinked its socket and not yet let go of the lock.
+    let lock = chasm_daemon::singleton::DaemonLock::try_acquire(&data_dir)
+        .unwrap()
+        .unwrap();
+    let mut stop = Command::new(env!("CARGO_BIN_EXE_chasm"))
+        .args(["ctl", "stop"])
+        .env("CHASM_CHANNEL", &channel)
+        .env("HOME", home.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    if stop.try_wait().unwrap().is_some() {
+        let out = stop.wait_with_output().unwrap();
+        panic!(
+            "stop returned early: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    drop(lock);
+    let out = stop.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "stopped\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

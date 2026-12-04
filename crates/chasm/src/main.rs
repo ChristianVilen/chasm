@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand};
 use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
 use chasm_daemon::ctl::{self, Phase, Response};
 use chasm_daemon::singleton::DaemonLock;
+use chasm_run::session_dir::RUN_TOKEN_ENV;
 
 /// Overrides where `chasm ctl start` finds `chasmd`; by default it is the
 /// `chasmd` next to this executable.
@@ -83,76 +84,79 @@ fn not_running(e: &io::Error) -> bool {
 }
 
 /// Asks chasmd to stop and waits until it has released the channel's lock,
-/// so a `start` right after finds the channel free.
+/// so a `start` right after finds the channel free. A chasmd that holds
+/// the lock but doesn't answer yet is asked once it does.
 fn stop(paths: &ChannelPaths) -> Result<()> {
-    let Some(pid) = status(paths)?.map(|s| s.pid) else {
-        println!("not running");
-        return Ok(());
-    };
-    match ctl::request(paths, &ctl::Request::Shutdown) {
-        Ok(_) => {}
-        Err(e) if not_running(&e) => {}
-        Err(e) => return Err(e).context("cannot reach chasmd"),
-    }
     let deadline = Instant::now() + START_TIMEOUT;
-    while !lock_free(paths)? {
+    let mut first = true;
+    loop {
+        let current = status(paths)?;
+        if current.is_none() && lock_free(paths)? {
+            println!("{}", if first { "not running" } else { "stopped" });
+            return Ok(());
+        }
+        first = false;
+        if current.is_some_and(|s| !s.stopping) {
+            match ctl::request(paths, &ctl::Request::Shutdown) {
+                Ok(_) => {}
+                Err(e) if not_running(&e) => {}
+                Err(e) => return Err(e).context("cannot reach chasmd"),
+            }
+        }
         if Instant::now() >= deadline {
-            bail!("chasmd {pid} did not exit");
+            bail!("chasmd did not exit");
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    println!("stopped");
-    Ok(())
 }
 
 /// Whether no chasmd holds the channel's lock. Taken and released at once.
 fn lock_free(paths: &ChannelPaths) -> Result<bool> {
+    if !paths.data_dir.exists() {
+        return Ok(true);
+    }
     let lock = DaemonLock::try_acquire(&paths.data_dir).context("cannot check chasmd.lock")?;
     Ok(lock.is_some())
 }
 
-/// Starts chasmd unless one is running, then waits until whichever chasmd
-/// serves the channel has finished recovery.
+/// Waits until a chasmd serving the channel has finished recovery, starting
+/// one whenever nobody answers and the channel's lock is free: at first,
+/// and again if the chasmd it was waiting for exits.
 fn start(paths: &ChannelPaths) -> Result<()> {
     let deadline = Instant::now() + START_TIMEOUT;
-    if status(paths)?.is_some() {
-        println!("already running");
-        print!("{}", wait_ready(paths, deadline)?.to_lines());
-        return Ok(());
-    }
-    std::fs::create_dir_all(&paths.data_dir)?;
     let log_path = paths.data_dir.join(CHASMD_LOG);
-    let mut child = Some(spawn_chasmd(paths, &log_path)?);
+    let mut child: Option<Child> = None;
     loop {
         if let Some(chasmd) = &mut child
             && let Some(exit) = chasmd.try_wait()?
         {
+            // 3: another chasmd holds the channel, starting or stopping.
             if exit.code() != Some(3) {
                 bail!("chasmd exited with {exit}; see {}", log_path.display());
             }
-            // Another chasmd holds the channel: one starting, which will
-            // answer, or one stopping, which will let go of it.
             child = None;
         }
-        let current = status(paths)?;
-        match (&child, &current) {
-            (Some(chasmd), Some(status))
-                if status.pid == chasmd.id() && status.phase == Phase::Ready =>
-            {
+        // A stopping chasmd is about to let go of the channel.
+        let current = status(paths)?.filter(|s| !s.stopping);
+        match &current {
+            Some(status) if status.phase == Phase::Ready => {
+                if child.as_ref().is_none_or(|c| c.id() != status.pid) {
+                    println!("already running");
+                }
                 print!("{}", status.to_lines());
                 return Ok(());
             }
-            (None, Some(_)) => {
-                println!("already running");
-                print!("{}", wait_ready(paths, deadline)?.to_lines());
-                return Ok(());
+            Some(_) => {}
+            None if child.is_none() && lock_free(paths)? => {
+                std::fs::create_dir_all(&paths.data_dir)?;
+                child = Some(spawn_chasmd(paths, &log_path)?);
             }
-            (None, None) if lock_free(paths)? => child = Some(spawn_chasmd(paths, &log_path)?),
-            _ => {}
+            None => {}
         }
         if Instant::now() >= deadline {
             bail!(
-                "chasmd did not finish recovery{}; see {}",
+                "chasmd did not finish recovery on channel {}{}; see {}",
+                paths.channel,
                 blockers(current.as_ref()),
                 log_path.display()
             );
@@ -175,6 +179,9 @@ fn spawn_chasmd(paths: &ChannelPaths, log_path: &Path) -> Result<Child> {
     let mut command = Command::new(&chasmd);
     command
         .env(CHANNEL_ENV, paths.channel.as_str())
+        // Started from a chasm terminal, chasmd would otherwise carry that
+        // run's token and be ended with the run's leftovers.
+        .env_remove(RUN_TOKEN_ENV)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
@@ -189,26 +196,6 @@ fn spawn_chasmd(paths: &ChannelPaths, log_path: &Path) -> Result<Child> {
     command
         .spawn()
         .with_context(|| format!("cannot start {}", chasmd.display()))
-}
-
-/// Polls until the channel's chasmd has finished recovery.
-fn wait_ready(paths: &ChannelPaths, deadline: Instant) -> Result<ctl::Status> {
-    loop {
-        let current = status(paths)?;
-        if let Some(status) = &current
-            && status.phase == Phase::Ready
-        {
-            return Ok(current.unwrap());
-        }
-        if Instant::now() >= deadline {
-            bail!(
-                "chasmd did not finish recovery on channel {}{}",
-                paths.channel,
-                blockers(current.as_ref())
-            );
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 /// What a chasmd that isn't ready reports as keeping its scheduler off, as
