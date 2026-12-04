@@ -4,6 +4,8 @@
 //! UI restart, crash or upgrade. [`session_dir`] and [`procs`] are shared
 //! with chasmd's recovery, which reads what a shim left behind.
 
+#[macro_use]
+mod common;
 pub mod agent;
 pub mod procs;
 pub mod session_dir;

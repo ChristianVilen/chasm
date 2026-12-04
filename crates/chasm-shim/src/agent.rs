@@ -24,33 +24,34 @@
 //! being written, no earlier `Write` can still be on its way into `in.log`.
 
 use std::collections::{HashMap, VecDeque};
-use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileExt, MetadataExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::fs::FileExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_shim_protocol::{
     Event, MAX_FRAME_LEN, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg,
-    read_msg, write_msg,
+    write_msg,
 };
 
+use crate::common::{
+    self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, Roles, SOCKET_WRITE_TIMEOUT, Service,
+    Startup, now_us, refused, wait_exited,
+};
 use crate::procs;
 use crate::session_dir::{
-    self, CHILD, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
-    OUT_IDX, RUN_ID_ENV, SHIM_LOG, SessionLock,
+    self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
+    OUT_IDX, RUN_ID_ENV,
 };
 
-const BUILD_ID: &str = env!("CARGO_PKG_VERSION");
 const CHUNK: usize = 64 * 1024;
 /// Largest `Write` payload, leaving room in its `in.log` frame for the
 /// record's other fields.
@@ -59,65 +60,20 @@ const MAX_WRITE: usize = MAX_FRAME_LEN as usize - 4096;
 /// Claude writes `type` first in every frame.
 const RESULT_PREFIX: &[u8] = br#"{"type":"result""#;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
-/// How long, after the child exits, to wait for output still in the pipes,
-/// which a leftover descendant may hold open.
-const DRAIN_GRACE: Duration = Duration::from_secs(5);
-/// How long to let attached clients receive the last output and `Exited`.
-const CLIENT_GRACE: Duration = Duration::from_secs(2);
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Writes a line to the shim's stderr, which is `shim.log` once the session
-/// lock is held. Unlike `eprintln!`, never panics.
-macro_rules! log {
-    ($($arg:tt)*) => {{
-        let _ = writeln!(io::stderr(), "chasm-shim: {}", format_args!($($arg)*));
-    }};
-}
 
 /// Runs the shim for the session in `dir` until its child has exited and
 /// `exit.json` is written.
 pub fn run(dir: &Path) -> Result<(), String> {
-    detach()?;
-    let lock = SessionLock::try_acquire(dir)
-        .map_err(|e| format!("cannot lock {}: {e}", dir.display()))?
-        .ok_or_else(|| format!("another shim holds the lock in {}", dir.display()))?;
-    redirect_stdio(dir)?;
-    let intent: Intent = session_dir::read_json(dir, INTENT)
-        .map_err(|e| format!("cannot read {INTENT}: {e}"))?
-        .ok_or_else(|| format!("{} has no {INTENT}", dir.display()))?;
+    let startup = Startup::begin(dir)?;
     let files = SpoolFiles::open(dir)?;
-    let channel = Channel::parse(&intent.channel).map_err(|e| e.to_string())?;
-    // Only the runtime directory is used, which doesn't depend on the home.
-    let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-    // SAFETY: no preconditions.
-    let paths = ChannelPaths::new(channel, &home, unsafe { libc::geteuid() });
-    let socket_path = paths
-        .shim_socket_path(&intent.session_id)
-        .map_err(|e| e.to_string())?;
-    let boot_uuid =
-        procs::boot_session_uuid().map_err(|e| format!("cannot read the boot UUID: {e}"))?;
-
-    let (mut child, info) = spawn(&intent, boot_uuid)?;
-    let listener = match session_dir::write_json_atomic(dir, CHILD, &info)
-        .map_err(|e| format!("cannot write {CHILD}: {e}"))
-        .and_then(|()| bind(&paths, &socket_path))
-    {
-        Ok(listener) => listener,
-        Err(e) => {
-            // SAFETY: no preconditions; the group is the child's own.
-            unsafe { libc::kill(-info.pgid, libc::SIGKILL) };
-            let _ = child.wait();
-            return Err(e);
-        }
-    };
-    let socket_id = fs::metadata(&socket_path).map(|m| (m.dev(), m.ino())).ok();
+    let (mut child, info) = spawn(&startup.intent, startup.boot_uuid.clone())?;
+    let socket = startup.publish(dir, &mut child, &info)?;
     let child_pid = info.pid;
 
     let (stdin_tx, stdin_rx) = mpsc::channel();
     let shim = Arc::new(Shim {
         dir: dir.to_owned(),
-        intent,
+        intent: startup.intent,
         info,
         out_file: files.out_read,
         idx_file: files.idx_sync,
@@ -157,9 +113,10 @@ pub fn run(dir: &Path) -> Result<(), String> {
         let shim = shim.clone();
         move || shim.flush_periodically()
     });
+    let listener = socket.listener.try_clone().map_err(|e| e.to_string())?;
     thread::spawn({
         let shim = shim.clone();
-        move || shim.accept(listener)
+        move || common::accept(shim, listener)
     });
 
     // Wait without reaping, so `Signal` can't reach a reused group: it
@@ -170,60 +127,8 @@ pub fn run(dir: &Path) -> Result<(), String> {
         .wait()
         .map_err(|e| format!("cannot reap the child: {e}"))?;
     shim.finish(status, done_rx)?;
-    if socket_id.is_some()
-        && fs::metadata(&socket_path).is_ok_and(|m| Some((m.dev(), m.ino())) == socket_id)
-    {
-        let _ = fs::remove_file(&socket_path);
-    }
-    drop(lock);
-    Ok(())
-}
-
-/// Leaves the launcher's session and process group, so the shim survives
-/// its parent's group being signaled. Ignores SIGHUP and SIGPIPE and closes
-/// inherited descriptors, so neither the shim nor the child keeps the
-/// launcher's pipes or sockets open.
-fn detach() -> Result<(), String> {
-    // SAFETY: setting dispositions to SIG_IGN has no preconditions.
-    unsafe {
-        libc::signal(libc::SIGHUP, libc::SIG_IGN);
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-    }
-    // SAFETY: no preconditions.
-    if unsafe { libc::setsid() } == -1 {
-        let err = io::Error::last_os_error();
-        // SAFETY: no preconditions.
-        let leader = unsafe { libc::getsid(0) == libc::getpid() };
-        if !leader {
-            return Err(format!("setsid failed: {err}"));
-        }
-    }
-    // SAFETY: no preconditions.
-    let max = unsafe { libc::getdtablesize() }.clamp(3, 65536);
-    for fd in 3..max {
-        // SAFETY: nothing in this process has opened a descriptor above 2
-        // yet; closing a closed one fails with EBADF.
-        unsafe { libc::close(fd) };
-    }
-    Ok(())
-}
-
-/// Points stdin and stdout at `/dev/null` and stderr at `shim.log`, so the
-/// shim doesn't depend on descriptors its launcher may close.
-fn redirect_stdio(dir: &Path) -> Result<(), String> {
-    let log = session_dir::open_append(&dir.join(SHIM_LOG))
-        .map_err(|e| format!("cannot open {SHIM_LOG}: {e}"))?;
-    let null = File::options()
-        .read(true)
-        .write(true)
-        .open("/dev/null")
-        .map_err(|e| format!("cannot open /dev/null: {e}"))?;
-    for (from, to) in [(&null, 0), (&null, 1), (&log, 2)] {
-        // SAFETY: both descriptors are open.
-        if unsafe { libc::dup2(from.as_raw_fd(), to) } == -1 {
-            return Err(format!("dup2: {}", io::Error::last_os_error()));
-        }
-    }
+    socket.remove();
+    drop(startup.lock);
     Ok(())
 }
 
@@ -269,46 +174,6 @@ fn spawn(intent: &Intent, boot_uuid: String) -> Result<(Child, ChildInfo), Strin
     Ok((child, info))
 }
 
-/// Binds the shim's socket, replacing a stale socket file but refusing to
-/// take the path from a shim that still answers on it.
-fn bind(paths: &ChannelPaths, path: &Path) -> Result<UnixListener, String> {
-    paths
-        .ensure_shim_socket_dir()
-        .map_err(|e| format!("cannot create the socket directory: {e}"))?;
-    if UnixStream::connect(path).is_ok() {
-        return Err(format!("another shim is serving {}", path.display()));
-    }
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot remove stale {}: {e}", path.display())),
-    }
-    UnixListener::bind(path).map_err(|e| format!("cannot bind {}: {e}", path.display()))
-}
-
-/// Blocks until `pid` has exited, leaving it unreaped.
-fn wait_exited(pid: i32) -> io::Result<()> {
-    loop {
-        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-        // SAFETY: `info` is valid for writes.
-        let rc = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                info.as_mut_ptr(),
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        if rc == 0 {
-            return Ok(());
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() != io::ErrorKind::Interrupted {
-            return Err(err);
-        }
-    }
-}
-
 /// The session's files, opened before the child starts so nothing fallible
 /// is left between spawning it and serving it.
 struct SpoolFiles {
@@ -322,17 +187,8 @@ struct SpoolFiles {
 }
 
 impl SpoolFiles {
-    /// Opens the files of a fresh session. A directory whose child already
-    /// ran belongs to recovery, not to a new shim.
+    /// Opens the files of a fresh session.
     fn open(dir: &Path) -> Result<Self, String> {
-        for name in [CHILD, EXIT] {
-            if dir.join(name).exists() {
-                return Err(format!(
-                    "{} already has {name}; a session directory runs once",
-                    dir.display()
-                ));
-            }
-        }
         let open = |name: &str| -> Result<File, String> {
             let file = session_dir::open_append(&dir.join(name))
                 .map_err(|e| format!("cannot open {name}: {e}"))?;
@@ -506,11 +362,8 @@ struct State {
     out_end: u64,
     child_exited: bool,
     exit: Option<ExitInfo>,
-    /// Highest controller epoch accepted.
-    epoch: u64,
-    controller: Option<u64>,
+    roles: Roles,
     conns: HashMap<u64, Conn>,
-    next_conn: u64,
 }
 
 struct Conn {
@@ -530,14 +383,6 @@ struct Conn {
 enum Stream {
     Out,
     Err,
-}
-
-fn refused(reason: Refusal, req_id: Option<u128>, detail: impl Into<String>) -> Event {
-    Event::Refused {
-        reason,
-        req_id,
-        detail: detail.into(),
-    }
 }
 
 impl Shim {
@@ -624,160 +469,11 @@ impl Shim {
             }
             log.states.insert(req_id, state);
             let mut st = self.state();
-            if let Some(id) = st.controller {
+            if let Some(id) = st.roles.controller {
                 queue(&mut st, id, Event::WriteAck { req_id, state });
                 self.changed.notify_all();
             }
         }
-    }
-
-    fn accept(self: Arc<Self>, listener: UnixListener) {
-        for stream in listener.incoming() {
-            match stream {
-                Ok(stream) => {
-                    let shim = self.clone();
-                    thread::spawn(move || shim.serve(stream));
-                }
-                Err(e) => {
-                    log!("accept failed: {e}");
-                    thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
-    }
-
-    /// Reads one connection's requests until it closes or is fenced.
-    fn serve(self: Arc<Self>, stream: UnixStream) {
-        let Ok(write_half) = stream.try_clone() else {
-            return;
-        };
-        let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
-        let mut reader = BufReader::new(stream);
-        let first = read_msg(&mut reader);
-        let _ = reader.get_ref().set_read_timeout(None);
-        let (id, role) = match self.hello(first) {
-            Ok(accepted) => accepted,
-            Err(refusal) => {
-                let mut stream = write_half;
-                let _ = stream.set_write_timeout(Some(SOCKET_WRITE_TIMEOUT));
-                let _ = write_msg(&mut stream, &refusal);
-                let _ = stream.shutdown(Shutdown::Both);
-                return;
-            }
-        };
-        thread::spawn({
-            let shim = self.clone();
-            move || shim.send_events(id, write_half)
-        });
-        loop {
-            let request = match read_msg::<Request>(&mut reader) {
-                Ok(Some(request)) => request,
-                Ok(None) => break,
-                Err(e) if !e.is_fatal() => {
-                    self.reply(id, refused(Refusal::BadRequest, None, e.to_string()));
-                    continue;
-                }
-                Err(_) => break,
-            };
-            self.handle(id, role, request);
-        }
-        let mut st = self.state();
-        if st.controller == Some(id) {
-            st.controller = None;
-        }
-        if let Some(conn) = st.conns.get_mut(&id) {
-            conn.closing = true;
-        }
-        self.changed.notify_all();
-    }
-
-    /// Checks a connection's first message and registers it. A controller
-    /// with an epoch at least the highest seen takes over from the current
-    /// one, which is sent `Fenced` and closed. An equal epoch is accepted so
-    /// the same chasmd can reconnect; chasmd raises its epoch on every start.
-    fn hello(
-        &self,
-        first: Result<Option<Request>, chasm_shim_protocol::Error>,
-    ) -> Result<(u64, Role), Event> {
-        let Ok(Some(Request::Hello {
-            protocol,
-            channel,
-            epoch,
-            role,
-            session_id,
-            ..
-        })) = first
-        else {
-            return Err(refused(Refusal::BadRequest, None, "expected Hello"));
-        };
-        if protocol < 1 {
-            return Err(refused(
-                Refusal::UnsupportedProtocol,
-                None,
-                format!("shim speaks protocol {PROTOCOL}"),
-            ));
-        }
-        if channel != self.intent.channel {
-            return Err(refused(
-                Refusal::WrongChannel,
-                None,
-                format!("shim channel is {}", self.intent.channel),
-            ));
-        }
-        if session_id.is_some_and(|s| s != self.intent.session_id) {
-            return Err(refused(
-                Refusal::WrongSession,
-                None,
-                format!("shim session is {}", self.intent.session_id),
-            ));
-        }
-        // Wait out any write the previous controller has in progress.
-        let _log = (role == Role::Controller).then(|| self.in_log.lock().unwrap());
-        let mut st = self.state();
-        if role == Role::Controller {
-            if epoch < st.epoch {
-                return Err(refused(
-                    Refusal::StaleEpoch,
-                    None,
-                    format!("epoch {epoch} is below {}", st.epoch),
-                ));
-            }
-            if let Some(old) = st.controller.take() {
-                let fenced = refused(Refusal::Fenced, None, format!("epoch {epoch} took over"));
-                queue(&mut st, old, fenced);
-                if let Some(conn) = st.conns.get_mut(&old) {
-                    conn.closing = true;
-                }
-            }
-            st.epoch = epoch;
-        }
-        st.next_conn += 1;
-        let id = st.next_conn;
-        if role == Role::Controller {
-            st.controller = Some(id);
-        }
-        let ack = Event::HelloAck {
-            protocol: PROTOCOL,
-            kind: ShimKind::Agent,
-            build_id: BUILD_ID.into(),
-            child_pid: self.info.pid,
-            pgid: self.info.pgid,
-            out_start: 0,
-            out_end: st.out_end,
-            session_id: Some(self.intent.session_id.clone()),
-        };
-        st.conns.insert(
-            id,
-            Conn {
-                events: VecDeque::from([ack]),
-                cursor: None,
-                attach_gen: 0,
-                closing: false,
-                exit_sent: false,
-            },
-        );
-        self.changed.notify_all();
-        Ok((id, role))
     }
 
     fn reply(&self, id: u64, event: Event) {
@@ -787,9 +483,7 @@ impl Shim {
 
     fn handle(&self, id: u64, role: Role, request: Request) {
         match request {
-            Request::Hello { .. } => {
-                self.reply(id, refused(Refusal::BadRequest, None, "already said Hello"));
-            }
+            Request::Hello { .. } => unreachable!("common::serve handles a repeated Hello"),
             Request::Attach { from_offset } => {
                 let mut st = self.state();
                 let out_end = st.out_end;
@@ -816,7 +510,7 @@ impl Shim {
             }
             Request::Signal { sig } => {
                 let st = self.state();
-                let refusal = if st.controller != Some(id) {
+                let refusal = if st.roles.controller != Some(id) {
                     Some(Refusal::NotController)
                 } else if st.child_exited {
                     Some(Refusal::ChildExited)
@@ -845,7 +539,7 @@ impl Shim {
     fn write(&self, id: u64, req_id: u128, bytes: Vec<u8>) {
         let mut log = self.in_log.lock().unwrap();
         let mut st = self.state();
-        let refusal = if st.controller != Some(id) {
+        let refusal = if st.roles.controller != Some(id) {
             refused(
                 Refusal::NotController,
                 Some(req_id),
@@ -862,7 +556,7 @@ impl Shim {
                 format!("{} bytes is over the {MAX_WRITE}-byte limit", bytes.len()),
             )
         } else {
-            let epoch = st.epoch;
+            let epoch = st.roles.epoch;
             drop(st);
             let event = self.accept_write(&mut log, epoch, req_id, bytes);
             self.reply(id, event);
@@ -910,7 +604,7 @@ impl Shim {
 
     /// Sends a connection's queued events, then `out.bin` from its cursor,
     /// then `Exited`, until it closes.
-    fn send_events(&self, id: u64, mut stream: UnixStream) {
+    fn stream_events(&self, id: u64, mut stream: UnixStream) {
         enum Next {
             Event(Event),
             Exited(Event),
@@ -1000,9 +694,7 @@ impl Shim {
         }
         let mut st = self.state();
         st.conns.remove(&id);
-        if st.controller == Some(id) {
-            st.controller = None;
-        }
+        st.roles.release(id);
         drop(st);
         self.changed.notify_all();
         let _ = stream.shutdown(Shutdown::Both);
@@ -1026,19 +718,8 @@ impl Shim {
     ) -> Result<(), String> {
         // Leftovers may hold the output pipes open, so end them before
         // waiting for the drains.
-        let info = &self.info;
         // SAFETY: no preconditions. The shim leads its session.
-        let session = unsafe { libc::getsid(0) };
-        match procs::terminate_leftovers(
-            &info.run_id,
-            Some(session),
-            info.start_us,
-            &info.boot_uuid,
-        ) {
-            Ok(pids) if !pids.is_empty() => log!("sent SIGTERM to leftovers {pids:?}"),
-            Ok(_) => {}
-            Err(e) => log!("cannot look for leftover processes: {e}"),
-        }
+        common::terminate_leftovers(&self.info, unsafe { libc::getsid(0) });
         let deadline = Instant::now() + DRAIN_GRACE;
         for _ in 0..3 {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -1076,6 +757,69 @@ impl Shim {
     }
 }
 
+impl Service for Shim {
+    fn intent(&self) -> &Intent {
+        &self.intent
+    }
+
+    /// Registers a connection. A controller first waits out any write the
+    /// previous controller has in progress.
+    fn admit(&self, hello: Hello) -> Result<u64, Event> {
+        let _log = (hello.role == Role::Controller).then(|| self.in_log.lock().unwrap());
+        let mut st = self.state();
+        let (id, fenced) = st.roles.admit(hello.role, hello.epoch)?;
+        if let Some(old) = fenced {
+            queue(&mut st, old, common::fenced(hello.epoch));
+            if let Some(conn) = st.conns.get_mut(&old) {
+                conn.closing = true;
+            }
+        }
+        let ack = Event::HelloAck {
+            protocol: PROTOCOL,
+            kind: ShimKind::Agent,
+            build_id: BUILD_ID.into(),
+            child_pid: self.info.pid,
+            pgid: self.info.pgid,
+            out_start: 0,
+            out_end: st.out_end,
+            session_id: Some(self.intent.session_id.clone()),
+        };
+        st.conns.insert(
+            id,
+            Conn {
+                events: VecDeque::from([ack]),
+                cursor: None,
+                attach_gen: 0,
+                closing: false,
+                exit_sent: false,
+            },
+        );
+        self.changed.notify_all();
+        Ok(id)
+    }
+
+    fn handle(&self, id: u64, role: Role, request: Request) {
+        Shim::handle(self, id, role, request);
+    }
+
+    fn reply(&self, id: u64, event: Event) {
+        Shim::reply(self, id, event);
+    }
+
+    fn send_events(self: Arc<Self>, id: u64, stream: UnixStream) {
+        self.stream_events(id, stream);
+    }
+
+    fn reader_closed(&self, id: u64) {
+        let mut st = self.state();
+        st.roles.release(id);
+        if let Some(conn) = st.conns.get_mut(&id) {
+            conn.closing = true;
+        }
+        self.changed.notify_all();
+    }
+}
+
 /// Queues `event` for connection `id`, unless it is closing: a fenced
 /// connection gets nothing after `Fenced`.
 fn queue(st: &mut State, id: u64, event: Event) {
@@ -1084,12 +828,6 @@ fn queue(st: &mut State, id: u64, event: Event) {
     {
         conn.events.push_back(event);
     }
-}
-
-fn now_us() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_micros() as u64)
 }
 
 fn mono_ns() -> u64 {
