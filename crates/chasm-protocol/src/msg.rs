@@ -29,7 +29,10 @@ pub enum ClientMsg {
         sub: SubId,
     },
     /// Asks for the page before `cursor`, answered in-stream with
-    /// [`ServerMsg::PageAdded`].
+    /// [`ServerMsg::PageAdded`]. chasmd answers only a cursor that is the
+    /// subscription's current window start, the `older` of its latest
+    /// snapshot or page; any other cursor of the current epoch was sent
+    /// before a reset the client hasn't seen yet, and is ignored.
     LoadOlder {
         sub: SubId,
         cursor: PageCursor,
@@ -150,7 +153,8 @@ pub enum Refusal {
 pub enum ResetReason {
     /// Too many bytes queued for the subscription.
     SlowConsumer {},
-    /// Projections were rebuilt.
+    /// Projections were rebuilt. chasmd closes the connection once this is
+    /// sent; the next `Welcome` carries the new epoch.
     EpochChanged {},
     /// A `LoadOlder` cursor is from another epoch.
     StaleCursor {},

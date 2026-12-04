@@ -1,0 +1,573 @@
+//! [`Client`]: drives a [`ClientCore`] over a Unix socket.
+//!
+//! One connection thread connects, reads and decodes frames, and reconnects
+//! with backoff; a writer thread per connection writes what the core asks
+//! to send. Every event, whether caused by the socket or by a consumer
+//! call, joins one queue in the order the core produced it, and the
+//! consumer takes them from [`Events`]. The connection thread stops reading
+//! the socket while [`EVENT_CAPACITY`] events wait; consumer calls never
+//! wait.
+
+use std::collections::VecDeque;
+use std::io::{self, BufReader, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::process::Child;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_core::channel::ChannelPaths;
+use chasm_core::daemon;
+use chasm_model::ActionId;
+use chasm_protocol::{
+    Action, ClientMsg, FetchId, FetchReq, PageCursor, ServerMsg, SubId, Topic, wire,
+};
+
+use crate::core::{ClientCore, Config, ConnState, Effects, Event, TopicHandle};
+
+/// Events waiting for the consumer before the socket waits.
+pub const EVENT_CAPACITY: usize = 256;
+pub const BACKOFF_MIN: Duration = Duration::from_millis(50);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(2);
+/// chasmd exiting this often within [`CRASH_WINDOW`] stops
+/// [`ChannelConnector`] from starting it again.
+pub const CRASH_LIMIT: usize = 3;
+pub const CRASH_WINDOW: Duration = Duration::from_secs(10);
+
+/// Opens the socket to chasmd.
+pub trait Connector: Send + 'static {
+    fn connect(&mut self) -> io::Result<UnixStream>;
+
+    /// The user asked to try again ([`Client::retry`]): forget past
+    /// failures.
+    fn reset(&mut self) {}
+}
+
+impl<F: FnMut() -> io::Result<UnixStream> + Send + 'static> Connector for F {
+    fn connect(&mut self) -> io::Result<UnixStream> {
+        self()
+    }
+}
+
+/// Connects to a channel's `chasmd.sock`, starting chasmd when nobody
+/// listens and `chasmd.lock` is free. After [`CRASH_LIMIT`] exits within
+/// [`CRASH_WINDOW`] it stops starting chasmd until [`Connector::reset`],
+/// and its connect error names chasmd's log. The runtime directory must be
+/// private to the user, as chasmd checks before it listens.
+pub struct ChannelConnector {
+    paths: ChannelPaths,
+    spawn: bool,
+    started: Arc<Mutex<Started>>,
+}
+
+/// The chasmds this connector started.
+#[derive(Default)]
+struct Started {
+    running: bool,
+    /// When they exited, other than for losing the lock, within
+    /// [`CRASH_WINDOW`].
+    exits: VecDeque<Instant>,
+}
+
+impl Started {
+    fn crashes(&mut self) -> usize {
+        let now = Instant::now();
+        while self
+            .exits
+            .front()
+            .is_some_and(|&t| now.duration_since(t) > CRASH_WINDOW)
+        {
+            self.exits.pop_front();
+        }
+        self.exits.len()
+    }
+}
+
+impl ChannelConnector {
+    pub fn new(paths: ChannelPaths, spawn: bool) -> Self {
+        Self {
+            paths,
+            spawn,
+            started: Arc::default(),
+        }
+    }
+
+    fn ensure_started(&mut self) -> io::Result<()> {
+        let mut started = self.started.lock().unwrap_or_else(|e| e.into_inner());
+        let crashes = started.crashes();
+        if crashes >= CRASH_LIMIT {
+            let log = self.paths.data_dir.join(daemon::LOG_FILE);
+            return Err(io::Error::other(format!(
+                "chasmd exited {crashes} times within {} s; see {}",
+                CRASH_WINDOW.as_secs(),
+                log.display()
+            )));
+        }
+        if started.running || !daemon::lock_free(&self.paths)? {
+            return Ok(());
+        }
+        let child = daemon::spawn_chasmd(&self.paths)?;
+        started.running = true;
+        // Waits for the exit as it happens, and outlives the connector so
+        // a chasmd outliving the client is still reaped.
+        let started = self.started.clone();
+        thread::spawn(move || wait_child(child, &started));
+        Ok(())
+    }
+}
+
+fn wait_child(mut child: Child, started: &Mutex<Started>) {
+    let status = child.wait();
+    let mut started = started.lock().unwrap_or_else(|e| e.into_inner());
+    started.running = false;
+    // Losing the race for the lock is no crash.
+    if !status.is_ok_and(|s| s.code() == Some(daemon::ALREADY_RUNNING)) {
+        started.exits.push_back(Instant::now());
+    }
+}
+
+impl Connector for ChannelConnector {
+    fn connect(&mut self) -> io::Result<UnixStream> {
+        self.paths.ensure_runtime_dir()?;
+        let path = self
+            .paths
+            .socket_path(daemon::SOCKET)
+            .map_err(io::Error::other)?;
+        match UnixStream::connect(&path) {
+            Err(e)
+                if self.spawn
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    ) =>
+            {
+                self.ensure_started()?;
+                Err(e)
+            }
+            other => other,
+        }
+    }
+
+    fn reset(&mut self) {
+        let mut started = self.started.lock().unwrap_or_else(|e| e.into_inner());
+        started.exits.clear();
+    }
+}
+
+/// A client of chasmd. Dropping it stops the connection; the connection
+/// thread ends on its own once a connection attempt in progress returns.
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+/// The client's events, in order. Dropping it stops the connection.
+/// Events caused after the client stopped are dropped, so once
+/// [`Events::recv`] returns `None` it always does.
+pub struct Events {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    shared: Mutex<Shared>,
+    /// The connection thread: stop, retry.
+    wake: Condvar,
+    /// The connection thread: the consumer took events.
+    room: Condvar,
+    /// The consumer: events arrived, or the client stopped.
+    ready: Condvar,
+}
+
+struct Shared {
+    core: ClientCore,
+    events: VecDeque<Event>,
+    writer: Option<Sender<ClientMsg>>,
+    stream: Option<UnixStream>,
+    /// The client or the consumer is gone, or the connection thread ended.
+    stopped: bool,
+    /// [`Client::retry`] was called while waiting to connect.
+    retry: bool,
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Hands the core's messages to the writer, queues its events and
+    /// closes the connection if asked to. Returns whether it closed.
+    fn apply(&self, shared: &mut Shared, fx: Effects) -> bool {
+        if shared.stopped {
+            return true;
+        }
+        if let Some(writer) = &shared.writer {
+            for msg in fx.send {
+                let _ = writer.send(msg);
+            }
+        }
+        if fx.disconnect
+            && let Some(stream) = &shared.stream
+        {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        if !fx.events.is_empty() {
+            shared.events.extend(fx.events);
+            self.ready.notify_all();
+        }
+        fx.disconnect
+    }
+
+    fn push(&self, shared: &mut Shared, event: Event) {
+        if !shared.stopped {
+            shared.events.push_back(event);
+            self.ready.notify_all();
+        }
+    }
+
+    /// Waits for the consumer to make room. `None` once stopped.
+    fn wait_room<'a>(
+        &'a self,
+        mut shared: MutexGuard<'a, Shared>,
+    ) -> Option<MutexGuard<'a, Shared>> {
+        while !shared.stopped && shared.events.len() >= EVENT_CAPACITY {
+            shared = self.room.wait(shared).unwrap_or_else(|e| e.into_inner());
+        }
+        (!shared.stopped).then_some(shared)
+    }
+
+    fn stop(&self) {
+        let mut shared = self.lock();
+        shared.stopped = true;
+        if let Some(stream) = &shared.stream {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        drop(shared);
+        self.wake.notify_all();
+        self.room.notify_all();
+        self.ready.notify_all();
+    }
+}
+
+impl Client {
+    /// Starts connecting in the background.
+    pub fn start(config: Config, connector: impl Connector) -> (Self, Events) {
+        Self::with_backoff(config, connector, BACKOFF_MIN, BACKOFF_MAX)
+    }
+
+    /// Like [`Self::start`], waiting from `min` to `max` between attempts.
+    pub fn with_backoff(
+        config: Config,
+        connector: impl Connector,
+        min: Duration,
+        max: Duration,
+    ) -> (Self, Events) {
+        let max = max.min(Duration::from_secs(3600));
+        let min = min.min(max);
+        let inner = Arc::new(Inner {
+            shared: Mutex::new(Shared {
+                core: ClientCore::new(config),
+                events: VecDeque::new(),
+                writer: None,
+                stream: None,
+                stopped: false,
+                retry: false,
+            }),
+            wake: Condvar::new(),
+            room: Condvar::new(),
+            ready: Condvar::new(),
+        });
+        thread::spawn({
+            let inner = inner.clone();
+            move || {
+                // However the thread ends, the consumer hears of it.
+                let _stop = StopOnDrop(&inner);
+                run(&inner, connector, min, max);
+            }
+        });
+        let events = Events {
+            inner: inner.clone(),
+        };
+        (Self { inner }, events)
+    }
+
+    /// Subscribes `topic` on every connection until unsubscribed. Track the
+    /// handle in the store before applying further events.
+    pub fn subscribe(&self, topic: Topic) -> TopicHandle {
+        let mut handle = None;
+        self.call(|core| {
+            let (h, fx) = core.subscribe(topic);
+            handle = Some(h);
+            fx
+        });
+        handle.expect("subscribe returns a handle")
+    }
+
+    pub fn unsubscribe(&self, handle: TopicHandle) {
+        self.call(|core| core.unsubscribe(handle));
+    }
+
+    /// Resubscribes a handle whose view of subscription `sub` desynced.
+    pub fn resync(&self, handle: TopicHandle, sub: SubId) {
+        self.call(|core| core.resync(handle, sub));
+    }
+
+    /// Sends what [`Store::begin_load_older`](crate::Store::begin_load_older)
+    /// returned.
+    pub fn load_older(&self, handle: TopicHandle, sub: SubId, cursor: PageCursor) {
+        self.call(|core| core.load_older(handle, sub, cursor));
+    }
+
+    /// Submits an action under a new ID; its `Ack` carries the ID.
+    pub fn act(&self, action: Action) -> ActionId {
+        let id = crate::new_action_id();
+        self.act_with_id(id, action);
+        id
+    }
+
+    /// Submits an action under `id`, such as a resend of a pending one.
+    pub fn act_with_id(&self, id: ActionId, action: Action) {
+        self.call(|core| core.act(id, action));
+    }
+
+    /// Stops resending a pending action; see [`ClientCore::discard`].
+    pub fn discard(&self, id: ActionId) -> bool {
+        self.inner.lock().core.discard(id)
+    }
+
+    pub fn fetch(&self, what: FetchReq) -> FetchId {
+        let mut req = None;
+        self.call(|core| {
+            let (r, fx) = core.fetch(what);
+            req = Some(r);
+            fx
+        });
+        req.expect("fetch returns an ID")
+    }
+
+    /// Actions not acknowledged yet, oldest first.
+    pub fn pending(&self) -> Vec<(ActionId, Action)> {
+        self.inner.lock().core.pending().to_vec()
+    }
+
+    /// Connects again now while waiting to: after chasmd refused the
+    /// client, or during the backoff, which also clears the connector's
+    /// failures. Does nothing while connected or connecting.
+    pub fn retry(&self) {
+        let mut shared = self.inner.lock();
+        if !matches!(
+            shared.core.state(),
+            ConnState::Disconnected | ConnState::Incompatible(_)
+        ) {
+            return;
+        }
+        let fx = shared.core.retry();
+        shared.retry = true;
+        self.inner.apply(&mut shared, fx);
+        drop(shared);
+        self.inner.wake.notify_all();
+    }
+
+    fn call(&self, f: impl FnOnce(&mut ClientCore) -> Effects) {
+        let mut shared = self.inner.lock();
+        let fx = f(&mut shared.core);
+        self.inner.apply(&mut shared, fx);
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.inner.stop();
+    }
+}
+
+struct StopOnDrop<'a>(&'a Inner);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+impl Events {
+    /// The next event; `None` once the client stopped and every event was
+    /// taken.
+    pub fn recv(&self) -> Option<Event> {
+        let mut shared = self.inner.lock();
+        loop {
+            if let Some(event) = self.take(&mut shared) {
+                return Some(event);
+            }
+            if shared.stopped {
+                return None;
+            }
+            shared = self
+                .inner
+                .ready
+                .wait(shared)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Event, RecvTimeoutError> {
+        let deadline = Instant::now() + timeout;
+        let mut shared = self.inner.lock();
+        loop {
+            if let Some(event) = self.take(&mut shared) {
+                return Ok(event);
+            }
+            if shared.stopped {
+                return Err(RecvTimeoutError::Disconnected);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            shared = self
+                .inner
+                .ready
+                .wait_timeout(shared, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// The next event if one is waiting.
+    pub fn try_recv(&self) -> Option<Event> {
+        self.take(&mut self.inner.lock())
+    }
+
+    fn take(&self, shared: &mut Shared) -> Option<Event> {
+        let event = shared.events.pop_front()?;
+        self.inner.room.notify_all();
+        Some(event)
+    }
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        self.inner.stop();
+    }
+}
+
+fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duration) {
+    let mut delay = min;
+    let mut last_error: Option<String> = None;
+    loop {
+        let mut shared = inner.lock();
+        while !shared.stopped && !shared.retry && shared.core.is_incompatible() {
+            shared = inner.wake.wait(shared).unwrap_or_else(|e| e.into_inner());
+        }
+        if std::mem::take(&mut shared.retry) {
+            drop(shared);
+            connector.reset();
+            delay = min;
+            shared = inner.lock();
+        }
+        // Each attempt adds events: wait for the consumer like the socket
+        // does.
+        let Some(mut shared) = inner.wait_room(shared) else {
+            return;
+        };
+        let fx = shared.core.connecting();
+        inner.apply(&mut shared, fx);
+        drop(shared);
+
+        let welcomed = match connector.connect() {
+            Ok(stream) => {
+                last_error = None;
+                match serve(inner, stream) {
+                    Some(welcomed) => welcomed,
+                    None => return,
+                }
+            }
+            Err(e) => {
+                let error = e.to_string();
+                if last_error.as_ref() != Some(&error) {
+                    inner.push(&mut inner.lock(), Event::ConnectFailed(error.clone()));
+                    last_error = Some(error);
+                }
+                false
+            }
+        };
+        let mut shared = inner.lock();
+        let fx = shared.core.disconnected();
+        inner.apply(&mut shared, fx);
+        if welcomed {
+            delay = min;
+        }
+        let deadline = Instant::now() + delay;
+        while !shared.stopped && !shared.retry {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            shared = inner
+                .wake
+                .wait_timeout(shared, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        if shared.stopped {
+            return;
+        }
+        delay = (delay * 2).min(max);
+    }
+}
+
+/// Runs one connection until it ends. Returns whether chasmd welcomed the
+/// client, or `None` once the client stopped.
+fn serve(inner: &Inner, stream: UnixStream) -> Option<bool> {
+    let (Ok(write_half), Ok(control)) = (stream.try_clone(), stream.try_clone()) else {
+        return Some(false);
+    };
+    let (msg_tx, msg_rx) = mpsc::channel::<ClientMsg>();
+    let writer = {
+        let mut shared = inner.lock();
+        if shared.stopped {
+            return None;
+        }
+        let writer = thread::spawn(move || write_loop(write_half, &msg_rx));
+        shared.writer = Some(msg_tx);
+        shared.stream = Some(control);
+        let fx = shared.core.connected();
+        inner.apply(&mut shared, fx);
+        writer
+    };
+    let mut alive = true;
+    let mut welcomed = false;
+    let mut reader = BufReader::new(stream);
+    while let Ok(Some(payload)) = wire::read_payload(&mut reader) {
+        let mut shared = inner.lock();
+        let fx = match wire::decode::<ServerMsg>(&payload) {
+            Ok(msg) => shared.core.on_msg(msg),
+            Err(_) => shared.core.on_undecodable(wire::routing(&payload)),
+        };
+        welcomed |= shared.core.is_welcomed();
+        // Frames already buffered behind a closing message belong to the
+        // abandoned connection.
+        let closed = inner.apply(&mut shared, fx);
+        alive = inner.wait_room(shared).is_some();
+        if !alive || closed {
+            break;
+        }
+    }
+    {
+        let mut shared = inner.lock();
+        shared.writer = None;
+        if let Some(stream) = shared.stream.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+    let _ = writer.join();
+    alive.then_some(welcomed)
+}
+
+fn write_loop(mut stream: UnixStream, rx: &Receiver<ClientMsg>) {
+    while let Ok(msg) = rx.recv() {
+        if wire::write(&mut stream, &msg).is_err() || stream.flush().is_err() {
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+    }
+}

@@ -1,49 +1,22 @@
 //! One chasmd per channel.
 //!
-//! `chasmd.lock` lives in the data directory next to `chasm.sqlite` and
-//! `sessions/`, which it guards; `/tmp` cleanup can't remove it from under a
-//! running chasmd. The file is never deleted, so every chasmd locks the same
-//! inode. `chasmd.sock` is published by binding a temporary socket and
+//! The lock is [`chasm_core::daemon`]'s, shared with the clients that start
+//! chasmd. `chasmd.sock` is published by binding a temporary socket and
 //! renaming it into place, so clients never see a missing socket while a
 //! restarted chasmd replaces a stale one, and it is unlinked on exit only if
 //! it is still the socket this chasmd bound.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
 use chasm_core::channel::ChannelPaths;
+pub use chasm_core::daemon::{DaemonLock, LOCK_FILE, SOCKET};
 
-pub const LOCK_FILE: &str = "chasmd.lock";
-pub const SOCKET: &str = "chasmd.sock";
 const TMP_PREFIX: &str = "chasmd.";
 const TMP_SUFFIX: &str = ".tmp.sock";
-
-/// The held `chasmd.lock`.
-#[derive(Debug)]
-pub struct DaemonLock {
-    _file: File,
-}
-
-impl DaemonLock {
-    /// Takes the lock without waiting; `None` if another chasmd holds it.
-    pub fn try_acquire(data_dir: &Path) -> io::Result<Option<Self>> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(data_dir.join(LOCK_FILE))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
-            Err(fs::TryLockError::WouldBlock) => Ok(None),
-            Err(fs::TryLockError::Error(e)) => Err(e),
-        }
-    }
-}
 
 /// The published `chasmd.sock`. Dropping it unlinks the path if it still
 /// names the socket bound here.
@@ -109,16 +82,6 @@ mod tests {
             // SAFETY: no preconditions.
             unsafe { libc::geteuid() },
         )
-    }
-
-    #[test]
-    fn lock_is_exclusive() {
-        let tmp = tempfile::tempdir().unwrap();
-        let held = DaemonLock::try_acquire(tmp.path()).unwrap();
-        assert!(held.is_some());
-        assert!(DaemonLock::try_acquire(tmp.path()).unwrap().is_none());
-        drop(held);
-        assert!(DaemonLock::try_acquire(tmp.path()).unwrap().is_some());
     }
 
     #[test]

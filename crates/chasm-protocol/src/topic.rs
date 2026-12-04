@@ -29,7 +29,8 @@ pub enum Topic {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TopicSnapshot {
     /// The topic's state is still being built, for example while chasmd
-    /// recovers; a further snapshot follows.
+    /// recovers; a further snapshot follows, and no `Delta` or `PageAdded`
+    /// comes before it.
     Building {
         done: u64,
         total: u64,
@@ -68,11 +69,10 @@ pub enum Op {
         base_len: u32,
         text: String,
     },
+    /// Removes the row with this key; nothing if there is none.
     Remove(Key),
     /// The timeline scope now holds `len` items.
-    Len {
-        len: u64,
-    },
+    Len { len: u64 },
 }
 
 /// A whole published record. Each topic holds rows of some of these kinds.

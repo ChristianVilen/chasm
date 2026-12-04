@@ -1,21 +1,15 @@
-use std::fs::OpenOptions;
 use std::io::{self, Write as _};
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, ExitCode};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
+use chasm_core::channel::ChannelPaths;
+use chasm_core::daemon::{self, ALREADY_RUNNING};
 use chasm_daemon::ctl::{self, Phase, Response};
-use chasm_daemon::singleton::DaemonLock;
-use chasm_run::session_dir::{self, RUN_TOKEN_ENV};
+use chasm_run::session_dir;
 
-/// Overrides where `chasm ctl start` finds `chasmd`; by default it is the
-/// `chasmd` next to this executable.
-const CHASMD_BIN_ENV: &str = "CHASMD_BIN";
-const CHASMD_LOG: &str = "chasmd.log";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Parser)]
@@ -224,13 +218,8 @@ fn stop(paths: &ChannelPaths) -> Result<()> {
     }
 }
 
-/// Whether no chasmd holds the channel's lock. Taken and released at once.
 fn lock_free(paths: &ChannelPaths) -> Result<bool> {
-    if !paths.data_dir.exists() {
-        return Ok(true);
-    }
-    let lock = DaemonLock::try_acquire(&paths.data_dir).context("cannot check chasmd.lock")?;
-    Ok(lock.is_some())
+    daemon::lock_free(paths).context("cannot check chasmd.lock")
 }
 
 /// Waits until a chasmd serving the channel has finished recovery, starting
@@ -238,14 +227,14 @@ fn lock_free(paths: &ChannelPaths) -> Result<bool> {
 /// and again if the chasmd it was waiting for exits.
 fn start(paths: &ChannelPaths) -> Result<()> {
     let deadline = Instant::now() + START_TIMEOUT;
-    let log_path = paths.data_dir.join(CHASMD_LOG);
+    let log_path = paths.data_dir.join(daemon::LOG_FILE);
     let mut child: Option<Child> = None;
     loop {
         if let Some(chasmd) = &mut child
             && let Some(exit) = chasmd.try_wait()?
         {
-            // 3: another chasmd holds the channel, starting or stopping.
-            if exit.code() != Some(3) {
+            // Another chasmd holds the channel, starting or stopping.
+            if exit.code() != Some(ALREADY_RUNNING) {
                 bail!("chasmd exited with {exit}; see {}", log_path.display());
             }
             child = None;
@@ -262,8 +251,7 @@ fn start(paths: &ChannelPaths) -> Result<()> {
             }
             Some(_) => {}
             None if child.is_none() && lock_free(paths)? => {
-                std::fs::create_dir_all(&paths.data_dir)?;
-                child = Some(spawn_chasmd(paths, &log_path)?);
+                child = Some(daemon::spawn_chasmd(paths)?);
             }
             None => {}
         }
@@ -277,39 +265,6 @@ fn start(paths: &ChannelPaths) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-/// Runs chasmd detached, logging to `log_path`.
-fn spawn_chasmd(paths: &ChannelPaths, log_path: &Path) -> Result<Child> {
-    let chasmd = match std::env::var_os(CHASMD_BIN_ENV) {
-        Some(path) => PathBuf::from(path),
-        None => std::env::current_exe()?.with_file_name("chasmd"),
-    };
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)
-        .with_context(|| format!("cannot open {}", log_path.display()))?;
-    let mut command = Command::new(&chasmd);
-    command
-        .env(CHANNEL_ENV, paths.channel.as_str())
-        // Started from a chasm terminal, chasmd would otherwise carry that
-        // run's token and be ended with the run's leftovers.
-        .env_remove(RUN_TOKEN_ENV)
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
-    // SAFETY: setsid is async-signal-safe. chasmd leaves this terminal's
-    // session, so closing the terminal doesn't end it.
-    unsafe {
-        command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    command
-        .spawn()
-        .with_context(|| format!("cannot start {}", chasmd.display()))
 }
 
 /// What a chasmd that isn't ready reports as keeping its scheduler off, as

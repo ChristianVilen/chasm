@@ -59,6 +59,7 @@ mod fetch;
 mod index;
 mod live;
 mod msg;
+pub mod queue;
 mod topic;
 pub mod wire;
 

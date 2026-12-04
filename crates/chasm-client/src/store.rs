@@ -1,0 +1,980 @@
+//! The client's copy of its subscribed topics, kept from [`Event`]s.
+//!
+//! Each topic the consumer subscribed is tracked under its
+//! [`TopicHandle`]. Messages apply only to the handle's current
+//! subscription; anything for an older one is ignored. A message that can't
+//! be applied consistently (a `seq` gap, an append whose `base_len` doesn't
+//! match, a page that doesn't continue the shown rows, a row from another
+//! projection epoch or scope, a revision that doesn't grow) is a
+//! [`Desync`]: the consumer resubscribes the handle with
+//! [`Client::resync`](crate::Client::resync). The message is rejected
+//! whole, and the view stays as it was until the fresh snapshot replaces
+//! it.
+//!
+//! A view survives disconnects and resets, so the UI keeps showing the last
+//! state while a new snapshot is on its way; [`TopicState::is_current`]
+//! tells whether it is live.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+
+use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
+use chasm_protocol::{
+    ItemRev, Key, LiveSnapshot, Op, PageCursor, Row, ServerMsg, SubId, TimelinePos, TimelineRow,
+    Topic, TopicSnapshot,
+};
+
+use crate::core::{ConnState, Event, TopicHandle};
+
+#[derive(Debug, Default)]
+pub struct Store {
+    /// The projection epoch of the latest `Welcome`.
+    epoch: Option<u64>,
+    topics: HashMap<TopicHandle, TopicState>,
+}
+
+#[derive(Debug)]
+pub struct TopicState {
+    pub topic: Topic,
+    sub: Option<SubId>,
+    next_seq: u64,
+    /// The current subscription hasn't delivered a usable snapshot yet.
+    awaiting: bool,
+    /// Progress of a `Building` snapshot on the current subscription.
+    pub building: Option<(u64, u64)>,
+    /// The cursor of the outstanding `LoadOlder`, so only one is sent at
+    /// a time.
+    page_request: Option<PageCursor>,
+    pub view: View,
+}
+
+/// A topic's state, as of its last applied message.
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    /// No snapshot arrived yet.
+    Empty,
+    Index(HashMap<Key, Row>),
+    /// `None` once removed.
+    Live(Option<Box<LiveSnapshot>>),
+    Timeline(TimelineView),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimelineView {
+    /// The shown rows: everything in the scope from [`Self::low`] on.
+    pub rows: BTreeMap<TimelinePos, TimelineRow>,
+    by_id: HashMap<ItemId, TimelinePos>,
+    /// Items in the scope, shown or not.
+    pub len: u64,
+    /// Where the next older page ends; `None` once the scope's start is
+    /// shown.
+    pub older: Option<PageCursor>,
+}
+
+impl TimelineView {
+    /// The lowest position shown rows may have: rows below it are on older
+    /// pages and their changes aren't published to this subscription.
+    pub fn low(&self) -> TimelinePos {
+        self.older.map_or(TimelinePos(0), |c| c.before)
+    }
+
+    pub fn get(&self, id: &ItemId) -> Option<&TimelineRow> {
+        self.rows.get(self.by_id.get(id)?)
+    }
+
+    /// The scope's start is shown: every item in it is a shown row.
+    fn complete(&self) -> bool {
+        self.older.is_none()
+    }
+
+    fn remove(&mut self, id: &ItemId) -> Option<TimelineRow> {
+        let pos = self.by_id.remove(id)?;
+        self.rows.remove(&pos)
+    }
+
+    fn insert(&mut self, row: TimelineRow) -> Result<(), DesyncKind> {
+        if let Some(&pos) = self.by_id.get(&row.item.id)
+            && pos != row.pos
+        {
+            return Err(DesyncKind::PosMoved(row.item.id.clone()));
+        }
+        if let Some(other) = self.rows.get(&row.pos)
+            && other.item.id != row.item.id
+        {
+            return Err(DesyncKind::PosTaken(row.pos));
+        }
+        self.by_id.insert(row.item.id.clone(), row.pos);
+        self.rows.insert(row.pos, row);
+        Ok(())
+    }
+}
+
+/// A handle's state no longer follows its subscription `sub`: resubscribe
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Desync {
+    pub handle: TopicHandle,
+    pub sub: SubId,
+    pub kind: DesyncKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesyncKind {
+    SeqGap {
+        expected: u64,
+        got: u64,
+    },
+    /// A `Delta` or `PageAdded` before the subscription's snapshot.
+    NoSnapshot,
+    /// A snapshot, row or op that doesn't belong to the topic.
+    WrongShape,
+    /// A row or cursor from another projection epoch.
+    Epoch,
+    /// Timeline rows out of order, or below the shown range.
+    Order,
+    /// A change to an item that doesn't raise its revision.
+    StaleRev(ItemId),
+    /// The scope's rows are all shown, but not `len` of them.
+    Len {
+        len: u64,
+        shown: u64,
+    },
+    PosMoved(ItemId),
+    PosTaken(TimelinePos),
+    /// An append to an item that isn't shown or isn't streaming text.
+    AppendTarget(ItemId),
+    BaseLen {
+        id: ItemId,
+        expected: u64,
+        got: u32,
+    },
+    /// A page that doesn't continue the shown rows: overlapping them, out
+    /// of order, from an old cursor, or after the scope's start.
+    StalePage,
+}
+
+impl fmt::Display for Desync {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "topic {:?} desynced: {:?}", self.handle, self.kind)
+    }
+}
+
+impl std::error::Error for Desync {}
+
+/// What applying an event did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// Nothing for the store, or a message for an old subscription.
+    Ignored,
+    /// The handle's view or status changed.
+    Changed(TopicHandle),
+    /// A new projection epoch: drop every cache derived from items.
+    EpochChanged,
+}
+
+impl Store {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Starts tracking a topic the consumer subscribed.
+    pub fn track(&mut self, handle: TopicHandle, topic: Topic) {
+        self.topics.insert(
+            handle,
+            TopicState {
+                topic,
+                sub: None,
+                next_seq: 0,
+                awaiting: true,
+                building: None,
+                page_request: None,
+                view: View::Empty,
+            },
+        );
+    }
+
+    pub fn untrack(&mut self, handle: TopicHandle) {
+        self.topics.remove(&handle);
+    }
+
+    pub fn get(&self, handle: TopicHandle) -> Option<&TopicState> {
+        self.topics.get(&handle)
+    }
+
+    pub fn handles(&self) -> impl Iterator<Item = TopicHandle> + '_ {
+        self.topics.keys().copied()
+    }
+
+    /// Records the `LoadOlder` the consumer is about to send and returns
+    /// what to pass to [`Client::load_older`](crate::Client::load_older);
+    /// `None` if the scope's start is shown, the view isn't current, or a
+    /// page is already on its way.
+    pub fn begin_load_older(&mut self, handle: TopicHandle) -> Option<(SubId, PageCursor)> {
+        let state = self.topics.get_mut(&handle)?;
+        let View::Timeline(view) = &state.view else {
+            return None;
+        };
+        if state.awaiting || state.page_request.is_some() {
+            return None;
+        }
+        state.page_request = view.older;
+        Some((state.sub?, state.page_request?))
+    }
+
+    /// Applies one event from the client. On `Err` the handle's view is no
+    /// longer current: resubscribe it.
+    pub fn apply(&mut self, event: &Event) -> Result<Applied, Desync> {
+        match event {
+            Event::Welcome {
+                projection_epoch, ..
+            } => {
+                let changed = self.epoch.is_some_and(|e| e != *projection_epoch);
+                self.epoch = Some(*projection_epoch);
+                Ok(if changed {
+                    Applied::EpochChanged
+                } else {
+                    Applied::Ignored
+                })
+            }
+            Event::State(state) => {
+                if !matches!(state, ConnState::Synchronizing | ConnState::Ready) {
+                    // The subscriptions ended with the connection.
+                    for topic in self.topics.values_mut() {
+                        topic.awaiting = true;
+                        topic.building = None;
+                        topic.page_request = None;
+                    }
+                }
+                Ok(Applied::Ignored)
+            }
+            Event::Resubscribed { handle, sub } => {
+                let Some(state) = self.topics.get_mut(handle) else {
+                    return Ok(Applied::Ignored);
+                };
+                // Subscription IDs only grow: an older one never takes the
+                // handle back.
+                if state.sub.is_some_and(|s| s.0 >= sub.0) {
+                    return Ok(Applied::Ignored);
+                }
+                state.sub = Some(*sub);
+                state.next_seq = 0;
+                state.awaiting = true;
+                state.building = None;
+                state.page_request = None;
+                Ok(Applied::Changed(*handle))
+            }
+            Event::Topic { handle, msg } => {
+                let epoch = self.epoch;
+                let Some(state) = self.topics.get_mut(handle) else {
+                    return Ok(Applied::Ignored);
+                };
+                match state.apply(msg, epoch) {
+                    Ok(true) => Ok(Applied::Changed(*handle)),
+                    Ok(false) => Ok(Applied::Ignored),
+                    Err(kind) => {
+                        state.awaiting = true;
+                        state.page_request = None;
+                        Err(Desync {
+                            handle: *handle,
+                            sub: state.sub.expect("messages apply to a subscription"),
+                            kind,
+                        })
+                    }
+                }
+            }
+            _ => Ok(Applied::Ignored),
+        }
+    }
+}
+
+impl TopicState {
+    /// Whether the view follows a live subscription.
+    pub fn is_current(&self) -> bool {
+        !self.awaiting
+    }
+
+    pub fn sub(&self) -> Option<SubId> {
+        self.sub
+    }
+
+    fn apply(&mut self, msg: &ServerMsg, epoch: Option<u64>) -> Result<bool, DesyncKind> {
+        let (sub, seq) = match msg {
+            ServerMsg::Snapshot { sub, seq, .. }
+            | ServerMsg::Delta { sub, seq, .. }
+            | ServerMsg::PageAdded { sub, seq, .. } => (*sub, Some(*seq)),
+            ServerMsg::Reset { sub, .. } => (*sub, None),
+            _ => return Ok(false),
+        };
+        if Some(sub) != self.sub {
+            return Ok(false);
+        }
+        if let Some(seq) = seq {
+            if seq != self.next_seq {
+                return Err(DesyncKind::SeqGap {
+                    expected: self.next_seq,
+                    got: seq,
+                });
+            }
+            self.next_seq += 1;
+        }
+        let epoch_ok = |e: u64| epoch.is_none_or(|cur| cur == e);
+        match msg {
+            ServerMsg::Reset { .. } => {
+                self.awaiting = true;
+                self.page_request = None;
+            }
+            ServerMsg::Snapshot { body, .. } => {
+                if let TopicSnapshot::Building { done, total } = body {
+                    self.building = Some((*done, *total));
+                    return Ok(true);
+                }
+                self.view = snapshot_view(&self.topic, body, &epoch_ok)?;
+                self.awaiting = false;
+                self.building = None;
+                self.page_request = None;
+            }
+            ServerMsg::Delta { ops, .. } => {
+                if self.awaiting {
+                    return Err(DesyncKind::NoSnapshot);
+                }
+                let scope = scope_of(&self.topic);
+                // A single op fails before changing anything.
+                let mut undo = (ops.len() > 1).then(Vec::new);
+                for op in ops {
+                    if let Err(e) = apply_op(&mut self.view, scope, op, &epoch_ok, undo.as_mut()) {
+                        roll_back(&mut self.view, undo.unwrap_or_default());
+                        return Err(e);
+                    }
+                }
+            }
+            ServerMsg::PageAdded { rows, older, .. } => {
+                if self.awaiting {
+                    return Err(DesyncKind::NoSnapshot);
+                }
+                self.page_request = None;
+                let scope = scope_of(&self.topic);
+                let View::Timeline(view) = &mut self.view else {
+                    return Err(DesyncKind::WrongShape);
+                };
+                add_page(view, scope, rows, *older, &epoch_ok)?;
+            }
+            _ => unreachable!(),
+        }
+        Ok(true)
+    }
+}
+
+fn snapshot_view(
+    topic: &Topic,
+    body: &TopicSnapshot,
+    epoch_ok: &impl Fn(u64) -> bool,
+) -> Result<View, DesyncKind> {
+    match (topic, body) {
+        (Topic::Index {}, TopicSnapshot::Index { rows }) => {
+            let mut view = View::Index(HashMap::new());
+            for row in rows {
+                apply_op(
+                    &mut view,
+                    None,
+                    &Op::Upsert(Box::new(row.clone())),
+                    epoch_ok,
+                    None,
+                )?;
+            }
+            Ok(view)
+        }
+        (Topic::Live { .. }, TopicSnapshot::Live { live }) => Ok(View::Live(Some(live.clone()))),
+        (Topic::Timeline { scope, .. }, TopicSnapshot::Timeline { rows, len, older }) => {
+            let mut view = TimelineView {
+                len: *len,
+                older: *older,
+                ..TimelineView::default()
+            };
+            if older.is_some_and(|c| !epoch_ok(c.epoch)) {
+                return Err(DesyncKind::Epoch);
+            }
+            let mut last = None;
+            for row in rows {
+                if &row.item.scope != scope {
+                    return Err(DesyncKind::WrongShape);
+                }
+                if !epoch_ok(row.rev.epoch) {
+                    return Err(DesyncKind::Epoch);
+                }
+                if row.pos < view.low() || last.is_some_and(|l| l >= row.pos) {
+                    return Err(DesyncKind::Order);
+                }
+                last = Some(row.pos);
+                view.insert(row.clone())?;
+            }
+            check_len(&view)?;
+            Ok(View::Timeline(view))
+        }
+        _ => Err(DesyncKind::WrongShape),
+    }
+}
+
+/// The timeline scope a topic shows, if it is a timeline.
+fn scope_of(topic: &Topic) -> Option<&ScopeId> {
+    match topic {
+        Topic::Timeline { scope, .. } => Some(scope),
+        _ => None,
+    }
+}
+
+/// How to take back one change of a `Delta` that failed later on.
+enum Undo {
+    Index(Key, Option<Row>),
+    Live(Option<Box<LiveSnapshot>>),
+    /// The item's row before; `None` if it wasn't shown.
+    Item(ItemId, Option<TimelineRow>),
+    Append {
+        id: ItemId,
+        len: usize,
+        rev: ItemRev,
+    },
+    Len(u64),
+}
+
+fn roll_back(view: &mut View, undo: Vec<Undo>) {
+    for undo in undo.into_iter().rev() {
+        match (&mut *view, undo) {
+            (View::Index(rows), Undo::Index(key, old)) => {
+                match old {
+                    Some(row) => rows.insert(key, row),
+                    None => rows.remove(&key),
+                };
+            }
+            (View::Live(live), Undo::Live(old)) => *live = old,
+            (View::Timeline(view), Undo::Item(id, old)) => {
+                view.remove(&id);
+                if let Some(row) = old {
+                    view.by_id.insert(row.item.id.clone(), row.pos);
+                    view.rows.insert(row.pos, row);
+                }
+            }
+            (View::Timeline(view), Undo::Append { id, len, rev }) => {
+                if let Some(row) = view.by_id.get(&id).and_then(|pos| view.rows.get_mut(pos))
+                    && let ItemBody::AssistantText { text } | ItemBody::Reasoning { text } =
+                        &mut row.item.body
+                {
+                    text.truncate(len);
+                    row.rev = rev;
+                }
+            }
+            (View::Timeline(view), Undo::Len(len)) => view.len = len,
+            _ => unreachable!("undo records match their view"),
+        }
+    }
+}
+
+fn apply_op(
+    view: &mut View,
+    scope: Option<&ScopeId>,
+    op: &Op,
+    epoch_ok: &impl Fn(u64) -> bool,
+    undo: Option<&mut Vec<Undo>>,
+) -> Result<(), DesyncKind> {
+    let record = |u| {
+        if let Some(undo) = undo {
+            undo.push(u);
+        }
+    };
+    match (view, op) {
+        (View::Index(rows), Op::Upsert(row)) => {
+            if !matches!(
+                **row,
+                Row::Session(_) | Row::Project(_) | Row::Worktree(_) | Row::Daemon(_)
+            ) {
+                return Err(DesyncKind::WrongShape);
+            }
+            let key = row.key();
+            let old = rows.insert(key.clone(), (**row).clone());
+            record(Undo::Index(key, old));
+        }
+        (View::Index(rows), Op::Remove(key)) => {
+            if matches!(key, Key::Item { .. } | Key::Live {}) {
+                return Err(DesyncKind::WrongShape);
+            }
+            let old = rows.remove(key);
+            record(Undo::Index(key.clone(), old));
+        }
+        (View::Live(live), Op::Upsert(row)) => {
+            let Row::Live(snapshot) = &**row else {
+                return Err(DesyncKind::WrongShape);
+            };
+            let old = live.replace(snapshot.clone());
+            record(Undo::Live(old));
+        }
+        (View::Live(live), Op::Remove(Key::Live {})) => record(Undo::Live(live.take())),
+        (View::Timeline(view), Op::Upsert(row)) => {
+            let Row::Item(row) = &**row else {
+                return Err(DesyncKind::WrongShape);
+            };
+            if Some(&row.item.scope) != scope {
+                return Err(DesyncKind::WrongShape);
+            }
+            if !epoch_ok(row.rev.epoch) {
+                return Err(DesyncKind::Epoch);
+            }
+            let shown = view.get(&row.item.id);
+            if shown.is_some_and(|old| old.rev.n >= row.rev.n) {
+                return Err(DesyncKind::StaleRev(row.item.id.clone()));
+            }
+            // Rows on pages not loaded yet arrive with those pages.
+            if row.pos >= view.low() || shown.is_some() {
+                let old = shown.cloned();
+                view.insert(row.clone())?;
+                record(Undo::Item(row.item.id.clone(), old));
+            }
+        }
+        (View::Timeline(view), Op::Remove(Key::Item { id })) => {
+            if let Some(old) = view.remove(id) {
+                record(Undo::Item(id.clone(), Some(old)));
+            }
+        }
+        (
+            View::Timeline(view),
+            Op::Append {
+                id,
+                rev,
+                base_len,
+                text,
+            },
+        ) => {
+            if !epoch_ok(rev.epoch) {
+                return Err(DesyncKind::Epoch);
+            }
+            let row = view
+                .by_id
+                .get(id)
+                .and_then(|pos| view.rows.get_mut(pos))
+                .ok_or_else(|| DesyncKind::AppendTarget(id.clone()))?;
+            if row.item.status != ItemStatus::Streaming {
+                return Err(DesyncKind::AppendTarget(id.clone()));
+            }
+            if row.rev.n >= rev.n {
+                return Err(DesyncKind::StaleRev(id.clone()));
+            }
+            let old_rev = row.rev;
+            let (ItemBody::AssistantText { text: current } | ItemBody::Reasoning { text: current }) =
+                &mut row.item.body
+            else {
+                return Err(DesyncKind::AppendTarget(id.clone()));
+            };
+            if current.len() != *base_len as usize {
+                return Err(DesyncKind::BaseLen {
+                    id: id.clone(),
+                    expected: current.len() as u64,
+                    got: *base_len,
+                });
+            }
+            record(Undo::Append {
+                id: id.clone(),
+                len: current.len(),
+                rev: old_rev,
+            });
+            current.push_str(text);
+            row.rev = *rev;
+        }
+        (View::Timeline(view), Op::Len { len }) => {
+            record(Undo::Len(std::mem::replace(&mut view.len, *len)))
+        }
+        _ => return Err(DesyncKind::WrongShape),
+    }
+    Ok(())
+}
+
+/// Once the scope's start is shown, every item in it is.
+fn check_len(view: &TimelineView) -> Result<(), DesyncKind> {
+    let shown = view.rows.len() as u64;
+    if view.complete() && shown != view.len {
+        return Err(DesyncKind::Len {
+            len: view.len,
+            shown,
+        });
+    }
+    Ok(())
+}
+
+/// Installs a page of rows before the shown ones, or rejects it whole.
+///
+/// chasmd answers a `LoadOlder` only if its cursor is the subscription's
+/// current window start, and a subscription's snapshots and pages arrive in
+/// the order chasmd queued them, so a page always continues the window it
+/// arrives at. That holds even for a page asked for before a reset whose
+/// snapshot kept the same window start; a page that doesn't fit is a bug.
+fn add_page(
+    view: &mut TimelineView,
+    scope: Option<&ScopeId>,
+    rows: &[TimelineRow],
+    older: Option<PageCursor>,
+    epoch_ok: &impl Fn(u64) -> bool,
+) -> Result<(), DesyncKind> {
+    let Some(current) = view.older else {
+        // The scope's start is already shown.
+        return Err(DesyncKind::StalePage);
+    };
+    if !epoch_ok(current.epoch) {
+        return Err(DesyncKind::StalePage);
+    }
+    if older.is_some_and(|c| !epoch_ok(c.epoch)) {
+        return Err(DesyncKind::Epoch);
+    }
+    let low = older.map_or(TimelinePos(0), |c| c.before);
+    if low > current.before {
+        return Err(DesyncKind::StalePage);
+    }
+    let mut last: Option<TimelinePos> = None;
+    let mut ids = HashSet::new();
+    for row in rows {
+        if Some(&row.item.scope) != scope {
+            return Err(DesyncKind::WrongShape);
+        }
+        if !epoch_ok(row.rev.epoch) {
+            return Err(DesyncKind::Epoch);
+        }
+        if row.pos < low
+            || row.pos >= current.before
+            || last.is_some_and(|l| l >= row.pos)
+            || view.by_id.contains_key(&row.item.id)
+            || !ids.insert(&row.item.id)
+        {
+            return Err(DesyncKind::StalePage);
+        }
+        last = Some(row.pos);
+    }
+    let shown = view.rows.len() + rows.len();
+    if older.is_none() && shown as u64 != view.len {
+        return Err(DesyncKind::Len {
+            len: view.len,
+            shown: shown as u64,
+        });
+    }
+    // Distinct new ids at free positions below the shown rows: no insert
+    // fails.
+    for row in rows {
+        view.insert(row.clone())?;
+    }
+    view.older = older;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{Item, ItemStatus, ScopeId, SessionId};
+    use chasm_protocol::ItemRev;
+
+    use super::*;
+
+    const H: TopicHandle = TopicHandle(0);
+    const SUB: SubId = SubId(7);
+
+    fn session() -> SessionId {
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()
+    }
+
+    fn row(pos: u64, text: &str) -> TimelineRow {
+        TimelineRow {
+            pos: TimelinePos(pos),
+            rev: ItemRev { epoch: 1, n: 1 },
+            item: Item {
+                id: ItemId::user(&pos.to_string()),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: None,
+                status: ItemStatus::Streaming,
+                at_ms: 0,
+                body: ItemBody::AssistantText { text: text.into() },
+            },
+        }
+    }
+
+    fn cursor(before: u64) -> PageCursor {
+        PageCursor {
+            epoch: 1,
+            before: TimelinePos(before),
+        }
+    }
+
+    fn topic(msg: ServerMsg) -> Event {
+        Event::Topic { handle: H, msg }
+    }
+
+    /// A store following a timeline of rows 10 and 11, with older rows
+    /// before 10.
+    fn timeline() -> Store {
+        let mut store = Store::new();
+        store.track(
+            H,
+            Topic::Timeline {
+                session: session(),
+                scope: ScopeId::Main {},
+                tail: 2,
+            },
+        );
+        let welcome = Event::Welcome {
+            instance: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            build_id: String::new(),
+            build_seq: 0,
+            projection_epoch: 1,
+            phase: chasm_protocol::DaemonPhase::Ready {},
+        };
+        store.apply(&welcome).unwrap();
+        store
+            .apply(&Event::Resubscribed {
+                handle: H,
+                sub: SUB,
+            })
+            .unwrap();
+        store
+            .apply(&topic(ServerMsg::Snapshot {
+                sub: SUB,
+                seq: 0,
+                body: TopicSnapshot::Timeline {
+                    rows: vec![row(10, "a"), row(11, "é")],
+                    len: 5,
+                    older: Some(cursor(10)),
+                },
+            }))
+            .unwrap();
+        store
+    }
+
+    fn delta(seq: u64, ops: Vec<Op>) -> Event {
+        topic(ServerMsg::Delta { sub: SUB, seq, ops })
+    }
+
+    fn append(pos: u64, base_len: u32, text: &str) -> Op {
+        append_rev(pos, 2, base_len, text)
+    }
+
+    fn append_rev(pos: u64, n: u64, base_len: u32, text: &str) -> Op {
+        Op::Append {
+            id: ItemId::user(&pos.to_string()),
+            rev: ItemRev { epoch: 1, n },
+            base_len,
+            text: text.into(),
+        }
+    }
+
+    fn view(store: &Store) -> &TimelineView {
+        match &store.get(H).unwrap().view {
+            View::Timeline(v) => v,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn appends_check_base_len_in_bytes() {
+        let mut store = timeline();
+        store.apply(&delta(1, vec![append(11, 2, "x")])).unwrap();
+        assert_eq!(view(&store).rows[&TimelinePos(11)].rev.n, 2);
+        let err = store
+            .apply(&delta(2, vec![append_rev(11, 3, 2, "y")]))
+            .unwrap_err();
+        assert_eq!(
+            err.kind,
+            DesyncKind::BaseLen {
+                id: ItemId::user("11"),
+                expected: 3,
+                got: 2
+            }
+        );
+        assert!(!store.get(H).unwrap().is_current());
+    }
+
+    #[test]
+    fn seq_gap_is_rejected_and_old_subs_are_ignored() {
+        let mut store = timeline();
+        let err = store.apply(&delta(2, vec![])).unwrap_err();
+        assert_eq!(
+            err.kind,
+            DesyncKind::SeqGap {
+                expected: 1,
+                got: 2
+            }
+        );
+        store
+            .apply(&Event::Resubscribed {
+                handle: H,
+                sub: SubId(8),
+            })
+            .unwrap();
+        // The older subscription can't take the handle back.
+        assert_eq!(
+            store.apply(&Event::Resubscribed {
+                handle: H,
+                sub: SUB
+            }),
+            Ok(Applied::Ignored)
+        );
+        assert_eq!(store.apply(&delta(1, vec![])), Ok(Applied::Ignored));
+    }
+
+    #[test]
+    fn pages_must_continue_the_window() {
+        let page = |seq, rows, older| {
+            topic(ServerMsg::PageAdded {
+                sub: SUB,
+                seq,
+                rows,
+                older,
+            })
+        };
+        // Below the next page's cursor.
+        let mut store = timeline();
+        let err = store
+            .apply(&page(1, vec![row(5, "")], Some(cursor(6))))
+            .unwrap_err();
+        assert_eq!(err.kind, DesyncKind::StalePage);
+
+        // From a cursor of another epoch.
+        let mut store = timeline();
+        let mut stale = cursor(8);
+        stale.epoch = 0;
+        let err = store
+            .apply(&page(1, vec![row(9, "")], Some(stale)))
+            .unwrap_err();
+        assert_eq!(err.kind, DesyncKind::Epoch);
+
+        // Overlapping the shown rows.
+        let mut store = timeline();
+        assert_eq!(store.begin_load_older(H), Some((SUB, cursor(10))));
+        assert_eq!(store.begin_load_older(H), None, "one page at a time");
+        let err = store
+            .apply(&page(1, vec![row(10, "")], Some(cursor(9))))
+            .unwrap_err();
+        assert_eq!(err.kind, DesyncKind::StalePage);
+
+        // Between a reset and its snapshot.
+        let mut store = timeline();
+        store.begin_load_older(H);
+        store
+            .apply(&topic(ServerMsg::Reset {
+                sub: SUB,
+                reason: chasm_protocol::ResetReason::SlowConsumer {},
+            }))
+            .unwrap();
+        let err = store
+            .apply(&page(1, vec![row(9, "")], Some(cursor(9))))
+            .unwrap_err();
+        assert_eq!(err.kind, DesyncKind::NoSnapshot);
+
+        // After the scope's start is shown.
+        let mut store = timeline();
+        let start = vec![row(7, ""), row(8, ""), row(9, "")];
+        store.apply(&page(1, start, None)).unwrap();
+        let err = store.apply(&page(2, vec![], None)).unwrap_err();
+        assert_eq!(err.kind, DesyncKind::StalePage);
+
+        // Claiming the scope's start with items missing.
+        let mut store = timeline();
+        let err = store.apply(&page(1, vec![row(9, "")], None)).unwrap_err();
+        assert_eq!(err.kind, DesyncKind::Len { len: 5, shown: 3 });
+
+        // The same item twice.
+        let mut store = timeline();
+        let mut twin = row(8, "");
+        twin.item.id = ItemId::user("9");
+        let err = store
+            .apply(&page(1, vec![twin, row(9, "")], Some(cursor(8))))
+            .unwrap_err();
+        assert_eq!(err.kind, DesyncKind::StalePage);
+        assert_eq!(view(&store).rows.len(), 2);
+
+        // A good page.
+        let mut store = timeline();
+        store.begin_load_older(H);
+        store
+            .apply(&page(1, vec![row(8, ""), row(9, "")], Some(cursor(8))))
+            .unwrap();
+        assert_eq!(view(&store).rows.len(), 4);
+        assert_eq!(view(&store).low(), TimelinePos(8));
+        // Changes to rows below the window wait for their page.
+        store
+            .apply(&delta(
+                2,
+                vec![Op::Upsert(Box::new(Row::Item(row(3, "z"))))],
+            ))
+            .unwrap();
+        assert_eq!(view(&store).rows.len(), 4);
+    }
+
+    #[test]
+    fn a_rejected_delta_changes_nothing() {
+        let mut store = timeline();
+        let before = view(&store).clone();
+        let mut newer = row(10, "b");
+        newer.rev.n = 3;
+        let ops = vec![
+            Op::Upsert(Box::new(Row::Item(newer))),
+            Op::Remove(Key::Item {
+                id: ItemId::user("11"),
+            }),
+            Op::Upsert(Box::new(Row::Item(row(12, "c")))),
+            Op::Len { len: 6 },
+            append(12, 1, "x"),
+            append_rev(12, 3, 7, "y"),
+        ];
+        let err = store.apply(&delta(1, ops)).unwrap_err();
+        assert!(matches!(err.kind, DesyncKind::BaseLen { .. }));
+        assert_eq!(err.sub, SUB);
+        assert_eq!(view(&store), &before);
+    }
+
+    #[test]
+    fn rows_must_fit_the_scope_and_advance() {
+        let upsert = |row: TimelineRow| delta(1, vec![Op::Upsert(Box::new(Row::Item(row)))]);
+        let mut store = timeline();
+        let mut agent = row(12, "");
+        agent.item.scope = ScopeId::Agent {
+            task: chasm_model::TaskId("t1".into()),
+        };
+        let err = store.apply(&upsert(agent)).unwrap_err();
+        assert_eq!(err.kind, DesyncKind::WrongShape);
+
+        let mut store = timeline();
+        let err = store.apply(&upsert(row(11, "old"))).unwrap_err();
+        assert_eq!(err.kind, DesyncKind::StaleRev(ItemId::user("11")));
+
+        let mut store = timeline();
+        let mut done = row(11, "é");
+        done.rev.n = 2;
+        done.item.status = ItemStatus::Complete;
+        store.apply(&upsert(done)).unwrap();
+        let err = store
+            .apply(&delta(2, vec![append_rev(11, 3, 2, "x")]))
+            .unwrap_err();
+        assert_eq!(err.kind, DesyncKind::AppendTarget(ItemId::user("11")));
+
+        // A shown row reported below the window has moved.
+        let mut store = timeline();
+        let mut moved = row(3, "");
+        moved.item.id = ItemId::user("10");
+        moved.rev.n = 2;
+        let err = store.apply(&upsert(moved)).unwrap_err();
+        assert_eq!(err.kind, DesyncKind::PosMoved(ItemId::user("10")));
+    }
+
+    #[test]
+    fn views_stop_being_current_with_the_connection() {
+        let mut store = timeline();
+        assert!(store.get(H).unwrap().is_current());
+        store.apply(&Event::State(ConnState::Disconnected)).unwrap();
+        assert!(!store.get(H).unwrap().is_current());
+        assert_eq!(store.begin_load_older(H), None);
+        assert_eq!(view(&store).rows.len(), 2, "the last state stays shown");
+    }
+
+    #[test]
+    fn rows_from_another_epoch_are_rejected() {
+        let mut store = timeline();
+        let mut stale = row(12, "");
+        stale.rev.epoch = 0;
+        let err = store
+            .apply(&delta(1, vec![Op::Upsert(Box::new(Row::Item(stale)))]))
+            .unwrap_err();
+        assert_eq!(err.kind, DesyncKind::Epoch);
+    }
+}

@@ -1891,7 +1891,6 @@ dependencies = [
  "chasm-core",
  "chasm-daemon",
  "chasm-run",
- "libc",
  "tempfile",
 ]
 
@@ -1942,6 +1941,18 @@ dependencies = [
  "libc",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "chasm-client"
+version = "0.1.0"
+dependencies = [
+ "chasm-core",
+ "chasm-model",
+ "chasm-protocol",
+ "serde_json",
+ "tempfile",
+ "ulid",
 ]
 
 [[package]]

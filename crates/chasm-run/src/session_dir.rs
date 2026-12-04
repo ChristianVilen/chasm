@@ -52,7 +52,7 @@ pub const SPOOL_BROKEN: &str = "spool_broken.json";
 
 /// Environment variable the shim sets in the child to [`Intent::run_token`],
 /// so leftover descendants of the run can be found after the child is gone.
-pub const RUN_TOKEN_ENV: &str = "CHASM_RUN_ID";
+pub use chasm_core::daemon::RUN_TOKEN_ENV;
 
 /// What the shim runs. chasmd writes it before starting the shim.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

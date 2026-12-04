@@ -1,0 +1,45 @@
+//! The client side of the chasmd socket protocol ([`chasm_protocol`]), for
+//! the app and tools. No GPUI.
+//!
+//! - [`ClientCore`] is the connection state machine without I/O: `Hello`,
+//!   resubscribing every topic on each connection, pending actions resent
+//!   by ID until acknowledged.
+//! - [`Client`] drives it over chasmd's socket on a background thread,
+//!   reconnecting with backoff and starting chasmd when its lock is free.
+//! - [`Store`] keeps the subscribed topics' views from the client's events,
+//!   checking `seq`, `base_len` and pages; a [`Desync`] means resubscribe.
+//!
+//! A consumer loop:
+//!
+//! ```no_run
+//! # use chasm_client::*;
+//! # fn demo(client: Client, events: Events) {
+//! let mut store = Store::new();
+//! let topic = chasm_protocol::Topic::Index {};
+//! let handle = client.subscribe(topic.clone());
+//! store.track(handle, topic);
+//! while let Some(event) = events.recv() {
+//!     if let Err(desync) = store.apply(&event) {
+//!         client.resync(desync.handle, desync.sub);
+//!     }
+//! }
+//! # }
+//! ```
+
+mod conn;
+mod core;
+mod store;
+
+pub use conn::{
+    BACKOFF_MAX, BACKOFF_MIN, CRASH_LIMIT, CRASH_WINDOW, ChannelConnector, Client, Connector,
+    EVENT_CAPACITY, Events,
+};
+pub use core::{ClientCore, Config, ConnState, Effects, Event, Incompatible, TopicHandle};
+pub use store::{Applied, Desync, DesyncKind, Store, TimelineView, TopicState, View};
+
+use chasm_model::ActionId;
+
+/// A fresh action ID.
+pub fn new_action_id() -> ActionId {
+    ActionId(ulid::Ulid::generate())
+}

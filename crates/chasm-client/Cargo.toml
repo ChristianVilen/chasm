@@ -1,0 +1,18 @@
+[package]
+name = "chasm-client"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The app's side of the chasmd socket, without GPUI: synchronous threads and
+# std channels, like chasmd.
+[dependencies]
+chasm-core = { path = "../chasm-core" }
+chasm-model = { path = "../chasm-model" }
+chasm-protocol = { path = "../chasm-protocol" }
+ulid = { version = "3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
