@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use chasm_core::channel::ChannelPaths;
 use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent,
-    OUT, OUT_IDX, SessionLock,
+    OUT, OUT_IDX, SPOOL_BROKEN, SessionLock, SpoolBroken,
 };
 use chasm_run::{RUNS_DIR, SESSIONS_DIR, procs};
 use chasm_shim_protocol::{
@@ -243,6 +243,7 @@ fn status(session: &str, run: &str, state: RunState) -> RunStatus {
         title: None,
         cwd: None,
         fg: None,
+        spool_broken_at: None,
     }
 }
 
@@ -384,6 +385,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
     let attached = RunStatus {
         kind: Some(kind),
         build_id: Some(build_id),
+        spool_broken_at: read_spool_broken(dir).map_err(Fatal)?,
         ..status(session, run, RunState::Attached { child_pid })
     };
     let mut send = Vec::new();
@@ -555,19 +557,23 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
             (ended, pending)
         };
         if let (Some(end), true) = (ended, pending.is_empty()) {
-            return Ok(status(session, run, end.into()));
+            let spool_broken_at =
+                seal::spool_broken_at(&shared.db(), session, run).map_err(|e| e.to_string())?;
+            return Ok(RunStatus {
+                spool_broken_at,
+                ..status(session, run, end.into())
+            });
         }
         let in_log =
             session_dir::recover_log::<InRecord>(&dir.join(IN_LOG), lock).map_err(err(IN_LOG))?;
         let mut signaled = Vec::new();
+        let exit: Option<ExitInfo> = session_dir::read_json(dir, EXIT).map_err(err(EXIT))?;
         let end = match ended {
             Some(end) => end,
             None => {
                 let child: Option<ChildInfo> =
                     session_dir::read_json(dir, CHILD).map_err(err(CHILD))?;
-                let exit: Option<ExitInfo> =
-                    session_dir::read_json(dir, EXIT).map_err(err(EXIT))?;
-                match (child, exit) {
+                match (child, &exit) {
                     (None, _) => {
                         abandon(dir)?;
                         signaled = terminate_unrecorded(dir);
@@ -586,6 +592,10 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
                 }
             }
         };
+        let spool_broken_at = match exit.and_then(|e| e.spool_broken_at) {
+            Some(offset) => Some(offset),
+            None => read_spool_broken(dir)?,
+        };
         let liveness = match end {
             End::SpawnFailed => Run::NeverStarted,
             _ => Run::Dead,
@@ -593,15 +603,23 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
         let out = read_or_empty(&dir.join(OUT)).map_err(err(OUT))?;
         reconcile_dead(shared, session, run, &fold(&out, &in_log.records), liveness)?;
         if ended.is_none() {
-            seal::record_end(&shared.db(), session, run, end, now_ms())
+            seal::record_end(&shared.db(), session, run, end, spool_broken_at, now_ms())
                 .map_err(|e| format!("cannot record the run's end: {e}"))?;
         }
         Ok(RunStatus {
             signaled,
+            spool_broken_at,
             ..status(session, run, end.into())
         })
     })();
     shared.set_run(result.unwrap_or_else(|e| blocked(session, run, e)));
+}
+
+/// Where the run's spool broke, from its [`SPOOL_BROKEN`] marker.
+fn read_spool_broken(dir: &Path) -> Result<Option<u64>, String> {
+    session_dir::read_json::<SpoolBroken>(dir, SPOOL_BROKEN)
+        .map(|b| b.map(|b| b.out_offset))
+        .map_err(|e| format!("cannot read {SPOOL_BROKEN}: {e}"))
 }
 
 impl From<End> for RunState {

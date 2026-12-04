@@ -385,6 +385,7 @@ fn dead_run_rows_are_settled_from_in_log() {
         status: Some(0),
         signal: None,
         final_offset: 0,
+        spool_broken_at: None,
     };
     session_dir::write_json_atomic(&dir, EXIT, &exit).unwrap();
     let row = |p: &str| env.enqueue("s1", &env.run("r1"), p, &user_line(p));
@@ -397,6 +398,7 @@ fn dead_run_rows_are_settled_from_in_log() {
         "s3",
         &env.run("r-failed"),
         seal::End::SpawnFailed,
+        None,
         0,
     )
     .unwrap();
@@ -793,4 +795,47 @@ fn unreadable_runs_directory_keeps_the_gate_closed() {
     assert_eq!(status.phase, Phase::Recovering);
     assert!(!status.scheduler_enabled);
     assert_eq!(status.blockers, blockers);
+}
+
+// A run whose spool broke is recorded with the gap, from exit.json or, if
+// its shim died before writing that, from the marker.
+#[test]
+fn broken_spool_is_recorded_with_the_run() {
+    let env = Env::new();
+    let child = |run: &str| ChildInfo {
+        pid: 1,
+        pgid: 1,
+        boot_uuid: String::new(),
+        start_us: 0,
+        run_id: run.to_owned(),
+        run_token: String::new(),
+    };
+    let (exited, crashed) = (env.run("exited"), env.run("crashed"));
+    let dir = fabricated(&env, &exited, child(&exited));
+    let exit = ExitInfo {
+        status: Some(0),
+        signal: None,
+        final_offset: 10,
+        spool_broken_at: Some(10),
+    };
+    session_dir::write_json_atomic(&dir, EXIT, &exit).unwrap();
+    let dir = fabricated(&env, &crashed, child(&crashed));
+    let marker = session_dir::SpoolBroken {
+        out_offset: 3,
+        error: "File too large".into(),
+    };
+    session_dir::write_json_atomic(&dir, session_dir::SPOOL_BROKEN, &marker).unwrap();
+
+    for _ in 0..2 {
+        let status = env.daemon().status();
+        assert_eq!(run_state(&status, &exited).spool_broken_at, Some(10));
+        let crashed = run_state(&status, &crashed);
+        assert!(
+            matches!(crashed.state, RunState::Interrupted { .. }),
+            "{crashed:?}"
+        );
+        assert_eq!(crashed.spool_broken_at, Some(3));
+        // A broken spool is reported, not a blocker.
+        assert!(status.scheduler_enabled, "{:?}", status.blockers);
+    }
 }

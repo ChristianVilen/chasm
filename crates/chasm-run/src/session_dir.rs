@@ -45,6 +45,9 @@ pub const ERR: &str = "err.bin";
 pub const OUT_IDX: &str = "out.idx";
 pub const IN_LOG: &str = "in.log";
 pub const SHIM_LOG: &str = "shim.log";
+/// [`SpoolBroken`], written once `out.bin` or `out.idx` stops taking the
+/// child's stdout.
+pub const SPOOL_BROKEN: &str = "spool_broken.json";
 
 /// Environment variable the shim sets in the child to [`Intent::run_token`],
 /// so leftover descendants of the run can be found after the child is gone.
@@ -110,6 +113,20 @@ pub struct ExitInfo {
     /// Length of `out.bin`: the end of the child's stdout. For a PTY, the
     /// number of bytes read from it.
     pub final_offset: u64,
+    /// The `out.bin` offset after which the child's stdout was dropped,
+    /// because the spool stopped taking writes; `None` if all of it was
+    /// spooled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spool_broken_at: Option<u64>,
+}
+
+/// The agent spool stopped taking the child's stdout: `out.bin` ends at
+/// `out_offset` and later output was dropped. Written as soon as the shim
+/// can, so a run whose shim dies afterwards is still known to have a gap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpoolBroken {
+    pub out_offset: u64,
+    pub error: String,
 }
 
 /// One complete stdout line in `out.bin`. The shim syncs `out.bin` before
@@ -494,6 +511,7 @@ mod tests {
             status: Some(0),
             signal: None,
             final_offset: 9,
+            spool_broken_at: None,
         };
         assert_eq!(read_json::<ExitInfo>(tmp.path(), EXIT).unwrap(), None);
         write_json_atomic(tmp.path(), EXIT, &info).unwrap();

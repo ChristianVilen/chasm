@@ -48,13 +48,13 @@ use crate::common::{
 use chasm_run::procs;
 use chasm_run::session_dir::{
     self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
-    OUT_IDX, RUN_ID_ENV,
+    OUT_IDX, RUN_ID_ENV, SPOOL_BROKEN, SpoolBroken,
 };
 
 const CHUNK: usize = 64 * 1024;
-/// Stdout lines starting with this are `result` frames, which end a turn.
-/// Claude writes `type` first in every frame.
-const RESULT_PREFIX: &[u8] = br#"{"type":"result""#;
+/// A stdout line containing this is taken for a `result` frame, which ends
+/// a turn and calls for a sync. A nested match only costs an extra sync.
+const RESULT_KEY: &[u8] = br#""type":"result""#;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Runs the shim for the session in `dir` until its child has exited and
@@ -211,10 +211,11 @@ impl SpoolFiles {
                 idx,
                 out_end: 0,
                 idx_len: 0,
-                line_head: Vec::with_capacity(RESULT_PREFIX.len()),
+                result: ResultScan::default(),
                 obs_seq: 0,
                 dirty: false,
-                broken: false,
+                broken: None,
+                broken_recorded: false,
                 closed: false,
             },
             in_log: InLog {
@@ -254,14 +255,17 @@ struct Spool {
     idx: File,
     out_end: u64,
     idx_len: u64,
-    /// The first bytes of the stdout line in progress, to spot `result`.
-    line_head: Vec<u8>,
+    /// Whether the stdout line in progress is a `result`.
+    result: ResultScan,
     /// Last observation number handed out, shared by `out.idx` and `in.log`.
     obs_seq: u64,
     dirty: bool,
     /// `out.bin` or `out.idx` failed to take a write. Later stdout is read
-    /// and dropped, so the child never blocks on a full pipe.
-    broken: bool,
+    /// and dropped, so the child never blocks on a full pipe, and writes
+    /// are refused: the sender couldn't see their effect.
+    broken: Option<SpoolBroken>,
+    /// `broken` is in [`SPOOL_BROKEN`].
+    broken_recorded: bool,
     /// Set at shutdown; output read after it is dropped.
     closed: bool,
 }
@@ -276,18 +280,20 @@ impl Spool {
     /// whether a `result` line completed, which calls for a sync. On a
     /// failed write, cuts both files back to their last complete state.
     fn append_out(&mut self, bytes: &[u8]) -> bool {
-        if self.broken {
+        if self.broken.is_some() {
             return false;
         }
         let (wall_ms, mono_ns) = (now_us() / 1000, mono_ns());
         let mut idx = Vec::new();
         let mut result = false;
-        let mut line_head = std::mem::take(&mut self.line_head);
+        let mut scan = self.result.clone();
         let mut obs_seq = self.obs_seq;
+        let mut line_start = 0;
         for (i, &b) in bytes.iter().enumerate() {
             if b == b'\n' {
-                result |= line_head == RESULT_PREFIX;
-                line_head.clear();
+                scan.feed(&bytes[line_start..i]);
+                result |= scan.end_line();
+                line_start = i + 1;
                 obs_seq += 1;
                 let record = IdxRecord {
                     out_offset: self.out_end + i as u64 + 1,
@@ -296,10 +302,9 @@ impl Spool {
                     obs_seq,
                 };
                 idx.extend(encode_msg(&record).expect("index records encode"));
-            } else if line_head.len() < RESULT_PREFIX.len() {
-                line_head.push(b);
             }
         }
+        scan.feed(&bytes[line_start..]);
         let written = self
             .out
             .write_all(bytes)
@@ -308,10 +313,13 @@ impl Spool {
             log!("cannot append stdout, dropping further output: {e}");
             let _ = self.out.set_len(self.out_end);
             let _ = self.idx.set_len(self.idx_len);
-            self.broken = true;
+            self.broken = Some(SpoolBroken {
+                out_offset: self.out_end,
+                error: e.to_string(),
+            });
             return false;
         }
-        self.line_head = line_head;
+        self.result = scan;
         self.obs_seq = obs_seq;
         self.out_end += bytes.len() as u64;
         self.idx_len += idx.len() as u64;
@@ -324,6 +332,33 @@ impl Spool {
             log!("cannot append to {ERR}: {e}");
         }
         self.dirty = true;
+    }
+}
+
+/// Finds [`RESULT_KEY`] in a line fed in pieces.
+#[derive(Clone, Default)]
+struct ResultScan {
+    /// The line's last bytes, too few to hold the key, which may start it.
+    tail: Vec<u8>,
+    found: bool,
+}
+
+impl ResultScan {
+    fn feed(&mut self, bytes: &[u8]) {
+        if self.found || bytes.is_empty() {
+            return;
+        }
+        let keep = RESULT_KEY.len() - 1;
+        let mut window = std::mem::take(&mut self.tail);
+        window.extend_from_slice(bytes);
+        self.found = window.windows(RESULT_KEY.len()).any(|w| w == RESULT_KEY);
+        self.tail = window[window.len().saturating_sub(keep)..].to_vec();
+    }
+
+    /// Whether the line just ended had the key; starts the next line.
+    fn end_line(&mut self) -> bool {
+        self.tail.clear();
+        std::mem::take(&mut self.found)
     }
 }
 
@@ -432,6 +467,7 @@ impl Shim {
                     if result {
                         self.sync_spool();
                     }
+                    self.record_broken();
                     self.state().out_end = end;
                     self.changed.notify_all();
                 }
@@ -451,6 +487,23 @@ impl Shim {
             if dirty {
                 self.sync_spool();
             }
+            self.record_broken();
+        }
+    }
+
+    /// Writes [`SPOOL_BROKEN`] if the spool broke and it isn't written yet.
+    /// Retried by the flusher until it succeeds.
+    fn record_broken(&self) {
+        let broken = {
+            let spool = self.spool.lock().unwrap();
+            match &spool.broken {
+                Some(broken) if !spool.broken_recorded => broken.clone(),
+                _ => return,
+            }
+        };
+        match session_dir::write_json_atomic(&self.dir, SPOOL_BROKEN, &broken) {
+            Ok(()) => self.spool.lock().unwrap().broken_recorded = true,
+            Err(e) => log!("cannot write {SPOOL_BROKEN}: {e}"),
         }
     }
 
@@ -574,6 +627,10 @@ impl Shim {
     fn accept_write(&self, log: &mut InLog, epoch: u64, req_id: u128, bytes: Vec<u8>) -> Event {
         let (out_offset, obs_seq) = {
             let mut spool = self.spool.lock().unwrap();
+            if let Some(broken) = &spool.broken {
+                let detail = format!("the output spool is broken: {}", broken.error);
+                return refused(Refusal::Unavailable, Some(req_id), detail);
+            }
             (spool.out_end, spool.next_obs())
         };
         let record = InRecord::Accepted {
@@ -729,16 +786,18 @@ impl Shim {
                 break;
             }
         }
-        let final_offset = {
+        let (final_offset, spool_broken_at) = {
             let mut spool = self.spool.lock().unwrap();
             spool.closed = true;
-            spool.out_end
+            (spool.out_end, spool.broken.as_ref().map(|b| b.out_offset))
         };
         self.sync_spool();
+        self.record_broken();
         let exit = ExitInfo {
             status: status.code(),
             signal: status.signal(),
             final_offset,
+            spool_broken_at,
         };
         session_dir::write_json_atomic(&self.dir, EXIT, &exit)
             .map_err(|e| format!("cannot write {EXIT}: {e}"))?;
@@ -840,4 +899,45 @@ fn mono_ns() -> u64 {
     // SAFETY: `ts` is a valid timespec.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(chunks: &[&[u8]]) -> Vec<bool> {
+        let mut scan = ResultScan::default();
+        let mut found = Vec::new();
+        for chunk in chunks {
+            let mut start = 0;
+            for (i, &b) in chunk.iter().enumerate() {
+                if b == b'\n' {
+                    scan.feed(&chunk[start..i]);
+                    found.push(scan.end_line());
+                    start = i + 1;
+                }
+            }
+            scan.feed(&chunk[start..]);
+        }
+        found
+    }
+
+    #[test]
+    fn result_lines_are_found_in_any_key_order_and_split() {
+        let result = br#"{"session_id":"s","type":"result","subtype":"success"}"#;
+        let mut stream = result.to_vec();
+        stream.extend_from_slice(b"\n");
+        stream.extend_from_slice(br#"{"type":"assistant","text":"type result"}"#);
+        stream.extend_from_slice(b"\n");
+        stream.extend_from_slice(br#"{"type":"result"}"#);
+        stream.extend_from_slice(b"\n");
+        for cut in 0..stream.len() {
+            let (a, b) = stream.split_at(cut);
+            assert_eq!(lines(&[a, b]), [true, false, true], "cut at {cut}");
+        }
+        let bytes: Vec<&[u8]> = stream.chunks(1).collect();
+        assert_eq!(lines(&bytes), [true, false, true]);
+        // The key doesn't carry over from one line to the next.
+        assert_eq!(lines(&[b"\"type\":\"\n", b"result\"\n"]), [false, false]);
+    }
 }

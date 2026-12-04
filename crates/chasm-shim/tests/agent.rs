@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,7 +16,7 @@ use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_run::procs;
 use chasm_run::session_dir::{
     self, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT_IDX,
-    SHIM_LOG, SessionLock,
+    SHIM_LOG, SPOOL_BROKEN, SessionLock, SpoolBroken,
 };
 use chasm_shim_protocol::{
     Event, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, read_msg, write_msg,
@@ -39,6 +40,12 @@ struct Session {
 
 impl Session {
     fn start(argv: Vec<String>, env: BTreeMap<String, String>) -> Self {
+        Self::start_limited(argv, env, None)
+    }
+
+    /// Starts the shim with `RLIMIT_FSIZE` at `fsize` bytes, if given, and
+    /// `SIGXFSZ` ignored, so writes past it fail with `EFBIG`.
+    fn start_limited(argv: Vec<String>, env: BTreeMap<String, String>, fsize: Option<u64>) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let channel = format!("test-shim-{}-{n}", std::process::id());
@@ -65,14 +72,30 @@ impl Session {
             unsafe { libc::geteuid() },
         );
         let socket = paths.shim_socket_path(SESSION_ID, &run_id).unwrap();
-        let shim = Command::new(env!("CARGO_BIN_EXE_chasm-shim"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_chasm-shim"));
+        command
             .arg("--agent")
             .arg(&dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(File::create(tmp.path().join("shim.stderr")).unwrap())
-            .spawn()
-            .unwrap();
+            .stderr(File::create(tmp.path().join("shim.stderr")).unwrap());
+        if let Some(fsize) = fsize {
+            // SAFETY: setrlimit and signal are async-signal-safe.
+            unsafe {
+                command.pre_exec(move || {
+                    let limit = libc::rlimit {
+                        rlim_cur: fsize,
+                        rlim_max: fsize,
+                    };
+                    libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                    if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let shim = command.spawn().unwrap();
         let mut session = Self {
             tmp,
             _fake: None,
@@ -645,4 +668,60 @@ exec /bin/sleep 600"#;
     assert_eq!(exit.signal, Some(libc::SIGTERM));
     wait_until("leftovers to end", || !alive(leftover) && !alive(groupmate));
     assert!(s.stderr().contains("leftover"), "{}", s.stderr());
+}
+
+// Once out.bin stops taking stdout, writes are refused, since the sender
+// couldn't see their effect, and the gap is recorded durably.
+#[test]
+fn broken_spool_refuses_writes_and_records_the_gap() {
+    const LIMIT: u64 = 64 << 10;
+    let fake = tempfile::tempdir().unwrap();
+    fs::write(fake.path().join("script-0"), "### big 200000\n### hang\n").unwrap();
+    let env = BTreeMap::from([(
+        "FAKE_CLAUDE_DIR".to_owned(),
+        fake.path().to_str().unwrap().to_owned(),
+    )]);
+    let argv = vec![scenario::fake_claude().to_str().unwrap().into()];
+    let mut s = Session::start_limited(argv, env, Some(LIMIT));
+    let deadline = Instant::now() + TIMEOUT;
+    let broken = loop {
+        if let Some(broken) = session_dir::read_json::<SpoolBroken>(&s.dir(), SPOOL_BROKEN).unwrap()
+        {
+            break broken;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no {SPOOL_BROKEN}: out {} bytes, files {:?}: {}",
+            s.out().len(),
+            fs::read_dir(s.dir())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect::<Vec<_>>(),
+            s.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(broken.out_offset <= LIMIT, "{broken:?}");
+    assert_eq!(s.out().len() as u64, broken.out_offset);
+
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    c.write(1, "{}\n");
+    assert!(
+        matches!(
+            c.next(),
+            Some(Event::Refused {
+                reason: Refusal::Unavailable,
+                req_id: Some(1),
+                ..
+            })
+        ),
+        "the write is refused"
+    );
+    let log = session_dir::scan_log::<InRecord>(&s.dir().join(IN_LOG)).unwrap();
+    assert!(log.records.is_empty(), "{:?}", log.records);
+
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(s.child().pid, libc::SIGKILL) };
+    let exit = s.wait_exit();
+    assert_eq!(exit.spool_broken_at, Some(broken.out_offset));
 }

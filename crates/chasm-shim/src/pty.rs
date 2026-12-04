@@ -648,6 +648,7 @@ impl Shim {
             status: status.code(),
             signal: status.signal(),
             final_offset: self.state().out_end,
+            spool_broken_at: None,
         };
         session_dir::write_json_atomic(&self.dir, EXIT, &exit)
             .map_err(|e| format!("cannot write {EXIT}: {e}"))?;

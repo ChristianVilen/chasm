@@ -10,7 +10,10 @@ use rusqlite::{Connection, TransactionBehavior};
 
 pub const DB_FILE: &str = "chasm.sqlite";
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_outbox.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_outbox.sql"),
+    include_str!("../migrations/0002_spool_gap.sql"),
+];
 
 #[derive(Debug)]
 pub enum DbError {

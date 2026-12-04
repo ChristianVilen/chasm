@@ -34,13 +34,15 @@ impl End {
     }
 }
 
-/// Records that a run ended. A run's first record stands; recording it
-/// again changes nothing.
+/// Records that a run ended, and the `out.bin` offset after which its
+/// stdout was dropped if its spool broke. A run's first record stands;
+/// recording it again changes nothing.
 pub fn record_end(
     conn: &Connection,
     session_id: &str,
     run_id: &str,
     end: End,
+    spool_broken_at: Option<u64>,
     now_ms: i64,
 ) -> rusqlite::Result<()> {
     let (status, signal) = match end {
@@ -49,10 +51,33 @@ pub fn record_end(
     };
     conn.execute(
         "INSERT OR IGNORE INTO runs (session_id, run_id, end_reason, exit_status, exit_signal, \
-         ended_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![session_id, run_id, end.reason(), status, signal, now_ms],
+         spool_broken_at, ended_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            session_id,
+            run_id,
+            end.reason(),
+            status,
+            signal,
+            spool_broken_at.map(|o| o as i64),
+            now_ms
+        ],
     )?;
     Ok(())
+}
+
+/// The recorded `spool_broken_at` of an ended run.
+pub fn spool_broken_at(
+    conn: &Connection,
+    session_id: &str,
+    run_id: &str,
+) -> rusqlite::Result<Option<u64>> {
+    conn.query_row(
+        "SELECT spool_broken_at FROM runs WHERE session_id = ?1 AND run_id = ?2",
+        [session_id, run_id],
+        |r| r.get::<_, Option<i64>>(0),
+    )
+    .optional()
+    .map(|o| o.flatten().map(|o| o as u64))
 }
 
 /// How a run ended, if recorded.
@@ -97,9 +122,10 @@ mod tests {
             status: Some(0),
             signal: None,
         };
-        record_end(&conn, "s", "r", exited, 1).unwrap();
-        record_end(&conn, "s", "r", End::SpawnFailed, 2).unwrap();
+        record_end(&conn, "s", "r", exited, Some(7), 1).unwrap();
+        record_end(&conn, "s", "r", End::SpawnFailed, None, 2).unwrap();
         assert_eq!(ended(&conn, "s", "r").unwrap(), Some(exited));
+        assert_eq!(spool_broken_at(&conn, "s", "r").unwrap(), Some(7));
         assert_eq!(ended(&conn, "t", "r").unwrap(), None);
         for end in [
             End::SpawnFailed,
@@ -107,8 +133,9 @@ mod tests {
             End::Interrupted(InterruptReason::HostRestart),
         ] {
             let run = format!("{end:?}");
-            record_end(&conn, "s", &run, end, 1).unwrap();
+            record_end(&conn, "s", &run, end, None, 1).unwrap();
             assert_eq!(ended(&conn, "s", &run).unwrap(), Some(end));
+            assert_eq!(spool_broken_at(&conn, "s", &run).unwrap(), None);
         }
     }
 }

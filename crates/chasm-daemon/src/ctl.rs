@@ -81,6 +81,10 @@ pub struct RunStatus {
     pub cwd: Option<String>,
     #[serde(default)]
     pub fg: Option<String>,
+    /// The `out.bin` offset after which the shim dropped the child's
+    /// stdout because its spool broke: the spool is not the whole run.
+    #[serde(default)]
+    pub spool_broken_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +165,9 @@ impl Status {
                 if let Some(value) = value {
                     let _ = write!(out, " {key}={value:?}");
                 }
+            }
+            if let Some(offset) = run.spool_broken_at {
+                let _ = write!(out, " spool_broken_at={offset}");
             }
             if !run.signaled.is_empty() {
                 let _ = write!(out, " signaled={:?}", run.signaled);
