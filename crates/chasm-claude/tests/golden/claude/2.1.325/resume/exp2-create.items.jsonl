@@ -1,0 +1,4 @@
+{"at_ms":1890,"body":{"UserMessage":{"text":"Remember the word PELICAN. Reply with exactly: OK"}},"id":"user:1da163a9-8db4-4053-aafc-de0d96cfb99d","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
+{"at_ms":2983,"body":{"AssistantText":{"text":"OK"}},"id":"msg:msg_011ChgzC7nSd7YG7nENGksQi:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
+{"at_ms":8509,"body":{"Notice":{"notice":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}},"id":"notice:1:life:0","scope":{"Main":{}},"status":"Complete"}
+{"live":{"last_turn":{"n":1,"run":1},"open_requests":[],"provider_session":"0cce5883-5211-457c-8845-d9b192dfa640","rate_limit":{"resets_at_ms":1796410800000,"status":"allowed_warning"},"run":{"Ended":{"outcome":{"Exited":{"status":0}},"run":1}},"tasks":[],"turn":{"Idle":{}},"usage":{"cache_creation_tokens":4677,"cache_read_tokens":12934,"context_window":1000000,"cost_usd":0.00106694,"input_tokens":2,"output_tokens":4}}}

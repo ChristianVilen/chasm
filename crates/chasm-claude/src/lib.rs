@@ -1,0 +1,68 @@
+//! Claude Code's `--output-format stream-json` stdout as chasm-model
+//! [`CanonicalEvent`](chasm_model::CanonicalEvent)s.
+//!
+//! [`Mapper`] decodes one run's stdout a line at a time, keyed by each line's
+//! offset in `out.bin`, and is pure: the same lines give the same events and
+//! item IDs however the bytes arrived. [`LineSplitter`] cuts raw bytes into
+//! those lines.
+//!
+//! # Frames
+//!
+//! - The first line starts the run (`RunStarted`). A frame naming a provider
+//!   session the run hasn't reported (`system/init`'s) starts it again with
+//!   that session. `system/init` repeats at every turn; the mapper only
+//!   notes its model.
+//! - `command_lifecycle` `started` starts a prompt's turn, and the prompt's
+//!   echo (a user frame with `isReplay`) becomes a `UserMessage` item keyed
+//!   by its `uuid`. An echo with no lifecycle frame starts the turn itself;
+//!   an echo repeated is dropped. Slash command output, synthetic and meta
+//!   messages and the interrupt sentinel (`[Request interrupted by user…]`)
+//!   give nothing: the turn's result reports the interrupt.
+//! - `stream_event` content blocks start items and stream text, thinking
+//!   and tool input deltas. Final `assistant` frames complete them, or
+//!   complete items that never streamed with the frame's time. Block
+//!   indexes count over all final frames of a message. A final frame
+//!   marked `aborted` completes its items interrupted.
+//! - `tool_use` blocks become tool calls, except `Agent`/`Task` (subagent),
+//!   `TodoWrite` (todo list) and `ExitPlanMode` (plan). Frames with a
+//!   `parent_tool_use_id` belong to that subagent's scope and never start a
+//!   turn.
+//! - `tool_result` blocks become `ItemResult`s, interrupted when
+//!   `tool_result_meta` says the user stopped the call.
+//! - `task_started`, `task_updated` and `task_notification` track
+//!   background and subagent tasks. Main output after a task completes,
+//!   with no turn open, starts a turn caused by that task; other main
+//!   output with no turn open starts a `Resume` turn.
+//! - `result` reports the turn's usage, unless it made no model call, and
+//!   ends the turn: completed, interrupted (`terminal_reason` `aborted_*`)
+//!   or failed.
+//! - `compact_boundary` is `Compacted`; `rate_limit_event` is `RateLimit`.
+//! - Transient frames (`status`, hooks, progress, responses to chasm's own
+//!   control requests) give nothing.
+//! - Any other frame, or one with a content block the mapper doesn't know,
+//!   is kept as `Raw`, and so is output that isn't JSON.
+//!
+//! Notices, request items and the cleanup when a run ends (open tool calls,
+//! running tasks, unanswered requests) are the reducer's, from these
+//! events.
+//!
+//! # Control requests
+//!
+//! Claude Code's `control_request` subtypes handled:
+//!
+//! - `can_use_tool`: `AskUserQuestion` becomes `Request::Question`, any
+//!   other tool `Request::Approval`. The answer chasm writes is echoed on
+//!   stdout as a `control_response`, which resolves it as approved,
+//!   answered or denied.
+//!
+//! Every other subtype opens a `Request::Unsupported` carrying the frame,
+//! for the session to refuse. `control_cancel_request` resolves an open
+//! request as cancelled.
+
+mod lines;
+mod mapper;
+mod tools;
+
+pub use lines::LineSplitter;
+pub use mapper::Mapper;
+pub use tools::PREVIEW_MAX;

@@ -1,0 +1,251 @@
+//! What Claude Code's tools mean to the transcript.
+
+use chasm_model::{
+    ItemBody, ItemKind, Question, QuestionOption, Todo, TodoStatus, ToolKind, ToolOutcome,
+    ToolResult,
+};
+use serde_json::Value;
+
+/// The longest tool output preview kept in an item, in bytes. Longer output
+/// is cut on a character boundary and referenced by spool position.
+pub const PREVIEW_MAX: usize = 4096;
+
+/// What `tool_use` block `name` with `input` becomes: a subagent (`Agent`,
+/// or `Task` before Claude Code renamed it), a todo list (`TodoWrite`), a
+/// plan (`ExitPlanMode`), or a plain tool call.
+pub fn body(name: &str, input: &Value) -> ItemBody {
+    let text = |key: &str| input[key].as_str().map(str::to_owned);
+    match name {
+        "Agent" | "Task" => ItemBody::Subagent {
+            task: None,
+            description: text("description").unwrap_or_default(),
+            prompt: text("prompt").unwrap_or_default(),
+            result: None,
+        },
+        "TodoWrite" if let Some(todos) = todos(input) => ItemBody::TodoList { todos },
+        "ExitPlanMode" if let Some(markdown) = text("plan") => ItemBody::Plan { markdown },
+        _ => ItemBody::ToolCall {
+            tool: tool_kind(name),
+            name: name.to_owned(),
+            input: input.clone(),
+            result: None,
+        },
+    }
+}
+
+/// The kind of item a streamed `tool_use` block will be, before its input
+/// is known. Must agree with [`body`] for well-formed input.
+pub fn kind(name: &str) -> ItemKind {
+    match name {
+        "Agent" | "Task" => ItemKind::Subagent {},
+        "TodoWrite" => ItemKind::TodoList {},
+        "ExitPlanMode" => ItemKind::Plan {},
+        _ => ItemKind::ToolCall {
+            tool: tool_kind(name),
+        },
+    }
+}
+
+fn tool_kind(name: &str) -> ToolKind {
+    match name {
+        "Bash" => ToolKind::Bash,
+        "Read" => ToolKind::Read,
+        "Edit" | "MultiEdit" | "NotebookEdit" => ToolKind::Edit,
+        "Write" => ToolKind::Write,
+        "Glob" => ToolKind::Glob,
+        "Grep" => ToolKind::Grep,
+        "WebFetch" => ToolKind::WebFetch,
+        "WebSearch" => ToolKind::WebSearch,
+        name if name.starts_with("mcp__") => ToolKind::Mcp,
+        _ => ToolKind::Other,
+    }
+}
+
+/// `TodoWrite`'s `todos`, or `None` if they aren't the shape it takes.
+fn todos(input: &Value) -> Option<Vec<Todo>> {
+    input["todos"]
+        .as_array()?
+        .iter()
+        .map(|todo| {
+            let status = match todo["status"].as_str()? {
+                "pending" => TodoStatus::Pending,
+                "in_progress" => TodoStatus::InProgress,
+                "completed" => TodoStatus::Completed,
+                _ => return None,
+            };
+            Some(Todo {
+                content: todo["content"].as_str()?.to_owned(),
+                status,
+                active_form: todo["activeForm"].as_str().map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+/// `AskUserQuestion`'s questions, or `None` if there are none it can ask.
+pub fn questions(input: &Value) -> Option<Vec<Question>> {
+    let questions = input["questions"]
+        .as_array()?
+        .iter()
+        .map(|question| {
+            Some(Question {
+                question: question["question"].as_str()?.to_owned(),
+                header: question["header"].as_str().map(str::to_owned),
+                options: question["options"]
+                    .as_array()?
+                    .iter()
+                    .map(|option| {
+                        Some(QuestionOption {
+                            label: option["label"].as_str()?.to_owned(),
+                            description: option["description"].as_str().map(str::to_owned),
+                        })
+                    })
+                    .collect::<Option<_>>()?,
+                multi_select: question["multiSelect"] == true,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!questions.is_empty()).then_some(questions)
+}
+
+/// A `tool_result` block's outcome and output preview. `cut` is set when
+/// the preview leaves out some of the output: it is too long, or has blocks
+/// a preview can't show.
+pub fn result(block: &Value) -> (ToolResult, bool) {
+    let (output, partial) = split_content(&block["content"]);
+    let outcome = if block["is_error"] == true {
+        ToolOutcome::Error
+    } else {
+        ToolOutcome::Success
+    };
+    let (preview, cut) = preview(&output);
+    (
+        ToolResult {
+            outcome,
+            preview: preview.to_owned(),
+            full: None,
+        },
+        cut || partial,
+    )
+}
+
+/// The start of `text`, at most [`PREVIEW_MAX`] bytes, and whether it was
+/// cut.
+fn preview(text: &str) -> (&str, bool) {
+    if text.len() <= PREVIEW_MAX {
+        return (text, false);
+    }
+    let end = (0..=PREVIEW_MAX)
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0);
+    (&text[..end], true)
+}
+
+/// The text of message `content`: a string, or its text blocks joined by
+/// newlines, with a placeholder for each image.
+pub fn content_text(content: &Value) -> String {
+    split_content(content).0
+}
+
+/// [`content_text`], and whether `content` has blocks it leaves out.
+fn split_content(content: &Value) -> (String, bool) {
+    match content {
+        Value::String(text) => (text.clone(), false),
+        Value::Array(blocks) => {
+            let mut partial = false;
+            let text = blocks
+                .iter()
+                .filter_map(|block| match block["type"].as_str() {
+                    Some("text") => block["text"].as_str().map(str::to_owned),
+                    Some("image") => Some("[image]".to_owned()),
+                    // A tool ToolSearch loaded.
+                    Some("tool_reference") => block["tool_name"].as_str().map(str::to_owned),
+                    _ => {
+                        partial = true;
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (text, partial)
+        }
+        _ => (String::new(), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn specialized_tools_fall_back_to_a_tool_call() {
+        let todos = json!({"todos": [
+            {"content": "write tests", "status": "in_progress", "activeForm": "Writing tests"},
+            {"content": "ship it", "status": "pending"},
+        ]});
+        assert_eq!(
+            body("TodoWrite", &todos),
+            ItemBody::TodoList {
+                todos: vec![
+                    Todo {
+                        content: "write tests".into(),
+                        status: TodoStatus::InProgress,
+                        active_form: Some("Writing tests".into()),
+                    },
+                    Todo {
+                        content: "ship it".into(),
+                        status: TodoStatus::Pending,
+                        active_form: None,
+                    },
+                ]
+            }
+        );
+        for (name, input) in [
+            (
+                "TodoWrite",
+                json!({"todos": [{"content": "x", "status": "blocked"}]}),
+            ),
+            ("ExitPlanMode", json!({"planFilePath": "/tmp/plan.md"})),
+        ] {
+            assert!(
+                matches!(body(name, &input), ItemBody::ToolCall { .. }),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            kind("mcp__github__search"),
+            ItemKind::ToolCall {
+                tool: ToolKind::Mcp
+            }
+        );
+    }
+
+    #[test]
+    fn previews_cut_on_a_character_boundary() {
+        let text = format!("{}é", "x".repeat(PREVIEW_MAX - 1));
+        let (preview, cut) = preview(&text);
+        assert!(cut);
+        assert_eq!(preview.len(), PREVIEW_MAX - 1);
+        let (result, cut) = result(&json!({"content": [{"type": "text", "text": "ok"}],
+            "is_error": true}));
+        assert_eq!(
+            (result.preview.as_str(), result.outcome, cut),
+            ("ok", ToolOutcome::Error, false)
+        );
+    }
+
+    #[test]
+    fn questions_need_every_field_they_ask_with() {
+        let input = json!({"questions": [{"question": "Which?", "header": "Color",
+            "options": [{"label": "Red", "description": "warm"}], "multiSelect": false}]});
+        let questions = questions(&input).unwrap();
+        assert_eq!(questions[0].options[0].label, "Red");
+        assert_eq!(super::questions(&json!({"questions": []})), None);
+        assert_eq!(
+            super::questions(&json!({"questions": [{"question": "q"}]})),
+            None
+        );
+    }
+}

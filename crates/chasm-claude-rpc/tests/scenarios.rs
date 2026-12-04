@@ -246,8 +246,12 @@ fn approval_stays_pending_until_answered() {
     let (records, status) = fake.finish();
     assert!(status.success());
     let frames = all_json(records);
+    // Claude echoes the answer, then runs the tool.
+    assert_eq!(kind(&frames[0]), ("control_response", ""));
+    assert_eq!(frames[0]["response"]["request_id"], id);
+    assert_eq!(frames[0]["response"]["response"]["behavior"], "allow");
     assert_eq!(
-        frames[0]["message"]["content"][0]["tool_use_id"],
+        frames[1]["message"]["content"][0]["tool_use_id"],
         "toolu_a1"
     );
     let result = frames.last().unwrap();
@@ -259,22 +263,50 @@ fn approval_stays_pending_until_answered() {
 fn background_task_outlives_the_turn() {
     let dir = installed("background-task");
     let (mut fake, _) = Fake::initialized(dir.path(), &[]);
-    fake.send(&prompt(
-        "run the build in the background",
-        "5d92b0e7-71c4-4f3a-9e86-b3a1c0d8e254",
+    let first = "Use the Bash tool with run_in_background set to true to run exactly: \
+                 sleep 4; echo finished. Then reply with only the word started.";
+    let second = "Use the Bash tool with run_in_background set to true to run exactly: \
+                  sleep 300. Then reply with only the word started.";
+    fake.send(&prompt(first, "5d92b0e7-71c4-4f3a-9e86-b3a1c0d8e254"));
+    fake.send(&prompt(second, "0b1c2d3e-4f50-4617-8293-a4b5c6d7e8f9"));
+    fake.send(&control_request(
+        "stop-9",
+        json!({"subtype": "stop_task", "task_id": "bsc2c2wxb"}),
     ));
     let (records, status) = fake.finish();
     assert!(status.success());
     let frames = all_json(records);
-    let started = position(&frames, |f| kind(f) == ("system", "task_started"));
-    let result = position(&frames, |f| f["type"] == "result");
-    let notified = position(&frames, |f| kind(f) == ("system", "task_notification"));
-    assert!(started < result && result < notified);
+    let find = |from: usize, pred: &dyn Fn(&Value) -> bool| from + position(&frames[from..], pred);
+
+    // The first task finishes after its turn's result, and claude starts a
+    // turn of its own to report it, with no user message.
+    let started = find(0, &|f| kind(f) == ("system", "task_started"));
+    let result = find(started, &|f| f["type"] == "result");
+    let notified = find(result, &|f| kind(f) == ("system", "task_notification"));
     assert_eq!(frames[started]["is_backgrounded"], true);
     assert_eq!(frames[started]["task_id"], frames[notified]["task_id"]);
-    assert_eq!(frames[started]["tool_use_id"], "toolu_b1");
+    assert_eq!(
+        frames[started]["tool_use_id"],
+        frames[notified]["tool_use_id"]
+    );
     assert_eq!(frames[notified]["status"], "completed");
     assert_eq!(result_error(&frames[result]), None);
+    let woken = find(notified, &|f| f["type"] == "result");
+    let between = &frames[notified..woken];
+    assert!(between.iter().any(|f| kind(f) == ("system", "init")));
+    assert!(between.iter().any(|f| f["type"] == "assistant"));
+    assert!(between.iter().all(|f| f["type"] != "user"));
+
+    // The second is stopped after its turn ended.
+    let started = find(woken, &|f| kind(f) == ("system", "task_started"));
+    let result = find(started, &|f| f["type"] == "result");
+    let updated = find(result, &|f| kind(f) == ("system", "task_updated"));
+    let notified = find(updated, &|f| kind(f) == ("system", "task_notification"));
+    let stopped = find(notified, &|f| f["type"] == "control_response");
+    assert_eq!(frames[updated]["task_id"], "bsc2c2wxb");
+    assert_eq!(frames[updated]["patch"]["status"], "killed");
+    assert_eq!(frames[notified]["status"], "stopped");
+    assert_eq!(frames[stopped]["response"]["request_id"], "stop-9");
 }
 
 #[test]

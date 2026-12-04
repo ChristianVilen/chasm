@@ -71,5 +71,5 @@ shutdown), `contract.rs`, `history.rs`, `images.rs`, `instructions.rs`,
 
 `src/scenario.rs`, `scenarios/` and `tests/scenarios.rs` are new. The scenario
 frames are cut down from Claude Code 2.1.325 captures. The `background-task`
-frames are an exception: they follow the captured foreground subagent task
-frames, because no background task has been captured yet.
+script is a recorded session with its stream deltas and status frames left
+out; the full capture is in `crates/chasm-claude/fixtures/claude/2.1.325/stdio/`.

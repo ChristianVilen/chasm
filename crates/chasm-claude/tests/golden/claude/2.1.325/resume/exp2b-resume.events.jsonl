@@ -1,0 +1,13 @@
+{"at":"out:0","event":{"RunStarted":{"provider_session":"0cce5883-5211-457c-8845-d9b192dfa640","run":1}}}
+{"at":"out:1889","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:1889","event":{"ItemCompleted":{"item":{"at_ms":1889,"body":{"UserMessage":{"text":"What word did I ask you to remember, and what was your previous reply? One line."}},"id":"user:7ff9e7d1-c4a2-4718-ae85-e2f6b9ab9daf","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:3012","event":{"ItemStarted":{"id":"msg:msg_011ChgzEJa8d2FEQMgCyx2rp:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:3299","event":{"ItemDelta":{"delta":{"Text":{"text":"The word was PELICAN"}},"id":"msg:msg_011ChgzEJa8d2FEQMgCyx2rp:0"}}}
+{"at":"out:3604","event":{"ItemDelta":{"delta":{"Text":{"text":", and my previous reply was"}},"id":"msg:msg_011ChgzEJa8d2FEQMgCyx2rp:0"}}}
+{"at":"out:3916","event":{"ItemDelta":{"delta":{"Text":{"text":" \""}},"id":"msg:msg_011ChgzEJa8d2FEQMgCyx2rp:0"}}}
+{"at":"out:4204","event":{"ItemDelta":{"delta":{"Text":{"text":"OK\"."}},"id":"msg:msg_011ChgzEJa8d2FEQMgCyx2rp:0"}}}
+{"at":"out:4494","event":{"ItemCompleted":{"item":{"at_ms":3012,"body":{"AssistantText":{"text":"The word was PELICAN, and my previous reply was \"OK\"."}},"id":"msg:msg_011ChgzEJa8d2FEQMgCyx2rp:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6553","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning"}}}}
+{"at":"out:7140","event":{"Usage":{"usage":{"cache_creation_tokens":4252,"cache_read_tokens":13415,"context_window":1000000,"cost_usd":0.00099575,"input_tokens":2,"output_tokens":22}}}}
+{"at":"out:7140","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

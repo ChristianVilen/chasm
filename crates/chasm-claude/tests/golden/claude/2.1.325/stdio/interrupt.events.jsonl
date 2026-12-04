@@ -1,0 +1,125 @@
+{"at":"out:0","event":{"RunStarted":{"run":1}}}
+{"at":"out:5425","event":{"RunStarted":{"provider_session":"107342fb-71d7-4b98-bd42-29d6623efa42","run":1}}}
+{"at":"out:5623","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:8066","event":{"ItemCompleted":{"item":{"at_ms":8066,"body":{"UserMessage":{"text":"Use the Bash tool to run exactly: sleep 30; echo done. Do not run it in the background. Then say done."}},"id":"user:3bfa07a0-d657-49a9-b67f-8b3567130a68","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:9346","event":{"ItemStarted":{"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:10016","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"sleep 30;"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
+{"at":"out:10340","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" echo done"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
+{"at":"out:10649","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"description\": \"S"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
+{"at":"out:10972","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"leep 30 seconds"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
+{"at":"out:11286","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" then echo done"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
+{"at":"out:11600","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
+{"at":"out:11902","event":{"ItemCompleted":{"item":{"at_ms":9346,"body":{"ToolCall":{"input":{"command":"sleep 30; echo done","description":"Sleep 30 seconds then echo done"},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:13355","event":{"ItemResult":{"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS","result":{"outcome":"Error","preview":"<tool_use_error>Blocked: sleep 30 followed by: echo done. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>"}}}}
+{"at":"out:15213","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:16715","event":{"ItemStarted":{"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:20199","event":{"ItemCompleted":{"item":{"at_ms":16715,"body":{"Reasoning":{"text":""}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:22962","event":{"ItemStarted":{"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:23249","event":{"ItemDelta":{"delta":{"Text":{"text":"I couldn't run"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:23548","event":{"ItemDelta":{"delta":{"Text":{"text":" it"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:23836","event":{"ItemDelta":{"delta":{"Text":{"text":". The Bash tool bl"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:24139","event":{"ItemDelta":{"delta":{"Text":{"text":"ocked `"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:24431","event":{"ItemDelta":{"delta":{"Text":{"text":"sleep 30; echo"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:24730","event":{"ItemDelta":{"delta":{"Text":{"text":" done` before"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:25028","event":{"ItemDelta":{"delta":{"Text":{"text":" it"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:25316","event":{"ItemDelta":{"delta":{"Text":{"text":" execut"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:25608","event":{"ItemDelta":{"delta":{"Text":{"text":"ed, with"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:25901","event":{"ItemDelta":{"delta":{"Text":{"text":" the"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:26190","event":{"ItemDelta":{"delta":{"Text":{"text":" message:"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:26484","event":{"ItemDelta":{"delta":{"Text":{"text":" \"To wait for a condition"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:26795","event":{"ItemDelta":{"delta":{"Text":{"text":", use Monitor with an"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:27101","event":{"ItemDelta":{"delta":{"Text":{"text":" until-loop… Do not"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:27407","event":{"ItemDelta":{"delta":{"Text":{"text":" chain shorter slee"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:27711","event":{"ItemDelta":{"delta":{"Text":{"text":"ps to work around this block"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:28024","event":{"ItemDelta":{"delta":{"Text":{"text":".\" I didn't ret"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:28325","event":{"ItemDelta":{"delta":{"Text":{"text":"ry it, split"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:28622","event":{"ItemDelta":{"delta":{"Text":{"text":" it into shorter slee"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:28928","event":{"ItemDelta":{"delta":{"Text":{"text":"ps, or move"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:29224","event":{"ItemDelta":{"delta":{"Text":{"text":" it to a"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:29517","event":{"ItemDelta":{"delta":{"Text":{"text":" background run, since the"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:29828","event":{"ItemDelta":{"delta":{"Text":{"text":" block"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:30119","event":{"ItemDelta":{"delta":{"Text":{"text":" says not to."}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:30417","event":{"ItemDelta":{"delta":{"Text":{"text":" So"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:30705","event":{"ItemDelta":{"delta":{"Text":{"text":" I can"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:30996","event":{"ItemDelta":{"delta":{"Text":{"text":"'t say \"done\""}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:31296","event":{"ItemDelta":{"delta":{"Text":{"text":" as"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:31584","event":{"ItemDelta":{"delta":{"Text":{"text":" a result of that"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:31886","event":{"ItemDelta":{"delta":{"Text":{"text":" command."}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:32180","event":{"ItemDelta":{"delta":{"Text":{"text":"\n\nIf you want the w"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:32486","event":{"ItemDelta":{"delta":{"Text":{"text":"ait, you"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:32779","event":{"ItemDelta":{"delta":{"Text":{"text":" could run it y"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:33079","event":{"ItemDelta":{"delta":{"Text":{"text":"ourself in your terminal,"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:33389","event":{"ItemDelta":{"delta":{"Text":{"text":" or t"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:33679","event":{"ItemDelta":{"delta":{"Text":{"text":"ell me to use"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:33977","event":{"ItemDelta":{"delta":{"Text":{"text":" a different"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:34274","event":{"ItemDelta":{"delta":{"Text":{"text":" appro"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:34565","event":{"ItemDelta":{"delta":{"Text":{"text":"ach,"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:34854","event":{"ItemDelta":{"delta":{"Text":{"text":" such as a Monitor-"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:35158","event":{"ItemDelta":{"delta":{"Text":{"text":"based wait."}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
+{"at":"out:35454","event":{"ItemCompleted":{"item":{"at_ms":22962,"body":{"AssistantText":{"text":"I couldn't run it. The Bash tool blocked `sleep 30; echo done` before it executed, with the message: \"To wait for a condition, use Monitor with an until-loop… Do not chain shorter sleeps to work around this block.\" I didn't retry it, split it into shorter sleeps, or move it to a background run, since the block says not to. So I can't say \"done\" as a result of that command.\n\nIf you want the wait, you could run it yourself in your terminal, or tell me to use a different approach, such as a Monitor-based wait."}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:37977","event":{"Usage":{"usage":{"cache_creation_tokens":20581,"cache_read_tokens":20348,"context_window":1000000,"cost_usd":0.0045620800000000005,"input_tokens":4,"output_tokens":484}}}}
+{"at":"out:37977","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:41654","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":2,"run":1}}}}
+{"at":"out:44097","event":{"ItemCompleted":{"item":{"at_ms":44097,"body":{"UserMessage":{"text":"Reply with only the word hi."}},"id":"user:5da8abbb-85c9-4ef3-a3b8-85a37018a30e","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:45303","event":{"ItemStarted":{"id":"msg:msg_011ChhNLZmfSNcSV34k6iJCs:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:45590","event":{"ItemDelta":{"delta":{"Text":{"text":"hi"}},"id":"msg:msg_011ChhNLZmfSNcSV34k6iJCs:0"}}}
+{"at":"out:45877","event":{"ItemCompleted":{"item":{"at_ms":45303,"body":{"AssistantText":{"text":"hi"}},"id":"msg:msg_011ChhNLZmfSNcSV34k6iJCs:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:47997","event":{"Usage":{"usage":{"cache_creation_tokens":432,"cache_read_tokens":20581,"context_window":1000000,"cost_usd":0.00029441000000000016,"input_tokens":2,"output_tokens":4}}}}
+{"at":"out:47997","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
+{"at":"out:51015","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":3,"run":1}}}}
+{"at":"out:53458","event":{"ItemCompleted":{"item":{"at_ms":53458,"body":{"UserMessage":{"text":"Write a 300 word story about a lighthouse."}},"id":"user:79fc19ac-be93-4932-b49e-e26107773097","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:54675","event":{"ItemStarted":{"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:54962","event":{"ItemDelta":{"delta":{"Text":{"text":"The lighthouse at"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:55264","event":{"ItemDelta":{"delta":{"Text":{"text":" G"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:55551","event":{"ItemDelta":{"delta":{"Text":{"text":"ull"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:55839","event":{"ItemDelta":{"delta":{"Text":{"text":"'s"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:56126","event":{"ItemDelta":{"delta":{"Text":{"text":" Point had st"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:56424","event":{"ItemDelta":{"delta":{"Text":{"text":"ood for "}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:56717","event":{"ItemDelta":{"delta":{"Text":{"text":"ninety-two years, and"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:57023","event":{"ItemDelta":{"delta":{"Text":{"text":" for"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:57312","event":{"ItemDelta":{"delta":{"Text":{"text":" "}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:57598","event":{"ItemDelta":{"delta":{"Text":{"text":"ninety-two years Amos"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:57904","event":{"ItemDelta":{"delta":{"Text":{"text":" Re"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:58192","event":{"ItemDelta":{"delta":{"Text":{"text":"il"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:58479","event":{"ItemDelta":{"delta":{"Text":{"text":"ly had clim"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:58775","event":{"ItemDelta":{"delta":{"Text":{"text":"bed its sp"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:59070","event":{"ItemDelta":{"delta":{"Text":{"text":"iral stairs every ev"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:59375","event":{"ItemDelta":{"delta":{"Text":{"text":"ening to"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:59668","event":{"ItemDelta":{"delta":{"Text":{"text":" light the l"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:59965","event":{"ItemDelta":{"delta":{"Text":{"text":"amp."}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:60254","event":{"ItemDelta":{"delta":{"Text":{"text":" When"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:60544","event":{"ItemDelta":{"delta":{"Text":{"text":" the"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:60833","event":{"ItemDelta":{"delta":{"Text":{"text":" town"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:61123","event":{"ItemDelta":{"delta":{"Text":{"text":" install"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:61416","event":{"ItemDelta":{"delta":{"Text":{"text":"ed an"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:61706","event":{"ItemDelta":{"delta":{"Text":{"text":" automatic system, the"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:62013","event":{"ItemDelta":{"delta":{"Text":{"text":" council"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:62306","event":{"ItemDelta":{"delta":{"Text":{"text":" called"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:62598","event":{"ItemDelta":{"delta":{"Text":{"text":" it"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:62886","event":{"ItemDelta":{"delta":{"Text":{"text":" prog"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:63176","event":{"ItemDelta":{"delta":{"Text":{"text":"ress. Amos called"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:63478","event":{"ItemDelta":{"delta":{"Text":{"text":" it a sh"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:63771","event":{"ItemDelta":{"delta":{"Text":{"text":"ame, and he was not al"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:64078","event":{"ItemDelta":{"delta":{"Text":{"text":"one in that"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:64374","event":{"ItemDelta":{"delta":{"Text":{"text":".\n\nHe"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:64666","event":{"ItemDelta":{"delta":{"Text":{"text":" was given"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:64961","event":{"ItemDelta":{"delta":{"Text":{"text":" a"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:65248","event":{"ItemDelta":{"delta":{"Text":{"text":" p"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:65535","event":{"ItemDelta":{"delta":{"Text":{"text":"ension, a small br"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:65838","event":{"ItemDelta":{"delta":{"Text":{"text":"ass"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:66126","event":{"ItemDelta":{"delta":{"Text":{"text":" pl"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:66414","event":{"ItemDelta":{"delta":{"Text":{"text":"aque, and a month"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:66716","event":{"ItemDelta":{"delta":{"Text":{"text":" to cl"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:67007","event":{"ItemDelta":{"delta":{"Text":{"text":"ear out"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:67299","event":{"ItemDelta":{"delta":{"Text":{"text":" his ke"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:67591","event":{"ItemDelta":{"delta":{"Text":{"text":"eper's quarters. He"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:67895","event":{"ItemDelta":{"delta":{"Text":{"text":" sp"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:68183","event":{"ItemDelta":{"delta":{"Text":{"text":"ent most"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:68476","event":{"ItemDelta":{"delta":{"Text":{"text":" of that"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:68769","event":{"ItemDelta":{"delta":{"Text":{"text":" month s"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:69062","event":{"ItemDelta":{"delta":{"Text":{"text":"itting on the r"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:69362","event":{"ItemDelta":{"delta":{"Text":{"text":"ocks below"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:69657","event":{"ItemDelta":{"delta":{"Text":{"text":" the t"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
+{"at":"out:70061","event":{"ItemCompleted":{"item":{"at_ms":54675,"body":{"AssistantText":{"text":"The lighthouse at Gull's Point had stood for ninety-two years, and for ninety-two years Amos Reilly had climbed its spiral stairs every evening to light the lamp. When the town installed an automatic system, the council called it progress. Amos called it a shame, and he was not alone in that.\n\nHe was given a pension, a small brass plaque, and a month to clear out his keeper's quarters. He spent most of that month sitting on the rocks below the t"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0","scope":{"Main":{}},"status":"Interrupted","turn":{"n":3,"run":1}}}}}
+{"at":"out:72872","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":3,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

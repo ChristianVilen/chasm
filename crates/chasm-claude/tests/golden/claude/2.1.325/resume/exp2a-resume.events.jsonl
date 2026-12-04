@@ -1,0 +1,13 @@
+{"at":"out:0","event":{"RunStarted":{"provider_session":"0cce5883-5211-457c-8845-d9b192dfa640","run":1}}}
+{"at":"out:1888","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:1888","event":{"ItemCompleted":{"item":{"at_ms":1888,"body":{"UserMessage":{"text":"What word did I ask you to remember, and what was your previous reply? One line."}},"id":"user:cb4f67a8-6c6d-4d98-bf20-7124674c92ab","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:3089","event":{"ItemStarted":{"id":"msg:msg_011ChgzDRLuehJN4JAYNst2o:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:3376","event":{"ItemDelta":{"delta":{"Text":{"text":"You asked me"}},"id":"msg:msg_011ChgzDRLuehJN4JAYNst2o:0"}}}
+{"at":"out:3673","event":{"ItemDelta":{"delta":{"Text":{"text":" to remember PELICAN"}},"id":"msg:msg_011ChgzDRLuehJN4JAYNst2o:0"}}}
+{"at":"out:3978","event":{"ItemDelta":{"delta":{"Text":{"text":", and my previous reply was"}},"id":"msg:msg_011ChgzDRLuehJN4JAYNst2o:0"}}}
+{"at":"out:4290","event":{"ItemDelta":{"delta":{"Text":{"text":" \"OK\"."}},"id":"msg:msg_011ChgzDRLuehJN4JAYNst2o:0"}}}
+{"at":"out:4583","event":{"ItemCompleted":{"item":{"at_ms":3089,"body":{"AssistantText":{"text":"You asked me to remember PELICAN, and my previous reply was \"OK\"."}},"id":"msg:msg_011ChgzDRLuehJN4JAYNst2o:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6732","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning"}}}}
+{"at":"out:7319","event":{"Usage":{"usage":{"cache_creation_tokens":4249,"cache_read_tokens":13415,"context_window":1000000,"cost_usd":0.00099715,"input_tokens":2,"output_tokens":26}}}}
+{"at":"out:7319","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}
