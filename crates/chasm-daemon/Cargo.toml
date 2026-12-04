@@ -23,4 +23,5 @@ test = false
 
 [dev-dependencies]
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }
+serde_json = "1"
 tempfile = "3"

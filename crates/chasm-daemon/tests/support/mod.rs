@@ -1,0 +1,304 @@
+//! Helpers shared by the chasmd integration tests: an isolated channel and
+//! data home, real `chasm-shim` processes running `fake-claude`, and the
+//! chasmd binary.
+
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::BufReader;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use chasm_claude_rpc::scenario;
+use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_daemon::Daemon;
+use chasm_daemon::ctl::{self, Phase, RunStatus, Status};
+use chasm_daemon::db;
+use chasm_daemon::outbox::{self, IntentId};
+use chasm_daemon::recovery::run_dir;
+use chasm_shim::procs;
+use chasm_shim::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent};
+use chasm_shim_protocol::{Event, PROTOCOL, Request, Role, read_msg, write_msg};
+use rusqlite::Connection;
+
+pub const TIMEOUT: Duration = Duration::from_secs(20);
+
+pub fn shim_bin() -> &'static Path {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_SHIM_BIN"))
+}
+
+pub fn uid() -> u32 {
+    // SAFETY: no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+pub fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !cond() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether `pid` is a live, non-zombie process.
+pub fn alive(pid: i32) -> bool {
+    procs::proc_info(pid).is_some_and(|p| !p.zombie)
+}
+
+/// A user message line as chasm would send it.
+pub fn user_line(text: &str) -> String {
+    format!(
+        r#"{{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-000000000001","message":{{"role":"user","content":"{text}"}}}}"#
+    ) + "\n"
+}
+
+/// A data home and channel of its own, removed with the test.
+pub struct Env {
+    pub home: tempfile::TempDir,
+    pub paths: ChannelPaths,
+}
+
+impl Env {
+    pub fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let channel = format!(
+            "test-gd-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        );
+        let home = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse(&channel).unwrap(), home.path(), uid());
+        Self { home, paths }
+    }
+
+    /// A run ID unique to this test, as real run IDs are: recovery finds a
+    /// run's leftover processes by it.
+    pub fn run(&self, name: &str) -> String {
+        format!("{name}-{}", self.paths.channel)
+    }
+
+    pub fn run_dir(&self, session: &str, run: &str) -> PathBuf {
+        let dir = run_dir(&self.paths, session, run);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    pub fn db(&self) -> Connection {
+        fs::create_dir_all(&self.paths.data_dir).unwrap();
+        db::open(&self.paths.data_dir.join(db::DB_FILE)).unwrap()
+    }
+
+    pub fn enqueue(&self, session: &str, run: &str, prompt: &str, payload: &str) -> outbox::Row {
+        outbox::enqueue(
+            &self.db(),
+            &IntentId::dispatch(session, run, prompt),
+            session,
+            run,
+            "user",
+            payload.as_bytes(),
+            0,
+        )
+        .unwrap()
+    }
+
+    /// The status of the row of `prompt`; prompts are unique within a test.
+    pub fn outbox_status(&self, prompt: &str) -> outbox::Status {
+        let suffix = format!(":{prompt}");
+        outbox::summaries(&self.db())
+            .unwrap()
+            .into_iter()
+            .find(|row| row.intent_id.ends_with(&suffix))
+            .unwrap_or_else(|| panic!("no row for {prompt}"))
+            .status
+    }
+
+    /// Starts, recovers and returns an in-process daemon.
+    pub fn daemon(&self) -> Daemon {
+        let daemon = Daemon::start(self.paths.clone()).unwrap();
+        daemon.recover();
+        daemon
+    }
+
+    /// Writes `intent.json` for a run that runs fake-claude with `script`.
+    pub fn intent(&self, session: &str, run: &str, script: &str) -> (PathBuf, tempfile::TempDir) {
+        let fake = tempfile::tempdir().unwrap();
+        fs::write(fake.path().join("script-0"), script).unwrap();
+        let dir = self.run_dir(session, run);
+        let intent = Intent {
+            session_id: session.into(),
+            run_id: run.into(),
+            channel: self.paths.channel.to_string(),
+            argv: vec![scenario::fake_claude().to_str().unwrap().into()],
+            cwd: Some(fake.path().to_owned()),
+            env: BTreeMap::from([(
+                "FAKE_CLAUDE_DIR".to_owned(),
+                fake.path().to_str().unwrap().to_owned(),
+            )]),
+            size: None,
+        };
+        session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
+        (dir, fake)
+    }
+
+    /// Starts a real shim for a run of fake-claude playing `script`.
+    pub fn shim(&self, session: &str, run: &str, script: &str) -> Shim {
+        let (dir, fake) = self.intent(session, run, script);
+        let process = Command::new(shim_bin())
+            .arg("--agent")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let socket = self.paths.shim_socket_path(session).unwrap();
+        let shim = Shim {
+            dir,
+            fake,
+            process,
+            socket,
+            channel: self.paths.channel.to_string(),
+            session: session.into(),
+        };
+        wait_until("the shim's socket", || {
+            UnixStream::connect(&shim.socket).is_ok()
+        });
+        shim
+    }
+
+    /// Runs the chasmd binary on this channel.
+    /// Its stderr is appended to [`Env::chasmd_log`].
+    pub fn chasmd(&self) -> Child {
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.chasmd_log())
+            .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_chasmd"))
+            .env("HOME", self.home.path())
+            .env("CHASM_CHANNEL", self.paths.channel.as_str())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap()
+    }
+
+    pub fn chasmd_log(&self) -> PathBuf {
+        self.home.path().join("chasmd.log")
+    }
+
+    pub fn status(&self) -> Option<Status> {
+        match ctl::request(&self.paths, &ctl::Request::Status) {
+            Ok(ctl::Response::Status(status)) => Some(status),
+            _ => None,
+        }
+    }
+
+    /// Waits for the chasmd with `pid` to finish recovery.
+    pub fn ready(&self, pid: u32) -> Status {
+        let mut ready = None;
+        wait_until("chasmd to recover", || {
+            ready = self
+                .status()
+                .filter(|s| s.pid == pid && s.phase == Phase::Ready);
+            ready.is_some()
+        });
+        ready.unwrap()
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.paths.runtime_dir);
+    }
+}
+
+pub fn run_state(status: &Status, run: &str) -> RunStatus {
+    status
+        .runs
+        .iter()
+        .find(|r| r.run_id == run)
+        .unwrap_or_else(|| panic!("no run {run} in {status:?}"))
+        .clone()
+}
+
+pub struct Shim {
+    pub dir: PathBuf,
+    pub fake: tempfile::TempDir,
+    pub process: Child,
+    pub socket: PathBuf,
+    pub channel: String,
+    pub session: String,
+}
+
+impl Shim {
+    pub fn child(&self) -> ChildInfo {
+        session_dir::read_json(&self.dir, CHILD).unwrap().unwrap()
+    }
+
+    /// Connects as a controller with `epoch`, as an earlier chasmd would.
+    pub fn controller(&self, epoch: u64) -> (UnixStream, BufReader<UnixStream>) {
+        let mut stream = UnixStream::connect(&self.socket).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let reader = BufReader::new(stream.try_clone().unwrap());
+        let hello = Request::Hello {
+            protocol: PROTOCOL,
+            channel: self.channel.clone(),
+            epoch,
+            role: Role::Controller,
+            frames: false,
+            session_id: Some(self.session.clone()),
+        };
+        write_msg(&mut stream, &hello).unwrap();
+        let mut conn = (stream, reader);
+        assert!(matches!(next(&mut conn), Event::HelloAck { .. }));
+        conn
+    }
+
+    pub fn in_log(&self) -> Vec<InRecord> {
+        session_dir::scan_log(&self.dir.join(IN_LOG))
+            .unwrap()
+            .records
+    }
+
+    pub fn wait_exit(&mut self) {
+        wait_until("the shim to exit", || {
+            self.process.try_wait().unwrap().is_some()
+        });
+    }
+}
+
+impl Drop for Shim {
+    fn drop(&mut self) {
+        if let Ok(Some(child)) = session_dir::read_json::<ChildInfo>(&self.dir, CHILD)
+            && !self.dir.join(EXIT).exists()
+        {
+            // SAFETY: no preconditions.
+            unsafe { libc::kill(-child.pgid, libc::SIGKILL) };
+        }
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+pub fn next(conn: &mut (UnixStream, BufReader<UnixStream>)) -> Event {
+    read_msg(&mut conn.1).unwrap().expect("connection open")
+}
+
+/// `Accepted` records per `req_id`.
+pub fn accepted_counts(records: &[InRecord]) -> HashMap<u128, usize> {
+    let mut counts = HashMap::new();
+    for record in records {
+        if let InRecord::Accepted { req_id, .. } = record {
+            *counts.entry(*req_id).or_default() += 1;
+        }
+    }
+    counts
+}
