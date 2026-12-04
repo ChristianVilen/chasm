@@ -712,7 +712,7 @@ fn two_runs_of_a_session_are_attached_side_by_side() {
 // attach timeout keeps the scheduler off until chasmd attaches to it in the
 // background.
 #[test]
-fn delayed_shim_keeps_the_gate_closed_until_attached() {
+fn delayed_shim_keeps_its_session_closed_until_attached() {
     let env = Env::new();
     let run = env.run("r1");
     let (dir, _fake) = env.intent("s1", &run, "### hang\n");
@@ -736,14 +736,16 @@ fn delayed_shim_keeps_the_gate_closed_until_attached() {
     assert!(!blockers.is_empty());
     let status = daemon.status();
     assert_eq!(status.phase, Phase::Recovering);
-    assert!(!status.scheduler_enabled);
+    // Only the run's own session waits for it.
+    assert!(status.scheduler_enabled);
+    assert_eq!(status.blocked_sessions, ["s1"]);
     assert_eq!(run_state(&status, &run).state, RunState::Blocked);
     assert!(
         sleeper.try_wait().unwrap().is_none(),
         "a held lock is a live run"
     );
 
-    // The shim's socket appears late; chasmd attaches and opens the gate.
+    // The shim's socket appears late; chasmd attaches and opens the session.
     env.paths.ensure_shim_socket_dir().unwrap();
     let listener =
         std::os::unix::net::UnixListener::bind(env.paths.shim_socket_path("s1", &run).unwrap())
@@ -767,9 +769,11 @@ fn delayed_shim_keeps_the_gate_closed_until_attached() {
         run_id: Some(run.clone()),
     };
     write_msg(&mut conn, &ack).unwrap();
-    wait_until("the gate to open", || daemon.status().scheduler_enabled);
+    wait_until("the session to open", || {
+        daemon.status().phase == Phase::Ready
+    });
     let status = daemon.status();
-    assert_eq!(status.phase, Phase::Ready);
+    assert!(status.blocked_sessions.is_empty());
     assert!(status.blockers.is_empty(), "{:?}", status.blockers);
     let attached = run_state(&status, &run);
     assert_eq!(attached.state, RunState::Attached { child_pid: pid });
@@ -778,7 +782,7 @@ fn delayed_shim_keeps_the_gate_closed_until_attached() {
     assert_ne!(attached.build_id, status.build_id);
 
     // The child exits; the shim closes the connection and keeps its lock
-    // a while for other clients. That is no recovery work, so the gate
+    // a while for other clients. That is no recovery work, so the session
     // stays open.
     sleeper.kill().unwrap();
     let _ = sleeper.wait();
@@ -803,14 +807,22 @@ fn delayed_shim_keeps_the_gate_closed_until_attached() {
     let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
     while std::time::Instant::now() < until {
         let status = daemon.status();
-        assert!(status.scheduler_enabled, "{:?}", status.blockers);
+        assert!(status.blockers.is_empty(), "{:?}", status.blockers);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(run_state(&daemon.status(), &run).state, want);
+    // The end is recorded on `Exited`, while the shim still holds its lock.
+    assert_eq!(
+        seal::ended(&env.db(), "s1", &run).unwrap(),
+        Some(seal::End::Exited {
+            status: None,
+            signal: Some(libc::SIGKILL)
+        })
+    );
     drop(lock);
     wait_until("the run to be sealed", || {
         let status = daemon.status();
-        assert!(status.scheduler_enabled, "{:?}", status.blockers);
+        assert!(status.blockers.is_empty(), "{:?}", status.blockers);
         life(&dir).is_empty() && run_state(&status, &run).state == want && {
             let db = env.db();
             seal::ended(&db, "s1", &run).unwrap().is_some()

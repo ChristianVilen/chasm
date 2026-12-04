@@ -1,0 +1,455 @@
+//! Starting agent runs.
+//!
+//! A run starts in this order, so a crash at any step leaves something
+//! recovery already handles:
+//!
+//! 1. the run directory and its `intent.json` are written (the intent),
+//!    and the directories holding it are synced;
+//! 2. the session's row, naming the run, is committed;
+//! 3. `chasm-shim --agent <run dir>` is spawned detached. It takes the run's
+//!    lock, records `child.json` for the agent it holds before exec, lets
+//!    it exec, and then serves its socket. The run is attached, and so
+//!    known to be running, once the shim answers chasmd's `Hello`.
+//!
+//! A chasmd that dies before the shim takes the lock leaves a run whose lock
+//! is free and that has no child: the next chasmd abandons it as a failed
+//! spawn, and a shim starting after that refuses the directory. A run whose
+//! session row was never committed is such a run in a session no request
+//! names.
+//!
+//! A session is a [`SessionId`] and its runs are numbered from 1
+//! ([`RunSeq`]); `session new` starts run 1. While this
+//! chasmd launches a shim it never takes the run's lock itself, which the
+//! shim would take for another shim's: it waits for the shim to attach to,
+//! or for the shim process to exit.
+
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::mpsc::{self, TryRecvError};
+use std::time::{Duration, Instant};
+use std::{fs, io, thread};
+
+use chasm_model::{RunSeq, SessionId};
+use chasm_run::run_dir;
+use chasm_run::session_dir::{self, INTENT, Intent, RUN_TOKEN_ENV, SHIM_LOG};
+use chasm_shim_protocol::ShimKind;
+
+use crate::ctl::RunState;
+use crate::recovery;
+use crate::{Shared, now_ms};
+
+/// Overrides where chasmd finds `chasm-shim`; by default it is the `chasm-shim`
+/// next to chasmd's executable.
+pub const SHIM_BIN_ENV: &str = "CHASM_SHIM_BIN";
+/// Overrides the `claude` chasmd runs; by default it is the first on the
+/// child's `PATH`.
+pub const CLAUDE_BIN_ENV: &str = "CHASM_CLAUDE_BIN";
+/// The only profile: the environment of the user who runs chasmd.
+pub const DEFAULT_PROFILE: &str = "default";
+
+/// Variables a child takes from chasmd's environment, besides `LC_*` and
+/// `ANTHROPIC_*`: what a shell session, git, ssh and claude's login and
+/// network settings need. Anything else chasmd has, such as the variables of
+/// the terminal or agent session it was started from, stays out.
+const INHERITED: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PATH",
+    "TMPDIR",
+    "LANG",
+    "SSH_AUTH_SOCK",
+    "CLAUDE_CONFIG_DIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+];
+
+/// What one try to attach to a launched shim came to.
+pub(crate) enum Launched {
+    Attached,
+    /// Not serving yet: try again.
+    Starting,
+    /// It can't be attached to; recovered once it exits.
+    Blocked,
+}
+
+/// How long `session new` waits for its run to leave `Starting`.
+const START_WAIT: Duration = Duration::from_secs(5);
+const RETRY: Duration = Duration::from_millis(20);
+const MAX_RETRY: Duration = Duration::from_millis(500);
+
+/// The environment of a child of `profile_id`, built from `parent`, chasmd's
+/// own: the [`INHERITED`] variables, then the run's token as
+/// [`RUN_TOKEN_ENV`] and `WORKMUX_DISABLE_SET_WINDOW_STATUS=1`, since the
+/// agent runs in no terminal multiplexer pane whose status workmux hooks
+/// could set.
+/// Variables chasmd doesn't take are skipped whatever their encoding; one
+/// it takes that isn't UTF-8 is an error.
+pub fn child_env(
+    profile_id: &str,
+    run_token: &str,
+    parent: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Result<BTreeMap<String, String>, String> {
+    if profile_id != DEFAULT_PROFILE {
+        return Err(format!("unknown profile {profile_id:?}"));
+    }
+    let mut env = BTreeMap::new();
+    for (key, value) in parent {
+        let Some(key) = key.to_str() else { continue };
+        if !(INHERITED.contains(&key) || key.starts_with("LC_") || key.starts_with("ANTHROPIC_")) {
+            continue;
+        }
+        let value = value
+            .into_string()
+            .map_err(|_| format!("${key} is not UTF-8"))?;
+        env.insert(key.to_owned(), value);
+    }
+    env.insert(RUN_TOKEN_ENV.to_owned(), run_token.to_owned());
+    env.insert(
+        "WORKMUX_DISABLE_SET_WINDOW_STATUS".to_owned(),
+        "1".to_owned(),
+    );
+    Ok(env)
+}
+
+/// Claude's command line: stream-json in and out with partial messages,
+/// user messages echoed back, and permission prompts asked over stdio.
+/// `claude` is [`CLAUDE_BIN_ENV`], resolved against chasmd's directory, or
+/// the first `claude` in an absolute directory on the `PATH` in `env`. It
+/// is absolute, since the agent starts in the session's directory, and the
+/// intent records what ran.
+pub fn claude_argv(
+    override_bin: Option<&OsStr>,
+    env: &BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let program = match override_bin {
+        Some(bin) => {
+            let bin = std::path::absolute(bin)
+                .map_err(|e| format!("{}: {e}", Path::new(bin).display()))?;
+            if !is_executable(&bin) {
+                return Err(format!("{} is not an executable", bin.display()));
+            }
+            bin
+        }
+        None => {
+            let path = env.get("PATH").map_or("", String::as_str);
+            std::env::split_paths(path)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join("claude"))
+                .find(|bin| is_executable(bin))
+                .ok_or_else(|| format!("no claude on PATH {path:?}"))?
+        }
+    };
+    let program = program
+        .into_os_string()
+        .into_string()
+        .map_err(|p| format!("{p:?} is not UTF-8"))?;
+    Ok([
+        program.as_str(),
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--replay-user-messages",
+        "--permission-prompt-tool",
+        "stdio",
+    ]
+    .map(str::to_owned)
+    .to_vec())
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn shim_bin() -> Result<PathBuf, String> {
+    let bin = match std::env::var_os(SHIM_BIN_ENV) {
+        Some(bin) => PathBuf::from(bin),
+        None => std::env::current_exe()
+            .map_err(|e| format!("cannot find chasmd's executable: {e}"))?
+            .with_file_name("chasm-shim"),
+    };
+    if !is_executable(&bin) {
+        return Err(format!("{} is not an executable", bin.display()));
+    }
+    Ok(bin)
+}
+
+/// Whether a child variable is a credential, kept out of `intent.json`: it
+/// reaches the agent through the shim's own environment, which the agent
+/// inherits, and isn't written to the run's durable history.
+fn is_secret(key: &str) -> bool {
+    let key = key.to_ascii_uppercase();
+    ["KEY", "TOKEN", "SECRET", "PASSWORD"]
+        .iter()
+        .any(|word| key.contains(word))
+}
+
+/// Creates `dir` and its missing parents, syncing each parent whose entry
+/// changed, so a committed row never names a directory a power loss undid.
+fn create_dir_synced(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let parent = dir.parent().ok_or_else(|| io::Error::other("no parent"))?;
+    create_dir_synced(parent)?;
+    match fs::create_dir(dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    fs::File::open(parent)?.sync_all()
+}
+
+/// `chasm ctl session new`: starts a session with one agent run in `cwd`.
+/// Returns the session and run IDs and the run's state once it has left
+/// `Starting`, or after [`START_WAIT`].
+pub(crate) fn new_session(
+    shared: &Arc<Shared>,
+    cwd: &Path,
+) -> Result<(String, String, RunState), String> {
+    let gate = || {
+        let blockers = shared.state().global_blockers();
+        match blockers.is_empty() {
+            true => Ok(()),
+            false => Err(format!("not taking work: {}", blockers.join("; "))),
+        }
+    };
+    gate()?;
+    if !cwd.is_absolute() {
+        return Err(format!("{} is not an absolute path", cwd.display()));
+    }
+    let cwd = fs::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
+    if !cwd.is_dir() {
+        return Err(format!("{} is not a directory", cwd.display()));
+    }
+    let cwd_str = cwd
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", cwd.display()))?
+        .to_owned();
+    let shim = shim_bin()?;
+    let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
+    let env = child_env(DEFAULT_PROFILE, &run_token, std::env::vars_os())?;
+    let argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), &env)?;
+    let session = SessionId(ulid::Ulid::generate()).to_string();
+    let run = RunSeq(1).to_string();
+
+    let dir = run_dir(&shared.paths, &session, &run);
+    let intent = Intent {
+        session_id: session.clone(),
+        run_id: run.clone(),
+        kind: ShimKind::Agent,
+        run_token,
+        channel: shared.paths.channel.to_string(),
+        argv,
+        cwd: Some(cwd),
+        env: env
+            .iter()
+            .filter(|(key, _)| !is_secret(key))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        size: None,
+    };
+    create_dir_synced(&dir)
+        .and_then(|()| session_dir::write_json_atomic(&dir, INTENT, &intent))
+        .map_err(|e| format!("cannot write {INTENT}: {e}"))?;
+    {
+        let db = shared.db();
+        // A stop or an error since the check above leaves the run
+        // unstarted: the next chasmd abandons it.
+        gate()?;
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![session, DEFAULT_PROFILE, cwd_str, run, now_ms()],
+        )
+        .map_err(|e| format!("cannot record the session: {e}"))?;
+        shared.set_run(recovery::status(&session, &run, RunState::Starting));
+    }
+    spawn(shared, &session, &run, &dir, &shim, &env);
+
+    let deadline = Instant::now() + START_WAIT;
+    let key = (session.clone(), run.clone());
+    loop {
+        let state = shared.state().runs.get(&key).map(|r| r.state.clone());
+        match state {
+            Some(RunState::Starting) | None if Instant::now() < deadline => thread::sleep(RETRY),
+            state => return Ok((session, run, state.unwrap_or(RunState::Starting))),
+        }
+    }
+}
+
+/// Spawns the shim for the run in `dir` and follows it in the background
+/// until chasmd attaches to it or it exits.
+fn spawn(
+    shared: &Arc<Shared>,
+    session: &str,
+    run: &str,
+    dir: &Path,
+    shim: &Path,
+    env: &BTreeMap<String, String>,
+) {
+    let mut command = Command::new(shim);
+    command
+        .arg("--agent")
+        .arg(dir)
+        // The shim passes its own environment on to the child under the
+        // intent's, so it gets the child's. Not the run's token: cleanup
+        // ends the processes carrying it, and the shim isn't one of them.
+        .env_clear()
+        .envs(env.iter().filter(|(key, _)| *key != RUN_TOKEN_ENV))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    // What the shim says before it opens its log itself.
+    if let Ok(log) = session_dir::open_append(&dir.join(SHIM_LOG)) {
+        command.stderr(log);
+    } else {
+        command.stderr(Stdio::null());
+    }
+    // SAFETY: sigemptyset and sigprocmask are async-signal-safe. chasmd
+    // blocks its stop signals for its signal thread; the shim gets none
+    // blocked.
+    unsafe {
+        command.pre_exec(|| {
+            let mut none = std::mem::zeroed::<libc::sigset_t>();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let (session, run, dir) = (session.to_owned(), run.to_owned(), dir.to_owned());
+    let shared = shared.clone();
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            eprintln!("chasmd: cannot start {}: {e}", shim.display());
+            // No shim took the lock, so the run is a failed spawn.
+            thread::spawn(move || recovery::recover_launched(&shared, &session, &run, &dir));
+            return;
+        }
+    };
+    let (exited_tx, exited) = mpsc::channel();
+    // chasmd is the shim's parent and reaps it, whenever it exits.
+    thread::spawn(move || {
+        let _ = child.wait();
+        let _ = exited_tx.send(());
+    });
+    thread::spawn(move || {
+        let mut delay = RETRY;
+        loop {
+            if shared.state().closing {
+                return;
+            }
+            if !matches!(exited.try_recv(), Err(TryRecvError::Empty)) {
+                return recovery::recover_launched(&shared, &session, &run, &dir);
+            }
+            match recovery::attach_launched(&shared, &session, &run, &dir) {
+                Launched::Attached => return,
+                Launched::Starting => {}
+                // Left blocked until the shim exits, then recovered as
+                // ended.
+                Launched::Blocked => {
+                    let _ = exited.recv();
+                    if !shared.state().closing {
+                        recovery::recover_launched(&shared, &session, &run, &dir);
+                    }
+                    return;
+                }
+            }
+            thread::sleep(delay);
+            delay = (delay * 2).min(MAX_RETRY);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_env_is_built_from_an_allowlist() {
+        let parent = [
+            ("HOME", "/h"),
+            ("PATH", "/bin"),
+            ("LC_ALL", "C"),
+            ("ANTHROPIC_API_KEY", "k"),
+            ("CLAUDECODE", "1"),
+            ("TMUX", "/tmp/t"),
+            ("CHASM_RUN_ID", "parent-token"),
+            ("CHASM_CHANNEL", "x"),
+        ]
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        use std::os::unix::ffi::OsStringExt;
+        let latin1 = || OsString::from_vec(vec![0xe9]);
+        let parent = parent
+            .into_iter()
+            .chain([(OsString::from("OTHER"), latin1()), (latin1(), latin1())]);
+        let env = child_env(DEFAULT_PROFILE, "tok", parent).unwrap();
+        let keys: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "ANTHROPIC_API_KEY",
+                "CHASM_RUN_ID",
+                "HOME",
+                "LC_ALL",
+                "PATH",
+                "WORKMUX_DISABLE_SET_WINDOW_STATUS"
+            ]
+        );
+        assert_eq!(env["CHASM_RUN_ID"], "tok");
+        assert_eq!(env["WORKMUX_DISABLE_SET_WINDOW_STATUS"], "1");
+        assert!(child_env("other", "tok", []).is_err());
+        let path = [(OsString::from("PATH"), latin1())];
+        assert!(child_env(DEFAULT_PROFILE, "tok", path).is_err());
+    }
+
+    #[test]
+    fn credentials_stay_out_of_the_intent() {
+        for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "github_token"] {
+            assert!(is_secret(key), "{key}");
+        }
+        for key in ["ANTHROPIC_BASE_URL", "HOME", "PATH", "CHASM_RUN_ID"] {
+            assert!(!is_secret(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn claude_argv_streams_json_with_stdio_permission_prompts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = BTreeMap::from([(
+            "PATH".to_owned(),
+            format!("relative:{}", tmp.path().display()),
+        )]);
+        assert!(claude_argv(None, &env).is_err());
+        assert!(claude_argv(Some(tmp.path().join("claude").as_os_str()), &env).is_err());
+        let bin = tmp.path().join("claude");
+        fs::write(&bin, "").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(claude_argv(None, &env).unwrap()[0], bin.to_str().unwrap());
+        let argv = claude_argv(Some(bin.as_os_str()), &BTreeMap::new()).unwrap();
+        assert_eq!(
+            argv.join(" "),
+            format!(
+                "{} -p --input-format stream-json --output-format stream-json --verbose \
+                 --include-partial-messages --replay-user-messages --permission-prompt-tool stdio",
+                bin.display()
+            )
+        );
+    }
+}

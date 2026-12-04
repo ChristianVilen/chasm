@@ -1949,14 +1949,17 @@ dependencies = [
  "chasm-build",
  "chasm-claude-rpc",
  "chasm-core",
+ "chasm-model",
  "chasm-run",
  "chasm-shim-protocol",
  "libc",
  "rusqlite",
  "serde",
+ "serde_bytes",
  "serde_json",
  "sha2",
  "tempfile",
+ "ulid",
 ]
 
 [[package]]
@@ -4465,6 +4468,7 @@ version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
+ "chacha20",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
 ]
@@ -5775,6 +5779,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "947dde63b6d514cc5e044edad4e0ca7261afd1099d16c83d942cb2b2f348689c"
 dependencies = [
+ "rand 0.10.4",
  "web-time",
 ]
 

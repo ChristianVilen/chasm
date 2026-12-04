@@ -1,5 +1,5 @@
 use std::fs::OpenOptions;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand};
 use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
 use chasm_daemon::ctl::{self, Phase, Response};
 use chasm_daemon::singleton::DaemonLock;
-use chasm_run::session_dir::RUN_TOKEN_ENV;
+use chasm_run::session_dir::{self, RUN_TOKEN_ENV};
 
 /// Overrides where `chasm ctl start` finds `chasmd`; by default it is the
 /// `chasmd` next to this executable.
@@ -42,7 +42,39 @@ enum Ctl {
     Status,
     /// Stop the channel's chasmd, leaving its shims running
     Stop,
+    /// Start agent sessions
+    #[command(subcommand)]
+    Session(Session),
+    /// Write one JSON line to the stdin of a session's current run
+    SendRaw {
+        session: String,
+        /// One JSON value, on one line
+        json: String,
+    },
+    /// Print the output lines of a session's current run
+    Tail {
+        session: String,
+        /// Keep printing new lines until the run ends
+        #[arg(short, long)]
+        follow: bool,
+        /// Start at this out.bin offset
+        #[arg(long, default_value_t = 0)]
+        from: u64,
+    },
 }
+
+#[derive(Subcommand)]
+enum Session {
+    /// Start a session with a claude run, and print its IDs
+    New {
+        /// The run's working directory
+        #[arg(long)]
+        cwd: PathBuf,
+    },
+}
+
+/// How often `tail --follow` asks for new lines.
+const TAIL_POLL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<ExitCode> {
     let Commands::Ctl(ctl) = Cli::parse().command;
@@ -62,8 +94,90 @@ fn main() -> Result<ExitCode> {
             }
         },
         Ctl::Stop => stop(&paths)?,
+        Ctl::Session(Session::New { cwd }) => {
+            let cwd = std::path::absolute(&cwd)?;
+            match request(&paths, ctl::Request::SessionNew { cwd })? {
+                Response::SessionStarted {
+                    session_id,
+                    run_id,
+                    state,
+                } => {
+                    println!("session={session_id}");
+                    println!("run={run_id}");
+                    println!("state={state:?}");
+                }
+                other => bail!("unexpected response {other:?}"),
+            }
+        }
+        Ctl::SendRaw { session, json } => {
+            let nonce = session_dir::new_run_token()?;
+            let request = ctl::Request::SendRaw {
+                session_id: session,
+                json,
+                nonce,
+            };
+            match self::request(&paths, request)? {
+                Response::Sent { intent_id, run_id } => {
+                    println!("intent={intent_id}");
+                    println!("run={run_id}");
+                }
+                other => bail!("unexpected response {other:?}"),
+            }
+        }
+        Ctl::Tail {
+            session,
+            follow,
+            from,
+        } => return tail(&paths, &session, follow, from),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Sends one request to the running chasmd, failing on its `Error`.
+fn request(paths: &ChannelPaths, request: ctl::Request) -> Result<Response> {
+    match ctl::request(paths, &request) {
+        Ok(Response::Error(e)) => bail!("{e}"),
+        Ok(response) => Ok(response),
+        Err(e) if not_running(&e) => bail!("chasmd is not running on channel {}", paths.channel),
+        Err(e) => Err(e).context("cannot reach chasmd"),
+    }
+}
+
+/// Prints the run's lines from `from` on, raw; with `follow`, until the
+/// run has ended and every line is out.
+fn tail(paths: &ChannelPaths, session: &str, follow: bool, mut from: u64) -> Result<ExitCode> {
+    let mut stdout = io::stdout().lock();
+    loop {
+        let request = ctl::Request::Tail {
+            session_id: session.to_owned(),
+            from_offset: from,
+        };
+        let Response::Tail(tail) = self::request(paths, request)? else {
+            bail!("unexpected response");
+        };
+        for line in &tail.lines {
+            stdout.write_all(&line.bytes)?;
+        }
+        stdout.flush()?;
+        if tail.duplicates > 0 || tail.gaps > 0 {
+            eprintln!(
+                "chasm: the sink got {} duplicate and {} out-of-order lines",
+                tail.duplicates, tail.gaps
+            );
+        }
+        let more = tail.next_offset > from;
+        from = tail.next_offset;
+        if let Some(ended) = &tail.ended {
+            eprintln!("chasm: run {} ended: {ended:?}", tail.run_id);
+            return Ok(ExitCode::SUCCESS);
+        }
+        if !follow {
+            return Ok(ExitCode::SUCCESS);
+        }
+        if !more {
+            std::thread::sleep(TAIL_POLL);
+        }
+    }
 }
 
 /// The running chasmd's status, or `None` if none answers.

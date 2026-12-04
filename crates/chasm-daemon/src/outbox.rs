@@ -80,6 +80,13 @@ impl IntentId {
     pub fn approve(session_id: &str, run_id: &str, request_id: &str) -> String {
         format!("approve:{session_id}:{run_id}:{request_id}")
     }
+
+    /// Writing a line given by `chasm ctl send-raw` to run `run_id` of
+    /// `session_id`. The caller picks `nonce` once per request, so a retried
+    /// request is the same intent.
+    pub fn raw(session_id: &str, run_id: &str, nonce: &str) -> String {
+        format!("raw:{session_id}:{run_id}:{nonce}")
+    }
 }
 
 /// The shim `req_id` of an intent: the first 16 bytes of a SHA-256 of the

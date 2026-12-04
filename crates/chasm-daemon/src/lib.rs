@@ -9,21 +9,28 @@
 //! 3. publish `chasmd.sock` and answer [`ctl`] requests;
 //! 4. scan every run, attach to live shims with the new epoch, fold and
 //!    reconcile the outbox ([`recovery`]);
-//! 5. enable the scheduler, once nothing recovery requires is outstanding:
-//!    no scan or database error and no blocked run.
+//! 5. enable the scheduler once the scan has finished with no scan or
+//!    database error. A blocked run keeps only its own session from taking
+//!    new work ([`live`]).
+//!
+//! It then starts runs ([`launch`]) and follows each agent run's output
+//! into the [`sink::RunSink`].
 
 pub mod ctl;
 pub mod db;
 pub mod fold;
+pub mod launch;
+mod live;
 pub mod outbox;
 pub mod recovery;
 pub mod seal;
 pub mod singleton;
+pub mod sink;
+pub mod spool;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufReader};
-use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -35,7 +42,9 @@ use chasm_shim_protocol::{read_msg, write_msg};
 use rusqlite::Connection;
 
 use crate::ctl::{OutboxEntry, Phase, RunState, RunStatus, Status};
+use crate::live::{Link, Retry};
 use crate::singleton::{DaemonLock, SocketGuard};
+use crate::sink::{LineFeed, MemorySink, RunKey, RunSink};
 
 #[derive(Debug)]
 pub enum StartError {
@@ -71,6 +80,11 @@ pub struct Shared {
     pub epoch: u64,
     db: Mutex<Connection>,
     state: Mutex<State>,
+    sink: Arc<dyn RunSink>,
+    /// The sink's lines, for `chasm ctl tail`.
+    tails: Arc<MemorySink>,
+    /// Each agent run's position in its output.
+    feeds: Mutex<HashMap<RunKey, Arc<Mutex<LineFeed>>>>,
 }
 
 #[derive(Default)]
@@ -82,11 +96,18 @@ struct State {
     errors: Vec<String>,
     /// By `(session_id, run_id)`.
     runs: BTreeMap<(String, String), RunStatus>,
-    /// Pending `req_id`s the shim will acknowledge.
+    /// Pending `req_id`s written on a current connection, whose outcome the
+    /// shim will acknowledge.
     awaiting: HashSet<u128>,
+    /// Pending `req_id`s the shim refused as `Unavailable`, until written
+    /// again.
+    retry: HashMap<u128, Retry>,
+    /// Per run, the write sent on its current connection that the shim
+    /// hasn't answered; no other row goes out meanwhile.
+    unaccepted: HashMap<RunKey, u128>,
     /// Controller connections by `(session_id, run_id)`, closed when the
     /// daemon stops.
-    conns: HashMap<(String, String), UnixStream>,
+    conns: HashMap<RunKey, Arc<Link>>,
     /// Set when the daemon stops; nothing acts on a run after that.
     closing: bool,
     /// Set once `Shutdown` is accepted.
@@ -94,24 +115,50 @@ struct State {
 }
 
 impl State {
-    /// What keeps the scheduler off. Empty once recovery has finished with
-    /// no errors and no run is blocked.
+    /// What keeps the phase from `Ready`. Empty once recovery has finished
+    /// with no errors and no run is blocked.
     fn blockers(&self) -> Vec<String> {
-        let mut blockers = Vec::new();
-        if !self.recovered {
-            blockers.push("recovery is running".to_owned());
-        }
-        blockers.extend(self.errors.iter().cloned());
+        let mut blockers = self.global_blockers();
         for run in self.runs.values() {
             if run.state == RunState::Blocked {
-                blockers.push(format!(
-                    "run {} of session {} is blocked: {}",
-                    run.run_id, run.session_id, run.detail
-                ));
+                blockers.push(blocked_run(run));
             }
         }
         blockers
     }
+
+    /// What keeps the scheduler off for every session: recovery still
+    /// running, a scan or database error, or a stop.
+    fn global_blockers(&self) -> Vec<String> {
+        let mut blockers = Vec::new();
+        if !self.recovered {
+            blockers.push("recovery is running".to_owned());
+        }
+        if self.stopping {
+            blockers.push("chasmd is stopping".to_owned());
+        }
+        blockers.extend(self.errors.iter().cloned());
+        blockers
+    }
+
+    /// What keeps `session` from taking new work: the global blockers and
+    /// its blocked runs.
+    fn session_blockers(&self, session: &str) -> Vec<String> {
+        let mut blockers = self.global_blockers();
+        for run in self.runs.values() {
+            if run.session_id == session && run.state == RunState::Blocked {
+                blockers.push(blocked_run(run));
+            }
+        }
+        blockers
+    }
+}
+
+fn blocked_run(run: &RunStatus) -> String {
+    format!(
+        "run {} of session {} is blocked: {}",
+        run.run_id, run.session_id, run.detail
+    )
 }
 
 impl Daemon {
@@ -129,11 +176,15 @@ impl Daemon {
         let epoch = db::bump_epoch(&conn).map_err(|e| other("cannot raise the epoch", &e))?;
         let socket = SocketGuard::publish(&paths, &lock)
             .map_err(|e| other("cannot publish chasmd.sock", &e))?;
+        let tails = Arc::new(MemorySink::default());
         let shared = Arc::new(Shared {
             paths,
             epoch,
             db: Mutex::new(conn),
             state: Mutex::new(State::default()),
+            sink: tails.clone(),
+            tails,
+            feeds: Mutex::default(),
         });
         Ok(Self {
             shared,
@@ -182,7 +233,7 @@ impl Daemon {
     }
 }
 
-fn serve_ctl_conn(shared: &Shared, stream: UnixStream, shutdown: &Sender<()>) {
+fn serve_ctl_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let Ok(mut writer) = stream.try_clone() else {
         return;
@@ -195,6 +246,29 @@ fn serve_ctl_conn(shared: &Shared, stream: UnixStream, shutdown: &Sender<()>) {
                 shared.state().stopping = true;
                 ctl::Response::ShuttingDown
             }
+            ctl::Request::SessionNew { cwd } => match launch::new_session(shared, &cwd) {
+                Ok((session_id, run_id, state)) => ctl::Response::SessionStarted {
+                    session_id,
+                    run_id,
+                    state,
+                },
+                Err(e) => ctl::Response::Error(e),
+            },
+            ctl::Request::SendRaw {
+                session_id,
+                json,
+                nonce,
+            } => match live::send_raw(shared, &session_id, &json, &nonce) {
+                Ok((intent_id, run_id)) => ctl::Response::Sent { intent_id, run_id },
+                Err(e) => ctl::Response::Error(e),
+            },
+            ctl::Request::Tail {
+                session_id,
+                from_offset,
+            } => match live::tail(shared, &session_id, from_offset) {
+                Ok(tail) => ctl::Response::Tail(tail),
+                Err(e) => ctl::Response::Error(e),
+            },
         };
         let stop = response == ctl::Response::ShuttingDown;
         if write_msg(&mut writer, &response).is_err() {
@@ -211,8 +285,8 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         let mut st = self.shared.state();
         st.closing = true;
-        for conn in st.conns.values() {
-            let _ = conn.shutdown(Shutdown::Both);
+        for link in st.conns.values() {
+            link.shutdown();
         }
     }
 }
@@ -224,6 +298,27 @@ impl Shared {
 
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap()
+    }
+
+    /// Records an error that keeps the scheduler off until a restart.
+    fn error(&self, e: String) {
+        eprintln!("chasmd: {e}");
+        self.state().errors.push(e);
+    }
+
+    /// The feed of run `key`'s output, starting where the sink resumes.
+    fn feed(&self, key: &RunKey) -> Arc<Mutex<LineFeed>> {
+        if let Some(feed) = self.feeds.lock().unwrap().get(key) {
+            return feed.clone();
+        }
+        // Asked without the map locked: a sink may take its time.
+        let resume = self.sink.resume(key);
+        self.feeds
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(LineFeed::at(resume))))
+            .clone()
     }
 
     /// Runs `f` on the database. For tests and tools that seed or inspect
@@ -240,6 +335,13 @@ impl Shared {
             blockers.push(format!("cannot list the outbox: {e}"));
         }
         let ready = blockers.is_empty() && !st.stopping;
+        let mut blocked_sessions: Vec<String> = st
+            .runs
+            .values()
+            .filter(|r| r.state == RunState::Blocked)
+            .map(|r| r.session_id.clone())
+            .collect();
+        blocked_sessions.dedup();
         Status {
             pid: std::process::id(),
             channel: self.paths.channel.to_string(),
@@ -249,9 +351,10 @@ impl Shared {
             } else {
                 Phase::Recovering
             },
-            scheduler_enabled: ready,
+            scheduler_enabled: st.global_blockers().is_empty() && rows.is_ok(),
             build_id: Some(chasm_build::BUILD_ID.to_owned()),
             blockers,
+            blocked_sessions,
             stopping: st.stopping,
             runs: st.runs.values().cloned().collect(),
             outbox: rows

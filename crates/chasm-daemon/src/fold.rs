@@ -34,22 +34,30 @@ impl ControlState {
 pub fn fold(out: &[u8], in_log: &[InRecord]) -> ControlState {
     let lines = out.iter().filter(|&&b| b == b'\n').count() as u64;
     let out_complete = out.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1) as u64;
-    let mut writes = HashMap::new();
+    let mut state = ControlState {
+        out_complete,
+        lines,
+        writes: HashMap::new(),
+    };
     for record in in_log {
+        state.apply_in(record);
+    }
+    state
+}
+
+impl ControlState {
+    /// Folds one more `in.log` record, so a log can be folded as it is
+    /// read rather than loaded whole.
+    pub fn apply_in(&mut self, record: &InRecord) {
         let next = match record {
             InRecord::Accepted { .. } => Evidence::Accepted,
             InRecord::Written { .. } => Evidence::Written,
             InRecord::Failed { .. } => Evidence::Failed,
         };
-        let slot = writes.entry(record.req_id()).or_insert(next);
+        let slot = self.writes.entry(record.req_id()).or_insert(next);
         if *slot == Evidence::Accepted {
             *slot = next;
         }
-    }
-    ControlState {
-        out_complete,
-        lines,
-        writes,
     }
 }
 

@@ -10,12 +10,16 @@ license.workspace = true
 [dependencies]
 chasm-build = { path = "../chasm-build" }
 chasm-core = { path = "../chasm-core" }
+chasm-model = { path = "../chasm-model" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 libc = "0.2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1"
 sha2 = "0.10"
+ulid = { version = "3", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "chasmd"
@@ -24,5 +28,8 @@ test = false
 
 [dev-dependencies]
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }
-serde_json = "1"
 tempfile = "3"
+
+# Used only through `#[serde(with = "serde_bytes")]`, which machete can't see.
+[package.metadata.cargo-machete]
+ignored = ["serde_bytes"]

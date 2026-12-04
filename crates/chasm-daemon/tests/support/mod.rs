@@ -270,6 +270,11 @@ impl Env {
     /// Runs the chasmd binary on this channel.
     /// Its stderr is appended to [`Env::chasmd_log`].
     pub fn chasmd(&self) -> Child {
+        self.chasmd_with(&[])
+    }
+
+    /// [`Env::chasmd`] with more environment variables.
+    pub fn chasmd_with(&self, vars: &[(&str, &std::ffi::OsStr)]) -> Child {
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -278,6 +283,7 @@ impl Env {
         Command::new(env!("CARGO_BIN_EXE_chasmd"))
             .env("HOME", self.home.path())
             .env("CHASM_CHANNEL", self.paths.channel.as_str())
+            .envs(vars.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)

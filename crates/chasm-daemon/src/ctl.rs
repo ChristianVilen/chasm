@@ -6,6 +6,7 @@
 use std::fmt::Write as _;
 use std::io;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
@@ -23,22 +24,88 @@ pub enum Request {
     Status,
     /// Exit cleanly, leaving every shim running.
     Shutdown,
+    /// Start a session with one agent run in `cwd`, an absolute path.
+    SessionNew {
+        cwd: PathBuf,
+    },
+    /// Write `json`, one JSON value on one line, to the stdin of the
+    /// session's current run. `nonce` makes the intent: the same request
+    /// sent again is the same write.
+    SendRaw {
+        session_id: String,
+        json: String,
+        nonce: String,
+    },
+    /// The latest output lines of the session's current run, from
+    /// `from_offset` on.
+    Tail {
+        session_id: String,
+        #[serde(default)]
+        from_offset: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Response {
     Status(Status),
     ShuttingDown,
+    /// The session's run was started; `state` is where it got to in the
+    /// time chasmd waited for it.
+    SessionStarted {
+        session_id: String,
+        run_id: String,
+        state: RunState,
+    },
+    /// The write is committed to the outbox and on its way.
+    Sent {
+        intent_id: String,
+        run_id: String,
+    },
+    Tail(TailSnapshot),
+    /// The request was refused or failed.
+    Error(String),
+}
+
+/// Output lines of a run, as chasmd's sink received them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailSnapshot {
+    pub run_id: String,
+    pub lines: Vec<TailLine>,
+    /// Where the next request continues: just past the last line returned.
+    pub next_offset: u64,
+    /// Lines no longer kept.
+    #[serde(default)]
+    pub dropped: u64,
+    /// Lines the sink received twice or out of order; never more than 0.
+    #[serde(default)]
+    pub duplicates: u64,
+    /// Lines the sink received after a hole in the output; never more than
+    /// 0.
+    #[serde(default)]
+    pub gaps: u64,
+    /// How the run ended, once every line up to its end is returned.
+    #[serde(default)]
+    pub ended: Option<RunState>,
+    #[serde(default)]
+    pub final_offset: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailLine {
+    /// Where the line starts in the run's `out.bin`.
+    pub offset: u64,
+    /// The line, with its `\n`.
+    #[serde(with = "serde_bytes")]
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     #[default]
     /// Scanning sessions and reconciling the outbox, or waiting on work
-    /// recovery requires ([`Status::blockers`]); nothing is scheduled.
+    /// recovery requires ([`Status::blockers`]).
     Recovering,
-    /// Recovery finished with nothing outstanding and the scheduler is
-    /// enabled.
+    /// Recovery finished with nothing outstanding.
     Ready,
 }
 
@@ -48,15 +115,21 @@ pub struct Status {
     pub channel: String,
     pub epoch: u64,
     pub phase: Phase,
+    /// Recovery has finished without a scan or database error, so sessions
+    /// without a blocked run take new work. A blocked run holds up only its
+    /// own session ([`Status::blocked_sessions`]).
     pub scheduler_enabled: bool,
     /// chasmd's build. A run whose shim reports another is from another
     /// build.
     #[serde(default)]
     pub build_id: Option<String>,
-    /// What keeps the scheduler off: recovery still running, a scan or
+    /// What keeps the phase from `Ready`: recovery still running, a scan or
     /// database error, or a blocked run.
     #[serde(default)]
     pub blockers: Vec<String>,
+    /// Sessions that take no new work because one of their runs is blocked.
+    #[serde(default)]
+    pub blocked_sessions: Vec<String>,
     /// chasmd has accepted `Shutdown` and is about to exit.
     #[serde(default)]
     pub stopping: bool,
@@ -96,6 +169,8 @@ pub struct RunStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunState {
+    /// chasmd started the run's shim and hasn't attached to it yet.
+    Starting,
     /// chasmd is the shim's controller.
     Attached { child_pid: i32 },
     /// chasmd can't control or read the run: its shim holds its lock but
@@ -148,8 +223,12 @@ impl Status {
         for blocker in &self.blockers {
             let _ = writeln!(out, "blocker={blocker:?}");
         }
+        for session in &self.blocked_sessions {
+            let _ = writeln!(out, "blocked_session={session}");
+        }
         for run in &self.runs {
             let state = match &run.state {
+                RunState::Starting => "starting".into(),
                 RunState::Attached { child_pid } => format!("attached child_pid={child_pid}"),
                 RunState::Blocked => "blocked".into(),
                 RunState::SpawnFailed => "spawn_failed paused=true".into(),
