@@ -222,14 +222,6 @@ pub(crate) fn new_session(
     shared: &Arc<Shared>,
     cwd: &Path,
 ) -> Result<(String, String, RunState), String> {
-    let gate = || {
-        let blockers = shared.state().global_blockers();
-        match blockers.is_empty() {
-            true => Ok(()),
-            false => Err(format!("not taking work: {}", blockers.join("; "))),
-        }
-    };
-    gate()?;
     if !cwd.is_absolute() {
         return Err(format!("{} is not an absolute path", cwd.display()));
     }
@@ -241,16 +233,50 @@ pub(crate) fn new_session(
         .to_str()
         .ok_or_else(|| format!("{} is not UTF-8", cwd.display()))?
         .to_owned();
+    let session = SessionId(ulid::Ulid::generate()).to_string();
+    let run = RunSeq(1);
+    let state = start_run(shared, &session, run, cwd, &[], |db| {
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![session, DEFAULT_PROFILE, cwd_str, run.to_string(), now_ms()],
+        )
+        .map(drop)
+        .map_err(|e| format!("cannot record the session: {e}"))
+    })?;
+    Ok((session, run.to_string(), state))
+}
+
+/// Starts agent run `run` of `session` in `cwd`, with `args` after Claude's
+/// own. `record` makes it the session's current run, in the transaction
+/// that commits it; failing, it leaves the run unstarted, for the next
+/// chasmd to abandon. Returns where the run got to in [`START_WAIT`].
+pub(crate) fn start_run(
+    shared: &Arc<Shared>,
+    session: &str,
+    run: RunSeq,
+    cwd: PathBuf,
+    args: &[String],
+    record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
+) -> Result<RunState, String> {
+    let gate = || {
+        let blockers = shared.state().global_blockers();
+        match blockers.is_empty() {
+            true => Ok(()),
+            false => Err(format!("not taking work: {}", blockers.join("; "))),
+        }
+    };
+    gate()?;
     let shim = shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
     let env = child_env(DEFAULT_PROFILE, &run_token, std::env::vars_os())?;
-    let argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), &env)?;
-    let session = SessionId(ulid::Ulid::generate()).to_string();
-    let run = RunSeq(1).to_string();
+    let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), &env)?;
+    argv.extend(args.iter().cloned());
+    let run = run.to_string();
 
-    let dir = run_dir(&shared.paths, &session, &run);
+    let dir = run_dir(&shared.paths, session, &run);
     let intent = Intent {
-        session_id: session.clone(),
+        session_id: session.to_owned(),
         run_id: run.clone(),
         kind: ShimKind::Agent,
         run_token,
@@ -267,28 +293,31 @@ pub(crate) fn new_session(
     create_dir_synced(&dir)
         .and_then(|()| session_dir::write_json_atomic(&dir, INTENT, &intent))
         .map_err(|e| format!("cannot write {INTENT}: {e}"))?;
-    {
-        let db = shared.db();
-        // A stop or an error since the check above leaves the run
-        // unstarted: the next chasmd abandons it.
+    let recorded = (|| {
+        let mut db = shared.db();
         gate()?;
-        db.execute(
-            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![session, DEFAULT_PROFILE, cwd_str, run, now_ms()],
-        )
-        .map_err(|e| format!("cannot record the session: {e}"))?;
-        shared.set_run(recovery::status(&session, &run, RunState::Starting));
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        record(&tx)?;
+        tx.commit()
+            .map_err(|e| format!("cannot record run {run}: {e}"))?;
+        shared.set_run(recovery::status(session, &run, RunState::Starting));
+        Ok(())
+    })();
+    if let Err(e) = recorded {
+        // Nothing started it, so it is no run. If removing it fails, the
+        // next chasmd abandons it.
+        let _ = fs::remove_dir_all(&dir);
+        return Err(e);
     }
-    spawn(shared, &session, &run, &dir, &shim, &env);
+    spawn(shared, session, &run, &dir, &shim, &env);
 
     let deadline = Instant::now() + START_WAIT;
-    let key = (session.clone(), run.clone());
+    let key = (session.to_owned(), run);
     loop {
         let state = shared.state().runs.get(&key).map(|r| r.state.clone());
         match state {
             Some(RunState::Starting) | None if Instant::now() < deadline => thread::sleep(RETRY),
-            state => return Ok((session, run, state.unwrap_or(RunState::Starting))),
+            state => return Ok(state.unwrap_or(RunState::Starting)),
         }
     }
 }

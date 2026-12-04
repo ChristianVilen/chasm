@@ -14,6 +14,7 @@
 
 use std::fmt;
 
+use chasm_model::ActionId;
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -177,13 +178,35 @@ pub fn enqueue(
     payload: &[u8],
     now_ms: i64,
 ) -> Result<Row, EnqueueError> {
+    enqueue_action(
+        conn, intent_id, session_id, run_id, kind, payload, None, now_ms,
+    )
+}
+
+/// [`enqueue`] for an intent that carries out the chasm action `action`:
+/// the user message or answer it writes is attributed to the action. An
+/// intent stored with another action, or none, is a [`Conflict`].
+///
+/// [`Conflict`]: EnqueueError::Conflict
+#[allow(clippy::too_many_arguments)]
+pub fn enqueue_action(
+    conn: &Connection,
+    intent_id: &str,
+    session_id: &str,
+    run_id: &str,
+    kind: &str,
+    payload: &[u8],
+    action: Option<ActionId>,
+    now_ms: i64,
+) -> Result<Row, EnqueueError> {
+    let action = action.map(|a| a.to_string());
     if payload.len() > MAX_WRITE {
         return Err(EnqueueError::TooLarge(payload.len()));
     }
     conn.execute(
         "INSERT OR IGNORE INTO outbox (intent_id, session_id, run_id, req_id, kind, payload, \
-         status, created_at, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, \
-         (SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox))",
+         status, created_at, seq, action_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, \
+         (SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox), ?8)",
         params![
             intent_id,
             session_id,
@@ -191,9 +214,18 @@ pub fn enqueue(
             req_id(intent_id).to_be_bytes().as_slice(),
             kind,
             payload,
-            now_ms
+            now_ms,
+            action
         ],
     )?;
+    let stored_action: Option<String> = conn.query_row(
+        "SELECT action_id FROM outbox WHERE intent_id = ?1",
+        [intent_id],
+        |r| r.get(0),
+    )?;
+    if stored_action != action {
+        return Err(EnqueueError::Conflict(intent_id.to_owned()));
+    }
     let stored = get(conn, intent_id)?.expect("the row was just inserted or already present");
     if (
         stored.session_id.as_str(),
@@ -205,6 +237,18 @@ pub fn enqueue(
         return Err(EnqueueError::Conflict(intent_id.to_owned()));
     }
     Ok(stored)
+}
+
+/// The chasm action the intent with `req_id` carries out, if any.
+pub fn action(conn: &Connection, req_id: u128) -> rusqlite::Result<Option<ActionId>> {
+    let action: Option<Option<String>> = conn
+        .query_row(
+            "SELECT action_id FROM outbox WHERE req_id = ?1",
+            [req_id.to_be_bytes().as_slice()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(action.flatten().and_then(|a| a.parse().ok()))
 }
 
 pub fn get(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<Row>> {
@@ -349,6 +393,22 @@ mod tests {
         for (evidence, run, action) in rows {
             assert_eq!(reconcile(evidence, run), action, "{evidence:?} {run:?}");
         }
+    }
+
+    #[test]
+    fn an_intent_keeps_its_action() {
+        let (_tmp, conn) = db();
+        let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
+        let id = IntentId::dispatch("s", "r", "p1");
+        let row = enqueue_action(&conn, &id, "s", "r", "user", b"x", Some(action), 1).unwrap();
+        assert_eq!(super::action(&conn, row.req_id).unwrap(), Some(action));
+        assert!(matches!(
+            enqueue(&conn, &id, "s", "r", "user", b"x", 1),
+            Err(EnqueueError::Conflict(_))
+        ));
+        let raw = enqueue(&conn, "raw:s:r:n", "s", "r", "raw", b"x", 1).unwrap();
+        assert_eq!(super::action(&conn, raw.req_id).unwrap(), None);
+        assert_eq!(super::action(&conn, 7).unwrap(), None);
     }
 
     #[test]

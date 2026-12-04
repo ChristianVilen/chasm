@@ -55,6 +55,12 @@ enum Ctl {
         #[arg(long, default_value_t = 0)]
         from: u64,
     },
+    /// Print a session's timeline items
+    Timeline { session: String },
+    /// Print a session's live state as JSON
+    Live { session: String },
+    /// Continue a session whose current run has ended in a new run
+    Resume { session: String },
 }
 
 #[derive(Subcommand)]
@@ -123,6 +129,60 @@ fn main() -> Result<ExitCode> {
             follow,
             from,
         } => return tail(&paths, &session, follow, from),
+        Ctl::Timeline { session } => {
+            let mut stdout = io::stdout().lock();
+            let mut after = None;
+            loop {
+                let request = ctl::Request::Timeline {
+                    session_id: session.clone(),
+                    after_seq: after,
+                };
+                let Response::Timeline(page) = self::request(&paths, request)? else {
+                    bail!("unexpected response");
+                };
+                let Some((last, _)) = page.items.last() else {
+                    break;
+                };
+                after = Some(*last);
+                for (seq, item) in &page.items {
+                    writeln!(stdout, "{}", ctl::item_text(*seq, item))?;
+                }
+            }
+        }
+        Ctl::Live { session } => {
+            match request(
+                &paths,
+                ctl::Request::Live {
+                    session_id: session,
+                },
+            )? {
+                Response::Live(live) => println!("{}", serde_json::to_string_pretty(&live)?),
+                other => bail!("unexpected response {other:?}"),
+            }
+        }
+        Ctl::Resume { session } => {
+            match request(
+                &paths,
+                ctl::Request::Resume {
+                    session_id: session,
+                },
+            )? {
+                Response::Resumed {
+                    run_id,
+                    state,
+                    check,
+                } => {
+                    println!("run={run_id}");
+                    println!("state={state:?}");
+                    println!("check={check:?}");
+                }
+                Response::ResumeBlocked { check, detail } => {
+                    eprintln!("chasm: resume blocked ({check:?}): {detail}");
+                    return Ok(ExitCode::FAILURE);
+                }
+                other => bail!("unexpected response {other:?}"),
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

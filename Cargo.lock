@@ -1891,6 +1891,7 @@ dependencies = [
  "chasm-core",
  "chasm-daemon",
  "chasm-run",
+ "serde_json",
  "tempfile",
 ]
 
@@ -1968,6 +1969,7 @@ name = "chasm-daemon"
 version = "0.1.0"
 dependencies = [
  "chasm-build",
+ "chasm-claude",
  "chasm-claude-rpc",
  "chasm-core",
  "chasm-model",

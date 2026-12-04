@@ -16,16 +16,22 @@
 //! It then starts runs ([`launch`]) and follows each agent run's output
 //! into the [`sink::RunSink`].
 
+pub mod cache;
+pub mod claude_jsonl;
 pub mod ctl;
 pub mod db;
 pub mod fold;
 pub mod launch;
 mod live;
 pub mod outbox;
+pub mod projector;
 pub mod recovery;
+pub mod resume;
 pub mod seal;
+pub mod session;
 pub mod singleton;
 pub mod sink;
+pub mod source;
 pub mod spool;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -38,13 +44,16 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chasm_core::channel::ChannelPaths;
+use chasm_model::reducer::ItemSeq;
 use chasm_shim_protocol::{read_msg, write_msg};
 use rusqlite::Connection;
 
 use crate::ctl::{OutboxEntry, Phase, RunState, RunStatus, Status};
 use crate::live::{Link, Retry};
+use crate::session::Engine;
 use crate::singleton::{DaemonLock, SocketGuard};
-use crate::sink::{LineFeed, MemorySink, RunKey, RunSink};
+use crate::sink::{LineFeed, RunKey, RunSink};
+use crate::source::LiveDirSource;
 
 #[derive(Debug)]
 pub enum StartError {
@@ -80,9 +89,8 @@ pub struct Shared {
     pub epoch: u64,
     db: Mutex<Connection>,
     state: Mutex<State>,
-    sink: Arc<dyn RunSink>,
-    /// The sink's lines, for `chasm ctl tail`.
-    tails: Arc<MemorySink>,
+    /// Where every agent run's lines go.
+    engine: Arc<Engine>,
     /// Each agent run's position in its output.
     feeds: Mutex<HashMap<RunKey, Arc<Mutex<LineFeed>>>>,
 }
@@ -176,14 +184,17 @@ impl Daemon {
         let epoch = db::bump_epoch(&conn).map_err(|e| other("cannot raise the epoch", &e))?;
         let socket = SocketGuard::publish(&paths, &lock)
             .map_err(|e| other("cannot publish chasmd.sock", &e))?;
-        let tails = Arc::new(MemorySink::default());
+        let source = Arc::new(LiveDirSource {
+            paths: paths.clone(),
+        });
+        let engine = Engine::start(paths.clone(), source)
+            .map_err(|e| other("cannot start the session engine", &e))?;
         let shared = Arc::new(Shared {
             paths,
             epoch,
             db: Mutex::new(conn),
             state: Mutex::new(State::default()),
-            sink: tails.clone(),
-            tails,
+            engine,
             feeds: Mutex::default(),
         });
         Ok(Self {
@@ -233,6 +244,9 @@ impl Daemon {
     }
 }
 
+/// Items in one `Timeline` page.
+const TIMELINE_PAGE: usize = 500;
+
 fn serve_ctl_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let Ok(mut writer) = stream.try_clone() else {
@@ -269,8 +283,39 @@ fn serve_ctl_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()
                 Ok(tail) => ctl::Response::Tail(tail),
                 Err(e) => ctl::Response::Error(e),
             },
+            ctl::Request::Timeline {
+                session_id,
+                after_seq,
+            } => match shared
+                .engine
+                .timeline(&session_id, after_seq.map(ItemSeq), TIMELINE_PAGE)
+            {
+                Ok(items) => ctl::Response::Timeline(ctl::TimelinePage {
+                    items: items.into_iter().map(|(seq, item)| (seq.0, item)).collect(),
+                }),
+                Err(e) => ctl::Response::Error(e),
+            },
+            ctl::Request::Live { session_id } => match shared.engine.live(&session_id) {
+                Ok(live) => ctl::Response::Live(live),
+                Err(e) => ctl::Response::Error(e),
+            },
+            ctl::Request::Resume { session_id } => match resume::resume(shared, &session_id) {
+                Ok(resume::Resumed::Started {
+                    run_id,
+                    state,
+                    check,
+                }) => ctl::Response::Resumed {
+                    run_id,
+                    state,
+                    check,
+                },
+                Ok(resume::Resumed::Blocked { check, detail }) => {
+                    ctl::Response::ResumeBlocked { check, detail }
+                }
+                Err(e) => ctl::Response::Error(e),
+            },
         };
-        let stop = response == ctl::Response::ShuttingDown;
+        let stop = matches!(response, ctl::Response::ShuttingDown);
         if write_msg(&mut writer, &response).is_err() {
             return;
         }
@@ -312,13 +357,24 @@ impl Shared {
             return feed.clone();
         }
         // Asked without the map locked: a sink may take its time.
-        let resume = self.sink.resume(key);
+        let feed = self
+            .sink()
+            .resume(key)
+            .map_or_else(LineFeed::off, LineFeed::at);
         self.feeds
             .lock()
             .unwrap()
             .entry(key.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(LineFeed::at(resume))))
+            .or_insert_with(|| Arc::new(Mutex::new(feed)))
             .clone()
+    }
+
+    fn sink(&self) -> &dyn RunSink {
+        &*self.engine
+    }
+
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.engine
     }
 
     /// Runs `f` on the database. For tests and tools that seed or inspect

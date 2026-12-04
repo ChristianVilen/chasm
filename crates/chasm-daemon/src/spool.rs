@@ -41,6 +41,18 @@ pub struct LogEnd {
 pub fn visit_log<T: DeserializeOwned>(
     path: &Path,
     lock: Option<&SessionLock>,
+    visit: impl FnMut(T),
+) -> io::Result<LogEnd> {
+    visit_log_from(path, lock, 0, visit)
+}
+
+/// [`visit_log`] starting at `from`, the `valid_len` of an earlier read, so
+/// a log being appended to can be followed without reading it again from
+/// the start.
+pub fn visit_log_from<T: DeserializeOwned>(
+    path: &Path,
+    lock: Option<&SessionLock>,
+    from: u64,
     mut visit: impl FnMut(T),
 ) -> io::Result<LogEnd> {
     let file = match OpenOptions::new()
@@ -58,8 +70,15 @@ pub fn visit_log<T: DeserializeOwned>(
         Err(e) => return Err(e),
     };
     let file_len = file.metadata()?.len();
-    let mut reader = BufReader::with_capacity(CHUNK, (&file).take(file_len));
-    let mut pos = 0u64;
+    if from > file_len {
+        return Err(invalid(format!(
+            "log is {file_len} bytes, read up to {from}"
+        )));
+    }
+    let mut start = &file;
+    start.seek(SeekFrom::Start(from))?;
+    let mut reader = BufReader::with_capacity(CHUNK, start.take(file_len - from));
+    let mut pos = from;
     let torn = loop {
         match framing::read_frame(&mut reader) {
             Ok(None) => break false,
@@ -252,6 +271,23 @@ mod tests {
         assert_eq!(n, 2);
         assert!(end.valid_len < end.file_len);
         assert_eq!(fs::metadata(&path).unwrap().len(), end.valid_len);
+    }
+
+    #[test]
+    fn a_log_is_followed_from_where_a_read_ended() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(IN_LOG);
+        let full = log();
+        let first = encode_msg(&records()[0]).unwrap().len();
+        fs::write(&path, &full[..first + 5]).unwrap();
+        let mut got = Vec::new();
+        let end = visit_log::<InRecord>(&path, None, |r| got.push(r)).unwrap();
+        assert_eq!(end.valid_len, first as u64);
+        fs::write(&path, &full).unwrap();
+        let end = visit_log_from::<InRecord>(&path, None, end.valid_len, |r| got.push(r)).unwrap();
+        assert_eq!(got, records());
+        assert_eq!(end.valid_len, full.len() as u64);
+        assert!(visit_log_from::<InRecord>(&path, None, end.file_len + 1, |_| {}).is_err());
     }
 
     #[test]

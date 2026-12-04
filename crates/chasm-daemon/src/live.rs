@@ -29,11 +29,11 @@ use std::time::{Duration, Instant};
 use chasm_run::session_dir::{self, INTENT, Intent, OUT};
 use chasm_shim_protocol::{Request, ShimKind, write_msg};
 
-use crate::ctl::{RunState, TailSnapshot};
+use crate::ctl::{RunState, TailLine, TailSnapshot};
 use crate::outbox::{self, EnqueueError, IntentId};
 use crate::seal::End;
 use crate::sink::{LineFeed, RunKey};
-use crate::{Shared, now_ms, spool};
+use crate::{Shared, now_ms, seal, spool};
 
 /// First wait before writing a row again after the shim refused it as
 /// `Unavailable`; it doubles up to [`MAX_RETRY`].
@@ -175,8 +175,11 @@ pub(crate) fn replay(
     to: Option<u64>,
 ) -> Result<u64, String> {
     let from = feed.next();
+    if feed.off {
+        return Ok(from);
+    }
     spool::read_out(&dir.join(OUT), from, to, |offset, chunk| {
-        feed.push(offset, chunk, |at, line| shared.sink.line(key, at, line))
+        feed.push(offset, chunk, |at, line| shared.sink().line(key, at, line))
             .map_err(io::Error::other)
     })
     .map_err(|e| format!("cannot replay {OUT} from {from}: {e}"))
@@ -203,9 +206,10 @@ pub(crate) fn finish(
     if feed.ended {
         return Ok(());
     }
-    let reached = replay(shared, key, dir, &mut feed, final_offset)?;
-    shared.sink.ended(key, end, reached, feed.unterminated());
+    replay(shared, key, dir, &mut feed, final_offset)?;
     feed.ended = true;
+    // Told with the feed locked, so no line of the run follows it.
+    shared.sink().ended(key, end);
     Ok(())
 }
 
@@ -290,14 +294,79 @@ pub(crate) fn send_raw(
     Ok((intent_id, run))
 }
 
-/// `chasm ctl tail`: the lines of the session's current run the sink has.
+/// Bytes of lines returned by one [`tail`], well under a ctl frame's
+/// limit. A longer line is returned alone.
+const TAIL_BYTES: usize = 4 << 20;
+
+/// `chasm ctl tail`: up to [`TAIL_LINES`] complete lines of the session's
+/// current run from `from_offset`, a line boundary, read from its `out.bin`.
 pub(crate) fn tail(
     shared: &Shared,
     session: &str,
     from_offset: u64,
 ) -> Result<TailSnapshot, String> {
     let run = current_run(shared, session)?;
-    Ok(shared
-        .tails
-        .tail(&(session.to_owned(), run), from_offset, TAIL_LINES))
+    let key = (session.to_owned(), run.clone());
+    let path = chasm_run::run_dir(&shared.paths, session, &run).join(OUT);
+    // Read before the file, so an end recorded after the read is reported
+    // with the next request.
+    let end = seal::ended(&shared.db(), session, &run).map_err(|e| e.to_string())?;
+    let mut lines = Vec::new();
+    let mut bytes = 0;
+    let mut full = false;
+    let mut feed = LineFeed::at(from_offset);
+    let read = spool::read_out(&path, from_offset, None, |offset, chunk| {
+        feed.push(offset, chunk, |at, line| {
+            if full {
+                return;
+            }
+            if lines.len() == TAIL_LINES || (bytes + line.len() > TAIL_BYTES && !lines.is_empty()) {
+                full = true;
+                return;
+            }
+            bytes += line.len();
+            lines.push(TailLine {
+                offset: at,
+                bytes: line.to_vec(),
+            });
+        })
+        .map_err(io::Error::other)?;
+        if full {
+            return Err(io::Error::other(Full));
+        }
+        Ok(())
+    });
+    let final_offset = match read {
+        Ok(reached) => Some(reached),
+        Err(e) if e.get_ref().is_some_and(|e| e.is::<Full>()) => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(from_offset),
+        Err(e) => return Err(format!("cannot read {OUT} of run {run}: {e}")),
+    };
+    let counts = shared.engine.counts(&key);
+    // Reported once every line is out, so a follower stops after the last.
+    let ended = end.zip(final_offset);
+    Ok(TailSnapshot {
+        run_id: run,
+        next_offset: lines
+            .last()
+            .map_or(from_offset, |l| l.offset + l.bytes.len() as u64),
+        lines,
+        dropped: 0,
+        duplicates: counts.duplicates,
+        gaps: counts.gaps,
+        ended: ended.map(|(end, _)| RunState::from(end)),
+        final_offset: ended.map(|(_, offset)| offset),
+    })
 }
+
+/// Stops a [`tail`] read once its page is full.
+#[derive(Debug)]
+struct Full;
+
+impl std::fmt::Display for Full {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("page full")
+    }
+}
+
+impl std::error::Error for Full {}

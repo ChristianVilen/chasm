@@ -10,11 +10,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
+use chasm_model::{Item, ItemBody, LiveState, ScopeId};
 use chasm_shim_protocol::{ShimKind, read_msg, write_msg};
 use serde::{Deserialize, Serialize};
 
 use crate::outbox;
 use crate::recovery::InterruptReason;
+pub use crate::resume::Check;
 use crate::singleton::SOCKET;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -43,9 +45,25 @@ pub enum Request {
         #[serde(default)]
         from_offset: u64,
     },
+    /// A page of the session's timeline: its items after ordinal
+    /// `after_seq`, or from the first.
+    Timeline {
+        session_id: String,
+        #[serde(default)]
+        after_seq: Option<u64>,
+    },
+    /// The session's live state.
+    Live {
+        session_id: String,
+    },
+    /// Continue the session, whose current run has ended, in a new run
+    /// resuming its provider session.
+    Resume {
+        session_id: String,
+    },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Response {
     Status(Status),
     ShuttingDown,
@@ -62,11 +80,91 @@ pub enum Response {
         run_id: String,
     },
     Tail(TailSnapshot),
+    Timeline(TimelinePage),
+    Live(#[serde(with = "json_text")] LiveState),
+    /// The session continues in `run_id`.
+    Resumed {
+        run_id: String,
+        state: RunState,
+        check: Check,
+    },
+    /// The pre-resume check refused to continue the provider session.
+    ResumeBlocked {
+        check: Check,
+        detail: String,
+    },
     /// The request was refused or failed.
     Error(String),
 }
 
-/// Output lines of a run, as chasmd's sink received them.
+/// Items of a session's timeline, in order. An empty page is the end.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TimelinePage {
+    /// Each item with its ordinal in the session.
+    #[serde(with = "json_text")]
+    pub items: Vec<(u64, Item)>,
+}
+
+/// Session state on the socket as its JSON text: it holds the agent's raw
+/// JSON ([`chasm_model::RawJson`]), which only `serde_json` can decode.
+mod json_text {
+    use serde::de::{DeserializeOwned, Error as _};
+    use serde::ser::Error as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(value: &T, s: S) -> Result<S::Ok, S::Error> {
+        serde_json::to_string(value)
+            .map_err(S::Error::custom)?
+            .serialize(s)
+    }
+
+    pub fn deserialize<'de, T: DeserializeOwned, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<T, D::Error> {
+        serde_json::from_str(&String::deserialize(d)?).map_err(D::Error::custom)
+    }
+}
+
+/// One item as `chasm ctl timeline` prints it: a header line, then the
+/// body indented.
+pub fn item_text(seq: u64, item: &Item) -> String {
+    let mut out = format!("#{seq} {:?} {}", item.status, item.id.as_str());
+    if !matches!(item.scope, ScopeId::Main {}) {
+        let _ = write!(out, " in {:?}", item.scope);
+    }
+    let body = match &item.body {
+        ItemBody::UserMessage { text, action } => match action {
+            Some(action) => format!("user ({action}): {text}"),
+            None => format!("user: {text}"),
+        },
+        ItemBody::AssistantText { text } => format!("assistant: {text}"),
+        ItemBody::Reasoning { text } => format!("reasoning: {text}"),
+        ItemBody::ToolCall {
+            name,
+            input,
+            result,
+            ..
+        } => {
+            let mut s = format!("tool {name} {input}");
+            if let Some(result) = result {
+                let _ = write!(
+                    s,
+                    "\n=> {}",
+                    serde_json::to_string(result).unwrap_or_default()
+                );
+            }
+            s
+        }
+        body => serde_json::to_string(body).unwrap_or_default(),
+    };
+    for line in body.lines() {
+        let _ = write!(out, "\n  {line}");
+    }
+    out
+}
+
+/// Output lines of a run, read from its `out.bin`, with the counts of what
+/// chasmd's sink received.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TailSnapshot {
     pub run_id: String,
@@ -303,4 +401,33 @@ pub fn request(paths: &ChannelPaths, request: &Request) -> io::Result<Response> 
     read_msg(&mut stream)
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "chasmd closed the connection"))
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{OpenRequest, Request as ModelRequest};
+    use chasm_shim_protocol::{read_msg, write_msg};
+
+    use super::*;
+
+    #[test]
+    fn a_request_chasm_does_not_understand_crosses_the_socket() {
+        let raw: chasm_model::RawJson =
+            serde_json::from_str(r#"{"subtype":"x","a":[1,2.5]}"#).unwrap();
+        let live = LiveState {
+            open_requests: vec![OpenRequest {
+                id: serde_json::from_str(r#"{"run":1,"provider":"r1"}"#).unwrap(),
+                req: ModelRequest::Unsupported {
+                    subtype: "x".into(),
+                    raw,
+                },
+                opened_ms: 1,
+            }],
+            ..LiveState::default()
+        };
+        let mut buf = Vec::new();
+        write_msg(&mut buf, &Response::Live(live.clone())).unwrap();
+        let back: Response = read_msg(&mut buf.as_slice()).unwrap().unwrap();
+        assert_eq!(back, Response::Live(live));
+    }
 }

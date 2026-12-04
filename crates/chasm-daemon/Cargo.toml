@@ -9,6 +9,7 @@ license.workspace = true
 # SQLite connection behind a mutex. Sessions number in the tens.
 [dependencies]
 chasm-build = { path = "../chasm-build" }
+chasm-claude = { path = "../chasm-claude" }
 chasm-core = { path = "../chasm-core" }
 chasm-model = { path = "../chasm-model" }
 chasm-run = { path = "../chasm-run" }

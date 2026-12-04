@@ -1,0 +1,952 @@
+//! The session engine: one actor thread per session, projecting its runs'
+//! evidence into timeline items and [`LiveState`].
+//!
+//! [`Engine`] is chasmd's [`RunSink`]. Each line it receives goes to the
+//! actor of the line's session, which feeds it to the session's
+//! [`Projector`] with its time from `out.idx` and commits items to
+//! `cache.sqlite` ([`crate::cache`]) at the reducer's watermarks, together
+//! with a checkpoint of where it stands.
+//!
+//! # Position
+//!
+//! An actor's projector knows the run and offset it has decoded to, and
+//! that alone decides what it applies: a line before it was applied
+//! already, and a line after it, or in a later run, is reached by reading
+//! the evidence in between through the [`RunSource`] first, finishing every
+//! earlier run with its end recorded in `chasm.sqlite`. Pushed lines only
+//! make the live case fast, so neither the order of recovery nor a lost
+//! line can skip or repeat evidence.
+//!
+//! # Memory
+//!
+//! Nothing is kept per ended run. On start, [`RunSink::resume`] starts a
+//! live run's feed at its checkpoint and skips runs the cache covers; an
+//! actor restores the checkpoint and decodes the current run's earlier
+//! lines once to rebuild its mapper. A run that ended while chasmd was away
+//! is projected when it is first recorded, to copy Claude's transcript;
+//! otherwise history is projected only when asked for (`timeline`, `live`,
+//! `resume`). An actor whose session has no running run exits when idle.
+//! Lines queued for an actor are bounded ([`MAX_BACKLOG`]); past that they
+//! are dropped and the actor reads them from disk.
+//!
+//! # Locks
+//!
+//! An actor never takes a lock of [`crate::Shared`]: it has its own
+//! connections to `chasm.sqlite` and the cache. Callers that wait for an
+//! actor must not hold the database or state locks.
+//!
+//! # Action attribution
+//!
+//! Claude's echo of a user message and its echo of an answer to a request
+//! don't say which chasm action wrote them. Both are joined to `in.log`: an
+//! `Accepted` record holds the exact line chasm wrote, with the message's
+//! `uuid` or the answered `request_id`, and its `req_id` names the outbox
+//! row, whose `action_id` is the action. The shim logs `Accepted` before
+//! writing to the child, so the record of anything Claude echoes is on
+//! disk before the echo. The turn a prompt starts is left unattributed.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_claude::LineSplitter;
+use chasm_core::channel::ChannelPaths;
+use chasm_model::reducer::{ItemChange, ItemSeq};
+use chasm_model::{
+    ActionId, CanonicalEvent, InterruptReason, Item, ItemBody, ItemStatus, LiveState, Resolution,
+    RunOutcome, RunSeq, SessionId,
+};
+use chasm_run::session_dir::InRecord;
+use rusqlite::Connection;
+
+use crate::cache::{self, Checkpoint};
+use crate::claude_jsonl;
+use crate::projector::Projector;
+use crate::recovery;
+use crate::seal::{self, End};
+use crate::sink::{RunKey, RunSink};
+use crate::source::{RunSource, parse_run};
+
+/// How long an actor with no running run waits for work before exiting.
+const IDLE: Duration = Duration::from_secs(30);
+/// Lines decoded between checkpoints while catching up from disk.
+const CATCH_UP_LINES: usize = 1000;
+/// How long a line's `out.idx` record may lag the line in `out.bin`: the
+/// shim writes the record just after the bytes.
+const IDX_LAG: Duration = Duration::from_millis(500);
+/// Bytes of items one timeline page carries, well under a ctl frame.
+const PAGE_BYTES: usize = 8 << 20;
+/// Bytes of lines queued for one actor.
+const MAX_BACKLOG: usize = 16 << 20;
+
+enum Msg {
+    Line {
+        run: RunSeq,
+        offset: u64,
+        bytes: Vec<u8>,
+    },
+    Ended {
+        run: RunSeq,
+    },
+    Timeline {
+        after: Option<ItemSeq>,
+        limit: usize,
+        reply: Sender<Result<Vec<(ItemSeq, Item)>, String>>,
+    },
+    Live(Sender<Result<LiveState, String>>),
+}
+
+/// A running actor's queue, by its session.
+type Mailbox = (Sender<Msg>, Arc<Backlog>);
+
+/// Lines sent to an actor and not yet handled. Past [`MAX_BACKLOG`] bytes
+/// lines are dropped, and the actor reads what it missed from disk.
+#[derive(Default)]
+struct Backlog {
+    bytes: AtomicUsize,
+    behind: AtomicBool,
+}
+
+/// Per-run counts of lines a correct feed never delivers, for `ctl tail`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    /// Where the next line should start.
+    next: u64,
+    /// Lines that started before `next`: delivered again.
+    pub duplicates: u64,
+    /// Lines that started after `next`: output was skipped.
+    pub gaps: u64,
+}
+
+pub struct Engine {
+    this: Weak<Engine>,
+    paths: ChannelPaths,
+    source: Arc<dyn RunSource>,
+    cache_path: PathBuf,
+    writer: cache::Writer,
+    /// For [`RunSink::resume`] and [`RunSink::ended`].
+    cache: Mutex<Connection>,
+    db: Mutex<Connection>,
+    actors: Mutex<HashMap<String, Mailbox>>,
+    counts: Mutex<HashMap<RunKey, Counts>>,
+}
+
+/// The session and run a key names, if it is a chasm session's run.
+fn projected(key: &RunKey) -> Option<(SessionId, RunSeq)> {
+    Some((key.0.parse().ok()?, parse_run(&key.1)?))
+}
+
+fn open_db(paths: &ChannelPaths) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(paths.data_dir.join(crate::db::DB_FILE))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+impl Engine {
+    /// Opens the cache, dropping it if it was written by another projection
+    /// version, and starts its writer.
+    pub fn start(paths: ChannelPaths, source: Arc<dyn RunSource>) -> Result<Arc<Self>, String> {
+        let cache_path = paths.data_dir.join(cache::CACHE_FILE);
+        let version = cache::version(paths.channel.as_str());
+        let conn = cache::open(&cache_path, &version)
+            .map_err(|e| format!("cannot open {}: {e}", cache::CACHE_FILE))?;
+        let reader = cache::open_reader(&cache_path).map_err(|e| e.to_string())?;
+        let db = open_db(&paths).map_err(|e| e.to_string())?;
+        Ok(Arc::new_cyclic(|this| Self {
+            this: this.clone(),
+            paths,
+            source,
+            cache_path,
+            writer: cache::Writer::spawn(conn),
+            cache: Mutex::new(reader),
+            db: Mutex::new(db),
+            actors: Mutex::default(),
+            counts: Mutex::default(),
+        }))
+    }
+
+    pub fn source(&self) -> &Arc<dyn RunSource> {
+        &self.source
+    }
+
+    /// Sends `msg` to the session's actor, starting it if needed. A line
+    /// is dropped instead if the actor is too far behind.
+    fn send(&self, session: &str, msg: Msg) {
+        let mut actors = self.actors.lock().unwrap();
+        let msg = match actors.get(session) {
+            Some((tx, backlog)) => {
+                if let Msg::Line { bytes, .. } = &msg {
+                    if backlog.bytes.load(Ordering::Relaxed) > MAX_BACKLOG {
+                        backlog.behind.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    backlog.bytes.fetch_add(bytes.len(), Ordering::Relaxed);
+                }
+                match tx.send(msg) {
+                    Ok(()) => return,
+                    // It exited; another one starts.
+                    Err(mpsc::SendError(msg)) => msg,
+                }
+            }
+            None => msg,
+        };
+        let backlog = Arc::new(Backlog::default());
+        if let Msg::Line { bytes, .. } = &msg {
+            backlog.bytes.store(bytes.len(), Ordering::Relaxed);
+        }
+        let (tx, rx) = mpsc::channel();
+        tx.send(msg).expect("the receiver is here");
+        actors.insert(session.to_owned(), (tx, backlog.clone()));
+        let Some(engine) = self.this.upgrade() else {
+            return;
+        };
+        let session = session.to_owned();
+        thread::spawn(move || Actor::new(engine, session, backlog).run(rx));
+    }
+
+    fn ask<T>(&self, session: &str, msg: impl FnOnce(Sender<T>) -> Msg) -> Result<T, String> {
+        let session = session.parse::<SessionId>()?.to_string();
+        let dir = self.source.dir(&session, RunSeq(1));
+        if !dir.parent().is_some_and(|runs| runs.exists()) {
+            return Err(format!("no session {session}"));
+        }
+        let (tx, rx) = mpsc::channel();
+        self.send(&session, msg(tx));
+        rx.recv()
+            .map_err(|_| format!("the actor of session {session} stopped"))
+    }
+
+    /// Up to `limit` items of the session after `after`, in timeline order,
+    /// with every run whose end is recorded projected first.
+    pub fn timeline(
+        &self,
+        session: &str,
+        after: Option<ItemSeq>,
+        limit: usize,
+    ) -> Result<Vec<(ItemSeq, Item)>, String> {
+        self.ask(session, |reply| Msg::Timeline {
+            after,
+            limit,
+            reply,
+        })?
+    }
+
+    /// The session's live state, with every run whose end is recorded
+    /// projected first, and their transcripts captured.
+    pub fn live(&self, session: &str) -> Result<LiveState, String> {
+        self.ask(session, Msg::Live)?
+    }
+
+    /// The counts of `run` since this process started feeding it.
+    pub fn counts(&self, run: &RunKey) -> Counts {
+        self.counts
+            .lock()
+            .unwrap()
+            .get(run)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+impl RunSink for Engine {
+    /// Where a live run's feed starts: its checkpoint if the cache stopped
+    /// inside it, 0 for a run it hasn't reached, and nothing for a run it
+    /// covers, has ended, or isn't a chasm session's.
+    fn resume(&self, run: &RunKey) -> Option<u64> {
+        let (_, seq) = projected(run)?;
+        // An ended run is read from disk when it is needed.
+        let ended = seal::ended(&self.db.lock().unwrap(), &run.0, &run.1);
+        if ended.as_ref().is_ok_and(Option::is_some) {
+            return None;
+        }
+        let checkpoint = cache::checkpoint(&self.cache.lock().unwrap(), &run.0)
+            .inspect_err(|e| eprintln!("chasmd: cannot read the cache: {e}"))
+            .ok()
+            .flatten();
+        let offset = match checkpoint {
+            Some(c) if c.run > seq || (c.run == seq && c.ended) => return None,
+            Some(c) if c.run == seq => c.offset,
+            _ => 0,
+        };
+        self.counts.lock().unwrap().insert(
+            run.clone(),
+            Counts {
+                next: offset,
+                ..Counts::default()
+            },
+        );
+        Some(offset)
+    }
+
+    fn line(&self, run: &RunKey, offset: u64, line: &[u8]) {
+        {
+            let mut counts = self.counts.lock().unwrap();
+            let counts = counts.entry(run.clone()).or_default();
+            if offset < counts.next {
+                counts.duplicates += 1;
+            } else if offset > counts.next {
+                counts.gaps += 1;
+            }
+            counts.next = offset + line.len() as u64;
+        }
+        if let Some((_, seq)) = projected(run) {
+            self.send(
+                &run.0,
+                Msg::Line {
+                    run: seq,
+                    offset,
+                    bytes: line.to_vec(),
+                },
+            );
+        }
+    }
+
+    /// Tells a running actor the run ended. With none running, a run whose
+    /// transcript isn't recorded yet is projected now, so it is copied as
+    /// the run left it; any other is left for when it is asked for.
+    fn ended(&self, run: &RunKey, _end: End) {
+        let Some((_, seq)) = projected(run) else {
+            return;
+        };
+        let running = self.actors.lock().unwrap().contains_key(&run.0);
+        let recorded = || {
+            claude_jsonl::is_recorded(&self.db.lock().unwrap(), &run.0, &run.1)
+                .inspect_err(|e| eprintln!("chasmd: {e}"))
+                .unwrap_or(false)
+        };
+        if running || !recorded() {
+            self.send(&run.0, Msg::Ended { run: seq });
+        }
+    }
+}
+
+/// What an actor reads of its current run beside stdout.
+struct RunIo {
+    run: RunSeq,
+    /// `out.idx` read so far, and its records not yet matched to a line:
+    /// (offset just past the line, wall time).
+    idx_pos: u64,
+    idx: VecDeque<(u64, i64)>,
+    /// Time of the latest `out.idx` record matched to a line or passed.
+    last_ms: i64,
+    in_pos: u64,
+    /// `req_id` of the `Accepted` write of each user message, by `uuid`,
+    /// and of each answer, by the request it answers.
+    users: HashMap<String, u128>,
+    answers: HashMap<String, u128>,
+    actions: HashMap<u128, Option<ActionId>>,
+}
+
+impl RunIo {
+    fn new(run: RunSeq) -> Self {
+        Self {
+            run,
+            idx_pos: 0,
+            idx: VecDeque::new(),
+            last_ms: 0,
+            in_pos: 0,
+            users: HashMap::new(),
+            answers: HashMap::new(),
+            actions: HashMap::new(),
+        }
+    }
+}
+
+struct Actor {
+    engine: Arc<Engine>,
+    session: String,
+    backlog: Arc<Backlog>,
+    /// `None` until the checkpoint is loaded.
+    projector: Option<Projector>,
+    io: Option<RunIo>,
+    /// Items in their final form since the last commit.
+    pending: BTreeMap<ItemSeq, Item>,
+    /// Lines decoded since the last commit.
+    uncommitted: usize,
+    /// The state changed since the last commit.
+    dirty: bool,
+    db: Option<Connection>,
+    cache: Option<Connection>,
+}
+
+impl Actor {
+    fn new(engine: Arc<Engine>, session: String, backlog: Arc<Backlog>) -> Self {
+        Self {
+            engine,
+            session,
+            backlog,
+            projector: None,
+            io: None,
+            pending: BTreeMap::new(),
+            uncommitted: 0,
+            dirty: false,
+            db: None,
+            cache: None,
+        }
+    }
+
+    fn run(mut self, rx: Receiver<Msg>) {
+        loop {
+            let msg = match rx.recv_timeout(IDLE) {
+                Ok(msg) => msg,
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {
+                    if !self.idle() {
+                        continue;
+                    }
+                    // Senders send with the registry locked, so nothing can
+                    // arrive between this look and the removal.
+                    let mut actors = self.engine.actors.lock().unwrap();
+                    match rx.try_recv() {
+                        Ok(msg) => msg,
+                        Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
+                            actors.remove(&self.session);
+                            return;
+                        }
+                    }
+                }
+            };
+            self.handle(msg);
+            while let Ok(msg) = rx.try_recv() {
+                self.handle(msg);
+            }
+            if self.backlog.behind.swap(false, Ordering::Relaxed)
+                && let Err(e) = self.catch_up_live()
+            {
+                eprintln!("chasmd: session {}: {e}", self.session);
+            }
+            self.commit();
+        }
+    }
+
+    /// Whether the session has no run being decoded.
+    fn idle(&self) -> bool {
+        self.projector
+            .as_ref()
+            .is_none_or(|p| p.cursor().run.is_none() || p.cursor().ended)
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Line { run, offset, bytes } => {
+                self.backlog.bytes.fetch_sub(bytes.len(), Ordering::Relaxed);
+                if let Err(e) = self.line(run, offset, &bytes) {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                }
+            }
+            Msg::Ended { run } => {
+                if let Err(e) = self.reach(run, true) {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                }
+            }
+            Msg::Timeline {
+                after,
+                limit,
+                reply,
+            } => {
+                let _ = reply.send(self.timeline(after, limit));
+            }
+            Msg::Live(reply) => {
+                let live = self.catch_up().map(|()| self.projector().live().clone());
+                let _ = reply.send(live);
+            }
+        }
+    }
+
+    fn projector(&self) -> &Projector {
+        self.projector.as_ref().expect("loaded")
+    }
+
+    fn db(&mut self) -> Result<&Connection, String> {
+        if self.db.is_none() {
+            self.db = Some(open_db(&self.engine.paths).map_err(|e| e.to_string())?);
+        }
+        Ok(self.db.as_ref().unwrap())
+    }
+
+    /// Restores the checkpoint, or starts from nothing, and rebuilds the
+    /// mapper of an unended run.
+    fn load(&mut self) -> Result<(), String> {
+        if self.projector.is_some() {
+            return Ok(());
+        }
+        // A commit of an actor of the session that exited may be queued.
+        self.engine.writer.flush();
+        let cache = cache::open_reader(&self.engine.cache_path).map_err(|e| e.to_string())?;
+        let checkpoint = cache::checkpoint(&cache, &self.session).map_err(|e| e.to_string())?;
+        self.cache = Some(cache);
+        let restored = checkpoint.map(|c| Projector::restore(&c.state));
+        let mut projector = match restored {
+            Some(Ok(projector)) => projector,
+            Some(Err(e)) => {
+                eprintln!("chasmd: session {}: {e}; projecting it again", self.session);
+                self.engine
+                    .writer
+                    .send(cache::Cmd::Clear(self.session.clone()));
+                self.engine.writer.flush();
+                Projector::default()
+            }
+            None => Projector::default(),
+        };
+        let cursor = projector.cursor();
+        if let (true, Some(run)) = (projector.needs_warm(), cursor.run) {
+            let mut io = RunIo::new(run);
+            let mut splitter = LineSplitter::at(0);
+            let mut lines = Vec::new();
+            let (source, session) = (self.engine.source.clone(), self.session.clone());
+            source
+                .read_out(&session, run, 0, Some(cursor.offset), &mut |_, chunk| {
+                    splitter.push(chunk, |offset, line| lines.push((offset, line.to_vec())));
+                    for (offset, line) in lines.drain(..) {
+                        // Every line before the checkpoint had its record.
+                        let at_ms = self
+                            .time(&mut io, offset + line.len() as u64, true)
+                            .map_err(io::Error::other)?;
+                        projector.warm(offset, &line, at_ms);
+                    }
+                    Ok(())
+                })
+                .map_err(|e| format!("cannot read run {run}: {e}"))?;
+            projector.warmed();
+            self.io = Some(io);
+        }
+        self.projector = Some(projector);
+        Ok(())
+    }
+
+    fn line(&mut self, run: RunSeq, offset: u64, bytes: &[u8]) -> Result<(), String> {
+        self.reach(run, false)?;
+        let cursor = self.projector().cursor();
+        if cursor.run != Some(run) || cursor.ended || offset < cursor.offset {
+            return Ok(());
+        }
+        if offset > cursor.offset {
+            self.read(run, Some(offset), false)?;
+            let reached = self.projector().cursor().offset;
+            if reached != offset {
+                return Err(format!(
+                    "run {run}: a line at {offset}, but out.bin has one at {reached}"
+                ));
+            }
+        }
+        self.apply(offset, bytes, false)
+    }
+
+    /// Decodes every run before `run`, finishing each with its recorded
+    /// end, and starts `run`; with `end`, finishes `run` too.
+    fn reach(&mut self, run: RunSeq, end: bool) -> Result<(), String> {
+        self.load()?;
+        loop {
+            let cursor = self.projector().cursor();
+            match cursor.run {
+                Some(current) if current > run => return Ok(()),
+                Some(current) if current == run => {
+                    if end && !cursor.ended {
+                        self.finish(run)?;
+                    }
+                    return Ok(());
+                }
+                Some(current) if !cursor.ended => self.finish(current)?,
+                _ => {
+                    let runs = self
+                        .engine
+                        .source
+                        .runs(&self.session)
+                        .map_err(|e| format!("cannot list runs: {e}"))?;
+                    let next = runs
+                        .into_iter()
+                        .find(|r| Some(*r) > cursor.run && *r <= run)
+                        .unwrap_or(run);
+                    self.begin(next);
+                }
+            }
+        }
+    }
+
+    /// Decodes the complete lines of the current run that dropped lines
+    /// left on disk.
+    fn catch_up_live(&mut self) -> Result<(), String> {
+        let cursor = self.projector().cursor();
+        match cursor.run {
+            Some(run) if !cursor.ended => self.read(run, None, false).map(drop),
+            _ => Ok(()),
+        }
+    }
+
+    /// Decodes every run whose end is recorded.
+    fn catch_up(&mut self) -> Result<(), String> {
+        self.load()?;
+        let runs = self
+            .engine
+            .source
+            .runs(&self.session)
+            .map_err(|e| format!("cannot list runs: {e}"))?;
+        for run in runs {
+            if self.projector().cursor().run > Some(run) {
+                continue;
+            }
+            if self.recorded_end(run)?.is_none() {
+                break;
+            }
+            self.reach(run, true)?;
+        }
+        Ok(())
+    }
+
+    fn recorded_end(&mut self, run: RunSeq) -> Result<Option<End>, String> {
+        self.db()?;
+        let db = self.db.as_ref().unwrap();
+        seal::ended(db, &self.session, &run.to_string()).map_err(|e| e.to_string())
+    }
+
+    fn begin(&mut self, run: RunSeq) {
+        self.dirty = true;
+        self.projector.as_mut().expect("loaded").begin_run(run);
+        self.io = Some(RunIo::new(run));
+    }
+
+    /// Decodes the rest of the current run, which has ended, including an
+    /// unterminated last line, and ends it as recorded.
+    fn finish(&mut self, run: RunSeq) -> Result<(), String> {
+        let end = self
+            .recorded_end(run)?
+            .ok_or_else(|| format!("run {run} has no recorded end"))?;
+        let tail = self.read(run, None, true)?;
+        if !tail.1.is_empty() {
+            self.apply(tail.0, &tail.1, true)?;
+        }
+        // Recorded before the end is committed, so a run the cache has
+        // ended always has its transcript recorded. A run that never
+        // started left none of its own.
+        let provider = match end {
+            End::SpawnFailed => None,
+            _ => self.projector().live().provider_session.clone(),
+        };
+        let source = self.engine.source.clone();
+        let session = self.session.clone();
+        claude_jsonl::capture(self.db()?, &*source, &session, run, provider.as_deref())?;
+        let at_ms = {
+            let io = self.io_mut(run);
+            while let Some((_, ms)) = io.idx.pop_front() {
+                io.last_ms = ms;
+            }
+            io.last_ms
+        };
+        let changes = self
+            .projector
+            .as_mut()
+            .expect("loaded")
+            .end(outcome(end), at_ms);
+        self.collect(changes);
+        self.dirty = true;
+        self.commit();
+        Ok(())
+    }
+
+    /// Decodes the current run's complete lines from the cursor to `to`, or
+    /// the end of its stdout. Returns the unterminated rest and its offset.
+    fn read(
+        &mut self,
+        run: RunSeq,
+        to: Option<u64>,
+        ended: bool,
+    ) -> Result<(u64, Vec<u8>), String> {
+        let from = self.projector().cursor().offset;
+        let mut splitter = LineSplitter::at(from);
+        let mut lines = Vec::new();
+        let (source, session) = (self.engine.source.clone(), self.session.clone());
+        source
+            .read_out(&session, run, from, to, &mut |_, chunk| {
+                splitter.push(chunk, |offset, line| lines.push((offset, line.to_vec())));
+                for (offset, line) in lines.drain(..) {
+                    self.apply(offset, &line, ended).map_err(io::Error::other)?;
+                }
+                Ok(())
+            })
+            .map_err(|e| format!("cannot read run {run} from {from}: {e}"))?;
+        let (offset, tail) = splitter.tail();
+        Ok((offset, tail.to_vec()))
+    }
+
+    fn io_mut(&mut self, run: RunSeq) -> &mut RunIo {
+        if self.io.as_ref().is_none_or(|io| io.run != run) {
+            self.io = Some(RunIo::new(run));
+        }
+        self.io.as_mut().unwrap()
+    }
+
+    /// Decodes the line at `offset` of the current run. A line without its
+    /// `\n`, which only an ended run has, takes the time of the run's last
+    /// `out.idx` record.
+    fn apply(&mut self, offset: u64, line: &[u8], ended: bool) -> Result<(), String> {
+        let run = self.projector().cursor().run.expect("a run");
+        let mut io = self
+            .io
+            .take()
+            .filter(|io| io.run == run)
+            .unwrap_or_else(|| RunIo::new(run));
+        let at_ms = if line.ends_with(b"\n") {
+            self.time(&mut io, offset + line.len() as u64, ended)
+        } else {
+            self.read_idx(&mut io).map(|()| {
+                while let Some((_, ms)) = io.idx.pop_front() {
+                    io.last_ms = ms;
+                }
+                io.last_ms
+            })
+        };
+        let at_ms = match at_ms {
+            Ok(at_ms) => at_ms,
+            Err(e) => {
+                self.io = Some(io);
+                return Err(e);
+            }
+        };
+        let source = self.engine.source.clone();
+        let session = self.session.clone();
+        // Opened before the projector is borrowed.
+        self.db()?;
+        let db = self.db.as_ref().unwrap();
+        let changes =
+            self.projector
+                .as_mut()
+                .expect("loaded")
+                .line(offset, line, at_ms, &mut |event| {
+                    attribute(event, &mut io, &*source, &session, db)
+                });
+        self.io = Some(io);
+        self.collect(changes);
+        self.uncommitted += 1;
+        if self.uncommitted >= CATCH_UP_LINES {
+            self.commit();
+        }
+        Ok(())
+    }
+
+    /// The time of the line ending at `end`: its `out.idx` record's. A live
+    /// run's record may lag its line briefly; an ended run's never comes if
+    /// it isn't there, and the time of the record before stands in.
+    fn time(&mut self, io: &mut RunIo, end: u64, ended: bool) -> Result<i64, String> {
+        let deadline = Instant::now() + IDX_LAG;
+        loop {
+            while let Some(&(at, ms)) = io.idx.front()
+                && at < end
+            {
+                io.last_ms = ms;
+                io.idx.pop_front();
+            }
+            match io.idx.front() {
+                Some(&(at, ms)) if at == end => {
+                    io.last_ms = ms;
+                    io.idx.pop_front();
+                    return Ok(ms);
+                }
+                Some(_) => return Ok(io.last_ms),
+                None => {}
+            }
+            let before = io.idx_pos;
+            self.read_idx(io)?;
+            if io.idx_pos == before {
+                if ended || Instant::now() >= deadline {
+                    return Ok(io.last_ms);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    fn read_idx(&self, io: &mut RunIo) -> Result<(), String> {
+        let records = &mut io.idx;
+        let end = self
+            .engine
+            .source
+            .visit_idx(&self.session, io.run, io.idx_pos, &mut |r| {
+                records.push_back((r.out_offset, r.wall_ms as i64));
+            })
+            .map_err(|e| format!("cannot read out.idx of run {}: {e}", io.run))?;
+        io.idx_pos = end.valid_len;
+        Ok(())
+    }
+
+    fn collect(&mut self, changes: Vec<ItemChange>) {
+        for change in changes {
+            if let ItemChange::Upsert { seq, item } = change {
+                if item.status == ItemStatus::Streaming {
+                    self.pending.remove(&seq);
+                } else {
+                    self.pending.insert(seq, item);
+                }
+            }
+        }
+    }
+
+    /// Commits the items since the last commit with a checkpoint, if no
+    /// item is streaming.
+    fn commit(&mut self) {
+        let Some(p) = &self.projector else { return };
+        let cursor = p.cursor();
+        let (Some(run), true) = (cursor.run, p.at_watermark()) else {
+            return;
+        };
+        if !self.dirty && self.uncommitted == 0 && self.pending.is_empty() {
+            return;
+        }
+        self.engine.writer.send(cache::Cmd::Commit {
+            session: self.session.clone(),
+            rows: std::mem::take(&mut self.pending).into_iter().collect(),
+            checkpoint: Checkpoint {
+                run,
+                offset: cursor.offset,
+                ended: cursor.ended,
+                state: p.checkpoint(),
+            },
+        });
+        self.uncommitted = 0;
+        self.dirty = false;
+    }
+
+    fn timeline(
+        &mut self,
+        after: Option<ItemSeq>,
+        limit: usize,
+    ) -> Result<Vec<(ItemSeq, Item)>, String> {
+        self.catch_up()?;
+        self.commit();
+        self.engine.writer.flush();
+        let cache = self.cache.as_ref().expect("loaded");
+        let mut items: BTreeMap<ItemSeq, Item> = cache::items(cache, &self.session, after, limit)?
+            .into_iter()
+            .collect();
+        // What isn't committed yet: items final since the last commit and
+        // items that may still change.
+        let newer = self
+            .pending
+            .iter()
+            .map(|(seq, item)| (*seq, item))
+            .chain(self.projector().open_items());
+        for (seq, item) in newer {
+            if after.is_none_or(|after| seq > after) {
+                items.insert(seq, item.clone());
+            }
+        }
+        let mut page = Vec::new();
+        let mut bytes = 0;
+        for (seq, item) in items.into_iter().take(limit) {
+            bytes += serde_json::to_string(&item).map_or(0, |s| s.len());
+            if bytes > PAGE_BYTES && !page.is_empty() {
+                break;
+            }
+            page.push((seq, item));
+        }
+        Ok(page)
+    }
+}
+
+fn outcome(end: End) -> RunOutcome {
+    match end {
+        End::Exited { status, signal } => RunOutcome::Exited { status, signal },
+        End::Interrupted(reason) => RunOutcome::Interrupted {
+            reason: match reason {
+                recovery::InterruptReason::ShimCrash => InterruptReason::ShimCrash,
+                recovery::InterruptReason::HostRestart => InterruptReason::HostRestart,
+            },
+        },
+        End::SpawnFailed => RunOutcome::SpawnFailed {
+            message: "the agent never started".to_owned(),
+        },
+    }
+}
+
+/// Fills in the chasm action that wrote a user message or answered a
+/// request (see the module docs).
+fn attribute(
+    event: &mut CanonicalEvent,
+    io: &mut RunIo,
+    source: &dyn RunSource,
+    session: &str,
+    db: &Connection,
+) {
+    enum Key<'a> {
+        User(&'a str),
+        Answer(&'a str),
+    }
+    let (key, slot) = match event {
+        CanonicalEvent::ItemCompleted { item } => match &mut item.body {
+            ItemBody::UserMessage { action, .. } if action.is_none() => {
+                let Some(uuid) = item.id.as_str().strip_prefix("user:") else {
+                    return;
+                };
+                (Key::User(uuid), action)
+            }
+            _ => return,
+        },
+        CanonicalEvent::RequestResolved { id, how } => match how {
+            Resolution::Approved { action }
+            | Resolution::Denied { action, .. }
+            | Resolution::Answered { action } => (Key::Answer(&id.provider), action),
+            Resolution::Cancelled {} | Resolution::Expired {} => return,
+        },
+        _ => return,
+    };
+    let lookup = |io: &RunIo| match key {
+        Key::User(uuid) => io.users.get(uuid).copied(),
+        Key::Answer(request) => io.answers.get(request).copied(),
+    };
+    let req_id = match lookup(io) {
+        Some(req_id) => Some(req_id),
+        None => {
+            read_in_log(io, source, session);
+            lookup(io)
+        }
+    };
+    let Some(req_id) = req_id else { return };
+    let action = match io.actions.get(&req_id) {
+        Some(action) => *action,
+        None => match crate::outbox::action(db, req_id) {
+            Ok(action) => *io.actions.entry(req_id).or_insert(action),
+            Err(e) => {
+                eprintln!("chasmd: cannot look up the action of {req_id:032x}: {e}");
+                None
+            }
+        },
+    };
+    *slot = action;
+}
+
+/// Reads the run's new `in.log` records into the attribution maps.
+fn read_in_log(io: &mut RunIo, source: &dyn RunSource, session: &str) {
+    let (users, answers) = (&mut io.users, &mut io.answers);
+    let read = source.visit_in(session, io.run, io.in_pos, &mut |record| {
+        let InRecord::Accepted {
+            req_id, payload, ..
+        } = record
+        else {
+            return;
+        };
+        let Ok(json) = serde_json::from_slice::<serde_json::Value>(payload.trim_ascii_end()) else {
+            return;
+        };
+        match json["type"].as_str() {
+            Some("user") => {
+                if let Some(uuid) = json["uuid"].as_str() {
+                    users.entry(uuid.to_owned()).or_insert(req_id);
+                }
+            }
+            Some("control_response") => {
+                if let Some(request) = json["response"]["request_id"].as_str() {
+                    answers.entry(request.to_owned()).or_insert(req_id);
+                }
+            }
+            _ => {}
+        }
+    });
+    match read {
+        Ok(end) => io.in_pos = end.valid_len,
+        Err(e) => eprintln!("chasmd: cannot read in.log of run {}: {e}", io.run),
+    }
+}

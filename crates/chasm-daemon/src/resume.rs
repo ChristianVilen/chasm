@@ -1,0 +1,213 @@
+//! `chasm ctl resume`: continues an ended session's provider session in a
+//! new run, `claude --resume <provider session>`, under the same chasm
+//! session.
+//!
+//! Claude continues from its own transcript, so before it does the
+//! transcript is checked against the copy the last run left
+//! ([`claude_jsonl`]): the same bytes continue (`match`); a transcript
+//! Claude's cleanup removed is put back (`restored`); one changed since,
+//! such as by resuming it outside chasm, would continue a conversation the
+//! session's timeline doesn't hold, so it blocks the resume (`diverged`), as
+//! does having no copy to check against (`unavailable`). Every attempt is
+//! a `resume_attempts` row.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use chasm_model::RunSeq;
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::ctl::RunState;
+use crate::source::parse_run;
+use crate::{Shared, claude_jsonl, launch, now_ms, seal};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    Match,
+    Restored,
+    Diverged,
+    Unavailable,
+}
+
+impl Check {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Match => "match",
+            Self::Restored => "restored",
+            Self::Diverged => "diverged",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Resumed {
+    Started {
+        run_id: String,
+        state: RunState,
+        check: Check,
+    },
+    Blocked {
+        check: Check,
+        detail: String,
+    },
+}
+
+/// One resume at a time, so two can't both take the same next run.
+static RESUMING: Mutex<()> = Mutex::new(());
+
+pub(crate) fn resume(shared: &Arc<Shared>, session: &str) -> Result<Resumed, String> {
+    let _one = RESUMING.lock().unwrap_or_else(|e| e.into_inner());
+    let (cwd, from_run): (String, String) = shared
+        .db()
+        .query_row(
+            "SELECT cwd, current_run FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no session {session}"))?;
+    let from = parse_run(&from_run).ok_or_else(|| format!("run {from_run} is not a run"))?;
+    let blockers = shared.state().session_blockers(session);
+    if !blockers.is_empty() {
+        return Err(format!("not taking work: {}", blockers.join("; ")));
+    }
+    if seal::ended(&shared.db(), session, &from_run)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        return Err(format!("run {from_run} of session {session} has not ended"));
+    }
+    // Projects every ended run, which records their transcripts.
+    let live = shared.engine().live(session)?;
+    let provider = live.provider_session;
+
+    let (check, detail, live_len) = match &provider {
+        None => (
+            Check::Unavailable,
+            "no provider session is known".to_owned(),
+            None,
+        ),
+        Some(sid) => check(shared, session, sid)?,
+    };
+    let attempt = |db: &rusqlite::Connection, new_run: Option<&str>| {
+        db.execute(
+            "INSERT INTO resume_attempts (session_id, from_run, new_run, provider_session_id, \
+             check_result, detail, live_len, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                session,
+                from_run,
+                new_run,
+                provider,
+                check.as_str(),
+                detail,
+                live_len.map(|l: u64| l as i64),
+                now_ms()
+            ],
+        )
+        .map(drop)
+        .map_err(|e| format!("cannot record the resume: {e}"))
+    };
+    let Some(sid) = provider
+        .clone()
+        .filter(|_| matches!(check, Check::Match | Check::Restored))
+    else {
+        attempt(&shared.db(), None)?;
+        return Ok(Resumed::Blocked { check, detail });
+    };
+
+    let last = shared
+        .engine()
+        .source()
+        .runs(session)
+        .map_err(|e| format!("cannot list runs: {e}"))?
+        .last()
+        .copied()
+        .unwrap_or(from);
+    let run = RunSeq(last.0.max(from.0) + 1);
+    let run_id = run.to_string();
+    let args = ["--resume".to_owned(), sid];
+    let state = launch::start_run(shared, session, run, PathBuf::from(cwd), &args, |tx| {
+        let moved = tx
+            .execute(
+                "UPDATE sessions SET current_run = ?1 WHERE session_id = ?2 AND current_run = ?3",
+                params![run_id, session, from_run],
+            )
+            .map_err(|e| e.to_string())?;
+        if moved == 0 {
+            return Err(format!("session {session} moved on from run {from_run}"));
+        }
+        attempt(tx, Some(&run_id))
+    })?;
+    Ok(Resumed::Started {
+        run_id,
+        state,
+        check,
+    })
+}
+
+/// Checks Claude's transcript of `sid` against the latest copy, restoring
+/// it if it is gone.
+fn check(
+    shared: &Shared,
+    session: &str,
+    sid: &str,
+) -> Result<(Check, String, Option<u64>), String> {
+    let recorded = claude_jsonl::latest(&shared.db(), session, sid).map_err(|e| e.to_string())?;
+    let Some(copy) = recorded else {
+        return Ok((
+            Check::Unavailable,
+            format!("no run kept a copy of the transcript of {sid}"),
+            None,
+        ));
+    };
+    let live = claude_jsonl::digest(&copy.source_path)
+        .map_err(|e| format!("cannot read {}: {e}", copy.source_path.display()))?;
+    match live {
+        None => {
+            let kept = claude_jsonl::digest(&copy.copy_path)
+                .map_err(|e| format!("cannot read {}: {e}", copy.copy_path.display()))?;
+            if kept != Some((copy.len, copy.sha256.clone())) {
+                return Ok((
+                    Check::Unavailable,
+                    format!(
+                        "the copy {} is not what run {} recorded",
+                        copy.copy_path.display(),
+                        copy.run
+                    ),
+                    None,
+                ));
+            }
+            claude_jsonl::copy_file(&copy.copy_path, &copy.source_path).map_err(|e| {
+                format!(
+                    "cannot restore {} from {}: {e}",
+                    copy.source_path.display(),
+                    copy.copy_path.display()
+                )
+            })?;
+            Ok((
+                Check::Restored,
+                format!("restored from run {}", copy.run),
+                None,
+            ))
+        }
+        Some((len, sha)) if len == copy.len && sha == copy.sha256 => Ok((
+            Check::Match,
+            format!("as run {} left it", copy.run),
+            Some(len),
+        )),
+        Some((len, _)) => Ok((
+            Check::Diverged,
+            format!(
+                "{} changed since run {} ended ({} bytes then, {len} now)",
+                copy.source_path.display(),
+                copy.run,
+                copy.len
+            ),
+            Some(len),
+        )),
+    }
+}

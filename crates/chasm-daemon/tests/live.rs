@@ -16,7 +16,7 @@ use chasm_claude_rpc::scenario;
 use chasm_daemon::ctl::{self, Phase, Request as Ctl, Response, RunState, TailSnapshot};
 use chasm_daemon::outbox;
 use chasm_daemon::seal;
-use chasm_model::SessionId;
+use chasm_model::{Item, ItemBody, LiveState, SessionId};
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent};
 use chasm_run::{procs, run_dir};
 use chasm_shim_protocol::{
@@ -73,6 +73,8 @@ impl Live {
             ("CHASM_CLAUDE_BIN", self.claude.as_os_str()),
             (SENTINEL, OsStr::new("1")),
             (API_KEY.0, OsStr::new(API_KEY.1)),
+            // Where fake-claude keeps its session transcripts.
+            ("CLAUDE_CONFIG_DIR", self.fake.path().as_os_str()),
         ]);
         let pid = chasmd.id();
         self.chasmd = Some(chasmd);
@@ -140,6 +142,31 @@ impl Live {
             if done {
                 return all;
             }
+        }
+    }
+
+    /// The session's whole timeline, as items with their ordinals.
+    fn timeline(&self, session: &str) -> Vec<(u64, Item)> {
+        let mut items: Vec<(u64, Item)> = Vec::new();
+        loop {
+            let after_seq = items.last().map(|(seq, _)| *seq);
+            match self.ctl(Ctl::Timeline {
+                session_id: session.into(),
+                after_seq,
+            }) {
+                Response::Timeline(page) if page.items.is_empty() => return items,
+                Response::Timeline(page) => items.extend(page.items),
+                other => panic!("{other:?}\n{}", self.log()),
+            }
+        }
+    }
+
+    fn live_state(&self, session: &str) -> LiveState {
+        match self.ctl(Ctl::Live {
+            session_id: session.into(),
+        }) {
+            Response::Live(live) => live,
+            other => panic!("{other:?}\n{}", self.log()),
         }
     }
 
@@ -526,4 +553,174 @@ fn unavailable_writes_are_retried_with_the_same_req_id_in_order() {
     assert!(daemon.status().outbox.iter().all(|e| !e.awaiting_ack));
     let _ = sleeper.kill();
     let _ = sleeper.wait();
+}
+
+/// The stdin lines a fake-claude script expects, in order.
+fn inputs(script: &str) -> Vec<&str> {
+    script
+        .lines()
+        .filter_map(|l| l.strip_prefix(">>> "))
+        .collect()
+}
+
+fn text(items: &[(u64, Item)]) -> String {
+    items
+        .iter()
+        .map(|(seq, item)| ctl::item_text(*seq, item) + "\n")
+        .collect()
+}
+
+#[test]
+fn an_open_request_and_the_timeline_survive_kill9_and_a_lost_cache() {
+    let script = fs::read_to_string(scenario::dir("approval-pending").join("script-0")).unwrap();
+    let mut live = Live::new(&[&script]);
+    let (session, _) = live.new_session();
+    let input = inputs(&script);
+    live.sent(&session, input[0]);
+    live.sent(&session, input[1]);
+    wait_until("the request to be open", || {
+        !live.live_state(&session).open_requests.is_empty()
+    });
+    let before = live.timeline(&session);
+    let state = live.live_state(&session);
+    assert_eq!(state.open_requests.len(), 1, "{state:?}");
+    assert!(
+        before
+            .iter()
+            .any(|(_, i)| matches!(i.body, ItemBody::Request { .. })),
+        "{}",
+        text(&before)
+    );
+
+    live.kill9();
+    live.start();
+    assert_eq!(live.live_state(&session).open_requests, state.open_requests);
+    assert_eq!(text(&live.timeline(&session)), text(&before));
+    assert_eq!(live.timeline(&session), before);
+
+    live.kill9();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(
+            live.env
+                .paths
+                .data_dir
+                .join(format!("cache.sqlite{suffix}")),
+        );
+    }
+    live.start();
+    assert_eq!(live.timeline(&session), before, "rebuilt from the runs");
+    assert_eq!(live.live_state(&session).open_requests, state.open_requests);
+
+    // The answer resolves it, live.
+    live.sent(&session, input[2]);
+    wait_until("the request to be answered", || {
+        live.live_state(&session).open_requests.is_empty()
+    });
+    wait_until("the turn to finish", || {
+        live.timeline(&session).iter().any(|(_, i)| {
+            matches!(&i.body, ItemBody::AssistantText { text } if text.contains("README.md"))
+        })
+    });
+}
+
+#[test]
+fn a_session_resumes_in_a_new_run_unless_its_transcript_diverged() {
+    let first = fs::read_to_string(scenario::dir("resume").join("script-0")).unwrap();
+    let second = fs::read_to_string(scenario::dir("resume").join("script-1"))
+        .unwrap()
+        .replace("### eof", "### exit 0");
+    let live = Live::new(&[&first, &second]);
+    let (session, run) = live.new_session();
+    for line in inputs(&first) {
+        live.sent(&session, line);
+    }
+    wait_ended(&live, &session);
+    assert!(matches!(
+        live.ctl(Ctl::SendRaw {
+            session_id: session.clone(),
+            json: "{}".into(),
+            nonce: "late".into(),
+        }),
+        Response::Error(_)
+    ));
+
+    // Changed outside chasm since the run ended: blocked.
+    let jsonl = live
+        .fake
+        .path()
+        .join("projects/-tmp-project/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl");
+    let left = fs::read(&jsonl).unwrap();
+    // Answered once the session's ended runs are projected and recorded.
+    live.live_state(&session);
+    let copy = live
+        .dir(&session, &run)
+        .join("claude/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl");
+    assert_eq!(fs::read(&copy).unwrap(), left, "copied when the run ended");
+    fs::write(&jsonl, [&left[..], b"{}\n"].concat()).unwrap();
+    let resume = || {
+        live.ctl(Ctl::Resume {
+            session_id: session.clone(),
+        })
+    };
+    match resume() {
+        Response::ResumeBlocked {
+            check: ctl::Check::Diverged,
+            ..
+        } => {}
+        other => panic!("{other:?}"),
+    }
+
+    // Gone, as Claude's cleanup leaves it: restored from the copy.
+    fs::remove_file(&jsonl).unwrap();
+    let new_run = match resume() {
+        Response::Resumed {
+            run_id,
+            state: RunState::Attached { .. },
+            check: ctl::Check::Restored,
+        } => run_id,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    assert_eq!(new_run, "2");
+    assert_eq!(fs::read(&jsonl).unwrap()[..left.len()], left[..]);
+    let db = rusqlite::Connection::open(live.env.paths.data_dir.join("chasm.sqlite")).unwrap();
+    let checks: Vec<(String, Option<String>)> = db
+        .prepare("SELECT check_result, new_run FROM resume_attempts ORDER BY attempt_id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            ("diverged".to_owned(), None),
+            ("restored".to_owned(), Some("2".to_owned()))
+        ]
+    );
+
+    for line in inputs(&second) {
+        live.sent(&session, line);
+    }
+    let tail = wait_ended(&live, &session);
+    assert_eq!(tail.run_id, "2");
+    let items = live.timeline(&session);
+    let users: Vec<&str> = items
+        .iter()
+        .filter_map(|(_, i)| match &i.body {
+            ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        users,
+        ["run sleep 60 && echo done", "what happened to the command?"],
+        "{}",
+        text(&items)
+    );
+    assert!(text(&items).contains("its outcome is unknown"));
+    let state = live.live_state(&session);
+    assert_eq!(
+        state.provider_session.as_deref(),
+        Some("3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915")
+    );
 }

@@ -1,0 +1,382 @@
+//! `cache.sqlite`: the projection of every session's evidence into timeline
+//! items, and where each session's projection stands.
+//!
+//! Everything here can be rebuilt from the runs' evidence, so the cache is
+//! never migrated: a file written by another projection version, or one
+//! that doesn't open, is deleted and created afresh, and deleting it by hand
+//! is always safe while chasmd is stopped.
+//!
+//! A session's items and its checkpoint are written in one transaction, by
+//! one writer thread ([`Writer`]). A checkpoint is taken only where no item
+//! is streaming (the reducer's watermark), so the rows committed with it
+//! are every item up to it in its final form, apart from items that may
+//! still change, which the checkpointed state holds.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::thread;
+use std::time::Duration;
+
+use chasm_model::reducer::ItemSeq;
+use chasm_model::{Item, RunSeq};
+use rusqlite::{Connection, OptionalExtension, params};
+
+pub const CACHE_FILE: &str = "cache.sqlite";
+
+/// The projection's version. Raise it whenever the mapper, the reducer or
+/// the session engine would make other items or state from the same
+/// evidence: the cache of an older version is dropped and rebuilt.
+pub const PROJECTION_VERSION: u32 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+-- Committed items, by their ordinal in the session.
+CREATE TABLE timeline_items (
+  session_id TEXT NOT NULL,
+  seq        INTEGER NOT NULL,
+  item_id    TEXT NOT NULL,
+  item       TEXT NOT NULL,          -- chasm_model::Item as JSON
+  PRIMARY KEY (session_id, seq)
+) WITHOUT ROWID;
+-- Where each session's projection stands: the next line to decode, and the
+-- engine's state there.
+CREATE TABLE projection_meta (
+  session_id TEXT PRIMARY KEY,
+  run        INTEGER NOT NULL,
+  out_offset INTEGER NOT NULL,
+  run_ended  INTEGER NOT NULL,
+  state      TEXT NOT NULL
+);
+";
+
+/// The version the cache is keyed by: [`PROJECTION_VERSION`], and on a dev
+/// channel also the build, since a dev build may change the projection
+/// without raising it.
+pub fn version(channel: &str) -> String {
+    if channel.starts_with("dev-") {
+        format!("{PROJECTION_VERSION}+{}", chasm_build::BUILD_ID)
+    } else {
+        PROJECTION_VERSION.to_string()
+    }
+}
+
+fn configure(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    // A commit lost to a power cut only means projecting more again.
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.busy_timeout(Duration::from_secs(5))
+}
+
+/// Opens the cache at `path` for `version`, starting a new one if the file
+/// is missing, can't be read or holds another version.
+pub fn open(path: &Path, version: &str) -> rusqlite::Result<Connection> {
+    let existing = (|| -> rusqlite::Result<Option<Connection>> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = Connection::open(path)?;
+        configure(&conn)?;
+        let stored: Option<String> = conn
+            .query_row("SELECT value FROM meta WHERE key = 'version'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok((stored.as_deref() == Some(version)).then_some(conn))
+    })();
+    if let Ok(Some(conn)) = existing {
+        return Ok(conn);
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match fs::remove_file(PathBuf::from(file)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(e)));
+            }
+            _ => {}
+        }
+    }
+    let mut conn = Connection::open(path)?;
+    configure(&conn)?;
+    let tx = conn.transaction()?;
+    tx.execute_batch(SCHEMA)?;
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES ('version', ?1)",
+        [version],
+    )?;
+    tx.commit()?;
+    Ok(conn)
+}
+
+/// A reading connection to a cache [`open`] has created.
+pub fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+/// Where a session's projection stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    /// The run decoded last.
+    pub run: RunSeq,
+    /// Its next line: a line boundary in its `out.bin`.
+    pub offset: u64,
+    /// The run's end has been applied.
+    pub ended: bool,
+    /// The engine's state at that point, as JSON.
+    pub state: String,
+}
+
+pub fn checkpoint(conn: &Connection, session: &str) -> rusqlite::Result<Option<Checkpoint>> {
+    conn.query_row(
+        "SELECT run, out_offset, run_ended, state FROM projection_meta WHERE session_id = ?1",
+        [session],
+        |r| {
+            Ok(Checkpoint {
+                run: RunSeq(r.get(0)?),
+                offset: r.get::<_, i64>(1)? as u64,
+                ended: r.get(2)?,
+                state: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// Up to `limit` committed items of `session` after `after`, in order.
+pub fn items(
+    conn: &Connection,
+    session: &str,
+    after: Option<ItemSeq>,
+    limit: usize,
+) -> Result<Vec<(ItemSeq, Item)>, String> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT seq, item FROM timeline_items WHERE session_id = ?1 AND seq > ?2 \
+             ORDER BY seq LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let after = after.map_or(-1, |s| s.0 as i64);
+    let rows = stmt
+        .query_map(params![session, after, limit as i64], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut items = Vec::new();
+    for row in rows {
+        let (seq, json) = row.map_err(|e| e.to_string())?;
+        let item = serde_json::from_str(&json).map_err(|e| format!("item {seq}: {e}"))?;
+        items.push((ItemSeq(seq as u64), item));
+    }
+    Ok(items)
+}
+
+pub enum Cmd {
+    /// Upserts `rows` and sets the session's checkpoint, in one
+    /// transaction.
+    Commit {
+        session: String,
+        rows: Vec<(ItemSeq, Item)>,
+        checkpoint: Checkpoint,
+    },
+    /// Deletes the session's items and checkpoint.
+    Clear(String),
+    /// Answers once every command sent before it is written.
+    Flush(Sender<()>),
+}
+
+/// Commands queued for the writer before senders wait.
+const QUEUE: usize = 64;
+
+/// The thread that writes the cache. Commands are written in the order
+/// they are sent.
+#[derive(Clone)]
+pub struct Writer {
+    tx: SyncSender<Cmd>,
+}
+
+impl Writer {
+    pub fn spawn(conn: Connection) -> Self {
+        let (tx, rx) = mpsc::sync_channel(QUEUE);
+        thread::spawn(move || write_loop(conn, rx));
+        Self { tx }
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+    }
+
+    /// Waits until everything sent so far is written.
+    pub fn flush(&self) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Cmd::Flush(tx));
+        let _ = rx.recv();
+    }
+}
+
+fn write_loop(mut conn: Connection, rx: Receiver<Cmd>) {
+    // Sessions a commit failed for. A later commit's checkpoint would skip
+    // the failed one's rows, so none is written: the session is projected
+    // again from its last checkpoint by the next chasmd.
+    let mut failed = HashSet::new();
+    for cmd in rx {
+        match cmd {
+            Cmd::Flush(done) => {
+                let _ = done.send(());
+            }
+            Cmd::Clear(session) => {
+                let cleared = conn.execute_batch("BEGIN").and_then(|()| {
+                    conn.execute(
+                        "DELETE FROM timeline_items WHERE session_id = ?1",
+                        [&session],
+                    )?;
+                    conn.execute(
+                        "DELETE FROM projection_meta WHERE session_id = ?1",
+                        [&session],
+                    )?;
+                    conn.execute_batch("COMMIT")
+                });
+                match cleared {
+                    Ok(()) => {
+                        failed.remove(&session);
+                    }
+                    Err(e) => {
+                        let _ = conn.execute_batch("ROLLBACK");
+                        eprintln!("chasmd: cannot clear the cache of session {session}: {e}");
+                        failed.insert(session);
+                    }
+                }
+            }
+            Cmd::Commit { session, .. } if failed.contains(&session) => {}
+            Cmd::Commit {
+                session,
+                rows,
+                checkpoint,
+            } => {
+                if let Err(e) = commit(&mut conn, &session, &rows, &checkpoint) {
+                    eprintln!("chasmd: cannot write the cache of session {session}: {e}");
+                    failed.insert(session);
+                }
+            }
+        }
+    }
+}
+
+fn commit(
+    conn: &mut Connection,
+    session: &str,
+    rows: &[(ItemSeq, Item)],
+    checkpoint: &Checkpoint,
+) -> Result<(), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    {
+        let mut upsert = tx
+            .prepare_cached(
+                "INSERT OR REPLACE INTO timeline_items (session_id, seq, item_id, item) \
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .map_err(|e| e.to_string())?;
+        for (seq, item) in rows {
+            let json = serde_json::to_string(item).map_err(|e| e.to_string())?;
+            upsert
+                .execute(params![session, seq.0 as i64, item.id.as_str(), json])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO projection_meta (session_id, run, out_offset, run_ended, state) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            session,
+            checkpoint.run.0,
+            checkpoint.offset as i64,
+            checkpoint.ended,
+            checkpoint.state
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
+
+    use super::*;
+
+    fn item(n: u32) -> Item {
+        Item {
+            id: ItemId::user(&format!("u{n}")),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms: n as i64,
+            body: ItemBody::UserMessage {
+                text: format!("m{n}"),
+                action: None,
+            },
+        }
+    }
+
+    #[test]
+    fn commits_and_reads_back_and_another_version_starts_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(CACHE_FILE);
+        let writer = Writer::spawn(open(&path, "1").unwrap());
+        let at = Checkpoint {
+            run: RunSeq(2),
+            offset: 40,
+            ended: false,
+            state: "{}".into(),
+        };
+        writer.send(Cmd::Commit {
+            session: "S".into(),
+            rows: (0..3).map(|n| (ItemSeq(n as u64), item(n))).collect(),
+            checkpoint: at.clone(),
+        });
+        // A later commit of the same ordinal replaces the row.
+        writer.send(Cmd::Commit {
+            session: "S".into(),
+            rows: vec![(ItemSeq(1), item(9))],
+            checkpoint: at.clone(),
+        });
+        writer.flush();
+        let reader = open_reader(&path).unwrap();
+        assert_eq!(checkpoint(&reader, "S").unwrap(), Some(at));
+        assert_eq!(checkpoint(&reader, "T").unwrap(), None);
+        let got = items(&reader, "S", None, 10).unwrap();
+        assert_eq!(
+            got,
+            [
+                (ItemSeq(0), item(0)),
+                (ItemSeq(1), item(9)),
+                (ItemSeq(2), item(2))
+            ]
+        );
+        assert_eq!(
+            items(&reader, "S", Some(ItemSeq(0)), 1).unwrap(),
+            [(ItemSeq(1), item(9))]
+        );
+        drop((reader, writer));
+
+        let same = open(&path, "1").unwrap();
+        assert!(checkpoint(&same, "S").unwrap().is_some());
+        drop(same);
+        let other = open(&path, "2").unwrap();
+        assert!(checkpoint(&other, "S").unwrap().is_none());
+        assert!(items(&other, "S", None, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dev_channels_key_the_cache_by_build() {
+        assert_eq!(version("stable"), PROJECTION_VERSION.to_string());
+        assert!(version("dev-x").ends_with(chasm_build::BUILD_ID));
+    }
+}

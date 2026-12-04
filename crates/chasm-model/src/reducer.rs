@@ -131,6 +131,13 @@ impl State {
         &self.live
     }
 
+    /// The items that may still change, with their ordinals, in `seq`
+    /// order: streaming items, and complete ones awaiting a result or an
+    /// answer. A view of the transcript overlays them on what was committed.
+    pub fn open_items(&self) -> impl Iterator<Item = (ItemSeq, &Item)> {
+        self.open.iter().map(|o| (o.seq, &o.item))
+    }
+
     /// No item is streaming: a safe point to checkpoint.
     pub fn at_watermark(&self) -> bool {
         !self.open.iter().any(OpenItem::is_streaming)

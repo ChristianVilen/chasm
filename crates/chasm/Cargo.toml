@@ -11,6 +11,7 @@ clap = { version = "4", features = ["derive"] }
 chasm-core = { path = "../chasm-core" }
 chasm-daemon = { path = "../chasm-daemon" }
 chasm-run = { path = "../chasm-run" }
+serde_json = "1"
 
 [dev-dependencies]
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }

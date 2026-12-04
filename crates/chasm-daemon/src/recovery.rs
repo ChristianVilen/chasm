@@ -148,7 +148,11 @@ fn scan(paths: &ChannelPaths) -> Scan {
                 dirs.push((name, entry.path()));
             }
         }
-        dirs.sort();
+        // Runs in their order (2 before 10), anything else by name.
+        dirs.sort_by(|(a, _), (b, _)| {
+            let key = |name: &str| (crate::source::parse_run(name).map(|r| r.0), name.to_owned());
+            key(a).cmp(&key(b))
+        });
         Ok(dirs)
     }
     let mut scan = Scan {
@@ -401,6 +405,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             )));
         }
         live::replay(shared, &key, dir, &mut feed, Some(out_end)).map_err(Fatal)?;
+        drop(feed);
         let mut state = ControlState::default();
         spool::visit_log::<InRecord>(&dir.join(IN_LOG), None, |r| state.apply_in(&r))
             .map_err(|e| Fatal(format!("cannot read {IN_LOG}: {e}")))?;
@@ -481,10 +486,9 @@ fn follow(
         match read_msg::<Event>(&mut reader) {
             Ok(Some(Event::Data { offset, bytes })) if kind == ShimKind::Agent => {
                 let feed = shared.feed(&key);
-                let pushed = feed
-                    .lock()
-                    .unwrap()
-                    .push(offset, &bytes, |at, line| shared.sink.line(&key, at, line));
+                let pushed = feed.lock().unwrap().push(offset, &bytes, |at, line| {
+                    shared.sink().line(&key, at, line)
+                });
                 // The shim never skips output; if it did, reading the spool
                 // again on the next attach fills the hole.
                 if let Err(e) = pushed {
@@ -576,16 +580,16 @@ fn follow(
                         .map_err(|e| format!("cannot record the end of run {run}: {e}"))
                 })();
                 // Recovery of the ended run, once the shim lets go of its
-                // lock, records it again; until then nothing is scheduled.
-                if let Err(e) = recorded {
-                    shared.error(e);
-                }
+                // lock, records it again and tells the sink; until then
+                // nothing is scheduled.
+                let recorded = recorded.inspect_err(|e| shared.error(e.clone())).is_ok();
                 if let Some(run) = shared.state().runs.get_mut(&key) {
                     run.state = RunState::Exited { status, signal };
                 }
                 // Every `Data` up to `final_offset` came first, so the sink
                 // is told after the end is recorded and has every line.
                 if kind == ShimKind::Agent
+                    && recorded
                     && let Err(e) = live::finish(shared, &key, dir, end, Some(final_offset))
                 {
                     eprintln!("chasmd: run {run} of session {session}: {e}");
@@ -709,12 +713,13 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
             End::SpawnFailed => Run::NeverStarted,
             _ => Run::Dead,
         };
-        live::finish(shared, &key, dir, end, None)?;
         reconcile_dead(shared, session, run, &state, liveness)?;
         if ended.is_none() {
             seal::record_end(&shared.db(), session, run, end, spool_broken_at, now_ms())
                 .map_err(|e| format!("cannot record the run's end: {e}"))?;
         }
+        // The sink reads the end recorded.
+        live::finish(shared, &key, dir, end, None)?;
         // A shim killed outright leaves its socket. The run's lock, held
         // here, is what a shim takes before it binds.
         if let Ok(socket) = shared.paths.shim_socket_path(session, run) {

@@ -10,12 +10,8 @@
 //! Within one chasmd process a sink sees each line of a run once, in offset
 //! order, starting at its [`RunSink::resume`] offset. A restarted chasmd
 //! starts over from `resume`, so a sink that keeps what it consumed returns
-//! where that ends.
+//! where that ends, or that it needs none of the run.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
-
-use crate::ctl::{RunState, TailLine, TailSnapshot};
 use crate::seal::End;
 
 /// `(session_id, run_id)`.
@@ -23,9 +19,10 @@ pub type RunKey = (String, String);
 
 pub trait RunSink: Send + Sync {
     /// The line boundary in `out.bin` to start `run` from: everything before
-    /// it was consumed by an earlier chasmd. 0 replays the whole run.
-    fn resume(&self, _run: &RunKey) -> u64 {
-        0
+    /// it was consumed by an earlier chasmd. 0 replays the whole run, and
+    /// `None` feeds none of it.
+    fn resume(&self, _run: &RunKey) -> Option<u64> {
+        Some(0)
     }
 
     /// One complete line of `run`, with its `\n`, starting at `offset`.
@@ -33,10 +30,10 @@ pub trait RunSink: Send + Sync {
     /// another run.
     fn line(&self, run: &RunKey, offset: u64, line: &[u8]);
 
-    /// `run` ended as `end`, with `final_offset` bytes of stdout. Output
-    /// after the last `\n` is `unterminated`. Called once per process, after
-    /// every line.
-    fn ended(&self, run: &RunKey, end: End, final_offset: u64, unterminated: &[u8]);
+    /// `run` ended as `end`, after every line it is fed. Output after the
+    /// last `\n` is never fed as a line; it stays in `out.bin`. Called once
+    /// per process.
+    fn ended(&self, run: &RunKey, end: End);
 }
 
 /// Splits a run's stdout into lines across reads, replays and reconnects.
@@ -48,6 +45,8 @@ pub struct LineFeed {
     tail: Vec<u8>,
     /// [`RunSink::ended`] has been called.
     pub ended: bool,
+    /// The sink takes none of the run: bytes pushed are dropped.
+    pub off: bool,
 }
 
 impl LineFeed {
@@ -57,6 +56,15 @@ impl LineFeed {
             start: offset,
             tail: Vec::new(),
             ended: false,
+            off: false,
+        }
+    }
+
+    /// A feed for a run the sink takes none of.
+    pub fn off() -> Self {
+        Self {
+            off: true,
+            ..Self::at(0)
         }
     }
 
@@ -78,6 +86,9 @@ impl LineFeed {
         bytes: &[u8],
         mut line: impl FnMut(u64, &[u8]),
     ) -> Result<(), String> {
+        if self.off {
+            return Ok(());
+        }
         let next = self.next();
         if offset > next {
             return Err(format!("output at {offset} skips past {next}"));
@@ -102,108 +113,6 @@ impl LineFeed {
         }
         self.tail.extend_from_slice(rest);
         Ok(())
-    }
-}
-
-/// Lines kept per run by [`MemorySink`]; older ones are dropped.
-const MAX_LINES: usize = 10_000;
-
-/// A [`RunSink`] that keeps each run's latest lines in memory, for
-/// `chasm ctl tail`. It counts lines that don't continue where the last one
-/// ended, which a correct feed never delivers.
-#[derive(Default)]
-pub struct MemorySink {
-    runs: Mutex<HashMap<RunKey, RunLines>>,
-}
-
-#[derive(Default)]
-struct RunLines {
-    lines: VecDeque<(u64, Vec<u8>)>,
-    /// Where the next line should start.
-    next: u64,
-    dropped: u64,
-    /// Lines starting before `next`: delivered again.
-    duplicates: u64,
-    /// Lines starting after `next`: output was skipped.
-    gaps: u64,
-    ended: Option<(End, u64)>,
-}
-
-impl RunSink for MemorySink {
-    fn line(&self, run: &RunKey, offset: u64, line: &[u8]) {
-        let mut runs = self.runs.lock().unwrap();
-        let lines = runs.entry(run.clone()).or_default();
-        if offset < lines.next {
-            lines.duplicates += 1;
-        } else if offset > lines.next {
-            lines.gaps += 1;
-        }
-        lines.next = offset + line.len() as u64;
-        lines.lines.push_back((offset, line.to_vec()));
-        if lines.lines.len() > MAX_LINES {
-            lines.lines.pop_front();
-            lines.dropped += 1;
-        }
-    }
-
-    fn ended(&self, run: &RunKey, end: End, final_offset: u64, _unterminated: &[u8]) {
-        let mut runs = self.runs.lock().unwrap();
-        runs.entry(run.clone()).or_default().ended = Some((end, final_offset));
-    }
-}
-
-/// Bytes of lines returned by one [`MemorySink::tail`], well under a ctl
-/// frame's limit. A longer line is returned alone.
-const TAIL_BYTES: usize = 4 << 20;
-
-impl MemorySink {
-    /// Up to `max` of the kept lines of `run` starting at `from_offset` or
-    /// later, oldest first, and no more than [`TAIL_BYTES`] of them past the
-    /// first.
-    pub fn tail(&self, run: &RunKey, from_offset: u64, max: usize) -> TailSnapshot {
-        let runs = self.runs.lock().unwrap();
-        let Some(lines) = runs.get(run) else {
-            return TailSnapshot {
-                run_id: run.1.clone(),
-                next_offset: from_offset,
-                ..TailSnapshot::default()
-            };
-        };
-        let mut selected = Vec::new();
-        let mut bytes = 0;
-        let mut complete = true;
-        for (offset, line) in lines
-            .lines
-            .iter()
-            .filter(|(offset, _)| *offset >= from_offset)
-        {
-            if selected.len() == max || (bytes + line.len() > TAIL_BYTES && !selected.is_empty()) {
-                complete = false;
-                break;
-            }
-            bytes += line.len();
-            selected.push(TailLine {
-                offset: *offset,
-                bytes: line.clone(),
-            });
-        }
-        TailSnapshot {
-            run_id: run.1.clone(),
-            next_offset: selected
-                .last()
-                .map_or(from_offset, |l| l.offset + l.bytes.len() as u64),
-            lines: selected,
-            dropped: lines.dropped,
-            duplicates: lines.duplicates,
-            gaps: lines.gaps,
-            // Reported once every line is out, so a follower stops after
-            // the last one.
-            ended: lines
-                .ended
-                .filter(|_| complete)
-                .map(|(end, _)| RunState::from(end)),
-            final_offset: lines.ended.map(|(_, offset)| offset),
-        }
     }
 }
 
@@ -262,23 +171,5 @@ mod tests {
             lines(&mut feed, &[(0, b"abc\ndef\n")]),
             [(4, "def\n".into())]
         );
-    }
-
-    #[test]
-    fn memory_sink_counts_redelivery() {
-        let sink = MemorySink::default();
-        let run = ("s".to_owned(), "r".to_owned());
-        sink.line(&run, 0, b"a\n");
-        sink.line(&run, 2, b"b\n");
-        sink.line(&run, 2, b"b\n");
-        let tail = sink.tail(&run, 0, 10);
-        assert_eq!((tail.lines.len(), tail.duplicates, tail.gaps), (3, 1, 0));
-        assert_eq!(sink.tail(&run, 1, 1).lines[0].offset, 2);
-        assert_eq!(sink.tail(&run, 0, 1).next_offset, 2);
-        sink.ended(&run, End::SpawnFailed, 4, b"");
-        assert!(sink.tail(&run, 0, 2).ended.is_none(), "a line is left");
-        assert!(sink.tail(&run, 0, 3).ended.is_some());
-        let other = ("s".to_owned(), "other".to_owned());
-        assert_eq!(sink.tail(&other, 7, 10).next_offset, 7);
     }
 }
