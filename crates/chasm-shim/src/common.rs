@@ -21,7 +21,9 @@ use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_shim_protocol::{Event, PROTOCOL, Refusal, Request, Role, read_msg, write_msg};
 
 use crate::procs;
-use crate::session_dir::{self, CHILD, ChildInfo, EXIT, INTENT, Intent, SHIM_LOG, SessionLock};
+use crate::session_dir::{
+    self, ABANDONED, CHILD, ChildInfo, EXIT, INTENT, Intent, SHIM_LOG, SessionLock,
+};
 
 /// Writes a line to the shim's stderr, which is `shim.log` once the session
 /// lock is held. Unlike `eprintln!`, never panics.
@@ -52,15 +54,17 @@ pub(crate) struct Startup {
 
 impl Startup {
     /// Detaches, takes the session lock, moves stdio to `shim.log` and reads
-    /// `intent.json`. A directory whose child already ran belongs to
-    /// recovery, not to a new shim.
+    /// `intent.json`. A directory whose child already ran, or that recovery
+    /// abandoned, belongs to recovery, not to a new shim. The check runs
+    /// under the session lock, so recovery's decision and the shim's are
+    /// never both acted on.
     pub fn begin(dir: &Path) -> Result<Self, String> {
         detach()?;
         let lock = SessionLock::try_acquire(dir)
             .map_err(|e| format!("cannot lock {}: {e}", dir.display()))?
             .ok_or_else(|| format!("another shim holds the lock in {}", dir.display()))?;
         redirect_stdio(dir)?;
-        for name in [CHILD, EXIT] {
+        for name in [CHILD, EXIT, ABANDONED] {
             if dir.join(name).exists() {
                 return Err(format!(
                     "{} already has {name}; a session directory runs once",

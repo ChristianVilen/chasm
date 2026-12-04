@@ -1,0 +1,400 @@
+//! The outbox: durable intents to write to a run's stdin.
+//!
+//! Every effect chasmd has on an agent starts as an outbox row, committed
+//! before anything is sent. A row's `intent_id` derives from what triggered
+//! it ([`IntentId`]), so evaluating the same trigger twice produces the same
+//! ID and [`enqueue`]'s `INSERT OR IGNORE` keeps one row. The wire `req_id`
+//! derives from the intent ID, and the shim writes each `req_id` at most
+//! once, so a resend after a restart can't reach the child twice.
+//!
+//! A row targets one run, identified by `(session_id, run_id)`. After that
+//! run's process is gone, a pending row is never resent anywhere:
+//! [`reconcile`] marks it `uncertain`, or `unsent` if the run never had a
+//! child to send it to.
+
+use std::fmt;
+
+use chasm_shim::agent::MAX_WRITE;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    Pending,
+    Written,
+    Uncertain,
+    Failed,
+    /// The run never recorded a child, so the intent can't have reached
+    /// one. Whatever it belongs to can be retried with a new intent.
+    Unsent,
+}
+
+impl Status {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Written => "written",
+            Self::Uncertain => "uncertain",
+            Self::Failed => "failed",
+            Self::Unsent => "unsent",
+        }
+    }
+
+    fn parse(s: &str) -> rusqlite::Result<Self> {
+        Ok(match s {
+            "pending" => Self::Pending,
+            "written" => Self::Written,
+            "uncertain" => Self::Uncertain,
+            "failed" => Self::Failed,
+            "unsent" => Self::Unsent,
+            _ => {
+                return Err(rusqlite::Error::InvalidColumnType(
+                    0,
+                    format!("outbox status {s:?}"),
+                    rusqlite::types::Type::Text,
+                ));
+            }
+        })
+    }
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Builds intent IDs from their triggers.
+pub struct IntentId;
+
+impl IntentId {
+    /// Sending queued prompt `prompt_id` to run `run_id` of `session_id`. A
+    /// prompt that has to go to another run is another intent.
+    pub fn dispatch(session_id: &str, run_id: &str, prompt_id: &str) -> String {
+        format!("dispatch:{session_id}:{run_id}:{prompt_id}")
+    }
+
+    /// Answering control request `request_id` of a run. Request IDs are
+    /// only unique within a run.
+    pub fn approve(session_id: &str, run_id: &str, request_id: &str) -> String {
+        format!("approve:{session_id}:{run_id}:{request_id}")
+    }
+}
+
+/// The shim `req_id` of an intent: the first 16 bytes of a SHA-256 of the
+/// intent ID, so it never changes across builds.
+pub fn req_id(intent_id: &str) -> u128 {
+    let digest = Sha256::new()
+        .chain_update(b"chasm-req-id:")
+        .chain_update(intent_id.as_bytes())
+        .finalize();
+    u128::from_be_bytes(digest[..16].try_into().unwrap())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub intent_id: String,
+    pub session_id: String,
+    pub run_id: String,
+    pub req_id: u128,
+    pub kind: String,
+    pub payload: Vec<u8>,
+    pub status: Status,
+    pub created_at: i64,
+}
+
+const COLUMNS: &str = "intent_id, session_id, run_id, req_id, kind, payload, status, created_at";
+
+fn req_id_column(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<u128> {
+    let req_id: Vec<u8> = r.get(i)?;
+    <[u8; 16]>::try_from(req_id.as_slice())
+        .map(u128::from_be_bytes)
+        .map_err(|_| {
+            rusqlite::Error::InvalidColumnType(i, "req_id".into(), rusqlite::types::Type::Blob)
+        })
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok(Row {
+        intent_id: r.get(0)?,
+        session_id: r.get(1)?,
+        run_id: r.get(2)?,
+        req_id: req_id_column(r, 3)?,
+        kind: r.get(4)?,
+        payload: r.get(5)?,
+        status: Status::parse(&r.get::<_, String>(6)?)?,
+        created_at: r.get(7)?,
+    })
+}
+
+#[derive(Debug)]
+pub enum EnqueueError {
+    Sqlite(rusqlite::Error),
+    /// A row with this intent ID exists with a different target or payload.
+    Conflict(String),
+    /// The payload is larger than a shim accepts in one `Write`.
+    TooLarge(usize),
+}
+
+impl fmt::Display for EnqueueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sqlite(e) => write!(f, "{e}"),
+            Self::Conflict(id) => write!(f, "intent {id} exists with different content"),
+            Self::TooLarge(len) => write!(f, "{len} bytes is over the {MAX_WRITE}-byte limit"),
+        }
+    }
+}
+
+impl std::error::Error for EnqueueError {}
+
+impl From<rusqlite::Error> for EnqueueError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e)
+    }
+}
+
+/// Inserts a pending intent unless one with the same ID exists, and returns
+/// the row now stored. Inserting the same intent again is a no-op; one with
+/// the same ID but another target, kind or payload is a [`Conflict`]. A
+/// payload a shim would refuse is never stored.
+///
+/// [`Conflict`]: EnqueueError::Conflict
+pub fn enqueue(
+    conn: &Connection,
+    intent_id: &str,
+    session_id: &str,
+    run_id: &str,
+    kind: &str,
+    payload: &[u8],
+    now_ms: i64,
+) -> Result<Row, EnqueueError> {
+    if payload.len() > MAX_WRITE {
+        return Err(EnqueueError::TooLarge(payload.len()));
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO outbox (intent_id, session_id, run_id, req_id, kind, payload, \
+         status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+        params![
+            intent_id,
+            session_id,
+            run_id,
+            req_id(intent_id).to_be_bytes().as_slice(),
+            kind,
+            payload,
+            now_ms
+        ],
+    )?;
+    let stored = get(conn, intent_id)?.expect("the row was just inserted or already present");
+    if (
+        stored.session_id.as_str(),
+        stored.run_id.as_str(),
+        stored.kind.as_str(),
+        stored.payload.as_slice(),
+    ) != (session_id, run_id, kind, payload)
+    {
+        return Err(EnqueueError::Conflict(intent_id.to_owned()));
+    }
+    Ok(stored)
+}
+
+pub fn get(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<Row>> {
+    conn.query_row(
+        &format!("SELECT {COLUMNS} FROM outbox WHERE intent_id = ?1"),
+        [intent_id],
+        row,
+    )
+    .optional()
+}
+
+/// A row without its payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub intent_id: String,
+    pub session_id: String,
+    pub run_id: String,
+    pub req_id: u128,
+    pub status: Status,
+}
+
+/// Every row without payloads, oldest first.
+pub fn summaries(conn: &Connection) -> rusqlite::Result<Vec<Summary>> {
+    let mut stmt = conn.prepare(
+        "SELECT intent_id, session_id, run_id, req_id, status FROM outbox \
+         ORDER BY created_at, rowid",
+    )?;
+    stmt.query_map([], |r| {
+        Ok(Summary {
+            intent_id: r.get(0)?,
+            session_id: r.get(1)?,
+            run_id: r.get(2)?,
+            req_id: req_id_column(r, 3)?,
+            status: Status::parse(&r.get::<_, String>(4)?)?,
+        })
+    })?
+    .collect()
+}
+
+/// Pending rows targeting a run, in the order they were enqueued.
+pub fn pending_for_run(
+    conn: &Connection,
+    session_id: &str,
+    run_id: &str,
+) -> rusqlite::Result<Vec<Row>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
+         AND status = 'pending' ORDER BY created_at, rowid"
+    ))?;
+    stmt.query_map([session_id, run_id], row)?.collect()
+}
+
+/// `(session_id, run_id)` of every run with a pending row.
+pub fn pending_runs(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT session_id, run_id FROM outbox WHERE status = 'pending' ORDER BY session_id, run_id",
+    )?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
+/// Moves the row with `req_id` from pending to `status`. Returns whether it
+/// was pending; a row already resolved keeps its status.
+pub fn resolve(conn: &Connection, req_id: u128, status: Status) -> rusqlite::Result<bool> {
+    conn.execute(
+        "UPDATE outbox SET status = ?1 WHERE req_id = ?2 AND status = 'pending'",
+        params![status.as_str(), req_id.to_be_bytes().as_slice()],
+    )
+    .map(|n| n > 0)
+}
+
+/// What `in.log` shows for a `req_id`: its strongest record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Evidence {
+    Missing,
+    Accepted,
+    Written,
+    Failed,
+}
+
+/// What is known about a row's run process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Run {
+    /// Its shim is alive and chasmd is its controller.
+    Alive,
+    /// Its child was recorded and is gone.
+    Dead,
+    /// No child was ever recorded, and none can be: the run directory is
+    /// missing, or recovery abandoned it.
+    NeverStarted,
+}
+
+/// What recovery does with a pending row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Mark(Status),
+    /// The shim has the write and reports its outcome in a `WriteAck`.
+    /// Sending it again asks for that outcome without writing it again.
+    AwaitAck,
+    /// Send it again; the shim writes each `req_id` at most once.
+    Resend,
+}
+
+/// The reconciliation table for one pending row, given its `in.log`
+/// evidence and its run.
+pub fn reconcile(evidence: Evidence, run: Run) -> Action {
+    match (evidence, run) {
+        (Evidence::Written, _) => Action::Mark(Status::Written),
+        (Evidence::Failed, _) => Action::Mark(Status::Failed),
+        (Evidence::Accepted, Run::Alive) => Action::AwaitAck,
+        (Evidence::Missing, Run::Alive) => Action::Resend,
+        (Evidence::Missing, Run::NeverStarted) => Action::Mark(Status::Unsent),
+        (Evidence::Accepted | Evidence::Missing, _) => Action::Mark(Status::Uncertain),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> (tempfile::TempDir, Connection) {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        (tmp, conn)
+    }
+
+    #[test]
+    fn reconciliation_table() {
+        use Evidence::*;
+        use Run::*;
+        let rows = [
+            (Written, Alive, Action::Mark(Status::Written)),
+            (Written, Dead, Action::Mark(Status::Written)),
+            (Failed, Alive, Action::Mark(Status::Failed)),
+            (Failed, Dead, Action::Mark(Status::Failed)),
+            (Accepted, Alive, Action::AwaitAck),
+            (Accepted, Dead, Action::Mark(Status::Uncertain)),
+            (Missing, Alive, Action::Resend),
+            (Missing, Dead, Action::Mark(Status::Uncertain)),
+            (Missing, NeverStarted, Action::Mark(Status::Unsent)),
+        ];
+        for (evidence, run, action) in rows {
+            assert_eq!(reconcile(evidence, run), action, "{evidence:?} {run:?}");
+        }
+    }
+
+    #[test]
+    fn same_trigger_gives_one_row() {
+        let (_tmp, conn) = db();
+        let id = IntentId::dispatch("s", "r", "p1");
+        let a = enqueue(&conn, &id, "s", "r", "user", b"x", 1).unwrap();
+        let b = enqueue(&conn, &id, "s", "r", "user", b"x", 2).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.req_id, req_id(&id));
+        assert_eq!(summaries(&conn).unwrap().len(), 1);
+        assert!(matches!(
+            enqueue(&conn, &id, "s", "r", "user", b"y", 3),
+            Err(EnqueueError::Conflict(_))
+        ));
+        let big = vec![b'x'; MAX_WRITE + 1];
+        assert!(matches!(
+            enqueue(&conn, "big", "s", "r", "user", &big, 4),
+            Err(EnqueueError::TooLarge(_))
+        ));
+        assert_eq!(summaries(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn resolve_only_moves_pending_rows() {
+        let (_tmp, conn) = db();
+        let row = enqueue(&conn, "approve:s:r:1", "s", "r", "control", b"x", 1).unwrap();
+        // Another session's run with the same ID is another run.
+        enqueue(&conn, "approve:t:r:1", "t", "r", "control", b"x", 1).unwrap();
+        assert_eq!(
+            pending_runs(&conn).unwrap(),
+            [("s".into(), "r".into()), ("t".into(), "r".into())]
+        );
+        assert_eq!(
+            pending_for_run(&conn, "s", "r").unwrap(),
+            std::slice::from_ref(&row)
+        );
+        assert!(resolve(&conn, row.req_id, Status::Written).unwrap());
+        assert!(!resolve(&conn, row.req_id, Status::Uncertain).unwrap());
+        assert_eq!(
+            get(&conn, "approve:s:r:1").unwrap().unwrap().status,
+            Status::Written
+        );
+        assert!(pending_for_run(&conn, "s", "r").unwrap().is_empty());
+        assert_eq!(pending_for_run(&conn, "t", "r").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn req_id_is_pinned() {
+        // chasmd builds must agree on an intent's req_id across restarts.
+        assert_eq!(
+            format!("{:032x}", req_id("dispatch:p1")),
+            "821ec1fd554fa356d02ecda8a22069a9"
+        );
+        assert_ne!(req_id("dispatch:p1"), req_id("dispatch:p2"));
+    }
+}

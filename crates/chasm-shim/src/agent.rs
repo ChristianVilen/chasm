@@ -55,7 +55,7 @@ use crate::session_dir::{
 const CHUNK: usize = 64 * 1024;
 /// Largest `Write` payload, leaving room in its `in.log` frame for the
 /// record's other fields.
-const MAX_WRITE: usize = MAX_FRAME_LEN as usize - 4096;
+pub const MAX_WRITE: usize = MAX_FRAME_LEN as usize - 4096;
 /// Stdout lines starting with this are `result` frames, which end a turn.
 /// Claude writes `type` first in every frame.
 const RESULT_PREFIX: &[u8] = br#"{"type":"result""#;

@@ -9,4 +9,9 @@ license.workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 chasm-core = { path = "../chasm-core" }
+chasm-daemon = { path = "../chasm-daemon" }
+libc = "0.2"
 
+[dev-dependencies]
+chasm-claude-rpc = { path = "../chasm-claude-rpc" }
+tempfile = "3"

@@ -52,3 +52,60 @@ fn current_uid() -> String {
     let out = Command::new("id").arg("-u").output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
+
+#[test]
+fn status_and_stop_without_chasmd() {
+    let channel = format!("test-ctl-none-{}", std::process::id());
+    let home = std::env::temp_dir().join(&channel);
+    let run = |sub: &str| {
+        Command::new(env!("CARGO_BIN_EXE_chasm"))
+            .args(["ctl", sub])
+            .env("CHASM_CHANNEL", &channel)
+            .env("HOME", &home)
+            .output()
+            .unwrap()
+    };
+    let status = run("status");
+    assert!(!status.status.success());
+    let stderr = String::from_utf8(status.stderr).unwrap();
+    assert!(stderr.contains("chasmd is not running"), "{stderr}");
+    let stop = run("stop");
+    assert!(stop.status.success());
+    assert_eq!(String::from_utf8(stop.stdout).unwrap(), "not running\n");
+}
+
+#[test]
+fn start_status_and_stop_a_live_chasmd() {
+    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASMD_BIN");
+    let channel = format!("test-ctl-live-{}", std::process::id());
+    let home = tempfile::tempdir().unwrap();
+    let run = |sub: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
+            .args(["ctl", sub])
+            .env("CHASM_CHANNEL", &channel)
+            .env("CHASMD_BIN", &chasmd)
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "ctl {sub}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout
+    };
+    let started = run("start");
+    assert!(started.contains("epoch=1\nphase=ready\n"), "{started}");
+    let again = run("start");
+    assert!(again.starts_with("already running\n"), "{again}");
+    assert!(run("status").contains("scheduler_enabled=true\n"));
+    assert_eq!(run("stop"), "stopped\n");
+    // stop waits for chasmd to exit, so a start right after starts anew.
+    let restarted = run("start");
+    assert!(restarted.contains("epoch=2\nphase=ready\n"), "{restarted}");
+    assert_eq!(run("stop"), "stopped\n");
+    assert_eq!(run("stop"), "not running\n");
+    let uid = current_uid();
+    let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
+}

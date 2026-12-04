@@ -1,0 +1,114 @@
+//! Sealing a run that has ended.
+//!
+//! The first step of sealing is durable here: [`record_end`] writes the
+//! run's row in the `runs` manifest with how it ended, which recovery reads
+//! to handle the run only once. The archive steps of the event model's seal
+//! protocol (compress into `<run>.sealed/`, archive Claude's JSONL, fill in
+//! the manifest's lengths and hashes, set `sealed_at`, then delete the live
+//! directory) apply to rows whose `sealed_at` is NULL. Nothing in this
+//! module deletes or rewrites a run's files, so a run is never deleted
+//! unsealed.
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::recovery::InterruptReason;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Exited {
+        status: Option<i32>,
+        signal: Option<i32>,
+    },
+    Interrupted(InterruptReason),
+    SpawnFailed,
+}
+
+impl End {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Exited { .. } => "exited",
+            Self::Interrupted(InterruptReason::ShimCrash) => "shim_crash",
+            Self::Interrupted(InterruptReason::HostRestart) => "host_restart",
+            Self::SpawnFailed => "spawn_failed",
+        }
+    }
+}
+
+/// Records that a run ended. A run's first record stands; recording it
+/// again changes nothing.
+pub fn record_end(
+    conn: &Connection,
+    session_id: &str,
+    run_id: &str,
+    end: End,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    let (status, signal) = match end {
+        End::Exited { status, signal } => (status, signal),
+        _ => (None, None),
+    };
+    conn.execute(
+        "INSERT OR IGNORE INTO runs (session_id, run_id, end_reason, exit_status, exit_signal, \
+         ended_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![session_id, run_id, end.reason(), status, signal, now_ms],
+    )?;
+    Ok(())
+}
+
+/// How a run ended, if recorded.
+pub fn ended(conn: &Connection, session_id: &str, run_id: &str) -> rusqlite::Result<Option<End>> {
+    conn.query_row(
+        "SELECT end_reason, exit_status, exit_signal FROM runs \
+         WHERE session_id = ?1 AND run_id = ?2",
+        [session_id, run_id],
+        |r| {
+            let reason: String = r.get(0)?;
+            Ok(match reason.as_str() {
+                "exited" => End::Exited {
+                    status: r.get(1)?,
+                    signal: r.get(2)?,
+                },
+                "shim_crash" => End::Interrupted(InterruptReason::ShimCrash),
+                "host_restart" => End::Interrupted(InterruptReason::HostRestart),
+                "spawn_failed" => End::SpawnFailed,
+                _ => {
+                    return Err(rusqlite::Error::InvalidColumnType(
+                        0,
+                        format!("end_reason {reason:?}"),
+                        rusqlite::types::Type::Text,
+                    ));
+                }
+            })
+        },
+    )
+    .optional()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_record_stands() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        assert_eq!(ended(&conn, "s", "r").unwrap(), None);
+        let exited = End::Exited {
+            status: Some(0),
+            signal: None,
+        };
+        record_end(&conn, "s", "r", exited, 1).unwrap();
+        record_end(&conn, "s", "r", End::SpawnFailed, 2).unwrap();
+        assert_eq!(ended(&conn, "s", "r").unwrap(), Some(exited));
+        assert_eq!(ended(&conn, "t", "r").unwrap(), None);
+        for end in [
+            End::SpawnFailed,
+            End::Interrupted(InterruptReason::ShimCrash),
+            End::Interrupted(InterruptReason::HostRestart),
+        ] {
+            let run = format!("{end:?}");
+            record_end(&conn, "s", &run, end, 1).unwrap();
+            assert_eq!(ended(&conn, "s", &run).unwrap(), Some(end));
+        }
+    }
+}

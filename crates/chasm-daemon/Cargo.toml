@@ -1,0 +1,26 @@
+[package]
+name = "chasm-daemon"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# chasmd is synchronous like the shim: a thread per shim connection and one
+# SQLite connection behind a mutex. Sessions number in the tens.
+[dependencies]
+chasm-core = { path = "../chasm-core" }
+chasm-shim = { path = "../chasm-shim" }
+chasm-shim-protocol = { path = "../chasm-shim-protocol" }
+libc = "0.2"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+
+[[bin]]
+name = "chasmd"
+path = "src/bin/chasmd.rs"
+test = false
+
+[dev-dependencies]
+chasm-claude-rpc = { path = "../chasm-claude-rpc" }
+tempfile = "3"

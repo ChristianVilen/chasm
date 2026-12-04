@@ -10,6 +10,7 @@
 //! | `out.idx` | shim | Framed [`IdxRecord`]s, one per complete stdout line |
 //! | `in.log` | shim | Framed [`InRecord`]s, one per state of each `Write` |
 //! | `exit.json` | shim | [`ExitInfo`], once the child has exited |
+//! | `abandoned` | chasmd | Empty; written by recovery under the lock when a run never recorded a child. A shim refuses a directory that has it |
 //! | `shim.log` | shim | The shim's own diagnostics |
 //!
 //! A PTY session has only `shim.lock`, `intent.json`, `child.json`,
@@ -38,6 +39,7 @@ pub const LOCK: &str = "shim.lock";
 pub const INTENT: &str = "intent.json";
 pub const CHILD: &str = "child.json";
 pub const EXIT: &str = "exit.json";
+pub const ABANDONED: &str = "abandoned";
 pub const OUT: &str = "out.bin";
 pub const ERR: &str = "err.bin";
 pub const OUT_IDX: &str = "out.idx";
