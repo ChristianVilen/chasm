@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use chasm_claude_rpc::scenario;
 use chasm_core::channel::{Channel, ChannelPaths};
-use chasm_shim::procs;
-use chasm_shim::session_dir::{
+use chasm_run::procs;
+use chasm_run::session_dir::{
     self, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT_IDX,
     SHIM_LOG, SessionLock,
 };

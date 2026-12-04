@@ -20,9 +20,8 @@ use chasm_daemon::Daemon;
 use chasm_daemon::ctl::{self, Phase, RunStatus, Status};
 use chasm_daemon::db;
 use chasm_daemon::outbox::{self, IntentId};
-use chasm_daemon::recovery::run_dir;
-use chasm_shim::procs;
-use chasm_shim::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent};
+use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent};
+use chasm_run::{procs, run_dir};
 use chasm_shim_protocol::{Event, PROTOCOL, Request, Role, read_msg, write_msg};
 use rusqlite::Connection;
 

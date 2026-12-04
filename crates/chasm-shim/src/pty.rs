@@ -44,9 +44,9 @@ use crate::common::{
 };
 use crate::encode::encode;
 use crate::frames::{ClientFrames, MAX_CELLS, Snapshot, get_rows};
-use crate::procs;
-use crate::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_ID_ENV};
 use crate::vt::{Core, Output, Theme};
+use chasm_run::procs;
+use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_ID_ENV};
 
 /// Shortest time between two frames to one client.
 const FRAME_INTERVAL: Duration = Duration::from_millis(4);

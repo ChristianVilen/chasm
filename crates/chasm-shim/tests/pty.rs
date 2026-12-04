@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chasm_core::channel::{Channel, ChannelPaths};
-use chasm_shim::session_dir::{self, CHILD, ChildInfo, EXIT, ExitInfo, INTENT, Intent, SHIM_LOG};
+use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, ExitInfo, INTENT, Intent, SHIM_LOG};
 use chasm_shim_protocol::{
     Effect, Event, InputEvent, Key, Meta, Mods, PROTOCOL, Request, Rgb, Role, Screen, ShimKind,
     read_msg, write_msg,

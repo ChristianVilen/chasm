@@ -18,8 +18,8 @@ use chasm_daemon::ctl::{self, Phase, RunState};
 use chasm_daemon::outbox;
 use chasm_daemon::recovery::{InterruptReason, LIFE_LOG, LifeRecord};
 use chasm_daemon::{db, seal};
-use chasm_shim::procs;
-use chasm_shim::session_dir::{
+use chasm_run::procs;
+use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, InRecord,
 };
 use chasm_shim_protocol::{Event, Request, WriteState, encode_msg, write_msg};

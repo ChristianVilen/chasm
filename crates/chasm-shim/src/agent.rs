@@ -38,24 +38,20 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_shim_protocol::{
-    Event, MAX_FRAME_LEN, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg,
-    write_msg,
+    Event, MAX_WRITE, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, write_msg,
 };
 
 use crate::common::{
     self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, Roles, SOCKET_WRITE_TIMEOUT, Service,
     Startup, now_us, refused, wait_exited,
 };
-use crate::procs;
-use crate::session_dir::{
+use chasm_run::procs;
+use chasm_run::session_dir::{
     self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
     OUT_IDX, RUN_ID_ENV,
 };
 
 const CHUNK: usize = 64 * 1024;
-/// Largest `Write` payload, leaving room in its `in.log` frame for the
-/// record's other fields.
-pub const MAX_WRITE: usize = MAX_FRAME_LEN as usize - 4096;
 /// Stdout lines starting with this are `result` frames, which end a turn.
 /// Claude writes `type` first in every frame.
 const RESULT_PREFIX: &[u8] = br#"{"type":"result""#;

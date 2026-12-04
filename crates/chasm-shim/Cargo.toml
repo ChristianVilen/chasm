@@ -10,16 +10,11 @@ license.workspace = true
 [dependencies]
 alacritty_terminal = { version = "0.26", default-features = false }
 chasm-core = { path = "../chasm-core" }
+chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 libc = "0.2"
-serde = { version = "1", features = ["derive"] }
-serde_bytes = "0.11"
-serde_json = "1"
 
 [dev-dependencies]
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }
+serde_json = "1"
 tempfile = "3"
-
-# Used only through `#[serde(with = "serde_bytes")]`, which machete can't see.
-[package.metadata.cargo-machete]
-ignored = ["serde_bytes"]

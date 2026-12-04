@@ -1644,7 +1644,7 @@ version = "0.1.0"
 dependencies = [
  "chasm-claude-rpc",
  "chasm-core",
- "chasm-shim",
+ "chasm-run",
  "chasm-shim-protocol",
  "libc",
  "rusqlite",
@@ -1655,16 +1655,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-run"
+version = "0.1.0"
+dependencies = [
+ "chasm-core",
+ "chasm-shim-protocol",
+ "libc",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-shim"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "chasm-claude-rpc",
  "chasm-core",
+ "chasm-run",
  "chasm-shim-protocol",
  "libc",
- "serde",
- "serde_bytes",
  "serde_json",
  "tempfile",
 ]

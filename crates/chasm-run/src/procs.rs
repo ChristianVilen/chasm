@@ -51,6 +51,26 @@ pub fn boot_session_uuid() -> io::Result<String> {
     Ok(value.to_string_lossy().into_owned())
 }
 
+/// When this boot started, in microseconds since the epoch.
+pub fn boot_time_us() -> Option<u64> {
+    let mut tv = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut len = std::mem::size_of::<libc::timeval>();
+    // SAFETY: `tv` and `len` describe a writable buffer of `len` bytes.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            (&raw mut tv).cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && tv.tv_sec > 0).then(|| tv.tv_sec as u64 * 1_000_000 + tv.tv_usec as u64)
+}
+
 /// Information about `pid`, or `None` if it doesn't exist or can't be read.
 pub fn proc_info(pid: i32) -> Option<ProcInfo> {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
@@ -207,6 +227,22 @@ pub fn terminate_leftovers(
         }
     }
     Ok(signaled)
+}
+
+/// SIGTERMs the child's process group if its leader is alive with the pid,
+/// group, owner and start time the shim recorded, so a reused pid or
+/// group is never signaled.
+pub fn signal_group(child: &crate::session_dir::ChildInfo) -> bool {
+    if child.pid <= 1 || child.pgid != child.pid || child.start_us == 0 {
+        return false;
+    }
+    // SAFETY: no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    proc_info(child.pid).is_some_and(|p| {
+        p.uid == uid && !p.zombie && p.pgid == child.pgid && p.start_us == child.start_us
+    })
+        // SAFETY: no preconditions.
+        && unsafe { libc::kill(-child.pgid, libc::SIGTERM) } == 0
 }
 
 #[cfg(test)]

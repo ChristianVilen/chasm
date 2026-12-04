@@ -9,7 +9,7 @@ license.workspace = true
 # SQLite connection behind a mutex. Sessions number in the tens.
 [dependencies]
 chasm-core = { path = "../chasm-core" }
-chasm-shim = { path = "../chasm-shim" }
+chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 libc = "0.2"
 rusqlite = { version = "0.37", features = ["bundled"] }

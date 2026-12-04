@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use chasm_shim::session_dir::InRecord;
+use chasm_run::session_dir::InRecord;
 
 use crate::outbox::Evidence;
 

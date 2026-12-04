@@ -14,7 +14,7 @@
 
 use std::fmt;
 
-use chasm_shim::agent::MAX_WRITE;
+use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

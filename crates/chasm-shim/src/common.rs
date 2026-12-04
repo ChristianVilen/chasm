@@ -20,8 +20,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_shim_protocol::{Event, PROTOCOL, Refusal, Request, Role, read_msg, write_msg};
 
-use crate::procs;
-use crate::session_dir::{
+use chasm_run::procs;
+use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, INTENT, Intent, SHIM_LOG, SessionLock,
 };
 

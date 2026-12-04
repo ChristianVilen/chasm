@@ -33,5 +33,9 @@ pub use framing::{Error, MAX_FRAME_LEN, decode_msg, encode_msg, read_msg, write_
 pub use messages::*;
 pub use screen::{OutOfSync, Screen};
 
+/// Largest `Request::Write` payload a shim accepts, leaving room in its
+/// `in.log` frame for the record's other fields.
+pub const MAX_WRITE: usize = MAX_FRAME_LEN as usize - 4096;
+
 /// Version of this protocol, exchanged in `Hello` and `HelloAck`.
 pub const PROTOCOL: u16 = 1;

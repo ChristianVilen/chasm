@@ -49,8 +49,8 @@ use chasm_claude_rpc::scenario;
 use chasm_daemon::ctl::{RunState, Status};
 use chasm_daemon::fold::fold;
 use chasm_daemon::outbox::{self, IntentId};
-use chasm_shim::procs;
-use chasm_shim::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent, OUT};
+use chasm_run::procs;
+use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent, OUT};
 use chasm_shim_protocol::{
     Event, InputEvent, Key, Mods, PROTOCOL, Request, Role, Screen, ShimKind, read_msg, write_msg,
 };

@@ -1,7 +1,7 @@
 //! Recovery: what chasmd does with every run on every start.
 //!
 //! A run lives in `<data>/sessions/<session_id>/runs/<run_id>/` (see
-//! [`chasm_shim::session_dir`] for its files). Its state is decided by its
+//! [`chasm_run::session_dir`] for its files). Its state is decided by its
 //! lock and files, never by a pid check or a timeout:
 //!
 //! | Lock | `child.json` | `exit.json` | Action |
@@ -34,11 +34,11 @@ use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chasm_core::channel::ChannelPaths;
-use chasm_shim::procs;
-use chasm_shim::session_dir::{
+use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent,
     OUT, OUT_IDX, SessionLock,
 };
+use chasm_run::{RUNS_DIR, SESSIONS_DIR, procs};
 use chasm_shim_protocol::{
     Event, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, read_msg, write_msg,
 };
@@ -50,8 +50,6 @@ use crate::outbox::{self, Action, Run};
 use crate::seal::{self, End};
 use crate::{Shared, now_ms};
 
-pub const SESSIONS_DIR: &str = "sessions";
-pub const RUNS_DIR: &str = "runs";
 /// Framed [`LifeRecord`]s: facts about the run that chasmd observed.
 pub const LIFE_LOG: &str = "life.log";
 
@@ -105,16 +103,6 @@ impl LifeRecord {
             Self::Interrupted { obs_seq, .. } => *obs_seq,
         }
     }
-}
-
-/// The directory of run `run_id` of session `session_id`.
-pub fn run_dir(paths: &ChannelPaths, session_id: &str, run_id: &str) -> PathBuf {
-    paths
-        .data_dir
-        .join(SESSIONS_DIR)
-        .join(session_id)
-        .join(RUNS_DIR)
-        .join(run_id)
 }
 
 /// The run directories found on disk.
@@ -582,7 +570,7 @@ fn interrupt(child: &ChildInfo) -> Result<(InterruptReason, Vec<i32>), String> {
         return Ok((InterruptReason::HostRestart, Vec::new()));
     }
     let mut signaled = Vec::new();
-    if signal_group(child) {
+    if procs::signal_group(child) {
         signaled.push(child.pid);
     }
     if !child.run_id.is_empty() {
@@ -591,22 +579,6 @@ fn interrupt(child: &ChildInfo) -> Result<(InterruptReason, Vec<i32>), String> {
         signaled.extend(leftovers.into_iter().filter(|p| *p != child.pid));
     }
     Ok((InterruptReason::ShimCrash, signaled))
-}
-
-/// SIGTERMs the child's process group if its leader is alive with the pid,
-/// group, owner and start time the shim recorded, so a reused pid or
-/// group is never signaled.
-fn signal_group(child: &ChildInfo) -> bool {
-    if child.pid <= 1 || child.pgid != child.pid || child.start_us == 0 {
-        return false;
-    }
-    // SAFETY: no preconditions.
-    let uid = unsafe { libc::geteuid() };
-    procs::proc_info(child.pid).is_some_and(|p| {
-        p.uid == uid && !p.zombie && p.pgid == child.pgid && p.start_us == child.start_us
-    })
-        // SAFETY: no preconditions.
-        && unsafe { libc::kill(-child.pgid, libc::SIGTERM) } == 0
 }
 
 /// A shim that died between spawning its child and writing `child.json`
@@ -631,7 +603,7 @@ fn terminate_unrecorded(dir: &Path) -> Vec<i32> {
     };
     // A run from an earlier boot has no processes left; ones carrying its
     // ID now are another run's.
-    if boot_time_us().is_none_or(|booted| written_us < booted) {
+    if procs::boot_time_us().is_none_or(|booted| written_us < booted) {
         return Vec::new();
     }
     // Allow for a coarse file timestamp.
@@ -686,26 +658,6 @@ fn interrupt_once(
         .and_then(|()| file.sync_all())
         .map_err(|e| format!("cannot append to {LIFE_LOG}: {e}"))?;
     Ok((reason, signaled))
-}
-
-/// When this boot started, in microseconds since the epoch.
-fn boot_time_us() -> Option<u64> {
-    let mut tv = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-    let mut len = std::mem::size_of::<libc::timeval>();
-    // SAFETY: `tv` and `len` describe a writable buffer of `len` bytes.
-    let rc = unsafe {
-        libc::sysctlbyname(
-            c"kern.boottime".as_ptr(),
-            (&raw mut tv).cast(),
-            &raw mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0 && tv.tv_sec > 0).then(|| tv.tv_sec as u64 * 1_000_000 + tv.tv_usec as u64)
 }
 
 fn read_or_empty(path: &Path) -> io::Result<Vec<u8>> {
