@@ -1,4 +1,8 @@
-use anyhow::Result;
+mod markdown_demo;
+
+use std::path::PathBuf;
+
+use anyhow::{Result, bail};
 use chasm_core::channel::ChannelPaths;
 use gpui::{
     App, Bounds, Context, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*, px,
@@ -25,6 +29,17 @@ impl Render for ChannelView {
 }
 
 fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next(), args.next()) {
+        (None, _, _) => run_channel_window(),
+        (Some(flag), Some(path), None) if flag == "--markdown-demo" => {
+            markdown_demo::run(&PathBuf::from(path))
+        }
+        _ => bail!("usage: chasm-app [--markdown-demo <file>]"),
+    }
+}
+
+fn run_channel_window() -> Result<()> {
     let paths = ChannelPaths::current()?;
     paths.ensure_runtime_dir()?;
     let lines = vec![

@@ -1901,6 +1901,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chasm-core",
+ "chasm-markup",
+ "chasm-markup-view",
+ "chasm-ui",
  "gpui",
  "gpui_platform",
 ]
