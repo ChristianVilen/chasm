@@ -175,7 +175,8 @@ pub fn enqueue(
     }
     conn.execute(
         "INSERT OR IGNORE INTO outbox (intent_id, session_id, run_id, req_id, kind, payload, \
-         status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7)",
+         status, created_at, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, \
+         (SELECT COALESCE(MAX(seq), 0) + 1 FROM outbox))",
         params![
             intent_id,
             session_id,
@@ -222,7 +223,7 @@ pub struct Summary {
 pub fn summaries(conn: &Connection) -> rusqlite::Result<Vec<Summary>> {
     let mut stmt = conn.prepare(
         "SELECT intent_id, session_id, run_id, req_id, status FROM outbox \
-         ORDER BY created_at, rowid",
+         ORDER BY seq",
     )?;
     stmt.query_map([], |r| {
         Ok(Summary {
@@ -244,7 +245,7 @@ pub fn pending_for_run(
 ) -> rusqlite::Result<Vec<Row>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
-         AND status = 'pending' ORDER BY created_at, rowid"
+         AND status = 'pending' ORDER BY seq"
     ))?;
     stmt.query_map([session_id, run_id], row)?.collect()
 }
@@ -362,6 +363,28 @@ mod tests {
             Err(EnqueueError::TooLarge(_))
         ));
         assert_eq!(summaries(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rows_are_in_enqueue_order_whatever_the_clock_says() {
+        let (_tmp, conn) = db();
+        for (prompt, now_ms) in [("first", 3000), ("second", 1000), ("third", 2000)] {
+            enqueue(&conn, prompt, "s", "r", "user", prompt.as_bytes(), now_ms).unwrap();
+        }
+        // Enqueued again: still one row, in its first place.
+        enqueue(&conn, "first", "s", "r", "user", b"first", 4000).unwrap();
+        let pending: Vec<String> = pending_for_run(&conn, "s", "r")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.intent_id)
+            .collect();
+        assert_eq!(pending, ["first", "second", "third"]);
+        let listed: Vec<String> = summaries(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.intent_id)
+            .collect();
+        assert_eq!(listed, ["first", "second", "third"]);
     }
 
     #[test]

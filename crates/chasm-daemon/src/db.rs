@@ -13,6 +13,7 @@ pub const DB_FILE: &str = "chasm.sqlite";
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_outbox.sql"),
     include_str!("../migrations/0002_spool_gap.sql"),
+    include_str!("../migrations/0003_outbox_seq.sql"),
 ];
 
 #[derive(Debug)]
@@ -106,6 +107,31 @@ mod tests {
         let conn = open(&path).unwrap();
         assert_eq!(epoch(&conn).unwrap(), 1);
         assert_eq!(bump_epoch(&conn).unwrap(), 2);
+    }
+
+    #[test]
+    fn rows_from_before_the_sequence_keep_their_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let mut conn = Connection::open(&path).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        for (id, req, created_at) in [("a", 1u8, 2000), ("b", 2, 1000)] {
+            conn.execute(
+                "INSERT INTO outbox (intent_id, session_id, run_id, req_id, kind, payload, \
+                 status, created_at) VALUES (?1, 's', 'r', ?2, 'user', x'', 'pending', ?3)",
+                rusqlite::params![id, [req; 16].as_slice(), created_at],
+            )
+            .unwrap();
+        }
+        migrate(&mut conn).unwrap();
+        crate::outbox::enqueue(&conn, "c", "s", "r", "user", b"", 0).unwrap();
+        let order: Vec<String> = crate::outbox::pending_for_run(&conn, "s", "r")
+            .unwrap()
+            .into_iter()
+            .map(|r| r.intent_id)
+            .collect();
+        assert_eq!(order, ["a", "b", "c"]);
     }
 
     #[test]
