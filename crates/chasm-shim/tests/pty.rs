@@ -74,7 +74,8 @@ impl Session {
             shim,
         };
         let deadline = Instant::now() + TIMEOUT;
-        while UnixStream::connect(&session.socket).is_err() || !session.dir().join(CHILD).exists() {
+        let viewer = hello(&session.channel, Role::Viewer, false);
+        while !serving(&session.socket, &viewer) {
             if let Some(status) = session.shim.try_wait().unwrap() {
                 panic!("shim exited with {status}: {}", session.stderr());
             }
@@ -141,6 +142,20 @@ impl Drop for Session {
             let _ = fs::remove_dir_all(channel_dir);
         }
     }
+}
+
+/// Whether the shim at `socket` answers `hello`. A shim serves only once its
+/// child has exec'd; `child.json` is written before that.
+fn serving(socket: &Path, hello: &Request) -> bool {
+    let Ok(mut stream) = UnixStream::connect(socket) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(TIMEOUT));
+    write_msg(&mut stream, hello).is_ok()
+        && matches!(
+            read_msg(&mut BufReader::new(&stream)),
+            Ok(Some(Event::HelloAck { .. }))
+        )
 }
 
 fn hello(channel: &str, role: Role, frames: bool) -> Request {

@@ -39,13 +39,12 @@ use chasm_shim_protocol::{
 };
 
 use crate::common::{
-    self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, Roles, SOCKET_WRITE_TIMEOUT, Service,
-    Startup, now_us, refused, wait_exited,
+    self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT,
+    Service, Startup, refused, wait_exited,
 };
 use crate::encode::encode;
 use crate::frames::{ClientFrames, MAX_CELLS, Snapshot, get_rows};
 use crate::vt::{Core, Output, Theme};
-use chasm_run::procs;
 use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_TOKEN_ENV};
 
 /// Shortest time between two frames to one client.
@@ -55,9 +54,6 @@ const META_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_SIZE: (u16, u16) = (80, 24);
 const MAX_COLS: u16 = 1000;
 const MAX_ROWS: u16 = 1000;
-/// Most events a connection may have waiting; a client that falls this far
-/// behind is disconnected.
-const MAX_EVENTS: usize = 4096;
 
 /// Runs the shim for the session in `dir` until its child has exited and
 /// `exit.json` is written.
@@ -76,8 +72,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let (master, slave) = open_pty(cols, rows).map_err(|e| format!("cannot open a PTY: {e}"))?;
     let clone = |fd: &OwnedFd| fd.try_clone().map(File::from).map_err(|e| e.to_string());
     let (reader, writer) = (clone(&master)?, clone(&master)?);
-    let (mut child, info) = spawn(&startup.intent, startup.boot_uuid.clone(), slave)?;
-    Startup::record_child(dir, &mut child, &info)?;
+    let (mut child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone(), slave)?;
     let child_pid = info.pid;
 
     let (pty_tx, pty_rx) = mpsc::channel();
@@ -160,10 +155,15 @@ fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
 }
 
 /// Starts the child on the PTY slave as the leader of a new session, with
-/// the slave as its controlling terminal. The shim's copies of the slave
-/// are closed before this returns, so the PTY ends when the child's side
-/// does.
-fn spawn(intent: &Intent, boot_uuid: String, slave: OwnedFd) -> Result<(Child, ChildInfo), String> {
+/// the slave as its controlling terminal, and records it. The shim's copies
+/// of the slave are closed before this returns, so the PTY ends when the
+/// child's side does.
+fn spawn(
+    dir: &Path,
+    intent: &Intent,
+    boot_uuid: String,
+    slave: OwnedFd,
+) -> Result<(Child, ChildInfo), String> {
     let (program, args) = intent
         .argv
         .split_first()
@@ -197,23 +197,7 @@ fn spawn(intent: &Intent, boot_uuid: String, slave: OwnedFd) -> Result<(Child, C
             Ok(())
         });
     }
-    let spawned_after = now_us();
-    let child = command
-        .spawn()
-        .map_err(|e| format!("cannot start {program}: {e}"))?;
-    // The command holds the slave's descriptors until it is dropped.
-    drop(command);
-    let pid = child.id() as i32;
-    let start_us = procs::proc_info(pid).map_or(spawned_after, |p| p.start_us);
-    let info = ChildInfo {
-        pid,
-        pgid: pid,
-        boot_uuid,
-        start_us,
-        run_id: intent.run_id.clone(),
-        run_token: intent.run_token.clone(),
-    };
-    Ok((child, info))
+    common::spawn_recorded(dir, command, intent, boot_uuid)
 }
 
 /// Writes query replies and input to the PTY in order. Bytes sent after

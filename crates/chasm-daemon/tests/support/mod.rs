@@ -51,6 +51,29 @@ pub fn alive(pid: i32) -> bool {
     procs::proc_info(pid).is_some_and(|p| !p.zombie)
 }
 
+/// Whether the shim at `socket` answers a viewer's `Hello`. A shim serves
+/// only once its child has exec'd; `child.json` is written before that.
+pub fn serving(socket: &Path, channel: &str, session: &str, run: &str) -> bool {
+    let Ok(mut stream) = UnixStream::connect(socket) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(TIMEOUT));
+    let hello = Request::Hello {
+        protocol: PROTOCOL,
+        channel: channel.into(),
+        epoch: 0,
+        role: Role::Viewer,
+        frames: false,
+        session_id: Some(session.into()),
+        run_id: Some(run.into()),
+    };
+    write_msg(&mut stream, &hello).is_ok()
+        && matches!(
+            read_msg(&mut BufReader::new(&stream)),
+            Ok(Some(Event::HelloAck { .. }))
+        )
+}
+
 /// A user message line as chasm would send it.
 pub fn user_line(text: &str) -> String {
     format!(
@@ -229,12 +252,17 @@ impl Env {
             run: run.into(),
         };
         let mut shim = shim;
-        wait_until("the shim's socket and child", || {
+        // A child that exits at once may take its shim with it before a
+        // connection gets through.
+        wait_until("the shim to serve its child", || {
+            if serving(&shim.socket, &shim.channel, session, run) || shim.dir.join(EXIT).exists() {
+                return true;
+            }
             if let Some(status) = shim.process.try_wait().unwrap() {
                 let log = fs::read_to_string(shim.dir.join("shim.log")).unwrap_or_default();
                 panic!("the shim exited with {status}:\n{log}");
             }
-            UnixStream::connect(&shim.socket).is_ok() && shim.dir.join(CHILD).exists()
+            false
         });
         shim
     }

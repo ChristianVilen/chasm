@@ -372,8 +372,9 @@ impl Pty {
                 .unwrap(),
         );
         let socket = env.paths.shim_socket_path(session, &run).unwrap();
-        wait_until("the PTY shim's socket and child", || {
-            UnixStream::connect(&socket).is_ok() && dir.join(CHILD).exists()
+        let channel = env.paths.channel.to_string();
+        wait_until("the PTY shim to serve its child", || {
+            serving(&socket, &channel, session, &run)
         });
         let child = session_dir::read_json(&dir, CHILD).unwrap().unwrap();
         Self {

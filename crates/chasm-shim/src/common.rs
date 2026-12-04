@@ -6,13 +6,14 @@
 //! here so the two modes can't drift apart.
 
 use std::fs::{self, File};
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, Command};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -42,6 +43,9 @@ pub(crate) const DRAIN_GRACE: Duration = Duration::from_secs(5);
 pub(crate) const CLIENT_GRACE: Duration = Duration::from_secs(2);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Most events a connection may have waiting; a client that falls this far
+/// behind is disconnected rather than buffered for.
+pub(crate) const MAX_EVENTS: usize = 4096;
 
 /// A shim that holds its run's lock, knows what to run and serves its
 /// socket. Fields drop in order, so the socket is removed before the lock is
@@ -102,21 +106,152 @@ impl Startup {
             boot_uuid,
         })
     }
+}
 
-    /// Writes `child.json` for the spawned child. On failure the child's
-    /// group is killed and reaped, so nothing runs that no one can reach.
-    /// The child is unreaped until then, so its group can't have been
-    /// reused.
-    pub fn record_child(dir: &Path, child: &mut Child, info: &ChildInfo) -> Result<(), String> {
-        let written = session_dir::write_json_atomic(dir, CHILD, info)
-            .map_err(|e| format!("cannot write {CHILD}: {e}"));
-        if written.is_err() {
-            // SAFETY: no preconditions; the group is the child's own.
-            unsafe { libc::kill(-info.pgid, libc::SIGKILL) };
-            let _ = child.wait();
-        }
-        written
+/// The byte that lets a held child exec.
+const RELEASE: u8 = b'G';
+/// Test builds only: a path the shim writes the held child's pid to before
+/// recording it, then waits until the file is removed.
+#[cfg(debug_assertions)]
+const TEST_HOLD_ENV: &str = "CHASM_SHIM_TEST_HOLD_CHILD";
+
+/// Spawns `command` and writes `child.json` for it before the child runs
+/// any of its program: the child is held after `fork`, its own setup
+/// done, until `child.json` is in place. A child whose shim dies or fails
+/// before then never execs, so no running child lacks a record recovery
+/// can find. If the child can't start, `child.json` is removed again, so
+/// recovery reads the run as a failed spawn; a shim that dies before
+/// removing it leaves a record of a child that never ran its program.
+///
+/// The gate runs after the command's other `pre_exec` hooks, so the child's
+/// process group and session are set up when its pid is recorded; the pid
+/// and start time don't change across exec.
+pub(crate) fn spawn_recorded(
+    dir: &Path,
+    mut command: Command,
+    intent: &Intent,
+    boot_uuid: String,
+) -> Result<(Child, ChildInfo), String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let ((mut ready_rx, ready_tx), (gate_rx, mut gate_tx)) = io::pipe()
+        .and_then(|ready| Ok((ready, io::pipe()?)))
+        .map_err(|e| format!("cannot create the spawn gate: {e}"))?;
+    let fds = [
+        ready_rx.as_raw_fd(),
+        ready_tx.as_raw_fd(),
+        gate_rx.as_raw_fd(),
+        gate_tx.as_raw_fd(),
+    ];
+    // SAFETY: the gate calls only close, getpid, write and read, which are
+    // async-signal-safe, and allocates nothing.
+    unsafe { command.pre_exec(move || hold_before_exec(fds)) };
+    #[cfg(debug_assertions)]
+    command.env_remove(TEST_HOLD_ENV);
+    // `spawn` returns only once the child has exec'd or failed, so it runs
+    // on its own thread while this one records the held child.
+    let spawner = thread::spawn(move || {
+        let spawned = command.spawn();
+        // Closes the command's descriptors (a PTY's slave) and this side's
+        // copy of the ready pipe, so a child that fails before reaching
+        // the gate reads as EOF below.
+        drop((command, ready_tx, gate_rx));
+        spawned
+    });
+    let mut pid = [0; 4];
+    let recorded = match ready_rx.read_exact(&mut pid) {
+        Ok(()) => record(dir, i32::from_ne_bytes(pid), intent, boot_uuid).map_err(Some),
+        // The spawn error says why.
+        Err(_) => Err(None),
+    };
+    drop(ready_rx);
+    if recorded.is_ok() {
+        // A failure means the child is gone; `spawn` reports how.
+        let _ = gate_tx.write_all(&[RELEASE]);
     }
+    // Without the release byte, EOF on the gate makes the child fail.
+    drop(gate_tx);
+    let spawned = spawner.join().expect("spawning doesn't panic");
+    let error = match (recorded, spawned) {
+        (Ok(info), Ok(child)) => return Ok((child, info)),
+        (_, Err(e)) => format!("cannot start {program}: {e}"),
+        // A child killed before exec reads to `spawn` as spawned.
+        (Err(e), Ok(mut child)) => {
+            let status = child.wait();
+            e.unwrap_or_else(|| format!("{program} ended before exec: {status:?}"))
+        }
+    };
+    unrecord(dir);
+    Err(error)
+}
+
+/// Writes `child.json` for the held child `pid`.
+fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<ChildInfo, String> {
+    let proc = procs::proc_info(pid).ok_or_else(|| format!("cannot inspect the child {pid}"))?;
+    let info = ChildInfo {
+        pid,
+        pgid: pid,
+        boot_uuid,
+        start_us: proc.start_us,
+        run_id: intent.run_id.clone(),
+        run_token: intent.run_token.clone(),
+    };
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os(TEST_HOLD_ENV).map(PathBuf::from) {
+        let tmp = path.with_extension("tmp");
+        let _ = fs::write(&tmp, pid.to_string()).and_then(|()| fs::rename(&tmp, &path));
+        while path.exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    session_dir::write_json_atomic(dir, CHILD, &info)
+        .map_err(|e| format!("cannot write {CHILD}: {e}"))?;
+    Ok(info)
+}
+
+/// Removes a `child.json` whose child never ran. The shim holds the session
+/// lock, so any `child.json` is its own.
+fn unrecord(dir: &Path) {
+    match fs::remove_file(dir.join(CHILD)) {
+        Ok(()) => {
+            if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
+                log!("cannot sync the removal of {CHILD}: {e}");
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => log!("cannot remove {CHILD} of a child that never ran: {e}"),
+    }
+}
+
+/// The child's side of the spawn gate, run in the child between `fork` and
+/// `exec`: reports its pid, then waits for [`RELEASE`]. EOF, which is what
+/// the child reads if the shim dies or gives up, fails the spawn instead,
+/// so the program never runs. Failing must go through an `Err`: a child
+/// that exits here reads to `spawn` as a successful exec.
+fn hold_before_exec([ready_rx, ready_tx, gate_rx, gate_tx]: [RawFd; 4]) -> io::Result<()> {
+    // SAFETY: the descriptors are the child's copies of the gate pipes,
+    // which nothing else in the child uses; `pid` and `byte` are valid for
+    // the lengths given.
+    unsafe {
+        libc::close(ready_rx);
+        // The child's copy of the shim's end would keep the gate from ever
+        // reading EOF.
+        libc::close(gate_tx);
+        let pid = libc::getpid().to_ne_bytes();
+        if libc::write(ready_tx, pid.as_ptr().cast(), pid.len()) != pid.len() as isize {
+            return Err(io::Error::last_os_error());
+        }
+        libc::close(ready_tx);
+        let mut byte = 0u8;
+        loop {
+            match libc::read(gate_rx, (&raw mut byte).cast(), 1) {
+                1 if byte == RELEASE => break,
+                -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+                _ => return Err(io::Error::from_raw_os_error(libc::ECANCELED)),
+            }
+        }
+        libc::close(gate_rx);
+    }
+    Ok(())
 }
 
 /// The shim's listening socket, removed when dropped if it is still the one

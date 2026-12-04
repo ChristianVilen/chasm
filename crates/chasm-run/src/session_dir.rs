@@ -5,8 +5,8 @@
 //! | --- | --- | --- |
 //! | `shim.lock` | shim | Empty; `flock`ed by the shim for its whole life |
 //! | `intent.json` | chasmd | [`Intent`]: what to run |
-//! | `child.json` | shim | [`ChildInfo`], once the child is spawned |
-//! | `out.bin`, `err.bin` | shim | The child's stdout and stderr bytes, addressed by offset |
+//! | `child.json` | shim | [`ChildInfo`], before the child execs: the shim holds it until this is written, and removes it again if the program can't start |
+//! | `out.bin`, `err.bin` | shim | The child's stdout and stderr bytes, addressed by offset. Never reclaimed: `out.bin` keeps all spooled stdout from offset 0 |
 //! | `out.idx` | shim | Framed [`IdxRecord`]s, one per complete stdout line |
 //! | `in.log` | shim | Framed [`InRecord`]s, one per state of each `Write` |
 //! | `exit.json` | shim | [`ExitInfo`], once the child has exited |
@@ -84,7 +84,8 @@ pub struct Intent {
     pub size: Option<(u16, u16)>,
 }
 
-/// The spawned child, written once it is running.
+/// The spawned child, written while it is held before exec, so a child
+/// that runs its program always has one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChildInfo {
     pub pid: i32,

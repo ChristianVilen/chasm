@@ -16,7 +16,11 @@
 //!
 //! Connection writers read `Data` back from `out.bin` at their own cursor,
 //! so a slow client never holds up the drain and replay from an offset runs
-//! straight into live output.
+//! straight into live output. Only replies to requests are queued, at most
+//! [`MAX_EVENTS`] per connection: a client that keeps sending without
+//! reading is disconnected (see [`queue`]). `out.bin` is never reclaimed,
+//! so `HelloAck::out_start` is always 0. `Ack` is ignored: the exit is
+//! finalized once output is drained and synced.
 //!
 //! Locks are taken in the order `in_log`, `spool`, `state`. Holding
 //! `in_log` serializes the write path with controller takeover and with the
@@ -42,10 +46,9 @@ use chasm_shim_protocol::{
 };
 
 use crate::common::{
-    self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, Roles, SOCKET_WRITE_TIMEOUT, Service,
-    Startup, now_us, refused, wait_exited,
+    self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT,
+    Service, Startup, now_us, refused, wait_exited,
 };
-use chasm_run::procs;
 use chasm_run::session_dir::{
     self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
     OUT_IDX, RUN_TOKEN_ENV, SPOOL_BROKEN, SpoolBroken,
@@ -67,8 +70,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         .try_clone()
         .map_err(|e| e.to_string())?;
     let files = SpoolFiles::open(dir)?;
-    let (mut child, info) = spawn(&startup.intent, startup.boot_uuid.clone())?;
-    Startup::record_child(dir, &mut child, &info)?;
+    let (mut child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone())?;
     let child_pid = info.pid;
 
     let (stdin_tx, stdin_rx) = mpsc::channel();
@@ -132,7 +134,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn spawn(intent: &Intent, boot_uuid: String) -> Result<(Child, ChildInfo), String> {
+fn spawn(dir: &Path, intent: &Intent, boot_uuid: String) -> Result<(Child, ChildInfo), String> {
     let (program, args) = intent
         .argv
         .split_first()
@@ -156,21 +158,7 @@ fn spawn(intent: &Intent, boot_uuid: String) -> Result<(Child, ChildInfo), Strin
             Ok(())
         });
     }
-    let spawned_after = now_us();
-    let child = command
-        .spawn()
-        .map_err(|e| format!("cannot start {program}: {e}"))?;
-    let pid = child.id() as i32;
-    let start_us = procs::proc_info(pid).map_or(spawned_after, |p| p.start_us);
-    let info = ChildInfo {
-        pid,
-        pgid: pid,
-        boot_uuid,
-        start_us,
-        run_id: intent.run_id.clone(),
-        run_token: intent.run_token.clone(),
-    };
-    Ok((child, info))
+    common::spawn_recorded(dir, command, intent, boot_uuid)
 }
 
 /// The session's files, opened before the child starts so nothing fallible
@@ -414,6 +402,9 @@ struct Conn {
     /// Send what is queued, then close. Nothing more is queued.
     closing: bool,
     exit_sent: bool,
+    /// The connection's socket, to cut off a client that falls behind
+    /// while its writer is blocked sending to it.
+    socket: Option<UnixStream>,
 }
 
 #[derive(Clone, Copy)]
@@ -696,6 +687,9 @@ impl Shim {
             Close,
         }
         let _ = stream.set_write_timeout(Some(SOCKET_WRITE_TIMEOUT));
+        if let Some(conn) = self.state().conns.get_mut(&id) {
+            conn.socket = stream.try_clone().ok();
+        }
         let mut buf = vec![0; CHUNK];
         loop {
             let next = {
@@ -857,11 +851,14 @@ impl Service for Shim {
         let _log = (hello.role == Role::Controller).then(|| self.in_log.lock().unwrap());
         let mut st = self.state();
         let (id, fenced) = st.roles.admit(hello.role, hello.epoch)?;
-        if let Some(old) = fenced {
-            queue(&mut st, old, common::fenced(hello.epoch));
-            if let Some(conn) = st.conns.get_mut(&old) {
-                conn.closing = true;
-            }
+        // `Fenced` goes out even past the bound: a fenced controller must
+        // learn it was fenced, not just see the connection drop.
+        if let Some(old) = fenced
+            && let Some(conn) = st.conns.get_mut(&old)
+            && !conn.closing
+        {
+            conn.events.push_back(common::fenced(hello.epoch));
+            conn.closing = true;
         }
         let ack = Event::HelloAck {
             protocol: PROTOCOL,
@@ -882,6 +879,7 @@ impl Service for Shim {
                 attach_gen: 0,
                 closing: false,
                 exit_sent: false,
+                socket: None,
             },
         );
         self.changed.notify_all();
@@ -911,13 +909,29 @@ impl Service for Shim {
 }
 
 /// Queues `event` for connection `id`, unless it is closing: a fenced
-/// connection gets nothing after `Fenced`.
+/// connection gets nothing after `Fenced`. A connection with
+/// [`MAX_EVENTS`] waiting has stopped reading; it loses its role at once
+/// and its socket is shut down, so a writer blocked on it returns. Its
+/// client reconnects and resumes by offset, and retries its `req_id`s to
+/// learn their state.
 fn queue(st: &mut State, id: u64, event: Event) {
-    if let Some(conn) = st.conns.get_mut(&id)
-        && !conn.closing
-    {
-        conn.events.push_back(event);
+    let Some(conn) = st.conns.get_mut(&id) else {
+        return;
+    };
+    if conn.closing {
+        return;
     }
+    if conn.events.len() < MAX_EVENTS {
+        conn.events.push_back(event);
+        return;
+    }
+    log!("connection {id} fell behind; closing it");
+    conn.closing = true;
+    conn.events.clear();
+    if let Some(socket) = &conn.socket {
+        let _ = socket.shutdown(Shutdown::Both);
+    }
+    st.roles.release(id);
 }
 
 fn mono_ns() -> u64 {
@@ -933,6 +947,40 @@ fn mono_ns() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_too_far_behind_is_closed_and_loses_its_role() {
+        let mut st = State::default();
+        let (id, _) = st.roles.admit(Role::Controller, 1).unwrap();
+        st.conns.insert(
+            id,
+            Conn {
+                events: VecDeque::new(),
+                cursor: None,
+                attach_gen: 0,
+                closing: false,
+                exit_sent: false,
+                socket: None,
+            },
+        );
+        let ack = |req_id| Event::WriteAck {
+            req_id,
+            state: WriteState::Accepted,
+        };
+        for req_id in 0..MAX_EVENTS as u128 {
+            queue(&mut st, id, ack(req_id));
+        }
+        assert_eq!(st.conns[&id].events.len(), MAX_EVENTS);
+        assert!(!st.conns[&id].closing);
+        assert_eq!(st.roles.controller, Some(id));
+
+        queue(&mut st, id, ack(u128::MAX));
+        let conn = &st.conns[&id];
+        assert!(conn.closing && conn.events.is_empty());
+        assert_eq!(st.roles.controller, None);
+        queue(&mut st, id, ack(0));
+        assert!(st.conns[&id].events.is_empty());
+    }
 
     fn lines(chunks: &[&[u8]]) -> Vec<bool> {
         let mut scan = ResultScan::default();

@@ -58,8 +58,11 @@ pub enum Request {
     Signal {
         sig: i32,
     },
-    /// The client has durably consumed output up to this offset, for spool
-    /// reclaim and exit finalization.
+    /// The client has durably consumed output up to this offset. It may
+    /// gate exit finalization and nothing else: a shim never reclaims
+    /// spooled output, so `out.bin` stays whole for the run's life. A shim
+    /// may ignore it and finalize the exit once output is drained and
+    /// synced.
     Ack {
         out_offset: u64,
     },
@@ -169,7 +172,8 @@ pub enum Event {
         build_id: String,
         child_pid: i32,
         pgid: i32,
-        /// Agent: the spooled output range still available.
+        /// Agent: the start of the spooled output range. Always 0: the shim
+        /// never reclaims `out.bin`, so every offset stays readable.
         out_start: u64,
         out_end: u64,
         /// The session this shim runs.

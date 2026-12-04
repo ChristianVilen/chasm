@@ -27,6 +27,8 @@ const SESSION_ID: &str = "01JF0TESTSESSION000000000A";
 const RESULT: &[u8] = br#"{"type":"result""#;
 const CLIENT_ENV: &str = "CHASM_SHIM_TEST_CLIENT";
 const KIND: ShimKind = ShimKind::Agent;
+/// The shim's test hook for holding its child before recording it.
+const HOLD_ENV: &str = "CHASM_SHIM_TEST_HOLD_CHILD";
 
 /// A shim running in a fresh session directory on its own channel.
 struct Session {
@@ -48,6 +50,20 @@ impl Session {
         argv: Vec<String>,
         env: BTreeMap<String, String>,
         setup: Option<fn() -> std::io::Result<()>>,
+    ) -> Self {
+        let mut session = Self::launch(argv, env, setup, None);
+        session.wait_for_socket();
+        session
+    }
+
+    /// Starts the shim without waiting for it to serve. With `hold`, the
+    /// shim writes its held child's pid there and waits for the file to be
+    /// removed before recording the child.
+    fn launch(
+        argv: Vec<String>,
+        env: BTreeMap<String, String>,
+        setup: Option<fn() -> std::io::Result<()>>,
+        hold: Option<&Path>,
     ) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
@@ -86,16 +102,17 @@ impl Session {
             // SAFETY: callers pass async-signal-safe setups.
             unsafe { command.pre_exec(setup) };
         }
+        if let Some(hold) = hold {
+            command.env(HOLD_ENV, hold);
+        }
         let shim = command.spawn().unwrap();
-        let mut session = Self {
+        Self {
             tmp,
             _fake: None,
             channel,
             socket,
             shim,
-        };
-        session.wait_for_socket();
-        session
+        }
     }
 
     /// Runs fake-claude with scenario `name`.
@@ -118,7 +135,7 @@ impl Session {
 
     fn wait_for_socket(&mut self) {
         let deadline = Instant::now() + TIMEOUT;
-        while UnixStream::connect(&self.socket).is_err() || !self.dir().join(CHILD).exists() {
+        while !serving(&self.socket, &self.hello(Role::Viewer, 0)) {
             if let Some(status) = self.shim.try_wait().unwrap() {
                 panic!("shim exited with {status}: {}", self.stderr());
             }
@@ -271,6 +288,20 @@ impl Client {
         }
         bytes
     }
+}
+
+/// Whether the shim at `socket` answers `hello`. A shim serves only once its
+/// child has exec'd; `child.json` is written before that.
+fn serving(socket: &Path, hello: &Request) -> bool {
+    let Ok(mut stream) = UnixStream::connect(socket) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(TIMEOUT));
+    write_msg(&mut stream, hello).is_ok()
+        && matches!(
+            read_msg(&mut BufReader::new(&stream)),
+            Ok(Some(Event::HelloAck { .. }))
+        )
 }
 
 /// The stdin lines scenario `name` expects, newline-terminated.
@@ -759,4 +790,165 @@ fn child_starts_with_an_empty_signal_mask() {
     unsafe { libc::kill(s.child().pid, libc::SIGTERM) };
     let exit = s.wait_exit();
     assert_eq!(exit.signal, Some(libc::SIGTERM));
+}
+
+#[cfg(debug_assertions)]
+/// A shell child that creates `marker`, started with the shim holding it
+/// before `child.json`. Returns the session and the held child's pid.
+fn held_marker_child(marker: &Path, hold: &Path) -> (Session, i32) {
+    let argv = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        r#"touch "$0""#.into(),
+        marker.to_str().unwrap().into(),
+    ];
+    let s = Session::launch(argv, BTreeMap::new(), None, Some(hold));
+    wait_until("the held child", || hold.exists());
+    let pid = fs::read_to_string(hold).unwrap().parse().unwrap();
+    assert!(alive(pid), "the child is forked and waiting");
+    assert!(!s.dir().join(CHILD).exists());
+    (s, pid)
+}
+
+// A shim that dies after spawning its child but before child.json names it
+// leaves nothing running that recovery can't find: the child never execs.
+// The hold hook exists only with debug assertions.
+#[cfg(debug_assertions)]
+#[test]
+fn child_never_runs_if_the_shim_dies_before_recording_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (marker, hold) = (tmp.path().join("ran"), tmp.path().join("held"));
+    let (mut s, pid) = held_marker_child(&marker, &hold);
+    s.shim.kill().unwrap();
+    s.shim.wait().unwrap();
+    wait_until("the held child to end", || !alive(pid));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!marker.exists(), "the child's program ran");
+    assert!(!s.dir().join(CHILD).exists());
+}
+
+// The control for the test above: the same child runs once it is recorded.
+#[cfg(debug_assertions)]
+#[test]
+fn held_child_runs_once_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (marker, hold) = (tmp.path().join("ran"), tmp.path().join("held"));
+    let (mut s, pid) = held_marker_child(&marker, &hold);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!marker.exists(), "the child ran before it was recorded");
+    fs::remove_file(&hold).unwrap();
+    let exit = s.wait_exit();
+    assert_eq!(exit.status, Some(0));
+    assert!(marker.exists());
+    let child = s.child();
+    assert_eq!(child.pid, pid);
+    assert_ne!(child.start_us, 0);
+}
+
+// A program that can't be executed fails the spawn and leaves no
+// child.json, so recovery reads the run as never started.
+#[test]
+fn exec_failure_leaves_no_child_record() {
+    let argv = vec!["/nonexistent/chasm-test-program".into()];
+    let mut s = Session::launch(argv, BTreeMap::new(), None, None);
+    let deadline = Instant::now() + TIMEOUT;
+    let status = loop {
+        if let Some(status) = s.shim.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "shim still running");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(!status.success());
+    assert!(!s.dir().join(CHILD).exists());
+    assert!(s.stderr().contains("cannot start"), "{}", s.stderr());
+}
+
+/// The resident memory of process `pid`, in bytes.
+fn resident(pid: i32) -> u64 {
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
+    let size = size_of::<libc::proc_taskinfo>() as i32;
+    // SAFETY: `info` is valid for `size` bytes.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    assert_eq!(n, size, "proc_pidinfo({pid})");
+    // SAFETY: the kernel filled all `size` bytes.
+    unsafe { info.assume_init() }.pti_resident_size
+}
+
+// A controller that stops reading doesn't hold up the child's output. Once
+// it also keeps sending, it is cut off as its replies back up, and a new
+// connection picks the output up by offset.
+#[test]
+fn stalled_controller_is_dropped_and_the_spool_stays_complete() {
+    const SIZE: usize = 8 << 20;
+    const FLOOD: usize = 1_000_000;
+    let tmp = tempfile::tempdir().unwrap();
+    let go = tmp.path().join("go");
+    let script = format!(
+        r#"while [ ! -e "$0" ]; do sleep 0.02; done
+head -c {SIZE} /dev/zero | tr '\0' x; echo; read line; echo "got $line""#
+    );
+    let argv = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        script,
+        go.to_str().unwrap().into(),
+    ];
+    let mut s = Session::start(argv, BTreeMap::new());
+    let shim_pid = s.shim.id() as i32;
+    let (mut stalled, _) = s.connect(Role::Controller, 1);
+    stalled.send(&Request::Attach { from_offset: 0 });
+    File::create(&go).unwrap();
+    wait_until("the whole output", || s.out().len() == SIZE + 1);
+    assert!(!s.stderr().contains("fell behind"), "{}", s.stderr());
+
+    // Each request queues a refusal the stalled client never reads.
+    let mut flood = stalled.stream.try_clone().unwrap();
+    flood.set_write_timeout(Some(TIMEOUT)).unwrap();
+    let flooder = std::thread::spawn(move || {
+        let request = Request::Attach {
+            from_offset: u64::MAX,
+        };
+        (0..FLOOD)
+            .take_while(|_| write_msg(&mut flood, &request).is_ok())
+            .count()
+    });
+    wait_until("the stalled controller to be cut off", || {
+        s.stderr().contains("fell behind")
+    });
+    let sent = flooder.join().unwrap();
+    assert!(sent < FLOOD, "the shim kept reading a cut-off connection");
+    let rss = resident(shim_pid);
+    assert!(rss < 64 << 20, "shim resident size {rss}");
+    let out = s.out();
+    assert_eq!(out.len(), SIZE + 1);
+    assert!(out[..SIZE].iter().all(|&b| b == b'x'));
+    // The stalled connection ends without a backlog of replies. The cut may
+    // fall mid-frame.
+    let replies = std::iter::from_fn(|| read_msg::<Event>(&mut stalled.reader).ok().flatten())
+        .filter(|e| matches!(e, Event::Refused { .. }))
+        .count();
+    assert!(
+        replies < sent,
+        "{replies} of {sent} refusals were delivered"
+    );
+
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    let from = (SIZE / 2) as u64;
+    c.send(&Request::Attach { from_offset: from });
+    let mut events = Vec::new();
+    let bytes = c.data_until(from, &mut events, |b| b.len() == SIZE + 1 - from as usize);
+    assert_eq!(bytes, out[from as usize..]);
+    c.write(1, "hi\n");
+    let more = c.data_until((SIZE + 1) as u64, &mut events, |b| has_line(b, b"got hi"));
+    assert_eq!(more, b"got hi\n");
+    assert_eq!(s.wait_exit().status, Some(0));
 }
