@@ -29,6 +29,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chasm_shim_protocol::framing::{self, HEADER_LEN};
 use chasm_shim_protocol::{Error, ShimKind, decode_msg};
@@ -51,7 +52,7 @@ pub const SPOOL_BROKEN: &str = "spool_broken.json";
 
 /// Environment variable the shim sets in the child to [`Intent::run_token`],
 /// so leftover descendants of the run can be found after the child is gone.
-pub const RUN_ID_ENV: &str = "CHASM_RUN_ID";
+pub const RUN_TOKEN_ENV: &str = "CHASM_RUN_ID";
 
 /// What the shim runs. chasmd writes it before starting the shim.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +64,7 @@ pub struct Intent {
     #[serde(default)]
     pub kind: ShimKind,
     /// Unique across every run on every channel ([`new_run_token`]). The
-    /// child gets it as [`RUN_ID_ENV`], and cleanup ends only processes
+    /// child gets it as [`RUN_TOKEN_ENV`], and cleanup ends only processes
     /// carrying it. A shim refuses an intent without one.
     #[serde(default)]
     pub run_token: String,
@@ -232,9 +233,12 @@ pub fn read_json<T: DeserializeOwned>(dir: &Path, name: &str) -> io::Result<Opti
 
 /// Replaces JSON file `name` in `dir` by writing and syncing a temporary
 /// file, renaming it over `name` and syncing the directory, so a reader sees
-/// the old content or the new, never a mix.
+/// the old content or the new, never a mix. Each call has a temporary file
+/// of its own, so concurrent writers of one name don't share one.
 pub fn write_json_atomic<T: Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let result = (|| {
         let mut file = create_private(&tmp)?;
         file.write_all(&serde_json::to_vec(value).map_err(io::Error::other)?)?;

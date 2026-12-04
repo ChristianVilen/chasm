@@ -48,7 +48,7 @@ use crate::common::{
 use chasm_run::procs;
 use chasm_run::session_dir::{
     self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
-    OUT_IDX, RUN_ID_ENV, SPOOL_BROKEN, SpoolBroken,
+    OUT_IDX, RUN_TOKEN_ENV, SPOOL_BROKEN, SpoolBroken,
 };
 
 const CHUNK: usize = 64 * 1024;
@@ -141,7 +141,7 @@ fn spawn(intent: &Intent, boot_uuid: String) -> Result<(Child, ChildInfo), Strin
     command
         .args(args)
         .envs(&intent.env)
-        .env(RUN_ID_ENV, &intent.run_token)
+        .env(RUN_TOKEN_ENV, &intent.run_token)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -212,6 +212,7 @@ impl SpoolFiles {
                 result: ResultScan::default(),
                 obs_seq: 0,
                 dirty: false,
+                synced_out: 0,
                 broken: None,
                 broken_recorded: false,
                 closed: false,
@@ -258,7 +259,9 @@ struct Spool {
     /// Last observation number handed out, shared by `out.idx` and `in.log`.
     obs_seq: u64,
     dirty: bool,
-    /// `out.bin` or `out.idx` failed to take a write. Later stdout is read
+    /// How much of `out.bin` and its index is known to be on disk.
+    synced_out: u64,
+    /// `out.bin` or `out.idx` failed to take a write or a sync. Later stdout is read
     /// and dropped, so the child never blocks on a full pipe, and writes
     /// are refused: the sender couldn't see their effect.
     broken: Option<SpoolBroken>,
@@ -424,8 +427,12 @@ impl Shim {
         self.state.lock().unwrap()
     }
 
-    /// Syncs `out.bin` before `out.idx`, outside the spool lock.
+    /// Syncs `out.bin` before `out.idx`, outside the spool lock. Output
+    /// that fails to sync may be lost, so the spool breaks where the last
+    /// sync left off.
     fn sync_spool(&self) {
+        let end = self.spool.lock().unwrap().out_end;
+        let mut failed = None;
         for (name, file) in [
             (OUT, &self.out_file),
             (OUT_IDX, &self.idx_file),
@@ -433,7 +440,21 @@ impl Shim {
         ] {
             if let Err(e) = file.sync_data() {
                 log!("cannot sync {name}: {e}");
+                if name != ERR && failed.is_none() {
+                    failed = Some(format!("cannot sync {name}: {e}"));
+                }
             }
+        }
+        let mut spool = self.spool.lock().unwrap();
+        match failed {
+            None => spool.synced_out = spool.synced_out.max(end),
+            Some(error) if spool.broken.is_none() => {
+                spool.broken = Some(SpoolBroken {
+                    out_offset: spool.synced_out,
+                    error,
+                });
+            }
+            Some(_) => {}
         }
     }
 
@@ -627,6 +648,9 @@ impl Shim {
             let mut spool = self.spool.lock().unwrap();
             if let Some(broken) = &spool.broken {
                 let detail = format!("the output spool is broken: {}", broken.error);
+                drop(spool);
+                // A controller reads the marker to settle the write.
+                self.record_broken();
                 return refused(Refusal::Unavailable, Some(req_id), detail);
             }
             (spool.out_end, spool.next_obs())
@@ -784,13 +808,20 @@ impl Shim {
                 break;
             }
         }
-        let (final_offset, spool_broken_at) = {
+        let final_offset = {
             let mut spool = self.spool.lock().unwrap();
             spool.closed = true;
-            (spool.out_end, spool.broken.as_ref().map(|b| b.out_offset))
+            spool.out_end
         };
         self.sync_spool();
         self.record_broken();
+        let spool_broken_at = self
+            .spool
+            .lock()
+            .unwrap()
+            .broken
+            .as_ref()
+            .map(|b| b.out_offset);
         let exit = ExitInfo {
             status: status.code(),
             signal: status.signal(),

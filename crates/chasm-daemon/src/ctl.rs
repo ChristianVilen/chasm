@@ -57,6 +57,9 @@ pub struct Status {
     /// database error, or a blocked run.
     #[serde(default)]
     pub blockers: Vec<String>,
+    /// chasmd has accepted `Shutdown` and is about to exit.
+    #[serde(default)]
+    pub stopping: bool,
     pub runs: Vec<RunStatus>,
     pub outbox: Vec<OutboxEntry>,
 }
@@ -138,6 +141,9 @@ impl Status {
         let _ = writeln!(out, "scheduler_enabled={}", self.scheduler_enabled);
         if let Some(build_id) = &self.build_id {
             let _ = writeln!(out, "build_id={build_id}");
+        }
+        if self.stopping {
+            let _ = writeln!(out, "stopping=true");
         }
         for blocker in &self.blockers {
             let _ = writeln!(out, "blocker={blocker:?}");

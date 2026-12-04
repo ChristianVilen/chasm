@@ -8,7 +8,7 @@
 //!   change process group stay in it. This works only while the shim is
 //!   alive, since a session ID can be reused once its last member is gone.
 //! - By environment. Every process started under the child inherits
-//!   [`RUN_ID_ENV`](crate::session_dir::RUN_ID_ENV) set to the run's
+//!   [`RUN_TOKEN_ENV`](crate::session_dir::RUN_TOKEN_ENV) set to the run's
 //!   globally unique token, read back through
 //!   `KERN_PROCARGS2`. This also finds descendants that called `setsid`,
 //!   but macOS withholds the environment of platform binaries
@@ -205,7 +205,7 @@ pub fn terminate_leftovers(
     }
     // SAFETY: no preconditions.
     let (uid, me) = unsafe { (libc::geteuid(), libc::getpid()) };
-    let entry = format!("{}={run_token}", crate::session_dir::RUN_ID_ENV);
+    let entry = format!("{}={run_token}", crate::session_dir::RUN_TOKEN_ENV);
     let mut buf = vec![0; argmax()?];
     let mut signaled = Vec::new();
     for pid in all_pids()? {

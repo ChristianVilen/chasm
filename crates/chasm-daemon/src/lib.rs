@@ -89,6 +89,8 @@ struct State {
     conns: HashMap<(String, String), UnixStream>,
     /// Set when the daemon stops; nothing acts on a run after that.
     closing: bool,
+    /// Set once `Shutdown` is accepted.
+    stopping: bool,
 }
 
 impl State {
@@ -189,7 +191,10 @@ fn serve_ctl_conn(shared: &Shared, stream: UnixStream, shutdown: &Sender<()>) {
     while let Ok(Some(request)) = read_msg::<ctl::Request>(&mut reader) {
         let response = match request {
             ctl::Request::Status => ctl::Response::Status(shared.status()),
-            ctl::Request::Shutdown => ctl::Response::ShuttingDown,
+            ctl::Request::Shutdown => {
+                shared.state().stopping = true;
+                ctl::Response::ShuttingDown
+            }
         };
         let stop = response == ctl::Response::ShuttingDown;
         if write_msg(&mut writer, &response).is_err() {
@@ -234,7 +239,7 @@ impl Shared {
         if let Err(e) = &rows {
             blockers.push(format!("cannot list the outbox: {e}"));
         }
-        let ready = blockers.is_empty();
+        let ready = blockers.is_empty() && !st.stopping;
         Status {
             pid: std::process::id(),
             channel: self.paths.channel.to_string(),
@@ -247,6 +252,7 @@ impl Shared {
             scheduler_enabled: ready,
             build_id: Some(chasm_build::BUILD_ID.to_owned()),
             blockers,
+            stopping: st.stopping,
             runs: st.runs.values().cloned().collect(),
             outbox: rows
                 .unwrap_or_default()

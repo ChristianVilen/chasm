@@ -6,8 +6,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::BufReader;
+use std::io::{self, BufReader};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
@@ -155,7 +156,14 @@ impl Env {
     /// Starts a real shim for a run of fake-claude playing `script`.
     pub fn shim(&self, session: &str, run: &str, script: &str) -> Shim {
         let (dir, fake) = self.intent(session, run, script);
-        self.launch("--agent", dir, fake, session, run)
+        self.launch("--agent", dir, fake, session, run, None)
+    }
+
+    /// Like [`Env::shim`], with the shim's files limited to `max_file`
+    /// bytes: writes past it fail with EFBIG.
+    pub fn shim_limited(&self, session: &str, run: &str, script: &str, max_file: u64) -> Shim {
+        let (dir, fake) = self.intent(session, run, script);
+        self.launch("--agent", dir, fake, session, run, Some(max_file))
     }
 
     /// Starts a real PTY shim running `argv` on an 80x24 terminal.
@@ -174,7 +182,7 @@ impl Env {
             size: Some((80, 24)),
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
-        self.launch("--pty", dir, cwd, session, run)
+        self.launch("--pty", dir, cwd, session, run, None)
     }
 
     fn launch(
@@ -184,15 +192,32 @@ impl Env {
         fake: tempfile::TempDir,
         session: &str,
         run: &str,
+        max_file: Option<u64>,
     ) -> Shim {
-        let process = Command::new(shim_bin())
+        let mut command = Command::new(shim_bin());
+        command
             .arg(mode)
             .arg(&dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::null());
+        if let Some(max) = max_file {
+            let limit = libc::rlimit {
+                rlim_cur: max,
+                rlim_max: max,
+            };
+            // SAFETY: signal and setrlimit are async-signal-safe.
+            unsafe {
+                command.pre_exec(move || {
+                    libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                    if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let process = command.spawn().unwrap();
         let socket = self.paths.shim_socket_path(session, run).unwrap();
         let shim = Shim {
             dir,

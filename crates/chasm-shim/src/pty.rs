@@ -46,7 +46,7 @@ use crate::encode::encode;
 use crate::frames::{ClientFrames, MAX_CELLS, Snapshot, get_rows};
 use crate::vt::{Core, Output, Theme};
 use chasm_run::procs;
-use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_ID_ENV};
+use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_TOKEN_ENV};
 
 /// Shortest time between two frames to one client.
 const FRAME_INTERVAL: Duration = Duration::from_millis(4);
@@ -175,7 +175,7 @@ fn spawn(intent: &Intent, boot_uuid: String, slave: OwnedFd) -> Result<(Child, C
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .envs(&intent.env)
-        .env(RUN_ID_ENV, &intent.run_token)
+        .env(RUN_TOKEN_ENV, &intent.run_token)
         .stdin(stdio(&slave)?)
         .stdout(stdio(&slave)?)
         .stderr(Stdio::from(slave));

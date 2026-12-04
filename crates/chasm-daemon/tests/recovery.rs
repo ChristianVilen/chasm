@@ -130,6 +130,11 @@ fn bind_failure_is_a_failed_spawn() {
     let env = Env::new();
     let run = env.run("r1");
     let (dir, _fake) = env.intent("s1", &run, "### hang\n");
+    // A child that leaves a mark as soon as it runs.
+    let spawned = dir.join("spawned");
+    let mut intent: session_dir::Intent = session_dir::read_json(&dir, INTENT).unwrap().unwrap();
+    intent.argv = ["/usr/bin/touch".into(), spawned.to_str().unwrap().into()].into();
+    session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
     env.paths.ensure_shim_socket_dir().unwrap();
     let socket = env.paths.shim_socket_path("s1", &run).unwrap();
     let _squatter = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -143,6 +148,7 @@ fn bind_failure_is_a_failed_spawn() {
         .unwrap();
     assert!(!shim.success());
     assert!(!dir.join(CHILD).exists());
+    assert!(!spawned.exists(), "the child ran");
     let status = run_state(&env.daemon().status(), &run);
     assert_eq!(status.state, RunState::SpawnFailed);
     assert!(status.signaled.is_empty());
@@ -196,7 +202,7 @@ fn spawn_failed_pauses_and_ends_an_unrecorded_child() {
     let intent: session_dir::Intent = session_dir::read_json(&dir, INTENT).unwrap().unwrap();
     let mut orphan = Command::new(scenario::fake_claude())
         .env("FAKE_CLAUDE_DIR", fake.path())
-        .env(session_dir::RUN_ID_ENV, &intent.run_token)
+        .env(session_dir::RUN_TOKEN_ENV, &intent.run_token)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -710,7 +716,7 @@ fn delayed_shim_keeps_the_gate_closed_until_attached() {
     let env = Env::new();
     let run = env.run("r1");
     let (dir, _fake) = env.intent("s1", &run, "### hang\n");
-    let _lock = session_dir::SessionLock::try_acquire(&dir)
+    let lock = session_dir::SessionLock::try_acquire(&dir)
         .unwrap()
         .unwrap();
     let mut sleeper = sleeper(&[]);
@@ -765,13 +771,51 @@ fn delayed_shim_keeps_the_gate_closed_until_attached() {
     let status = daemon.status();
     assert_eq!(status.phase, Phase::Ready);
     assert!(status.blockers.is_empty(), "{:?}", status.blockers);
-    assert_eq!(
-        run_state(&status, &run).state,
-        RunState::Attached { child_pid: pid }
-    );
-    drop(daemon);
+    let attached = run_state(&status, &run);
+    assert_eq!(attached.state, RunState::Attached { child_pid: pid });
+    // The shim's own build, kept apart from chasmd's.
+    assert_eq!(attached.build_id.as_deref(), Some("test"));
+    assert_ne!(attached.build_id, status.build_id);
+
+    // The child exits; the shim closes the connection and keeps its lock
+    // a while for other clients. That is no recovery work, so the gate
+    // stays open.
     sleeper.kill().unwrap();
     let _ = sleeper.wait();
+    let exited = Event::Exited {
+        status: None,
+        signal: Some(libc::SIGKILL),
+        final_offset: 0,
+    };
+    write_msg(&mut conn, &exited).unwrap();
+    let exit = ExitInfo {
+        status: None,
+        signal: Some(libc::SIGKILL),
+        final_offset: 0,
+        spool_broken_at: None,
+    };
+    session_dir::write_json_atomic(&dir, EXIT, &exit).unwrap();
+    drop((conn, reader, listener));
+    let want = RunState::Exited {
+        status: None,
+        signal: Some(libc::SIGKILL),
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while std::time::Instant::now() < until {
+        let status = daemon.status();
+        assert!(status.scheduler_enabled, "{:?}", status.blockers);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(run_state(&daemon.status(), &run).state, want);
+    drop(lock);
+    wait_until("the run to be sealed", || {
+        let status = daemon.status();
+        assert!(status.scheduler_enabled, "{:?}", status.blockers);
+        life(&dir).is_empty() && run_state(&status, &run).state == want && {
+            let db = env.db();
+            seal::ended(&db, "s1", &run).unwrap().is_some()
+        }
+    });
 }
 
 /// Restores a directory's mode when dropped.
@@ -849,4 +893,33 @@ fn broken_spool_is_recorded_with_the_run() {
         // A broken spool is reported, not a blocker.
         assert!(status.scheduler_enabled, "{:?}", status.blockers);
     }
+}
+
+// A shim whose spool broke refuses writes without logging them, so chasmd
+// settles a refused row as unsent and shows where the spool broke.
+#[test]
+fn write_refused_by_a_broken_spool_is_unsent() {
+    let env = Env::new();
+    let run = env.run("r1");
+    let shim = env.shim_limited("s1", &run, "### big 200000\n### hang\n", 64 * 1024);
+    wait_until("the spool to break", || {
+        shim.dir.join(session_dir::SPOOL_BROKEN).exists()
+    });
+    env.enqueue("s1", &run, "late", &user_line("late"));
+    let daemon = env.daemon();
+    wait_until("the row to settle", || {
+        env.outbox_status("late") != outbox::Status::Pending
+    });
+    assert_eq!(env.outbox_status("late"), outbox::Status::Unsent);
+    let status = daemon.status();
+    let run_status = run_state(&status, &run);
+    assert_eq!(
+        run_status.state,
+        RunState::Attached {
+            child_pid: shim.child().pid
+        }
+    );
+    assert!(run_status.spool_broken_at.is_some());
+    assert!(status.scheduler_enabled, "{:?}", status.blockers);
+    assert!(shim.in_log().is_empty());
 }

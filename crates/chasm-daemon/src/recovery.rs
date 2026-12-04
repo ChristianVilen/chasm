@@ -55,9 +55,6 @@ use crate::{Shared, now_ms};
 /// Framed [`LifeRecord`]s: facts about the run that chasmd observed.
 pub const LIFE_LOG: &str = "life.log";
 
-/// How long recovery waits for a live shim to answer before it marks the
-/// run blocked and goes on retrying in the background.
-const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest wait between background attach attempts.
 const MAX_RETRY: Duration = Duration::from_secs(2);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -195,7 +192,7 @@ pub(crate) fn recover_all(shared: &Arc<Shared>) -> Vec<String> {
         .collect();
     let mut seen = HashSet::new();
     for (session, run, dir) in &scan.runs {
-        recover_run(shared, session, run, dir, ATTACH_TIMEOUT);
+        recover_run(shared, session, run, dir);
         seen.insert((session.clone(), run.clone()));
     }
     let pending = match outbox::pending_runs(&shared.db()) {
@@ -262,17 +259,12 @@ enum AttachError {
 
 /// Attaches to the run's shim if it holds the run's lock, or handles the
 /// run as ended once the lock is free. A shim that holds its lock but
-/// can't be attached to within `timeout` leaves the run blocked while a
-/// background thread keeps trying, until it attaches, the lock is free or
-/// chasmd stops.
-fn recover_run(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    let last = loop {
-        match recover_once(shared, session, run, dir) {
-            None => return,
-            Some(last) if Instant::now() >= deadline => break last,
-            Some(_) => thread::sleep(RETRY),
-        }
+/// can't be attached to leaves the run blocked while a background thread
+/// keeps trying, until it attaches, the lock is free or chasmd stops, so
+/// one slow shim holds up no other run.
+fn recover_run(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) {
+    let Some(last) = recover_once(shared, session, run, dir) else {
+        return;
     };
     shared.set_run(blocked(session, run, format!("retrying attach: {last}")));
     let (shared, session, run, dir) = (
@@ -400,6 +392,11 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             let rows =
                 outbox::pending_for_run(&db, session, run).map_err(|e| Fatal(e.to_string()))?;
             let mut st = shared.state();
+            // A stopping chasmd has closed its connections and takes no new
+            // ones; dropping `writer` closes this one.
+            if st.closing {
+                return Ok(());
+            }
             for row in rows {
                 match outbox::reconcile(state.evidence(row.req_id), Run::Alive) {
                     Action::Mark(status) => {
@@ -424,6 +421,9 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         ShimKind::Pty => {
             let conn = writer.try_clone().map_err(io_err)?;
             let mut st = shared.state();
+            if st.closing {
+                return Ok(());
+            }
             st.conns.insert(key.clone(), conn);
             st.runs.insert(key, attached);
         }
@@ -458,6 +458,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
 /// lock, or by attaching again if the shim lives on.
 fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader: impl io::Read) {
     let key = (session.to_owned(), run.to_owned());
+    let mut exited = false;
     let fenced: Option<String> = loop {
         match read_msg::<Event>(&mut reader) {
             Ok(Some(Event::WriteAck { req_id, state })) => match state {
@@ -480,6 +481,20 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader
             })) if refused_write(reason).is_some() => {
                 shared.settle(req_id, refused_write(reason).unwrap());
             }
+            // A shim with a broken spool refuses every write before logging
+            // it, and records the break before refusing.
+            Ok(Some(Event::Refused {
+                reason: Refusal::Unavailable,
+                req_id: Some(req_id),
+                ..
+            })) if matches!(read_spool_broken(dir), Ok(Some(_))) => {
+                if let Ok(Some(offset)) = read_spool_broken(dir)
+                    && let Some(status) = shared.state().runs.get_mut(&key)
+                {
+                    status.spool_broken_at = Some(offset);
+                }
+                shared.settle(req_id, outbox::Status::Unsent);
+            }
             Ok(Some(Event::Refused {
                 reason,
                 req_id,
@@ -491,6 +506,14 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader
                 }
                 if let Some(status) = st.runs.get_mut(&key) {
                     status.detail = format!("shim refused {req_id:?}: {reason:?} {detail}");
+                }
+            }
+            // The run is over; what is left is the shim letting go of its
+            // lock, which isn't recovery work.
+            Ok(Some(Event::Exited { status, signal, .. })) => {
+                exited = true;
+                if let Some(run) = shared.state().runs.get_mut(&key) {
+                    run.state = RunState::Exited { status, signal };
                 }
             }
             Ok(Some(Event::Meta(meta))) => {
@@ -521,7 +544,9 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader
     }
     // Until the run is attached again or recorded as ended, its rows can't
     // be acknowledged.
-    shared.set_run(blocked(session, run, "the controller connection closed"));
+    if !exited {
+        shared.set_run(blocked(session, run, "the controller connection closed"));
+    }
     // A shim closes its controller connection when it exits, then keeps
     // its lock while clients read `Exited`.
     let deadline = Instant::now() + EXIT_TIMEOUT;
@@ -539,7 +564,7 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, mut reader
             }
         }
     }
-    recover_run(shared, session, run, dir, ATTACH_TIMEOUT);
+    recover_run(shared, session, run, dir);
 }
 
 /// Handles a run whose lock is free: decides how it ended, settles its
@@ -605,6 +630,11 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
         if ended.is_none() {
             seal::record_end(&shared.db(), session, run, end, spool_broken_at, now_ms())
                 .map_err(|e| format!("cannot record the run's end: {e}"))?;
+        }
+        // A shim killed outright leaves its socket. The run's lock, held
+        // here, is what a shim takes before it binds.
+        if let Ok(socket) = shared.paths.shim_socket_path(session, run) {
+            let _ = fs::remove_file(socket);
         }
         Ok(RunStatus {
             signaled,
