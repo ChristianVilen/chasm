@@ -16,21 +16,23 @@ use chasm_protocol::{
     Action, AttentionReason, Disposition, Rejection, TerminalLifecycle, WorktreeRef,
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, EmptyView, Entity,
-    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window, div,
-    prelude::*, px, relative,
+    AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, EmptyView,
+    Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
+    SpringAnimation, Stateful, Window, div, prelude::*, px, relative,
 };
 
 use super::{Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
-use crate::icons::icon;
+use crate::icons::{Icon, icon};
 use crate::sidebar;
 use crate::sidebar::model::AgentRow;
 use crate::style;
+use crate::tabs::tip;
 use crate::workspace::{self, Selection};
 
-/// How wide the strip that drags a divider is, over its 1 px line.
-const GRAB: f32 = 6.;
+/// How wide the strip that drags a divider is: its 1 px line and 4 px to
+/// either side.
+const GRAB: f32 = 9.;
 
 /// The tab on screen: the selected worktree's active window, as the
 /// revision of its record has it.
@@ -233,7 +235,7 @@ impl Shell {
     /// The selected tab, every leaf of it, or its selected one alone
     /// while zoomed.
     pub(super) fn render_tab(&self, tab: &Tab, cx: &Context<Self>) -> AnyElement {
-        let multi = matches!(tab.window.root, Node::Split { .. });
+        let multi = !tab.window.zoomed && matches!(tab.window.root, Node::Split { .. });
         let body = if tab.window.zoomed {
             match tab.window.root.binding(tab.window.selected) {
                 Some(binding) => self.leaf(tab, tab.window.selected, binding, multi, cx),
@@ -295,7 +297,7 @@ impl Shell {
         let line = div()
             .flex_none()
             .bg(if dragging {
-                style::accent()
+                style::stripe()
             } else {
                 style::border()
             })
@@ -313,10 +315,15 @@ impl Shell {
         // Over the line, wider than it, and after both panes so neither
         // covers it.
         let reset = drag.clone();
+        let group = SharedString::from(format!("divider-{divider}"));
         let grab = div()
-            .id(SharedString::from(format!("divider-{divider}")))
+            .id(group.clone())
+            .group(group.clone())
             .absolute()
             .occlude()
+            .flex()
+            .justify_center()
+            .items_center()
             .map(|grab| match axis {
                 Axis::LeftRight => grab
                     .top_0()
@@ -333,7 +340,15 @@ impl Shell {
                     .h(px(GRAB))
                     .cursor(CursorStyle::ResizeUpDown),
             })
-            .hover(|s| s.bg(style::alpha(style::accent(), 0.35)))
+            // Under the pointer, its line lightens.
+            .child(
+                div()
+                    .map(|line| match axis {
+                        Axis::LeftRight => line.w(px(1.)).h_full(),
+                        Axis::TopBottom => line.h(px(1.)).w_full(),
+                    })
+                    .group_hover(group, |s| s.bg(style::stripe())),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -766,20 +781,18 @@ impl Shell {
             .items_center()
             .gap_2()
             .overflow_hidden()
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(style::size::S11)
-                    .font_family(style::mono())
-                    .text_color(style::muted())
-                    .child(">_"),
-            )
+            .child(icon(Icon::Terminal, style::icon::I13).text_color(style::muted()))
             .child(
                 div()
                     .flex_none()
                     .text_size(style::size::S12)
                     .font_family(style::mono())
-                    .text_color(style::strong())
+                    // The selected pane's is brightest.
+                    .text_color(if at.as_ref().is_none_or(|a| a.selected) {
+                        style::strong()
+                    } else {
+                        style::text2()
+                    })
                     .child(SharedString::from(name)),
             )
             .child(
@@ -814,16 +827,16 @@ impl Shell {
                 _ if at.is_none() => String::new(),
                 Some(g) if g.path == g.worktree => {
                     format!(
-                        "{} is gone, and so is its worktree. Enter to try again",
+                        "{} is gone, and so is its worktree. ↵ tries again",
                         sidebar::tilde(&g.path)
                     )
                 }
                 Some(g) => format!(
-                    "{} is gone. Enter to open a shell in {}",
+                    "{} is gone. ↵ opens a shell in {}",
                     sidebar::tilde(&g.path),
                     sidebar::tilde(&g.worktree)
                 ),
-                None => "Enter to open a shell".to_owned(),
+                None => "↵ opens a new one".to_owned(),
             };
             (reason, next)
         });
@@ -841,38 +854,30 @@ impl Shell {
                         .px(px(12.))
                         .pt(px(8.))
                         .pb(px(10.))
-                        .when(dim, |el| el.opacity(0.62))
-                        .child(mounted.pane.clone()),
+                        .child(mounted.pane.clone())
+                        // Other panes' screens recede while there are some.
+                        .with_spring(
+                            SharedString::from(format!("screen-{id}")),
+                            SpringAnimation::new(style::motion::fade_spring()).to(if dim {
+                                0.62_f32
+                            } else {
+                                1.
+                            }),
+                            |screen, opacity| screen.opacity(opacity),
+                        ),
                 )
-                .children(ended.as_ref().map(|(reason, next)| {
-                    div()
-                        .flex_none()
-                        .px(px(12.))
-                        .py(px(6.))
-                        .flex()
-                        .gap_3()
-                        .border_t_1()
-                        .border_color(style::border())
-                        .bg(style::panel())
-                        .text_size(style::size::S12)
-                        .child(div().text_color(style::muted()).child(reason.clone()))
-                        .child(div().text_color(style::text()).child(next.clone()))
-                })),
+                .children(
+                    ended
+                        .as_ref()
+                        .map(|(reason, next)| ended_line(reason, next).px(px(12.)).pb(px(10.))),
+                ),
+            // The screen is gone: what it said is lost, as after a restart.
             (None, Some((reason, next))) => div()
                 .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2()
                 .bg(style::well())
-                .child(placeholder(reason.clone()))
-                .child(
-                    div()
-                        .text_size(style::size::S13)
-                        .text_color(style::text())
-                        .child(next.clone()),
-                ),
+                .px(px(12.))
+                .pt(px(8.))
+                .child(ended_line(reason, next)),
             (None, None) => {
                 let text = match row {
                     _ if !self.loaded => "Loading…",
@@ -935,11 +940,16 @@ impl Shell {
             let closing = self.closing.values().any(|t| *t == id);
             let enabled = can_act && !closing;
             return header.child(
-                sidebar::small_button("close-pane".into(), "Close", enabled).when(enabled, |b| {
-                    b.on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.close_shell(id, cx)),
-                    )
-                }),
+                pane_button("close-pane".into(), Icon::X, "Close this terminal", enabled).when(
+                    enabled,
+                    |b| {
+                        b.on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.close_shell(id, cx)
+                            }),
+                        )
+                    },
+                ),
             );
         };
         let key = at.pane;
@@ -949,8 +959,8 @@ impl Shell {
         } else {
             0
         };
-        let button = |what: &str, label: &'static str| {
-            sidebar::small_button(format!("{what}-{key}").into(), label, can_act)
+        let button = |what: &str, glyph: Icon, tip: &'static str| {
+            pane_button(format!("{what}-{key}").into(), glyph, tip, can_act)
         };
         let (worktree, window, pane, zoomed) = (
             at.tab.worktree.clone(),
@@ -988,18 +998,20 @@ impl Shell {
                     div()
                         .id(SharedString::from(format!("zoomed-{key}")))
                         .flex_none()
-                        .h(px(20.))
-                        .px(px(8.))
+                        .h(style::height::H20)
+                        .mr(style::space::S6)
+                        .px(style::space::S8)
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(style::space::S6)
                         .border_1()
                         .border_color(style::edge())
                         .rounded(style::radius::R10)
                         .text_size(style::size::S11)
                         .text_color(style::soft())
                         .cursor_pointer()
-                        .hover(|s| s.bg(style::hover()))
+                        .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                        .tooltip(|_, cx| tip("Show every pane again (⌃⌘Z)", cx))
                         .child("Zoomed")
                         .child(
                             div()
@@ -1010,21 +1022,32 @@ impl Shell {
                 )
             })
             .child(
-                button("split-right", "Split →")
-                    .when(can_act, |b| b.on_click(cx.listener(split(Axis::LeftRight)))),
+                button(
+                    "split-right",
+                    Icon::SplitRight,
+                    "Open a terminal to the right (⌘D)",
+                )
+                .when(can_act, |b| b.on_click(cx.listener(split(Axis::LeftRight)))),
             )
             .child(
-                button("split-down", "Split ↓")
+                button("split-down", Icon::SplitDown, "Open a terminal below (⇧⌘D)")
                     .when(can_act, |b| b.on_click(cx.listener(split(Axis::TopBottom)))),
             )
             .when(leaves > 1, |h| {
-                h.child(
-                    button("zoom", if zoomed { "Unzoom" } else { "Zoom" })
-                        .when(can_act, |b| b.on_click(cx.listener(zoom))),
-                )
+                let (glyph, tip) = if zoomed {
+                    (Icon::Unzoom, "Show every pane again (⌃⌘Z)")
+                } else {
+                    (Icon::Zoom, "Zoom this pane (⌃⌘Z)")
+                };
+                h.child(button("zoom", glyph, tip).when(can_act, |b| b.on_click(cx.listener(zoom))))
             })
             .when(closes, |h| {
-                h.child(button("close", "Close").when(can_act, |b| {
+                let tip = if terminal.is_some() {
+                    "Close this terminal (⌘W)"
+                } else {
+                    "Close this pane"
+                };
+                h.child(button("close", Icon::X, tip).when(can_act, |b| {
                     b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if this.hub.read(cx).state().can_act() {
                             this.layout(
@@ -1040,6 +1063,56 @@ impl Shell {
                 }))
             })
     }
+}
+
+/// What a terminal says once its run ended, as a line after its output:
+/// the reason, and how to go on.
+fn ended_line(reason: &str, next: &str) -> Div {
+    let text = if next.is_empty() {
+        format!("— {reason} —")
+    } else {
+        format!("— {reason} {next} —")
+    };
+    div()
+        .flex_none()
+        .font_family(style::mono())
+        .text_size(style::size::S12)
+        .line_height(px(18.))
+        .text_color(style::wait())
+        .child(text)
+}
+
+/// A pane header's icon button, dimmed and inert while `enabled` is
+/// false, naming what it does on hover.
+pub(super) fn pane_button(
+    id: SharedString,
+    glyph: Icon,
+    label: &'static str,
+    enabled: bool,
+) -> Stateful<Div> {
+    // An icon is painted in its own colour, so it follows the button's
+    // hover through the group.
+    let glyph = icon(glyph, style::icon::I14).text_color(if enabled {
+        style::muted()
+    } else {
+        style::faint()
+    });
+    div()
+        .id(id.clone())
+        .group(id.clone())
+        .flex_none()
+        .size(style::height::H24)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R5)
+        .when(enabled, |b| {
+            b.cursor_pointer().hover(|s| s.bg(style::hover()))
+        })
+        .tooltip(move |_, cx| tip(label, cx))
+        .child(glyph.when(enabled, |g| {
+            g.group_hover(id, |s| s.text_color(style::text()))
+        }))
 }
 
 /// The label and tone of what an agent needs from the user, if anything.
@@ -1065,7 +1138,7 @@ struct At<'a> {
     tab: &'a Tab,
     pane: PaneId,
     selected: bool,
-    /// The tab has more than one leaf.
+    /// More than one leaf is on screen.
     multi: bool,
 }
 

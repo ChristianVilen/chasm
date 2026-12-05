@@ -28,6 +28,7 @@ type OnLayout = Box<dyn Fn(CellGeometry, &mut Window, &mut App)>;
 pub struct TerminalElement {
     view: Entity<TerminalView>,
     focused: bool,
+    blink_off: bool,
     on_layout: Option<OnLayout>,
 }
 
@@ -36,8 +37,15 @@ impl TerminalElement {
         Self {
             view,
             focused,
+            blink_off: false,
             on_layout: None,
         }
+    }
+
+    /// Draws a focused block cursor hollow, as in a blink's off phase.
+    pub fn blink_off(mut self, off: bool) -> Self {
+        self.blink_off = off;
+        self
     }
 
     /// Calls `f` with the grid's geometry on every layout with room for a
@@ -144,7 +152,7 @@ impl Element for TerminalElement {
         // Cells past the bounds are clipped, so they aren't painted.
         let cols = usize::from(screen.size.0).min(usize::from(g.fit.0) + 1);
         let rows = usize::from(screen.size.1).min(usize::from(g.fit.1) + 1);
-        let cursor = cursor(view, self.focused).filter(|_| view.is_live());
+        let cursor = cursor(view, self.focused, self.blink_off).filter(|_| view.is_live());
         let (selected, linked) = view.decorations(rows);
         let selection = hsla(theme.selection);
 
@@ -284,8 +292,8 @@ struct PaintedCursor {
 
 /// The cursor, if it's shown. It's the theme's cursor colour, unless the
 /// cell under it already has that background: then the cell's colours
-/// swap.
-fn cursor(view: &TerminalView, focused: bool) -> Option<PaintedCursor> {
+/// swap. Unfocused, or a block in its blink's off phase, it's hollow.
+fn cursor(view: &TerminalView, focused: bool, blink_off: bool) -> Option<PaintedCursor> {
     let screen = view.screen()?;
     let cursor = screen.cursor;
     let (row, mut col) = (usize::from(cursor.row), usize::from(cursor.col));
@@ -301,10 +309,10 @@ fn cursor(view: &TerminalView, focused: bool) -> Option<PaintedCursor> {
     if width(col) == Some(Width::Wide) && width(col + 1) == Some(Width::Spacer) {
         cols = 2;
     }
-    let shape = if focused {
-        cursor.shape
-    } else {
-        CursorShape::HollowBlock
+    let shape = match cursor.shape {
+        _ if !focused => CursorShape::HollowBlock,
+        CursorShape::Block if blink_off => CursorShape::HollowBlock,
+        shape => shape,
     };
     let theme = &view.effective_theme();
     let (fg, bg) = cells
@@ -312,7 +320,15 @@ fn cursor(view: &TerminalView, focused: bool) -> Option<PaintedCursor> {
         .map_or((theme.foreground, theme.background), |cell| {
             cell_colors(cell, theme, &screen.palette)
         });
-    let (color, text) = if bg == theme.cursor {
+    let (color, text) = if shape == CursorShape::HollowBlock {
+        // An outline the cell's own background would hide takes its text's
+        // colour.
+        if bg == theme.hollow_cursor {
+            (fg, fg)
+        } else {
+            (theme.hollow_cursor, fg)
+        }
+    } else if bg == theme.cursor {
         (fg, bg)
     } else {
         (theme.cursor, theme.cursor_text)

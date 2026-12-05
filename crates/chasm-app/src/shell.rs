@@ -36,6 +36,7 @@ use crate::actions::Actions;
 use crate::actions::draft::describe;
 use crate::actions::focus::{FocusOp, Undo};
 use crate::chat::ChatView;
+use crate::icons::{Icon, icon};
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
 use crate::sidebar::focus::FocusModel;
@@ -1257,6 +1258,10 @@ impl Shell {
         let pane = cx.new(|cx| {
             let mut pane = TerminalPane::open(paths, id, run, window, cx);
             pane.set_theme(theme(), cx);
+            // A split pane's own line says it ended, and how to go on.
+            if !popup {
+                pane.hide_exit_notice();
+            }
             pane
         });
         let events = cx.subscribe(&pane, move |this, _, event, cx| match event {
@@ -1639,14 +1644,7 @@ impl Shell {
             .border_color(style::border())
             .bg(style::panel())
             .whitespace_nowrap()
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(style::size::S11)
-                    .font_family(style::mono())
-                    .text_color(style::muted())
-                    .child(">_"),
-            )
+            .child(icon(Icon::Terminal, style::icon::I13).text_color(style::muted()))
             .child(
                 div()
                     .flex_none()
@@ -1666,7 +1664,15 @@ impl Shell {
                     .text_color(style::faint())
                     .child(SharedString::from(sidebar::tilde(&path))),
             )
-            .child(sidebar::small_button("popup-hide".into(), "Hide", true).on_click(hide));
+            .child(
+                split::pane_button(
+                    "popup-hide".into(),
+                    Icon::X,
+                    "Hide, the shell keeps running (⌃F p)",
+                    true,
+                )
+                .on_click(hide),
+            );
         let body = match mounted {
             Some(mounted) => div()
                 .flex_1()
@@ -1713,7 +1719,10 @@ impl Shell {
                         .border_color(style::edge())
                         .rounded(style::radius::R10)
                         .overflow_hidden()
-                        .shadow_lg()
+                        .shadow(vec![
+                            chasm_ui::shadow(gpui::black().opacity(0.5), 0., 0., 1.),
+                            chasm_ui::shadow(gpui::black().opacity(0.55), 24., 64., 0.),
+                        ])
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(header)
                         .child(body),
@@ -1926,15 +1935,18 @@ impl Shell {
 
 /// The terminal's colours on the app's dark background.
 fn theme() -> TerminalTheme {
-    let well = style::well();
-    let well = Rgb {
-        r: (well.r * 255.).round() as u8,
-        g: (well.g * 255.).round() as u8,
-        b: (well.b * 255.).round() as u8,
+    let rgb = |c: gpui::Rgba| Rgb {
+        r: (c.r * 255.).round() as u8,
+        g: (c.g * 255.).round() as u8,
+        b: (c.b * 255.).round() as u8,
     };
     TerminalTheme {
-        background: well,
-        cursor_text: well,
+        foreground: rgb(style::text2()),
+        background: rgb(style::well()),
+        bright_foreground: rgb(style::strong()),
+        cursor: rgb(style::text()),
+        cursor_text: rgb(style::well()),
+        hollow_cursor: rgb(style::muted()),
         ..TerminalTheme::default()
     }
 }

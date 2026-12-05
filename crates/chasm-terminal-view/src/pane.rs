@@ -70,10 +70,16 @@ pub struct TerminalPane {
     /// Whether the pane has focus in an active window, as last told to
     /// the viewer.
     focused: bool,
+    /// A focused block cursor's blink is in its off phase: drawn hollow.
+    blink_off: bool,
+    _blink: Option<Task<()>>,
     keyboard: Keyboard,
     /// Text an input method is composing, drawn at the cursor.
     pub(crate) preedit: Option<Preedit>,
     notice: Option<SharedString>,
+    /// Whether it says on screen that the program exited; off where the
+    /// host says so itself.
+    exit_notice: bool,
     _notice_timer: Option<Task<()>>,
     _pump: Task<()>,
 }
@@ -113,9 +119,12 @@ impl TerminalPane {
             status: Status::Connecting,
             size: None,
             focused: false,
+            blink_off: false,
+            _blink: None,
             keyboard: Keyboard::default(),
             preedit: None,
             notice: None,
+            exit_notice: true,
             _notice_timer: None,
             _pump: pump,
         };
@@ -134,6 +143,11 @@ impl TerminalPane {
     /// The program's title, once there is a screen.
     pub fn title<'a>(&self, cx: &'a App) -> Option<&'a str> {
         self.view.read(cx).screen().map(|s| s.title.as_str())
+    }
+
+    /// Leaves saying that the program exited to the host.
+    pub fn hide_exit_notice(&mut self) {
+        self.exit_notice = false;
     }
 
     pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
@@ -191,8 +205,38 @@ impl TerminalPane {
             }
             // Remembered by the viewer while it isn't attached.
             self.viewer.set_focus(focused).ok();
+            self.restart_blink(cx);
             cx.notify();
         }
+    }
+
+    /// Shows the cursor solid, then blinks it while the pane has the
+    /// keyboard: half of `TERMINAL_BLINK` solid, half hollow.
+    fn restart_blink(&mut self, cx: &mut Context<Self>) {
+        self.blink_off = false;
+        if !self.focused || cx.reduce_motion() {
+            self._blink = None;
+            return;
+        }
+        let half = chasm_ui::tokens::motion::TERMINAL_BLINK / 2;
+        self._blink = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(half).await;
+                // It stops, solid, while no program is attached; typing
+                // starts it again.
+                let blinking = this.update(cx, |pane, cx| {
+                    let ready = matches!(pane.status, Status::Ready(_));
+                    if ready || pane.blink_off {
+                        pane.blink_off = ready && !pane.blink_off;
+                        cx.notify();
+                    }
+                    ready
+                });
+                if !blinking.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Sends the theme painted with, not the program's changes to it, so
@@ -296,6 +340,12 @@ impl TerminalPane {
             }
         }
         self.view.update(cx, |view, cx| view.follow_live(cx));
+        // Typing shows it solid, for a whole phase.
+        let was_off = self.blink_off;
+        self.restart_blink(cx);
+        if was_off {
+            cx.notify();
+        }
         true
     }
 
@@ -413,6 +463,7 @@ impl TerminalPane {
             }
             Status::Connecting => "Reconnecting…".into(),
             Status::Ready(_) => self.notice.clone()?,
+            Status::Exited { .. } if !self.exit_notice => return None,
             Status::Exited { status, signal } => match (status, signal) {
                 (_, Some(signal)) => format!("Exited: killed by signal {signal}").into(),
                 (Some(status), None) => format!("Exited with status {status}").into(),
@@ -478,11 +529,11 @@ impl Render for TerminalPane {
         self.sync_focus(window, cx);
         let pane = cx.entity().downgrade();
         let pane_handle = pane.clone();
-        let element = TerminalElement::new(self.view.clone(), self.focused).on_layout(
-            move |geometry, _, cx| {
+        let element = TerminalElement::new(self.view.clone(), self.focused)
+            .blink_off(self.blink_off)
+            .on_layout(move |geometry, _, cx| {
                 pane.update(cx, |pane, _| pane.layout(geometry)).ok();
-            },
-        );
+            });
         pointer::pane_listeners(div(), &self.view)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)

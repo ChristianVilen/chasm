@@ -230,7 +230,8 @@ pub const SHORTCUTS: &[(&str, Cmd)] = {
 /// What the bar lists: keys, what they do, and whether it goes at the
 /// bar's end, by the cancel key.
 const HINTS: &[(&[&str], &str, bool)] = &[
-    (&["v", "s"], "split", false),
+    (&["v"], "split right", false),
+    (&["s"], "split down", false),
     (&["c"], "new window", false),
     (&["t"], "new agent", false),
     (&["V", "S"], "agent split", false),
@@ -360,6 +361,7 @@ impl Prefix {
 pub fn bar() -> Div {
     let entry = |keys: &'static [&'static str], description: &'static str| {
         div()
+            .flex_none()
             .flex()
             .items_center()
             .gap(px(5.))
@@ -373,18 +375,31 @@ pub fn bar() -> Div {
     };
     type Hint = (&'static [&'static str], &'static str, bool);
     let (trailing, leading): (Vec<&Hint>, Vec<&Hint>) = HINTS.iter().partition(|h| h.2);
+    let row = || div().flex().items_center().gap(px(14.));
+    // The keys that leave the prefix stay in view however narrow the
+    // window: the others give way, from the end.
     strip()
         .child(
             div()
+                .flex_none()
                 .mr(px(4.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(style::accent())
                 .child("⌃F"),
         )
-        .children(leading.iter().map(|h| entry(h.0, h.1)))
-        .child(div().flex_1())
-        .children(trailing.iter().map(|h| entry(h.0, h.1)))
-        .child(entry(&["esc"], "cancel"))
+        .child(
+            row()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .children(leading.iter().map(|h| entry(h.0, h.1))),
+        )
+        .child(
+            row()
+                .flex_none()
+                .children(trailing.iter().map(|h| entry(h.0, h.1)))
+                .child(entry(&["esc"], "cancel")),
+        )
 }
 
 /// A brief word in the bar's place, as for a key kept for later.
@@ -424,6 +439,7 @@ fn kbd(label: &'static str) -> Div {
         .bg(style::wash())
         .text_color(style::text2())
         .font_family(style::mono())
+        .text_size(style::size::S10_5)
         .child(SharedString::from(label))
 }
 

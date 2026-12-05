@@ -161,20 +161,36 @@ impl NewWorktree {
         }
     }
 
-    fn body(&self) -> gpui::AnyElement {
+    fn body(&self, window: &Window, cx: &App) -> gpui::AnyElement {
         match &self.stage {
             Stage::Editing { error } => div()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(
+                .child({
+                    let focused = self.name.read(cx).focus_handle(cx).is_focused(window);
                     div()
                         .border_1()
-                        .border_color(style::edge())
                         .rounded(style::radius::R6)
-                        .bg(style::well())
-                        .child(self.name.clone()),
-                )
+                        .bg(style::bg())
+                        .map(|field| {
+                            if focused {
+                                field
+                                    .border_color(style::accent())
+                                    .shadow(vec![chasm_ui::shadow(
+                                        style::alpha(style::accent(), 0.22).into(),
+                                        0.,
+                                        0.,
+                                        3.,
+                                    )])
+                            } else {
+                                field
+                                    .border_color(style::border())
+                                    .hover(|s| s.border_color(style::edge()))
+                            }
+                        })
+                        .child(self.name.clone())
+                })
                 .child(
                     div()
                         .text_size(style::size::S11_5)
@@ -229,7 +245,7 @@ impl NewWorktree {
                         d.child(
                             div()
                                 .id("hook-log")
-                                .max_h(px(260.))
+                                .h(px(132.))
                                 .overflow_y_scroll()
                                 .px(px(10.))
                                 .py(px(8.))
@@ -238,8 +254,9 @@ impl NewWorktree {
                                 .border_1()
                                 .border_color(style::border())
                                 .font_family(style::mono())
-                                .text_size(style::size::S11)
-                                .text_color(style::soft())
+                                .text_size(style::size::S11_5)
+                                .line_height(gpui::relative(1.55))
+                                .text_color(style::muted())
                                 .child(SharedString::from(log)),
                         )
                     })
@@ -249,15 +266,23 @@ impl NewWorktree {
     }
 }
 
+/// The dark ring and long drop shadow under a modal sheet or picker.
+pub fn modal_shadow() -> Vec<gpui::BoxShadow> {
+    vec![
+        chasm_ui::shadow(gpui::black().opacity(0.55), 0., 0., 1.),
+        chasm_ui::shadow(gpui::black().opacity(0.6), 28., 70., 0.),
+    ]
+}
+
 fn name_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
         font_size: style::size::S13,
-        line_height: px(19.),
+        line_height: px(18.),
         padding_x: px(9.),
-        padding_top: px(6.),
-        padding_bottom: px(6.),
+        padding_top: px(5.),
+        padding_bottom: px(5.),
         text: style::text().into(),
         heading: style::text().into(),
         caret: style::accent().into(),
@@ -268,7 +293,7 @@ fn name_style() -> EditorStyle {
 
 fn sheet_button(id: &'static str, label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
     let (bg, fg) = if primary {
-        (style::accent(), style::bg())
+        (style::accent(), style::on_accent())
     } else {
         (style::panel2(), style::text())
     };
@@ -295,7 +320,7 @@ fn sheet_button(id: &'static str, label: &'static str, primary: bool) -> gpui::S
 }
 
 impl Render for NewWorktree {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = matches!(self.stage, Stage::Editing { .. });
         let can_act = self.hub.read(cx).state().can_act();
         let failed = matches!(self.stage, Stage::Failed(_));
@@ -345,20 +370,22 @@ impl Render for NewWorktree {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(90.))
+            .pt(window.viewport_size().height * 0.13)
             .bg(style::modal_scrim())
             .child(
                 div()
                     .w(px(520.))
+                    .max_w(window.viewport_size().width - px(48.))
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .p(px(16.))
-                    .rounded(style::radius::R10)
+                    .px(px(18.))
+                    .py(px(16.))
+                    .rounded(style::radius::R12)
                     .border_1()
                     .border_color(style::edge())
                     .bg(style::panel())
-                    .shadow_lg()
+                    .shadow(modal_shadow())
                     .child(
                         div()
                             .flex()
@@ -368,7 +395,7 @@ impl Render for NewWorktree {
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(style::size::S14)
-                                    .text_color(style::text())
+                                    .text_color(style::strong())
                                     .child("New worktree"),
                             )
                             .child(
@@ -378,7 +405,7 @@ impl Render for NewWorktree {
                                     .child(SharedString::from(format!("in {}", self.project_name))),
                             ),
                     )
-                    .child(self.body())
+                    .child(self.body(window, cx))
                     .child(buttons),
             )
     }

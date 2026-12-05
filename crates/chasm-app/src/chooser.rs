@@ -11,10 +11,11 @@ use chasm_model::WindowId;
 use chasm_protocol::WorktreeRef;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, ScrollHandle, SharedString, Subscription, Window, actions, div, font, prelude::*,
-    px,
+    MouseButton, Rgba, ScrollHandle, SharedString, Subscription, Window, actions, div, font,
+    prelude::*, px,
 };
 
+use crate::icons::{Icon, icon};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::workspace;
@@ -53,6 +54,13 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub target: Target,
+    /// The project's name, which heads its rows.
+    pub project: String,
+    /// A tab's mark: its most pressing agent's status, or none for a
+    /// shell's.
+    pub glyph: Option<(Icon, Rgba)>,
+    /// A tab's pane count.
+    pub panes: usize,
     /// The tab's number in its strip, for a tab.
     pub number: Option<usize>,
     /// The tab's name, or the worktree's branch.
@@ -80,26 +88,35 @@ pub fn window_rows(
                 project: project.id.clone(),
                 path: group.path.clone(),
             };
-            let layout = view.and_then(|v| v.layouts.get(&worktree));
-            let windows = layout.map_or(&[][..], |l| &l.windows[..]);
+            let tabs = view
+                .and_then(|v| v.layouts.get(&worktree))
+                .map_or_else(Vec::new, |l| {
+                    workspace::tabs(l, model, |_| sidebar::Mark::default())
+                });
             let here = current == Some(&worktree);
             rows.push(Row {
                 target: Target::Worktree(worktree.clone()),
+                project: project.name.clone(),
+                glyph: None,
+                panes: 0,
                 number: None,
                 title: group.label.clone(),
                 detail: project.name.clone(),
                 path: sidebar::tilde(&group.path),
-                current: here && windows.is_empty(),
-                tabs: Some(windows.len()),
+                current: here && tabs.is_empty(),
+                tabs: Some(tabs.len()),
             });
-            for (ix, window) in windows.iter().enumerate() {
+            for tab in tabs {
                 rows.push(Row {
-                    target: Target::Tab(worktree.clone(), window.id),
-                    number: Some(ix + 1),
-                    title: workspace::tab_name(window, model),
+                    target: Target::Tab(worktree.clone(), tab.id),
+                    project: project.name.clone(),
+                    glyph: tab.agent.as_ref().map(|a| sidebar::agent_glyph(Some(a))),
+                    panes: tab.panes.len(),
+                    number: Some(tab.number),
+                    title: tab.name,
                     detail: format!("{} › {}", project.name, group.label),
                     path: sidebar::tilde(&group.path),
-                    current: here && layout.and_then(|l| l.active) == Some(window.id),
+                    current: here && tab.active,
                     tabs: None,
                 });
             }
@@ -122,6 +139,9 @@ pub fn shell_rows(model: &SidebarModel, current: Option<&WorktreeRef>) -> Vec<Ro
                 Row {
                     current: current == Some(&worktree),
                     target: Target::NewShell(worktree),
+                    project: project.name.clone(),
+                    glyph: None,
+                    panes: 0,
                     number: None,
                     title: group.label.clone(),
                     detail: project.name.clone(),
@@ -235,32 +255,59 @@ impl Chooser {
         }
     }
 
+    /// A row, under its project's heading if it is the first shown of
+    /// that project: one item of the list, so it scrolls into view whole.
     fn row(&self, at: usize, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = at == self.selected;
         let tab = matches!(row.target, Target::Tab(..));
-        let worktree_row = matches!(row.target, Target::Worktree(_));
-        let lead = match (&row.number, self.mode) {
-            (Some(n), _) => n.to_string(),
-            _ => String::new(),
+        let heading = match at.checked_sub(1) {
+            None => Some(true),
+            Some(prev) => self
+                .shown
+                .get(prev)
+                .and_then(|ix| self.rows.get(*ix))
+                .is_none_or(|p| p.project != row.project)
+                .then_some(false),
         };
-        let tags = match row.tabs {
-            Some(0) => Some("no tabs".to_owned()),
+        // A tab shown without its worktree's row above says whose it is.
+        let orphan = match &row.target {
+            Target::Tab(worktree, _) => !self.shown[..at]
+                .iter()
+                .rev()
+                .map(|ix| &self.rows[*ix].target)
+                .find(|t| !matches!(t, Target::Tab(w, _) if w == worktree))
+                .is_some_and(|t| matches!(t, Target::Worktree(w) if w == worktree)),
+            _ => false,
+        };
+        let mark = match (&row.glyph, tab) {
+            (Some((glyph, color)), _) => icon(*glyph, style::icon::I13).text_color(*color),
+            (None, true) => icon(Icon::Terminal, style::icon::I13).text_color(style::muted()),
+            (None, false) => icon(Icon::Branch, style::icon::I13).text_color(if selected {
+                style::muted()
+            } else {
+                style::faint()
+            }),
+        };
+        let count = match (tab, row.tabs) {
+            (true, _) if row.panes > 1 => Some(format!("{} panes", row.panes)),
+            (false, Some(0)) => Some("no tabs".to_owned()),
+            (false, Some(1)) => Some("1 tab".to_owned()),
+            (false, Some(n)) => Some(format!("{n} tabs")),
             _ => None,
         };
-        div()
+        let line = div()
             .id(("chooser-row", at))
             .flex_none()
-            .h(px(32.))
-            .px(px(10.))
+            .h(px(34.))
+            .pl(px(if tab { 52. } else { 30. }))
+            .pr(px(10.))
             .flex()
             .items_center()
             .gap(px(10.))
             .rounded(style::radius::R7)
             .cursor_pointer()
-            .when(selected, |d| d.bg(style::hover()))
-            .when(!selected, |d| {
-                d.hover(|s| s.bg(style::alpha(style::hover(), 0.5)))
-            })
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -268,36 +315,47 @@ impl Chooser {
                     this.choose(at, None, cx);
                 }),
             )
-            .when(tab, |d| d.pl(px(28.)))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(12.))
-                    .text_size(style::size::S11)
-                    .font_family(style::mono())
-                    .text_color(style::muted())
-                    .child(SharedString::from(lead)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(style::size::S13)
-                    .when(worktree_row || self.mode == Mode::NewShell, |d| {
-                        d.font_family(style::mono())
-                    })
-                    .when(!tab, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .text_color(style::text())
-                    .child(SharedString::from(row.title.clone())),
-            )
-            .when(!tab, |d| {
+            .when(tab, |d| {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(style::size::S12)
+                        .w(px(10.))
+                        .flex()
+                        .justify_end()
+                        .text_size(style::size::S11)
+                        .font_family(style::mono())
                         .text_color(style::muted())
-                        .child(SharedString::from(row.detail.clone())),
+                        .child(SharedString::from(
+                            row.number.map(|n| n.to_string()).unwrap_or_default(),
+                        )),
                 )
             })
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(if tab { 30. } else { 16. }))
+                    .flex()
+                    .justify_center()
+                    .child(mark),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(style::text())
+                    .map(|d| {
+                        // A worktree is named by its branch, a shell's tab
+                        // by what it runs.
+                        if !tab || row.glyph.is_none() {
+                            d.font_family(style::mono()).text_size(style::size::S12)
+                        } else {
+                            d.text_size(style::size::S13)
+                        }
+                    })
+                    .child(SharedString::from(row.title.clone())),
+            )
             .child(
                 div()
                     .flex_1()
@@ -305,28 +363,55 @@ impl Chooser {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(style::size::S11)
+                    .text_size(style::size::S11_5)
                     .font_family(style::mono())
                     .text_color(style::faint())
-                    .when(!tab, |d| d.child(SharedString::from(row.path.clone()))),
+                    .when(!tab, |d| d.child(SharedString::from(row.path.clone())))
+                    .when(orphan, |d| d.child(SharedString::from(row.detail.clone()))),
             )
-            .children(tags.map(|t| tag(t, style::faint())))
             .when(row.current, |d| {
-                d.child(tag("current".into(), style::accent()))
+                d.child(tag(if tab { "here" } else { "current" }))
             })
+            .children(count.map(|c| {
+                div()
+                    .flex_none()
+                    .text_size(style::size::S11_5)
+                    .text_color(style::faint())
+                    .child(SharedString::from(c))
+            }));
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .children(heading.map(|first| {
+                div()
+                    .flex_none()
+                    .px(px(10.))
+                    .pt(px(if first { 4. } else { 8. }))
+                    .pb(px(4.))
+                    .text_size(style::size::S10_5)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(style::faint())
+                    .child(SharedString::from(row.project.to_uppercase()))
+            }))
+            .child(line)
     }
 }
 
-fn tag(text: String, color: gpui::Rgba) -> impl IntoElement {
+/// A pill naming where the window is now.
+fn tag(text: &'static str) -> impl IntoElement {
     div()
         .flex_none()
-        .px(px(7.))
+        .h(px(17.))
+        .px(px(6.))
+        .flex()
+        .items_center()
         .rounded(style::radius::R9)
         .border_1()
         .border_color(style::edge())
         .text_size(style::size::S10_5)
-        .text_color(color)
-        .child(SharedString::from(text))
+        .text_color(style::muted())
+        .child(text)
 }
 
 fn query_style() -> EditorStyle {
@@ -346,25 +431,28 @@ fn query_style() -> EditorStyle {
     }
 }
 
-fn key_hint(key: &'static str, what: &'static str) -> impl IntoElement {
+fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoElement {
     div()
         .flex()
         .items_center()
         .gap(px(5.))
-        .child(
+        .children(keys.iter().map(|key| {
             div()
-                .min_w(px(16.))
-                .h(px(16.))
+                .min_w(px(17.))
+                .h(px(17.))
                 .px(px(4.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(style::radius::R4)
-                .bg(style::wash())
-                .text_color(style::text2())
-                .font_family(style::mono())
-                .child(key),
-        )
+                .border_1()
+                .border_color(style::edge())
+                .bg(style::panel2())
+                .text_size(style::size::S10_5)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(style::muted())
+                .child(*key)
+        }))
         .child(what)
 }
 
@@ -413,7 +501,7 @@ impl Render for Chooser {
             .flex()
             .justify_center()
             .items_start()
-            .pt(px(90.))
+            .pt(window.viewport_size().height * 0.13)
             .bg(style::modal_scrim())
             .on_mouse_down(
                 MouseButton::Left,
@@ -422,15 +510,15 @@ impl Render for Chooser {
             .child(
                 div()
                     .id("chooser")
-                    .w(px(680.))
+                    .w(px(760.))
                     .max_w(window.viewport_size().width - px(48.))
                     .flex()
                     .flex_col()
-                    .rounded(style::radius::R10)
+                    .rounded(style::radius::R12)
                     .border_1()
                     .border_color(style::edge())
                     .bg(style::panel())
-                    .shadow_lg()
+                    .shadow(crate::new_worktree::modal_shadow())
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -441,13 +529,17 @@ impl Render for Chooser {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(div().flex_none().text_color(style::faint()).child(
-                                if self.mode == Mode::Windows {
-                                    "⌕"
-                                } else {
-                                    ">_"
-                                },
-                            ))
+                            .child(
+                                icon(
+                                    if self.mode == Mode::Windows {
+                                        Icon::Search
+                                    } else {
+                                        Icon::Terminal
+                                    },
+                                    style::icon::I14,
+                                )
+                                .text_color(style::faint()),
+                            )
                             .child(
                                 div()
                                     .relative()
@@ -494,19 +586,20 @@ impl Render for Chooser {
                     .child(
                         div()
                             .flex_none()
-                            .h(px(30.))
+                            .h(px(32.))
                             .px(px(14.))
                             .flex()
                             .items_center()
-                            .gap(px(14.))
+                            .gap(px(16.))
                             .border_t_1()
                             .border_color(style::border())
-                            .text_size(style::size::S11)
-                            .text_color(style::muted())
-                            .child(key_hint("↑↓", "choose"))
-                            .child(key_hint("↵", enter))
+                            .bg(style::panel_low())
+                            .text_size(style::size::S11_5)
+                            .text_color(style::faint())
+                            .child(key_hint(&["↑", "↓"], "choose"))
+                            .child(key_hint(&["↵"], enter))
                             .child(div().flex_1())
-                            .child(key_hint("esc", "close")),
+                            .child(key_hint(&["esc"], "close")),
                     ),
             )
     }

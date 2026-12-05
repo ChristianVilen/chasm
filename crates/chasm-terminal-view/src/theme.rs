@@ -19,6 +19,9 @@ pub struct TerminalTheme {
     pub cursor: Rgb,
     /// Text under a block cursor.
     pub cursor_text: Rgb,
+    /// The outline of a hollow cursor: where the keyboard isn't, or a
+    /// blinking cursor's off phase.
+    pub hollow_cursor: Rgb,
     /// The background of selected text.
     pub selection: Rgb,
     /// Palette entries 0-15: normal then bright.
@@ -43,6 +46,7 @@ impl Default for TerminalTheme {
             bright_foreground: rgb(0xffffff),
             cursor: rgb(0xd4d4d4),
             cursor_text: rgb(0x1e1e1e),
+            hollow_cursor: rgb(0xd4d4d4),
             selection: rgb(0x264f78),
             ansi: [
                 rgb(0x000000),

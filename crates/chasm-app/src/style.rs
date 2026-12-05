@@ -3,7 +3,7 @@
 
 pub use chasm_ui::tokens::color::*;
 pub use chasm_ui::tokens::font::mono;
-pub use chasm_ui::tokens::{border, icon, radius, space, text as size};
+pub use chasm_ui::tokens::{border, height, icon, motion, radius, space, text as size};
 
 /// Markdown in the chat: the prototype's 13.5 px body on its dark
 /// palette. Without `syntax`, code stays uncolored, as a block that is

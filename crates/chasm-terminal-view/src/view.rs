@@ -7,7 +7,7 @@ use chasm_shim_protocol::{Frame, InputEvent, OutOfSync, Row, Screen};
 use gpui::{
     Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, LineLayout,
-    ParentElement, Pixels, Render, SharedString, Styled, TextRun, Window, div, px,
+    ParentElement, Pixels, Render, SharedString, Styled, TextRun, Window, div,
 };
 
 use crate::element::{TerminalElement, font_metrics};
@@ -53,8 +53,8 @@ impl Default for TerminalFont {
         Self {
             family: chasm_ui::tokens::font::mono(),
             fallbacks: Vec::new(),
-            size: px(13.),
-            line_height: 1.2,
+            size: chasm_ui::tokens::text::S12,
+            line_height: chasm_ui::tokens::text::LINE_HEIGHT,
         }
     }
 }

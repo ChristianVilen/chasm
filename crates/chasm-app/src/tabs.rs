@@ -5,11 +5,11 @@
 use chasm_model::{PaneId, WindowId};
 use chasm_protocol::AttentionRank;
 use gpui::{
-    AnyElement, App, ClickEvent, Div, KeyBinding, MouseButton, MouseDownEvent, SharedString,
-    Stateful, Window, actions, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Div, FontWeight, KeyBinding, MouseButton, MouseDownEvent,
+    SharedString, Stateful, Window, actions, div, prelude::*, px,
 };
 
-use crate::icons::icon;
+use crate::icons::{Icon, icon};
 use crate::sidebar::{self, Mark};
 use crate::style;
 use crate::workspace::Tab;
@@ -86,26 +86,41 @@ pub fn render(
         tabs = tabs.child(tab_element(tab, editor, props.can_act, &on_event));
     }
     strip = strip.child(tabs);
-    let plus = |id: &'static str, label: &'static str, event: TabEvent| {
+    let plus = |id: &'static str, glyph: Icon, label: &'static str, event: TabEvent| {
         let on_event = on_event.clone();
         div()
             .id(id)
+            .group(id)
             .flex_none()
             .flex()
             .items_center()
             .px(px(10.))
-            .text_size(style::size::S12)
-            .text_color(style::faint())
+            .tooltip(move |_, cx| tip(label, cx))
             .when(props.can_act, |d| {
                 d.cursor_pointer()
-                    .hover(|s| s.text_color(style::text()))
                     .on_click(move |_: &ClickEvent, window, cx| on_event(event.clone(), window, cx))
             })
-            .child(label)
+            .child(
+                icon(glyph, style::icon::I13)
+                    .text_color(style::faint())
+                    .when(props.can_act, |i| {
+                        i.group_hover(id, |s| s.text_color(style::text()))
+                    }),
+            )
     };
     strip = strip
-        .child(plus("tab-new-shell", "+ shell", TabEvent::NewShell))
-        .child(plus("tab-new-agent", "+ agent", TabEvent::NewAgent))
+        .child(plus(
+            "tab-new-shell",
+            Icon::Plus,
+            "New window with a shell (⌃F c)",
+            TabEvent::NewShell,
+        ))
+        .child(plus(
+            "tab-new-agent",
+            Icon::Claude,
+            "New agent in a window (⌃F t)",
+            TabEvent::NewAgent,
+        ))
         .child(div().flex_1());
     if let Some((name, live)) = &props.popup {
         let on_event = on_event.clone();
@@ -157,26 +172,32 @@ fn tab_element(
     let urgent = tab.attention == Some(AttentionRank::NeedsYou);
     let attention = urgent && !tab.active;
     let unread = tab.attention == Some(AttentionRank::FinishedUnread);
-    let icon = match &tab.agent {
+    let fg = if tab.active {
+        style::text()
+    } else if attention {
+        style::wait()
+    } else if unread || tab.mark == Mark::Bell {
+        style::text()
+    } else {
+        style::muted()
+    };
+    let mark = match &tab.agent {
         Some(agent) => {
             let (glyph, color) = sidebar::agent_glyph(Some(agent));
             icon(glyph, style::icon::I13)
                 .text_color(color)
                 .into_any_element()
         }
-        None => div()
-            .flex_none()
-            .text_size(style::size::S10_5)
-            .font_family(style::mono())
-            .text_color(style::faint())
-            .child(">_")
+        None => icon(Icon::Terminal, style::icon::I13)
+            .text_color(fg)
+            .group_hover("tab", |s| s.text_color(style::text()))
             .into_any_element(),
     };
     let name = match editor {
         // Clicks in the editor are its own, not the tab's.
         Some(editor) => div()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(150.))
+            .w(px(130.))
             .px(px(5.))
             .py(px(1.))
             .bg(style::well())
@@ -206,30 +227,36 @@ fn tab_element(
     });
     let on_close = on_event.clone();
     let shown = tab.panes.clone();
+    let close_group = SharedString::from(format!("tab-close-{id}"));
     let close = div()
-        .id(SharedString::from(format!("tab-close-{id}")))
+        .id(close_group.clone())
+        .group(close_group.clone())
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .size(px(16.))
         .rounded(style::radius::R3)
-        .text_size(style::size::S12)
-        .text_color(style::faint())
         .when(!tab.active, |d| {
             d.invisible().group_hover("tab", |s| s.visible())
         })
         // Disabled, it still isn't a click on the tab.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(can_act, |d| {
-            d.cursor_pointer()
-                .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                .on_click(move |_: &ClickEvent, window, cx| {
+            d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
+                move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     on_close(TabEvent::Close(id, shown.clone()), window, cx)
-                })
+                },
+            )
         })
-        .child("×");
+        .child(
+            icon(Icon::X, style::icon::I12)
+                .text_color(style::faint())
+                .when(can_act, |i| {
+                    i.group_hover(close_group.clone(), |s| s.text_color(style::text()))
+                }),
+        );
     let on_select = on_event.clone();
     let on_rename = on_event.clone();
     div()
@@ -242,21 +269,13 @@ fn tab_element(
         .items_center()
         .gap(px(7.))
         .pl(px(12.))
-        .pr(px(8.))
+        .pr(px(10.))
         .border_r_1()
         .border_color(style::border())
         .text_size(style::size::S12_5)
         .whitespace_nowrap()
         .cursor_pointer()
-        .text_color(if tab.active {
-            style::text()
-        } else if attention {
-            style::wait()
-        } else if unread || tab.mark == Mark::Bell {
-            style::text()
-        } else {
-            style::muted()
-        })
+        .text_color(fg)
         .when(tab.active, |d| d.bg(style::bg()))
         .when(attention, |d| d.bg(style::alpha(style::wait(), 0.08)))
         .when(!tab.active, |d| d.hover(|s| s.text_color(style::text())))
@@ -296,6 +315,7 @@ fn tab_element(
                 .flex_none()
                 .text_size(style::size::S11)
                 .font_family(style::mono())
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if tab.active {
                     style::accent()
                 } else {
@@ -303,10 +323,32 @@ fn tab_element(
                 })
                 .child(SharedString::from(tab.number.to_string())),
         )
-        .child(icon)
+        .child(mark)
         .child(name)
         .children(flag)
         .children(panes)
         .child(close)
         .into_any_element()
+}
+
+/// A tooltip saying what a button does.
+pub fn tip(label: &'static str, cx: &mut App) -> gpui::AnyView {
+    cx.new(|_| Tip(label)).into()
+}
+
+struct Tip(&'static str);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px(style::space::S8)
+            .py(style::space::S4)
+            .rounded(style::radius::R6)
+            .border_1()
+            .border_color(style::edge())
+            .bg(style::panel2())
+            .text_size(style::size::S11_5)
+            .text_color(style::text2())
+            .child(self.0)
+    }
 }

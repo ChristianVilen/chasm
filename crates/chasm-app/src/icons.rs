@@ -40,6 +40,9 @@ icons! {
     More => "more.svg",
     Pencil => "pencil.svg",
     Plus => "plus.svg",
+    Search => "search.svg",
+    SplitDown => "split-down.svg",
+    SplitRight => "split-right.svg",
     StatusApproval => "status-approval.svg",
     StatusAsk => "status-ask.svg",
     StatusDone => "status-done.svg",
@@ -50,7 +53,9 @@ icons! {
     StatusStopped => "status-stopped.svg",
     Terminal => "terminal.svg",
     Undo => "undo.svg",
+    Unzoom => "unzoom.svg",
     X => "x.svg",
+    Zoom => "zoom.svg",
 }
 
 /// `icon` at `size` px square.

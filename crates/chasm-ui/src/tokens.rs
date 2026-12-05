@@ -38,6 +38,11 @@ pub mod color {
     pub const fn panel() -> Rgba {
         rgb(0x191a1e)
     }
+    /// A picker's footer and header bands, between `bg` and `panel`
+    /// (`color-mix(in srgb, var(--bg) 45%, var(--panel))`).
+    pub const fn panel_low() -> Rgba {
+        rgb(0x16171b)
+    }
     /// Menus, popovers and cards (`--panel2`).
     pub const fn panel2() -> Rgba {
         rgb(0x202227)
@@ -239,6 +244,7 @@ pub mod radius {
     pub const R8: Pixels = px(8.);
     pub const R9: Pixels = px(9.);
     pub const R10: Pixels = px(10.);
+    pub const R12: Pixels = px(12.);
     pub const R13: Pixels = px(13.);
     pub const R16: Pixels = px(16.);
 }
@@ -299,6 +305,14 @@ pub mod motion {
 
     /// Hover and opacity fades (`opacity .12s ease-out`).
     pub const FADE: Duration = Duration::from_millis(120);
+
+    /// A spring that eases out over about [`FADE`], for a fade that may
+    /// turn back halfway: critically damped, within 0.3% of its target
+    /// after `FADE`.
+    pub fn fade_spring() -> gpui::SpringConfig {
+        let w = 8.5 / FADE.as_secs_f32();
+        gpui::SpringConfig::new(w * w, 2. * w, 1.)
+    }
     /// A minimap tick widening under the pointer (`width 120ms ease-out`).
     pub const TICK: Duration = Duration::from_millis(120);
     /// A menu fading in; it closes at once.
