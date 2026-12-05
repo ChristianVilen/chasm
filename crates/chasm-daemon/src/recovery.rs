@@ -596,22 +596,19 @@ fn follow(
                 req_id: Some(req_id),
                 ..
             })) => live::retry_later(shared, &key, req_id),
+            // Any other refusal may pass, as the row stays pending; it is
+            // tried again after a backoff, as a refusal that doesn't pass
+            // would otherwise come back at once, again and again.
             Ok(Some(Event::Refused {
                 reason,
                 req_id,
                 detail,
             })) => {
-                {
-                    let mut st = shared.state();
-                    if let Some(req_id) = req_id {
-                        st.awaiting.remove(&req_id);
-                    }
-                    if let Some(status) = st.runs.get_mut(&key) {
-                        status.detail = format!("shim refused {req_id:?}: {reason:?} {detail}");
-                    }
+                if let Some(status) = shared.state().runs.get_mut(&key) {
+                    status.detail = format!("shim refused {req_id:?}: {reason:?} {detail}");
                 }
                 if let Some(req_id) = req_id {
-                    live::answered(shared, &key, req_id);
+                    live::retry_later(shared, &key, req_id);
                 }
             }
             // The run is over; what is left is the shim letting go of its
