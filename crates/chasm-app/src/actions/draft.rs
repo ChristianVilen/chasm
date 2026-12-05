@@ -453,6 +453,10 @@ pub fn describe(reason: &Rejection) -> String {
             "the agent is waiting on a request Chasm doesn't understand: deny it or interrupt".into()
         }
         Rejection::Unsupported {} => "chasmd doesn't support this".into(),
+        Rejection::LayoutConflict { .. } => "the layout changed elsewhere".into(),
+        Rejection::AlreadyPlaced {} => "it is already shown in a pane".into(),
+        Rejection::NotPlaceable {} => "it can't be shown in this worktree".into(),
+        Rejection::LayoutLimit {} => "the layout is too large".into(),
         Rejection::WorktreeFailed(f) => f.message.clone(),
         Rejection::Internal { message } => message.clone(),
     }

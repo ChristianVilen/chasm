@@ -362,7 +362,7 @@ fn check(client: &Client, publisher: &Publisher, ctx: &str) {
                 assert_eq!(got, expected, "{ctx}: timeline rows from {low:?}");
                 assert_eq!(view.len, publisher.len(), "{ctx}: timeline len");
             }
-            View::Workspace(_) => {}
+            View::Workspace(view) => assert_eq!(view, &publisher.workspace, "{ctx}: workspace"),
             View::Empty => panic!("{ctx}: {handle:?} has no view"),
         }
     }
@@ -430,11 +430,21 @@ fn run(seed: u64, steps: usize) -> Stats {
             }
             30..=37 => {
                 let n = rng.below(4) as u8;
-                let changes: Vec<Change> = match (rng.chance(50), rng.chance(20)) {
-                    (false, true) => publisher.remove_session(n),
-                    (false, false) => publisher.set_session(n, rng.below(4) as u8),
-                    (true, true) => publisher.remove_terminal(n),
-                    (true, false) => publisher.set_terminal(n, rng.below(4) as u8),
+                let changes: Vec<Change> = match rng.below(6) {
+                    0 if rng.chance(20) => publisher.remove_session(n),
+                    0 => publisher.set_session(n, rng.below(4) as u8),
+                    1 if rng.chance(20) => publisher.remove_terminal(n),
+                    1 => publisher.set_terminal(n, rng.below(4) as u8),
+                    2 | 3 => {
+                        let mut changes = publisher.set_layout(n % 3, rng.below(8) as u8);
+                        // Sometimes two rows change in one delta.
+                        if rng.chance(30) {
+                            changes.extend(publisher.select(Some(n % 3)));
+                        }
+                        changes
+                    }
+                    4 => publisher.select((!rng.chance(20)).then_some(n % 3)),
+                    _ => publisher.set_ui_state(rng.text()),
                 };
                 publisher.publish(&changes, now);
             }
@@ -606,6 +616,7 @@ fn conflated_equals_unconflated_equals_snapshot() {
         "daemon ready",
         "recovered seq gap",
         "injected undecodable delta",
+        "ui state snapshot",
     ] {
         assert!(stats.get(kind).is_some_and(|&n| n > 0), "never: {kind}");
     }

@@ -22,7 +22,12 @@ use std::collections::{BTreeMap, HashMap};
 pub type Stats = BTreeMap<&'static str, u64>;
 use std::time::Instant;
 
+use chasm_client::WorkspaceView;
 use chasm_model::{ActionId, Item, ItemBody, ItemId, ItemStatus, LiveState, ScopeId, SessionId};
+use chasm_model::{DividerId, PaneId, WindowId};
+use chasm_protocol::layout::{
+    Axis, Binding, LayoutRev, Ratio, Side, WorkspaceSelection, WorktreeLayout,
+};
 use chasm_protocol::queue::{Limits, OutQueue, Overflow, Pushed};
 use chasm_protocol::{
     ActResult, Action, ClientMsg, CommandEnd, DaemonPhase, DaemonRow, Draft, DraftRev, ItemRev,
@@ -57,7 +62,16 @@ pub fn topics() -> Vec<Topic> {
             scope: ScopeId::Main {},
             tail: TAIL,
         },
+        Topic::Workspace {},
     ]
+}
+
+/// The worktree of simulated layout `n`.
+pub fn worktree(n: u8) -> WorktreeRef {
+    WorktreeRef {
+        project: ProjectId("p".into()),
+        path: format!("/tmp/w{n}"),
+    }
 }
 
 /// The lowest position a timeline window with this cursor shows.
@@ -92,6 +106,9 @@ pub struct Publisher {
     pub index: HashMap<Key, Row>,
     pub live: LiveSnapshot,
     pub timeline: BTreeMap<TimelinePos, TimelineRow>,
+    pub workspace: WorkspaceView,
+    /// Each `Workspace` key's latest revision, removed rows included.
+    layout_revs: HashMap<Key, u64>,
     next_pos: u64,
     next_item: u64,
     receipts: HashMap<ActionId, (Action, ActResult)>,
@@ -128,6 +145,8 @@ impl Publisher {
                 outbox: vec![],
             },
             timeline: BTreeMap::new(),
+            workspace: WorkspaceView::default(),
+            layout_revs: HashMap::new(),
             next_pos: 1,
             next_item: 0,
             receipts: HashMap::new(),
@@ -560,6 +579,81 @@ impl Publisher {
         vec![Change::Index(key)]
     }
 
+    /// The next revision of the `Workspace` row with key `key`.
+    fn next_rev(&mut self, key: &Key) -> LayoutRev {
+        let rev = self.layout_revs.entry(key.clone()).or_default();
+        *rev += 1;
+        LayoutRev(*rev)
+    }
+
+    /// Gives worktree `n` a layout of `shape`'s windows and splits, or,
+    /// for shape 0, removes its layout.
+    pub fn set_layout(&mut self, n: u8, shape: u8) -> Vec<Change> {
+        let worktree = worktree(n);
+        let key = Key::WorktreeLayout {
+            worktree: worktree.clone(),
+        };
+        if shape.is_multiple_of(4) {
+            self.workspace.layouts.remove(&worktree);
+            return vec![Change::Workspace(key)];
+        }
+        let mut layout = WorktreeLayout::new(worktree.clone(), self.next_rev(&key));
+        // IDs and bindings unique across worktrees.
+        let id = |i: u8| ulid::Ulid(0x1000 * u128::from(n + 1) + u128::from(i));
+        let bindings = |i: u8| Binding::Terminal {
+            terminal: terminal(100 + 10 * n + i),
+        };
+        for w in 0..shape % 4 {
+            layout
+                .open_window(
+                    WindowId(id(w)),
+                    PaneId(id(10 + w)),
+                    bindings(w),
+                    (shape > 4).then(|| format!("tab {w}")),
+                    w == 1,
+                )
+                .unwrap();
+        }
+        if !shape.is_multiple_of(2) {
+            layout
+                .split(
+                    WindowId(id(0)),
+                    PaneId(id(10)),
+                    PaneId(id(20)),
+                    DividerId(id(30)),
+                    bindings(9),
+                    Axis::LeftRight,
+                    Side::After,
+                )
+                .unwrap();
+            layout
+                .set_ratio(
+                    WindowId(id(0)),
+                    DividerId(id(30)),
+                    Ratio::clamped(i32::from(shape) * 37),
+                )
+                .unwrap();
+        }
+        self.workspace.layouts.insert(worktree, layout);
+        vec![Change::Workspace(key)]
+    }
+
+    /// Selects worktree `n`, or with `None` removes the selection.
+    pub fn select(&mut self, n: Option<u8>) -> Vec<Change> {
+        let key = Key::WorkspaceSelection {};
+        self.workspace.selection = n.map(|n| WorkspaceSelection {
+            rev: self.next_rev(&key),
+            worktree: Some(worktree(n)),
+        });
+        vec![Change::Workspace(key)]
+    }
+
+    /// Stores another UI state, which goes out as a further snapshot.
+    pub fn set_ui_state(&mut self, text: String) -> Vec<Change> {
+        self.workspace.ui_state = Some(text);
+        vec![Change::UiState]
+    }
+
     pub fn remove_terminal(&mut self, n: u8) -> Vec<Change> {
         let key = Key::Terminal { id: terminal(n) };
         self.index.remove(&key);
@@ -688,6 +782,10 @@ pub enum Change {
         text: String,
     },
     Len,
+    /// The `Workspace` row with this key was set or removed.
+    Workspace(Key),
+    /// The stored UI state changed: a further `Workspace` snapshot.
+    UiState,
 }
 
 fn low_of(older: Option<PageCursor>) -> TimelinePos {
@@ -719,13 +817,21 @@ fn snapshot(p: &Publisher, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
             };
             (body, low(older))
         }
-        Topic::Workspace {} => (
-            TopicSnapshot::Workspace {
-                ui_state: None,
-                rows: Vec::new(),
-            },
-            TimelinePos(0),
-        ),
+        Topic::Workspace {} => {
+            let ws = &p.workspace;
+            let mut rows: Vec<Row> = ws
+                .layouts
+                .values()
+                .cloned()
+                .map(Row::WorktreeLayout)
+                .collect();
+            rows.extend(ws.selection.clone().map(Row::WorkspaceSelection));
+            let body = TopicSnapshot::Workspace {
+                ui_state: ws.ui_state.clone(),
+                rows,
+            };
+            (body, TimelinePos(0))
+        }
     }
 }
 
@@ -767,6 +873,21 @@ fn ops_for(p: &Publisher, topic: &Topic, low: TimelinePos, changes: &[Change]) -
                 });
             }
             (Topic::Timeline { .. }, Change::Len) => ops.push(Op::Len { len: p.len() }),
+            (Topic::Workspace {}, Change::Workspace(key)) => {
+                let row = match key {
+                    Key::WorktreeLayout { worktree } => p
+                        .workspace
+                        .layouts
+                        .get(worktree)
+                        .cloned()
+                        .map(Row::WorktreeLayout),
+                    _ => p.workspace.selection.clone().map(Row::WorkspaceSelection),
+                };
+                ops.push(match row {
+                    Some(row) => Op::Upsert(Box::new(row)),
+                    None => Op::Remove(key.clone()),
+                });
+            }
             _ => {}
         }
     }
@@ -782,6 +903,14 @@ fn publish_on(
 ) -> Result<(), Overflow> {
     for sub in conn.subs.values_mut() {
         if sub.building {
+            continue;
+        }
+        if sub.topic == (Topic::Workspace {})
+            && changes.iter().any(|c| matches!(c, Change::UiState))
+        {
+            conn.queue
+                .push_snapshot(sub.id, snapshot(p, &sub.topic).0)?;
+            *stats.entry("ui state snapshot").or_default() += 1;
             continue;
         }
         let ops = ops_for(p, &sub.topic, sub.low, changes);

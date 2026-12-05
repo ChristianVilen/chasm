@@ -1010,7 +1010,7 @@ pub enum LayoutAction {
     },
 }
 
-/// What a `Place` creates.
+/// What a `Place` shows: a resource it creates, or one that exists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaceResource {
     /// A new agent session.
@@ -1031,6 +1031,9 @@ pub enum PlaceResource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
     },
+    /// An open session or shell of the target worktree that no pane shows
+    /// yet. A popup shell stays outside the layout.
+    Existing { binding: Binding },
 }
 
 /// Where a `Place` puts its resource.

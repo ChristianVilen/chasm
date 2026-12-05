@@ -4,7 +4,7 @@ use chasm_model::{PaneId, RequestId, RunSeq, SessionId, TaskId, TerminalId, Turn
 use serde::{Deserialize, Serialize};
 
 use crate::index::{ProjectId, WorktreeRef};
-use crate::layout::{LayoutAction, Placed};
+use crate::layout::{LayoutAction, LayoutRev, Placed};
 
 /// A draft's revision; compare-and-set on it guards against overwriting a
 /// newer draft.
@@ -196,6 +196,20 @@ pub enum Rejection {
     UnsupportedRequest {},
     /// chasmd doesn't implement this action.
     Unsupported {},
+    /// The layout record the action expects moved on: `current` is its
+    /// revision now, `None` if it has no record.
+    LayoutConflict {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current: Option<LayoutRev>,
+    },
+    /// The session or terminal is already shown by a pane.
+    AlreadyPlaced {},
+    /// The session or terminal can't go in the target worktree's layout:
+    /// it belongs to another worktree, or it is a popup shell.
+    NotPlaceable {},
+    /// The layout, or the whole `Workspace` topic, would grow past its
+    /// limits.
+    LayoutLimit {},
     WorktreeFailed(WorktreeFailure),
     Internal {
         message: String,

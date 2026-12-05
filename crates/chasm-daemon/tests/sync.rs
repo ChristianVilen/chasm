@@ -672,15 +672,18 @@ fn skew_ui_lock_and_actions() {
             })
         );
     }
-    // A layout action is unsupported and leaves no receipt: its ID still
-    // takes another action.
+    // A layout action chasmd leaves to a later version is unsupported and
+    // leaves no receipt: its ID still takes another action.
     let action_id = chasm_client::new_action_id();
-    let layout = Action::Layout(chasm_protocol::layout::LayoutAction::SelectWorktree {
-        worktree: chasm_protocol::WorktreeRef {
-            project: chasm_protocol::ProjectId("p".into()),
-            path: "/w".into(),
+    let layout = Action::Layout(chasm_protocol::layout::LayoutAction::CloseTab {
+        target: chasm_protocol::layout::LayoutTarget {
+            worktree: chasm_protocol::WorktreeRef {
+                project: chasm_protocol::ProjectId("p".into()),
+                path: "/w".into(),
+            },
+            base_rev: None,
         },
-        base_rev: None,
+        window: chasm_protocol::WindowId(ulid::Ulid(1)),
     });
     let rejected = |reason| {
         Some(ServerMsg::Ack {

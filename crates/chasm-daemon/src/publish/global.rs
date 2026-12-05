@@ -36,6 +36,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use chasm_model::{InstanceId, LiveState, SessionId, TerminalId};
+use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AttentionLevel, CommandEnd, DaemonPhase, DaemonRow, DiffStat, Key, Op, ProjectId, ProjectRow,
     Row, ServerMsg, SessionStatus, SessionSummary, SubId, TerminalKind, TerminalLifecycle,
@@ -102,9 +103,10 @@ pub enum GlobalMsg {
     Phase,
     /// Answers once every message sent before it is handled.
     Fence(Sender<()>),
-    /// The stored UI state changed: `Workspace` subscriptions get a
-    /// further snapshot.
-    UiState,
+    /// The stored UI state or a layout record may have changed: the
+    /// `Workspace` topic is read again. Changed rows go out as ops, a
+    /// changed UI state as a further snapshot.
+    Workspace,
     /// Queues an action's `Ack` behind every row update sent before it.
     Ack(Ack),
     /// A terminal was created, given a new run or closed: its row is read
@@ -248,6 +250,71 @@ struct Actor {
     /// Open terminals, as folded; their rows in `index` are as published.
     terminals: BTreeMap<TerminalId, TerminalEntry>,
     index: Index,
+    /// The `Workspace` topic as published.
+    published: WorkspaceState,
+}
+
+/// The `Workspace` topic's state.
+#[derive(Clone, Default, PartialEq)]
+struct WorkspaceState {
+    ui_state: Option<String>,
+    layouts: BTreeMap<(String, String), WorktreeLayout>,
+    selection: Option<WorkspaceSelection>,
+}
+
+impl WorkspaceState {
+    /// Reads it in one transaction, so it is one committed state.
+    fn read(db: &Connection) -> rusqlite::Result<Self> {
+        let tx = db.unchecked_transaction()?;
+        let state = Self {
+            ui_state: ui_state(&tx)?,
+            layouts: crate::layout::layouts(&tx)?
+                .into_iter()
+                .map(|l| ((l.worktree.project.0.clone(), l.worktree.path.clone()), l))
+                .collect(),
+            selection: crate::layout::selection(&tx)?,
+        };
+        tx.finish()?;
+        Ok(state)
+    }
+
+    fn snapshot(&self) -> TopicSnapshot {
+        let mut rows: Vec<Row> = self
+            .layouts
+            .values()
+            .cloned()
+            .map(Row::WorktreeLayout)
+            .collect();
+        rows.extend(self.selection.clone().map(Row::WorkspaceSelection));
+        TopicSnapshot::Workspace {
+            ui_state: self.ui_state.clone(),
+            rows,
+        }
+    }
+
+    /// The ops that turn `self` into `next`, whose UI state is the same.
+    fn ops(&self, next: &Self) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for (key, layout) in &self.layouts {
+            if !next.layouts.contains_key(key) {
+                ops.push(Op::Remove(Key::WorktreeLayout {
+                    worktree: layout.worktree.clone(),
+                }));
+            }
+        }
+        for (key, layout) in &next.layouts {
+            if self.layouts.get(key) != Some(layout) {
+                ops.push(Op::Upsert(Box::new(Row::WorktreeLayout(layout.clone()))));
+            }
+        }
+        if self.selection != next.selection {
+            ops.push(match &next.selection {
+                Some(s) => Op::Upsert(Box::new(Row::WorkspaceSelection(s.clone()))),
+                None => Op::Remove(Key::WorkspaceSelection {}),
+            });
+        }
+        ops
+    }
 }
 
 struct TerminalEntry {
@@ -272,9 +339,11 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         cataloged: HashSet::new(),
         terminals: BTreeMap::new(),
         index: Index::default(),
+        published: WorkspaceState::default(),
     };
     actor.index.phase = Some(actor.phase());
     actor.load();
+    actor.reload_workspace();
     loop {
         let wait = actor.next_flush().map_or(PHASE_POLL, |at| {
             at.saturating_duration_since(Instant::now()).min(PHASE_POLL)
@@ -293,15 +362,28 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
 }
 
 impl Actor {
-    fn workspace_snapshot(&self) -> TopicSnapshot {
-        let ui_state = ui_state(&self.setup.db)
-            .inspect_err(|e| eprintln!("chasmd: cannot read ui_state: {e}"))
-            .ok()
-            .flatten();
-        TopicSnapshot::Workspace {
-            ui_state,
-            rows: Vec::new(),
+    /// Reads the `Workspace` topic again and publishes what changed. A
+    /// failed read publishes nothing: the next one catches up.
+    fn reload_workspace(&mut self) {
+        let next = match WorkspaceState::read(&self.setup.db) {
+            Ok(next) => next,
+            Err(e) => return eprintln!("chasmd: cannot read the workspace: {e}"),
+        };
+        if next == self.published {
+            return;
         }
+        if next.ui_state != self.published.ui_state {
+            let snapshot = next.snapshot();
+            self.workspace
+                .retain(|(conn, sub)| conn.push_snapshot(*sub, snapshot.clone()));
+        } else {
+            let ops = self.published.ops(&next);
+            self.workspace.retain(|(conn, sub)| {
+                conn.push_ops(*sub, ops.clone(), || next.snapshot())
+                    .is_some()
+            });
+        }
+        self.published = next;
     }
 
     fn phase(&self) -> DaemonPhase {
@@ -415,18 +497,13 @@ impl Actor {
                     }
                 }
                 Topic::Workspace {} => {
-                    if conn.subscribe(sub, self.workspace_snapshot()) {
+                    if conn.subscribe(sub, self.published.snapshot()) {
                         self.workspace.push((conn, sub));
                     }
                 }
                 _ => unreachable!("session topics go to their session"),
             },
-            GlobalMsg::UiState => {
-                let snapshot = self.workspace_snapshot();
-                for (conn, sub) in &self.workspace {
-                    conn.push_snapshot(*sub, snapshot.clone());
-                }
-            }
+            GlobalMsg::Workspace => self.reload_workspace(),
             GlobalMsg::Unsubscribe { conn, sub } => {
                 self.workspace.retain(|(c, s)| !(c.id == conn && *s == sub));
                 if let Some(ix) = self
@@ -1070,7 +1147,7 @@ pub fn projects(db: &Connection) -> rusqlite::Result<Vec<ProjectRow>> {
     .collect()
 }
 
-fn ui_state(db: &Connection) -> rusqlite::Result<Option<String>> {
+pub(crate) fn ui_state(db: &Connection) -> rusqlite::Result<Option<String>> {
     db.query_row("SELECT blob FROM ui_state WHERE id = 1", [], |r| r.get(0))
         .optional()
 }

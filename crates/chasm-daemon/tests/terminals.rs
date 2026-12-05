@@ -968,3 +968,203 @@ fn a_new_run_reports_its_own_directory() {
         })
     );
 }
+
+/// `handle`'s `Workspace` view, once its snapshot is in.
+fn workspace(app: &App, handle: TopicHandle) -> Option<chasm_client::WorkspaceView> {
+    let topic = app.store.get(handle).filter(|t| t.is_current())?;
+    match &topic.view {
+        TopicView::Workspace(view) => Some(view.clone()),
+        _ => None,
+    }
+}
+
+fn subscribe_workspace(fx: &Fixture) -> (App, TopicHandle) {
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Workspace {});
+    app.wait("the Workspace snapshot", |app| {
+        workspace(app, handle).is_some()
+    });
+    (app, handle)
+}
+
+fn layout_action(
+    app: &mut App,
+    action: chasm_protocol::layout::LayoutAction,
+) -> Result<Option<Created>, Rejection> {
+    match app.act(Action::Layout(action)) {
+        ActResult::Done { created, .. } => Ok(created),
+        ActResult::Rejected { reason } => Err(reason),
+    }
+}
+
+#[test]
+fn layouts_are_stored_published_and_survive_restarts() {
+    use chasm_protocol::layout::{
+        Axis, Binding, LayoutAction as L, LayoutRev, LayoutTarget, Node, PlaceResource, Placed,
+        Placement, Ratio, Side,
+    };
+    let mut fx = Fixture::new();
+    let (mut app, handle) = subscribe_workspace(&fx);
+    let owner = fx.worktree_ref();
+    let target = |rev: Option<u64>| LayoutTarget {
+        worktree: owner.clone(),
+        base_rev: rev.map(LayoutRev),
+    };
+    let t1 = terminal(&app.act(Action::CreateShell {
+        worktree: owner.clone(),
+    }));
+    let t2 = terminal(&app.act(Action::CreateShell {
+        worktree: owner.clone(),
+    }));
+    let popup = terminal(&app.act(Action::EnsurePopup {
+        worktree: owner.clone(),
+    }));
+    let layout = |app: &App| workspace(app, handle).and_then(|w| w.layouts.get(&owner).cloned());
+
+    // Placed in a new tab; the row is in before the Ack.
+    let place = |rev, terminal, at| L::Place {
+        target: target(rev),
+        resource: PlaceResource::Existing {
+            binding: Binding::Terminal { terminal },
+        },
+        at,
+    };
+    let tab = Placement::NewTab {
+        name: None,
+        activate: false,
+    };
+    let Ok(Some(Created::Placed {
+        window,
+        pane: p1,
+        resource,
+    })) = layout_action(&mut app, place(None, t1, tab.clone()))
+    else {
+        panic!()
+    };
+    assert_eq!(
+        resource,
+        Placed::Terminal {
+            terminal: t1,
+            run: RunSeq(1)
+        }
+    );
+    let l = layout(&app).expect("the layout before the Ack");
+    assert_eq!((l.rev, l.active), (LayoutRev(1), Some(window)));
+    // A popup stays outside, and a binding is shown once.
+    assert_eq!(
+        layout_action(&mut app, place(Some(1), popup, tab.clone())),
+        Err(Rejection::NotPlaceable {})
+    );
+    assert_eq!(
+        layout_action(&mut app, place(Some(1), t1, tab.clone())),
+        Err(Rejection::AlreadyPlaced {})
+    );
+
+    let split = Placement::Split {
+        window,
+        pane: p1,
+        axis: Axis::LeftRight,
+        side: Side::After,
+    };
+    let Ok(Some(Created::Placed { pane: p2, .. })) =
+        layout_action(&mut app, place(Some(1), t2, split))
+    else {
+        panic!()
+    };
+    let Node::Split { divider, .. } = layout(&app).unwrap().windows[0].root.clone() else {
+        panic!()
+    };
+    let ratio = |rev, divider| L::SetRatio {
+        target: target(Some(rev)),
+        window,
+        divider,
+        ratio: Ratio::new(300).unwrap(),
+    };
+    layout_action(&mut app, ratio(2, divider)).unwrap();
+    // A stale revision and a divider that isn't there are refused.
+    assert_eq!(
+        layout_action(&mut app, ratio(2, divider)),
+        Err(Rejection::LayoutConflict {
+            current: Some(LayoutRev(3))
+        })
+    );
+    assert_eq!(
+        layout_action(
+            &mut app,
+            ratio(3, chasm_protocol::DividerId(ulid::Ulid::generate()))
+        ),
+        Err(Rejection::NotFound {})
+    );
+    for action in [
+        L::SetZoom {
+            target: target(Some(3)),
+            window,
+            zoomed: true,
+        },
+        L::RenameTab {
+            target: target(Some(4)),
+            window,
+            name: Some("servers".into()),
+        },
+        L::SelectPane {
+            target: target(Some(5)),
+            window,
+            pane: p1,
+        },
+        L::SelectWorktree {
+            worktree: owner.clone(),
+            base_rev: None,
+        },
+    ] {
+        layout_action(&mut app, action).unwrap();
+    }
+    let before = layout(&app).unwrap();
+    assert_eq!(before.rev, LayoutRev(6));
+    let w = &before.windows[0];
+    assert_eq!(
+        (w.name.as_deref(), w.zoomed, w.selected),
+        (Some("servers"), true, p1)
+    );
+    assert!(matches!(&w.root, Node::Split { ratio, .. } if ratio.get() == 300));
+    assert_eq!(
+        w.root.binding(p2),
+        Some(&Binding::Terminal { terminal: t2 })
+    );
+    let selection = workspace(&app, handle).unwrap().selection.unwrap();
+    assert_eq!(selection.worktree.as_ref(), Some(&owner));
+    // The deltas alone built what a fresh subscription shows.
+    let (fresh, fresh_handle) = subscribe_workspace(&fx);
+    assert_eq!(workspace(&fresh, fresh_handle), workspace(&app, handle));
+
+    // A further snapshot for a new UI state keeps the rows.
+    app.act(Action::SetUiState {
+        ui_state: "{}".into(),
+    });
+    let view = workspace(&app, handle).unwrap();
+    assert_eq!(view.ui_state.as_deref(), Some("{}"));
+    assert_eq!(view.layouts.get(&owner), Some(&before));
+    let (fresh, fresh_handle) = subscribe_workspace(&fx);
+    assert_eq!(workspace(&fresh, fresh_handle).as_ref(), Some(&view));
+
+    // After a restart: the same records, and the next edit goes higher.
+    fx.live.kill9();
+    fx.live.start();
+    let (mut after, after_handle) = subscribe_workspace(&fx);
+    let restored = workspace(&after, after_handle).unwrap();
+    assert_eq!(restored, view);
+    layout_action(
+        &mut after,
+        L::SetZoom {
+            target: target(Some(6)),
+            window,
+            zoomed: false,
+        },
+    )
+    .unwrap();
+    let edited = workspace(&after, after_handle).unwrap();
+    assert_eq!(edited.layouts[&owner].rev, LayoutRev(7));
+    // The store connected across the restart agrees with a fresh one.
+    app.wait("the old store to catch up", |app| {
+        workspace(app, handle).as_ref() == Some(&edited)
+    });
+}

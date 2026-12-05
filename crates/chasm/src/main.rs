@@ -13,6 +13,7 @@ use chasm_protocol::{ClientKind, Refusal};
 use chasm_run::session_dir;
 
 mod act;
+mod layout;
 mod watch;
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -82,6 +83,8 @@ enum Ctl {
     },
     /// Send an action, as the app does, and print its result as JSON
     Act(act::Act),
+    /// Show and edit the window layouts chasmd stores
+    Layout(layout::Layout),
 }
 
 #[derive(Subcommand)]
@@ -238,6 +241,11 @@ fn main() -> Result<ExitCode> {
         Ctl::Watch { topic, scope, tail } => watch::run(&paths, &topic, &scope, tail)?,
         Ctl::Act(a) => {
             if !act::run(&paths, a)? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Ctl::Layout(l) => {
+            if !layout::run(&paths, l)? {
                 return Ok(ExitCode::FAILURE);
             }
         }

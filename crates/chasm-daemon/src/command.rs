@@ -41,7 +41,7 @@ use chasm_model::{
 };
 use chasm_protocol::{
     ActResult, Action, Created, Draft, DraftRev, QuestionAnswer, QueuedPrompt, Rejection, SendMode,
-    ServerMsg,
+    ServerMsg, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -336,7 +336,9 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
         Ok(None) => {}
         Err(e) => return (internal(e), Effects::default()),
     }
-    if matches!(action, Action::Layout(_)) {
+    if let Action::Layout(layout) = action
+        && crate::layout::unsupported(layout)
+    {
         // Not stored, as for an action chasmd can't decode: a chasmd that
         // implements it answers a retry under the same ID.
         return (rejected(Rejection::Unsupported {}), Effects::default());
@@ -379,13 +381,24 @@ fn execute_with(
     let mut fx = Effects::default();
     // Asks git, so outside the transaction.
     let worktree = match action {
-        Action::CreateShell { worktree } | Action::EnsurePopup { worktree } => {
-            match terminal::resolve(shared, worktree) {
-                Ok(target) => Some(target),
-                Err(e) => return (internal(e), fx),
-            }
-        }
+        Action::CreateShell { worktree } | Action::EnsurePopup { worktree } => Some(worktree),
+        Action::Layout(layout) => crate::layout::resolves(layout),
         _ => None,
+    };
+    let worktree = match worktree.map(|w| terminal::resolve(shared, w)) {
+        Some(Ok(target)) => Some(target),
+        Some(Err(e)) => return (internal(e), fx),
+        None => None,
+    };
+    let owner = match action {
+        Action::Layout(layout) => crate::layout::shows_agent(layout)
+            .map(|session| crate::layout::owner_of(shared, session)),
+        _ => None,
+    };
+    let owner = match owner {
+        Some(Ok(owner)) => owner,
+        Some(Err(e)) => return (internal(e), fx),
+        None => None,
     };
     // Read without the database or state locks, which no actor waits on.
     let session = target(action).map(|s| s.to_string());
@@ -433,6 +446,7 @@ fn execute_with(
             action,
             live.as_ref(),
             worktree.as_ref(),
+            owner.as_ref(),
             allocated,
             &mut fx,
         )
@@ -593,6 +607,7 @@ fn decide(
     action: &Action,
     live: Option<&LiveState>,
     target: Option<&terminal::Target>,
+    owner: Option<&WorktreeRef>,
     allocated: Option<Result<(SessionId, String), Rejection>>,
     fx: &mut Effects,
 ) -> rusqlite::Result<ActResult> {
@@ -611,11 +626,14 @@ fn decide(
             Err(reason) => rejected(reason),
         },
         Action::CreateWorktree { .. } => unreachable!("decided by crate::worktree"),
-        Action::Layout(_) => unreachable!("answered before deciding"),
+        Action::Layout(layout) => crate::layout::decide(tx, layout, target, owner)?,
         Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::CloseTerminal { .. } => {
             terminal::decide(tx, action, target, &mut fx.terminal)?
         }
         Action::SetUiState { ui_state } => {
+            if !crate::layout::ui_state_fits(tx, ui_state)? {
+                return Ok(rejected(Rejection::LayoutLimit {}));
+            }
             tx.execute(
                 "INSERT INTO ui_state (id, blob) VALUES (1, ?1) \
                  ON CONFLICT (id) DO UPDATE SET blob = excluded.blob",
@@ -979,9 +997,12 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     {
         shared.poke(session);
     }
-    // Republished even on a replay; the snapshot is of the latest state.
-    if matches!(action, Action::SetUiState { .. }) && matches!(result, ActResult::Done { .. }) {
-        shared.publish(GlobalMsg::UiState);
+    // Republished whatever the result, ahead of the Ack: a replay's first
+    // publication may still be on its way, and a conflict reports a
+    // revision another worker may not have published yet. The actor
+    // publishes what is stored now.
+    if matches!(action, Action::SetUiState { .. } | Action::Layout(_)) {
+        shared.publish(GlobalMsg::Workspace);
     }
     let (done, queued) = mpsc::channel();
     let ack = Ack {

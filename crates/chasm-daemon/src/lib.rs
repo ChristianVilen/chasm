@@ -26,6 +26,7 @@ pub mod ctl;
 pub mod db;
 pub mod fold;
 pub mod launch;
+pub mod layout;
 mod live;
 pub mod outbox;
 pub mod projector;

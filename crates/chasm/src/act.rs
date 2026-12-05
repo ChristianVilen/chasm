@@ -129,7 +129,7 @@ enum Command {
 }
 
 #[derive(Args)]
-struct WorktreeArgs {
+pub struct WorktreeArgs {
     /// The worktree's directory
     worktree: std::path::PathBuf,
     /// The worktree's project, taken as given: the worktree path isn't
@@ -138,10 +138,12 @@ struct WorktreeArgs {
     project_id: Option<String>,
 }
 
-fn worktree(paths: &ChannelPaths, args: WorktreeArgs) -> Result<WorktreeRef> {
+pub fn worktree(paths: &ChannelPaths, args: WorktreeArgs) -> Result<WorktreeRef> {
     let path = std::path::absolute(&args.worktree)?;
     let (project, path) = match args.project_id {
-        Some(id) => (ProjectId(id), path),
+        // As git lists it, which keys what chasmd stores, while the
+        // directory exists; a vanished worktree keeps the path given.
+        Some(id) => (ProjectId(id), std::fs::canonicalize(&path).unwrap_or(path)),
         None => {
             let path = std::fs::canonicalize(&path)?;
             let request = ctl::Request::ProjectAdd { path: path.clone() };
@@ -301,11 +303,17 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
 /// Sends the action and prints its result; `false` if it was rejected.
 pub fn run(paths: &ChannelPaths, act: Act) -> Result<bool> {
     let action = action(paths, act.action)?;
+    let id = act.action_id.unwrap_or_else(chasm_client::new_action_id);
+    send(paths, id, action)
+}
+
+/// Sends `action` under `id` and prints its result; `false` if it was
+/// rejected.
+pub fn send(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<bool> {
     let timeout = match action {
         Action::CreateWorktree { .. } => WORKTREE_TIMEOUT,
         _ => ACK_TIMEOUT,
     };
-    let id = act.action_id.unwrap_or_else(chasm_client::new_action_id);
     let config = crate::config(paths);
     let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
     client.act_with_id(id, action);
