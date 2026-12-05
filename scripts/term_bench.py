@@ -23,7 +23,14 @@ background, 120x40 cells. Every terminal, chasm's shim included, keeps
 history. Ghostty limits scrollback by bytes, so it gets a limit above what
 100k lines take.
 
-`report` prints markdown tables of the medians.
+`report` prints markdown tables of the medians. When the run has
+Alacritty, it then checks chasm against it, measured on the same machine in
+the same run, and exits 1 if a check fails:
+- throughput: at least 0.85x Alacritty's on every workload (runs spread
+  by about 10%);
+- memory: the shim's RSS after 100k lines at most Alacritty's.
+
+A measurement missing from either fails its check.
 """
 
 from __future__ import annotations
@@ -44,6 +51,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SIZE = "120x40"
 KINDS = ["tiny", "cat", "dense", "scroll", "unicode", "colour", "fullscreen", "lines"]
 TIMEOUT = 600
+# The least share of Alacritty's throughput the checks accept.
+MIN_THROUGHPUT = 0.85
 # Lines of history every terminal keeps, so `lines` compares memory for
 # the same 100k lines.
 SCROLLBACK = 100_000
@@ -200,6 +209,10 @@ def cmd_report(a: argparse.Namespace) -> None:
         return median([r[key] for r in rows if r["target"] == target
                        and r.get("file") == f"{kind}.bin" and key in r])
 
+    def mb_per_s(target: str, kind: str) -> float | None:
+        s, b = pick(target, kind, "fence_s"), pick(target, kind, "bytes")
+        return b / 1e6 / s if s and b else None
+
     print(f"Throughput: MB/s from the first byte to the cursor report after it, median of"
           f" {max(r['rep'] for r in rows) + 1} ({SIZE})\n")
     print("| workload | " + " | ".join(targets) + " | chasm viewer shows it |")
@@ -207,10 +220,7 @@ def cmd_report(a: argparse.Namespace) -> None:
     for kind in KINDS:
         if kind in ("tiny", "lines"):
             continue
-        cells = []
-        for t in targets:
-            s, b = pick(t, kind, "fence_s"), pick(t, kind, "bytes")
-            cells.append(fmt(b / 1e6 / s if s and b else None, 1))
+        cells = [fmt(mb_per_s(t, kind), 1) for t in targets]
         vis = pick("chasm-viewer", kind, "mb_per_s")
         print(f"| {kind} | " + " | ".join(cells) + f" | {fmt(vis, 1)} |")
     print("\nTerminal process CPU seconds per workload (chasm: the shim; viewer CPU in"
@@ -239,6 +249,24 @@ def cmd_report(a: argparse.Namespace) -> None:
         print("| n | p50 | p90 | p99 | max |\n|---|---|---|---|---|")
         for r in lat:
             print(f"| {r['n']} | {r['p50_ms']} | {r['p90_ms']} | {r['p99_ms']} | {r['max_ms']} |")
+    if not {"chasm", "alacritty"} <= set(targets):
+        return
+    checks = {}
+    for kind in KINDS:
+        if kind in ("tiny", "lines"):
+            continue
+        g, ref = mb_per_s("chasm", kind), mb_per_s("alacritty", kind)
+        ratio = f"{g / ref:.2f}x" if g and ref else "not measured"
+        checks[f"{kind} throughput >= {MIN_THROUGHPUT}x alacritty ({ratio})"] = bool(
+            g and ref and g >= MIN_THROUGHPUT * ref)
+    g, ref = pick("chasm", "lines", "term_rss_kib"), pick("alacritty", "lines", "term_rss_kib")
+    ratio = f"{g / ref:.2f}x" if g and ref else "not measured"
+    checks[f"RSS after 100k lines <= alacritty ({ratio})"] = bool(g and ref and g <= ref)
+    print()
+    for name, ok in checks.items():
+        log(f"check: {name}: {'ok' if ok else 'FAILED'}")
+    if not all(checks.values()):
+        raise SystemExit("term-bench: checks failed")
 
 
 def main() -> None:
