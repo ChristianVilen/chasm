@@ -2120,15 +2120,23 @@ impl Render for Shell {
                     branch: peek::branch(&focus, session),
                 }),
         };
+        let actions = Actions::global(cx).read(cx);
+        let can_act = self.hub.read(cx).state().can_act();
         let props = sidebar::Props {
             loaded: self.loaded,
             selected,
             worktree,
-            can_act: self.hub.read(cx).state().can_act(),
+            can_act,
             mark: &|id| self.mark(id),
+            menu_ctx: &|id| MenuCtx {
+                can_act,
+                pending: actions.focus().is_pending(id),
+                sending: actions.draft(id).is_some_and(|d| d.sending()),
+            },
             peek: &hooks,
         };
-        let sidebar = sidebar::render(&focus, &props, move |event, _, cx| {
+        let toast = self.undo_toast(cx);
+        let sidebar = sidebar::render(&focus, &props, toast, move |event, _, cx| {
             let _ = this.update(cx, |this, cx| this.sidebar_event(event, cx));
         });
         let items = self
@@ -2152,7 +2160,6 @@ impl Render for Shell {
         let menu = (self.menu.as_ref())
             .zip(items.filter(|_| still))
             .map(|(open, items)| self.menu_overlay(open, items, cx));
-        let toast = self.undo_toast(cx);
         div()
             .key_context("Shell")
             .track_focus(&self.focus)
@@ -2211,8 +2218,7 @@ impl Render for Shell {
                     .min_h_0()
                     .flex()
                     .child(sidebar)
-                    .child(pane)
-                    .children(toast),
+                    .child(pane),
             )
             .children(menu)
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))

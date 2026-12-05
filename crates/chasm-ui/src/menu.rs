@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::shadow;
 use crate::theme::Palette;
-use crate::tokens::{motion, radius, text};
+use crate::tokens::{border, motion, radius, text};
 
 #[derive(Clone)]
 pub struct MenuItem<A> {
@@ -78,11 +78,24 @@ fn next_enabled(enabled: &[bool], current: Option<usize>, backwards: bool) -> Op
         .find(|&ix| enabled[ix])
 }
 
+/// An item's height.
+const ROW_HEIGHT: f32 = 28.;
+/// A heading's height: its line and the padding above and below it.
+const HEADING_HEIGHT: f32 = HEADING_LINE + 5. + 4.;
+const HEADING_LINE: f32 = 15.;
+/// A separator's height: its rule and the space above and below it.
+const SEPARATOR_HEIGHT: f32 = 1. + 2. * 4.;
+/// The tallest a popup menu grows before it scrolls.
+const MAX_HEIGHT: f32 = 308.;
+
+/// The height each row is drawn at, which places a popup's checked row.
 fn row_height<A>(item: &MenuItem<A>) -> f32 {
-    if item.action.is_some() || item.heading {
-        22.
+    if item.action.is_some() {
+        ROW_HEIGHT
+    } else if item.heading {
+        HEADING_HEIGHT
     } else {
-        8.5
+        SEPARATOR_HEIGHT
     }
 }
 
@@ -90,8 +103,8 @@ fn row_height<A>(item: &MenuItem<A>) -> f32 {
 const INSET: f32 = 4. + 1.;
 
 fn popup_geometry(checked_top: f32, window_height: f32) -> (f32, f32, f32) {
-    let height = (window_height - 16.).clamp(22. + 2. * INSET, 308.);
-    let visible_top = checked_top.min(height - 22. - 2. * INSET);
+    let height = (window_height - 16.).clamp(ROW_HEIGHT + 2. * INSET, MAX_HEIGHT);
+    let visible_top = checked_top.min(height - ROW_HEIGHT - 2. * INSET);
     (height, visible_top, checked_top - visible_top)
 }
 
@@ -138,6 +151,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .iter()
             .map(|item| item.enabled && item.action.is_some())
             .collect();
+        // A column for the check mark only in a menu that has one.
+        let checks = self.popup || self.items.iter().any(|item| item.checked);
         let checked = self
             .items
             .iter()
@@ -205,7 +220,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .occlude()
             .flex()
             .flex_col()
-            .min_w(px(180.))
+            .min_w(px(220.))
             .max_w(px(360.))
             .max_h(px(height))
             .overflow_y_scroll()
@@ -254,23 +269,24 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 None if item.heading => div()
                     .id(("menu-heading", ix))
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(px(22.))
-                    .pl(px(20.))
-                    .pr(px(10.))
+                    .h(px(HEADING_HEIGHT))
+                    .px(px(8.))
+                    .pt(px(5.))
+                    .pb(px(4.))
+                    .line_height(px(HEADING_LINE))
                     .text_size(text::S10_5)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.faint)
-                    .child(item.label.clone())
+                    .truncate()
+                    .child(SharedString::from(item.label.to_uppercase()))
                     .into_any_element(),
                 None => div()
                     .id(("menu-separator", ix))
                     .flex_none()
-                    .h(px(8.5))
-                    .px(px(8.))
+                    .h(px(SEPARATOR_HEIGHT))
+                    .px(px(2.))
                     .py(px(4.))
-                    .child(div().h(px(0.5)).bg(c.menu_line))
+                    .child(div().h(border::HAIRLINE).bg(c.menu_line))
                     .on_mouse_move({
                         let state = state.clone();
                         move |_, _, cx| {
@@ -292,38 +308,44 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .h(px(22.))
-                        .pr(px(10.))
+                        .h(px(ROW_HEIGHT))
+                        .px(px(8.))
+                        .gap(px(9.))
                         .rounded(radius::R5)
                         .text_color(if enabled { c.text } else { c.faint })
                         .when(enabled, |row| row.active(|style| style.opacity(0.8)))
                         .when(selected == Some(ix), |row| row.bg(c.menu_selected))
-                        .child(
-                            div()
-                                .w(px(20.))
-                                .flex_none()
-                                .text_center()
-                                .child(if item.checked { "✓" } else { "" }),
-                        )
+                        .when(checks, |row| {
+                            row.child(
+                                div()
+                                    .w(px(12.))
+                                    .flex_none()
+                                    .text_center()
+                                    .child(if item.checked { "✓" } else { "" }),
+                            )
+                        })
                         .children(item.icon.clone().map(|(path, size)| {
-                            div()
-                                .w(px(16.))
-                                .mr(px(6.))
-                                .flex_none()
-                                .flex()
-                                .justify_center()
-                                .child(svg().path(path).size(px(size)).text_color(if enabled {
+                            div().w(px(16.)).flex_none().flex().justify_center().child(
+                                svg().path(path).size(px(size)).text_color(if enabled {
                                     c.muted
                                 } else {
                                     c.faint
-                                }))
+                                }),
+                            )
                         }))
-                        .child(div().min_w_0().truncate().child(item.label.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(item.label.clone()),
+                        )
                         .children(item.detail.clone().map(|detail| {
                             div()
                                 .flex_none()
                                 .ml_auto()
-                                .pl(px(18.))
+                                .pl(px(14.))
+                                .text_size(text::S11_5)
                                 .text_color(c.faint)
                                 .child(detail)
                         }))
@@ -348,7 +370,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         }
         let fade =
             state.read(cx).opened.elapsed().as_secs_f32() / motion::MENU_FADE_IN.as_secs_f32();
-        if fade < 1. {
+        if fade < 1. && !cx.reduce_motion() {
             panel = panel.opacity(ease_out_quint()(fade));
             window.request_animation_frame();
         }
@@ -366,18 +388,43 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
 
 #[cfg(test)]
 mod tests {
-    use super::{INSET, next_enabled, popup_geometry};
+    use super::{
+        HEADING_HEIGHT, INSET, MenuItem, ROW_HEIGHT, SEPARATOR_HEIGHT, next_enabled,
+        popup_geometry, row_height,
+    };
 
     #[test]
     fn popup_keeps_checked_row_visible_and_aligned() {
         for (top, window_height) in [(0., 600.), (44., 600.), (880., 600.), (880., 120.)] {
             let (height, visible_top, scroll) = popup_geometry(top, window_height);
             assert!(height <= window_height - 16.);
-            assert!(visible_top + 22. <= height - 2. * INSET);
+            assert!(visible_top + ROW_HEIGHT <= height - 2. * INSET);
             assert_eq!(top - scroll, visible_top);
             assert!(scroll >= 0.);
         }
         assert_eq!(popup_geometry(44., 600.), (308., 44., 0.));
+    }
+
+    #[test]
+    fn rows_are_measured_as_drawn() {
+        let item = |heading, action: Option<()>| MenuItem {
+            label: "a".into(),
+            checked: false,
+            enabled: true,
+            action,
+            detail: None,
+            heading,
+            icon: None,
+        };
+        assert_eq!(row_height(&item(false, Some(()))), ROW_HEIGHT);
+        assert_eq!(row_height(&item(true, None)), HEADING_HEIGHT);
+        assert_eq!(row_height(&item(false, None)), SEPARATOR_HEIGHT);
+        // A heading, an item and a separator before a checked item near
+        // the end of a short window: it shows whole, where it is drawn.
+        let top = HEADING_HEIGHT + ROW_HEIGHT + SEPARATOR_HEIGHT;
+        let (height, visible_top, scroll) = popup_geometry(top, 90.);
+        assert!(visible_top + ROW_HEIGHT <= height - 2. * INSET);
+        assert_eq!(top - scroll, visible_top);
     }
 
     #[test]

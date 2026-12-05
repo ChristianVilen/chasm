@@ -13,7 +13,7 @@ use chasm_protocol::{AttentionReason, FetchBody, FetchError, FetchId, FetchReq, 
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, MouseMoveEvent, Pixels, Point, SharedString,
     Stateful, Subscription, Task, WeakEntity, Window, anchored, deferred, div, point, prelude::*,
-    px,
+    px, relative,
 };
 
 use super::focus::{AgentLine, FocusModel, LineKind};
@@ -455,6 +455,7 @@ pub fn hook(
 
 fn label(text: &'static str) -> Div {
     div()
+        .mb(px(1.))
         .text_size(style::size::S10_5)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::faint())
@@ -592,8 +593,12 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
         .border_1()
         .border_color(style::edge())
         .bg(style::panel2())
-        .shadow_lg()
+        .shadow(vec![
+            chasm_ui::shadow(style::shadow().into(), 0., 0., 1.),
+            chasm_ui::shadow(style::alpha(style::shadow(), 0.55).into(), 16., 40., 0.),
+        ])
         .text_size(style::size::S12_5)
+        .line_height(relative(style::size::LINE_HEIGHT))
         .children(prompt)
         .children(reply)
         .children(loading)

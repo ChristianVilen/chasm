@@ -16,6 +16,7 @@ use gpui::{
 
 use super::model::AgentRow;
 use crate::actions::focus::{FocusOp, UndoOffer};
+use crate::icons::{Icon, icon};
 use crate::style;
 
 /// What a menu item does, to which session.
@@ -52,6 +53,13 @@ impl MenuCtx {
             None
         }
     }
+}
+
+/// Whether `row` can be settled now, as its menu would offer it.
+pub fn can_settle(row: &AgentRow, cx: MenuCtx) -> bool {
+    cx.unavailable()
+        .or_else(|| settle_blocker(row, cx.sending))
+        .is_none()
 }
 
 /// A timed snooze the menu offers.
@@ -253,37 +261,74 @@ pub fn overlay(
     .into_any_element()
 }
 
-/// The toast that undoes the last snooze or settle, over the sidebar's
-/// foot.
+/// The bar that undoes the last snooze or settle, at the foot of the
+/// sidebar's list.
 pub fn toast(
     offer: &UndoOffer,
     on_undo: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let undo = super::small_button("undo-focus".into(), "Undo", !offer.undoing);
-    let undo = if offer.undoing {
-        undo
-    } else {
-        undo.on_click(on_undo)
-    };
-    div()
-        .id("undo-toast")
-        .occlude()
-        .absolute()
-        .left(px(10.))
-        .bottom(px(10.))
-        .w(px(super::WIDTH - 20.))
+    let enabled = !offer.undoing;
+    let undo = div()
+        .id("undo-focus")
+        .flex_none()
         .flex()
         .items_center()
-        .gap_2()
-        .pl(px(12.))
-        .pr(px(6.))
-        .py(px(6.))
-        .rounded(style::radius::R8)
+        .gap(px(6.))
+        .h(px(22.))
+        .px(px(6.))
+        .rounded(style::radius::R5)
+        .text_color(if enabled {
+            style::accent()
+        } else {
+            style::faint()
+        })
+        .child(icon(Icon::Undo, style::icon::I12).text_color(if enabled {
+            style::accent()
+        } else {
+            style::faint()
+        }))
+        .child("Undo")
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(|s| s.bg(style::hover()))
+                .on_click(on_undo)
+        });
+    let dismiss = div()
+        .id("dismiss-undo")
+        .flex_none()
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R5)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .on_click(on_dismiss)
+        .child(icon(Icon::X, style::icon::I11).text_color(style::faint()));
+    div()
+        .id("undo-toast")
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(30.))
+        .mx(px(8.))
+        .mb(px(8.))
+        .pl(px(10.))
+        .pr(px(4.))
+        .rounded(style::radius::R7)
         .border_1()
         .border_color(style::edge())
         .bg(style::panel2())
-        .shadow_lg()
+        .shadow(vec![chasm_ui::shadow(
+            style::alpha(style::shadow(), 0.35).into(),
+            6.,
+            18.,
+            0.,
+        )])
+        .text_size(style::size::S12)
+        .text_color(style::text2())
         .child(
             div()
                 .flex_1()
@@ -291,12 +336,10 @@ pub fn toast(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(style::size::S12)
-                .text_color(style::text())
                 .child(SharedString::from(offer.text())),
         )
         .child(undo)
-        .child(super::small_button("dismiss-undo".into(), "✕", true).on_click(on_dismiss))
+        .child(dismiss)
         .into_any_element()
 }
 

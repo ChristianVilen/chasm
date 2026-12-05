@@ -3,7 +3,10 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Result, SharedString, Svg, prelude::*, px, svg};
+use gpui::{
+    Animation, AnimationExt, AnyElement, AssetSource, ElementId, Result, Rgba, SharedString, Svg,
+    Transformation, percentage, prelude::*, px, svg,
+};
 
 macro_rules! icons {
     ($($variant:ident => $file:literal,)*) => {
@@ -33,11 +36,11 @@ icons! {
     Alarm => "alarm.svg",
     Bell => "bell.svg",
     Branch => "branch.svg",
+    Check => "check.svg",
     ChevronDown => "chevron-down.svg",
     ChevronRight => "chevron-right.svg",
     Claude => "claude.svg",
     Home => "home.svg",
-    More => "more.svg",
     Pencil => "pencil.svg",
     Plus => "plus.svg",
     Search => "search.svg",
@@ -61,6 +64,26 @@ icons! {
 /// `icon` at `size` px square.
 pub fn icon(icon: Icon, size: f32) -> Svg {
     svg().path(icon.path()).flex_none().size(px(size))
+}
+
+/// An agent's status `glyph` in `color`; the running one turns, in step
+/// with every other, unless the system asks for reduced motion. `id`
+/// keys its animation, so it is unique among the view's spinners.
+pub fn status_icon(id: impl Into<ElementId>, glyph: Icon, size: f32, color: Rgba) -> AnyElement {
+    let svg = icon(glyph, size).text_color(color);
+    if glyph != Icon::StatusRunning {
+        return svg.into_any_element();
+    }
+    svg.with_animation(
+        id,
+        // A 14 px ring looks smooth at 30 frames a second, and redraws
+        // the window half as often as at the display's rate.
+        Animation::new(chasm_ui::tokens::motion::SPIN)
+            .repeat_synced()
+            .with_max_fps(30.),
+        |svg, turn| svg.with_transformation(Transformation::rotate(percentage(turn))),
+    )
+    .into_any_element()
 }
 
 /// The app's icons, then `chasm-ui`'s.
