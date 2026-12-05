@@ -6,7 +6,9 @@ use std::time::Instant;
 use chasm_client::{ChannelConnector, Client, Config, Event, Events, TopicHandle, View};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
-use chasm_protocol::{ActResult, Action, ClientKind, Topic};
+use chasm_protocol::{
+    ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Topic,
+};
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
 use super::leases::Leases;
@@ -37,6 +39,15 @@ pub struct Acked {
 }
 
 impl EventEmitter<Acked> for SyncHub {}
+
+/// A fetch's result, emitted by the hub once per [`SyncHub::fetch`].
+#[derive(Clone, Debug)]
+pub struct Fetched {
+    pub req: FetchId,
+    pub body: Result<FetchBody, FetchError>,
+}
+
+impl EventEmitter<Fetched> for SyncHub {}
 
 /// Notified once per pump batch in which its topic's view changed or
 /// turned stale or current. Observe it through a [`Lease`] and read the
@@ -187,6 +198,9 @@ impl SyncHub {
         for (id, result) in changes.acks {
             cx.emit(Acked { id, result });
         }
+        for (req, body) in changes.fetches {
+            cx.emit(Fetched { req, body });
+        }
         more
     }
 
@@ -280,6 +294,13 @@ impl SyncHub {
     /// connection until acknowledged.
     pub fn act(&mut self, action: Action) -> ActionId {
         self.client.act(action)
+    }
+
+    /// Sends a one-shot read; its result is emitted as [`Fetched`] under
+    /// the returned ID, an error at once while not connected and when the
+    /// connection drops before it arrives.
+    pub fn fetch(&mut self, what: FetchReq) -> FetchId {
+        self.client.fetch(what)
     }
 
     /// [`Self::act`] under a chosen ID.

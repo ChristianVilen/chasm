@@ -5,6 +5,7 @@
 pub mod focus;
 pub mod folds;
 pub mod model;
+pub mod peek;
 
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind, Tone};
 use chasm_model::{SessionId, TerminalId};
@@ -61,6 +62,7 @@ pub struct Props<'a> {
     /// Shells can be created and closed.
     pub can_act: bool,
     pub mark: &'a dyn Fn(TerminalId) -> Mark,
+    pub peek: &'a peek::Hooks,
 }
 
 type OnEvent = std::rc::Rc<dyn Fn(SidebarEvent, &mut Window, &mut App)>;
@@ -96,6 +98,7 @@ pub fn render(
     };
     let mut list = div()
         .id("sidebar-list")
+        .on_scroll(peek::on_scroll(props.peek))
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
@@ -884,7 +887,8 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
             .text_color(style::faint())
             .child("No window")
     });
-    line_frame(SharedString::from(format!("agent-{}", a.id)), selected)
+    let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected);
+    peek::hook(frame, a, selected, cx.props.peek, self::detail, cx.now_ms)
         .child(
             l1().child(shortcut(n, selected))
                 .child(icon(glyph, 14.).text_color(color))

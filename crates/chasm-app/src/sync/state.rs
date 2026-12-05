@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use chasm_client::{Applied, ConnState, Desync, Event, Store, TopicHandle, View};
 use chasm_model::ActionId;
-use chasm_protocol::{ActResult, DaemonPhase};
+use chasm_protocol::{ActResult, DaemonPhase, FetchBody, FetchError, FetchId};
 
 #[derive(Debug)]
 pub struct SyncState {
@@ -22,7 +22,13 @@ pub struct SyncState {
     dirty: BTreeSet<TopicHandle>,
     status_changed: bool,
     acks: Vec<(ActionId, ActResult)>,
+    fetches: Vec<Fetch>,
+    /// Counts the connections chasmd welcomed.
+    connection: u64,
 }
+
+/// A fetch's result.
+pub type Fetch = (FetchId, Result<FetchBody, FetchError>);
 
 /// What changed since the last [`SyncState::take_changes`].
 #[derive(Debug, Default, PartialEq)]
@@ -33,6 +39,8 @@ pub struct Changes {
     pub status: bool,
     /// Actions' results, in the order they arrived.
     pub acks: Vec<(ActionId, ActResult)>,
+    /// Fetches' results, in the order they arrived.
+    pub fetches: Vec<Fetch>,
 }
 
 /// How much one pump turn may do before it lets the UI run.
@@ -60,6 +68,8 @@ impl Default for SyncState {
             dirty: BTreeSet::new(),
             status_changed: false,
             acks: Vec::new(),
+            fetches: Vec::new(),
+            connection: 0,
         }
     }
 }
@@ -98,6 +108,12 @@ impl SyncState {
         self.conn == ConnState::Ready && self.daemon_ready
     }
 
+    /// Which connection chasmd last welcomed: it changes with every
+    /// welcome, so a reconnect shows even where the status looks the same.
+    pub fn connection(&self) -> u64 {
+        self.connection
+    }
+
     /// Forgets the last connect failure, as when the user retries.
     pub fn clear_error(&mut self) {
         self.error = None;
@@ -134,6 +150,7 @@ impl SyncState {
             }
             Event::Welcome { phase, .. } => {
                 self.welcomed = true;
+                self.connection += 1;
                 self.error = None;
                 self.daemon_ready = matches!(phase, DaemonPhase::Ready {});
                 self.status_changed = true;
@@ -147,6 +164,7 @@ impl SyncState {
                 self.status_changed = true;
             }
             Event::Ack { action_id, result } => self.acks.push((*action_id, result.clone())),
+            Event::Fetched { req, body } => self.fetches.push((*req, body.clone())),
             _ => {}
         }
         match self.store.apply(event) {
@@ -201,6 +219,7 @@ impl SyncState {
             topics: std::mem::take(&mut self.dirty).into_iter().collect(),
             status: std::mem::take(&mut self.status_changed),
             acks: std::mem::take(&mut self.acks),
+            fetches: std::mem::take(&mut self.fetches),
         }
     }
 }
@@ -299,6 +318,7 @@ mod tests {
                 topics: vec![TopicHandle(1)],
                 status: true,
                 acks: Vec::new(),
+                fetches: Vec::new(),
             }
         );
     }
@@ -358,6 +378,7 @@ mod tests {
                 topics: vec![TopicHandle(1)],
                 status: false,
                 acks: Vec::new(),
+                fetches: Vec::new(),
             }
         );
         assert_eq!(state.take_changes(), Changes::default());
@@ -380,6 +401,28 @@ mod tests {
         let changes = state.take_changes();
         assert_eq!(changes.acks, [(a, done.clone()), (b, done)]);
         assert!(state.take_changes().acks.is_empty());
+    }
+
+    #[test]
+    fn fetch_results_are_kept_and_reconnects_counted() {
+        let mut state = connected();
+        let first = state.connection();
+        let lost = Err(chasm_protocol::FetchError::Internal {
+            message: "disconnected".into(),
+        });
+        state.apply(&Event::Fetched {
+            req: chasm_protocol::FetchId(7),
+            body: lost.clone(),
+        });
+        // Lost and welcomed again within one batch.
+        state.apply(&Event::State(ConnState::Disconnected));
+        state.apply(&welcome(DaemonPhase::Ready {}));
+        state.apply(&Event::State(ConnState::Ready));
+        assert_eq!(state.connection(), first + 1);
+        assert_eq!(
+            state.take_changes().fetches,
+            [(chasm_protocol::FetchId(7), lost)]
+        );
     }
 
     #[test]

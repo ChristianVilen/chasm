@@ -11,4 +11,4 @@ mod hub;
 pub mod leases;
 pub mod state;
 
-pub use hub::{Acked, Lease, SyncHub};
+pub use hub::{Acked, Fetched, Lease, SyncHub};

@@ -36,6 +36,7 @@ use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, SendPrefix, TogglePopup};
 use crate::sidebar::folds::Folds;
 use crate::sidebar::model::ShellRow;
+use crate::sidebar::peek::{self, HoverPeek};
 use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::style;
 use crate::sync::{Acked, Lease, SyncHub};
@@ -178,6 +179,7 @@ pub struct Shell {
     sheet: Option<(Entity<NewWorktree>, Subscription)>,
     prefix: Prefix,
     popup: Option<Popup>,
+    peek: Entity<HoverPeek>,
     ensuring: HashMap<WorktreeRef, Ensuring>,
     /// The sidebar's folds, kept in the `Workspace`'s `ui_state`.
     folds: Folds,
@@ -216,6 +218,8 @@ impl Shell {
             cx.notify()
         })
         .detach();
+        let peek = cx.new(|cx| HoverPeek::new(hub.clone(), cx));
+        cx.observe(&peek, |_, _, cx| cx.notify()).detach();
         cx.observe(&Actions::global(cx), |_, _, cx| cx.notify())
             .detach();
         cx.observe(index.cell(), |this, _, cx| this.index_changed(cx))
@@ -287,6 +291,7 @@ impl Shell {
             sheet: None,
             prefix: Prefix::new(prefix_focus),
             popup: None,
+            peek,
             ensuring: HashMap::new(),
             folds: Folds::default(),
             folds_dirty: false,
@@ -1857,22 +1862,69 @@ impl Render for Shell {
         self.focus_selection(window, cx);
         let pane = self.pane(window, cx);
         let this = cx.entity().downgrade();
-        let props = sidebar::Props {
-            loaded: self.loaded,
-            selected: self.selected(),
-            worktree: self.worktree.as_ref().filter(|_| self.loose.is_none()),
-            can_act: self.hub.read(cx).state().can_act(),
-            mark: &|id| self.mark(id),
+        let selected = self.selected();
+        let state = self.hub.read(cx).state();
+        let connection = state.connected().then(|| state.connection());
+        let now = peek::Surroundings {
+            selected,
+            connection,
+            covered: self.sheet.is_some()
+                || self.popup.is_some()
+                || self.prefix.is_armed()
+                || self.renaming.is_some(),
+            active: self.window_active,
         };
+        let worktree = self.worktree.as_ref().filter(|_| self.loose.is_none());
+        let shown = sidebar::focus::Presentation {
+            folds: Some(&self.folds),
+            selected: worktree,
+        };
+        // Only lines the sidebar lists can report the pointer leaving.
+        let (target, suppressed) = self.peek.read(cx).hovered();
+        let peekable = if target.or(suppressed).is_some() {
+            let view = match self.hub.read(cx).view(&self.workspace) {
+                Some((View::Workspace(view), _)) => Some(view),
+                _ => None,
+            };
+            let focus = sidebar::focus::FocusModel::build(&self.model, view, shown);
+            let peekable = |id: SessionId| {
+                peek::eligible(
+                    peek::listed(&focus, id),
+                    selected == Some(Selection::Agent(id)),
+                )
+            };
+            [target, suppressed].map(|id| id.filter(|&id| peekable(id)))
+        } else {
+            [None, None]
+        };
+        self.peek.update(cx, |peek, _| {
+            peek.reconcile(now, |id| peekable.contains(&Some(id)))
+        });
         let view = match self.hub.read(cx).view(&self.workspace) {
             Some((View::Workspace(view), _)) => Some(view),
             _ => None,
         };
-        let shown = sidebar::focus::Presentation {
-            folds: Some(&self.folds),
-            selected: props.worktree,
-        };
         let focus = sidebar::focus::FocusModel::build(&self.model, view, shown);
+        let hooks = peek::Hooks {
+            peek: self.peek.downgrade(),
+            shown: self
+                .peek
+                .read(cx)
+                .shown()
+                .map(|(session, preview)| peek::Shown {
+                    session,
+                    preview: preview.clone(),
+                    branch: peek::branch(&focus, session),
+                }),
+        };
+        let props = sidebar::Props {
+            loaded: self.loaded,
+            selected,
+            worktree,
+            can_act: self.hub.read(cx).state().can_act(),
+            mark: &|id| self.mark(id),
+            peek: &hooks,
+        };
         let sidebar = sidebar::render(&focus, &props, move |event, _, cx| {
             let _ = this.update(cx, |this, cx| this.sidebar_event(event, cx));
         });
