@@ -1,0 +1,905 @@
+//! The Focus sidebar's worktree cards, without GPUI: the `Index` topic's
+//! agents and shells joined by ID with the `Workspace` topic's tabs.
+//!
+//! A card lists its worktree's tabs in order: one line per agent pane, in
+//! tree order, and one line per tab of terminals only. Agents with no
+//! pane come last, oldest first. Where chasmd shows a session, its tab
+//! decides its card, whatever its cwd. Order never follows attention, so
+//! lines and their numbers stay put while agents work.
+
+use std::collections::{HashMap, HashSet};
+
+use chasm_client::WorkspaceView;
+use chasm_model::{SessionId, TerminalId, WindowId};
+use chasm_protocol::layout::{Binding, Window, WorktreeLayout};
+use chasm_protocol::{AttentionRank, ProjectId, SessionStatus, TerminalLifecycle, WorktreeRef};
+
+use super::model::{AgentRow, ProjectGroup, ShellRow, SidebarModel, WorktreeGroup, is_live};
+use crate::workspace::{self, Selection};
+
+/// The lines with a shortcut number, from 1.
+pub const SHORTCUTS: usize = 9;
+
+#[derive(Debug, Default)]
+pub struct FocusModel<'a> {
+    pub projects: Vec<FocusProject<'a>>,
+    /// Lines outside every registered project.
+    pub other: Vec<Line<'a>>,
+    /// The channel's sessions that can't go on without the user, each
+    /// once, wherever they are listed; snoozed ones don't count.
+    pub needs_you: usize,
+}
+
+#[derive(Debug)]
+pub struct FocusProject<'a> {
+    pub group: &'a ProjectGroup,
+    pub cards: Vec<Card<'a>>,
+    /// Lines of the project outside its listed worktrees.
+    pub elsewhere: Vec<Line<'a>>,
+    pub attention: Summary,
+}
+
+/// A listed worktree and its lines.
+#[derive(Debug)]
+pub struct Card<'a> {
+    pub worktree: WorktreeRef,
+    pub group: &'a WorktreeGroup,
+    pub lines: Vec<Line<'a>>,
+    /// When its most pressing cause arose, else its latest activity.
+    pub time: Option<CardTime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardTime {
+    pub ms: i64,
+    pub tone: Tone,
+}
+
+/// What a card's time tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// When the cause of an agent that needs the user arose.
+    NeedsYou,
+    /// When an unread turn finished.
+    Unread,
+    /// When something last happened, while an agent works.
+    Working,
+    /// When something last happened.
+    Quiet,
+}
+
+#[derive(Debug)]
+pub struct Line<'a> {
+    /// Its number in the sidebar, for the first [`SHORTCUTS`] lines.
+    pub shortcut: Option<usize>,
+    pub kind: LineKind<'a>,
+}
+
+#[derive(Debug)]
+pub enum LineKind<'a> {
+    Agent(AgentLine<'a>),
+    /// A tab of terminals only.
+    Window(WindowLine<'a>),
+    /// A shell in no tab, as before chasmd places it.
+    Shell(&'a ShellRow),
+}
+
+#[derive(Debug)]
+pub struct AgentLine<'a> {
+    pub id: SessionId,
+    /// `None` until the `Index` names the session.
+    pub row: Option<&'a AgentRow>,
+    /// The `Workspace` shows it in no tab.
+    pub detached: bool,
+}
+
+#[derive(Debug)]
+pub struct WindowLine<'a> {
+    pub id: WindowId,
+    pub name: String,
+    /// What its selected pane shows, which a click selects.
+    pub target: TerminalId,
+    /// Its terminals in tree order.
+    pub terminals: Vec<TerminalId>,
+    /// The rows of those the `Index` names.
+    pub shells: Vec<&'a ShellRow>,
+}
+
+impl WindowLine<'_> {
+    /// How its terminals run, the liveliest first: running, starting,
+    /// failed, then exited. `None` before the `Index` names one.
+    pub fn lifecycle(&self) -> Option<&TerminalLifecycle> {
+        let rank = |l: &TerminalLifecycle| match l {
+            TerminalLifecycle::Running {} => 0,
+            TerminalLifecycle::Starting {} => 1,
+            TerminalLifecycle::Failed { .. } => 2,
+            TerminalLifecycle::Exited { .. } => 3,
+        };
+        self.shells
+            .iter()
+            .map(|s| &s.lifecycle)
+            .min_by_key(|l| rank(l))
+    }
+
+    pub fn last_activity_ms(&self) -> i64 {
+        self.shells
+            .iter()
+            .map(|s| s.last_activity_ms)
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+impl Line<'_> {
+    /// What a click on it selects.
+    pub fn selection(&self) -> Selection {
+        match &self.kind {
+            LineKind::Agent(a) => Selection::Agent(a.id),
+            LineKind::Window(w) => Selection::Terminal(w.target),
+            LineKind::Shell(s) => Selection::Terminal(s.id),
+        }
+    }
+
+    /// Whether it shows `selected`: an agent's line its agent, a tab's
+    /// line any of its terminals.
+    pub fn shows(&self, selected: Selection) -> bool {
+        match (&self.kind, selected) {
+            (LineKind::Agent(a), Selection::Agent(id)) => a.id == id,
+            (LineKind::Window(w), Selection::Terminal(id)) => w.terminals.contains(&id),
+            (LineKind::Shell(s), Selection::Terminal(id)) => s.id == id,
+            _ => false,
+        }
+    }
+
+    fn agent(&self) -> Option<&AgentRow> {
+        match &self.kind {
+            LineKind::Agent(a) => a.row,
+            _ => None,
+        }
+    }
+}
+
+/// The attention of a group of sessions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// The session whose cause is the most pressing.
+    pub lead: Option<SessionId>,
+    pub needs_you: usize,
+    pub unread: usize,
+}
+
+/// The agent whose cause is the most pressing: one that needs the user,
+/// the longest waiting first, then the newest unread turn, then by ID.
+/// Snoozed agents have none.
+pub fn lead<'a>(agents: impl IntoIterator<Item = &'a AgentRow>) -> Option<&'a AgentRow> {
+    agents
+        .into_iter()
+        .filter(|a| a.needs_attention())
+        .min_by_key(|a| {
+            let cause = a.effective.as_ref().expect("needs attention");
+            let urgent = cause.rank == AttentionRank::NeedsYou;
+            // Oldest urgent first, then newest unread.
+            let age = if urgent {
+                cause.cause_ms
+            } else {
+                -cause.cause_ms
+            };
+            (!urgent, age, a.id)
+        })
+}
+
+fn summary<'a>(agents: impl IntoIterator<Item = &'a AgentRow> + Clone) -> Summary {
+    let mut seen = HashSet::new();
+    let mut s = Summary {
+        lead: lead(agents.clone()).map(|a| a.id),
+        ..Summary::default()
+    };
+    for a in agents {
+        if !a.needs_attention() || !seen.insert(a.id) {
+            continue;
+        }
+        match a.effective.as_ref().map(|e| e.rank) {
+            Some(AttentionRank::NeedsYou) => s.needs_you += 1,
+            Some(AttentionRank::FinishedUnread) => s.unread += 1,
+            None => {}
+        }
+    }
+    s
+}
+
+/// Whether a session in no tab keeps a line: while it runs, and once it
+/// ended while it has attention, holds a draft or queued prompts.
+fn retained(a: &AgentRow) -> bool {
+    is_live(&a.status) || a.effective.is_some() || a.draft || a.queued > 0
+}
+
+/// Where a resource in no listed worktree goes.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Bucket {
+    Worktree(WorktreeRef),
+    Elsewhere(ProjectId),
+    Other,
+}
+
+struct Join<'a> {
+    agents: HashMap<SessionId, &'a AgentRow>,
+    shells: HashMap<TerminalId, &'a ShellRow>,
+    model: &'a SidebarModel,
+}
+
+impl<'a> Join<'a> {
+    /// A tab's lines: one per agent pane, else one for its terminals.
+    fn window(&self, window: &Window, out: &mut Vec<Line<'a>>) {
+        let leaves = window.root.leaves();
+        let agents: Vec<SessionId> = leaves
+            .iter()
+            .filter_map(|(_, b)| match b {
+                Binding::Agent { session } => Some(*session),
+                Binding::Terminal { .. } => None,
+            })
+            .collect();
+        if !agents.is_empty() {
+            out.extend(agents.into_iter().map(|id| {
+                line(LineKind::Agent(AgentLine {
+                    id,
+                    row: self.agents.get(&id).copied(),
+                    detached: false,
+                }))
+            }));
+            return;
+        }
+        let terminals: Vec<TerminalId> = leaves
+            .iter()
+            .filter_map(|(_, b)| match b {
+                Binding::Terminal { terminal } => Some(*terminal),
+                Binding::Agent { .. } => None,
+            })
+            .collect();
+        let target = match window.root.binding(window.selected) {
+            Some(Binding::Terminal { terminal }) => *terminal,
+            _ => terminals[0],
+        };
+        out.push(line(LineKind::Window(WindowLine {
+            id: window.id,
+            name: workspace::tab_name(window, self.model),
+            target,
+            shells: terminals
+                .iter()
+                .filter_map(|t| self.shells.get(t).copied())
+                .collect(),
+            terminals,
+        })));
+    }
+
+    fn layout(&self, layout: Option<&WorktreeLayout>, out: &mut Vec<Line<'a>>) {
+        for window in layout.into_iter().flat_map(|l| &l.windows) {
+            self.window(window, out);
+        }
+    }
+}
+
+fn line(kind: LineKind<'_>) -> Line<'_> {
+    Line {
+        shortcut: None,
+        kind,
+    }
+}
+
+impl<'a> FocusModel<'a> {
+    /// Joins the `Index`'s model with the `Workspace`, if it is in yet:
+    /// without it, every resource is listed where the `Index` puts it,
+    /// none marked as in no tab.
+    pub fn build(model: &'a SidebarModel, view: Option<&'a WorkspaceView>) -> Self {
+        let join = Join {
+            agents: model
+                .agents()
+                .chain(&model.ended)
+                .map(|a| (a.id, a))
+                .collect(),
+            shells: model.shells().map(|s| (s.id, s)).collect(),
+            model,
+        };
+        let layouts = view.map(|v| &v.layouts);
+        let mut bound_agents = HashSet::new();
+        let mut bound_terminals = HashSet::new();
+        for layout in layouts.into_iter().flat_map(|l| l.values()) {
+            for binding in layout.bindings() {
+                match binding {
+                    Binding::Agent { session } => bound_agents.insert(*session),
+                    Binding::Terminal { terminal } => bound_terminals.insert(*terminal),
+                };
+            }
+        }
+        let bucket_of =
+            |worktree: Option<&WorktreeRef>, project: Option<&ProjectId>| match (worktree, project)
+            {
+                (Some(w), _) => Bucket::Worktree(w.clone()),
+                (None, Some(p)) if model.projects.iter().any(|g| g.id == *p) => {
+                    Bucket::Elsewhere(p.clone())
+                }
+                _ => Bucket::Other,
+            };
+        let listed = |w: &WorktreeRef| {
+            model
+                .projects
+                .iter()
+                .any(|p| p.id == w.project && p.worktrees.iter().any(|g| g.path == w.path))
+        };
+
+        // What no tab shows, by where it goes, in order.
+        let mut unbound: HashMap<Bucket, Vec<Line<'a>>> = HashMap::new();
+        // Tabs of worktrees no longer listed keep their lines.
+        let mut orphans: Vec<&WorktreeLayout> = layouts
+            .into_iter()
+            .flat_map(|l| l.values())
+            .filter(|l| !listed(&l.worktree))
+            .collect();
+        orphans.sort_by_key(|l| (&l.worktree.path, &l.worktree.project));
+        for layout in orphans {
+            let project = &layout.worktree.project;
+            let bucket = bucket_of(None, Some(project));
+            join.layout(Some(layout), unbound.entry(bucket).or_default());
+        }
+        for shell in model.shells() {
+            if bound_terminals.contains(&shell.id) {
+                continue;
+            }
+            let w = listed(&shell.worktree).then_some(&shell.worktree);
+            let bucket = bucket_of(w, Some(&shell.worktree.project));
+            unbound
+                .entry(bucket)
+                .or_default()
+                .push(line(LineKind::Shell(shell)));
+        }
+        let mut detached: Vec<&AgentRow> = join
+            .agents
+            .values()
+            .copied()
+            .filter(|a| !bound_agents.contains(&a.id) && retained(a))
+            .collect();
+        detached.sort_by_key(|a| (a.created_ms, a.id));
+        for a in detached {
+            let bucket = bucket_of(a.worktree.as_ref(), a.project.as_ref());
+            unbound
+                .entry(bucket)
+                .or_default()
+                .push(line(LineKind::Agent(AgentLine {
+                    id: a.id,
+                    row: Some(a),
+                    detached: view.is_some(),
+                })));
+        }
+
+        let projects = model
+            .projects
+            .iter()
+            .map(|group| {
+                let cards: Vec<Card> = group
+                    .worktrees
+                    .iter()
+                    .map(|w| {
+                        let worktree = WorktreeRef {
+                            project: group.id.clone(),
+                            path: w.path.clone(),
+                        };
+                        let mut lines = Vec::new();
+                        join.layout(layouts.and_then(|l| l.get(&worktree)), &mut lines);
+                        lines.extend(
+                            unbound
+                                .remove(&Bucket::Worktree(worktree.clone()))
+                                .unwrap_or_default(),
+                        );
+                        Card {
+                            time: card_time(&lines),
+                            worktree,
+                            group: w,
+                            lines,
+                        }
+                    })
+                    .collect();
+                let elsewhere = unbound
+                    .remove(&Bucket::Elsewhere(group.id.clone()))
+                    .unwrap_or_default();
+                let attention = summary(
+                    cards
+                        .iter()
+                        .flat_map(|c| &c.lines)
+                        .chain(&elsewhere)
+                        .filter_map(Line::agent),
+                );
+                FocusProject {
+                    group,
+                    cards,
+                    elsewhere,
+                    attention,
+                }
+            })
+            .collect();
+        let needs_you = summary(join.agents.values().copied()).needs_you;
+        let mut focus = Self {
+            projects,
+            other: unbound.remove(&Bucket::Other).unwrap_or_default(),
+            needs_you,
+        };
+        for (n, line) in focus.lines_mut().enumerate().take(SHORTCUTS) {
+            line.shortcut = Some(n + 1);
+        }
+        focus
+    }
+
+    fn lines_mut(&mut self) -> impl Iterator<Item = &mut Line<'a>> {
+        self.projects
+            .iter_mut()
+            .flat_map(|p| {
+                p.cards
+                    .iter_mut()
+                    .flat_map(|c| c.lines.iter_mut())
+                    .chain(p.elsewhere.iter_mut())
+            })
+            .chain(self.other.iter_mut())
+    }
+
+    /// Every line, in order.
+    #[cfg(test)]
+    pub fn lines(&self) -> impl Iterator<Item = &Line<'a>> {
+        self.projects
+            .iter()
+            .flat_map(|p| p.cards.iter().flat_map(|c| &c.lines).chain(&p.elsewhere))
+            .chain(&self.other)
+    }
+}
+
+/// A card's time: when the cause of its lead agent arose, else when one
+/// of its agents or terminals was last active.
+fn card_time(lines: &[Line]) -> Option<CardTime> {
+    let agents = || lines.iter().filter_map(Line::agent);
+    if let Some(cause) = lead(agents()).and_then(|a| a.effective.as_ref()) {
+        return Some(CardTime {
+            ms: cause.cause_ms,
+            tone: match cause.rank {
+                AttentionRank::NeedsYou => Tone::NeedsYou,
+                AttentionRank::FinishedUnread => Tone::Unread,
+            },
+        });
+    }
+    let ms = lines
+        .iter()
+        .map(|l| match &l.kind {
+            LineKind::Agent(a) => a.row.map_or(0, |r| r.last_activity_ms),
+            LineKind::Window(w) => w.last_activity_ms(),
+            LineKind::Shell(s) => s.last_activity_ms,
+        })
+        .max()
+        .filter(|ms| *ms > 0)?;
+    let working = agents().any(|a| a.status == SessionStatus::Working {});
+    Some(CardTime {
+        ms,
+        tone: if working { Tone::Working } else { Tone::Quiet },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use chasm_model::{PaneId, RunSeq};
+    use chasm_protocol::layout::{Axis, LayoutRev, Node, Ratio};
+    use chasm_protocol::{
+        AttentionReason, Disposition, EffectiveAttention, ProjectRow, Row, SessionSummary,
+        SnoozeUntil, TerminalKind, TerminalRow, WorktreeRow,
+    };
+
+    use super::*;
+
+    fn ulid<T: std::str::FromStr>(n: u16) -> T
+    where
+        T::Err: std::fmt::Debug,
+    {
+        format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
+    }
+
+    fn sid(n: u16) -> SessionId {
+        ulid(n)
+    }
+
+    fn tid(n: u16) -> TerminalId {
+        ulid(500 + n)
+    }
+
+    fn wt(path: &str) -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: path.into(),
+        }
+    }
+
+    fn project() -> Vec<Row> {
+        vec![
+            Row::Project(ProjectRow {
+                id: ProjectId("p".into()),
+                name: "acme".into(),
+                root: "/a".into(),
+                common_git_dir: "/a/.git".into(),
+            }),
+            worktree("/a", Some("main"), true),
+            worktree("/b", Some("feat"), false),
+        ]
+    }
+
+    fn worktree(path: &str, branch: Option<&str>, main: bool) -> Row {
+        Row::Worktree(WorktreeRow {
+            project: ProjectId("p".into()),
+            path: path.into(),
+            branch: branch.map(Into::into),
+            head: None,
+            main,
+            locked: false,
+            prunable: false,
+            diff: None,
+        })
+    }
+
+    fn summary(n: u16, cwd: &str, status: SessionStatus) -> SessionSummary {
+        SessionSummary {
+            id: sid(n),
+            cwd: cwd.into(),
+            project: Some(ProjectId("p".into())),
+            title: Some(format!("agent {n}")),
+            status,
+            attention: None,
+            effective_attention: None,
+            disposition: None,
+            unseen: false,
+            draft_preview: None,
+            queued: 0,
+            open_request: None,
+            stop: None,
+            created_ms: 100 - i64::from(n),
+            last_activity_ms: 1000 + i64::from(n),
+        }
+    }
+
+    fn session(n: u16, cwd: &str, status: SessionStatus) -> Row {
+        Row::Session(summary(n, cwd, status))
+    }
+
+    fn cause(reason: AttentionReason, ms: i64) -> Option<EffectiveAttention> {
+        Some(EffectiveAttention {
+            rank: reason.rank(),
+            reason,
+            cause_id: format!("c{ms}"),
+            cause_ms: ms,
+        })
+    }
+
+    fn approval(ms: i64) -> Option<EffectiveAttention> {
+        cause(
+            AttentionReason::Approval {
+                tool: "Bash".into(),
+            },
+            ms,
+        )
+    }
+
+    fn done(ms: i64) -> Option<EffectiveAttention> {
+        cause(AttentionReason::TurnCompleted {}, ms)
+    }
+
+    fn terminal(n: u16, path: &str) -> Row {
+        Row::Terminal(TerminalRow {
+            id: tid(n),
+            worktree: wt(path),
+            kind: TerminalKind::Shell,
+            run: RunSeq(1),
+            lifecycle: TerminalLifecycle::Running {},
+            title: None,
+            cwd: None,
+            foreground: Some("zsh".into()),
+            created_ms: i64::from(n),
+            last_activity_ms: 5000 + i64::from(n),
+            bell_seq: 0,
+            last_command: None,
+            command: None,
+        })
+    }
+
+    fn agent(n: u16) -> Binding {
+        Binding::Agent { session: sid(n) }
+    }
+
+    fn term(n: u16) -> Binding {
+        Binding::Terminal { terminal: tid(n) }
+    }
+
+    /// A window of `leaves` split in turn; the last leaf is selected.
+    fn window(id: u16, leaves: &[Binding]) -> Window {
+        let pane = |i: usize| -> PaneId { ulid(300 + id * 10 + i as u16) };
+        let (first, rest) = leaves.split_first().unwrap();
+        let root =
+            rest.iter()
+                .enumerate()
+                .fold(Node::leaf(pane(0), first.clone()), |node, (i, b)| {
+                    Node::Split {
+                        divider: ulid(400 + id * 10 + i as u16),
+                        axis: Axis::LeftRight,
+                        ratio: Ratio::HALF,
+                        first: Box::new(node),
+                        second: Box::new(Node::leaf(pane(i + 1), b.clone())),
+                    }
+                });
+        Window {
+            id: ulid(200 + id),
+            name: None,
+            root,
+            selected: pane(leaves.len() - 1),
+            zoomed: false,
+        }
+    }
+
+    fn view(layouts: Vec<(&str, Vec<Window>)>) -> WorkspaceView {
+        WorkspaceView {
+            ui_state: None,
+            layouts: layouts
+                .into_iter()
+                .map(|(path, windows)| {
+                    let mut l = WorktreeLayout::new(wt(path), LayoutRev(1));
+                    l.active = windows.first().map(|w| w.id);
+                    l.windows = windows;
+                    (l.worktree.clone(), l)
+                })
+                .collect(),
+            selection: None,
+        }
+    }
+
+    fn model(rows: &[Row]) -> SidebarModel {
+        SidebarModel::build(rows, |c: &str| PathBuf::from(c))
+    }
+
+    /// A line as its kind and ID.
+    #[derive(Debug, PartialEq)]
+    enum L {
+        A(u16),
+        /// Detached.
+        D(u16),
+        W(Vec<u16>),
+        S(u16),
+    }
+
+    fn ls(lines: &[Line]) -> Vec<L> {
+        let n = |id: &dyn ToString, base: u16| -> u16 {
+            let s = id.to_string();
+            s[s.len() - 3..].parse::<u16>().unwrap() - base
+        };
+        lines
+            .iter()
+            .map(|l| match &l.kind {
+                LineKind::Agent(a) if a.detached => L::D(n(&a.id, 0)),
+                LineKind::Agent(a) => L::A(n(&a.id, 0)),
+                LineKind::Window(w) => L::W(w.terminals.iter().map(|t| n(t, 500)).collect()),
+                LineKind::Shell(s) => L::S(n(&s.id, 500)),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lists_tabs_in_order_then_agents_in_no_tab() {
+        let mut rows = project();
+        rows.extend([
+            session(1, "/a", SessionStatus::Idle {}),
+            session(2, "/a", SessionStatus::Working {}),
+            session(3, "/a/src", SessionStatus::Idle {}),
+            // Created before 3: n counts down.
+            session(4, "/a", SessionStatus::Idle {}),
+            // Its cwd is in /b, its tab in /a.
+            session(5, "/b", SessionStatus::Idle {}),
+            terminal(1, "/a"),
+            terminal(2, "/a"),
+            terminal(3, "/a"),
+            // Not placed yet.
+            terminal(4, "/a"),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![(
+            "/a",
+            vec![
+                window(1, &[agent(2), term(1), agent(1)]),
+                window(2, &[term(2), term(3)]),
+                window(3, &[agent(5)]),
+            ],
+        )]);
+        let f = FocusModel::build(&m, Some(&v));
+        let cards = &f.projects[0].cards;
+        assert_eq!(
+            ls(&cards[0].lines),
+            [
+                L::A(2),
+                L::A(1),
+                L::W(vec![2, 3]),
+                L::A(5),
+                L::S(4),
+                L::D(4),
+                L::D(3)
+            ]
+        );
+        assert!(cards[1].lines.is_empty());
+        // A two-terminal tab is one line, and selects its selected pane.
+        let LineKind::Window(w) = &cards[0].lines[2].kind else {
+            panic!()
+        };
+        assert_eq!(w.target, tid(3));
+        assert_eq!(w.name, "zsh");
+        assert!(cards[0].lines[2].shows(Selection::Terminal(tid(2))));
+        assert_eq!(cards[0].lines[2].selection(), Selection::Terminal(tid(3)));
+        // Numbers follow the lines.
+        let numbers: Vec<_> = f.lines().map(|l| l.shortcut).collect();
+        assert_eq!(numbers, (1..=7).map(Some).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn without_the_workspace_lists_what_the_index_has() {
+        let mut rows = project();
+        rows.extend([session(1, "/b", SessionStatus::Idle {}), terminal(1, "/b")]);
+        let m = model(&rows);
+        let f = FocusModel::build(&m, None);
+        // Not "no window": the Workspace may yet show it.
+        assert_eq!(ls(&f.projects[0].cards[1].lines), [L::S(1), L::A(1)]);
+        // A tab whose rows aren't in yet keeps its shape.
+        let m = model(&project());
+        let v = view(vec![("/b", vec![window(1, &[term(1), agent(1)])])]);
+        let f = FocusModel::build(&m, Some(&v));
+        let lines = &f.projects[0].cards[1].lines;
+        assert_eq!(ls(lines), [L::A(1)]);
+        let LineKind::Agent(a) = &lines[0].kind else {
+            panic!()
+        };
+        assert!(a.row.is_none() && !a.detached);
+    }
+
+    #[test]
+    fn keeps_ended_sessions_shown_or_still_wanted() {
+        let mut rows = project();
+        let ended = |n, f: &dyn Fn(&mut SessionSummary)| {
+            let mut s = summary(n, "/b", SessionStatus::Ended {});
+            f(&mut s);
+            Row::Session(s)
+        };
+        rows.extend([
+            ended(1, &|_| {}),
+            ended(2, &|_| {}),
+            ended(3, &|s| s.effective_attention = done(5)),
+            ended(4, &|s| s.draft_preview = Some("half a thought".into())),
+            ended(5, &|s| s.draft_preview = Some("  ".into())),
+            ended(6, &|s| s.queued = 1),
+            ended(7, &|s| {
+                s.disposition = Some(Disposition::Snoozed {
+                    until: SnoozeUntil::UntilNeeded {},
+                    since_ms: 1,
+                })
+            }),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![("/a", vec![window(1, &[agent(1)])])]);
+        let f = FocusModel::build(&m, Some(&v));
+        let cards = &f.projects[0].cards;
+        // Shown in a tab, it stays wherever its cwd is.
+        assert_eq!(ls(&cards[0].lines), [L::A(1)]);
+        assert_eq!(ls(&cards[1].lines), [L::D(6), L::D(4), L::D(3)]);
+        // A kept session opens in its own worktree.
+        assert_eq!(
+            m.selected_worktree(Some(Selection::Agent(sid(4)))),
+            Some(wt("/b"))
+        );
+    }
+
+    #[test]
+    fn places_what_no_listed_worktree_holds() {
+        let mut rows = project();
+        rows.extend([
+            session(1, "/elsewhere", SessionStatus::Idle {}),
+            terminal(1, "/gone"),
+            Row::Session(SessionSummary {
+                project: None,
+                ..summary(2, "/x", SessionStatus::Idle {})
+            }),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![("/gone", vec![window(1, &[agent(3)])])]);
+        let f = FocusModel::build(&m, Some(&v));
+        assert_eq!(ls(&f.projects[0].elsewhere), [L::A(3), L::S(1), L::D(1)]);
+        assert_eq!(ls(&f.other), [L::D(2)]);
+    }
+
+    #[test]
+    fn aggregates_attention_without_reordering() {
+        let mut rows = project();
+        let with = |n, cwd, status, e: Option<EffectiveAttention>| {
+            Row::Session(SessionSummary {
+                effective_attention: e,
+                ..summary(n, cwd, status)
+            })
+        };
+        rows.extend([
+            with(1, "/a", SessionStatus::Idle {}, done(50)),
+            with(2, "/a", SessionStatus::Blocked {}, approval(30)),
+            with(3, "/a", SessionStatus::Blocked {}, approval(20)),
+            with(4, "/a", SessionStatus::Idle {}, done(60)),
+            // Snoozed: blocked, but nothing to count.
+            Row::Session(SessionSummary {
+                disposition: Some(Disposition::Snoozed {
+                    until: SnoozeUntil::UntilNeeded {},
+                    since_ms: 1,
+                }),
+                ..summary(5, "/b", SessionStatus::Blocked {})
+            }),
+            with(6, "/b", SessionStatus::Working {}, None),
+            with(
+                7,
+                "/b",
+                SessionStatus::Ended {},
+                cause(AttentionReason::RunLost { interrupt: None }, 70),
+            ),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![(
+            "/a",
+            vec![window(1, &[agent(1), agent(2), agent(3), agent(4)])],
+        )]);
+        let f = FocusModel::build(&m, Some(&v));
+        let p = &f.projects[0];
+        assert_eq!(ls(&p.cards[0].lines), [L::A(1), L::A(2), L::A(3), L::A(4)]);
+        // The longest waiting leads, and its cause dates the card.
+        assert_eq!(
+            p.cards[0].time,
+            Some(CardTime {
+                ms: 20,
+                tone: Tone::NeedsYou
+            })
+        );
+        assert_eq!(
+            p.attention,
+            Summary {
+                lead: Some(sid(3)),
+                needs_you: 3,
+                unread: 2
+            }
+        );
+        assert_eq!(f.needs_you, 3);
+        // Of unread turns, the newest leads.
+        let unread = m.agents().filter(|a| [1, 4].map(sid).contains(&a.id));
+        assert_eq!(lead(unread).map(|a| a.id), Some(sid(4)));
+        // With no cause, the latest activity dates it.
+        let rows: Vec<Row> = project()
+            .into_iter()
+            .chain([
+                with(6, "/b", SessionStatus::Working {}, None),
+                terminal(1, "/b"),
+            ])
+            .collect();
+        let m = model(&rows);
+        let f = FocusModel::build(&m, None);
+        assert_eq!(
+            f.projects[0].cards[1].time,
+            Some(CardTime {
+                ms: 5001,
+                tone: Tone::Working
+            })
+        );
+        assert_eq!(f.projects[0].cards[0].time, None);
+    }
+
+    #[test]
+    fn numbers_the_first_nine_lines() {
+        let mut rows = project();
+        rows.extend((1..=11).map(|n| session(n, "/b", SessionStatus::Idle {})));
+        let m = model(&rows);
+        let v = view(vec![]);
+        let f = FocusModel::build(&m, Some(&v));
+        let numbers: Vec<_> = f.lines().map(|l| l.shortcut).collect();
+        assert_eq!(numbers.len(), 11);
+        assert_eq!(numbers[8], Some(9));
+        assert_eq!(numbers[9..], [None, None]);
+        // Oldest first, IDs breaking ties.
+        assert_eq!(ls(&f.projects[0].cards[1].lines)[0], L::D(11));
+    }
+}

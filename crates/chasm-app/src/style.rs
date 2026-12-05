@@ -106,3 +106,12 @@ pub fn chat_markup(syntax: bool) -> chasm_markup_view::MarkupStyle {
     }
     s
 }
+
+/// What waits on the user's answer to a question.
+pub fn ask() -> Rgba {
+    rgb(0xa3adff)
+}
+/// Claude's mark.
+pub fn claude() -> Rgba {
+    rgb(0xd97757)
+}

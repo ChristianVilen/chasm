@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 
 use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
-    Attention, AttentionRank, DaemonPhase, ProjectId, Row, SessionStatus, SessionSummary,
-    TerminalKind, TerminalLifecycle, TerminalRow, WorktreeRef, WorktreeRow,
+    Attention, AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, ProjectId,
+    Row, SessionStatus, SessionSummary, TerminalKind, TerminalLifecycle, TerminalRow, WorktreeRef,
+    WorktreeRow,
 };
 
 use crate::workspace::Selection;
@@ -23,8 +24,8 @@ pub struct SidebarModel {
     /// Popup shells, which the sidebar doesn't list: at most one row per
     /// worktree, its live one, else its last.
     pub popups: Vec<ShellRow>,
-    /// Ended sessions, which the sidebar doesn't list but a pane may
-    /// still show.
+    /// Ended sessions, oldest first: not grouped, as the cards keep only
+    /// some of them.
     pub ended: Vec<AgentRow>,
     pub daemon: Option<DaemonPhase>,
 }
@@ -48,7 +49,10 @@ pub struct WorktreeGroup {
     pub path: String,
     /// The branch, or the directory name for a detached HEAD.
     pub label: String,
+    /// Its HEAD is detached.
+    pub detached: bool,
     pub main: bool,
+    pub diff: Option<DiffStat>,
     pub agents: Vec<AgentRow>,
     /// The shells created in it, wherever they `cd` to.
     pub shells: Vec<ShellRow>,
@@ -69,7 +73,7 @@ pub struct ShellRow {
     pub foreground: Option<String>,
     pub last_activity_ms: i64,
     pub bell_seq: u64,
-    created_ms: i64,
+    pub created_ms: i64,
 }
 
 impl ShellRow {
@@ -118,7 +122,19 @@ pub struct AgentRow {
     pub unseen: bool,
     /// It can't go on without the user.
     pub needs_you: bool,
-    created_ms: i64,
+    /// What it needs from the user, if anything; `None` while snoozed.
+    pub effective: Option<EffectiveAttention>,
+    pub disposition: Option<Disposition>,
+    /// It holds an unsent draft.
+    pub draft: bool,
+    pub queued: u32,
+    /// Its project, if registered.
+    pub project: Option<ProjectId>,
+    /// The listed worktree its cwd is in, the innermost; `None` outside
+    /// every listed worktree.
+    pub worktree: Option<WorktreeRef>,
+    pub created_ms: i64,
+    pub last_activity_ms: i64,
 }
 
 /// Whether the session has an agent to show: every status but `Ended`.
@@ -145,8 +161,24 @@ impl AgentRow {
                 .effective_attention
                 .as_ref()
                 .is_some_and(|a| a.rank == AttentionRank::NeedsYou),
+            effective: s.effective_attention.clone(),
+            disposition: s.disposition.clone(),
+            draft: s
+                .draft_preview
+                .as_deref()
+                .is_some_and(|d| !d.trim().is_empty()),
+            queued: s.queued,
+            project: None,
+            worktree: None,
             created_ms: s.created_ms,
+            last_activity_ms: s.last_activity_ms,
         }
+    }
+
+    /// Whether its session waits on the user, in the Index's word, and
+    /// isn't set aside.
+    pub fn needs_attention(&self) -> bool {
+        self.disposition.is_none() && self.effective.is_some()
     }
 }
 
@@ -175,7 +207,6 @@ impl SidebarModel {
         let mut projects = BTreeMap::new();
         let mut worktrees: Vec<&WorktreeRow> = Vec::new();
         let mut sessions: Vec<&SessionSummary> = Vec::new();
-        let mut ended = Vec::new();
         let mut terminals: Vec<&TerminalRow> = Vec::new();
         let mut popups: Vec<&TerminalRow> = Vec::new();
         let mut daemon = None;
@@ -195,8 +226,7 @@ impl SidebarModel {
                     );
                 }
                 Row::Worktree(w) => worktrees.push(w),
-                Row::Session(s) if is_live(&s.status) => sessions.push(s),
-                Row::Session(s) => ended.push(AgentRow::new(s)),
+                Row::Session(s) => sessions.push(s),
                 Row::Terminal(t) if t.kind == TerminalKind::Shell => terminals.push(t),
                 Row::Terminal(t) if t.kind == TerminalKind::Popup => popups.push(t),
                 Row::Daemon(d) => daemon = Some(d.phase.clone()),
@@ -208,7 +238,9 @@ impl SidebarModel {
                 project.worktrees.push(WorktreeGroup {
                     path: w.path.clone(),
                     label: w.branch.clone().unwrap_or_else(|| basename(&w.path)),
+                    detached: w.branch.is_none(),
                     main: w.main,
+                    diff: w.diff,
                     agents: Vec::new(),
                     shells: Vec::new(),
                 });
@@ -216,12 +248,18 @@ impl SidebarModel {
         }
         sessions.sort_by_key(|s| (s.created_ms, s.id));
         let mut other = Vec::new();
+        let mut ended = Vec::new();
         for s in sessions {
-            let row = AgentRow::new(s);
+            let mut row = AgentRow::new(s);
             let Some(project) = s.project.as_ref().and_then(|p| projects.get_mut(p)) else {
-                other.push(row);
+                if is_live(&s.status) {
+                    other.push(row);
+                } else {
+                    ended.push(row);
+                }
                 continue;
             };
+            row.project = Some(project.id.clone());
             let cwd = canonical(&s.cwd);
             // The innermost worktree holding the cwd, by whole components.
             let worktree = project
@@ -229,7 +267,12 @@ impl SidebarModel {
                 .iter_mut()
                 .filter(|w| cwd.starts_with(&w.path) || Path::new(&s.cwd).starts_with(&w.path))
                 .max_by_key(|w| w.path.len());
+            row.worktree = worktree.as_ref().map(|w| WorktreeRef {
+                project: project.id.clone(),
+                path: w.path.clone(),
+            });
             match worktree {
+                _ if !is_live(&s.status) => ended.push(row),
                 Some(w) => w.agents.push(row),
                 None => project.loose.push(row),
             }
@@ -325,14 +368,17 @@ impl SidebarModel {
 
     /// The worktree the selection works in, as a popup shell needs one: a
     /// shell's own, fixed when it was created, or the listed worktree an
-    /// agent is grouped under. None for an agent outside every listed
-    /// worktree.
+    /// agent's cwd is in, ended or not. None for an agent outside every
+    /// listed worktree.
     pub fn selected_worktree(&self, selected: Option<Selection>) -> Option<WorktreeRef> {
         let selected = selected?;
+        if let Selection::Agent(id) = selected {
+            return self.agent(id)?.worktree.clone();
+        }
         self.projects.iter().find_map(|p| {
             let w = p.worktrees.iter().find(|w| match selected {
                 Selection::Terminal(id) => w.shells.iter().any(|s| s.id == id),
-                Selection::Agent(id) => w.agents.iter().any(|a| a.id == id),
+                Selection::Agent(_) => false,
             })?;
             Some(WorktreeRef {
                 project: p.id.clone(),
@@ -370,29 +416,17 @@ impl SidebarModel {
                 cwd: shell.worktree.path.clone(),
             });
         }
-        if let Some(id) = selected.and_then(Selection::agent) {
-            for p in &self.projects {
-                for w in &p.worktrees {
-                    if w.agents.iter().any(|a| a.id == id) {
-                        return Some(Target {
-                            project: Some(p.id.clone()),
-                            cwd: w.path.clone(),
-                        });
-                    }
-                }
-                if let Some(a) = p.loose.iter().find(|a| a.id == id) {
-                    return Some(Target {
-                        project: Some(p.id.clone()),
-                        cwd: a.cwd.clone(),
-                    });
-                }
-            }
-            if let Some(a) = self.other.iter().find(|a| a.id == id) {
-                return Some(Target {
-                    project: None,
-                    cwd: a.cwd.clone(),
-                });
-            }
+        if let Some(a) = selected
+            .and_then(Selection::agent)
+            .and_then(|id| self.agent(id))
+        {
+            return Some(Target {
+                project: a.project.clone(),
+                cwd: a
+                    .worktree
+                    .as_ref()
+                    .map_or_else(|| a.cwd.clone(), |w| w.path.clone()),
+            });
         }
         let p = self.projects.first()?;
         Some(Target {
@@ -414,14 +448,8 @@ impl SidebarModel {
             .and_then(|s| self.projects.iter().find(|p| p.id == s.worktree.project));
         shell_project
             .or_else(|| {
-                selected.and_then(Selection::agent).and_then(|id| {
-                    self.projects.iter().find(|p| {
-                        p.loose.iter().any(|a| a.id == id)
-                            || p.worktrees
-                                .iter()
-                                .any(|w| w.agents.iter().any(|a| a.id == id))
-                    })
-                })
+                let project = self.agent(selected?.agent()?)?.project.as_ref()?;
+                self.projects.iter().find(|p| p.id == *project)
             })
             .or(self.projects.first())
     }
@@ -620,6 +648,7 @@ mod tests {
             session(1, "/a-wt/fix/src", Some("p1"), SessionStatus::Idle {}),
             session(2, "/elsewhere", None, SessionStatus::Idle {}),
             session(3, "/b/sub", Some("p2"), SessionStatus::Idle {}),
+            session(4, "/b/old", Some("p2"), SessionStatus::Ended {}),
         ];
         let model = SidebarModel::build(rows.iter(), |c| PathBuf::from(c));
         let target = |s| model.new_agent_target(s).unwrap();
@@ -633,6 +662,12 @@ mod tests {
         // Outside any worktree of its project, its own directory.
         assert_eq!(target(Some(Agent(id(3)))).cwd, "/b/sub");
         assert_eq!(target(None).cwd, "/a");
+        // An ended session still places it.
+        assert_eq!(target(Some(Agent(id(4)))).cwd, "/b/old");
+        assert_eq!(
+            model.new_worktree_project(Some(Agent(id(4)))).unwrap().name,
+            "beta"
+        );
         assert_eq!(
             model.new_worktree_project(Some(Agent(id(3)))).unwrap().name,
             "beta"

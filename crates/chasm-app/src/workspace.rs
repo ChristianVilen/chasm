@@ -136,16 +136,20 @@ pub fn tabs(
                 .filter_map(|(_, b)| Selection::from(*b).agent())
                 .filter_map(|id| model.agent(id))
                 .collect();
-            let urgency = |a: &&crate::sidebar::model::AgentRow| -> u8 {
-                use chasm_protocol::SessionStatus::*;
-                match (&a.status, a.needs_you) {
-                    (_, true) | (Blocked {}, _) => 0,
-                    (Failed { .. }, _) => 1,
-                    (Working {}, _) => 2,
-                    _ => 3,
-                }
-            };
-            let lead = agents.iter().copied().min_by_key(urgency);
+            // The agent that needs the user most, else the busiest: an
+            // unread finish doesn't hide a sibling's work.
+            let lead = crate::sidebar::focus::lead(agents.iter().copied())
+                .filter(|a| a.needs_you)
+                .or_else(|| {
+                    agents.iter().copied().min_by_key(|a| {
+                        use chasm_protocol::SessionStatus::*;
+                        match a.status {
+                            Failed { .. } => 0,
+                            Working {} => 1,
+                            _ => 2,
+                        }
+                    })
+                });
             let mark = leaves
                 .iter()
                 .filter_map(|(_, b)| Selection::from(*b).terminal())
@@ -162,9 +166,7 @@ pub fn tabs(
                 name: tab_name(window, model),
                 renamed: window.name.is_some(),
                 active: layout.active == Some(window.id),
-                needs_you: agents
-                    .iter()
-                    .any(|a| a.needs_you || a.status == chasm_protocol::SessionStatus::Blocked {}),
+                needs_you: lead.is_some_and(|a| a.needs_attention() && a.needs_you),
                 agent: lead.map(|a| a.status.clone()),
                 mark,
                 panes: leaves.iter().map(|(p, _)| *p).collect(),

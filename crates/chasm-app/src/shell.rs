@@ -1816,7 +1816,12 @@ impl Render for Shell {
             can_act: self.hub.read(cx).state().can_act(),
             mark: &|id| self.mark(id),
         };
-        let sidebar = sidebar::render(&self.model, &props, move |event, _, cx| {
+        let view = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), _)) => Some(view),
+            _ => None,
+        };
+        let focus = sidebar::focus::FocusModel::build(&self.model, view);
+        let sidebar = sidebar::render(&focus, &props, move |event, _, cx| {
             let _ = this.update(cx, |this, cx| this.sidebar_event(event, cx));
         });
         div()

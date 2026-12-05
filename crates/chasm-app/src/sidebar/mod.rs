@@ -1,21 +1,26 @@
-//! The minimal sidebar: projects, their worktrees, and a row per live
-//! agent with its status and per shell with what it runs.
+//! The Focus sidebar: a card per worktree of each project, with a line
+//! per agent and per tab of terminals, in the order of its tab strip.
 
+pub mod focus;
 pub mod model;
 
+use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind, Tone};
 use chasm_model::TerminalId;
-use chasm_protocol::{ProjectId, SessionStatus, TerminalLifecycle, WorktreeRef};
+use chasm_protocol::{
+    AttentionRank, AttentionReason, SessionStatus, TerminalLifecycle, WorktreeRef,
+};
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, Rgba, SharedString, Stateful, Window, div,
     prelude::*, px,
 };
+use model::AgentRow;
 pub use model::SidebarModel;
-use model::{AgentRow, ProjectGroup, ShellRow, WorktreeGroup};
 
+use crate::icons::{Icon, icon};
 use crate::style;
 use crate::workspace::Selection;
 
-pub const WIDTH: f32 = 290.;
+pub const WIDTH: f32 = 320.;
 
 /// What a click in the sidebar asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +59,7 @@ type OnEvent = std::rc::Rc<dyn Fn(SidebarEvent, &mut Window, &mut App)>;
 struct Ctx<'a> {
     props: &'a Props<'a>,
     on_event: OnEvent,
+    now_ms: i64,
 }
 
 /// The label and color of a session's status.
@@ -68,15 +74,16 @@ pub fn status_tag(status: &SessionStatus) -> (&'static str, Rgba) {
     }
 }
 
-/// The sidebar.
+/// The sidebar: a heading per project over a card per worktree.
 pub fn render(
-    model: &SidebarModel,
+    focus: &FocusModel,
     props: &Props,
     on_event: impl Fn(SidebarEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let cx = Ctx {
         props,
         on_event: std::rc::Rc::new(on_event),
+        now_ms: now_ms(),
     };
     let mut list = div()
         .id("sidebar-list")
@@ -85,22 +92,23 @@ pub fn render(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_2();
-    for project in &model.projects {
-        list = list.child(project_card(project, &cx));
+        .px(px(8.))
+        .pb(px(10.));
+    for project in &focus.projects {
+        list = list.child(project_heading(project)).child(
+            project_body()
+                .children(project.cards.iter().map(|c| card(c, &cx)))
+                .when(!project.elsewhere.is_empty(), |b| {
+                    b.child(loose_card("elsewhere", &project.elsewhere, &cx))
+                }),
+        );
     }
-    if !model.other.is_empty() || !model.other_shells.is_empty() {
-        let mut card = card().child(header("Other", None));
-        for agent in &model.other {
-            card = card.child(agent_row(agent, &cx));
-        }
-        for shell in &model.other_shells {
-            card = card.child(shell_row(shell, &cx));
-        }
-        list = list.child(card);
+    if !focus.other.is_empty() {
+        list = list
+            .child(heading("Other", None))
+            .child(project_body().child(loose_card("outside projects", &focus.other, &cx)));
     }
-    if model.projects.is_empty() && model.other.is_empty() && model.other_shells.is_empty() {
+    if focus.projects.is_empty() && focus.other.is_empty() {
         let text = if props.loaded {
             "No projects yet. Add one with `chasm ctl project add <path>`."
         } else {
@@ -114,6 +122,19 @@ pub fn render(
                 .child(text),
         );
     }
+    let needs_you = (focus.needs_you > 0).then(|| {
+        let n = focus.needs_you;
+        div()
+            .ml_auto()
+            .flex_none()
+            .text_size(px(11.5))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(style::wait())
+            .child(SharedString::from(format!(
+                "{n} need{} you",
+                if n == 1 { "s" } else { "" }
+            )))
+    });
     div()
         .id("sidebar")
         .w(px(WIDTH))
@@ -121,7 +142,7 @@ pub fn render(
         .h_full()
         .flex()
         .flex_col()
-        .bg(style::bg())
+        .bg(style::panel())
         .border_r_1()
         .border_color(style::border())
         .child(
@@ -131,42 +152,50 @@ pub fn render(
                 .px_3()
                 .flex()
                 .items_center()
-                .border_b_1()
-                .border_color(style::border())
                 .text_size(px(12.))
                 .text_color(style::muted())
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Agents"),
+                .child("Agents")
+                .children(needs_you),
         )
         .child(list)
 }
 
-fn card() -> Div {
-    div()
-        // Full height inside the scrolling list.
-        .flex_none()
-        .flex()
-        .flex_col()
-        .rounded(px(8.))
-        .border_1()
-        .border_color(style::border())
-        .bg(style::panel())
-        .overflow_hidden()
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
-fn header(name: &str, path: Option<&str>) -> Div {
+/// How long ago `ms` was, briefly: now, 5m, 3h, 2d.
+pub fn ago(ms: i64, now_ms: i64) -> String {
+    let minutes = (now_ms - ms).max(0) / 60_000;
+    match minutes {
+        0 => "now".to_owned(),
+        m if m < 60 => format!("{m}m"),
+        m if m < 1440 => format!("{}h", m / 60),
+        m => format!("{}d", m / 1440),
+    }
+}
+
+fn heading(name: &str, path: Option<&str>) -> Div {
     div()
+        .flex_none()
         .flex()
         .items_center()
         .gap_2()
-        .px_3()
-        .pt(px(10.))
-        .pb(px(6.))
+        .h(px(32.))
+        .mt(px(4.))
+        .px(px(6.))
         .child(
             div()
                 .flex_none()
-                .text_size(px(13.5))
-                .font_weight(FontWeight::BOLD)
+                .max_w(px(160.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(style::text())
                 .child(SharedString::from(name.to_owned())),
         )
@@ -184,67 +213,546 @@ fn header(name: &str, path: Option<&str>) -> Div {
         }))
 }
 
-fn project_card(project: &ProjectGroup, cx: &Ctx) -> Div {
-    let mut card = card().child(header(&project.name, Some(&project.root)));
-    for worktree in &project.worktrees {
-        card = card.child(worktree_row(&project.id, worktree, cx));
-        for agent in &worktree.agents {
-            card = card.child(agent_row(agent, cx));
-        }
-        for shell in &worktree.shells {
-            card = card.child(shell_row(shell, cx));
-        }
-    }
-    if !project.loose.is_empty() || !project.loose_shells.is_empty() {
-        card = card.child(worktree_label("elsewhere", false, style::faint()));
-        for agent in &project.loose {
-            card = card.child(agent_row(agent, cx));
-        }
-        for shell in &project.loose_shells {
-            card = card.child(shell_row(shell, cx));
-        }
-    }
-    card.child(div().h(px(4.)))
+fn project_heading(project: &FocusProject) -> Div {
+    let n = project.attention.needs_you;
+    heading(&project.group.name, Some(&project.group.root)).children((n > 0).then(|| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(11.5))
+            .text_color(style::wait())
+            .child(icon(Icon::StatusApproval, 11.).text_color(style::wait()))
+            .child(SharedString::from(format!(
+                "{n} need{} you",
+                if n == 1 { "s" } else { "" }
+            )))
+    }))
 }
 
-fn worktree_row(project: &ProjectId, worktree: &WorktreeGroup, cx: &Ctx) -> AnyElement {
-    let target = WorktreeRef {
-        project: project.clone(),
-        path: worktree.path.clone(),
-    };
-    let on_event = cx.on_event.clone();
-    let id = SharedString::from(format!("new-shell-{}", worktree.path));
-    let new_shell = target.clone();
+fn project_body() -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .mt(px(2.))
+        .mb(px(8.))
+        .ml(px(12.))
+        .pl(px(7.))
+        .border_l_1()
+        .border_color(style::border())
+}
+
+/// A tooltip of one line of text.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(style::edge())
+            .bg(style::panel2())
+            .text_size(px(11.5))
+            .font_family(style::MONO)
+            .text_color(style::text2())
+            .child(self.0.clone())
+    }
+}
+
+fn card_frame(on: bool, quiet: bool) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .when(!quiet, |d| d.pt(px(2.)).pb(px(3.)))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if on {
+            style::border()
+        } else {
+            gpui::transparent_black().into()
+        })
+        .when(on, |d| d.bg(style::alpha(style::text(), 0.03)))
+}
+
+fn card(card: &Card, cx: &Ctx) -> Div {
+    let worktree = &card.worktree;
+    let group = card.group;
+    let on = cx.props.worktree == Some(worktree);
+    let quiet = card.lines.is_empty();
     let can_act = cx.props.can_act;
-    // Disabled, it still isn't a click on the row.
-    let button =
-        small_button(id, "+ shell", can_act).on_click(move |_: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            if can_act {
-                on_event(SidebarEvent::NewShell(new_shell.clone()), window, cx)
-            }
-        });
-    let in_view = cx.props.worktree == Some(&target);
-    let on_event = cx.on_event.clone();
-    let color = if in_view {
-        style::text()
-    } else {
-        style::text2()
+    let name_color = match () {
+        _ if on => style::text(),
+        _ if quiet => style::muted(),
+        _ => style::text2(),
     };
-    worktree_label(&worktree.label, worktree.main, color)
-        .id(SharedString::from(format!("worktree-{}", worktree.path)))
-        .mx_1()
-        .pl(px(8.))
-        .pr(px(6.))
+    let diff = group.diff.filter(|d| d.files > 0).map(|d| {
+        let stat = |text: String, color| {
+            div()
+                .flex_none()
+                .text_color(color)
+                .child(SharedString::from(text))
+        };
+        let row = div()
+            .flex_none()
+            .flex()
+            .gap(px(6.))
+            .text_size(px(11.))
+            .font_family(style::MONO);
+        if d.added == 0 && d.deleted == 0 {
+            // Binary or mode changes only.
+            let files = if d.files == 1 { "file" } else { "files" };
+            row.child(stat(format!("{} {files}", d.files), style::muted()))
+        } else {
+            row.child(stat(format!("+{}", d.added), style::run()))
+                .child(stat(format!("−{}", d.deleted), style::fail()))
+        }
+    });
+    let group_name = SharedString::from(format!("wth-{}", group.path));
+    // The hover action takes the time's place, as the prototype's overlay.
+    let time = card.time.map(|t| {
+        div()
+            .id("time")
+            .flex_none()
+            .when(can_act, |d| {
+                d.group_hover(group_name.clone(), |s| s.hidden())
+            })
+            .text_size(px(11.5))
+            .text_color(match t.tone {
+                Tone::NeedsYou => style::wait(),
+                Tone::Working => style::run(),
+                Tone::Unread | Tone::Quiet => style::faint(),
+            })
+            .child(SharedString::from(ago(t.ms, cx.now_ms)))
+    });
+    let tip = SharedString::from(tilde(&group.path));
+    let header_id = SharedString::from(format!("worktree-{}", group.path));
+    let on_select = cx.on_event.clone();
+    let on_new = cx.on_event.clone();
+    let select = worktree.clone();
+    let new_shell = worktree.clone();
+    let add = div()
+        .id(SharedString::from(format!("new-shell-{}", group.path)))
+        .flex_none()
+        .size(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_color(style::muted())
+        .hidden()
+        .when(can_act, |b| {
+            b.group_hover(group_name.clone(), |s| s.flex())
+                .cursor_pointer()
+                .hover(|s| s.bg(style::sel()).text_color(style::text()))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_new(SidebarEvent::NewShell(new_shell.clone()), window, cx)
+                })
+        })
+        .child(icon(Icon::Plus, 12.).text_color(style::muted()));
+    let header = div()
+        .id(header_id)
+        .group(group_name)
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .h(px(24.))
+        .pl(px(7.))
+        .pr(px(4.))
         .rounded(px(6.))
         .cursor_pointer()
-        .when(in_view, |d| d.bg(style::alpha(style::accent(), 0.08)))
-        .hover(|s| s.bg(style::hover()))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         .on_click(move |_: &ClickEvent, window, cx| {
-            on_event(SidebarEvent::SelectWorktree(target.clone()), window, cx)
+            on_select(SidebarEvent::SelectWorktree(select.clone()), window, cx)
         })
-        .child(button)
-        .into_any_element()
+        .child(
+            icon(Icon::Branch, 13.)
+                .text_color(style::alpha(style::faint(), if quiet { 0.7 } else { 1. })),
+        )
+        .child(
+            div()
+                .flex_initial()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.5))
+                .font_family(style::MONO)
+                .text_color(name_color)
+                .hover(|s| s.text_color(style::text()))
+                .child(SharedString::from(if group.detached {
+                    format!("{} (detached)", group.label)
+                } else {
+                    group.label.clone()
+                })),
+        )
+        .children(
+            group
+                .main
+                .then(|| icon(Icon::Home, 11.).text_color(style::faint())),
+        )
+        .children(diff)
+        .child(div().flex_1())
+        .children(time)
+        .child(add);
+    card_frame(on, quiet)
+        .child(header)
+        .children(card.lines.iter().map(|l| line(l, cx)))
+}
+
+/// Lines outside every listed worktree, under `label`.
+fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
+    card_frame(false, false)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .h(px(24.))
+                .pl(px(7.))
+                .text_size(px(11.5))
+                .text_color(style::faint())
+                .child(SharedString::from(label.to_owned())),
+        )
+        .children(lines.iter().map(|l| line(l, cx)))
+}
+
+/// The glyph and color of an agent's state: what it waits on, else what
+/// it does.
+pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
+    let Some(row) = row else {
+        return (Icon::StatusIdle, style::faint());
+    };
+    if let Some(cause) = row.effective.as_ref().filter(|_| row.needs_attention()) {
+        return match cause.reason {
+            AttentionReason::Approval { .. } => (Icon::StatusApproval, style::wait()),
+            AttentionReason::Question {} | AttentionReason::UnsupportedRequest { .. } => {
+                (Icon::StatusAsk, style::ask())
+            }
+            AttentionReason::RateLimited { .. } => (Icon::StatusLimited, style::wait()),
+            AttentionReason::TurnFailed { .. }
+            | AttentionReason::SpawnFailed { .. }
+            | AttentionReason::RunLost { .. } => (Icon::StatusFailed, style::fail()),
+            AttentionReason::TurnCompleted {} => (Icon::StatusDone, style::text()),
+        };
+    }
+    match row.status {
+        SessionStatus::Working {} => (Icon::StatusRunning, style::run()),
+        SessionStatus::Failed { .. } => (Icon::StatusFailed, style::fail()),
+        SessionStatus::Ended {} => (Icon::StatusStopped, style::faint()),
+        SessionStatus::New {} => (Icon::StatusIdle, style::faint()),
+        SessionStatus::Idle {} | SessionStatus::Blocked {} => (Icon::StatusIdle, style::muted()),
+    }
+}
+
+/// What an agent that needs the user waits on, in one line.
+fn detail(row: &AgentRow) -> Option<String> {
+    let cause = row.effective.as_ref().filter(|_| row.needs_attention())?;
+    let request = || {
+        row.open_request
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let text = match &cause.reason {
+        AttentionReason::Approval { tool } => request().unwrap_or_else(|| format!("Run {tool}?")),
+        AttentionReason::Question {} => request().unwrap_or_else(|| "Asks a question".into()),
+        AttentionReason::UnsupportedRequest { subtype } => {
+            request().unwrap_or_else(|| format!("Waits on {subtype}"))
+        }
+        AttentionReason::RateLimited { .. } => "Rate limited".into(),
+        AttentionReason::TurnFailed { message } | AttentionReason::SpawnFailed { message } => {
+            message
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("Failed")
+                .to_owned()
+        }
+        AttentionReason::RunLost { .. } => "The agent stopped unexpectedly".into(),
+        AttentionReason::TurnCompleted {} => return None,
+    };
+    Some(text)
+}
+
+fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .flex_col()
+        .ml(px(8.))
+        .pl(px(6.))
+        .pr(px(8.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(style::sel()))
+        .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+}
+
+fn l1() -> Div {
+    div().flex().items_center().gap(px(8.)).h(px(20.))
+}
+
+fn shortcut(n: Option<usize>, selected: bool) -> Div {
+    div()
+        .flex_none()
+        .w(px(10.))
+        .flex()
+        .justify_end()
+        .text_size(px(11.))
+        .font_family(style::MONO)
+        .text_color(if selected {
+            style::text2()
+        } else {
+            style::muted()
+        })
+        .children(n.map(|n| SharedString::from(n.to_string())))
+}
+
+fn time_label(text: String, color: Rgba) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(11.5))
+        .text_color(color)
+        .child(SharedString::from(text))
+}
+
+fn line(line: &Line, cx: &Ctx) -> AnyElement {
+    let selected = cx.props.selected.is_some_and(|s| line.shows(s));
+    let selection = line.selection();
+    let on_event = cx.on_event.clone();
+    let click = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+        on_event(SidebarEvent::Select(selection), window, cx)
+    };
+    match &line.kind {
+        LineKind::Agent(a) => agent_line(a, line.shortcut, selected, cx).on_click(click),
+        LineKind::Window(w) => {
+            let close = (w.terminals.len() == 1).then_some(w.terminals[0]);
+            let name = w.name.clone();
+            let lifecycle = w.lifecycle().cloned();
+            let mark = w
+                .terminals
+                .iter()
+                .map(|t| (cx.props.mark)(*t))
+                .max_by_key(|m| match m {
+                    Mark::None => 0,
+                    Mark::Activity => 1,
+                    Mark::Bell => 2,
+                })
+                .unwrap_or_default();
+            let id = SharedString::from(format!("window-{}", w.id));
+            terminal_line(
+                id,
+                line.shortcut,
+                selected,
+                name,
+                lifecycle,
+                mark,
+                w.terminals.len(),
+                close,
+                cx,
+            )
+            .on_click(click)
+        }
+        LineKind::Shell(s) => {
+            let id = SharedString::from(format!("shell-{}", s.id));
+            let mark = (cx.props.mark)(s.id);
+            terminal_line(
+                id,
+                line.shortcut,
+                selected,
+                s.name().to_owned(),
+                Some(s.lifecycle.clone()),
+                mark,
+                1,
+                Some(s.id),
+                cx,
+            )
+            .on_click(click)
+        }
+    }
+    .into_any_element()
+}
+
+fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stateful<Div> {
+    let row = a.row;
+    let (glyph, color) = agent_glyph(row);
+    let cause = row.and_then(|r| r.effective.as_ref().filter(|_| r.needs_attention()));
+    let urgent = cause.is_some_and(|c| c.rank == AttentionRank::NeedsYou);
+    let working = row.is_some_and(|r| r.status == SessionStatus::Working {});
+    // Lines that need nothing from the user recede.
+    let recede = cause.is_none() && !selected;
+    let title = row.map_or_else(
+        || format!("Claude {}", model::short_id(a.id)),
+        |r| r.title.clone(),
+    );
+    let time = row.and_then(|r| {
+        let ms = cause.map_or(r.last_activity_ms, |c| c.cause_ms);
+        (ms > 0).then_some(ms)
+    });
+    let time = time.map(|ms| {
+        let color = match () {
+            _ if urgent => style::wait(),
+            _ if working => style::run(),
+            _ => style::faint(),
+        };
+        time_label(ago(ms, cx.now_ms), color)
+    });
+    let detail = row.and_then(detail).map(|text| {
+        div().flex().h(px(16.)).pl(px(48.)).min_w_0().child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.5))
+                .text_color(style::muted())
+                .child(SharedString::from(text)),
+        )
+    });
+    let draft = row
+        .is_some_and(|r| r.draft && !selected)
+        .then(|| icon(Icon::Pencil, 11.).text_color(style::wait()));
+    let no_window = a.detached.then(|| {
+        div()
+            .flex_none()
+            .px(px(5.))
+            .border_1()
+            .border_color(style::border())
+            .rounded(px(4.))
+            .text_size(px(10.5))
+            .text_color(style::faint())
+            .child("No window")
+    });
+    line_frame(SharedString::from(format!("agent-{}", a.id)), selected)
+        .child(
+            l1().child(shortcut(n, selected))
+                .child(icon(glyph, 14.).text_color(color))
+                .child(icon(Icon::Claude, 14.).text_color(style::alpha(
+                    style::claude(),
+                    if selected { 1. } else { 0.6 },
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(13.))
+                        .when(cause.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .text_color(match () {
+                            _ if selected || cause.is_some() => style::text(),
+                            _ if recede => style::muted(),
+                            _ => style::text2(),
+                        })
+                        .child(SharedString::from(title)),
+                )
+                .children(draft)
+                .children(no_window)
+                .children(time),
+        )
+        .children(detail)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn terminal_line(
+    id: SharedString,
+    n: Option<usize>,
+    selected: bool,
+    name: String,
+    lifecycle: Option<TerminalLifecycle>,
+    mark: Mark,
+    panes: usize,
+    close: Option<TerminalId>,
+    cx: &Ctx,
+) -> Stateful<Div> {
+    let live = lifecycle.as_ref().is_none_or(|l| {
+        matches!(
+            l,
+            TerminalLifecycle::Starting {} | TerminalLifecycle::Running {}
+        )
+    });
+    let tag = lifecycle.as_ref().and_then(shell_tag);
+    let flag = match mark {
+        Mark::Bell => Some(
+            icon(Icon::Bell, 11.)
+                .text_color(style::wait())
+                .into_any_element(),
+        ),
+        Mark::Activity => Some(
+            div()
+                .flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .bg(style::muted())
+                .into_any_element(),
+        ),
+        Mark::None => None,
+    };
+    let can_act = cx.props.can_act;
+    let on_close = cx.on_event.clone();
+    let group_name = SharedString::from(format!("ln-{id}"));
+    let close = close.filter(|_| can_act).map(|terminal| {
+        div()
+            .id(SharedString::from(format!("close-{terminal}")))
+            .flex_none()
+            .size(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .hidden()
+            .group_hover(group_name.clone(), |s| s.flex())
+            .hover(|s| s.bg(style::sel()))
+            .on_click(move |_: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                on_close(SidebarEvent::CloseShell(terminal), window, cx)
+            })
+            .child(icon(Icon::X, 11.).text_color(style::muted()))
+    });
+    line_frame(id, selected).group(group_name.clone()).child(
+        l1().child(shortcut(n, selected))
+            .child(icon(Icon::Terminal, 13.).text_color(if live {
+                style::muted()
+            } else {
+                style::faint()
+            }))
+            .child(div().flex_none().w(px(14.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(11.5))
+                    .font_family(style::MONO)
+                    .text_color(match () {
+                        _ if selected || mark == Mark::Bell => style::text(),
+                        _ => style::muted(),
+                    })
+                    .child(SharedString::from(name)),
+            )
+            .children(flag)
+            .children(tag.map(|(tag, color)| {
+                // The close button takes the tag's place on hover.
+                time_label(tag, color).id("tag").when(close.is_some(), |d| {
+                    d.group_hover(group_name.clone(), |s| s.hidden())
+                })
+            }))
+            .children((panes > 1).then(|| time_label(format!("{panes} panes"), style::faint())))
+            .children(close),
+    )
 }
 
 /// A compact text button, dimmed and inert while `enabled` is false.
@@ -270,101 +778,6 @@ pub fn small_button(id: SharedString, label: &'static str, enabled: bool) -> Sta
         .child(label)
 }
 
-fn worktree_label(label: &str, main: bool, color: Rgba) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .h(px(24.))
-        .px_3()
-        .child(
-            div()
-                .flex_none()
-                .w(px(14.))
-                .text_size(px(11.))
-                .text_color(style::faint())
-                .child("⎇"),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(12.))
-                .font_family(style::MONO)
-                .text_color(color)
-                .child(SharedString::from(label.to_owned())),
-        )
-        .children(main.then(|| {
-            div()
-                .flex_none()
-                .px(px(6.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(style::edge())
-                .text_size(px(10.))
-                .text_color(style::muted())
-                .child("main")
-        }))
-}
-
-fn agent_row(agent: &AgentRow, cx: &Ctx) -> AnyElement {
-    let (tag, color) = status_tag(&agent.status);
-    let is_selected = cx.props.selected == Some(Selection::Agent(agent.id));
-    let id = agent.id;
-    let on_event = cx.on_event.clone();
-    let detail = agent
-        .open_request
-        .clone()
-        .filter(|_| matches!(agent.status, SessionStatus::Blocked {}));
-    div()
-        .id(SharedString::from(format!("agent-{id}")))
-        .flex()
-        .items_center()
-        .gap_2()
-        .h(px(30.))
-        .mx_1()
-        .pl(px(28.))
-        .pr_2()
-        .rounded(px(6.))
-        .cursor_pointer()
-        .when(is_selected, |d| d.bg(style::sel()))
-        .when(!is_selected, |d| d.hover(|s| s.bg(style::hover())))
-        .on_click(move |_: &ClickEvent, window, cx| {
-            on_event(SidebarEvent::Select(Selection::Agent(id)), window, cx)
-        })
-        .child(status_dot(color, agent.unseen))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(13.))
-                .text_color(if is_selected {
-                    style::text()
-                } else {
-                    style::text2()
-                })
-                .child(SharedString::from(agent.title.clone())),
-        )
-        .child(
-            div()
-                .flex_none()
-                .max_w(px(110.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(11.5))
-                .text_color(color)
-                .child(SharedString::from(detail.unwrap_or_else(|| tag.to_owned()))),
-        )
-        .into_any_element()
-}
-
 /// The label and color of a shell's lifecycle, or none while it runs.
 pub fn shell_tag(lifecycle: &TerminalLifecycle) -> Option<(String, Rgba)> {
     match lifecycle {
@@ -386,96 +799,6 @@ pub fn shell_tag(lifecycle: &TerminalLifecycle) -> Option<(String, Rgba)> {
     }
 }
 
-fn shell_row(shell: &ShellRow, cx: &Ctx) -> AnyElement {
-    let id = shell.id;
-    let is_selected = cx.props.selected == Some(Selection::Terminal(id));
-    let tag = shell_tag(&shell.lifecycle);
-    let mark = (cx.props.mark)(id);
-    let on_select = cx.on_event.clone();
-    let on_close = cx.on_event.clone();
-    let can_act = cx.props.can_act;
-    let flag = match mark {
-        Mark::Bell => Some(
-            div()
-                .flex_none()
-                .text_size(px(11.))
-                .text_color(style::wait())
-                .child("●"),
-        ),
-        Mark::Activity => Some(
-            div()
-                .flex_none()
-                .size(px(6.))
-                .rounded_full()
-                .bg(style::muted()),
-        ),
-        Mark::None => None,
-    };
-    let close =
-        small_button(SharedString::from(format!("close-{id}")), "×", can_act).when(can_act, |b| {
-            b.on_click(move |_: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_close(SidebarEvent::CloseShell(id), window, cx)
-            })
-        });
-    div()
-        .id(SharedString::from(format!("shell-{id}")))
-        .flex()
-        .items_center()
-        .gap_2()
-        .h(px(30.))
-        .mx_1()
-        .pl(px(26.))
-        .pr_1()
-        .rounded(px(6.))
-        .cursor_pointer()
-        .when(is_selected, |d| d.bg(style::sel()))
-        .when(!is_selected, |d| d.hover(|s| s.bg(style::hover())))
-        .on_click(move |_: &ClickEvent, window, cx| {
-            on_select(SidebarEvent::Select(Selection::Terminal(id)), window, cx)
-        })
-        .child(
-            div()
-                .flex_none()
-                .w(px(16.))
-                .whitespace_nowrap()
-                .text_size(px(11.))
-                .font_family(style::MONO)
-                .text_color(if shell.is_live() {
-                    style::muted()
-                } else {
-                    style::faint()
-                })
-                .child(">_"),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(12.5))
-                .font_family(style::MONO)
-                .text_color(match () {
-                    _ if is_selected => style::text(),
-                    _ if shell.is_live() => style::text2(),
-                    _ => style::muted(),
-                })
-                .child(SharedString::from(shell.name().to_owned())),
-        )
-        .children(flag)
-        .children(tag.map(|(tag, color)| {
-            div()
-                .flex_none()
-                .text_size(px(11.5))
-                .text_color(color)
-                .child(SharedString::from(tag))
-        }))
-        .child(close)
-        .into_any_element()
-}
-
 pub fn status_dot(color: Rgba, ring: bool) -> Div {
     div()
         .flex_none()
@@ -494,5 +817,19 @@ pub fn tilde(path: &str) -> String {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ago_is_brief() {
+        let now = 10 * 86_400_000;
+        let ago = |ms: i64| super::ago(now - ms, now);
+        assert_eq!(ago(59_999), "now");
+        assert_eq!(ago(-5_000), "now");
+        assert_eq!(ago(5 * 60_000), "5m");
+        assert_eq!(ago(3 * 3_600_000 + 1), "3h");
+        assert_eq!(ago(2 * 86_400_000), "2d");
     }
 }

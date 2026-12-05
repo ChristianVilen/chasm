@@ -1,5 +1,6 @@
 mod actions;
 mod chat;
+mod icons;
 mod markdown_demo;
 mod new_worktree;
 mod prefix;
@@ -33,7 +34,7 @@ fn run_shell() -> Result<()> {
     let title: SharedString = format!("Chasm ({})", paths.channel).into();
 
     gpui_platform::application()
-        .with_assets(chasm_ui::assets::Assets)
+        .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
             chasm_ui::theme::init(cx);
             chasm_markup_view::init(cx);
