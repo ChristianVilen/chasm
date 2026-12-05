@@ -923,10 +923,22 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             };
             on_select(event, window, cx)
         })
-        .child(
-            icon(Icon::Branch, style::icon::I13)
-                .text_color(style::alpha(style::faint(), if quiet { 0.7 } else { 1. })),
-        )
+        .child({
+            // The main checkout's house takes the branch's place.
+            let glyph = icon(
+                if group.main { Icon::Home } else { Icon::Branch },
+                style::icon::I13,
+            )
+            .text_color(style::alpha(style::faint(), if quiet { 0.7 } else { 1. }));
+            div()
+                .id("wic")
+                .flex_none()
+                .flex()
+                .when(group.main, |d| {
+                    d.tooltip(|_, cx| cx.new(|_| Tip("Main checkout".into())).into())
+                })
+                .child(glyph)
+        })
         .child(
             div()
                 .flex_initial()
@@ -943,11 +955,6 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 } else {
                     group.label.clone()
                 })),
-        )
-        .children(
-            group
-                .main
-                .then(|| icon(Icon::Home, style::icon::I11).text_color(style::faint())),
         )
         .children(diff)
         .child(div().flex_1())
