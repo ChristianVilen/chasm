@@ -89,6 +89,9 @@ const DEFAULT_SIZE: (u16, u16) = (80, 24);
 const WRITE_BUDGET: usize = 1024 * 1024;
 /// Of [`WRITE_BUDGET`], what only answers to the program's queries may use.
 const REPLY_RESERVE: usize = 64 * 1024;
+/// Most output read and parsed under one lock of the terminal, so a frame
+/// waiting to render it doesn't wait long: about 0.4 ms of parsing.
+const MAX_LOCKED_READ: usize = 64 * 1024;
 /// Most text one input event may carry, as a paste or a key's text.
 const MAX_TEXT: usize = 256 * 1024;
 
@@ -192,6 +195,17 @@ fn open_pty(geometry: Geometry) -> io::Result<(OwnedFd, OwnedFd)> {
             return Err(io::Error::last_os_error());
         }
     }
+    // The reader drains the master until it would block, and the writer
+    // waits for room, both with `poll`. The flag is shared by the
+    // master's duplicates; the slave the child gets stays blocking.
+    // SAFETY: the descriptor is open.
+    let flags = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
+    // SAFETY: the descriptor is open.
+    if flags == -1
+        || unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
     Ok((master, slave))
 }
 
@@ -245,7 +259,7 @@ fn spawn(
 /// closes or the PTY stops taking them.
 fn write_pty(mut pty: File, queue: &WriteQueue) {
     while let Some(bytes) = queue.next() {
-        let written = pty.write_all(&bytes);
+        let written = write_all(&mut pty, &bytes);
         queue.done(bytes.len());
         if let Err(e) = written {
             log!("cannot write to the PTY: {e}");
@@ -253,6 +267,34 @@ fn write_pty(mut pty: File, queue: &WriteQueue) {
             return;
         }
     }
+}
+
+/// Writes all of `bytes` to the nonblocking PTY, waiting for room.
+fn write_all(pty: &mut File, mut bytes: &[u8]) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match pty.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                wait_for(pty, libc::POLLOUT, -1);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Waits up to `timeout_ms` (-1: without limit) for `events` on `fd`.
+/// Returns whether one came.
+fn wait_for(fd: &impl AsRawFd, events: libc::c_short, timeout_ms: libc::c_int) -> bool {
+    let mut poll = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    // SAFETY: `poll` points to one valid pollfd.
+    unsafe { libc::poll(&mut poll, 1, timeout_ms) > 0 }
 }
 
 /// A terminal size in cells, and of a cell in pixels (0 when unknown).
@@ -476,58 +518,41 @@ impl Shim {
         self.read_until_end(pty);
         // A synchronized update the program never ended shows as it is.
         let mut term = self.term();
-        term.core.stop_sync();
-        self.publish(Some(&term), 0, Vec::new());
+        let mut out = Vec::new();
+        term.core.stop_sync(&mut out);
+        self.publish(Some(&term), 0, out);
     }
 
     fn read_until_end(&self, mut pty: File) {
-        let mut buf = vec![0; 64 * 1024];
+        let mut buf = vec![0; MAX_LOCKED_READ];
         let mut next_meta = Instant::now() + META_INTERVAL;
         let mut reported = (0, None::<String>);
+        let mut sync_deadline = None;
         loop {
             if self.stop_reading.load(Ordering::Relaxed) {
                 return;
             }
             let now = Instant::now();
-            let deadline = self
-                .term()
-                .core
-                .sync_deadline()
-                .map_or(next_meta, |d| d.min(next_meta));
+            let deadline = sync_deadline.map_or(next_meta, |d: Instant| d.min(next_meta));
             // Wake at least every 100 ms to notice `stop_reading`.
             let wait = deadline
                 .saturating_duration_since(now)
                 .min(Duration::from_millis(100));
-            let mut poll = libc::pollfd {
-                fd: pty.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let timeout = wait.as_millis().max(1) as libc::c_int;
-            // SAFETY: `poll` points to one valid pollfd.
-            let ready = unsafe { libc::poll(&mut poll, 1, timeout) };
-            if ready > 0 {
-                match pty.read(&mut buf) {
-                    // EIO is how macOS reports a PTY whose slave side is
-                    // closed.
-                    Ok(0) => return,
-                    Err(e) if e.raw_os_error() == Some(libc::EIO) => return,
-                    Ok(n) => self.feed(&buf[..n]),
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(e) => {
-                        log!("cannot read the PTY: {e}");
-                        return;
-                    }
+            if wait_for(&pty, libc::POLLIN, wait.as_millis().max(1) as libc::c_int) {
+                let (ended, deadline) = self.read_batch(&mut pty, &mut buf);
+                sync_deadline = deadline;
+                if ended {
+                    return;
                 }
             }
             let now = Instant::now();
-            let mut term = self.term();
-            if term.core.sync_deadline().is_some_and(|d| d <= now) {
-                term.core.stop_sync();
-                self.publish(Some(&term), 0, Vec::new());
+            if sync_deadline.is_some_and(|d| d <= now) {
+                let mut term = self.term();
+                let mut out = Vec::new();
+                term.core.stop_sync(&mut out);
+                sync_deadline = term.core.sync_deadline();
+                self.publish(Some(&term), 0, out);
             }
-            drop(term);
             if now >= next_meta {
                 next_meta = now + META_INTERVAL;
                 self.report_meta(&mut reported);
@@ -535,11 +560,39 @@ impl Shim {
         }
     }
 
-    fn feed(&self, bytes: &[u8]) {
-        let mut out = Vec::new();
+    /// Reads and parses what the PTY has, up to [`MAX_LOCKED_READ`] bytes
+    /// under one lock of the terminal, and publishes it once. Returns
+    /// whether the PTY ended, and when a synchronized update in progress
+    /// times out.
+    fn read_batch(&self, pty: &mut File, buf: &mut [u8]) -> (bool, Option<Instant>) {
         let mut term = self.term();
-        term.core.feed(bytes, &mut out);
-        self.publish(Some(&term), bytes.len() as u64, out);
+        let mut out = Vec::new();
+        let (mut read, mut ended) = (0, false);
+        while read < MAX_LOCKED_READ {
+            match pty.read(buf) {
+                // EIO is how macOS reports a PTY whose slave side is
+                // closed.
+                Ok(0) => ended = true,
+                Err(e) if e.raw_os_error() == Some(libc::EIO) => ended = true,
+                Ok(n) => {
+                    term.core.feed(&buf[..n], &mut out);
+                    read += n;
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    log!("cannot read the PTY: {e}");
+                    ended = true;
+                }
+            }
+            break;
+        }
+        let deadline = term.core.sync_deadline();
+        if read > 0 || !out.is_empty() {
+            self.publish(Some(&term), read as u64, out);
+        }
+        (ended, deadline)
     }
 
     /// Hands what the terminal produced to the PTY and the clients, and,
@@ -615,9 +668,6 @@ impl Shim {
     /// The current rendering, made at most once per terminal revision.
     fn snapshot(&self) -> Arc<Snapshot> {
         let mut term = self.term();
-        if let Some(frozen) = term.core.frozen() {
-            return frozen;
-        }
         let rev = term.core.rev();
         if let Some(snap) = &term.snapshot
             && snap.rev == rev
@@ -961,7 +1011,8 @@ impl Shim {
         // The program redraws on SIGWINCH, onto the resized grid, and its
         // size queries see the new cell size. The kernel signals only a
         // change, so setting the size the PTY has is harmless.
-        term.core.resize(geometry.cols, geometry.rows);
+        let mut out = Vec::new();
+        term.core.resize(geometry.cols, geometry.rows, &mut out);
         term.core
             .set_cell_size(geometry.cell_width, geometry.cell_height);
         // SAFETY: the master is open and the winsize is valid.
@@ -975,7 +1026,7 @@ impl Shim {
         {
             log!("cannot resize the PTY: {}", io::Error::last_os_error());
         }
-        self.publish(Some(term), 0, Vec::new());
+        self.publish(Some(term), 0, out);
     }
 
     /// After the child is reaped: lets the reader finish the output, writes

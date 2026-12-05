@@ -239,7 +239,6 @@ impl Snapshot {
     /// and rows with links, are rendered again; a row that only moved
     /// keeps its rendering.
     pub fn of(core: &mut Core) -> Self {
-        core.note_rendered();
         let (rev, history_start, history_gen) =
             (core.rev(), core.history_start(), core.history_gen());
         let history_len = core.primary_grid().history_size() as u64;
@@ -1169,7 +1168,7 @@ mod tests {
     fn apply(core: &mut Core, op: &Op) {
         match op {
             Op::Bytes(b) => core.feed(b, &mut Vec::<Output>::new()),
-            Op::Resize(c, r) => core.resize(*c, *r),
+            Op::Resize(c, r) => core.resize(*c, *r, &mut Vec::new()),
         }
     }
 
@@ -1324,7 +1323,7 @@ mod tests {
         assert!(!delta.full);
         assert_eq!(delta.rows.len(), 1);
         assert!(client.frames.frame(&snap, || unreachable!()).is_none());
-        core.resize(30, 6);
+        core.resize(30, 6, &mut Vec::new());
         let full = client.frames.frame(&Snapshot::of(&mut core), || 7).unwrap();
         assert!(full.full && full.stream_gen == 7 && full.size == (30, 6));
         client.frames.resync();
@@ -1401,7 +1400,7 @@ mod tests {
         // old one, twice in a row.
         let mut old_end = 11 + 3;
         for (i, cols) in [(2, 5), (3, 10)] {
-            core.resize(cols, 3);
+            core.resize(cols, 3, &mut Vec::new());
             let snap = Snapshot::of(&mut core);
             assert_eq!(snap.history_gen, i);
             assert!(
@@ -1477,7 +1476,7 @@ mod tests {
             .collect();
         feed(&mut core, lines.as_bytes());
         feed(&mut core, b"\x1b[?1049hALT");
-        core.resize(5, 3);
+        core.resize(5, 3, &mut Vec::new());
         let snap = Snapshot::of(&mut core);
         assert_eq!(snap.history_len, crate::vt::HISTORY as u64);
         let oldest = page(get_rows(&core, 0, 1)).0;
@@ -1503,8 +1502,8 @@ mod tests {
         assert!(!frame.full && frame.rows.is_empty());
         assert_eq!(frame.history_gen, Some(2));
 
-        core.resize(20, 3);
-        core.resize(10, 3);
+        core.resize(20, 3, &mut Vec::new());
+        core.resize(10, 3, &mut Vec::new());
         let frame = client
             .frames
             .frame(&Snapshot::of(&mut core), || unreachable!())

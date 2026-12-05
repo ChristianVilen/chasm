@@ -17,6 +17,12 @@
 //!   takes a snapshot and a frame for one client every 4 ms and every
 //!   16 ms of output time; it reports their cost and the same digest.
 //!
+//! - `files DIR [KIND...]` feeds `scripts/term_workloads.py`'s `<kind>.bin`
+//!   files, with the PTY's newline translation, in 64 KiB reads at
+//!   120×40: through a bare alacritty `Processor` and `Term`, through
+//!   `vt::Core`, and through the bare `vte` parser with a handler that does
+//!   nothing, and reports each one's MB/s.
+//!
 //! The digests match across runs and builds when the viewer's output is
 //! the same. Results go to stdout as one JSON object per scenario.
 
@@ -53,6 +59,10 @@ fn main() {
         return;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("files") {
+        files(Path::new(&args[1]), &args[2..]);
+        return;
+    }
     let mode = args.first().map_or("live", String::as_str);
     let mut scenarios: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     if scenarios.is_empty() {
@@ -666,4 +676,108 @@ fn inproc(scenario: &str) -> serde_json::Value {
         );
     }
     serde_json::json!({ "mode": "inproc", "scenario": scenario, "runs": runs })
+}
+
+/// The PTY's `onlcr`: what a terminal reads when a program writes `data`.
+fn onlcr(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / 32);
+    for &b in data {
+        if b == b'\n' {
+            out.push(b'\r');
+        }
+        out.push(b);
+    }
+    out
+}
+
+fn files(dir: &Path, kinds: &[String]) {
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::term::{Config, Term, test::TermSize};
+    use alacritty_terminal::vte::{self, ansi};
+
+    struct Nop;
+    impl vte::Perform for Nop {}
+
+    // Bytes per feed: a PTY read on macOS returns about 1 KiB at a time.
+    let read: usize = std::env::var("SHIM_BENCH_READ")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64 << 10);
+    const REPS: usize = 3;
+    let default = ["cat", "dense", "scroll", "unicode", "colour", "fullscreen"];
+    let kinds: Vec<&str> = if kinds.is_empty() {
+        default.to_vec()
+    } else {
+        kinds.iter().map(String::as_str).collect()
+    };
+    for kind in kinds {
+        let data = onlcr(&fs::read(dir.join(format!("{kind}.bin"))).unwrap());
+        let mb = data.len() as f64 / 1e6;
+        let best = |f: &mut dyn FnMut()| {
+            (0..REPS)
+                .map(|_| {
+                    let t = Instant::now();
+                    f();
+                    t.elapsed().as_secs_f64()
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let bare = best(&mut || {
+            let config = Config {
+                scrolling_history: chasm_shim::vt::HISTORY,
+                ..Config::default()
+            };
+            let mut term = Term::new(config, &TermSize::new(120, 40), VoidListener);
+            let mut parser: ansi::Processor = ansi::Processor::new();
+            for chunk in data.chunks(read) {
+                parser.advance(&mut term, chunk);
+            }
+        });
+        let core = best(&mut || {
+            let mut core = Core::new(120, 40);
+            let mut out = Vec::new();
+            for chunk in data.chunks(read) {
+                core.feed(chunk, &mut out);
+                out.clear();
+            }
+        });
+        // A frame's snapshot per 8 ms of output at 100 MB/s.
+        let mut snap_s = 0.0;
+        let mut snaps = 0;
+        let with_snaps = best(&mut || {
+            let mut core = Core::new(120, 40);
+            let mut out = Vec::new();
+            snap_s = 0.0;
+            snaps = 0;
+            for chunk in data.chunks(800_000) {
+                for c in chunk.chunks(read) {
+                    core.feed(c, &mut out);
+                    out.clear();
+                }
+                let t = Instant::now();
+                std::hint::black_box(chasm_shim::frames::Snapshot::of(&mut core));
+                snap_s += t.elapsed().as_secs_f64();
+                snaps += 1;
+            }
+        });
+        let vte_only = best(&mut || {
+            let mut parser = vte::Parser::new();
+            for chunk in data.chunks(read) {
+                parser.advance(&mut Nop, chunk);
+            }
+        });
+        let rate = |s: f64| round(mb / s, 1);
+        println!(
+            "{}",
+            serde_json::json!({
+                "kind": kind,
+                "mb": round(mb, 1),
+                "bare_term_mbs": rate(bare),
+                "core_mbs": rate(core),
+                "vte_nop_mbs": rate(vte_only),
+                "with_snaps_mbs": rate(with_snaps),
+                "snap_ms": round(snap_s * 1e3 / snaps.max(1) as f64, 3),
+            })
+        );
+    }
 }

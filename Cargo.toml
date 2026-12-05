@@ -64,6 +64,12 @@ yoke-derive.opt-level = 0
 zerocopy-derive.opt-level = 0
 zerofrom-derive.opt-level = 0
 
+# Cross-crate inlining of the terminal emulator (alacritty_terminal and vte)
+# into the PTY shim's parse loop: thin LTO parses escape-heavy output about a
+# fifth faster. Alacritty ships with the same setting.
+[profile.release]
+lto = "thin"
+
 # Optimized with line tables, for `scripts/bench` and profiling with
 # `sample` or samply. Without `CHASM_CHANNEL`, binaries built with it run on
 # the stable channel, as a release build does.

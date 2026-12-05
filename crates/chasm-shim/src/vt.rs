@@ -6,7 +6,8 @@
 //!   program has.
 //! - Bell, OSC 52 clipboard stores and OSC 9/777 notifications become live
 //!   [`Effect`]s; title, OSC 7 cwd and OSC 133 command ends become [`Meta`].
-//!   A side parser sees the OSCs `Term` ignores.
+//!   The vendored parser hands `Term` the OSCs it doesn't handle, and
+//!   `Term` passes them on as events, so output is parsed once.
 //! - Primary scrollback lines get absolute numbers that never repeat,
 //!   counting the lines evicted or cleared from history, so `GetRows` can say
 //!   which lines are gone. A history generation changes whenever lines are
@@ -21,11 +22,10 @@ use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Grid};
 use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
-use alacritty_terminal::vte::ansi::{self, Processor};
-use alacritty_terminal::vte::{self, Params, Perform};
+use alacritty_terminal::vte::ansi::{self, Processor, Timeout as _};
 use chasm_shim_protocol::{Effect, Meta, Rgb};
 
-use crate::frames::{Renderer, Snapshot};
+use crate::frames::Renderer;
 
 /// Most bytes of title kept; a longer one is cut.
 pub const MAX_TITLE: usize = 4096;
@@ -38,12 +38,11 @@ pub const MAX_NOTIFY: usize = 4096;
 /// Longest OSC 7 directory, in bytes once decoded; a longer one is
 /// dropped, as a cut path names another directory.
 pub const MAX_CWD: usize = 4096;
-/// Scrollback lines kept for the primary screen.
+/// Scrollback lines kept for the primary screen unless the terminal's
+/// launch says otherwise.
 pub const HISTORY: usize = 10_000;
-/// Output is fed to the terminal in slices this long, so history can't
-/// outgrow the slack above [`HISTORY`] between two counts: every scrolled
-/// line takes at least one byte, and a CSI scrolls at most a screen.
-const SLICE: usize = 512;
+/// Most scrollback lines a terminal may keep.
+pub const MAX_HISTORY: usize = 1_000_000;
 
 /// The colors a client paints with, used to answer color queries the
 /// program hasn't overridden.
@@ -110,69 +109,69 @@ impl EventListener for Events {
 pub struct Core {
     term: Term<Events>,
     events: Events,
-    parser: Processor<Unbuffered>,
-    side: vte::Parser,
-    /// Bytes the side scan takes one at a time: given more than one byte
-    /// while it holds part of a character, `vte` can take the bytes after
-    /// the character as part of it.
-    side_bytewise: u8,
-    scan: SideScan,
+    parser: Processor<SyncTimer>,
     theme: Theme,
     title: String,
     bell_seq: u64,
+    /// `(width, height)` of a cell in pixels, for `CSI 16 t`.
+    cell_size: (u16, u16),
+    /// Scrollback lines kept for the primary screen.
+    history: usize,
     /// Absolute line number of the oldest primary scrollback line.
     history_start: u64,
     /// Changes when primary lines are renumbered (resize) or cleared, but
     /// not when the oldest are evicted: `history_start` tells of those.
     history_gen: u64,
-    /// Primary history length at the last count.
-    primary_history: usize,
-    /// Screen lines the primary history's growth room was sized for.
-    slack_lines: usize,
-    /// Bumped by every change a client may need to see, except while a
-    /// synchronized update holds it.
+    /// The primary grid's drop and clear counts as of the last count.
+    dropped: u64,
+    clears: u64,
+    /// Bumped by every change a client may need to see. A synchronized
+    /// update holds output back in the parser, so the terminal, and the
+    /// revision, stay as the update found them until it ends.
     rev: u64,
-    /// While the program is in a synchronized update (mode 2026), when the
-    /// hold on `rev` expires.
-    hold: Option<Instant>,
-    /// Output arrived while `rev` was held.
-    held_change: bool,
-    /// The screen as it was when the synchronized update began: what
-    /// clients see until it ends, unless they saw that revision rendered.
-    frozen: Option<Arc<Snapshot>>,
-    /// The revision last rendered into a [`Snapshot`].
-    rendered: Option<u64>,
     renderer: Renderer,
     /// The start of a UTF-8 sequence the last parsed bytes ended inside.
     utf8_tail: Vec<u8>,
 }
 
-/// Longest a synchronized update holds back frames, as in other terminals.
-const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
+/// Times synchronized updates (mode 2026) for the parser, which buffers
+/// the output of one until it ends or times out, as Alacritty does.
+#[derive(Debug, Default)]
+pub struct SyncTimer {
+    deadline: Option<Instant>,
+    /// Updates ended, by their end, a timeout or a full buffer.
+    ends: u64,
+}
 
-/// Makes the parser apply every byte as it arrives. Synchronized updates
-/// are held back from clients by [`Core`] instead, so the grid, and the
-/// history count, never lag the output.
-#[derive(Default)]
-struct Unbuffered;
+impl ansi::Timeout for SyncTimer {
+    fn set_timeout(&mut self, duration: Duration) {
+        self.deadline = Some(Instant::now() + duration);
+    }
 
-impl ansi::Timeout for Unbuffered {
-    fn set_timeout(&mut self, _: Duration) {}
-    fn clear_timeout(&mut self) {}
+    fn clear_timeout(&mut self) {
+        self.deadline = None;
+        self.ends += 1;
+    }
+
     fn pending_timeout(&self) -> bool {
-        false
+        self.deadline.is_some()
     }
 }
 
 impl Core {
     pub fn new(cols: u16, rows: u16) -> Self {
+        Self::with_history(cols, rows, HISTORY)
+    }
+
+    /// A terminal keeping `history` lines of primary scrollback.
+    pub fn with_history(cols: u16, rows: u16, history: usize) -> Self {
         let size = Size {
             cols: usize::from(cols.max(2)),
             lines: usize::from(rows.max(1)),
         };
         let events = Events::default();
         let config = Config {
-            scrolling_history: HISTORY + SLICE * size.lines,
+            scrolling_history: history,
             kitty_keyboard: true,
             osc52: Osc52::OnlyCopy,
             ..Config::default()
@@ -181,21 +180,16 @@ impl Core {
             term: Term::new(config, &size, events.clone()),
             events,
             parser: Processor::new(),
-            side: vte::Parser::new(),
-            side_bytewise: 0,
-            scan: SideScan::default(),
             theme: Theme::default(),
             title: String::new(),
             bell_seq: 0,
+            cell_size: (0, 0),
+            history,
             history_start: 0,
             history_gen: 1,
-            primary_history: 0,
-            slack_lines: size.lines,
+            dropped: 0,
+            clears: 0,
             rev: 0,
-            hold: None,
-            held_change: false,
-            frozen: None,
-            rendered: None,
             renderer: Renderer::default(),
             utf8_tail: Vec::new(),
         }
@@ -227,6 +221,11 @@ impl Core {
         self.rev
     }
 
+    /// Scrollback lines kept for the primary screen.
+    pub fn history_limit(&self) -> usize {
+        self.history
+    }
+
     pub fn history_start(&self) -> u64 {
         self.history_start
     }
@@ -248,7 +247,7 @@ impl Core {
     /// Sets the cell size in pixels that size queries report; 0 when
     /// unknown. Changes nothing a client sees.
     pub fn set_cell_size(&mut self, width: u16, height: u16) {
-        self.scan.cell_size = (width, height);
+        self.cell_size = (width, height);
     }
 
     /// Processes program output.
@@ -256,79 +255,15 @@ impl Core {
         if bytes.is_empty() {
             return;
         }
-        // `start` is where the terminal is up to, `end` the side scan; the
-        // scan stops right after a boundary byte, and never runs more than
-        // a slice ahead.
-        let (mut start, mut end) = (0, 0);
-        while end < bytes.len() {
-            let mut limit = bytes.len().min(start + SLICE);
-            if self.side_bytewise == 0 {
-                let whole = end + complete_utf8_len(&bytes[end..limit]);
-                if whole > end {
-                    limit = whole;
-                } else {
-                    // A character's first bytes: these, and the up to
-                    // three that end it.
-                    self.side_bytewise = 4;
-                }
-            }
-            if self.side_bytewise > 0 {
-                self.side_bytewise -= 1;
-                limit = end + 1;
-            }
-            end += self
-                .side
-                .advance_until_terminated(&mut self.scan, &bytes[end..limit]);
-            if self.scan.boundary {
-                // Count what came before the sequence, then the sequence
-                // alone: lines added in the same write must not be taken
-                // for kept ones.
-                self.scan.boundary = false;
-                let last = end - 1;
-                self.advance(&bytes[start..last], out);
-                if std::mem::take(&mut self.scan.reset) {
-                    // The reset wipes the primary screen too.
-                    self.retire_primary();
-                    self.primary_history = 0;
-                }
-                self.advance(&bytes[last..end], out);
-                start = end;
-            } else if end - start == SLICE {
-                self.advance(&bytes[start..end], out);
-                start = end;
-            }
-        }
-        self.advance(&bytes[start..], out);
-        // After the bytes, so a synchronized update they start is held
-        // from its first byte.
-        self.changed();
-    }
-
-    fn advance(&mut self, bytes: &[u8], out: &mut Vec<Output>) {
-        if !bytes.is_empty() {
-            self.parse(bytes);
-        }
-        self.count_history();
-        self.drain_events(out);
-        out.append(&mut self.scan.out);
-        match self.scan.sync.take() {
-            Some(true) => {
-                // The update's start is a boundary: these bytes end with
-                // it, so the screen is as the update found it. Unless that
-                // revision is rendered already, it is rendered now, to be
-                // shown until the update ends.
-                if self.hold.is_none() && self.rendered != Some(self.rev) {
-                    self.frozen = Some(Arc::new(Snapshot::of(self)));
-                }
-                self.hold = Some(Instant::now() + SYNC_TIMEOUT);
-            }
-            // Also a boundary: the update is published before another
-            // can start.
-            Some(false) if self.hold.is_some() => {
-                self.held_change = true;
-                self.stop_sync();
-            }
-            Some(false) | None => {}
+        let held = self.parser.sync_timeout().pending_timeout();
+        let ends = self.parser.sync_timeout().ends;
+        self.parse(bytes);
+        self.settle(out);
+        // Output held back from its first byte to its last changed
+        // nothing yet.
+        let timer = self.parser.sync_timeout();
+        if !(held && timer.pending_timeout() && timer.ends == ends) {
+            self.rev += 1;
         }
     }
 
@@ -350,43 +285,31 @@ impl Core {
         self.utf8_tail.extend_from_slice(&bytes[end..]);
     }
 
-    fn changed(&mut self) {
-        if self.hold.is_some() {
-            self.held_change = true;
-        } else {
-            self.held_change = false;
-            self.rev += 1;
-        }
+    /// Takes in what parsing did besides changing the screen.
+    fn settle(&mut self, out: &mut Vec<Output>) {
+        self.count_history();
+        self.drain_events(out);
     }
 
     /// While the program is in a synchronized update, when it times out.
     pub fn sync_deadline(&self) -> Option<Instant> {
-        self.hold
+        self.parser.sync_timeout().deadline
     }
 
-    /// While the program is in a synchronized update, the screen as the
-    /// update found it: render this instead of the terminal.
-    pub fn frozen(&self) -> Option<Arc<Snapshot>> {
-        self.frozen.clone()
-    }
-
-    /// Notes that the current revision was rendered.
-    pub(crate) fn note_rendered(&mut self) {
-        self.rendered = Some(self.rev);
-    }
-
-    /// Ends a synchronized update: what it changed becomes visible.
-    pub fn stop_sync(&mut self) {
-        self.hold = None;
-        self.frozen = None;
-        if std::mem::take(&mut self.held_change) {
+    /// Ends a synchronized update: the output it held back is processed
+    /// and becomes visible.
+    pub fn stop_sync(&mut self, out: &mut Vec<Output>) {
+        if self.parser.sync_timeout().pending_timeout() {
+            self.parser.stop_sync(&mut self.term);
+            self.settle(out);
             self.rev += 1;
         }
     }
 
     /// Resizes the terminal. Every line gets a new number: reflow changes
-    /// what the old numbers referred to.
-    pub fn resize(&mut self, cols: u16, rows: u16) {
+    /// what the old numbers referred to. A synchronized update in progress
+    /// ends first: the screen it found no longer fits.
+    pub fn resize(&mut self, cols: u16, rows: u16, out: &mut Vec<Output>) {
         let size = Size {
             cols: usize::from(cols.max(2)),
             lines: usize::from(rows.max(1)),
@@ -395,49 +318,25 @@ impl Core {
         if (grid.columns(), grid.screen_lines()) == (size.cols, size.lines) {
             return;
         }
-        self.retire_primary();
-        self.term.resize(size);
-        // Reflow changes the history's length; that is not a clear.
-        self.primary_history = self.term.primary_grid().history_size();
-        self.count_history();
-        // A synchronized update in progress shows as it is: the screen
-        // it found no longer fits.
-        self.hold = None;
-        self.frozen = None;
-        self.held_change = false;
-        self.rev += 1;
-    }
-
-    /// Gives every primary line, viewport included, up for one about to
-    /// be replaced: later lines are numbered past them, under a new
-    /// generation.
-    fn retire_primary(&mut self) {
+        self.stop_sync(out);
         let primary = self.term.primary_grid();
         self.history_start += (primary.history_size() + primary.screen_lines()) as u64;
         self.history_gen += 1;
+        self.term.resize(size);
+        let primary = self.term.primary_grid();
+        (self.dropped, self.clears) = (primary.history_dropped(), primary.history_clears());
+        self.rev += 1;
     }
 
-    /// Trims primary history to [`HISTORY`], counting what it drops, and
-    /// counts lines cleared from it (`CSI 3 J`).
+    /// Counts the lines evicted or cleared from primary history; a clear
+    /// starts a new generation.
     fn count_history(&mut self) {
         let grid = self.term.primary_grid();
-        let now = grid.history_size();
-        let lines = grid.screen_lines();
-        if now < self.primary_history {
-            self.history_start += (self.primary_history - now) as u64;
-            self.history_gen += 1;
-        }
-        let grid = self.term.primary_grid_mut();
-        if now > HISTORY {
-            self.history_start += (now - HISTORY) as u64;
-            grid.update_history(HISTORY);
-        }
-        if now > HISTORY || self.slack_lines != lines {
-            // Room to grow past HISTORY until the next count.
-            grid.update_history(HISTORY + SLICE * lines);
-            self.slack_lines = lines;
-        }
-        self.primary_history = now.min(HISTORY);
+        let (dropped, clears) = (grid.history_dropped(), grid.history_clears());
+        self.history_start += dropped - self.dropped;
+        // One generation per clear, however output was split into reads.
+        self.history_gen += clears - self.clears;
+        (self.dropped, self.clears) = (dropped, clears);
     }
 
     fn drain_events(&mut self, out: &mut Vec<Output>) {
@@ -460,8 +359,8 @@ impl Core {
                     let size = WindowSize {
                         num_lines: grid.screen_lines() as u16,
                         num_cols: grid.columns() as u16,
-                        cell_width: self.scan.cell_size.0,
-                        cell_height: self.scan.cell_size.1,
+                        cell_width: self.cell_size.0,
+                        cell_height: self.cell_size.1,
                     };
                     out.push(Output::Reply(format(size).into_bytes()));
                 }
@@ -475,6 +374,10 @@ impl Core {
                 }
                 TermEvent::Title(title) => self.set_title(title, out),
                 TermEvent::ResetTitle => self.set_title(String::new(), out),
+                TermEvent::UnhandledOsc(params) => {
+                    let params: Vec<&[u8]> = params.iter().map(Vec::as_slice).collect();
+                    osc(&params, out);
+                }
                 _ => {}
             }
         }
@@ -506,6 +409,40 @@ impl Core {
             g: rgb.g,
             b: rgb.b,
         }
+    }
+}
+
+/// Reads the OSCs `Term` doesn't handle: 7 (directory), 9 and 777
+/// (notifications) and 133 (command ends).
+fn osc(params: &[&[u8]], out: &mut Vec<Output>) {
+    let text = |p: &[u8]| cut(String::from_utf8_lossy(p).into_owned(), MAX_NOTIFY);
+    let rest = |from: usize| text(&params[from.min(params.len())..].join(&b';'));
+    match params {
+        [b"7", url @ ..] => {
+            if let Some(path) = file_url_path(&url.join(&b';')) {
+                out.push(Output::Meta(Meta::Cwd(path)));
+            }
+        }
+        // OSC 9;4 is ConEmu's progress report, not a notification.
+        [b"9", body, ..] if *body != b"4" => {
+            out.push(Output::Effect(Effect::Notify {
+                title: String::new(),
+                body: rest(1),
+            }));
+        }
+        [b"777", b"notify", title, ..] => {
+            out.push(Output::Effect(Effect::Notify {
+                title: text(title),
+                body: rest(3),
+            }));
+        }
+        [b"133", kind, status @ ..] if kind.first() == Some(&b'D') => {
+            let status = status
+                .first()
+                .and_then(|s| std::str::from_utf8(s).ok()?.parse().ok());
+            out.push(Output::Meta(Meta::CommandFinished { status }));
+        }
+        _ => {}
     }
 }
 
@@ -558,97 +495,6 @@ pub fn xterm_color(i: u8) -> Rgb {
         }
     };
     Rgb { r, g, b }
-}
-
-/// Watches the output for what `Term` doesn't report: OSC 7, 9, 133 and
-/// 777, synchronized updates, and the sequences that clear scrollback or
-/// switch screens.
-#[derive(Default)]
-struct SideScan {
-    out: Vec<Output>,
-    /// The byte just parsed ended a sequence that clears history, switches
-    /// screens or is answered here.
-    boundary: bool,
-    /// The byte just parsed ended a reset (RIS).
-    reset: bool,
-    /// The last synchronized update start (`true`) or end seen.
-    sync: Option<bool>,
-    /// `(width, height)` of a cell in pixels, for `CSI 16 t`.
-    cell_size: (u16, u16),
-}
-
-impl Perform for SideScan {
-    fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        let text = |p: &[u8]| cut(String::from_utf8_lossy(p).into_owned(), MAX_NOTIFY);
-        let rest = |from: usize| text(&params[from.min(params.len())..].join(&b';'));
-        match params {
-            [b"7", url @ ..] => {
-                if let Some(path) = file_url_path(&url.join(&b';')) {
-                    self.out.push(Output::Meta(Meta::Cwd(path)));
-                }
-            }
-            // OSC 9;4 is ConEmu's progress report, not a notification.
-            [b"9", body, ..] if *body != b"4" => {
-                self.out.push(Output::Effect(Effect::Notify {
-                    title: String::new(),
-                    body: rest(1),
-                }));
-            }
-            [b"777", b"notify", title, ..] => {
-                self.out.push(Output::Effect(Effect::Notify {
-                    title: text(title),
-                    body: rest(3),
-                }));
-            }
-            [b"133", kind, status @ ..] if kind.first() == Some(&b'D') => {
-                let status = status
-                    .first()
-                    .and_then(|s| std::str::from_utf8(s).ok()?.parse().ok());
-                self.out
-                    .push(Output::Meta(Meta::CommandFinished { status }));
-            }
-            _ => {}
-        }
-    }
-
-    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, c: char) {
-        let first = params.iter().next().and_then(|p| p.first().copied());
-        let switches_screen = intermediates == b"?"
-            && matches!(c, 'h' | 'l')
-            && params
-                .iter()
-                .any(|p| matches!(p.first(), Some(47 | 1047 | 1049)));
-        if (c == 'J' && intermediates.is_empty() && first == Some(3)) || switches_screen {
-            self.boundary = true;
-        }
-        // The boundary orders the answer after those to queries before it.
-        if c == 't' && !ignore && intermediates.is_empty() && params.iter().eq([&[16][..]]) {
-            self.boundary = true;
-            let (width, height) = self.cell_size;
-            let reply = format!("\x1b[6;{height};{width}t");
-            self.out.push(Output::Reply(reply.into_bytes()));
-        }
-        if intermediates == b"?"
-            && matches!(c, 'h' | 'l')
-            && params.iter().any(|p| p.first() == Some(&2026))
-        {
-            self.sync = Some(c == 'h');
-            // The screen is frozen as an update finds it, and published
-            // as it leaves it.
-            self.boundary = true;
-        }
-    }
-
-    fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
-        if byte == b'c' && intermediates.is_empty() {
-            self.boundary = true;
-            self.reset = true;
-        }
-    }
-
-    fn terminated(&self) -> bool {
-        self.boundary
-    }
 }
 
 /// The path of a `file://host/path` URL naming a local directory,
@@ -724,6 +570,7 @@ fn host_name() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frames::Snapshot;
 
     fn feed(core: &mut Core, bytes: &[u8]) -> Vec<Output> {
         let mut out = Vec::new();
@@ -769,18 +616,14 @@ mod tests {
         );
         let out = feed(&mut core, b"\x1b[>1u\x1b[?u\x1b[18t");
         assert_eq!(replies(&out), "\x1b[?1u\x1b[8;5;20t");
-        // Pixel sizes, answered in order whichever parser handles them.
+        // Pixel sizes, answered in order.
         core.set_cell_size(9, 17);
         let out = feed(&mut core, b"\x1b[16t\x1b[14t\x1b[16t");
         assert_eq!(replies(&out), "\x1b[6;17;9t\x1b[4;85;180t\x1b[6;17;9t");
-        // A character split across reads, or across slices, doesn't take
-        // the escape after it along.
+        // A character split across reads doesn't take the escape after it
+        // along.
         feed(&mut core, b"\xc3");
         let out = feed(&mut core, b"\xa9\x1b\xff[16t");
-        assert_eq!(replies(&out), "\x1b[6;17;9t");
-        let mut bytes = vec![b'a'; SLICE - 1];
-        bytes.extend_from_slice(b"\xc3\xa9\x1b\xff[16t");
-        let out = feed(&mut core, &bytes);
         assert_eq!(replies(&out), "\x1b[6;17;9t");
     }
 
@@ -974,10 +817,10 @@ mod tests {
     }
 
     #[test]
-    fn synchronized_updates_hold_the_revision_and_keep_the_count() {
+    fn synchronized_updates_hold_the_screen_and_keep_the_count() {
         let mut core = Core::new(10, 3);
         feed(&mut core, b"1\r\n2\r\n3\r\n4\r\n");
-        let (start, rev) = (core.history_start(), core.rev());
+        let start = core.history_start();
         assert_eq!(core.term().grid().history_size(), 2);
         // A full redraw that clears scrollback and writes as many lines
         // back, as some programs do on every update, after output that
@@ -986,17 +829,20 @@ mod tests {
             &mut core,
             b"5\x1b[?2026h\x1b[2J\x1b[3J\x1b[Ha\r\nb\r\nc\r\nd\r\n",
         );
-        assert_eq!(core.rev(), rev, "held until the update ends");
+        let rev = core.rev();
         assert!(core.sync_deadline().is_some());
-        // Nothing rendered the published revision: the screen the update
-        // found is kept for it.
-        let frozen = core.frozen().expect("the screen the update found");
-        assert_eq!(texts(&frozen), ["3", "4", "5"]);
-        assert_eq!(frozen.rev, rev);
-        feed(&mut core, b"e\x1b[?2026l");
+        // The screen is as the update found it, until it ends, and so is
+        // history.
+        assert_eq!(texts(&Snapshot::of(&mut core)), ["3", "4", "5"]);
+        assert_eq!(core.history_start(), start);
+        feed(&mut core, b"e");
+        assert_eq!(core.rev(), rev, "held until the update ends");
+        // Queries inside it are answered once it ends, in order.
+        let out = feed(&mut core, b"\x1b[6n\x1b[?2026l");
+        assert_eq!(replies(&out), "\x1b[3;2R");
         assert!(core.rev() > rev);
         assert!(core.sync_deadline().is_none());
-        assert!(core.frozen().is_none());
+        assert_eq!(texts(&Snapshot::of(&mut core)), ["c", "d", "e"]);
         // The cleared lines' numbers are not reused: 2J scrolled the
         // screen's three lines into history, and 3J cleared all five.
         assert_eq!(core.term().grid().history_size(), 2);
@@ -1004,14 +850,15 @@ mod tests {
         // An update that never ends is shown once it times out.
         let rev = core.rev();
         feed(&mut core, b"\x1b[?2026hf");
-        assert_eq!(core.rev(), rev);
-        core.stop_sync();
-        assert_eq!(core.rev(), rev + 1);
-        assert!(core.frozen().is_none());
+        assert_eq!(core.rev(), rev + 1, "bytes before it were applied");
+        let mut out = Vec::new();
+        core.stop_sync(&mut out);
+        assert_eq!(core.rev(), rev + 2);
+        assert_eq!(texts(&Snapshot::of(&mut core))[2], "ef");
         // Resizing to the same size changes nothing.
         let start = core.history_start();
-        core.resize(10, 3);
-        assert_eq!((core.history_start(), core.rev()), (start, rev + 1));
+        core.resize(10, 3, &mut out);
+        assert_eq!((core.history_start(), core.rev()), (start, rev + 2));
     }
 
     #[test]
@@ -1023,27 +870,40 @@ mod tests {
             let mut core = Core::new(10, 3);
             feed(&mut core, &stream[..split]);
             feed(&mut core, &stream[split..]);
-            let shown = core
-                .frozen()
-                .unwrap_or_else(|| Arc::new(Snapshot::of(&mut core)));
-            assert_eq!(texts(&shown), ["A", "", ""], "split at {split}");
+            assert_eq!(
+                texts(&Snapshot::of(&mut core)),
+                ["A", "", ""],
+                "split at {split}"
+            );
             assert!(core.sync_deadline().is_some());
         }
     }
 
     #[test]
-    fn an_update_over_a_rendered_screen_keeps_that_rendering() {
+    fn a_resize_ends_an_update() {
         let mut core = Core::new(10, 3);
-        feed(&mut core, b"x");
-        let rendered = Snapshot::of(&mut core);
-        feed(&mut core, b"\x1b[?2026hy");
-        // Clients have the revision rendered: nothing is rendered again.
-        assert!(core.frozen().is_none());
-        assert_eq!(core.rev(), rendered.rev);
-        // A resize shows the update as it is.
-        core.resize(12, 3);
+        feed(&mut core, b"x\x1b[?2026hy\x1b[5n");
+        let rev = core.rev();
+        let mut out = Vec::new();
+        core.resize(12, 3, &mut out);
         assert!(core.sync_deadline().is_none());
-        assert!(core.rev() > rendered.rev);
+        assert!(core.rev() > rev);
+        assert_eq!(replies(&out), "\x1b[0n");
+        assert_eq!(texts(&Snapshot::of(&mut core))[0], "xy");
+    }
+
+    /// History beyond the limit is evicted however much one read scrolls,
+    /// and every evicted line is counted.
+    #[test]
+    fn a_configured_history_counts_evictions_in_one_read() {
+        let mut core = Core::with_history(10, 3, 7);
+        let text: String = (0..1000).map(|n| format!("{n}\r\n")).collect();
+        feed(&mut core, text.as_bytes());
+        assert_eq!(core.term().grid().history_size(), 7);
+        // 1000 lines and the empty last row: 998 above the screen's two.
+        assert_eq!(core.history_start(), 998 - 7);
+        let none = Core::with_history(10, 3, 0);
+        assert_eq!(none.history_limit(), 0);
     }
 
     fn texts(snap: &Snapshot) -> Vec<String> {
