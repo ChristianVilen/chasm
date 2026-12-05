@@ -57,7 +57,7 @@ pub struct Actions {
     busy: HashMap<ActionId, Busy>,
     /// Why the session's last action failed, until its next one.
     notices: HashMap<SessionId, String>,
-    /// The latest turn marked seen, or being marked.
+    /// The latest turn marked seen, being marked or refused.
     seen: HashMap<SessionId, TurnId>,
     /// Saves the next draft that is due.
     timer: Option<Task<()>>,
@@ -287,10 +287,10 @@ impl Actions {
             && let ActResult::Rejected { reason } = &acked.result
         {
             match what {
-                // Tried again when the turn is seen next.
-                Busy::Seen(session) => {
-                    self.seen.remove(&session);
-                }
+                // Not tried again for this turn: the view asks on every
+                // render, so trying again would repeat the rejection at
+                // once. The session's next turn is marked as usual.
+                Busy::Seen(_) => {}
                 Busy::Resend(session, _) => {
                     self.prompts.remove(session, acked.id);
                     self.notices.insert(session, capitalized(&describe(reason)));
