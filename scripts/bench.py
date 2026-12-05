@@ -110,9 +110,9 @@ def log(msg: str) -> None:
 class Env:
     """The binaries, the fixture directory and the channel it runs on."""
 
-    def __init__(self, state: Path, profile: str):
+    def __init__(self, state: Path, profile: str, bin_dir: Path | None = None):
         self.state = state
-        self.bin = ROOT / "target" / profile
+        self.bin = bin_dir or ROOT / "target" / profile
         self.fake = state / "fake"
         sum_ = zlib.crc32(str(state).encode())
         self.channel = f"bench-{sum_:08x}"
@@ -1543,7 +1543,8 @@ def bsd_syscalls(pid: int) -> int | None:
 
 class DaemonBench:
     """chasmd alone on the fixture, without the app: startup and its git
-    calls, session launches, a stream's cost, cache rebuild and idle CPU."""
+    calls, session launches, a stream's cost, cache rebuild, idle CPU and
+    common `chasm ctl` commands."""
 
     def __init__(self, env: Env, manifest: dict, out: Path, sample: bool):
         self.env, self.m, self.out = env, manifest, out
@@ -1768,6 +1769,40 @@ class DaemonBench:
                              "chasmd_cpu_s": round(statistics.median(cpu), 2)}
         log(f"rebuild: {json.dumps(self.r['rebuild'])}")
 
+    def run_cli(self, n: int) -> None:
+        """Common `chasm ctl` commands on a quiet chasmd: wall time of each,
+        the commands interleaved, stdout to /dev/null."""
+        env = self.env
+        env.env["PATH"] = self.plain_path
+        big = self.m["ended"][0]["session"]
+        live = self.m["live"][0]["session"]
+        wt = next(w["path"] for w in self.m["worktrees"] if w["branch"] != "main")
+        commands = {
+            "status": ["status"],
+            "live": ["live", live],
+            "peek": ["peek", live],
+            "timeline_big": ["timeline", big],
+            "tail_big": ["tail", "--follow", big],
+            "layout_show": ["layout", "show"],
+            "layout_select": ["layout", "select", wt],
+        }
+        times: dict[str, list[float]] = {k: [] for k in commands}
+        for i in range(n + 1):
+            for name, args in commands.items():
+                t0 = time.monotonic()
+                p = subprocess.run([str(env.bin / "chasm"), "ctl", *args], env=env.env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                   text=True, timeout=120)
+                t = time.monotonic() - t0
+                if p.returncode != 0:
+                    die(f"chasm ctl {' '.join(args)} failed: {p.stderr.strip()}")
+                if i:  # the first round warms up
+                    times[name].append(t)
+        self.r["cli"] = {name: {"median_ms": round(statistics.median(t) * 1000, 2),
+                                "p95_ms": round(pct([x * 1000 for x in t], 0.95) or 0, 2)}
+                         for name, t in times.items()}
+        log(f"cli: {json.dumps(self.r['cli'])}")
+
     def run_idle(self, seconds: float) -> None:
         """chasmd with nothing to do, its live agents waiting for prompts."""
         env = self.env
@@ -1794,7 +1829,7 @@ def cmd_daemon(args) -> None:
     out.mkdir(parents=True, exist_ok=True)
     state = Path(tempfile.mkdtemp(prefix="chasm-bench-")).resolve()
     os.umask(0o077)
-    env = Env(state, args.profile)
+    env = Env(state, args.profile, Path(args.bin).resolve() if args.bin else None)
     results: dict = {"format": FORMAT, "profile": args.profile, "seed": args.seed,
                      "machine": machine(), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                      "loadavg_start": [round(x, 2) for x in os.getloadavg()],
@@ -1812,6 +1847,7 @@ def cmd_daemon(args) -> None:
             "stream": lambda: (bench.run_stream(watch=False), bench.run_stream(watch=True)),
             "launch": lambda: bench.run_launch(5 if args.quick else 10),
             "concurrent": bench.run_concurrent,
+            "cli": lambda: bench.run_cli(10 if args.quick else 30),
         }
         only = args.only.split(",") if args.only else list(steps)
         if unknown := set(only) - set(steps):
@@ -2130,8 +2166,10 @@ def main() -> None:
     dm.add_argument("--sample", action="store_true", help="profile the stream and the rebuild")
     dm.add_argument("--quick", action="store_true", help="one repetition, fewer launches")
     dm.add_argument("--only", metavar="NAMES", help="run only these of rebuild, startup, idle, "
-                    "stream, launch and concurrent (comma-separated)")
+                    "stream, launch, concurrent and cli (comma-separated)")
     dm.add_argument("--keep", action="store_true", help="leave the fixture and chasmd running")
+    dm.add_argument("--bin", metavar="DIR", help="run the chasm binaries in DIR instead of "
+                    "target/<profile>, such as another checkout's, to compare builds")
     dm.set_defaults(func=cmd_daemon)
     f = sub.add_parser("fixture", help="set up the fixture in an empty STATE and leave it running")
     f.add_argument("state")
