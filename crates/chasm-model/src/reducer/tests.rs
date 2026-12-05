@@ -151,7 +151,10 @@ fn turn_started(run: u32, n: u32, cause: TurnCause) -> CanonicalEvent {
 }
 
 fn prompt() -> TurnCause {
-    TurnCause::Prompt { action: None }
+    TurnCause::Prompt {
+        action: None,
+        message: None,
+    }
 }
 
 fn turn_ended(run: u32, n: u32, outcome: TurnOutcome) -> CanonicalEvent {

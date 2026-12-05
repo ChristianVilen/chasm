@@ -1,6 +1,6 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5426","event":{"RunStarted":{"provider_session":"6a37f64b-bd03-47c5-bd35-39b06a1ffcb7","run":1}}}
-{"at":"out:5624","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5624","event":{"TurnStarted":{"cause":{"Prompt":{"message":"7ca19c68-598e-4e5a-8bdd-c889ba378388"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:8115","event":{"ItemCompleted":{"item":{"at_ms":8115,"body":{"UserMessage":{"text":"Use the TodoWrite tool to record two todos, 'write tests' (in progress) and 'ship it' (pending). Then reply with only ok."}},"id":"user:7ca19c68-598e-4e5a-8bdd-c889ba378388","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:9415","event":{"ItemStarted":{"id":"msg:msg_011ChhNbf36G5JG92zhwf5Tg:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:12567","event":{"ItemCompleted":{"item":{"at_ms":9415,"body":{"Reasoning":{"text":""}},"id":"msg:msg_011ChhNbf36G5JG92zhwf5Tg:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

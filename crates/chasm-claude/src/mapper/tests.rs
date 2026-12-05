@@ -239,7 +239,10 @@ fn background_work_after_a_turn_starts_no_turn_until_claude_does() {
     assert_eq!(
         turns,
         [
-            TurnCause::Prompt { action: None },
+            TurnCause::Prompt {
+                action: None,
+                message: Some("u1".into()),
+            },
             TurnCause::Task {
                 task: TaskId("a1".into())
             },

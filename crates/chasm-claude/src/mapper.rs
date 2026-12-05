@@ -225,7 +225,7 @@ impl Mapper {
                     && self.turn.is_none()
                     && self.prompts.insert(uuid.to_owned())
                 {
-                    self.start_prompt_turn(out);
+                    self.start_prompt_turn(uuid, out);
                 }
                 true
             }
@@ -342,7 +342,7 @@ impl Mapper {
             return true;
         }
         if self.prompts.insert(uuid.to_owned()) && self.turn.is_none() {
-            self.start_prompt_turn(out);
+            self.start_prompt_turn(uuid, out);
         }
         let id = ItemId::user(uuid);
         let body = ItemBody::UserMessage {
@@ -800,9 +800,14 @@ impl Mapper {
         }
     }
 
-    fn start_prompt_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
+    /// Starts the turn of the user message `uuid`.
+    fn start_prompt_turn(&mut self, uuid: &str, out: &mut Vec<CanonicalEvent>) {
         self.woken_by = None;
-        self.start_turn(TurnCause::Prompt { action: None }, out);
+        let cause = TurnCause::Prompt {
+            action: None,
+            message: Some(uuid.to_owned()),
+        };
+        self.start_turn(cause, out);
     }
 
     fn start_turn(&mut self, cause: TurnCause, out: &mut Vec<CanonicalEvent>) {

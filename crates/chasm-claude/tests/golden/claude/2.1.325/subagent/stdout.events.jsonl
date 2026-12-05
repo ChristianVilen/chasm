@@ -1,5 +1,5 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"15b3145d-1164-46c8-9c65-5017b3678707","run":1}}}
-{"at":"out:24204","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:24204","event":{"TurnStarted":{"cause":{"Prompt":{"message":"9a85e61e-b9e9-494f-a646-0628acf2c870"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:24204","event":{"ItemCompleted":{"item":{"at_ms":24204,"body":{"UserMessage":{"text":"Use the Agent (subagent) tool once to have a subagent list the files in the current directory with Glob and read each with Read, then report contents back. Do not read the files yourself. Then summarize in one sentence."}},"id":"user:9a85e61e-b9e9-494f-a646-0628acf2c870","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:25464","event":{"ItemStarted":{"id":"msg:msg_011Chgz1esQmuLBSjdhAggwn:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:28846","event":{"ItemCompleted":{"item":{"at_ms":25464,"body":{"Reasoning":{"text":""}},"id":"msg:msg_011Chgz1esQmuLBSjdhAggwn:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

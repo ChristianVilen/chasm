@@ -1,6 +1,6 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:223","event":{"RunStarted":{"provider_session":"30cd1568-6f79-4a60-ab04-1e1d885b74e3","run":1}}}
-{"at":"out:421","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:421","event":{"TurnStarted":{"cause":{"Prompt":{"message":"2fb56186-6331-4a35-9c98-601700a41fc9"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:968","event":{"ItemCompleted":{"item":{"at_ms":968,"body":{"UserMessage":{"text":"Use the Bash tool with run_in_background set to true to run exactly: sleep 4; echo finished. Then reply with only the word started."}},"id":"user:2fb56186-6331-4a35-9c98-601700a41fc9","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:1333","event":{"ItemCompleted":{"item":{"at_ms":1333,"body":{"ToolCall":{"input":{"command":"sleep 4; echo finished","description":"Sleep 4 seconds then echo finished","run_in_background":true},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_01BxqoFCE3ApcVbAEDjW3BvH","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:2604","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
@@ -14,7 +14,7 @@
 {"at":"out:9549","event":{"ItemCompleted":{"item":{"at_ms":9549,"body":{"AssistantText":{"text":"The background command finished with exit code 0, printing \"finished\"."}},"id":"msg:msg_011ChhNLRt9kwghMKWfVKaQa:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:10409","event":{"Usage":{"usage":{"cache_creation_tokens":418,"cache_read_tokens":20659,"context_window":1000000,"cost_usd":0.0003005899999999999,"input_tokens":4,"output_tokens":20}}}}
 {"at":"out:10409","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
-{"at":"out:13141","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":3,"run":1}}}}
+{"at":"out:13141","event":{"TurnStarted":{"cause":{"Prompt":{"message":"e567e4c9-49ec-46ee-9d2f-1adf4cba1346"}},"turn":{"n":3,"run":1}}}}
 {"at":"out:13688","event":{"ItemCompleted":{"item":{"at_ms":13688,"body":{"UserMessage":{"text":"Use the Bash tool with run_in_background set to true to run exactly: sleep 300. Then reply with only the word started."}},"id":"user:e567e4c9-49ec-46ee-9d2f-1adf4cba1346","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:14040","event":{"ItemCompleted":{"item":{"at_ms":14040,"body":{"ToolCall":{"input":{"command":"sleep 300","description":"Sleep for 300 seconds in background","run_in_background":true},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_01Mv83Hba2zGa3E6Rw7MKzhv","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:15285","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}

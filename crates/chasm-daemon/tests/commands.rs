@@ -525,6 +525,47 @@ fn a_send_to_an_ended_session_resumes_it_after_a_crash() {
     assert_eq!(marked(&live), None, "the mark is cleared once tried");
 }
 
+/// An interrupt names the user message that started its turn, so Claude
+/// spares a later prompt's turn it reaches instead.
+#[test]
+fn an_interrupt_names_its_turns_prompt() {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script = format!(
+        ">>> {}\n{}\n{}\n{}\n### hang\n",
+        user_line(u, "first"),
+        system_init(),
+        replay(u, "first"),
+        assistant("msg_1", "working")
+    );
+    let live = Live::new(&[&script]);
+    let (session_id, run) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    let mut app = App::new(&live);
+    let prompt = chasm_client::new_action_id();
+    assert_eq!(
+        app.act_as(prompt, send(session, "first", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the turn", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    let TurnState::Running { turn, .. } = live.live_state(&session_id).turn else {
+        unreachable!()
+    };
+    assert_eq!(app.act(Action::Interrupt { session, turn }), done(None));
+    let interrupt = || {
+        accepted(&live, &session_id, &run)
+            .into_iter()
+            .map(|(_, payload)| serde_json::from_slice::<serde_json::Value>(&payload).unwrap())
+            .find(|v| v["request"]["subtype"] == "interrupt")
+    };
+    wait_until("the interrupt", || interrupt().is_some());
+    assert_eq!(
+        interrupt().unwrap()["request"]["for_user_message_uuids"],
+        serde_json::json!([prompt.user_uuid()])
+    );
+}
+
 /// A run another controller took over can't take a write: an interrupt
 /// for it is rejected as that run's, and the connection's other actions go
 /// on without waiting for a daemon readiness that never changes.

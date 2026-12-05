@@ -1,5 +1,5 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"50a3a8af-ac3c-446a-9f0f-59629ee58c4d","run":1}}}
-{"at":"out:1890","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:1890","event":{"TurnStarted":{"cause":{"Prompt":{"message":"25bd78e6-0bfa-4eb3-9754-3fe5e497101b"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:1890","event":{"ItemCompleted":{"item":{"at_ms":1890,"body":{"UserMessage":{"text":"what happened to the command you were running? answer briefly"}},"id":"user:25bd78e6-0bfa-4eb3-9754-3fe5e497101b","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:2992","event":{"ItemStarted":{"id":"msg:msg_011Chgz5eibwgubDuze8tmWQ:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:6138","event":{"ItemCompleted":{"item":{"at_ms":2992,"body":{"Reasoning":{"text":""}},"id":"msg:msg_011Chgz5eibwgubDuze8tmWQ:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

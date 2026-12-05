@@ -105,6 +105,10 @@ pub enum TurnCause {
     Prompt {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ActionId>,
+        /// The provider's ID of the user message that started it, which
+        /// an interrupt names so it stops this turn and no later one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
     /// A prompt sent into the running turn. Provisional until a real steer is
     /// captured: it may turn out to join the running turn instead.

@@ -36,8 +36,8 @@ use std::sync::{Arc, Weak};
 use std::thread;
 
 use chasm_model::{
-    ActionId, LiveState, Request, RequestId, RunState, SessionId, TaskStatus, TerminalId, TurnId,
-    TurnState,
+    ActionId, LiveState, Request, RequestId, RunState, SessionId, TaskStatus, TerminalId,
+    TurnCause, TurnId, TurnState,
 };
 use chasm_protocol::{
     ActResult, Action, Created, Draft, DraftRev, QuestionAnswer, QueuedPrompt, Rejection, SendMode,
@@ -183,6 +183,21 @@ fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
         "request_id": format!("chasm-{:032x}", outbox::req_id(intent_id)),
         "request": request,
     }))
+}
+
+/// An interrupt of a turn with `cause`. A prompt's turn is named by its
+/// user message, so Claude stops it and spares any later prompt's turn the
+/// interrupt reaches after this one ended, as one decided against a stale
+/// view of the session or delivered late would. A turn no prompt started
+/// can't be named: whatever turn runs when it arrives is stopped.
+fn interrupt_request(cause: &TurnCause) -> Value {
+    match cause {
+        TurnCause::Prompt {
+            message: Some(uuid),
+            ..
+        } => json!({"subtype": "interrupt", "for_user_message_uuids": [uuid]}),
+        _ => json!({"subtype": "interrupt"}),
+    }
 }
 
 /// The answer to a `Question` request: Claude's own input back, with the
@@ -650,8 +665,10 @@ fn decide(
         )?,
         Action::Interrupt { session, turn } => {
             let session = session.to_string();
-            let current = matches!(live.turn, TurnState::Running { turn: t, .. } if t == *turn);
-            if !current {
+            let TurnState::Running { turn: t, cause, .. } = &live.turn else {
+                return Ok(rejected(Rejection::NotCurrentTurn {}));
+            };
+            if t != turn {
                 return Ok(rejected(Rejection::NotCurrentTurn {}));
             }
             let run = match writable(tx, st, &session, turn.run)? {
@@ -662,7 +679,7 @@ fn decide(
             // One per action: interrupting again after one that went
             // nowhere writes again.
             let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
-            let payload = control_request(&intent, json!({"subtype": "interrupt"}));
+            let payload = control_request(&intent, interrupt_request(cause));
             write(tx, &intent, &session, &run, &payload, action_id, fx)?
         }
         Action::StopTask { session, run, task } => {

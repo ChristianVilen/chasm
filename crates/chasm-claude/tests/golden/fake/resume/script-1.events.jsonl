@@ -1,6 +1,6 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:223","event":{"RunStarted":{"provider_session":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","run":1}}}
-{"at":"out:462","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:462","event":{"TurnStarted":{"cause":{"Prompt":{"message":"b07e4c18-3d9a-4f62-8e51-0c4a7b2d9f36"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:462","event":{"ItemCompleted":{"item":{"at_ms":462,"body":{"UserMessage":{"text":"what happened to the command?"}},"id":"user:b07e4c18-3d9a-4f62-8e51-0c4a7b2d9f36","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:686","event":{"ItemCompleted":{"item":{"at_ms":686,"body":{"AssistantText":{"text":"The session ended before it returned, so its outcome is unknown."}},"id":"msg:msg_r2:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:994","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

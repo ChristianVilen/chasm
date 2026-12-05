@@ -169,7 +169,10 @@ impl Interp {
             Op::StartTurn(c) => {
                 self.turn += 1;
                 let cause = match c % 4 {
-                    0 | 1 => TurnCause::Prompt { action: None },
+                    0 | 1 => TurnCause::Prompt {
+                        action: None,
+                        message: None,
+                    },
                     2 => TurnCause::Steer { action: None },
                     _ => TurnCause::Task { task: task_id(c) },
                 };

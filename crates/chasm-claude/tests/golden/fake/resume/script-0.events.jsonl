@@ -1,6 +1,6 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:223","event":{"RunStarted":{"provider_session":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","run":1}}}
-{"at":"out:462","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:462","event":{"TurnStarted":{"cause":{"Prompt":{"message":"6a3f9d21-8c0e-4b75-b1d4-9e2c7a5f3b80"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:462","event":{"ItemCompleted":{"item":{"at_ms":462,"body":{"UserMessage":{"text":"run sleep 60 && echo done"}},"id":"user:6a3f9d21-8c0e-4b75-b1d4-9e2c7a5f3b80","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:682","event":{"ItemCompleted":{"item":{"at_ms":682,"body":{"ToolCall":{"input":{"command":"sleep 60 && echo done"},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_r1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"signal":9}}}}}

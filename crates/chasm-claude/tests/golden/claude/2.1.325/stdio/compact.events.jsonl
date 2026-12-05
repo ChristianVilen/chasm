@@ -1,6 +1,6 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5425","event":{"RunStarted":{"provider_session":"9aec2cf7-092c-46c5-a2b3-4800b802856f","run":1}}}
-{"at":"out:5623","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5623","event":{"TurnStarted":{"cause":{"Prompt":{"message":"9c98d8b5-e72c-4c14-97d3-2baa261c1fad"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:8066","event":{"ItemCompleted":{"item":{"at_ms":8066,"body":{"UserMessage":{"text":"Use the TodoWrite tool to record two todos, 'write tests' (in progress) and 'ship it' (pending). Then reply with only ok."}},"id":"user:9c98d8b5-e72c-4c14-97d3-2baa261c1fad","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:9364","event":{"ItemStarted":{"id":"msg:msg_011ChhNL1EpetckFqummuyLr:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:12528","event":{"ItemCompleted":{"item":{"at_ms":9364,"body":{"Reasoning":{"text":""}},"id":"msg:msg_011ChhNL1EpetckFqummuyLr:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
@@ -27,11 +27,11 @@
 {"at":"out:24870","event":{"ItemCompleted":{"item":{"at_ms":20993,"body":{"AssistantText":{"text":"I couldn't record the todos: there is no TodoWrite tool available in this session, so the two items ('write tests' in progress, 'ship it' pending) are not saved anywhere."}},"id":"msg:msg_011ChhNL8vhDbDE6XjfMHN8c:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:27039","event":{"Usage":{"usage":{"cache_creation_tokens":20618,"cache_read_tokens":20360,"context_window":1000000,"cost_usd":0.0044676,"input_tokens":4,"output_tokens":280}}}}
 {"at":"out:27039","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
-{"at":"out:30216","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":2,"run":1}}}}
+{"at":"out:30216","event":{"TurnStarted":{"cause":{"Prompt":{"message":"bf5a4279-06e1-4d13-bb53-b89b351cdea8"}},"turn":{"n":2,"run":1}}}}
 {"at":"out:32773","event":{"Compacted":{"post_tokens":3897,"pre_tokens":20680}}}
 {"at":"out:37269","event":{"ItemCompleted":{"item":{"at_ms":37269,"body":{"UserMessage":{"text":"/compact"}},"id":"user:bf5a4279-06e1-4d13-bb53-b89b351cdea8","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:37639","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
-{"at":"out:40207","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":3,"run":1}}}}
+{"at":"out:40207","event":{"TurnStarted":{"cause":{"Prompt":{"message":"4e18449b-12fe-448d-820e-fbcfedad8d88"}},"turn":{"n":3,"run":1}}}}
 {"at":"out:42650","event":{"ItemCompleted":{"item":{"at_ms":42650,"body":{"UserMessage":{"text":"Reply with only the word hi."}},"id":"user:4e18449b-12fe-448d-820e-fbcfedad8d88","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:43935","event":{"ItemStarted":{"id":"msg:msg_011ChhNLrUFqigRPwS82StnL:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:44222","event":{"ItemDelta":{"delta":{"Text":{"text":"hi"}},"id":"msg:msg_011ChhNLrUFqigRPwS82StnL:0"}}}

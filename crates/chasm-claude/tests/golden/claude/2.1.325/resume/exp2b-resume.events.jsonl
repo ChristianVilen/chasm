@@ -1,5 +1,5 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"0cce5883-5211-457c-8845-d9b192dfa640","run":1}}}
-{"at":"out:1889","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:1889","event":{"TurnStarted":{"cause":{"Prompt":{"message":"7ff9e7d1-c4a2-4718-ae85-e2f6b9ab9daf"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:1889","event":{"ItemCompleted":{"item":{"at_ms":1889,"body":{"UserMessage":{"text":"What word did I ask you to remember, and what was your previous reply? One line."}},"id":"user:7ff9e7d1-c4a2-4718-ae85-e2f6b9ab9daf","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:3012","event":{"ItemStarted":{"id":"msg:msg_011ChgzEJa8d2FEQMgCyx2rp:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:3299","event":{"ItemDelta":{"delta":{"Text":{"text":"The word was PELICAN"}},"id":"msg:msg_011ChgzEJa8d2FEQMgCyx2rp:0"}}}

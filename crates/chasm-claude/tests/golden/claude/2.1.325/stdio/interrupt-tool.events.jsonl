@@ -1,6 +1,6 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5426","event":{"RunStarted":{"provider_session":"2b790c67-42ac-4709-896e-01f9af89179f","run":1}}}
-{"at":"out:5624","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5624","event":{"TurnStarted":{"cause":{"Prompt":{"message":"908b7f3a-11b4-44da-b97d-3f5a49c52e63"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:8068","event":{"ItemCompleted":{"item":{"at_ms":8068,"body":{"UserMessage":{"text":"Use the Bash tool to run exactly: python3 -c 'import time; time.sleep(40)'. Do not run it in the background. Then say done."}},"id":"user:908b7f3a-11b4-44da-b97d-3f5a49c52e63","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:9371","event":{"ItemStarted":{"id":"tool:toolu_015tGsEBZyx7CataTrGMBNsT","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:10041","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"python3 -c "}},"id":"tool:toolu_015tGsEBZyx7CataTrGMBNsT"}}}

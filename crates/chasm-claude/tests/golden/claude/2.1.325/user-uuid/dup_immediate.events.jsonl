@@ -1,5 +1,5 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"f03d56c3-a297-4a70-b0f0-68aef5380e5c","run":1}}}
-{"at":"out:198","event":{"TurnStarted":{"cause":{"Prompt":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:198","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3c365a35-af4f-4669-8bf6-4ad726f8f615"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:397","event":{"ItemCompleted":{"item":{"at_ms":397,"body":{"UserMessage":{"text":"say hi"}},"id":"user:3c365a35-af4f-4669-8bf6-4ad726f8f615","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:3492","event":{"ItemStarted":{"id":"msg:msg_011ChgzQpLa1mE6ddbm3JJZ9:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:3779","event":{"ItemDelta":{"delta":{"Text":{"text":"Hi! What"}},"id":"msg:msg_011ChgzQpLa1mE6ddbm3JJZ9:0"}}}
