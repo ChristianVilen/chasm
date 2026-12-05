@@ -738,8 +738,9 @@ impl Shim {
                     let dirty = conn.frames && (conn.resync || conn.seen_rev != Some(rev));
                     // Once the program has exited, its last frame goes
                     // ahead of events still queued; `Exited` follows them
-                    // all.
-                    let last = exit.is_some() && dirty && !conn.closing;
+                    // all. A connection that has had no frame yet gets its
+                    // `HelloAck` first.
+                    let last = exit.is_some() && dirty && !conn.closing && conn.seen_rev.is_some();
                     if !last && let Some(event) = conn.events.pop_front() {
                         break Next::Event(event);
                     }

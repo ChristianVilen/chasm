@@ -662,6 +662,31 @@ fn exit_after_an_event_backlog_brings_every_event_the_last_frame_and_exited() {
     session.wait_exit();
 }
 
+/// A viewer attaching while the shim waits for others to take the exit
+/// gets its `HelloAck` before the last frame.
+#[test]
+fn a_viewer_attaching_after_the_exit_is_greeted_first() {
+    let env = BTreeMap::from([(SCRIPT_ENV.to_owned(), "1".to_owned())]);
+    let mut session = Session::start(script("backlog_script"), env, (80, 24));
+    let mut stalled = session.connect(Role::Viewer, true);
+    stalled.until_row("the script", |r| r == "WAITING");
+    // Stops reading: its backlog fills the socket, so the shim waits out
+    // its grace for it.
+    stalled.key(Key::Char("x".into()));
+    let deadline = Instant::now() + TIMEOUT;
+    while !session.dir().join(EXIT).exists() {
+        assert!(Instant::now() < deadline, "no exit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut late = session.connect(Role::Viewer, true);
+    while late.next().is_some() {}
+    assert!(matches!(late.events.last(), Some(Event::Exited { .. })));
+    let screen = late.screen.as_ref().expect("a frame");
+    assert!(screen.text().iter().any(|r| r == "LAST"));
+    drop(stalled);
+    session.wait_exit();
+}
+
 const BACKLOG: usize = 3000;
 
 /// Run on the shim's PTY by the test above.
