@@ -14,9 +14,9 @@
 //! - A run is a [`RunSeq`] within its session, from 1. [`RunId`] names one
 //!   across sessions. Turns, requests and spool positions are run-scoped.
 //! - ULID IDs use the `ulid` crate without default features; crates that
-//!   generate IDs enable its `std` feature for `Ulid::new`. The wire form is
-//!   the canonical 26-character uppercase string, and decoding rejects any
-//!   other spelling, so one ID has one text form in every table.
+//!   generate IDs enable its `std` feature for `Ulid::generate`. The wire
+//!   form is the canonical 26-character uppercase string, and decoding
+//!   rejects any other spelling, so one ID has one text form in every table.
 //! - [`ActionId::user_uuid`] maps a client action ID to the `uuid` chasm puts
 //!   on the user message the action sends: the ULID's 128 bits spelled as a
 //!   UUID, losslessly. The pending bubble, the outbox row and the echoed

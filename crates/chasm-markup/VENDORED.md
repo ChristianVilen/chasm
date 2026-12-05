@@ -36,6 +36,8 @@ same commit.
   drops `posted`, the Slack outline.
 - `indexmap`, `serde_yaml_ng`, `unicode-width` and the `pulldown-cmark`
   dev-dependency are removed with the modules that used them.
+- `highlight.rs` returns `None` for code over `MAX_LEN` before its cache, so
+  such code isn't kept there; the cache is a module-level thread local.
 
 ## Not copied
 

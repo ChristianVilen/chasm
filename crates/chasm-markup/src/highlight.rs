@@ -172,12 +172,17 @@ const CACHE_SIZE: usize = 256;
 
 pub type Tokens = Rc<[(Range<usize>, Token)]>;
 
+thread_local! {
+    static CACHE: RefCell<HashMap<(String, String), Option<Tokens>>> =
+        RefCell::new(HashMap::new());
+}
+
 /// The classified ranges of `text`, code in the language a fence names, in
-/// order. `None` if no grammar is known for `lang`.
+/// order. `None` if no grammar is known for `lang`, or `text` is over
+/// [`MAX_LEN`]; such text isn't kept in the cache either.
 pub fn highlight(lang: &str, text: &str) -> Option<Tokens> {
-    thread_local! {
-        static CACHE: RefCell<HashMap<(String, String), Option<Tokens>>> =
-            RefCell::new(HashMap::new());
+    if text.len() > MAX_LEN {
+        return None;
     }
     let key = (lang.to_owned(), text.to_owned());
     if let Some(hit) = CACHE.with_borrow(|cache| cache.get(&key).cloned()) {
@@ -201,9 +206,6 @@ pub fn load() {
 }
 
 fn uncached(lang: &str, text: &str) -> Option<Vec<(Range<usize>, Token)>> {
-    if text.len() > MAX_LEN {
-        return None;
-    }
     let syntaxes = syntaxes();
     let syntax = syntax(syntaxes, lang)?;
     let highlighter = Highlighter::new(theme());
@@ -282,6 +284,15 @@ mod tests {
             .iter()
             .map(|(range, token)| (text[range.clone()].to_owned(), *token))
             .collect()
+    }
+
+    #[test]
+    fn code_too_long_to_highlight_is_not_cached() {
+        CACHE.with_borrow_mut(HashMap::clear);
+        assert!(highlight("rust", "fn f() {}").is_some());
+        assert_eq!(CACHE.with_borrow(HashMap::len), 1);
+        assert!(highlight("rust", &"x".repeat(MAX_LEN + 1)).is_none());
+        assert_eq!(CACHE.with_borrow(HashMap::len), 1);
     }
 
     #[test]
