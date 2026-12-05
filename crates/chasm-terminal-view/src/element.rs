@@ -15,10 +15,13 @@ use gpui::{
     UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
 
+use std::time::Instant;
+
 use crate::geometry::{CellGeometry, FontMetrics};
 use crate::grid::{Span, UnderlineKind, cell_colors};
 use crate::pointer;
 use crate::theme::hsla;
+use crate::trace;
 use crate::view::{TerminalFont, TerminalView};
 
 type OnLayout = Box<dyn Fn(CellGeometry, &mut Window, &mut App)>;
@@ -86,7 +89,8 @@ pub fn font_metrics(font: &TerminalFont, window: &Window) -> FontMetrics {
 
 impl Element for TerminalElement {
     type RequestLayoutState = ();
-    type PrepaintState = (CellGeometry, Hitbox);
+    /// The geometry, the hitbox and how long preparing took, in µs.
+    type PrepaintState = (CellGeometry, Hitbox, u64);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -117,8 +121,10 @@ impl Element for TerminalElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> (CellGeometry, Hitbox) {
+    ) -> (CellGeometry, Hitbox, u64) {
+        let started = Instant::now();
         let geometry = self.view.update(cx, |view, _| view.prepare(bounds, window));
+        let prepare_us = started.elapsed().as_micros() as u64;
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let cell = geometry.cell_size();
         if let Some(f) = &self.on_layout
@@ -127,7 +133,7 @@ impl Element for TerminalElement {
         {
             f(geometry, window, cx);
         }
-        (geometry, hitbox)
+        (geometry, hitbox, prepare_us)
     }
 
     fn paint(
@@ -136,10 +142,12 @@ impl Element for TerminalElement {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        (g, hitbox): &mut (CellGeometry, Hitbox),
+        (g, hitbox, prepare_us): &mut (CellGeometry, Hitbox, u64),
         window: &mut Window,
         cx: &mut App,
     ) {
+        let started = Instant::now();
+        let mut glyphs = 0;
         pointer::paint(&self.view, hitbox, *g, window, cx);
         let view = self.view.read(cx);
         let theme = &view.effective_theme();
@@ -174,6 +182,7 @@ impl Element for TerminalElement {
             for (r, row) in prepared.clone() {
                 let baseline = g.baseline_y(r);
                 for glyph in row.glyphs.iter().filter(|glyph| glyph.col < cols) {
+                    glyphs += 1;
                     let color = match cursor {
                         Some(c)
                             if c.shape == CursorShape::Block
@@ -274,6 +283,18 @@ impl Element for TerminalElement {
                 }
             }
         });
+        let stats = view.grid.last_sync();
+        trace::line(
+            "paint",
+            self.view.entity_id(),
+            format_args!(
+                "rev={} prepare_us={prepare_us} paint_us={} rows_prepared={} shaped={} glyphs={glyphs}",
+                screen.rev,
+                started.elapsed().as_micros(),
+                stats.rows_prepared,
+                stats.shaped,
+            ),
+        );
     }
 }
 

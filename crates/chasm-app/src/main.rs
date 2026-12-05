@@ -86,6 +86,14 @@ fn run_shell() -> Result<()> {
                 // Under control, the window opens without taking the
                 // keyboard from the app the user is in.
                 focus: !controlled,
+                // A controlled window never has the keyboard; with
+                // `dev_control::UNTHROTTLED` it draws as often as an
+                // active one, for measuring.
+                inactive_frame_interval: if dev_control::unthrottled() {
+                    None
+                } else {
+                    WindowOptions::default().inactive_frame_interval
+                },
                 ..Default::default()
             };
             let window = cx

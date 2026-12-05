@@ -17,6 +17,7 @@ mod pane;
 mod pointer;
 mod selection;
 mod theme;
+mod trace;
 mod view;
 mod viewport;
 
@@ -26,4 +27,5 @@ pub use keyboard::{KEY_CONTEXT, Paste, bind_keys};
 pub use pane::{TerminalPane, TerminalPaneEvent};
 pub use pointer::Copy;
 pub use theme::TerminalTheme;
+pub use trace::ENV as TRACE_ENV;
 pub use view::{TerminalFont, TerminalView, ViewRequest};

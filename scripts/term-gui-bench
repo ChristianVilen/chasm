@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Measures chasm-app's terminal panes in the window; see
+# `scripts/term-gui-bench --help`.
+set -euo pipefail
+exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/term_gui_bench.py" "$@"

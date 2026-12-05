@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Compares chasm's terminal data path with native terminals; see
+# `scripts/term-bench --help`.
+set -euo pipefail
+exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/term_bench.py" "$@"

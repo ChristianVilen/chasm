@@ -68,6 +68,15 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a client may take to send its request or read the answer.
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// With [`ENV`], lifts GPUI's frame rate cap for inactive windows when
+/// `1`, so a controlled window draws at the display's rate like the active
+/// window a user types into.
+pub const UNTHROTTLED: &str = "CHASM_DEV_UNTHROTTLED";
+
+pub fn unthrottled() -> bool {
+    enabled() && std::env::var_os(UNTHROTTLED).is_some_and(|v| v == "1")
+}
+
 pub fn enabled() -> bool {
     (cfg!(debug_assertions) || cfg!(feature = "dev-control"))
         && std::env::var_os(ENV).is_some_and(|v| v == "1")
