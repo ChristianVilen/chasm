@@ -933,4 +933,85 @@ pub(crate) mod tests {
         assert_eq!(renders(&chats[1]), drawn, "typing drew the working chat");
         assert_eq!(shimmers(cx), 1, "the working chat's shimmer was lost");
     }
+
+    /// chasmd's snapshot of the main scope of `session(n)` holding `rows`,
+    /// once `serve_live` connected.
+    fn serve_timeline(cx: &mut VisualTestContext, n: u8, rows: Vec<chasm_protocol::TimelineRow>) {
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId, TopicSnapshot};
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(n), ScopeId::Main {})).unwrap()
+        });
+        let sub = SubId(200 + u32::from(n));
+        let len = rows.len() as u64;
+        let events = vec![
+            Event::Resubscribed { handle, sub },
+            Event::Topic {
+                handle,
+                msg: ServerMsg::Snapshot {
+                    sub,
+                    seq: 0,
+                    body: TopicSnapshot::Timeline {
+                        rows,
+                        len,
+                        older: None,
+                    },
+                },
+            },
+        ];
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+    }
+
+    fn reply(pos: u64, text: &str, status: chasm_model::ItemStatus) -> chasm_protocol::TimelineRow {
+        use chasm_model::{Item, ItemBody};
+        use chasm_protocol::ItemRev;
+        chasm_protocol::TimelineRow {
+            pos: chasm_protocol::TimelinePos(pos),
+            rev: ItemRev { epoch: 1, n: 1 },
+            item: Item {
+                id: ItemId::user(&format!("i{pos}")),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: None,
+                status,
+                at_ms: 0,
+                body: ItemBody::AssistantText { text: text.into() },
+            },
+        }
+    }
+
+    #[gpui::test]
+    fn code_is_highlighted_once_off_the_frame(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let code = "Here:\n\n```rust\nfn main() {\n    let x = 1;\n}\n```\n";
+        let before = all_renders(&chats);
+        let started = cx.update(|_, cx| chasm_markup_view::highlight_jobs(cx));
+        // Two chats show the same code; the job finishes while parked.
+        serve_timeline(
+            cx,
+            1,
+            vec![reply(1, code, chasm_model::ItemStatus::Complete)],
+        );
+        serve_timeline(
+            cx,
+            2,
+            vec![reply(1, code, chasm_model::ItemStatus::Complete)],
+        );
+        let jobs = cx.update(|_, cx| chasm_markup_view::highlight_jobs(cx)) - started;
+        assert_eq!(jobs, 1, "the code was classified {jobs} times");
+        let after = all_renders(&chats);
+        assert_eq!(
+            after[2], before[2],
+            "the third chat drew for code it doesn't show"
+        );
+
+        // Drawn again, it is highlighted from the cache.
+        chats[0].update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let jobs = cx.update(|_, cx| chasm_markup_view::highlight_jobs(cx)) - started;
+        assert_eq!(jobs, 1, "drawing the code again classified it again");
+    }
 }

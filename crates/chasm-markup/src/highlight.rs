@@ -3,12 +3,9 @@
 //! Sublime syntaxes, bundled by `two-face`; scopes map to classes as in
 //! GitHub's VS Code theme, which follows the site's own mapping.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ops::Range;
-use std::rc::Rc;
 use std::str::FromStr;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use syntect::highlighting::{
     Color, HighlightState, Highlighter, RangedHighlightIterator, ScopeSelectors, StyleModifier,
@@ -167,43 +164,25 @@ const ALIASES: &[(&str, &str)] = &[
     ("zsh", "sh"),
 ];
 
-/// Code longer than this is left plain, as highlighting it would hold up
-/// rendering.
-const MAX_LEN: usize = 100_000;
+/// Code longer than this is left plain, as highlighting it would take too
+/// long.
+pub const MAX_LEN: usize = 100_000;
 
-/// Highlighted code kept per thread; it is dropped whole when full.
-const CACHE_SIZE: usize = 256;
-
-pub type Tokens = Rc<[(Range<usize>, Token)]>;
-
-thread_local! {
-    static CACHE: RefCell<HashMap<(String, String), Option<Tokens>>> =
-        RefCell::new(HashMap::new());
-}
+pub type Tokens = Arc<[(Range<usize>, Token)]>;
 
 /// The classified ranges of `text`, code in the language a fence names, in
 /// order. `None` if no grammar is known for `lang`, or `text` is over
-/// [`MAX_LEN`]; such text isn't kept in the cache either.
-pub fn highlight(lang: &str, text: &str) -> Option<Tokens> {
+/// [`MAX_LEN`]. It takes long enough on a long text that a caller drawing
+/// frames runs it on another thread.
+pub fn classify(lang: &str, text: &str) -> Option<Tokens> {
     if text.len() > MAX_LEN {
         return None;
     }
-    let key = (lang.to_owned(), text.to_owned());
-    if let Some(hit) = CACHE.with_borrow(|cache| cache.get(&key).cloned()) {
-        return hit;
-    }
-    let tokens = uncached(lang, text).map(Tokens::from);
-    CACHE.with_borrow_mut(|cache| {
-        if cache.len() >= CACHE_SIZE {
-            cache.clear();
-        }
-        cache.insert(key, tokens.clone());
-    });
-    tokens
+    uncached(lang, text).map(Tokens::from)
 }
 
 /// Loads the grammars, which takes long enough to hold up the first
-/// [`highlight`] call when done there instead.
+/// [`classify`] call when done there instead.
 pub fn load() {
     syntaxes();
     theme();
@@ -283,7 +262,7 @@ mod tests {
     use super::*;
 
     fn classes(lang: &str, text: &str) -> Vec<(String, Token)> {
-        highlight(lang, text)
+        classify(lang, text)
             .expect("known language")
             .iter()
             .map(|(range, token)| (text[range.clone()].to_owned(), *token))
@@ -291,12 +270,9 @@ mod tests {
     }
 
     #[test]
-    fn code_too_long_to_highlight_is_not_cached() {
-        CACHE.with_borrow_mut(HashMap::clear);
-        assert!(highlight("rust", "fn f() {}").is_some());
-        assert_eq!(CACHE.with_borrow(HashMap::len), 1);
-        assert!(highlight("rust", &"x".repeat(MAX_LEN + 1)).is_none());
-        assert_eq!(CACHE.with_borrow(HashMap::len), 1);
+    fn code_too_long_is_plain() {
+        assert!(classify("rust", "fn f() {}").is_some());
+        assert!(classify("rust", &"x".repeat(MAX_LEN + 1)).is_none());
     }
 
     #[test]
@@ -313,12 +289,12 @@ mod tests {
     #[test]
     fn aliases_and_extensions_find_grammars() {
         for lang in ["rs", "js", "TypeScript", "shell", "golang", "toml", "py"] {
-            assert!(highlight(lang, "x").is_some(), "{lang}");
+            assert!(classify(lang, "x").is_some(), "{lang}");
         }
     }
 
     #[test]
     fn unknown_languages_are_plain() {
-        assert!(highlight("no-such-language", "x").is_none());
+        assert!(classify("no-such-language", "x").is_none());
     }
 }

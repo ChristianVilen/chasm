@@ -3,7 +3,11 @@
 //! Callers parse when the text changes and keep the document; they own
 //! scrolling, padding and backgrounds around the body.
 
+mod highlight;
+
 use std::rc::Rc;
+
+pub use highlight::jobs as highlight_jobs;
 
 use gpui::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Window, div,
@@ -139,6 +143,7 @@ pub struct Bullet {
 }
 
 /// Colors of highlighted code by [`Token`] class.
+#[derive(Clone)]
 pub struct SyntaxColors {
     pub comment: Hsla,
     pub constant: Hsla,
@@ -493,36 +498,22 @@ impl<'a> Renderer<'a> {
     }
 
     /// `text`, code in `lang`, in the surrounding style, highlighted when the
-    /// style has [`MarkupStyle::syntax`] colors and `lang` a grammar.
-    fn code(&mut self, lang: Option<&str>, text: &str) -> InlineText {
-        let highlighted = self
-            .style
-            .syntax
-            .as_ref()
-            .zip(lang)
-            .and_then(|(colors, lang)| Some((colors, markup::highlight::highlight(lang, text)?)));
-        let Some((colors, tokens)) = highlighted else {
-            return self.plain(text);
+    /// style has [`MarkupStyle::syntax`] colors and `lang` a grammar, once
+    /// its tokens are known (see [`highlight`]).
+    fn code(&mut self, lang: Option<&str>, text: &str) -> AnyElement {
+        let colors = (self.style.syntax.as_ref())
+            .zip(lang.filter(|l| !l.is_empty()))
+            .filter(|_| text.len() <= markup::highlight::MAX_LEN);
+        let Some((colors, lang)) = colors else {
+            return self.plain(text).into_any_element();
         };
-        let placed = |at: usize, end: usize| Segment {
-            text: SharedString::from(text[at..end].to_owned()),
-            ..Segment::default()
-        };
-        let mut segments = Vec::with_capacity(tokens.len() * 2 + 1);
-        let mut at = 0;
-        for (range, token) in tokens.iter() {
-            if at < range.start {
-                segments.push(placed(at, range.start));
-            }
-            let mut token_segment = placed(range.start, range.end);
-            colors.style(&mut token_segment, *token);
-            segments.push(token_segment);
-            at = range.end;
+        highlight::Code {
+            lang: SharedString::from(lang.to_owned()),
+            text: SharedString::from(text.to_owned()),
+            colors: colors.clone(),
+            select: self.select(),
         }
-        if at < text.len() || segments.is_empty() {
-            segments.push(placed(at, text.len()));
-        }
-        InlineText::new(segments).selectable(self.select())
+        .into_any_element()
     }
 
     fn id(&mut self) -> ElementId {
