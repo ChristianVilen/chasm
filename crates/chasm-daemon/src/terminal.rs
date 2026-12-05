@@ -6,8 +6,8 @@
 //! and recovery handles them as it does every run: it attaches to a live
 //! shim as its `frames=false` controller, or records how the run ended.
 //!
-//! `CreateShell`, `EnsurePopup` and a layout `Place` of a new shell
-//! reserve a run, as the terminal's `current_run`, in the transaction that
+//! `CreateShell`, `EnsurePopup`, `ReopenTerminal` and a layout `Place` of
+//! a new shell reserve a run, as the terminal's `current_run`, in the transaction that
 //! stores the action's receipt ([`decide`], [`create`]). The worker that committed it then starts it ([`launch`]),
 //! and nothing else ever does: a replayed action finds its receipt, and a
 //! reserved run chasmd stopped before starting is one recovery finds with
@@ -15,6 +15,12 @@
 //! and records as a failed start. A start that fails before its shim runs,
 //! for want of a shell or of the worktree's directory, is recorded the same
 //! way, with an end detail saying what was missing.
+//!
+//! `ReopenTerminal` starts the next run of a terminal shown in a pane
+//! once chasmd has recorded how its current run ended: an interactive shell
+//! in the directory that run last reported. A run chasmd can't reach is not
+//! ended, and an end is never undone, so the action is checked against the
+//! run it names and starts at most one run after it.
 //!
 //! A worktree has at most one open popup. `EnsurePopup` names it while its
 //! current run hasn't ended, and starts its next run once it has; actions
@@ -26,8 +32,9 @@
 //! ([`attached`]). `CloseTerminal` also removes the terminal's pane; a
 //! shell that exits by itself keeps it.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use std::{fs, thread};
 
@@ -41,6 +48,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::command::rejected;
 use crate::ctl::{RunState, RunStatus};
 use crate::launch::{self, DEFAULT_PROFILE};
+use crate::publish::global::GlobalMsg;
 use crate::recovery;
 use crate::seal;
 use crate::{Shared, now_ms};
@@ -132,6 +140,7 @@ pub(crate) fn decide(
     tx: &Connection,
     action: &Action,
     target: Option<&Target>,
+    reopen: Option<Reopen>,
     effects: &mut Vec<Effect>,
 ) -> rusqlite::Result<ActResult> {
     let now = now_ms();
@@ -169,29 +178,45 @@ pub(crate) fn decide(
             if seal::ended(tx, &terminal, &run)?.is_none() {
                 return created(&terminal);
             }
-            let next = run
-                .parse::<u32>()
-                .ok()
-                .and_then(|n| n.checked_add(1))
-                .map(RunSeq)
-                .ok_or_else(|| {
-                    rusqlite::Error::InvalidColumnType(
-                        0,
-                        format!("current_run {run:?}"),
-                        rusqlite::types::Type::Text,
-                    )
-                })?;
-            tx.execute(
-                "UPDATE terminals SET current_run = ?2 WHERE terminal_id = ?1",
-                params![terminal, next.to_string()],
-            )?;
-            reserve(tx, &terminal, next, &path)?;
-            effects.push(Effect::Launch {
-                terminal: terminal.clone(),
-                run: next,
-                cwd: path.into(),
-            });
+            advance(tx, &terminal, parse_run(&run)?, &path, effects)?;
             created(&terminal)
+        }
+        Action::ReopenTerminal {
+            terminal,
+            expected_run,
+            ..
+        } => {
+            let id = terminal.to_string();
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT current_run FROM terminals \
+                     WHERE terminal_id = ?1 AND closed_at IS NULL",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(current) = current else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            if !crate::layout::shows(tx, *terminal)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            let run = parse_run(&current)?;
+            if run != *expected_run {
+                return Ok(rejected(Rejection::StaleRun { current: run }));
+            }
+            // An end is never undone: the run ended if it had when the
+            // directory was looked up.
+            match reopen.expect("prepared before deciding") {
+                Reopen::NotEnded => Ok(rejected(Rejection::RunNotEnded {})),
+                Reopen::Gone { path, worktree } => {
+                    Ok(rejected(Rejection::CwdGone { path, worktree }))
+                }
+                Reopen::In(cwd) => {
+                    advance(tx, &id, run, &cwd, effects)?;
+                    created(&id)
+                }
+            }
         }
         Action::CloseTerminal { terminal } => {
             if !mark_closed(tx, *terminal, now, effects)? {
@@ -266,6 +291,46 @@ pub(crate) fn create(
     Ok((terminal, run, effect))
 }
 
+/// A run ID as stored.
+fn parse_run(run: &str) -> rusqlite::Result<RunSeq> {
+    crate::source::parse_run(run).ok_or_else(|| {
+        rusqlite::Error::InvalidColumnType(
+            0,
+            format!("current_run {run:?}"),
+            rusqlite::types::Type::Text,
+        )
+    })
+}
+
+/// Makes the run after `run` the current run of `terminal`, reserved to
+/// start in `cwd`, and leaves the effect that starts it.
+fn advance(
+    tx: &Connection,
+    terminal: &str,
+    run: RunSeq,
+    cwd: &str,
+    effects: &mut Vec<Effect>,
+) -> rusqlite::Result<()> {
+    let next = run.0.checked_add(1).map(RunSeq).ok_or_else(|| {
+        rusqlite::Error::InvalidColumnType(
+            0,
+            format!("current_run {run}"),
+            rusqlite::types::Type::Text,
+        )
+    })?;
+    tx.execute(
+        "UPDATE terminals SET current_run = ?2 WHERE terminal_id = ?1",
+        params![terminal, next.to_string()],
+    )?;
+    reserve(tx, terminal, next, cwd)?;
+    effects.push(Effect::Launch {
+        terminal: terminal.to_owned(),
+        run: next,
+        cwd: cwd.into(),
+    });
+    Ok(())
+}
+
 /// Records reserved run `run` of `terminal`, which starts in `cwd`.
 fn reserve(tx: &Connection, terminal: &str, run: RunSeq, cwd: &str) -> rusqlite::Result<()> {
     tx.execute(
@@ -301,15 +366,14 @@ pub(crate) fn record_cwd(
     .map(|n| n > 0)
 }
 
-/// Where a run after a terminal's run `run` would start.
+/// Where a run after a terminal's run `run` would start, as recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReopenCwd {
-    /// The directory `run` last reported if it still is one, else the one
-    /// `run` started in, which may be gone too.
-    pub path: PathBuf,
-    /// The directory `run` last reported, if it reported one that no
-    /// longer is a directory.
-    pub gone: Option<PathBuf>,
+    /// The directory `run` last reported, else the one it started in;
+    /// either may be gone.
+    pub path: String,
+    /// The terminal's worktree, to start in if `path` is gone.
+    pub worktree: String,
 }
 
 /// Where a run after run `run` of `terminal` would start; `None` if
@@ -319,26 +383,112 @@ pub fn reopen_cwd(
     terminal: TerminalId,
     run: RunSeq,
 ) -> rusqlite::Result<Option<ReopenCwd>> {
-    let row: Option<(String, Option<String>)> = db
-        .query_row(
-            "SELECT launch_cwd, reported_cwd FROM terminal_runs \
-             WHERE terminal_id = ?1 AND run_id = ?2",
-            params![terminal.to_string(), run.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(
-        row.map(|(launch, reported)| match reported.map(PathBuf::from) {
-            Some(dir) if dir.is_dir() => ReopenCwd {
-                path: dir,
-                gone: None,
-            },
-            gone => ReopenCwd {
-                path: launch.into(),
-                gone,
-            },
-        }),
+    db.query_row(
+        "SELECT COALESCE(r.reported_cwd, r.launch_cwd), t.worktree \
+         FROM terminal_runs r JOIN terminals t USING (terminal_id) \
+         WHERE r.terminal_id = ?1 AND r.run_id = ?2",
+        params![terminal.to_string(), run.to_string()],
+        |r| {
+            Ok(ReopenCwd {
+                path: r.get(0)?,
+                worktree: r.get(1)?,
+            })
+        },
     )
+    .optional()
+}
+
+/// Where a `ReopenTerminal` starts its run, looked up before its
+/// transaction, since that touches the file system.
+pub(crate) enum Reopen {
+    /// The terminal's current run wasn't `expected_run`, ended, of a
+    /// terminal a pane shows, when looked up: there was nothing to look up.
+    NotEnded,
+    In(String),
+    /// The directory to start in, `path`, is gone.
+    Gone {
+        path: String,
+        worktree: String,
+    },
+}
+
+/// Looks up where `ReopenTerminal` would start run `expected_run + 1` of
+/// `terminal`: the directory `expected_run` last reported, recorded first
+/// if it isn't yet, else the one it started in, else, if
+/// `fallback_to_worktree` and that is gone, the terminal's worktree.
+pub(crate) fn prepare_reopen(
+    shared: &Shared,
+    terminal: TerminalId,
+    expected_run: RunSeq,
+    fallback_to_worktree: bool,
+) -> Result<Reopen, String> {
+    let (id, run) = (terminal.to_string(), expected_run.to_string());
+    let ended = shared
+        .with_db(|db| {
+            let current: Option<String> = db
+                .query_row(
+                    "SELECT current_run FROM terminals \
+                     WHERE terminal_id = ?1 AND closed_at IS NULL",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok::<_, rusqlite::Error>(
+                current.as_deref() == Some(&run)
+                    && seal::ended(db, &id, &run)?.is_some()
+                    && crate::layout::shows(db, terminal)?,
+            )
+        })
+        .map_err(|e| e.to_string())?;
+    if !ended {
+        return Ok(Reopen::NotEnded);
+    }
+    // A directory the run reported just before it ended may wait out the
+    // global actor's write interval. Its end was seen first, so the run
+    // reports nothing after this.
+    let (done, recorded) = mpsc::channel();
+    shared.publish(GlobalMsg::RecordCwd {
+        terminal,
+        run: expected_run,
+        done,
+    });
+    match recorded.recv() {
+        Ok(true) => {}
+        Ok(false) => return Err(format!("cannot record the directory of terminal {id}")),
+        Err(_) => return Err("chasmd's publisher stopped".to_owned()),
+    }
+    let Some(cwd) = shared
+        .with_db(|db| reopen_cwd(db, terminal, expected_run))
+        .map_err(|e| e.to_string())?
+    else {
+        return Err(format!("terminal {id} has no run {run}"));
+    };
+    let path = if is_dir(&cwd.path)? {
+        cwd.path
+    } else if fallback_to_worktree && is_dir(&cwd.worktree)? {
+        cwd.worktree
+    } else {
+        let path = if fallback_to_worktree {
+            cwd.worktree.clone()
+        } else {
+            cwd.path
+        };
+        return Ok(Reopen::Gone {
+            path,
+            worktree: cwd.worktree,
+        });
+    };
+    Ok(Reopen::In(path))
+}
+
+/// Whether `path` is a directory; `false` if it, or a directory above it,
+/// is missing or not a directory, and an error if it can't be told.
+fn is_dir(path: &str) -> Result<bool, String> {
+    match fs::metadata(path) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(format!("cannot look at {path}: {e}")),
+    }
 }
 
 /// Carries out a committed decision's effect.

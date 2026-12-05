@@ -457,6 +457,9 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::AlreadyPlaced {} => "it is already shown in a pane".into(),
         Rejection::NotPlaceable {} => "it can't be shown in this worktree".into(),
         Rejection::LayoutLimit {} => "the layout is too large".into(),
+        Rejection::StaleRun { .. } => "it was already reopened".into(),
+        Rejection::RunNotEnded {} => "it is still running".into(),
+        Rejection::CwdGone { path, .. } => format!("{path} no longer exists"),
         Rejection::WorktreeFailed(f) => f.message.clone(),
         Rejection::Internal { message } => message.clone(),
     }

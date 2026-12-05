@@ -656,9 +656,12 @@ fn end(
     Ok(())
 }
 
-/// Removes the pane showing `terminal`, if one does, from the layout of
-/// the worktree it belongs to, the only one that can show it.
-pub(crate) fn unbind(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<()> {
+/// The layout of the worktree `terminal` belongs to, the only one that
+/// can show it, and the window and pane showing it, if one does.
+fn pane_of(
+    tx: &Connection,
+    terminal: TerminalId,
+) -> rusqlite::Result<Option<(WorktreeLayout, WindowId, PaneId)>> {
     let worktree = tx
         .query_row(
             "SELECT project_id, worktree FROM terminals WHERE terminal_id = ?1",
@@ -676,9 +679,21 @@ pub(crate) fn unbind(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<
         .transpose()?
         .and_then(|s| s.layout)
     else {
-        return Ok(());
+        return Ok(None);
     };
-    let Some((window, pane)) = layout.find(&Binding::Terminal { terminal }) else {
+    Ok(layout
+        .find(&Binding::Terminal { terminal })
+        .map(|(window, pane)| (layout, window, pane)))
+}
+
+/// Whether a pane shows `terminal`.
+pub(crate) fn shows(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<bool> {
+    pane_of(tx, terminal).map(|p| p.is_some())
+}
+
+/// Removes the pane showing `terminal`, if one does.
+pub(crate) fn unbind(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<()> {
+    let Some((layout, window, pane)) = pane_of(tx, terminal)? else {
         return Ok(());
     };
     let target = LayoutTarget {

@@ -126,6 +126,15 @@ enum Command {
     EnsurePopup(WorktreeArgs),
     /// End a terminal's shell and close it
     CloseTerminal { terminal: TerminalId },
+    /// Start an interactive shell again in a pane whose terminal's run
+    /// `run` ended, in the directory that run was last in
+    ReopenTerminal {
+        terminal: TerminalId,
+        run: u32,
+        /// Start in the terminal's worktree if that directory is gone
+        #[arg(long)]
+        fallback_to_worktree: bool,
+    },
 }
 
 #[derive(Args)]
@@ -276,6 +285,15 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             worktree: worktree(paths, args)?,
         },
         Command::CloseTerminal { terminal } => Action::CloseTerminal { terminal },
+        Command::ReopenTerminal {
+            terminal,
+            run,
+            fallback_to_worktree,
+        } => Action::ReopenTerminal {
+            terminal,
+            expected_run: RunSeq(run),
+            fallback_to_worktree,
+        },
         Command::NewWorktree {
             project,
             name,

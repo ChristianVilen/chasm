@@ -112,6 +112,19 @@ pub enum Action {
     /// Ends the terminal's shell and removes its row and its pane, if a
     /// window shows it.
     CloseTerminal { terminal: TerminalId },
+    /// Starts a new run of a terminal shown in a pane whose run
+    /// `expected_run` ended: an interactive login shell, whatever the
+    /// terminal ran before, in the directory that run last reported, else
+    /// the one it started in. Keeps the terminal's ID and pane; its row
+    /// tells the new run.
+    ReopenTerminal {
+        terminal: TerminalId,
+        expected_run: RunSeq,
+        /// If that directory is gone, start in the terminal's worktree
+        /// instead of rejecting with [`Rejection::CwdGone`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fallback_to_worktree: bool,
+    },
     /// Edits the window layout on the [`Topic::Workspace`] topic.
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
@@ -156,8 +169,9 @@ pub enum Created {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<SessionId>,
     },
-    /// The terminal a `CreateShell` started or an `EnsurePopup` found or
-    /// started. Its row tells its current run.
+    /// The terminal a `CreateShell` started, an `EnsurePopup` found or
+    /// started, or a `ReopenTerminal` started again. Its row tells its
+    /// current run.
     Terminal {
         terminal: TerminalId,
     },
@@ -211,6 +225,21 @@ pub enum Rejection {
     /// The layout, or the whole `Workspace` topic, would grow past its
     /// limits.
     LayoutLimit {},
+    /// The terminal's current run is `current`, not the one the action
+    /// expected.
+    StaleRun {
+        current: RunSeq,
+    },
+    /// The terminal's current run hasn't ended, or chasmd doesn't know yet
+    /// that it has.
+    RunNotEnded {},
+    /// The directory a reopened terminal would start in, `path`, is gone;
+    /// `worktree` is the terminal's worktree, where `fallback_to_worktree`
+    /// starts it instead. `path` is `worktree` if that is gone too.
+    CwdGone {
+        path: String,
+        worktree: String,
+    },
     WorktreeFailed(WorktreeFailure),
     Internal {
         message: String,

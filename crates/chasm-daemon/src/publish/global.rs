@@ -47,7 +47,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use chasm_model::{InstanceId, LiveState, SessionId, TerminalId};
+use chasm_model::{InstanceId, LiveState, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, Key, Op, ProjectId,
@@ -120,6 +120,15 @@ pub enum GlobalMsg {
     Phase,
     /// Answers once every message sent before it is handled.
     Fence(Sender<()>),
+    /// Records the directory run `run` of terminal `terminal` last
+    /// reported, if it isn't recorded yet, without waiting out
+    /// [`META_INTERVAL`]; answers whether nothing is left unrecorded. A
+    /// run no longer current had it recorded when it stopped being.
+    RecordCwd {
+        terminal: TerminalId,
+        run: RunSeq,
+        done: Sender<bool>,
+    },
     /// The stored UI state or a layout record may have changed: the
     /// `Workspace` topic is read again. Changed rows go out as ops, a
     /// changed UI state as a further snapshot.
@@ -633,6 +642,19 @@ impl Actor {
             }
             GlobalMsg::Fence(done) => {
                 let _ = done.send(());
+            }
+            GlobalMsg::RecordCwd {
+                terminal,
+                run,
+                done,
+            } => {
+                let current =
+                    |a: &Self| a.terminals.get(&terminal).is_some_and(|e| e.row.run == run);
+                if current(self) {
+                    self.record_cwd(terminal, true);
+                }
+                let recorded = !current(self) || self.terminals[&terminal].pending_cwd.is_none();
+                let _ = done.send(recorded);
             }
             GlobalMsg::Ack(ack) => {
                 ack.conn.push_global(ack.msg);

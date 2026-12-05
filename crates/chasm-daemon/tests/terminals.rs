@@ -913,16 +913,8 @@ fn a_reported_directory_outlives_its_shell_and_chasmd() {
     assert_eq!(
         reopen_cwd(&db, shell, RunSeq(1)).unwrap(),
         Some(ReopenCwd {
-            path: sub.clone(),
-            gone: None
-        })
-    );
-    fs::remove_dir(&sub).unwrap();
-    assert_eq!(
-        reopen_cwd(&db, shell, RunSeq(1)).unwrap(),
-        Some(ReopenCwd {
-            path: fx.worktree.clone(),
-            gone: Some(sub.clone())
+            path: sub.to_str().unwrap().into(),
+            worktree: fx.worktree.to_str().unwrap().into(),
         })
     );
     assert_eq!(reopen_cwd(&db, shell, RunSeq(2)).unwrap(), None);
@@ -958,13 +950,13 @@ fn a_new_run_reports_its_own_directory() {
     let db = fx.live.env.db();
     assert_eq!(
         reopen_cwd(&db, popup, RunSeq(1)).unwrap().unwrap().path,
-        Path::new("/tmp")
+        "/tmp"
     );
     assert_eq!(
         reopen_cwd(&db, popup, RunSeq(2)).unwrap(),
         Some(ReopenCwd {
-            path: fx.worktree.clone(),
-            gone: None
+            path: fx.worktree.to_str().unwrap().into(),
+            worktree: fx.worktree.to_str().unwrap().into(),
         })
     );
 }
@@ -1533,4 +1525,228 @@ fn a_shell_placed_before_a_crash_fails_visibly_in_its_pane() {
     );
     assert_eq!(count(&fx, "terminals"), 1);
     assert!(fx.run(terminal, "2").is_none());
+}
+
+/// The parent of process `pid`.
+fn parent(pid: i32) -> i32 {
+    let out = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn reopen(terminal: TerminalId, run: u32, fallback_to_worktree: bool) -> Action {
+    Action::ReopenTerminal {
+        terminal,
+        expected_run: RunSeq(run),
+        fallback_to_worktree,
+    }
+}
+
+fn rejection(result: ActResult) -> Rejection {
+    match result {
+        ActResult::Rejected { reason } => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_ended_pane_reopens_a_shell_where_it_was() {
+    use chasm_protocol::layout::{
+        Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placement,
+    };
+    let mut fx = Fixture::new();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    let owner = fx.worktree_ref();
+    let (_, pane, resource) = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: LayoutTarget {
+                worktree: owner.clone(),
+                base_rev: None,
+            },
+            resource: PlaceResource::Shell { cwd: None },
+            at: Placement::NewTab {
+                name: None,
+                activate: false,
+            },
+        },
+    ));
+    let shell = placed_terminal(&resource);
+    let pid = fx.child_pid(shell, "1");
+    let layout = |app: &App| workspace(app, ws).and_then(|w| w.layouts.get(&owner).cloned());
+    let before = layout(&app).unwrap();
+
+    // A shell still running can't be reopened.
+    assert_eq!(
+        rejection(app.act(reopen(shell, 1, false))),
+        Rejection::RunNotEnded {}
+    );
+
+    let sub = fx.worktree.join("sub dir");
+    fs::create_dir(&sub).unwrap();
+    let mut viewer = fx.viewer(shell, "1");
+    viewer.type_line(&format!("cd 'sub dir'; printf '{}'", osc7(&sub)));
+    wait_row(&mut app, ix, shell, "the reported directory", |t| {
+        t.cwd.as_deref() == sub.to_str()
+    });
+    drop(viewer);
+
+    // A reboot: chasmd, the shim and the shell are gone; the pane stays,
+    // showing how the run ended, and nothing starts by itself.
+    let shim = parent(pid);
+    fx.live.kill9();
+    // SAFETY: no preconditions.
+    unsafe {
+        libc::kill(shim, libc::SIGKILL);
+        libc::kill(-pid, libc::SIGKILL);
+    }
+    wait_until("the shim and shell to die", || !alive(shim) && !alive(pid));
+    fx.live.start();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let layout = |app: &App| workspace(app, ws).and_then(|w| w.layouts.get(&owner).cloned());
+    let ix = app.subscribe(Topic::Index {});
+    let row = wait_row(&mut app, ix, shell, "the ended run", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Failed { .. })
+    });
+    assert_eq!(row.run, RunSeq(1));
+    assert_eq!(layout(&app).unwrap(), before);
+    assert!(fx.run(shell, "2").is_none());
+
+    // Two reopens of run 1 race: one starts run 2, the other is stale.
+    let ids = [chasm_client::new_action_id(), chasm_client::new_action_id()];
+    let results: Vec<ActResult> = std::thread::scope(|s| {
+        let racers: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let mut racer = fx.app();
+                s.spawn(move || racer.act_as(*id, reopen(shell, 1, false)))
+            })
+            .collect();
+        racers.into_iter().map(|r| r.join().unwrap()).collect()
+    });
+    let done = ActResult::Done {
+        created: Some(Created::Terminal { terminal: shell }),
+        draft_rev: None,
+    };
+    let won = results
+        .iter()
+        .position(|r| *r == done)
+        .expect("one reopens");
+    assert_eq!(
+        results[1 - won],
+        ActResult::Rejected {
+            reason: Rejection::StaleRun { current: RunSeq(2) }
+        }
+    );
+    let row = wait_row(&mut app, ix, shell, "run 2", |t| {
+        t.run == RunSeq(2) && t.lifecycle == TerminalLifecycle::Running {}
+    });
+    assert_eq!(row.cwd, None);
+    let pid2 = fx.child_pid(shell, "2");
+    assert_ne!(pid2, pid);
+    let mut viewer = fx.viewer(shell, "2");
+    viewer.type_line(r#"printf 'P=%s\n' "$(pwd -P)""#);
+    assert_eq!(viewer.wait_row("P="), sub.to_str().unwrap());
+    let intent: Intent = session_dir::read_json(&fx.live.dir(&shell.to_string(), "2"), INTENT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(intent.argv, ["/bin/sh", "-l"]);
+    // The same pane shows it.
+    assert_eq!(layout(&app).unwrap(), before);
+    assert!(
+        before
+            .find(&Binding::Terminal { terminal: shell })
+            .is_some_and(|(_, p)| p == pane)
+    );
+
+    // Replaying the winner changes nothing.
+    assert_eq!(app.act_as(ids[won], reopen(shell, 1, false)), done);
+    assert_eq!(fx.child_pid(shell, "2"), pid2);
+    assert!(fx.run(shell, "3").is_none());
+
+    // The directory run 2 reported gone, it can't reopen there, nor where
+    // it started; the rejection names the worktree, where it can.
+    let gone = fx.worktree.join("gone");
+    fs::create_dir(&gone).unwrap();
+    viewer.type_line(&format!(
+        "cd {}; printf '{}'; exit 0",
+        gone.display(),
+        osc7(&gone)
+    ));
+    wait_row(&mut app, ix, shell, "run 2's exit", |t| {
+        t.run == RunSeq(2) && matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    drop(viewer);
+    fs::remove_dir(&gone).unwrap();
+    assert!(sub.is_dir());
+    assert_eq!(
+        rejection(app.act(reopen(shell, 2, false))),
+        Rejection::CwdGone {
+            path: gone.to_str().unwrap().into(),
+            worktree: fx.worktree.to_str().unwrap().into(),
+        }
+    );
+    assert!(fx.run(shell, "3").is_none());
+    assert_eq!(app.act(reopen(shell, 2, true)), done);
+    wait_row(&mut app, ix, shell, "run 3", |t| t.run == RunSeq(3));
+    fx.child_pid(shell, "3");
+    let mut viewer = fx.viewer(shell, "3");
+    viewer.type_line(r#"printf 'P=%s\n' "$(pwd -P)""#);
+    assert_eq!(viewer.wait_row("P="), fx.worktree.to_str().unwrap());
+
+    // A directory reported just before the shell exits, within the write
+    // interval of the one before it, is where a reopen sent as soon as
+    // the end is recorded starts.
+    let (a, b) = (fx.worktree.join("a"), fx.worktree.join("b"));
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    viewer.type_line(&format!("printf '{}{}'; exit 0", osc7(&a), osc7(&b)));
+    let deadline = Instant::now() + TIMEOUT;
+    let result = loop {
+        match app.act(reopen(shell, 3, false)) {
+            ActResult::Rejected {
+                reason: Rejection::RunNotEnded {},
+            } if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            result => break result,
+        }
+    };
+    assert_eq!(result, done);
+    drop(viewer);
+    fx.child_pid(shell, "4");
+    let mut viewer = fx.viewer(shell, "4");
+    viewer.type_line(r#"printf 'P=%s\n' "$(pwd -P)""#);
+    assert_eq!(viewer.wait_row("P="), b.to_str().unwrap());
+    drop(viewer);
+
+    // An unknown terminal, a shell no pane shows, and a closed one, aren't
+    // reopened.
+    assert_eq!(
+        rejection(app.act(reopen(TerminalId(ulid::Ulid::generate()), 1, false))),
+        Rejection::NotFound {}
+    );
+    let loose = terminal(&app.act(Action::CreateShell {
+        worktree: owner.clone(),
+    }));
+    let loose_pid = fx.child_pid(loose, "1");
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(loose_pid, libc::SIGKILL) };
+    wait_row(&mut app, ix, loose, "the loose shell's exit", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    assert_eq!(
+        rejection(app.act(reopen(loose, 1, false))),
+        Rejection::NotFound {}
+    );
+    app.act(Action::CloseTerminal { terminal: shell });
+    assert_eq!(
+        rejection(app.act(reopen(shell, 4, false))),
+        Rejection::NotFound {}
+    );
 }

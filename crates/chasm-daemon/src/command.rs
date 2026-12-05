@@ -254,6 +254,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
         | Action::CloseTerminal { .. }
+        | Action::ReopenTerminal { .. }
         | Action::Layout(_) => None,
     }
 }
@@ -271,6 +272,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::CreateShell { .. }
             | Action::EnsurePopup { .. }
             | Action::CloseTerminal { .. }
+            | Action::ReopenTerminal { .. }
             | Action::Layout(_)
     )
 }
@@ -393,6 +395,8 @@ struct Prepared {
     allocated: Option<Result<(SessionId, String), Rejection>>,
     /// A layout `Place`'s new resource.
     fresh: Option<Result<crate::layout::Fresh, Rejection>>,
+    /// Where a `ReopenTerminal` starts its run.
+    reopen: Option<terminal::Reopen>,
 }
 
 impl Prepared {
@@ -422,6 +426,18 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
                 None => None,
             };
             prepared.fresh = crate::layout::prepare(shared, layout, worktree.as_ref())?;
+        }
+        Action::ReopenTerminal {
+            terminal,
+            expected_run,
+            fallback_to_worktree,
+        } => {
+            prepared.reopen = Some(terminal::prepare_reopen(
+                shared,
+                *terminal,
+                *expected_run,
+                *fallback_to_worktree,
+            )?);
         }
         _ => {}
     }
@@ -661,6 +677,7 @@ fn decide(
         owner,
         allocated,
         fresh,
+        reopen,
     } = prepared;
     let target = target.as_ref();
     let default_live = LiveState::default();
@@ -681,8 +698,11 @@ fn decide(
         Action::Layout(layout) => {
             crate::layout::decide(tx, layout, target, owner.as_ref(), fresh, &mut fx.terminals)?
         }
-        Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::CloseTerminal { .. } => {
-            terminal::decide(tx, action, target, &mut fx.terminals)?
+        Action::CreateShell { .. }
+        | Action::EnsurePopup { .. }
+        | Action::CloseTerminal { .. }
+        | Action::ReopenTerminal { .. } => {
+            terminal::decide(tx, action, target, reopen, &mut fx.terminals)?
         }
         Action::SetUiState { ui_state } => {
             if !crate::layout::ui_state_fits(tx, ui_state)? {
@@ -1102,7 +1122,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
 fn terminal_changed(action: &Action, result: &ActResult) -> Option<TerminalId> {
     match (action, result) {
         (
-            Action::CreateShell { .. } | Action::EnsurePopup { .. },
+            Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::ReopenTerminal { .. },
             ActResult::Done {
                 created: Some(Created::Terminal { terminal }),
                 ..
