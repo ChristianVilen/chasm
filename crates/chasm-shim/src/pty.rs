@@ -585,7 +585,7 @@ impl Shim {
         {
             return snap.clone();
         }
-        let snap = Arc::new(Snapshot::of(&term.core));
+        let snap = Arc::new(Snapshot::of(&mut term.core));
         term.snapshot = Some(snap.clone());
         snap
     }
@@ -606,7 +606,7 @@ impl Shim {
         }) else {
             return;
         };
-        let mut frames = ClientFrames::default();
+        let mut frames = ClientFrames::new(features);
         loop {
             let next = {
                 let mut st = self.state();
@@ -917,11 +917,14 @@ impl State {
 
 impl Service for Shim {
     fn features(&self, hello: &Hello) -> Features {
+        if !hello.frames {
+            return Features::EMPTY;
+        }
         // Only a display can own the terminal.
-        if hello.role == Role::Viewer && hello.frames {
-            Features::OWNERSHIP
+        if hello.role == Role::Viewer {
+            Features(Features::OWNERSHIP.0 | Features::PALETTE_RESETS.0)
         } else {
-            Features::EMPTY
+            Features::PALETTE_RESETS
         }
     }
 

@@ -1,17 +1,26 @@
 //! Renders the terminal into protocol rows and computes each client's
-//! frames: a full frame on attach, resync or resize, then the rows that
-//! changed since the last frame that client got.
+//! frames: a full frame on attach, resync or resize, then what changed
+//! since the last frame that client got.
+//!
+//! OSC 8 hyperlinks get wire IDs from [`LinkIds`], which lives as long as
+//! the terminal: an ID names one link for as long as it is on screen and is
+//! never given to another, so a row keeps its hash while its links do. A
+//! message carries the URI of every link its rows use, within
+//! [`MAX_LINK_BYTES`]; links past the budget are dropped from their cells.
+//! The budget is spent in screen order on the whole viewport, so every
+//! client sees the same links whenever it attached.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use alacritty_terminal::grid::{Dimensions, Row as GridRow};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
-use alacritty_terminal::term::cell::{Cell as TermCell, Flags};
+use alacritty_terminal::term::cell::{Cell as TermCell, Flags, Hyperlink as TermHyperlink};
 use alacritty_terminal::vte::ansi::{self, CursorShape as TermCursorShape};
 use chasm_shim_protocol::{
-    Cell, Color, Cursor, CursorShape, Event, Frame, NamedColor, Rgb, Row, Width,
+    Cell, Color, Cursor, CursorShape, DefaultColors, Event, Features, Frame, Hyperlink, Modes,
+    NamedColor, Rgb, Row, Width,
 };
 
 use crate::vt::Core;
@@ -22,7 +31,110 @@ pub const MAX_GET_ROWS: u32 = 1000;
 /// Every message within it fits `MAX_FRAME_LEN`.
 pub const MAX_CELLS: usize = 100_000;
 /// Most combining characters a cell carries; more are dropped.
-const MAX_COMBINING: usize = 15;
+const MAX_COMBINING: usize = 10;
+/// Longest URI, or OSC 8 ID, a link may have; cells with a longer one
+/// carry no link.
+pub const MAX_URI: usize = 4096;
+/// Most bytes of link table one message carries, counting each entry's URI
+/// and [`LINK_ENTRY_COST`].
+pub const MAX_LINK_BYTES: usize = 1 << 18;
+/// What a link table entry costs on the wire besides its URI, at most.
+const LINK_ENTRY_COST: usize = 16;
+/// Links [`LinkIds`] remembers beyond those on screen before it forgets
+/// the ones that aren't.
+const KEPT_LINKS: usize = 4096;
+
+/// Wire IDs for the terminal's hyperlinks, kept across snapshots.
+#[derive(Debug, Default)]
+pub struct LinkIds {
+    ids: HashMap<TermHyperlink, u32>,
+    last: u32,
+    /// Bumped when IDs run out and numbering starts over, which ends every
+    /// client's frame stream.
+    epoch: u64,
+}
+
+impl LinkIds {
+    fn id(&mut self, link: &TermHyperlink) -> u32 {
+        if let Some(&id) = self.ids.get(link) {
+            return id;
+        }
+        self.last += 1;
+        self.ids.insert(link.clone(), self.last);
+        self.last
+    }
+
+    /// Makes room for a screen's worth of new IDs.
+    fn reserve(&mut self) {
+        if self.last > u32::MAX - MAX_CELLS as u32 {
+            self.ids.clear();
+            self.last = 0;
+            self.epoch += 1;
+        }
+    }
+
+    /// Forgets links off screen once there are many. A forgotten link that
+    /// comes back gets a new ID.
+    fn forget_unused(&mut self, used: &BTreeMap<u32, String>) {
+        if self.ids.len() > used.len() + KEPT_LINKS {
+            self.ids.retain(|_, id| used.contains_key(id));
+        }
+    }
+}
+
+/// The link table of one message, filled while its rows are rendered.
+struct Links<F> {
+    /// Each link's ID, `None` for a dropped one, by the address of its
+    /// URI: the cells of one OSC 8 span share it, so they are looked up
+    /// without hashing it. The held link keeps the address unique.
+    by_addr: HashMap<usize, (TermHyperlink, Option<u32>)>,
+    /// Each link's ID by value, for spans that repeat a link.
+    seen: HashMap<TermHyperlink, Option<u32>>,
+    table: BTreeMap<u32, String>,
+    bytes: usize,
+    assign: F,
+}
+
+impl<F: FnMut(&TermHyperlink) -> u32> Links<F> {
+    fn new(assign: F) -> Self {
+        Self {
+            by_addr: HashMap::new(),
+            seen: HashMap::new(),
+            table: BTreeMap::new(),
+            bytes: 0,
+            assign,
+        }
+    }
+
+    fn id(&mut self, link: TermHyperlink) -> Option<u32> {
+        // Program output never sets an empty URI, which has no unique
+        // address.
+        if link.uri().is_empty() {
+            return None;
+        }
+        let addr = link.uri().as_ptr() as usize;
+        if let Some((_, id)) = self.by_addr.get(&addr) {
+            return *id;
+        }
+        let id = if link.uri().len() > MAX_URI || link.id().len() > MAX_URI {
+            None
+        } else if let Some(&id) = self.seen.get(&link) {
+            id
+        } else {
+            let cost = link.uri().len() + LINK_ENTRY_COST;
+            let id = (self.bytes + cost <= MAX_LINK_BYTES).then(|| {
+                self.bytes += cost;
+                let id = (self.assign)(&link);
+                self.table.insert(id, link.uri().to_owned());
+                id
+            });
+            self.seen.insert(link.clone(), id);
+            id
+        };
+        self.by_addr.insert(addr, (link, id));
+        id
+    }
+}
 
 /// The terminal as of one revision, shared by every client's writer.
 #[derive(Debug)]
@@ -31,22 +143,33 @@ pub struct Snapshot {
     pub size: (u16, u16),
     pub cursor: Cursor,
     pub alt_screen: bool,
+    pub modes: Modes,
     pub history_len: u64,
     pub history_start: u64,
     pub rows: Vec<Row>,
     pub hashes: Vec<u64>,
     pub palette: BTreeMap<u8, Rgb>,
+    pub default_colors: DefaultColors,
+    /// The URI of every link `rows` use.
+    pub links: BTreeMap<u32, String>,
+    pub link_epoch: u64,
     pub title: String,
 }
 
 impl Snapshot {
-    pub fn of(core: &Core) -> Self {
-        let term = core.term();
+    pub fn of(core: &mut Core) -> Self {
+        let (rev, history_start) = (core.rev(), core.history_start());
+        let title = core.title().to_owned();
+        let (term, link_ids) = core.term_and_links();
+        link_ids.reserve();
         let grid = term.grid();
         let (cols, lines) = (grid.columns(), grid.screen_lines());
+        let mut links = Links::new(|l: &TermHyperlink| link_ids.id(l));
         let rows: Vec<Row> = (0..lines)
-            .map(|i| render_row(&grid[Line(i as i32)], cols))
+            .map(|i| render_row(&grid[Line(i as i32)], cols, &mut links))
             .collect();
+        let links = links.table;
+        link_ids.forget_unused(&links);
         let hashes = rows.iter().map(hash).collect();
         let style = term.cursor_style();
         let point = grid.cursor.point;
@@ -63,33 +186,57 @@ impl Snapshot {
                 && style.shape != TermCursorShape::Hidden,
         };
         let colors = term.colors();
+        let rgb = |c: ansi::Rgb| Rgb {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+        };
         let palette = (0..=255u8)
-            .filter_map(|i| {
-                colors[usize::from(i)].map(|c| {
-                    (
-                        i,
-                        Rgb {
-                            r: c.r,
-                            g: c.g,
-                            b: c.b,
-                        },
-                    )
-                })
-            })
+            .filter_map(|i| colors[usize::from(i)].map(|c| (i, rgb(c))))
             .collect();
+        let default_colors = DefaultColors {
+            fg: colors[ansi::NamedColor::Foreground].map(rgb),
+            bg: colors[ansi::NamedColor::Background].map(rgb),
+            cursor: colors[ansi::NamedColor::Cursor].map(rgb),
+        };
         Self {
-            rev: core.rev(),
+            rev,
             size: (cols as u16, lines as u16),
             cursor,
             alt_screen: term.mode().contains(TermMode::ALT_SCREEN),
+            modes: modes(*term.mode()),
             history_len: grid.history_size() as u64,
-            history_start: core.history_start(),
+            history_start,
             rows,
             hashes,
             palette,
-            title: core.title().to_owned(),
+            default_colors,
+            links,
+            link_epoch: link_ids.epoch,
+            title,
         }
     }
+}
+
+fn modes(mode: TermMode) -> Modes {
+    const MODES: [(TermMode, u16); 10] = [
+        (TermMode::MOUSE_REPORT_CLICK, Modes::MOUSE_CLICK),
+        (TermMode::MOUSE_DRAG, Modes::MOUSE_DRAG),
+        (TermMode::MOUSE_MOTION, Modes::MOUSE_MOTION),
+        (TermMode::SGR_MOUSE, Modes::MOUSE_SGR),
+        (TermMode::UTF8_MOUSE, Modes::MOUSE_UTF8),
+        (TermMode::BRACKETED_PASTE, Modes::BRACKETED_PASTE),
+        (TermMode::FOCUS_IN_OUT, Modes::FOCUS_REPORTING),
+        (TermMode::APP_CURSOR, Modes::APP_CURSOR),
+        (TermMode::APP_KEYPAD, Modes::APP_KEYPAD),
+        (TermMode::ALTERNATE_SCROLL, Modes::ALTERNATE_SCROLL),
+    ];
+    Modes(
+        MODES
+            .iter()
+            .filter(|(m, _)| mode.contains(*m))
+            .fold(0, |acc, (_, bit)| acc | bit),
+    )
 }
 
 fn hash(row: &Row) -> u64 {
@@ -98,9 +245,29 @@ fn hash(row: &Row) -> u64 {
     hasher.finish()
 }
 
+/// The links `rows` use, from `table`.
+fn links_of<'a>(
+    rows: impl Iterator<Item = &'a Row>,
+    table: &BTreeMap<u32, String>,
+) -> Vec<Hyperlink> {
+    let used: BTreeMap<u32, &String> = rows
+        .flat_map(|r| &r.cells)
+        .filter_map(|c| c.link)
+        .filter_map(|id| Some((id, table.get(&id)?)))
+        .collect();
+    used.into_iter()
+        .map(|(id, uri)| Hyperlink {
+            id,
+            uri: uri.clone(),
+        })
+        .collect()
+}
+
 /// What one client was last sent.
 #[derive(Default)]
 pub struct ClientFrames {
+    /// What the connection negotiated.
+    features: Features,
     /// Frames sent on the connection, the last one's `rev`.
     rev: u64,
     sent: Option<Sent>,
@@ -111,14 +278,25 @@ struct Sent {
     size: (u16, u16),
     cursor: Cursor,
     alt_screen: bool,
+    modes: Modes,
     history_len: u64,
     history_start: u64,
     hashes: Vec<u64>,
     palette: BTreeMap<u8, Rgb>,
+    default_colors: DefaultColors,
+    link_epoch: u64,
     title: String,
 }
 
 impl ClientFrames {
+    /// Frames for a connection that negotiated `features`.
+    pub fn new(features: Features) -> Self {
+        Self {
+            features,
+            ..Self::default()
+        }
+    }
+
     /// Forgets what was sent, so the next frame is full.
     pub fn resync(&mut self) {
         self.sent = None;
@@ -131,7 +309,10 @@ impl ClientFrames {
         let full = match &self.sent {
             None => true,
             Some(sent) => {
-                sent.size != snap.size || sent.palette.keys().any(|k| !snap.palette.contains_key(k))
+                sent.size != snap.size
+                    || sent.link_epoch != snap.link_epoch
+                    || (!self.features.contains(Features::PALETTE_RESETS)
+                        && sent.palette.keys().any(|k| !snap.palette.contains_key(k)))
             }
         };
         let frame = if full {
@@ -148,10 +329,17 @@ impl ClientFrames {
                 title: Some(snap.title.clone()),
                 history_start: snap.history_start,
                 history_gen: None,
-                modes: None,
+                modes: Some(snap.modes),
                 palette_resets: Vec::new(),
-                default_colors: None,
-                links: Vec::new(),
+                default_colors: Some(snap.default_colors),
+                links: snap
+                    .links
+                    .iter()
+                    .map(|(&id, uri)| Hyperlink {
+                        id,
+                        uri: uri.clone(),
+                    })
+                    .collect(),
             }
         } else {
             let sent = self.sent.as_ref().expect("checked above");
@@ -167,10 +355,22 @@ impl ClientFrames {
                 .filter(|(i, c)| sent.palette.get(i) != Some(c))
                 .map(|(&i, &c)| (i, c))
                 .collect();
+            let palette_resets: Vec<u8> = sent
+                .palette
+                .keys()
+                .filter(|k| !snap.palette.contains_key(k))
+                .copied()
+                .collect();
             let title = (snap.title != sent.title).then(|| snap.title.clone());
+            let modes = (snap.modes != sent.modes).then_some(snap.modes);
+            let default_colors =
+                (snap.default_colors != sent.default_colors).then_some(snap.default_colors);
             if rows.is_empty()
                 && palette.is_empty()
+                && palette_resets.is_empty()
                 && title.is_none()
+                && modes.is_none()
+                && default_colors.is_none()
                 && snap.cursor == sent.cursor
                 && snap.alt_screen == sent.alt_screen
                 && snap.history_len == sent.history_len
@@ -186,15 +386,15 @@ impl ClientFrames {
                 cursor: snap.cursor,
                 alt_screen: snap.alt_screen,
                 history_len: snap.history_len,
+                links: links_of(rows.iter().map(|(_, r)| r), &snap.links),
                 rows,
                 palette: (!palette.is_empty()).then_some(palette),
                 title,
                 history_start: snap.history_start,
                 history_gen: None,
-                modes: None,
-                palette_resets: Vec::new(),
-                default_colors: None,
-                links: Vec::new(),
+                modes,
+                palette_resets,
+                default_colors,
             }
         };
         self.rev = frame.rev;
@@ -203,10 +403,13 @@ impl ClientFrames {
             size: snap.size,
             cursor: snap.cursor,
             alt_screen: snap.alt_screen,
+            modes: snap.modes,
             history_len: snap.history_len,
             history_start: snap.history_start,
             hashes: snap.hashes.clone(),
             palette: snap.palette.clone(),
+            default_colors: snap.default_colors,
+            link_epoch: snap.link_epoch,
             title: snap.title.clone(),
         });
         Some(frame)
@@ -214,8 +417,9 @@ impl ClientFrames {
 }
 
 /// Answers `GetRows`: lines by absolute number, from the oldest scrollback
-/// line through the viewport. On the alternate screen, which has no
-/// scrollback of its own, no rows are returned.
+/// line through the viewport, with link IDs of the page's own. On the
+/// alternate screen, which has no scrollback of its own, no rows are
+/// returned.
 pub fn get_rows(core: &Core, from_abs_line: u64, count: u32) -> Event {
     let grid = core.term().grid();
     let start = core.history_start();
@@ -230,10 +434,15 @@ pub fn get_rows(core: &Core, from_abs_line: u64, count: u32) -> Event {
     } else {
         from.saturating_add(u64::from(count)).min(end)
     };
+    let mut next_id = 0;
+    let mut links = Links::new(|_: &TermHyperlink| {
+        next_id += 1;
+        next_id
+    });
     let rows = (from..to)
         .map(|abs| {
             let line = Line((abs - start) as i32 - history as i32);
-            render_row(&grid[line], cols)
+            render_row(&grid[line], cols, &mut links)
         })
         .collect();
     Event::Rows {
@@ -241,20 +450,37 @@ pub fn get_rows(core: &Core, from_abs_line: u64, count: u32) -> Event {
         evicted_before: start,
         rows,
         history_gen: None,
-        links: Vec::new(),
+        links: links
+            .table
+            .into_iter()
+            .map(|(id, uri)| Hyperlink { id, uri })
+            .collect(),
     }
 }
 
-fn render_row(row: &GridRow<TermCell>, cols: usize) -> Row {
-    let cells = (0..cols).map(|c| render_cell(&row[Column(c)])).collect();
+fn render_row<F: FnMut(&TermHyperlink) -> u32>(
+    row: &GridRow<TermCell>,
+    cols: usize,
+    links: &mut Links<F>,
+) -> Row {
+    let cells = (0..cols)
+        .map(|c| render_cell(&row[Column(c)], links))
+        .collect();
     Row {
         wrapped: cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE),
         cells,
     }
 }
 
-fn render_cell(cell: &TermCell) -> Cell {
+fn render_cell<F: FnMut(&TermHyperlink) -> u32>(cell: &TermCell, links: &mut Links<F>) -> Cell {
     let flags = cell.flags;
+    // The padding before a wide character that didn't fit is not part of
+    // its link; the second column of one is.
+    let link = if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+        None
+    } else {
+        cell.hyperlink().and_then(|l| links.id(l))
+    };
     let (width, text) = if flags.contains(Flags::WIDE_CHAR_SPACER) {
         (Width::Spacer, String::new())
     } else if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -294,8 +520,7 @@ fn render_cell(cell: &TermCell) -> Cell {
         bg: color(cell.bg),
         underline: cell.underline_color().map(color),
         flags: bits,
-        // Hyperlinks need a URI table the protocol doesn't have yet.
-        link: None,
+        link,
     }
 }
 
@@ -329,7 +554,7 @@ fn color(color: ansi::Color) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use chasm_shim_protocol::{InputEvent, Key, Modes, Mods, Screen};
+    use chasm_shim_protocol::{Gated, InputEvent, Key, Mods, Screen};
 
     use super::*;
     use crate::encode::encode;
@@ -368,7 +593,7 @@ mod tests {
 
     fn op(rng: &mut Rng) -> Op {
         let n = |rng: &mut Rng, max| 1 + rng.below(max);
-        let s = match rng.below(16) {
+        let s = match rng.below(19) {
             0..=2 => rng
                 .pick(&[
                     "hello ",
@@ -447,6 +672,47 @@ mod tests {
                     "\x1b[?6l",
                 ])
                 .to_owned(),
+            15 => rng
+                .pick(&[
+                    "\x1b[?1000h",
+                    "\x1b[?1000l",
+                    "\x1b[?1002h",
+                    "\x1b[?1003h",
+                    "\x1b[?1005h",
+                    "\x1b[?1006h",
+                    "\x1b[?1006l",
+                    "\x1b[?1004h",
+                    "\x1b[?1004l",
+                    "\x1b[?1007l",
+                    "\x1b[?1007h",
+                    "\x1b[?2004l",
+                    "\x1b=",
+                    "\x1b>",
+                ])
+                .to_owned(),
+            16 => match rng.below(3) {
+                0 => format!(
+                    "\x1b]{};#{:02x}{:02x}{:02x}\x07",
+                    rng.pick(&["10", "11", "12"]),
+                    rng.below(256),
+                    rng.below(256),
+                    rng.below(256)
+                ),
+                1 => "\x1b]10;#010203;#040506;#070809\x07".to_owned(),
+                _ => rng
+                    .pick(&["\x1b]110\x07", "\x1b]111\x07", "\x1b]112\x07"])
+                    .to_owned(),
+            },
+            17 => rng
+                .pick(&[
+                    "\x1b]8;;https://a.example/1\x07",
+                    "\x1b]8;;https://a.example/2\x1b\\",
+                    "\x1b]8;id=x;https://a.example/1\x07",
+                    "\x1b]8;id=x;https://b.example/\x07",
+                    "\x1b]8;;\x07",
+                    "\x1b]8;;\x07",
+                ])
+                .to_owned(),
             _ => return Op::Resize(2 + rng.below(90) as u16, 1 + rng.below(30) as u16),
         };
         Op::Bytes(s.into_bytes())
@@ -454,19 +720,21 @@ mod tests {
 
     /// A client fed through [`ClientFrames`], like a writer thread does.
     struct Client {
+        features: Features,
         frames: ClientFrames,
         screen: Option<Screen>,
     }
 
     impl Client {
-        fn new() -> Self {
+        fn new(features: Features) -> Self {
             Self {
-                frames: ClientFrames::default(),
+                features,
+                frames: ClientFrames::new(features),
                 screen: None,
             }
         }
 
-        fn flush(&mut self, core: &Core, next_gen: &mut u64) {
+        fn flush(&mut self, core: &mut Core, next_gen: &mut u64) {
             let snap = Snapshot::of(core);
             let Some(frame) = self.frames.frame(&snap, || {
                 *next_gen += 1;
@@ -474,6 +742,7 @@ mod tests {
             }) else {
                 return;
             };
+            check_frame(&frame, self.features);
             match &mut self.screen {
                 Some(screen) => screen.apply(&frame).expect("frame follows the last one"),
                 None => self.screen = Some(Screen::from_full(&frame).expect("first frame is full")),
@@ -487,6 +756,41 @@ mod tests {
             screen.rev = 0;
             screen
         }
+    }
+
+    /// Checks what every frame must satisfy: it is sendable on the
+    /// connection, and its link table is exactly the links its rows use.
+    fn check_frame(frame: &Frame, features: Features) {
+        let event = Event::Frame(Box::new(frame.clone()));
+        assert!(features.contains(event.required_features()), "{frame:?}");
+        let used: BTreeMap<u32, ()> = frame
+            .rows
+            .iter()
+            .flat_map(|(_, r)| &r.cells)
+            .filter_map(|c| Some((c.link?, ())))
+            .collect();
+        let table: Vec<u32> = frame.links.iter().map(|l| l.id).collect();
+        assert_eq!(used.into_keys().collect::<Vec<_>>(), table);
+    }
+
+    /// `screen` with link IDs numbered in screen order, so screens of two
+    /// terminals compare by which cells share a link and its URI. Every
+    /// link the screen holds must be in use.
+    fn canonical(mut screen: Screen) -> Screen {
+        let mut ids = BTreeMap::new();
+        let mut links = BTreeMap::new();
+        for cell in screen.rows.iter_mut().flat_map(|r| &mut r.cells) {
+            if let Some(id) = cell.link {
+                let uri = screen.links.get(&id).expect("link resolves");
+                let next = ids.len() as u32 + 1;
+                let canon = *ids.entry(id).or_insert(next);
+                links.insert(canon, uri.clone());
+                cell.link = Some(canon);
+            }
+        }
+        assert_eq!(links.len(), screen.links.len(), "unused links held");
+        screen.links = links;
+        screen
     }
 
     /// Asserts two screens are equal, naming what differs.
@@ -508,7 +812,10 @@ mod tests {
             alt_screen,
             history_len,
             history_start,
+            modes,
             palette,
+            default_colors,
+            links,
             title
         );
         for (i, (r1, r2)) in x.rows.iter().zip(&y.rows).enumerate() {
@@ -553,23 +860,34 @@ mod tests {
         let ops: Vec<Op> = (0..len).map(|_| op(&mut rng)).collect();
         let cut = rng.below(len as u64 + 1) as usize;
         let mut next_gen = 0;
+        // One client of each pair takes palette resets in deltas, the
+        // other gets full frames for them.
+        let (a_features, b_features) = if seed.is_multiple_of(2) {
+            (Features::PALETTE_RESETS, Features::EMPTY)
+        } else {
+            (Features::EMPTY, Features::PALETTE_RESETS)
+        };
 
-        // Uninterrupted: client A watches from the start.
+        // Uninterrupted: client A watches from the start, resyncing now and
+        // then.
         let mut whole = Core::new(80, 24);
-        let mut a = Client::new();
-        a.flush(&whole, &mut next_gen);
+        let mut a = Client::new(a_features);
+        a.flush(&mut whole, &mut next_gen);
         for op in &ops {
             apply(&mut whole, op);
+            if rng.chance(3) {
+                a.frames.resync();
+            }
             if rng.chance(40) {
-                a.flush(&whole, &mut next_gen);
+                a.flush(&mut whole, &mut next_gen);
             }
         }
-        a.flush(&whole, &mut next_gen);
+        a.flush(&mut whole, &mut next_gen);
 
         // Interrupted: the same output in other chunks, with client B
         // attaching after the prefix.
         let mut split = Core::new(80, 24);
-        let mut b = Client::new();
+        let mut b = Client::new(b_features);
         let mut pending: Vec<u8> = Vec::new();
         let feed_split = |core: &mut Core, bytes: &mut Vec<u8>, rng: &mut Rng| {
             while !bytes.is_empty() {
@@ -581,7 +899,7 @@ mod tests {
         for (i, op) in ops.iter().enumerate() {
             if i == cut {
                 feed_split(&mut split, &mut pending, &mut rng);
-                b.flush(&split, &mut next_gen);
+                b.flush(&mut split, &mut next_gen);
             }
             match op {
                 Op::Bytes(bytes) => pending.extend(bytes),
@@ -592,21 +910,28 @@ mod tests {
             }
             if i >= cut && rng.chance(30) {
                 feed_split(&mut split, &mut pending, &mut rng);
-                b.flush(&split, &mut next_gen);
+                b.flush(&mut split, &mut next_gen);
             }
         }
         feed_split(&mut split, &mut pending, &mut rng);
-        b.flush(&split, &mut next_gen);
+        b.flush(&mut split, &mut next_gen);
 
-        let mut fresh = Client::new();
-        fresh.flush(&whole, &mut next_gen);
+        let mut fresh = Client::new(a_features);
+        fresh.flush(&mut whole, &mut next_gen);
         let ctx = format!("seed {seed}, cut {cut} of {len}");
         assert_same(
             &a.state(),
             &fresh.state(),
             &format!("deltas drifted: {ctx}"),
         );
-        assert_same(&a.state(), &b.state(), &ctx);
+        let mut fresh_b = Client::new(b_features);
+        fresh_b.flush(&mut split, &mut next_gen);
+        assert_same(
+            &b.state(),
+            &fresh_b.state(),
+            &format!("b's deltas drifted: {ctx}"),
+        );
+        assert_same(&canonical(a.state()), &canonical(b.state()), &ctx);
         assert_eq!(whole.mode(), split.mode(), "{ctx}");
         assert_eq!(probe(&whole), probe(&split), "{ctx}");
         let all = |core: &Core| get_rows(core, 0, MAX_GET_ROWS);
@@ -635,15 +960,15 @@ mod tests {
             b"one\x1b[3;4H\x1b7\x1b[?1049h\x1b[>1u\x1b[?1hALT",
             &mut Vec::new(),
         );
-        let mut late = Client::new();
-        late.flush(&core, &mut gen_);
+        let mut late = Client::new(Features::EMPTY);
+        late.flush(&mut core, &mut gen_);
         let screen = late.state();
         assert!(screen.alt_screen);
         assert_eq!(screen.row_text(2), "   ALT");
         assert_eq!(probe(&core)[0], b"\x1b[27u");
         assert_eq!(probe(&core)[4], b"\x1bOA");
         core.feed(b"\x1b[?1049l\x1b8X", &mut Vec::new());
-        late.flush(&core, &mut gen_);
+        late.flush(&mut core, &mut gen_);
         let screen = late.state();
         assert!(!screen.alt_screen);
         assert_eq!(screen.row_text(0), "one");
@@ -656,20 +981,177 @@ mod tests {
     fn resize_and_resync_send_full_frames_with_new_generations() {
         let mut core = Core::new(20, 5);
         let mut gen_ = 0;
-        let mut client = Client::new();
-        client.flush(&core, &mut gen_);
+        let mut client = Client::new(Features::EMPTY);
+        client.flush(&mut core, &mut gen_);
         core.feed(b"hi", &mut Vec::new());
-        let snap = Snapshot::of(&core);
+        let snap = Snapshot::of(&mut core);
         let delta = client.frames.frame(&snap, || unreachable!()).unwrap();
         assert!(!delta.full);
         assert_eq!(delta.rows.len(), 1);
         assert!(client.frames.frame(&snap, || unreachable!()).is_none());
         core.resize(30, 6);
-        let full = client.frames.frame(&Snapshot::of(&core), || 7).unwrap();
+        let full = client.frames.frame(&Snapshot::of(&mut core), || 7).unwrap();
         assert!(full.full && full.stream_gen == 7 && full.size == (30, 6));
         client.frames.resync();
-        let full = client.frames.frame(&Snapshot::of(&core), || 8).unwrap();
+        let full = client.frames.frame(&Snapshot::of(&mut core), || 8).unwrap();
         assert!(full.full && full.stream_gen == 8);
+    }
+
+    /// Modes, default colors and links change without any cell text
+    /// changing, then reset; a viewer on deltas and a fresh one agree at
+    /// each step, URIs and defaults included.
+    #[test]
+    fn modes_colors_and_links_reach_viewers_without_text_changes() {
+        let mut core = Core::new(20, 3);
+        let mut gen_ = 0;
+        core.feed(b"see docs", &mut Vec::new());
+        let mut live = Client::new(Features::PALETTE_RESETS);
+        live.flush(&mut core, &mut gen_);
+        let check = |live: &Client, core: &mut Core, gen_: &mut u64| {
+            let mut fresh = Client::new(Features::EMPTY);
+            fresh.flush(core, gen_);
+            assert_same(&live.state(), &fresh.state(), "live vs fresh");
+            live.state()
+        };
+
+        // A mode toggle alone is a delta with no rows.
+        core.feed(
+            b"\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[?1004h",
+            &mut Vec::new(),
+        );
+        let delta = live
+            .frames
+            .frame(&Snapshot::of(&mut core), || unreachable!());
+        let delta = delta.expect("mode change is a frame");
+        assert!(!delta.full && delta.rows.is_empty());
+        live.screen.as_mut().unwrap().apply(&delta).unwrap();
+        let screen = check(&live, &mut core, &mut gen_);
+        let want = Modes::MOUSE_CLICK
+            | Modes::MOUSE_SGR
+            | Modes::BRACKETED_PASTE
+            | Modes::FOCUS_REPORTING
+            | Modes::ALTERNATE_SCROLL;
+        assert_eq!(screen.modes, Some(Modes(want)));
+
+        // Default colors and a palette entry, then a link over the same
+        // text.
+        core.feed(
+            b"\x1b]10;#102030\x07\x1b]11;#405060\x07\x1b]12;#708090\x07\x1b]4;3;#aabbcc\x07\
+              \x1b[1;5H\x1b]8;;https://example.com/docs\x07docs\x1b]8;;\x07",
+            &mut Vec::new(),
+        );
+        live.flush(&mut core, &mut gen_);
+        let screen = check(&live, &mut core, &mut gen_);
+        let rgb = |r, g, b| Some(Rgb { r, g, b });
+        assert_eq!(
+            screen.default_colors,
+            DefaultColors {
+                fg: rgb(0x10, 0x20, 0x30),
+                bg: rgb(0x40, 0x50, 0x60),
+                cursor: rgb(0x70, 0x80, 0x90),
+            }
+        );
+        assert_eq!(screen.row_text(0), "see docs");
+        let ids: Vec<_> = screen.rows[0].cells.iter().map(|c| c.link).collect();
+        let id = ids[4].expect("linked");
+        assert_eq!(
+            ids[3..9],
+            [None, Some(id), Some(id), Some(id), Some(id), None]
+        );
+        assert_eq!(screen.links[&id], "https://example.com/docs");
+
+        // Everything back to the theme: palette resets go in a delta to a
+        // viewer that negotiated them; a link removed by rewriting the
+        // same text drops its URI.
+        core.feed(
+            b"\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[?1004l\x1b]110\x07\x1b]111\x07\x1b]112\x07\
+              \x1b]104;3\x07\x1b[1;5Hdocs",
+            &mut Vec::new(),
+        );
+        let snap = Snapshot::of(&mut core);
+        let delta = live.frames.frame(&snap, || unreachable!()).unwrap();
+        assert!(!delta.full);
+        assert_eq!(delta.palette_resets, [3]);
+        live.screen.as_mut().unwrap().apply(&delta).unwrap();
+        let screen = check(&live, &mut core, &mut gen_);
+        assert_eq!(screen.modes, Some(Modes(Modes::ALTERNATE_SCROLL)));
+        assert_eq!(screen.default_colors, DefaultColors::default());
+        assert!(screen.palette.is_empty() && screen.links.is_empty());
+        assert_eq!(screen.row_text(0), "see docs");
+    }
+
+    /// Without palette resets negotiated, a reset is a full frame.
+    #[test]
+    fn palette_reset_is_a_full_frame_unless_negotiated() {
+        let mut core = Core::new(10, 2);
+        core.feed(b"\x1b]4;1;#010203\x07", &mut Vec::new());
+        let snap = Snapshot::of(&mut core);
+        let mut old = ClientFrames::new(Features::EMPTY);
+        let mut new = ClientFrames::new(Features::PALETTE_RESETS);
+        old.frame(&snap, || 1);
+        new.frame(&snap, || 2);
+        core.feed(b"\x1b]104\x07", &mut Vec::new());
+        let snap = Snapshot::of(&mut core);
+        let full = old.frame(&snap, || 3).unwrap();
+        assert!(full.full && full.palette == Some(Vec::new()));
+        let delta = new.frame(&snap, || unreachable!()).unwrap();
+        assert!(!delta.full && delta.palette_resets == [1]);
+    }
+
+    /// Links past the byte budget, or with too long a URI, are dropped
+    /// from their cells, the same for every viewer; a link keeps its ID
+    /// while it stays on screen.
+    #[test]
+    fn links_are_bounded_and_keep_their_ids() {
+        let mut core = Core::new(400, 2);
+        let uri = |i: usize| format!("https://e.com/{i:04}/{}", "x".repeat(MAX_URI - 20));
+        let mut out = String::from("\x1b]8;;https://e.com/first\x07A");
+        out.push_str(&format!("\x1b]8;;{}x\x07B", "y".repeat(MAX_URI)));
+        for i in 0..300 {
+            out.push_str(&format!("\x1b]8;;{}\x07C", uri(i)));
+        }
+        out.push_str("\x1b]8;;\x07");
+        core.feed(out.as_bytes(), &mut Vec::new());
+        let snap = Snapshot::of(&mut core);
+        let cells = &snap.rows[0].cells;
+        let first = cells[0].link.unwrap();
+        assert_eq!(snap.links[&first], "https://e.com/first");
+        assert_eq!(cells[1].link, None, "URI over MAX_URI");
+        let kept = cells[2..302]
+            .iter()
+            .take_while(|c| c.link.is_some())
+            .count();
+        let first_cost = "https://e.com/first".len() + LINK_ENTRY_COST;
+        assert_eq!(
+            kept,
+            (MAX_LINK_BYTES - first_cost) / (MAX_URI - 1 + LINK_ENTRY_COST)
+        );
+        assert!(cells[2 + kept..302].iter().all(|c| c.link.is_none()));
+        let bytes: usize = snap.links.values().map(|u| u.len() + LINK_ENTRY_COST).sum();
+        assert!(bytes <= MAX_LINK_BYTES);
+
+        // The first link keeps its ID on the next snapshot; a link that
+        // was dropped stays dropped while the budget is full.
+        let mut gen_ = 0;
+        let mut live = Client::new(Features::PALETTE_RESETS);
+        live.flush(&mut core, &mut gen_);
+        core.feed(b"\x1b[2;1Hmore", &mut Vec::new());
+        let again = Snapshot::of(&mut core);
+        assert_eq!(again.rows[0], snap.rows[0]);
+        assert_eq!(again.links, snap.links);
+
+        // Unlinking an admitted cell frees room for the first dropped
+        // link, which reaches the live viewer as on a fresh one.
+        core.feed(b"\x1b[1;3HC", &mut Vec::new());
+        live.flush(&mut core, &mut gen_);
+        let mut fresh = Client::new(Features::EMPTY);
+        fresh.flush(&mut core, &mut gen_);
+        assert_same(&live.state(), &fresh.state(), "live vs fresh");
+        let cells = &live.state().rows[0].cells;
+        assert_eq!(cells[2].link, None);
+        let admitted = cells[2 + kept].link.expect("admitted");
+        assert_eq!(live.state().links[&admitted], uri(kept));
+        assert!(cells[2 + kept + 1].link.is_none());
     }
 
     #[test]
@@ -677,39 +1159,64 @@ mod tests {
         let mut core = Core::new(20, 5);
         let mut combined = String::from("\u{1F600}");
         combined.extend(std::iter::repeat_n('\u{E0100}', 2 * MAX_COMBINING));
-        let styled = "\x1b[1;2;3;4:3;5;7;8;9m\x1b[38;2;1;2;3m\x1b[48;2;4;5;6m\x1b[58;2;7;8;9m";
+        // Color components past 23 take two bytes each.
+        let styled = "\x1b[1;2;3;4:3;5;7;8;9m\x1b[38;2;255;255;255m\x1b[48;2;255;255;255m\x1b[58;2;255;255;255m";
         core.feed(format!("{styled}{combined}").as_bytes(), &mut Vec::new());
-        let cell = render_cell(&core.term().grid()[Line(0)][Column(0)]);
+        let mut links = Links::new(|_: &TermHyperlink| u32::MAX);
+        let mut cell = render_cell(&core.term().grid()[Line(0)][Column(0)], &mut links);
         assert_eq!(cell.text.chars().count(), 1 + MAX_COMBINING);
         assert!(matches!(cell.underline, Some(Color::Rgb(_))));
-        let cols = 1000;
+        cell.link = Some(u32::MAX);
+        // The most rows, each with its own overhead.
+        let cols = MAX_CELLS / 1000;
         let row = Row {
             wrapped: true,
             cells: vec![cell; cols],
         };
-        let frame = Frame {
-            stream_gen: u64::MAX,
-            rev: u64::MAX,
-            full: true,
-            size: (cols as u16, (MAX_CELLS / cols) as u16),
-            cursor: Snapshot::of(&core).cursor,
-            alt_screen: false,
-            history_len: u64::MAX,
-            rows: (0..MAX_CELLS / cols)
-                .map(|i| (i as u16, row.clone()))
-                .collect(),
-            palette: Some((0..=255).map(|i| (i, Rgb { r: i, g: i, b: i })).collect()),
-            title: Some("t".repeat(4096)),
-            history_start: u64::MAX,
-            history_gen: Some(u64::MAX),
-            modes: Some(Modes(u16::MAX)),
-            palette_resets: Vec::new(),
-            default_colors: None,
-            links: Vec::new(),
+        let max = Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
         };
-        let len = chasm_shim_protocol::encode_msg(&Event::Frame(Box::new(frame)))
-            .unwrap()
-            .len();
-        assert!(len < chasm_shim_protocol::MAX_FRAME_LEN as usize, "{len}");
+        // A table full of the longest URIs, and one full of the shortest.
+        let tables = [MAX_URI, 0].map(|len| {
+            let count = MAX_LINK_BYTES / (len + LINK_ENTRY_COST);
+            (0..count)
+                .map(|i| Hyperlink {
+                    id: u32::MAX - i as u32,
+                    uri: "u".repeat(len),
+                })
+                .collect::<Vec<_>>()
+        });
+        for links in tables {
+            let frame = Frame {
+                stream_gen: u64::MAX,
+                rev: u64::MAX,
+                full: true,
+                size: (cols as u16, (MAX_CELLS / cols) as u16),
+                cursor: Snapshot::of(&mut core).cursor,
+                alt_screen: false,
+                history_len: u64::MAX,
+                rows: (0..MAX_CELLS / cols)
+                    .map(|i| (i as u16, row.clone()))
+                    .collect(),
+                palette: Some((0..=255).map(|i| (i, max)).collect()),
+                title: Some("t".repeat(crate::vt::MAX_TITLE)),
+                history_start: u64::MAX,
+                history_gen: Some(u64::MAX),
+                modes: Some(Modes(u16::MAX)),
+                palette_resets: (0..=255).collect(),
+                default_colors: Some(DefaultColors {
+                    fg: Some(max),
+                    bg: Some(max),
+                    cursor: Some(max),
+                }),
+                links,
+            };
+            let len = chasm_shim_protocol::encode_msg(&Event::Frame(Box::new(frame)))
+                .unwrap()
+                .len();
+            assert!(len < chasm_shim_protocol::MAX_FRAME_LEN as usize, "{len}");
+        }
     }
 }

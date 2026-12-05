@@ -21,6 +21,10 @@ use alacritty_terminal::vte::ansi::{self, Processor};
 use alacritty_terminal::vte::{self, Params, Perform};
 use chasm_shim_protocol::{Effect, Meta, Rgb};
 
+use crate::frames::LinkIds;
+
+/// Most bytes of title kept; a longer one is cut.
+pub const MAX_TITLE: usize = 4096;
 /// Scrollback lines kept for the primary screen.
 pub const HISTORY: usize = 10_000;
 /// Output is fed to the terminal in slices this long, so history can't
@@ -111,6 +115,9 @@ pub struct Core {
     hold: Option<Instant>,
     /// Output arrived while `rev` was held.
     held_change: bool,
+    links: LinkIds,
+    /// The start of a UTF-8 sequence the last parsed bytes ended inside.
+    utf8_tail: Vec<u8>,
 }
 
 /// Longest a synchronized update holds back frames, as in other terminals.
@@ -158,11 +165,18 @@ impl Core {
             rev: 0,
             hold: None,
             held_change: false,
+            links: LinkIds::default(),
+            utf8_tail: Vec::new(),
         }
     }
 
     pub fn term(&self) -> &Term<Events> {
         &self.term
+    }
+
+    /// The terminal, with the wire IDs of its hyperlinks.
+    pub fn term_and_links(&mut self) -> (&Term<Events>, &mut LinkIds) {
+        (&self.term, &mut self.links)
     }
 
     pub fn mode(&self) -> TermMode {
@@ -221,7 +235,7 @@ impl Core {
 
     fn advance(&mut self, bytes: &[u8], out: &mut Vec<Output>) {
         if !bytes.is_empty() {
-            self.parser.advance(&mut self.term, bytes);
+            self.parse(bytes);
         }
         self.count_history();
         self.drain_events(out);
@@ -232,6 +246,24 @@ impl Core {
             Some(false) => self.hold = None,
             None => {}
         }
+    }
+
+    /// Parses `bytes`, holding back a UTF-8 sequence they end inside of
+    /// until the rest arrives: the parser loses the character after one
+    /// that is split across calls.
+    fn parse(&mut self, bytes: &[u8]) {
+        let joined;
+        let bytes = if self.utf8_tail.is_empty() {
+            bytes
+        } else {
+            let mut tail = std::mem::take(&mut self.utf8_tail);
+            tail.extend_from_slice(bytes);
+            joined = tail;
+            &joined
+        };
+        let end = complete_utf8_len(bytes);
+        self.parser.advance(&mut self.term, &bytes[..end]);
+        self.utf8_tail.extend_from_slice(&bytes[end..]);
     }
 
     fn changed(&mut self) {
@@ -353,7 +385,8 @@ impl Core {
         }
     }
 
-    fn set_title(&mut self, title: String, out: &mut Vec<Output>) {
+    fn set_title(&mut self, mut title: String, out: &mut Vec<Output>) {
+        title.truncate(title.floor_char_boundary(MAX_TITLE));
         if title != self.title {
             self.title.clone_from(&title);
             out.push(Output::Meta(Meta::Title(title)));
@@ -374,6 +407,22 @@ impl Core {
             g: rgb.g,
             b: rgb.b,
         }
+    }
+}
+
+/// The length of `bytes` without the valid but unfinished UTF-8 sequence
+/// it ends with, if any.
+fn complete_utf8_len(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    let Some(start) = (len.saturating_sub(3)..len)
+        .rev()
+        .find(|&i| bytes[i] & 0xc0 != 0x80)
+    else {
+        return len;
+    };
+    match std::str::from_utf8(&bytes[start..]) {
+        Err(e) if e.valid_up_to() == 0 && e.error_len().is_none() => start,
+        _ => len,
     }
 }
 
@@ -575,6 +624,16 @@ mod tests {
     }
 
     #[test]
+    fn long_titles_are_cut() {
+        let mut core = Core::new(10, 2);
+        let title = "é".repeat(MAX_TITLE);
+        let out = feed(&mut core, format!("\x1b]2;{title}\x07").as_bytes());
+        assert_eq!(core.title().len(), MAX_TITLE);
+        assert!(title.starts_with(core.title()));
+        assert_eq!(out, [Output::Meta(Meta::Title(core.title().to_owned()))]);
+    }
+
+    #[test]
     fn reports_effects_and_meta() {
         let mut core = Core::new(20, 5);
         let out = feed(
@@ -601,6 +660,51 @@ mod tests {
                 Output::Meta(Meta::CommandFinished { status: Some(2) }),
             ]
         );
+    }
+
+    /// A character split across reads is printed once, and so is the one
+    /// after it.
+    #[test]
+    fn characters_split_across_reads_are_kept() {
+        let text = |core: &Core| -> String {
+            let grid = core.term().grid();
+            (0..grid.columns())
+                .map(|c| {
+                    &grid[alacritty_terminal::index::Line(0)][alacritty_terminal::index::Column(c)]
+                })
+                .filter(|cell| {
+                    !cell
+                        .flags
+                        .contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+                })
+                .map(|cell| {
+                    let mut s = cell.c.to_string();
+                    s.extend(cell.zerowidth().unwrap_or_default());
+                    s
+                })
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        };
+        let whole = "e\u{301}e\u{301}x世界\u{1F600}y";
+        let bytes = whole.as_bytes();
+        for cut in 1..bytes.len() {
+            let mut core = Core::new(20, 2);
+            feed(&mut core, &bytes[..cut]);
+            feed(&mut core, &bytes[cut..]);
+            assert_eq!(text(&core), whole, "cut at {cut}");
+        }
+        // A sequence cut short by other bytes is still replaced, and
+        // invalid bytes are replaced as they arrive.
+        let mut core = Core::new(20, 2);
+        feed(&mut core, b"a\xe4");
+        feed(&mut core, b"b");
+        assert_eq!(text(&core), "a\u{FFFD}b");
+        for invalid in [&b"\xff"[..], b"\xc0", b"\xe0\x80"] {
+            let mut core = Core::new(20, 2);
+            feed(&mut core, invalid);
+            assert!(text(&core).starts_with('\u{FFFD}'), "{invalid:?}");
+        }
     }
 
     #[test]

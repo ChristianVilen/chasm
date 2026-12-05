@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, ExitInfo, INTENT, Intent, SHIM_LOG};
 use chasm_shim_protocol::{
-    Effect, Event, Features, InputEvent, Key, KeyKind, Meta, Mods, PROTOCOL, Refusal, Request, Rgb,
-    Role, Screen, ShimKind, read_msg, write_msg,
+    DefaultColors, Effect, Event, Features, InputEvent, Key, KeyKind, Meta, Modes, Mods, PROTOCOL,
+    Refusal, Request, Rgb, Role, Screen, ShimKind, read_msg, write_msg,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,9 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const SESSION_ID: &str = "01JF0TESTPTYSESSION00000A";
 const CLIENT_ENV: &str = "CHASM_PTY_TEST_CLIENT";
 const SCRIPT_ENV: &str = "CHASM_PTY_TEST_SCRIPT";
+const FRAMES_SCRIPT_ENV: &str = "CHASM_PTY_TEST_FRAMES_SCRIPT";
+/// What the shim acknowledges to a frame-taking viewer offering everything.
+const VIEWER_FEATURES: Features = Features(Features::OWNERSHIP.0 | Features::PALETTE_RESETS.0);
 const KIND: ShimKind = ShimKind::Pty;
 
 /// A PTY shim running in a fresh session directory on its own channel.
@@ -249,6 +252,24 @@ impl Client {
             self.events.push(event.clone());
         }
         Some(event)
+    }
+
+    /// Reads events until the screen satisfies `done`.
+    fn until(&mut self, what: &str, done: impl Fn(&Screen) -> bool) -> Screen {
+        loop {
+            if let Some(screen) = &self.screen
+                && done(screen)
+            {
+                return Screen {
+                    stream_gen: 0,
+                    rev: 0,
+                    ..screen.clone()
+                };
+            }
+            let shown = self.screen.clone();
+            self.next()
+                .unwrap_or_else(|| panic!("closed before {what}: {shown:#?}"));
+        }
     }
 
     /// Reads events until the screen shows a row satisfying `row`.
@@ -608,7 +629,7 @@ fn shim_negotiates_only_features_it_implements() {
     // needing one is refused without reaching the shell. Only a display may
     // own the terminal.
     let mut viewer = session.connect(Role::Viewer, true);
-    assert_eq!(viewer.features, Features::OWNERSHIP);
+    assert_eq!(viewer.features, VIEWER_FEATURES);
     let headless = session.connect(Role::Viewer, false);
     assert_eq!(headless.features, Features::EMPTY);
     let controller = session.connect(Role::Controller, false);
@@ -661,7 +682,7 @@ fn the_focused_viewer_owns_size_theme_and_clipboard() {
     }
     let mut legacy = Client::connect(&session.socket, &legacy);
     for viewer in [&mut a, &mut b] {
-        assert_eq!(viewer.features, Features::OWNERSHIP);
+        assert_eq!(viewer.features, VIEWER_FEATURES);
         viewer.until_event("not owning", |e| {
             matches!(e, Event::Ownership { owned: false })
         });
@@ -937,4 +958,132 @@ fn flood_script() {
     fs::write(got, &read).unwrap();
     out.write_all(b"DONE\r\n").unwrap();
     out.flush().unwrap();
+}
+
+/// A program changes modes and colors without touching cell text, links
+/// text it already printed, then resets everything. Viewers attached all
+/// along, with and without palette resets in deltas, agree at each step
+/// with one attaching fresh.
+#[test]
+fn modes_colors_and_links_reach_live_and_fresh_viewers() {
+    let argv = vec![
+        std::env::current_exe()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned(),
+        "--exact".into(),
+        "frames_script".into(),
+        "--ignored".into(),
+    ];
+    let env = BTreeMap::from([(FRAMES_SCRIPT_ENV.to_owned(), "1".to_owned())]);
+    let mut session = Session::start(argv, env, (40, 6));
+    let legacy_hello = |features| Request::Hello {
+        protocol: PROTOCOL,
+        channel: session.channel.clone(),
+        epoch: 1,
+        role: Role::Viewer,
+        frames: true,
+        session_id: Some(SESSION_ID.into()),
+        run_id: None,
+        features,
+    };
+    let mut live = session.connect(Role::Viewer, true);
+    let mut legacy = Client::connect(&session.socket, &legacy_hello(Features::EMPTY));
+    assert_eq!(live.features, VIEWER_FEATURES);
+    assert_eq!(legacy.features, Features::EMPTY);
+    let ready = |s: &Screen| s.row_text(1) == "READY";
+    let ready_cursor = live.until("the script", ready).cursor;
+    legacy.until("the script", ready);
+
+    let rgb = |r, g, b| Some(Rgb { r, g, b });
+    let colors = DefaultColors {
+        fg: rgb(0x10, 0x20, 0x30),
+        bg: rgb(0x40, 0x50, 0x60),
+        cursor: rgb(0x70, 0x80, 0x90),
+    };
+    let modes = Modes(
+        Modes::MOUSE_DRAG
+            | Modes::MOUSE_SGR
+            | Modes::BRACKETED_PASTE
+            | Modes::FOCUS_REPORTING
+            | Modes::ALTERNATE_SCROLL,
+    );
+    let uri = "https://example.com/a";
+    let linked = |s: &Screen| {
+        let ids: Vec<_> = s.rows[0].cells[..5].iter().map(|c| c.link).collect();
+        ids[4].is_none()
+            && ids[..4].iter().all(|id| *id == ids[0])
+            && ids[0].is_some_and(|id| s.links.get(&id).is_some_and(|u| u == uri))
+    };
+    type Done<'a> = &'a dyn Fn(&Screen) -> bool;
+    let steps: [(char, Done); 3] = [
+        ('a', &|s: &Screen| {
+            s.modes == Some(modes)
+                && s.default_colors == colors
+                && s.palette.get(&1) == rgb(0xaa, 0xbb, 0xcc).as_ref()
+        }),
+        ('b', &|s: &Screen| linked(s) && s.cursor == ready_cursor),
+        ('c', &|s: &Screen| {
+            s.cursor == ready_cursor
+                && s.modes == Some(Modes(Modes::ALTERNATE_SCROLL))
+                && s.default_colors == DefaultColors::default()
+                && s.palette.is_empty()
+                && s.links.is_empty()
+                && s.rows[0].cells.iter().all(|c| c.link.is_none())
+        }),
+    ];
+    for (key, done) in steps {
+        let frames = live.frames;
+        live.key(Key::Char(key.to_string()));
+        let state = live.until(&format!("step {key}"), done);
+        assert!(live.frames > frames);
+        assert_eq!(state.row_text(0), "LINK HERE");
+        let legacy_state = legacy.until(&format!("legacy {key}"), done);
+        assert_eq!(state, legacy_state, "legacy {key}");
+        let mut fresh = session.connect(Role::Viewer, true);
+        let fresh_state = fresh.until(&format!("fresh {key}"), |_| true);
+        assert_eq!(state, fresh_state, "fresh {key}");
+    }
+    live.key(Key::Char("d".into()));
+    while live.next().is_some() {}
+    session.wait_exit();
+}
+
+/// Run on the shim's PTY by the test above: each key sends one step.
+#[test]
+#[ignore = "a terminal program for another test"]
+fn frames_script() {
+    if std::env::var(FRAMES_SCRIPT_ENV).is_err() {
+        return;
+    }
+    // SAFETY: fd 0 is the PTY; `raw` is a valid termios.
+    unsafe {
+        let mut raw = std::mem::zeroed::<libc::termios>();
+        assert_eq!(libc::tcgetattr(0, &mut raw), 0);
+        libc::cfmakeraw(&mut raw);
+        assert_eq!(libc::tcsetattr(0, libc::TCSANOW, &raw), 0);
+    }
+    let mut out = std::io::stdout().lock();
+    let mut input = std::io::stdin().lock();
+    out.write_all(b"\x1b[2J\x1b[HLINK HERE\r\nREADY").unwrap();
+    out.flush().unwrap();
+    loop {
+        let mut byte = [0; 1];
+        input.read_exact(&mut byte).unwrap();
+        let step: &[u8] = match byte[0] {
+            b'a' => {
+                b"\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h\
+                  \x1b]10;#102030\x07\x1b]11;#405060\x07\x1b]12;#708090\x07\x1b]4;1;#aabbcc\x07"
+            }
+            b'b' => b"\x1b7\x1b[1;1H\x1b]8;id=a;https://example.com/a\x07LINK\x1b]8;;\x07\x1b8",
+            b'c' => {
+                b"\x1b[?1002l\x1b[?1006l\x1b[?2004l\x1b[?1004l\
+                  \x1b]110\x07\x1b]111\x07\x1b]112\x07\x1b]104\x07\x1b7\x1b[1;1HLINK\x1b8"
+            }
+            _ => std::process::exit(0),
+        };
+        out.write_all(step).unwrap();
+        out.flush().unwrap();
+    }
 }
