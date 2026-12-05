@@ -261,41 +261,39 @@ fn resume_ended(shared: &Arc<Shared>, session: &str, run: &str, upto: i64) -> Re
                     false
                 }
             };
-            let again = match unmark(&shared, &session, &run, upto, tried) {
-                Ok(again) => again,
-                Err(e) => {
-                    eprintln!("chasmd: session {session}: {e}");
-                    false
-                }
-            };
+            if tried && let Err(e) = unmark(&shared, &session, &run, upto) {
+                eprintln!("chasmd: session {session}: {e}");
+            }
+            // A send's poke while the permit was held found it taken, so
+            // its mark is looked for only once the permit is free.
             drop(permit);
-            if again {
-                shared.poke(&session);
+            match marked_after(&shared, &session, &run, upto) {
+                Ok(true) => shared.poke(&session),
+                Ok(false) => {}
+                Err(e) => eprintln!("chasmd: session {session}: {e}"),
             }
         })
         .map(drop)
         .map_err(|e| format!("cannot start a resume: {e}"))
 }
 
-/// Clears the resume marks up to `upto` once a resume from `run` was
-/// `tried`. Returns whether a prompt sent meanwhile asks for another.
-fn unmark(
-    shared: &Shared,
-    session: &str,
-    run: &str,
-    upto: i64,
-    tried: bool,
-) -> Result<bool, String> {
-    let db = shared.db();
-    if tried {
-        db.execute(
+/// Clears the resume marks up to `upto` asking to resume from `run`.
+fn unmark(shared: &Shared, session: &str, run: &str, upto: i64) -> Result<(), String> {
+    shared
+        .db()
+        .execute(
             "UPDATE prompts SET resume_from = NULL WHERE session_id = ?1 AND resume_from = ?2 \
              AND seq <= ?3",
             params![session, run, upto],
         )
-        .map_err(|e| format!("cannot clear its resume marks: {e}"))?;
-    }
-    let newer: Option<i64> = db
+        .map(drop)
+        .map_err(|e| format!("cannot clear its resume marks: {e}"))
+}
+
+/// Whether a queued prompt after `upto` asks to resume from `run`.
+fn marked_after(shared: &Shared, session: &str, run: &str, upto: i64) -> Result<bool, String> {
+    let newer: Option<i64> = shared
+        .db()
         .query_row(
             "SELECT max(seq) FROM prompts WHERE session_id = ?1 AND status = 'queued' \
              AND resume_from = ?2",
