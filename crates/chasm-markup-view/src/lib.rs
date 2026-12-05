@@ -7,7 +7,7 @@ mod highlight;
 
 use std::rc::Rc;
 
-pub use highlight::jobs as highlight_jobs;
+pub use highlight::stats as highlight_stats;
 
 use gpui::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Window, div,
@@ -415,6 +415,59 @@ pub fn render(
     root(style).id(id).children(blocks).into_any_element()
 }
 
+/// A part of a document: a top-level block, or one item of a top-level
+/// list. Parts rendered one under another by [`render_part`] look as the
+/// whole document does by [`render`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Block,
+    Item(usize),
+}
+
+/// The parts `block` is cut into: itself, or each item of a list.
+pub fn parts(block: &Block) -> Vec<Part> {
+    match block {
+        Block::List(list) if !list.items.is_empty() => {
+            (0..list.items.len()).map(Part::Item).collect()
+        }
+        _ => vec![Part::Block],
+    }
+}
+
+/// Part `part` of `block`, block `index` of its document, which follows
+/// `prev`, as [`render`] would show it there.
+pub fn render_part(
+    block: &Block,
+    index: usize,
+    prev: Option<&Block>,
+    part: Part,
+    style: &MarkupStyle,
+    id: impl Into<ElementId>,
+    select: Option<SelectBody>,
+) -> AnyElement {
+    let mut renderer = Renderer::new(style, select);
+    renderer.path.push(index);
+    let (gap, body) = match (part, block) {
+        (Part::Item(ix), Block::List(list)) => {
+            let gap = if ix == 0 {
+                renderer.gap_before(block, prev, style.block_gap)
+            } else {
+                px(0.)
+            };
+            let item = renderer.list_item(list, ix);
+            (gap, div().flex().flex_col().child(item).into_any_element())
+        }
+        _ => (
+            renderer.gap_before(block, prev, style.block_gap),
+            renderer.block(block),
+        ),
+    };
+    root(style)
+        .id(id)
+        .child(div().w_full().pt(gap).child(body))
+        .into_any_element()
+}
+
 /// [`render`] with the text in its parent's color, for a body on a surface
 /// whose text color changes, such as a highlighted row. Bullets, links and
 /// other marks keep the style's colors.
@@ -708,7 +761,16 @@ impl<'a> Renderer<'a> {
     }
 
     fn list(&mut self, list: &List) -> AnyElement {
+        let items = (0..list.items.len())
+            .map(|ix| self.list_item(list, ix))
+            .collect::<Vec<_>>();
+        div().flex().flex_col().children(items).into_any_element()
+    }
+
+    /// Item `ix` of `list`, with its marker, spaced from the one before.
+    fn list_item(&mut self, list: &List, ix: usize) -> AnyElement {
         let style = self.style;
+        let item = &list.items[ix];
         let (item_gap, inner_gap) = if list.tight {
             (style.tight_item_gap, px(0.))
         } else {
@@ -717,43 +779,35 @@ impl<'a> Renderer<'a> {
         let bullet_kind = self.list_depth % 3;
         let numbering = style.numbering[self.list_depth % 3];
         self.list_depth += 1;
-        let items = list
-            .items
-            .iter()
-            .enumerate()
-            .map(|(ix, item)| {
-                self.path.push(ix);
-                let marker = match (item.task, list.start) {
-                    // GitHub pulls the checkbox 1.4em left of the text.
-                    (Some(checked), _) => div()
-                        .pl(style.list_indent - style.text_size * 1.4)
-                        .child(self.checkbox(checked))
-                        .into_any_element(),
-                    (None, Some(start)) => div()
-                        .flex()
-                        .justify_end()
-                        .pr(style.ordered_marker_gap)
-                        .when_some(style.marker_color, |this, color| this.text_color(color))
-                        .child(format!("{}.", ordered_marker(start + ix as u64, numbering)))
-                        .into_any_element(),
-                    (None, None) => bullet(
-                        &style.bullet,
-                        bullet_kind,
-                        style.marker_color.unwrap_or(style.text_color),
-                    ),
-                };
-                let blocks = self.blocks(&item.blocks, inner_gap);
-                self.path.pop();
-                div()
-                    .when(ix > 0, |this| this.pt(item_gap))
-                    .flex()
-                    .child(div().w(style.list_indent).flex_none().child(marker))
-                    .child(div().flex_1().min_w_0().flex().flex_col().children(blocks))
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
+        self.path.push(ix);
+        let marker = match (item.task, list.start) {
+            // GitHub pulls the checkbox 1.4em left of the text.
+            (Some(checked), _) => div()
+                .pl(style.list_indent - style.text_size * 1.4)
+                .child(self.checkbox(checked))
+                .into_any_element(),
+            (None, Some(start)) => div()
+                .flex()
+                .justify_end()
+                .pr(style.ordered_marker_gap)
+                .when_some(style.marker_color, |this, color| this.text_color(color))
+                .child(format!("{}.", ordered_marker(start + ix as u64, numbering)))
+                .into_any_element(),
+            (None, None) => bullet(
+                &style.bullet,
+                bullet_kind,
+                style.marker_color.unwrap_or(style.text_color),
+            ),
+        };
+        let blocks = self.blocks(&item.blocks, inner_gap);
+        self.path.pop();
         self.list_depth -= 1;
-        div().flex().flex_col().children(items).into_any_element()
+        div()
+            .when(ix > 0, |this| this.pt(item_gap))
+            .flex()
+            .child(div().w(style.list_indent).flex_none().child(marker))
+            .child(div().flex_1().min_w_0().flex().flex_col().children(blocks))
+            .into_any_element()
     }
 
     /// The checkbox of the task list item at `self.path`, which toggles

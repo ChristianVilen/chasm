@@ -60,12 +60,40 @@ impl ChatView {
             RowKey::Pending(_) => {
                 faint_line("Loading the subagent's transcript…").into_any_element()
             }
+            RowKey::Part(scope, id, n) => {
+                let hub = self.hub.clone();
+                let hub = hub.read(cx);
+                match self
+                    .view(hub, scope)
+                    .and_then(|v| v.get(id))
+                    .map(|r| &r.item)
+                {
+                    Some(
+                        item @ Item {
+                            body: ItemBody::AssistantText { text },
+                            ..
+                        },
+                    ) => self.text_part(item, text, *n, ix),
+                    _ => div().into_any_element(),
+                }
+            }
             RowKey::Item(scope, id) | RowKey::Run(scope, id) => {
                 let hub = self.hub.clone();
                 let hub = hub.read(cx);
                 let Some(view) = self.view(hub, scope) else {
                     return div().into_any_element();
                 };
+                // A reply draws from its parse, without a copy of its text.
+                if let RowKey::Item(..) = &row.key
+                    && let Some(
+                        item @ Item {
+                            body: ItemBody::AssistantText { text },
+                            ..
+                        },
+                    ) = view.get(id).map(|r| &r.item)
+                {
+                    return frame(&row, self.text_part(item, text, 0, ix));
+                }
                 let items: Vec<TimelineRow> = match &row.key {
                     RowKey::Run(..) => row
                         .members
@@ -94,7 +122,7 @@ impl ChatView {
         let open = self.model.is_open(key);
         match &item.body {
             ItemBody::UserMessage { text, .. } => self.user(key, text, open, ix, cx),
-            ItemBody::AssistantText { text } => self.markdown(item, text, ix),
+            ItemBody::AssistantText { text } => self.text_part(item, text, 0, ix),
             ItemBody::Reasoning { text } => {
                 let streaming = item.status == ItemStatus::Streaming;
                 // A thought still being had shows a shimmering label by its
@@ -380,17 +408,37 @@ impl ChatView {
                 Some(self.select_body(ix, 1)),
             )));
         }
-        if streaming {
-            body = body.child(div().mt(style::space::S4).child(ui::caret()));
+        text_end(body, item).into_any_element()
+    }
+
+    /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
+    /// caret, or the note on a reply cut off, under it.
+    fn text_part(&mut self, item: &Item, text: &str, n: usize, ix: usize) -> AnyElement {
+        let streaming = item.status == ItemStatus::Streaming;
+        // Parsed as the rows were projected, unless dropped since.
+        let parsed = (self.markdown.peek(&item.id))
+            .unwrap_or_else(|| self.markdown.get(&item.id, text, streaming));
+        let parts = &parsed.parts;
+        let mut body = div().flex().flex_col().w_full();
+        if let Some(part) = parts.get(n) {
+            // The tail may still change, so it isn't highlighted yet.
+            let style = if part.tail {
+                &self.markup_plain
+            } else {
+                &self.markup
+            };
+            body = body.child(chasm_markup_view::render_part(
+                parsed.block(part),
+                part.block,
+                parsed.prev(part),
+                part.part,
+                style,
+                ElementId::Name("md".into()),
+                Some(self.select_body(ix, 0)),
+            ));
         }
-        if item.status == ItemStatus::Interrupted {
-            body = body.child(
-                div()
-                    .mt(px(4.))
-                    .text_size(style::size::S11_5)
-                    .text_color(style::wait())
-                    .child("The reply was cut off when the run ended."),
-            );
+        if n + 1 >= parts.len() {
+            body = text_end(body, item);
         }
         body.into_any_element()
     }
@@ -513,6 +561,24 @@ impl ChatView {
     }
 }
 
+/// `body` with the caret under it while `item` streams, or a note if it
+/// was cut off.
+fn text_end(mut body: Div, item: &Item) -> Div {
+    if item.status == ItemStatus::Streaming {
+        body = body.child(div().mt(style::space::S4).child(ui::caret()));
+    }
+    if item.status == ItemStatus::Interrupted {
+        body = body.child(
+            div()
+                .mt(px(4.))
+                .text_size(style::size::S11_5)
+                .text_color(style::wait())
+                .child("The reply was cut off when the run ended."),
+        );
+    }
+    body
+}
+
 /// The handler that opens or closes `key`.
 fn toggle(
     key: &RowKey,
@@ -525,6 +591,7 @@ fn toggle(
 fn frame(row: &Row, content: AnyElement) -> AnyElement {
     let gap = match row.gap {
         Gap::None => px(0.),
+        Gap::Top => style::space::S16 + style::space::S8,
         Gap::Tight => style::space::S6,
         Gap::Normal => style::space::S14,
         // `.col > * + .uwrap { margin-top: 10px }` on the column's gap.

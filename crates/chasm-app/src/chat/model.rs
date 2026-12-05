@@ -24,8 +24,11 @@ use chasm_protocol::{TimelinePos, TimelineRow};
 pub enum RowKey {
     /// Where a scope's older items load, above its first shown row.
     Older(ScopeId),
-    /// An item on its own row.
+    /// An item on its own row, or the first part of its text.
     Item(ScopeId, ItemId),
+    /// Part `n` (from 1) of an item's text, which shows in a row per
+    /// block so a growing text lays out only its last.
+    Part(ScopeId, ItemId, usize),
     /// Consecutive tool calls, named by the first one.
     Run(ScopeId, ItemId),
     /// An expanded subagent whose transcript hasn't arrived yet.
@@ -48,6 +51,9 @@ pub struct Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Gap {
     None,
+    /// Above the first row: the transcript's top margin. It belongs to the
+    /// row, not the list, so rows scrolled into it still draw there.
+    Top,
     /// Between consecutive steps: tool runs, tool calls and subagents.
     Tight,
     Normal,
@@ -98,7 +104,7 @@ impl ChatModel {
         let mut prev: Option<(Kind, u8)> = None;
         for (row, kind) in out.iter_mut() {
             row.gap = match prev {
-                None => Gap::None,
+                None => Gap::Top,
                 Some((Kind::Step, depth)) if *kind == Kind::Step && depth == row.depth => {
                     Gap::Tight
                 }
@@ -268,6 +274,39 @@ fn rev_ver(row: &TimelineRow, open: bool) -> u64 {
     row.rev.hash(&mut h);
     open.hash(&mut h);
     h.finish()
+}
+
+/// `rows` with each item row that `split` gives parts for cut into a row
+/// per part: the item's own row is the first, and parts after it follow
+/// without a gap. `split` gives each part's version, which changes
+/// whenever what the part shows may change its height; an item with no
+/// parts keeps its row.
+pub fn split(rows: Vec<Row>, mut split: impl FnMut(&ScopeId, &ItemId) -> Vec<u64>) -> Vec<Row> {
+    let mut out = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        let RowKey::Item(scope, id) = &row.key else {
+            out.push(row);
+            continue;
+        };
+        let vers = split(scope, id);
+        let Some((first, rest)) = vers.split_first() else {
+            out.push(row);
+            continue;
+        };
+        let (scope, id) = (scope.clone(), id.clone());
+        let mut h = DefaultHasher::new();
+        first.hash(&mut h);
+        row.gap.hash(&mut h);
+        row.ver = h.finish();
+        let depth = row.depth;
+        out.push(row);
+        for (n, ver) in rest.iter().enumerate() {
+            let mut part = self::row(RowKey::Part(scope.clone(), id.clone(), n + 1), depth, *ver);
+            part.gap = Gap::None;
+            out.push(part);
+        }
+    }
+    out
 }
 
 /// How to turn a list of `old` rows into `new` ones.
@@ -576,6 +615,77 @@ mod tests {
             "the older row gives way to the page, the rest stays"
         );
         replay(&old, &new, &patch);
+    }
+
+    /// A reply's rows for `text`, as the chat cuts it.
+    fn reply_rows(cache: &mut super::super::markdown::MarkdownCache, text: &str) -> Vec<Row> {
+        let id = ItemId::user("reply");
+        let rows = vec![row(RowKey::Item(ScopeId::Main {}, id.clone()), 0, 0)];
+        split(rows, |_, _| {
+            let parsed = cache.get(&id, text, true);
+            parsed.vers.to_vec()
+        })
+    }
+
+    #[test]
+    fn a_streaming_reply_lays_out_only_its_last_part() {
+        let mut cache = Default::default();
+        let start = "Intro.\n\n```rust\nfn a() {}\n```\n\nThe tail";
+        let old = reply_rows(&mut cache, start);
+        assert_eq!(old.len(), 3);
+        let new = reply_rows(&mut cache, &format!("{start} grows"));
+        let patch = diff(&old, &new);
+        assert!(patch.splices.is_empty());
+        assert_eq!(patch.remeasure, std::iter::once(2..3).collect::<Vec<_>>());
+
+        // A new block comes at the tail; the one before it settles.
+        let old = new;
+        let new = reply_rows(&mut cache, &format!("{start} grows\n\nNext"));
+        let patch = diff(&old, &new);
+        assert_eq!(
+            patch.splices,
+            [Splice {
+                old: 3..3,
+                count: 1
+            }]
+        );
+        assert_eq!(patch.remeasure, std::iter::once(2..3).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_streaming_list_lays_out_only_its_last_item() {
+        let mut cache = Default::default();
+        let old = reply_rows(&mut cache, "- a\n- b");
+        let new = reply_rows(&mut cache, "- a\n- b\n- c");
+        let patch = diff(&old, &new);
+        assert_eq!(
+            patch.splices,
+            [Splice {
+                old: 2..2,
+                count: 1
+            }]
+        );
+        assert!(patch.remeasure.is_empty());
+
+        let old = new;
+        let new = reply_rows(&mut cache, "- a\n- b\n- cc");
+        assert_eq!(
+            diff(&old, &new).remeasure,
+            std::iter::once(2..3).collect::<Vec<_>>()
+        );
+
+        // A blank line makes the list loose, which spaces every item.
+        let old = new;
+        let new = reply_rows(&mut cache, "- a\n- b\n- cc\n\n- d");
+        let patch = diff(&old, &new);
+        assert_eq!(
+            patch.splices,
+            [Splice {
+                old: 3..3,
+                count: 1
+            }]
+        );
+        assert_eq!(patch.remeasure, std::iter::once(0..3).collect::<Vec<_>>());
     }
 
     #[test]

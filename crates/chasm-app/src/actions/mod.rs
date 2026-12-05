@@ -204,9 +204,12 @@ impl Actions {
 
     /// The draft `Live` published for the session.
     pub fn live_draft(&mut self, session: SessionId, draft: &Draft, cx: &mut Context<Self>) {
-        let before = self.drafts.get(&session).map(|m| m.text().to_owned());
+        let shown = |a: &Self| {
+            (a.drafts.get(&session)).map(|m| (m.text().to_owned(), m.conflict().cloned()))
+        };
+        let before = shown(self);
         self.machine(session).live(draft);
-        if before.as_deref() != self.drafts.get(&session).map(DraftMachine::text) {
+        if before != shown(self) {
             cx.notify();
         }
         self.poll(cx);

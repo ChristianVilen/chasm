@@ -21,13 +21,15 @@ mod rows;
 mod tasks;
 mod ui;
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use chasm_client::{TimelineView, View};
 use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
-use chasm_model::{ItemId, RequestId, ScopeId, SessionId};
+use chasm_model::{Item, ItemBody, ItemId, ItemStatus, RequestId, ScopeId, SessionId};
 use chasm_protocol::{LiveSnapshot, Topic};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
@@ -343,10 +345,12 @@ impl ChatView {
         };
         let patch = diff(&self.rows, &rows);
         let old_len = self.rows.len();
+        // Selection keys follow row indexes: rows that move or go take
+        // their keys' text with them.
         if patch
             .splices
             .iter()
-            .any(|s| s.count != s.old.len() && s.old.end < old_len)
+            .any(|s| s.count < s.old.len() || (s.count != s.old.len() && s.old.end < old_len))
         {
             self.selection.update(cx, |s, cx| s.reset(cx));
         }
@@ -414,9 +418,48 @@ impl ChatView {
                 }
             }
             if !warm {
-                return rows;
+                return self.split_text(rows, cx);
             }
         }
+    }
+
+    /// `rows` with each reply's text cut into a row per part, so a delta
+    /// to a streaming reply lays out only its last part.
+    fn split_text(&mut self, rows: Vec<Row>, cx: &Context<Self>) -> Vec<Row> {
+        let hub = self.hub.read(cx);
+        let (scopes, markdown) = (&self.scopes, &mut self.markdown);
+        markdown.hold();
+        model::split(rows, |scope, id| {
+            let row = match scopes.get(scope).and_then(|s| hub.view(&s.lease)) {
+                Some((View::Timeline(view), _)) => view.get(id),
+                _ => None,
+            };
+            let Some((
+                rev,
+                Item {
+                    id,
+                    status,
+                    body: ItemBody::AssistantText { text },
+                    ..
+                },
+            )) = row.map(|row| (row.rev, &row.item))
+            else {
+                return Vec::new();
+            };
+            let streaming = *status == ItemStatus::Streaming;
+            let parsed = markdown.get_rev(id, rev, text, streaming);
+            let mut vers = parsed.vers.to_vec();
+            if vers.is_empty() {
+                vers.push(0);
+            }
+            // The caret or the note on a reply cut off goes under the last.
+            if let Some(last) = vers.last_mut() {
+                let mut h = DefaultHasher::new();
+                (*last, streaming, *status == ItemStatus::Interrupted).hash(&mut h);
+                *last = h.finish();
+            }
+            vers
+        })
     }
 
     /// Asks for the page above a scope's shown rows.
@@ -469,7 +512,6 @@ impl Render for ChatView {
             cx.processor(|this, ix: usize, window, cx| this.render_row(ix, window, cx)),
         )
         .size_full()
-        .pt(style::space::S16 + style::space::S8)
         .pb(px(32.));
         // The transcript fades out above the composer instead of being cut
         // by it (`.composer::before`).
@@ -890,6 +932,29 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_conflicting_draft_draws_its_chat(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let editor = chats[0].read_with(cx, |chat, _| chat.editor.clone());
+        editor.update(cx, |editor, cx| editor.replace_range(0..0, "mine", cx));
+        cx.run_until_parked();
+        let before = all_renders(&chats);
+
+        // Another client's draft arrives before this one is saved.
+        serve_live(cx, vec![(1, live(2, "theirs"))], 1);
+        let conflict = cx.update(|_, cx| {
+            let actions = Actions::global(cx).read(cx);
+            actions
+                .draft(session(1))
+                .is_some_and(|d| d.conflict().is_some())
+        });
+        assert!(conflict, "no conflict");
+        let after = all_renders(&chats);
+        assert!(after[0] > before[0], "the conflict didn't draw its chat");
+        assert_eq!(after[1..], before[1..]);
+    }
+
+    #[gpui::test]
     fn a_chat_kept_from_its_cache_keeps_its_ink(cx: &mut TestAppContext) {
         let (split, chats, cx) = mount_split_host(cx);
         // The second chat shows its dock, where a running turn shimmers.
@@ -987,31 +1052,34 @@ pub(crate) mod tests {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let code = "Here:\n\n```rust\nfn main() {\n    let x = 1;\n}\n```\n";
+        let stats =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| chasm_markup_view::highlight_stats(cx));
         let before = all_renders(&chats);
-        let started = cx.update(|_, cx| chasm_markup_view::highlight_jobs(cx));
-        // Two chats show the same code; the job finishes while parked.
+        let (jobs0, told0) = stats(cx);
+
+        // The first chat draws the code plain and waits for its tokens; the
+        // job finishes while parked, and the chat draws again.
         serve_timeline(
             cx,
             1,
             vec![reply(1, code, chasm_model::ItemStatus::Complete)],
         );
+        let (jobs, told) = stats(cx);
+        assert_eq!((jobs - jobs0, told - told0), (1, 1));
+
+        // The second chat finds the tokens ready.
         serve_timeline(
             cx,
             2,
             vec![reply(1, code, chasm_model::ItemStatus::Complete)],
         );
-        let jobs = cx.update(|_, cx| chasm_markup_view::highlight_jobs(cx)) - started;
-        assert_eq!(jobs, 1, "the code was classified {jobs} times");
+        chats[0].update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(stats(cx), (jobs, told), "the code was classified again");
         let after = all_renders(&chats);
         assert_eq!(
             after[2], before[2],
             "the third chat drew for code it doesn't show"
         );
-
-        // Drawn again, it is highlighted from the cache.
-        chats[0].update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        let jobs = cx.update(|_, cx| chasm_markup_view::highlight_jobs(cx)) - started;
-        assert_eq!(jobs, 1, "drawing the code again classified it again");
     }
 }

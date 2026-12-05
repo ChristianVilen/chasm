@@ -8,12 +8,12 @@ pub mod github;
 pub mod highlight;
 pub mod source_map;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Document {
     pub blocks: Vec<Block>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Block {
     Paragraph(Vec<Span>),
     Heading {
@@ -39,7 +39,7 @@ pub enum Block {
     Html(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct List {
     /// Number of the first item for ordered lists; `None` for bullet lists.
     pub start: Option<u64>,
@@ -48,14 +48,14 @@ pub struct List {
     pub items: Vec<ListItem>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ListItem {
     /// `Some(checked)` for task list items.
     pub task: Option<bool>,
     pub blocks: Vec<Block>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AlertKind {
     Note,
     Tip,
@@ -76,7 +76,7 @@ impl AlertKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Table {
     /// One entry per column.
     pub alignments: Vec<Alignment>,
@@ -86,7 +86,7 @@ pub struct Table {
     pub rows: Vec<Vec<Vec<Span>>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Alignment {
     None,
     Left,
@@ -97,14 +97,14 @@ pub enum Alignment {
 /// A run of text with uniform styling. Inline content is a flat sequence of
 /// spans; nesting such as a bold word inside a link is expressed by each span
 /// carrying all styles that apply to it. Line breaks are `\n` in `text`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Span {
     pub text: String,
     pub style: SpanStyle,
     pub link: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct SpanStyle {
     pub strong: bool,
     pub emph: bool,

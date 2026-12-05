@@ -50,8 +50,8 @@ FORMAT = 5
 # The window scenarios, which --only picks from.
 WINDOW_SCENARIOS = (
     "idle", "sidebar", "scroll", "scroll-code", "pointer-pane", "pointer-sidebar", "typing",
-    "typing-split", "stream-list", "flood-visible", "flood-hidden", "idle-working",
-    "active-working", "flood-visited-hidden",
+    "draft-save", "typing-split", "stream-list", "flood-visible", "chat-beside-flood",
+    "flood-hidden", "idle-working", "active-working", "flood-visited-hidden",
 )
 # How often a scenario is measured again while the user's pointer was over
 # the window.
@@ -1050,6 +1050,12 @@ class Bench:
         if self.selected("typing"):
             app.control("type 0 cmd-a backspace")
 
+        # A key a second, each saved as a draft once typing pauses: the
+        # frames beyond the keys' own are the saves'.
+        self.scenario("draft-save", composer, lambda: self.type_keys(list("drafts"), 1000), 6)
+        if self.selected("draft-save"):
+            app.control("type 0 cmd-a backspace")
+
         # Typing beside two long transcripts: the tab split three ways.
         typist = live[4]["session"]
 
@@ -1083,6 +1089,16 @@ class Bench:
             "flood-visible", at({"Terminal": {"terminal": flood_visible["terminal"]}}, PANE_X, 2),
             lambda: self.flood([flood_visible], 4000, 6), 6, usage=True,
             sample=lambda: self.sample_pids(shim=self.shim_of(flood_visible)),
+        )
+
+        # The same terminal flooding beside a chat in a split of its tab.
+        def beside_flood():
+            self.split_tab({"Terminal": {"terminal": flood_visible["terminal"]}}, 2)
+            app.control(f"move {PANE_X} {h // 2}")
+            self.settle(2)
+        self.scenario(
+            "chat-beside-flood", beside_flood, lambda: self.flood([flood_visible], 4000, 6), 6,
+            usage=True, sample=lambda: self.sample_pids(shim=self.shim_of(flood_visible)),
         )
 
         # Terminals flooding in panes not shown, with a chat in front.
@@ -1162,21 +1178,27 @@ class Bench:
         """Shows SESSION's tab split into three side by side, with SESSION's
         pane selected; the two right of it are new agents that ran a long,
         tool-heavy turn."""
-        self.show_session(session)
-        for _ in range(3):
+        self.split_tab({"Agent": {"session": session}}, 3)
+
+    def split_tab(self, binding: dict, panes: int) -> None:
+        """Shows the tab of BINDING split into PANES side by side, with
+        BINDING's pane selected; the panes added right of it are new agents
+        that ran a long, tool-heavy turn."""
+        self.show(binding)
+        for _ in range(panes):
             layout = json.loads(self.env.chasm("ctl", "layout", "show"))
             found = None
             for row in layout["rows"]:
                 wl = row.get("WorktreeLayout")
                 for window in (wl or {}).get("windows", []):
                     leaves = list(leaves_of(window["root"]))
-                    if any(b == {"Agent": {"session": session}} for _, b in leaves):
+                    if any(b == binding for _, b in leaves):
                         found = (wl["worktree"]["path"], window, leaves)
             if not found:
-                die(f"no tab shows {session}")
+                die(f"no tab shows {binding}")
             path, window, leaves = found
-            if len(leaves) >= 3:
-                pane = next(p for p, b in leaves if b == {"Agent": {"session": session}})
+            if len(leaves) >= panes:
+                pane = next(p for p, b in leaves if b == binding)
                 self.env.chasm("ctl", "layout", "select", path, "--window", window["id"],
                               "--pane", str(pane))
                 self.settle(2)
@@ -1194,7 +1216,7 @@ class Bench:
                         if new and new not in shown:
                             self.env.chasm("ctl", "act", "send", new, "long")
                             self.wait_items(new, 30, 60)
-        die(f"could not split {session}'s tab")
+        die(f"could not split {binding}'s tab")
 
     def spinners(self) -> int:
         """How many spinners the window turns, as of its last paint."""

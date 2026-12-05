@@ -7,8 +7,6 @@
 //! in a monospaced font takes the same room either way, so nothing moves.
 
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 use gpui::{
     AnyElement, App, Element, ElementId, EntityId, Global, GlobalElementId, InspectorElementId,
@@ -26,16 +24,16 @@ const CAPACITY: usize = 256;
 /// Each language and code's tokens, or the views waiting for them.
 #[derive(Default)]
 struct HighlightCache {
-    entries: HashMap<(SharedString, u64), Entry>,
+    entries: HashMap<(SharedString, SharedString), Entry>,
     clock: u64,
-    /// Classifications started, for tests.
+    /// Classifications started, and views told one finished, for tests.
     jobs: usize,
+    notified: usize,
 }
 
 impl Global for HighlightCache {}
 
 struct Entry {
-    text: SharedString,
     state: State,
     used: u64,
 }
@@ -58,50 +56,47 @@ impl HighlightCache {
     /// `text`'s tokens in `lang`, starting their classification if no
     /// view asked for them before.
     fn lookup(lang: &SharedString, text: &SharedString, cx: &mut App) -> Lookup {
-        let key = (lang.clone(), hash(text));
+        let key = (lang.clone(), text.clone());
         let cache = cx.default_global::<Self>();
         cache.clock += 1;
         let clock = cache.clock;
-        if let Some(entry) = cache.entries.get_mut(&key)
-            && entry.text == *text
-        {
+        if let Some(entry) = cache.entries.get_mut(&key) {
             entry.used = clock;
             return match &entry.state {
                 State::Ready(tokens) => Lookup::Ready(tokens.clone()),
                 State::Pending(_) => Lookup::Pending,
             };
         }
-        cache.entries.insert(
-            key.clone(),
-            Entry {
-                text: text.clone(),
-                state: State::Pending(Vec::new()),
-                used: clock,
-            },
-        );
+        let entry = Entry {
+            state: State::Pending(Vec::new()),
+            used: clock,
+        };
+        cache.entries.insert(key.clone(), entry);
         cache.jobs += 1;
-        if cache.entries.len() > CAPACITY {
-            cache.evict();
-        }
-        let (lang, text) = (lang.clone(), text.clone());
         let job = cx.background_executor().spawn({
-            let text = text.clone();
+            let (lang, text) = key.clone();
             async move { markup::highlight::classify(&lang, &text) }
         });
         cx.spawn(async move |cx| {
             let tokens = job.await;
             cx.update(|cx| {
                 let cache = cx.default_global::<Self>();
-                let Some(entry) = cache.entries.get_mut(&key).filter(|e| e.text == text) else {
+                let Some(entry) = cache.entries.get_mut(&key) else {
                     return;
                 };
+                // Code with no grammar draws plain as it did.
+                let redraw = tokens.is_some();
                 let State::Pending(waiters) =
                     std::mem::replace(&mut entry.state, State::Ready(tokens))
                 else {
                     return;
                 };
-                for view in waiters {
-                    cx.notify(view);
+                cache.evict();
+                if redraw {
+                    cache.notified += waiters.len();
+                    for view in waiters {
+                        cx.notify(view);
+                    }
                 }
             });
         })
@@ -113,25 +108,24 @@ impl HighlightCache {
     fn wait(lang: &SharedString, text: &SharedString, view: EntityId, cx: &mut App) {
         let cache = cx.default_global::<Self>();
         if let Some(Entry {
-            text: kept,
             state: State::Pending(waiters),
             ..
-        }) = cache.entries.get_mut(&(lang.clone(), hash(text)))
-            && kept == text
+        }) = cache.entries.get_mut(&(lang.clone(), text.clone()))
             && !waiters.contains(&view)
         {
             waiters.push(view);
         }
     }
 
-    /// Drops the least recently drawn quarter of the classified code; code
-    /// being classified stays, so its views hear when it is.
+    /// Past [`CAPACITY`] classified entries, drops the least recently
+    /// drawn quarter of them; code being classified stays, so its views
+    /// hear when it is.
     fn evict(&mut self) {
         let mut used: Vec<u64> = (self.entries.values())
             .filter(|e| matches!(e.state, State::Ready(_)))
             .map(|e| e.used)
             .collect();
-        if used.is_empty() {
+        if used.len() <= CAPACITY {
             return;
         }
         used.sort_unstable();
@@ -140,15 +134,11 @@ impl HighlightCache {
     }
 }
 
-fn hash(text: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    text.hash(&mut h);
-    h.finish()
-}
-
-/// Classifications started so far, for tests.
-pub fn jobs(cx: &mut App) -> usize {
-    cx.default_global::<HighlightCache>().jobs
+/// Classifications started, and views told one they waited for finished,
+/// for tests.
+pub fn stats(cx: &mut App) -> (usize, usize) {
+    let cache = cx.default_global::<HighlightCache>();
+    (cache.jobs, cache.notified)
 }
 
 /// `text`, code in `lang`, highlighted in `colors` once its tokens are
@@ -260,7 +250,8 @@ fn highlighted(text: &str, tokens: &Tokens, colors: &SyntaxColors) -> Vec<Segmen
 }
 
 /// `text` cut into runs of word characters, of whitespace and of other
-/// characters.
+/// ASCII characters. Other characters count as word characters, so a
+/// combining mark shapes with the letter it follows.
 fn words(text: &str) -> Vec<Segment> {
     #[derive(PartialEq)]
     enum Class {
@@ -269,7 +260,7 @@ fn words(text: &str) -> Vec<Segment> {
         Other,
     }
     let class = |c: char| {
-        if c.is_alphanumeric() || c == '_' {
+        if c.is_alphanumeric() || c == '_' || !c.is_ascii() && !c.is_whitespace() {
             Class::Word
         } else if c.is_whitespace() {
             Class::Space
@@ -308,5 +299,6 @@ mod tests {
             ["fn", " ", "main", "()", " ", "{", "\n    ", "let"].map(String::from)
         );
         assert_eq!(words("").len(), 1);
+        assert_eq!(words("e\u{301}t\u{e9}").len(), 1);
     }
 }

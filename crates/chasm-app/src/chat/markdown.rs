@@ -13,16 +13,22 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
+use chasm_markup_view::Part;
 use chasm_model::ItemId;
+use chasm_protocol::ItemRev;
 use markup::{Block, Document};
 
-/// Items kept before the least recently used are dropped.
+/// Items kept before the least recently used are dropped, unless the
+/// transcript shows them.
 const CAPACITY: usize = 400;
 
 #[derive(Default)]
 pub struct MarkdownCache {
     items: HashMap<ItemId, Entry>,
     clock: u64,
+    /// Counts [`MarkdownCache::hold`] calls; entries got since the last one
+    /// are shown, and stay however many there are.
+    shown: u64,
     /// Chunks parsed, for tests.
     parses: usize,
 }
@@ -30,7 +36,10 @@ pub struct MarkdownCache {
 struct Entry {
     /// The text the entry was built from, to skip the work when it repeats.
     source_hash: u64,
+    /// The item's revision the text was, to skip even hashing it.
+    rev: Option<ItemRev>,
     streaming: bool,
+    shown: u64,
     chunks: Vec<Chunk>,
     parsed: Parsed,
     used: u64,
@@ -47,9 +56,126 @@ struct Chunk {
 pub struct Parsed {
     pub settled: Rc<Document>,
     pub tail: Option<Rc<Document>>,
+    /// The parts the text shows in, in order.
+    pub parts: Rc<[TextPart]>,
+    /// Each part's version, which changes whenever how it draws may change
+    /// its height.
+    pub vers: Rc<[u64]>,
+}
+
+/// What one row of an item's text shows: a [`Part`] of block `block` of
+/// the settled document, or of the tail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextPart {
+    pub tail: bool,
+    pub block: usize,
+    pub part: Part,
+}
+
+impl Parsed {
+    fn new(settled: Rc<Document>, tail: Option<Rc<Document>>) -> Self {
+        let mut parsed = Self {
+            settled,
+            tail,
+            ..Self::default()
+        };
+        parsed.parts = parsed.cut().into();
+        parsed.vers = parsed.parts.iter().map(|p| parsed.ver(p)).collect();
+        parsed
+    }
+
+    fn cut(&self) -> Vec<TextPart> {
+        let docs = [(false, Some(&self.settled)), (true, self.tail.as_ref())];
+        let mut parts = Vec::new();
+        for (tail, doc) in docs {
+            for (block, b) in doc.into_iter().flat_map(|d| d.blocks.iter().enumerate()) {
+                parts.extend(chasm_markup_view::parts(b).into_iter().map(|part| TextPart {
+                    tail,
+                    block,
+                    part,
+                }));
+            }
+        }
+        parts
+    }
+
+    fn doc(&self, tail: bool) -> &Document {
+        match (tail, &self.tail) {
+            (true, Some(doc)) => doc,
+            _ => &self.settled,
+        }
+    }
+
+    pub fn block(&self, part: &TextPart) -> &Block {
+        &self.doc(part.tail).blocks[part.block]
+    }
+
+    /// The block before `part`'s in the whole text.
+    pub fn prev(&self, part: &TextPart) -> Option<&Block> {
+        match part.block.checked_sub(1) {
+            Some(prev) => self.doc(part.tail).blocks.get(prev),
+            None if part.tail => self.settled.blocks.last(),
+            None => None,
+        }
+    }
+
+    fn ver(&self, part: &TextPart) -> u64 {
+        let is_text = |b: &Block| {
+            matches!(
+                b,
+                Block::Paragraph(_) | Block::Heading { .. } | Block::List(_)
+            )
+        };
+        let mut h = DefaultHasher::new();
+        part.tail.hash(&mut h);
+        match (part.part, self.block(part)) {
+            (Part::Item(ix), Block::List(list)) => {
+                (ix, list.tight, list.start, &list.items[ix]).hash(&mut h);
+            }
+            (_, block) => block.hash(&mut h),
+        }
+        // The gap above it.
+        if matches!(part.part, Part::Block | Part::Item(0)) {
+            self.prev(part).map(is_text).hash(&mut h);
+        }
+        h.finish()
+    }
 }
 
 impl MarkdownCache {
+    /// Starts a projection of the transcript: the items got until the next
+    /// one are shown, and aren't dropped.
+    pub fn hold(&mut self) {
+        self.shown += 1;
+    }
+
+    /// Item `id` as last got.
+    pub fn peek(&mut self, id: &ItemId) -> Option<Parsed> {
+        self.clock += 1;
+        let entry = self.items.get_mut(id)?;
+        entry.used = self.clock;
+        Some(entry.parsed.clone())
+    }
+
+    /// [`MarkdownCache::get`] for `text` at revision `rev` of the item, not
+    /// looked at again while the revision stays.
+    pub fn get_rev(&mut self, id: &ItemId, rev: ItemRev, text: &str, streaming: bool) -> Parsed {
+        if let Some(entry) = self.items.get_mut(id)
+            && entry.rev == Some(rev)
+            && entry.streaming == streaming
+        {
+            self.clock += 1;
+            entry.used = self.clock;
+            entry.shown = self.shown;
+            return entry.parsed.clone();
+        }
+        let parsed = self.get(id, text, streaming);
+        if let Some(entry) = self.items.get_mut(id) {
+            entry.rev = Some(rev);
+        }
+        parsed
+    }
+
     /// `text` of item `id` parsed. While `streaming`, its last chunk is
     /// [`Parsed::tail`].
     pub fn get(&mut self, id: &ItemId, text: &str, streaming: bool) -> Parsed {
@@ -60,6 +186,7 @@ impl MarkdownCache {
             && entry.streaming == streaming
         {
             entry.used = self.clock;
+            entry.shown = self.shown;
             return entry.parsed.clone();
         }
         let old = self.items.remove(id);
@@ -107,12 +234,14 @@ impl MarkdownCache {
                 blocks: c.blocks.clone(),
             })
         });
-        let parsed = Parsed { settled, tail };
+        let parsed = Parsed::new(settled, tail);
         self.items.insert(
             id.clone(),
             Entry {
                 source_hash,
+                rev: None,
                 streaming,
+                shown: self.shown,
                 chunks,
                 parsed: parsed.clone(),
                 used: self.clock,
@@ -124,11 +253,22 @@ impl MarkdownCache {
         parsed
     }
 
+    /// Drops the least recently used items the transcript doesn't show,
+    /// down to three quarters of [`CAPACITY`] if it can.
     fn evict(&mut self) {
-        let mut used: Vec<u64> = self.items.values().map(|e| e.used).collect();
+        let mut used: Vec<u64> = (self.items.values())
+            .filter(|e| e.shown != self.shown)
+            .map(|e| e.used)
+            .collect();
+        let excess = (self.items.len() - CAPACITY * 3 / 4).min(used.len());
+        if excess == 0 {
+            return;
+        }
         used.sort_unstable();
-        let cutoff = used[self.items.len() - CAPACITY * 3 / 4];
-        self.items.retain(|_, e| e.used >= cutoff);
+        let cutoff = used[excess - 1];
+        let shown = self.shown;
+        self.items
+            .retain(|_, e| e.shown == shown || e.used > cutoff);
     }
 }
 
@@ -333,6 +473,45 @@ mod tests {
         text.push_str("\n\n[x]: /url");
         let done = cache.get(&id, &text, false);
         assert_eq!(*done.settled, markup::github::parse(&text));
+    }
+
+    #[test]
+    fn a_revision_seen_is_not_read_again() {
+        let mut cache = MarkdownCache::default();
+        let id = ItemId::user("r");
+        let rev = ItemRev { epoch: 1, n: 1 };
+        cache.get_rev(&id, rev, "One.\n\nTwo.", false);
+        // Text that differs under the same revision isn't even looked at.
+        let same = cache.get_rev(&id, rev, "Other.", false);
+        assert_eq!((same.parts.len(), cache.parses), (2, 2));
+        let next = cache.get_rev(&id, ItemRev { epoch: 1, n: 2 }, "Other.", false);
+        assert_eq!(next.parts.len(), 1);
+    }
+
+    #[test]
+    fn items_shown_are_kept_past_capacity() {
+        let mut cache = MarkdownCache::default();
+        let ids: Vec<ItemId> = (0..CAPACITY + 50)
+            .map(|n| ItemId::user(&format!("i{n}")))
+            .collect();
+        cache.hold();
+        for id in &ids {
+            cache.get(id, "Text.", false);
+        }
+        assert_eq!(cache.items.len(), CAPACITY + 50);
+        // Shown again, nothing parses again.
+        cache.hold();
+        for id in &ids {
+            cache.get(id, "Text.", false);
+        }
+        assert_eq!(cache.parses, CAPACITY + 50);
+
+        // Once the transcript shows fewer, the rest go.
+        cache.hold();
+        cache.get(&ids[0], "Text.", false);
+        cache.get(&ItemId::user("new"), "Text.", false);
+        assert_eq!(cache.items.len(), CAPACITY * 3 / 4);
+        assert!(cache.items.contains_key(&ids[0]));
     }
 
     #[test]
