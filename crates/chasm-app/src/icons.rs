@@ -50,7 +50,6 @@ icons! {
     Claude => "claude.svg",
     Compact => "compact.svg",
     Dot => "dot.svg",
-    Home => "home.svg",
     Pencil => "pencil.svg",
     Plus => "plus.svg",
     Search => "search.svg",

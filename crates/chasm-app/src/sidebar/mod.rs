@@ -927,22 +927,11 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             };
             on_select(event, window, cx)
         })
-        .child({
-            // The main checkout's house takes the branch's place.
-            let glyph = icon(
-                if group.main { Icon::Home } else { Icon::Branch },
-                style::icon::I13,
-            )
-            .text_color(style::alpha(style::faint(), if quiet { 0.7 } else { 1. }));
-            div()
-                .id("wic")
+        .child(
+            icon(Icon::Branch, style::icon::I13)
                 .flex_none()
-                .flex()
-                .when(group.main, |d| {
-                    d.tooltip(|_, cx| cx.new(|_| Tip("Main checkout".into())).into())
-                })
-                .child(glyph)
-        })
+                .text_color(style::alpha(style::faint(), if quiet { 0.7 } else { 1. })),
+        )
         .child(
             div()
                 .flex_initial()
