@@ -18,9 +18,7 @@ use std::collections::{HashMap, HashSet};
 use chasm_client::WorkspaceView;
 use chasm_model::{SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{Binding, Window, WorktreeLayout};
-use chasm_protocol::{
-    AttentionRank, Disposition, ProjectId, SessionStatus, TerminalLifecycle, WorktreeRef,
-};
+use chasm_protocol::{AttentionRank, Disposition, ProjectId, TerminalLifecycle, WorktreeRef};
 
 use super::folds::Folds;
 use super::model::{AgentRow, ProjectGroup, ShellRow, SidebarModel, WorktreeGroup, is_live};
@@ -129,8 +127,9 @@ pub struct Card<'a> {
     pub lines: Vec<Line<'a>>,
     /// It has a tab, even one whose agents are all snoozed.
     pub tabs: bool,
-    /// When its most pressing cause arose, else its latest activity.
-    pub time: Option<CardTime>,
+    /// When its terminals were last active, while no agent's line is
+    /// among its lines: an agent's line shows its own time.
+    pub time: Option<i64>,
 }
 
 impl Card<'_> {
@@ -138,25 +137,6 @@ impl Card<'_> {
     pub fn quiet(&self) -> bool {
         !self.tabs && self.lines.is_empty()
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CardTime {
-    pub ms: i64,
-    pub tone: Tone,
-}
-
-/// What a card's time tells.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    /// When the cause of an agent that needs the user arose.
-    NeedsYou,
-    /// When an unread turn finished.
-    Unread,
-    /// When something last happened, while an agent works.
-    Working,
-    /// When something last happened.
-    Quiet,
 }
 
 #[derive(Debug)]
@@ -618,33 +598,22 @@ fn shown_quiet<'a>(
     quiet
 }
 
-/// A card's time: when the cause of its lead agent arose, else when one
-/// of its agents or terminals was last active.
-fn card_time(lines: &[Line]) -> Option<CardTime> {
-    let agents = || lines.iter().filter_map(Line::agent);
-    if let Some(cause) = lead(agents()).and_then(|a| a.effective.as_ref()) {
-        return Some(CardTime {
-            ms: cause.cause_ms,
-            tone: match cause.rank {
-                AttentionRank::NeedsYou => Tone::NeedsYou,
-                AttentionRank::FinishedUnread => Tone::Unread,
-            },
-        });
+/// A card's time: when its terminals were last active, unless an agent's
+/// line, which shows its own time, is among its lines.
+fn card_time(lines: &[Line]) -> Option<i64> {
+    let dated = |a: &AgentRow| a.last_activity_ms > 0 || a.effective.is_some();
+    if lines.iter().filter_map(Line::agent).any(dated) {
+        return None;
     }
-    let ms = lines
+    lines
         .iter()
         .map(|l| match &l.kind {
-            LineKind::Agent(a) => a.row.map_or(0, |r| r.last_activity_ms),
+            LineKind::Agent(_) => 0,
             LineKind::Window(w) => w.last_activity_ms(),
             LineKind::Shell(s) => s.last_activity_ms,
         })
         .max()
-        .filter(|ms| *ms > 0)?;
-    let working = agents().any(|a| a.status == SessionStatus::Working {});
-    Some(CardTime {
-        ms,
-        tone: if working { Tone::Working } else { Tone::Quiet },
-    })
+        .filter(|ms| *ms > 0)
 }
 
 #[cfg(test)]
@@ -654,8 +623,8 @@ mod tests {
     use chasm_model::{PaneId, RunSeq};
     use chasm_protocol::layout::{Axis, LayoutRev, Node, Ratio};
     use chasm_protocol::{
-        AttentionReason, Disposition, EffectiveAttention, ProjectRow, Row, SessionSummary,
-        SnoozeUntil, TerminalKind, TerminalRow, WorktreeRow,
+        AttentionReason, Disposition, EffectiveAttention, ProjectRow, Row, SessionStatus,
+        SessionSummary, SnoozeUntil, TerminalKind, TerminalRow, WorktreeRow,
     };
 
     use super::*;
@@ -1021,14 +990,8 @@ mod tests {
         let f = FocusModel::build(&m, Some(&v), Presentation::default());
         let p = &f.projects[0];
         assert_eq!(ls(&p.cards[0].lines), [L::A(1), L::A(2), L::A(3), L::A(4)]);
-        // The longest waiting leads, and its cause dates the card.
-        assert_eq!(
-            p.cards[0].time,
-            Some(CardTime {
-                ms: 20,
-                tone: Tone::NeedsYou
-            })
-        );
+        // Its agents' lines carry the times, so the card shows none.
+        assert_eq!(p.cards[0].time, None);
         assert_eq!(
             p.attention,
             Summary {
@@ -1041,23 +1004,20 @@ mod tests {
         // Of unread turns, the newest leads.
         let unread = m.agents().filter(|a| [1, 4].map(sid).contains(&a.id));
         assert_eq!(lead(unread).map(|a| a.id), Some(sid(4)));
-        // With no cause, the latest activity dates it.
+        // Without an agent, its terminals' latest activity dates it.
         let rows: Vec<Row> = project()
             .into_iter()
             .chain([
                 with(6, "/b", SessionStatus::Working {}, None),
                 terminal(1, "/b"),
+                worktree("/c", Some("fix"), false),
+                terminal(2, "/c"),
             ])
             .collect();
         let m = model(&rows);
         let f = FocusModel::build(&m, None, Presentation::default());
-        assert_eq!(
-            card(&f, "/b").time,
-            Some(CardTime {
-                ms: 5001,
-                tone: Tone::Working
-            })
-        );
+        assert_eq!(card(&f, "/b").time, None);
+        assert_eq!(card(&f, "/c").time, Some(5002));
         assert_eq!(card(&f, "/a").time, None);
     }
 

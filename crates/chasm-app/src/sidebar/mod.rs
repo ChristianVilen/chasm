@@ -9,11 +9,11 @@ pub mod model;
 pub mod peek;
 pub mod traversal;
 
-use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind, Tone};
+use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
 use chasm_model::{SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionReason, Disposition, ProjectId, SessionStatus, SnoozeUntil, TerminalLifecycle,
-    WorktreeRef,
+    AttentionRank, AttentionReason, Disposition, ProjectId, SessionStatus, SnoozeUntil,
+    TerminalLifecycle, WorktreeRef,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
@@ -865,7 +865,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     });
     let group_name = SharedString::from(format!("wth-{}", group.path));
     // The hover action takes the time's place.
-    let time = card.time.map(|t| {
+    let time = card.time.map(|ms| {
         div()
             .id("time")
             .flex_none()
@@ -873,12 +873,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 d.group_hover(group_name.clone(), |s| s.invisible())
             })
             .text_size(style::size::S11_5)
-            .text_color(match t.tone {
-                Tone::NeedsYou => style::wait(),
-                Tone::Working => style::run(),
-                Tone::Unread | Tone::Quiet => style::faint(),
-            })
-            .child(SharedString::from(ago(t.ms, cx.now_ms)))
+            .text_color(style::faint())
+            .child(SharedString::from(ago(ms, cx.now_ms)))
     });
     let tip = SharedString::from(tilde(&group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
@@ -1156,13 +1152,18 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
             d.group_hover(group_name.clone(), |s| s.invisible())
         })
     };
-    // The card's header carries the urgency; a line's time stays faint.
+    // Tinted while it waits on the user or works, as the glyph is.
+    let time_color = match cause {
+        Some(c) if c.rank == AttentionRank::NeedsYou => style::wait(),
+        None if row.is_some_and(|r| r.status == SessionStatus::Working {}) => style::run(),
+        _ => style::faint(),
+    };
     let time = row
         .and_then(|r| {
             let ms = cause.map_or(r.last_activity_ms, |c| c.cause_ms);
             (ms > 0).then_some(ms)
         })
-        .map(|ms| covered(time_label(ago(ms, cx.now_ms), style::faint())));
+        .map(|ms| covered(time_label(ago(ms, cx.now_ms), time_color)));
     let detail = row.and_then(detail).map(|text| {
         // Under the title: past the number, the glyph, the mark and
         // their gaps.
