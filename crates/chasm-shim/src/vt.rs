@@ -7,15 +7,19 @@
 //! - Bell, OSC 52 clipboard stores and OSC 9/777 notifications become live
 //!   [`Effect`]s; title, OSC 7 cwd and OSC 133 command ends become [`Meta`].
 //!   A side parser sees the OSCs `Term` ignores.
-//! - Scrollback lines get absolute numbers that never repeat, counting the
-//!   lines evicted or cleared from history, so `GetRows` can say which lines
-//!   are gone.
+//! - Primary scrollback lines get absolute numbers that never repeat,
+//!   counting the lines evicted or cleared from history, so `GetRows` can say
+//!   which lines are gone. A history generation changes whenever lines are
+//!   renumbered or cleared rather than evicted, so pages read before it are
+//!   known to be stale. The primary history stays readable, and numbered,
+//!   while the alternate screen is active.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Grid};
+use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor};
 use alacritty_terminal::vte::{self, Params, Perform};
@@ -102,9 +106,11 @@ pub struct Core {
     bell_seq: u64,
     /// Absolute line number of the oldest primary scrollback line.
     history_start: u64,
-    /// Primary history length at the last count, `None` after a resize on
-    /// the alternate screen, which reflows primary history out of sight.
-    primary_history: Option<usize>,
+    /// Changes when primary lines are renumbered (resize) or cleared, but
+    /// not when the oldest are evicted: `history_start` tells of those.
+    history_gen: u64,
+    /// Primary history length at the last count.
+    primary_history: usize,
     /// Screen lines the primary history's growth room was sized for.
     slack_lines: usize,
     /// Bumped by every change a client may need to see, except while a
@@ -160,7 +166,8 @@ impl Core {
             title: String::new(),
             bell_seq: 0,
             history_start: 0,
-            primary_history: Some(0),
+            history_gen: 1,
+            primary_history: 0,
             slack_lines: size.lines,
             rev: 0,
             hold: None,
@@ -195,6 +202,16 @@ impl Core {
         self.history_start
     }
 
+    pub fn history_gen(&self) -> u64 {
+        self.history_gen
+    }
+
+    /// The primary screen's grid, also while the alternate screen is
+    /// active.
+    pub fn primary_grid(&self) -> &Grid<Cell> {
+        self.term.primary_grid()
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
     }
@@ -216,10 +233,14 @@ impl Core {
             if self.scan.boundary {
                 // Count what came before the sequence, then the sequence
                 // alone: lines added in the same write must not be taken
-                // for kept ones, and the primary screen's history can only
-                // be counted while it is the active screen.
+                // for kept ones.
                 self.scan.boundary = false;
                 self.advance(&bytes[start..i], out);
+                if std::mem::take(&mut self.scan.reset) {
+                    // The reset wipes the primary screen too.
+                    self.retire_primary();
+                    self.primary_history = 0;
+                }
                 self.advance(&bytes[i..=i], out);
                 start = i + 1;
             } else if i + 1 - start == SLICE {
@@ -299,50 +320,44 @@ impl Core {
         if (grid.columns(), grid.screen_lines()) == (size.cols, size.lines) {
             return;
         }
-        let old_lines = grid.screen_lines() as u64;
-        let old_history = if self.on_alt_screen() {
-            self.primary_history.unwrap_or(0)
-        } else {
-            grid.history_size()
-        };
-        self.history_start += old_history as u64 + old_lines;
+        self.retire_primary();
         self.term.resize(size);
-        self.primary_history = if self.on_alt_screen() {
-            None
-        } else {
-            Some(self.term.grid().history_size())
-        };
+        // Reflow changes the history's length; that is not a clear.
+        self.primary_history = self.term.primary_grid().history_size();
         self.count_history();
         self.rev += 1;
     }
 
-    fn on_alt_screen(&self) -> bool {
-        self.term.mode().contains(TermMode::ALT_SCREEN)
+    /// Gives every primary line, viewport included, up for one about to
+    /// be replaced: later lines are numbered past them, under a new
+    /// generation.
+    fn retire_primary(&mut self) {
+        let primary = self.term.primary_grid();
+        self.history_start += (primary.history_size() + primary.screen_lines()) as u64;
+        self.history_gen += 1;
     }
 
     /// Trims primary history to [`HISTORY`], counting what it drops, and
-    /// counts lines cleared from it.
+    /// counts lines cleared from it (`CSI 3 J`).
     fn count_history(&mut self) {
-        if self.on_alt_screen() {
-            return;
-        }
-        let grid = self.term.grid();
+        let grid = self.term.primary_grid();
         let now = grid.history_size();
         let lines = grid.screen_lines();
-        match self.primary_history {
-            Some(last) if now < last => self.history_start += (last - now) as u64,
-            _ => {}
+        if now < self.primary_history {
+            self.history_start += (self.primary_history - now) as u64;
+            self.history_gen += 1;
         }
+        let grid = self.term.primary_grid_mut();
         if now > HISTORY {
             self.history_start += (now - HISTORY) as u64;
-            self.term.grid_mut().update_history(HISTORY);
+            grid.update_history(HISTORY);
         }
         if now > HISTORY || self.slack_lines != lines {
             // Room to grow past HISTORY until the next count.
-            self.term.grid_mut().update_history(HISTORY + SLICE * lines);
+            grid.update_history(HISTORY + SLICE * lines);
             self.slack_lines = lines;
         }
-        self.primary_history = Some(now.min(HISTORY));
+        self.primary_history = now.min(HISTORY);
     }
 
     fn drain_events(&mut self, out: &mut Vec<Output>) {
@@ -470,6 +485,8 @@ struct SideScan {
     /// The byte just parsed ended a sequence that clears history, switches
     /// screens or is answered here.
     boundary: bool,
+    /// The byte just parsed ended a reset (RIS).
+    reset: bool,
     /// The last synchronized update start (`true`) or end seen.
     sync: Option<bool>,
     /// `(width, height)` of a cell in pixels, for `CSI 16 t`.
@@ -541,6 +558,7 @@ impl Perform for SideScan {
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
         if byte == b'c' && intermediates.is_empty() {
             self.boundary = true;
+            self.reset = true;
         }
     }
 }

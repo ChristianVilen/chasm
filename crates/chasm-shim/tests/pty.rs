@@ -1260,3 +1260,218 @@ fn keys_script() {
     out.write_all(b"DONE\r\n").unwrap();
     out.flush().unwrap();
 }
+
+const HISTORY_SCRIPT_ENV: &str = "CHASM_PTY_TEST_HISTORY_SCRIPT";
+
+/// A page of history as a viewer gets it.
+struct Page {
+    from: u64,
+    evicted_before: u64,
+    history_gen: Option<u64>,
+    text: Vec<String>,
+    rows: Vec<chasm_shim_protocol::Row>,
+    links: Vec<chasm_shim_protocol::Hyperlink>,
+}
+
+impl Client {
+    fn page(&mut self, from_abs_line: u64, count: u32) -> Page {
+        self.send(&Request::GetRows {
+            from_abs_line,
+            count,
+        });
+        let Event::Rows {
+            from_abs_line: from,
+            evicted_before,
+            rows,
+            history_gen,
+            links,
+        } = self.until_event("Rows", |e| matches!(e, Event::Rows { .. }))
+        else {
+            unreachable!()
+        };
+        let text = rows
+            .iter()
+            .map(|r| {
+                let s: String = r.cells.iter().map(|c| c.text.as_str()).collect();
+                s.trim_end().to_owned()
+            })
+            .collect();
+        Page {
+            from,
+            evicted_before,
+            history_gen,
+            text,
+            rows,
+            links,
+        }
+    }
+}
+
+/// A shell's numbered, wrapped and linked output stays pageable while a
+/// full-screen program runs on the alternate screen and keeps taking keys.
+/// A resize renumbers it: a page asked for under the old numbering comes
+/// back under a new generation, so a viewer drops it. Leaving the alternate
+/// screen keeps the generation; a clear starts a new one; eviction moves
+/// the start without one.
+#[test]
+fn primary_history_is_paged_while_the_alternate_screen_is_live() {
+    let env = BTreeMap::from([(HISTORY_SCRIPT_ENV.to_owned(), "1".to_owned())]);
+    let mut session = Session::start(script("history_script"), env, (20, 5));
+    let mut viewer = session.connect(Role::Viewer, true);
+    let screen = viewer.until("the alternate screen", |s| s.row_text(0) == "ALT-READY");
+    assert!(screen.alt_screen);
+    let gen1 = screen.history_gen;
+    assert!(gen1.is_some());
+    let (start, len) = (screen.history_start, screen.history_len);
+
+    let page = viewer.page(start, 1000);
+    assert_eq!((page.from, page.history_gen), (start, gen1));
+    assert_eq!(page.text.len() as u64, len);
+    for n in 0..30 {
+        let line = format!("line-{n:02}");
+        assert!(
+            page.text.contains(&line),
+            "{line} missing: {:#?}",
+            page.text
+        );
+    }
+    assert!(
+        !page.text.iter().any(|r| r.contains("ALT")),
+        "{:#?}",
+        page.text
+    );
+    let wrapped = page
+        .text
+        .iter()
+        .position(|r| r == "wrapped-0123456789ab")
+        .unwrap();
+    assert!(page.rows[wrapped].wrapped);
+    assert_eq!(page.text[wrapped + 1], "cdef");
+    let linked = page.text.iter().position(|r| r == "line-07").unwrap();
+    let id = page.rows[linked].cells[0].link.expect("linked");
+    let uri = page
+        .links
+        .iter()
+        .find(|l| l.id == id)
+        .map(|l| l.uri.as_str());
+    assert_eq!(uri, Some("https://example.com/7"));
+    // Past the scrollback nothing comes back: the alternate screen isn't
+    // history.
+    let page = viewer.page(start + len, 1000);
+    assert!(page.rows.is_empty() && page.from == start + len);
+
+    // The program still takes keys.
+    viewer.key(Key::Char("k".into()));
+    viewer.until_row("the program's answer", |r| r == "ALT-KEY");
+
+    // Resize, then ask for a page by the numbers seen before it.
+    viewer.send(&Request::Input(InputEvent::Focus(true)));
+    viewer.until_event("ownership", |e| {
+        matches!(e, Event::Ownership { owned: true, .. })
+    });
+    viewer.send(&resize(30, 6, 0, 0));
+    let stale = viewer.page(start, 1000);
+    assert_ne!(stale.history_gen, gen1, "a stale page must not match");
+    assert!(stale.from >= start + len + 5, "old numbers named new rows");
+    let screen = viewer.until("the resize", |s| s.size == (30, 6));
+    assert!(screen.alt_screen);
+    assert_eq!(screen.history_gen, stale.history_gen);
+    let gen2 = screen.history_gen;
+    let page = viewer.page(screen.history_start, 1000);
+    assert_eq!(page.history_gen, gen2);
+    // Reflowed to the new width.
+    assert!(
+        page.text.contains(&"wrapped-0123456789abcdef".to_owned()),
+        "{:#?}",
+        page.text
+    );
+
+    // Leaving keeps the generation and pages the shell's screen again.
+    viewer.key(Key::Char("x".into()));
+    let screen = viewer.until("the primary screen", |s| {
+        !s.alt_screen && s.row_text(5) == "BACK"
+    });
+    assert_eq!(screen.history_gen, gen2);
+    let page = viewer.page(screen.history_start, 1000);
+    assert_eq!(page.text.last().map(String::as_str), Some("BACK"));
+
+    // A clear starts a generation.
+    viewer.key(Key::Char("c".into()));
+    let screen = viewer.until("the clear", |s| s.history_gen != gen2);
+    assert_eq!(screen.history_len, 0);
+    let gen3 = screen.history_gen;
+    let page = viewer.page(0, 1000);
+    assert_eq!(page.from, screen.history_start);
+    // Only the screen is left.
+    assert_eq!(page.text.len(), 6, "{:#?}", page.text);
+    assert!(!page.text.contains(&"line-00".to_owned()));
+
+    // Eviction doesn't. Each flood line scrolls one up from the bottom
+    // row, so line `flood-n` is numbered `cleared + 6 + n`.
+    let cleared = screen.history_start;
+    viewer.key(Key::Char("f".into()));
+    let screen = viewer.until("the flood", |s| s.row_text(5) == "FLOODED");
+    assert_eq!(screen.history_gen, gen3);
+    assert_eq!(screen.history_len, chasm_shim::vt::HISTORY as u64);
+    let flood = |n: u64| format!("flood-{n}");
+    let page = viewer.page(0, 1);
+    assert_eq!(
+        (page.from, page.evicted_before),
+        (screen.history_start, screen.history_start)
+    );
+    assert_eq!(page.text[0], flood(screen.history_start - cleared - 6));
+    let newest = screen.history_start + screen.history_len - 1;
+    assert_eq!(viewer.page(newest, 1).text[0], flood(newest - cleared - 6));
+
+    viewer.key(Key::Char("q".into()));
+    while viewer.next().is_some() {}
+    session.wait_exit();
+}
+
+/// Run on the shim's PTY by the test above: prints shell-like output, then
+/// runs as a full-screen program until told to leave.
+#[test]
+#[ignore = "a terminal program for another test"]
+fn history_script() {
+    if std::env::var(HISTORY_SCRIPT_ENV).is_err() {
+        return;
+    }
+    raw_mode();
+    let mut out = std::io::stdout().lock();
+    let mut input = std::io::stdin().lock();
+    out.write_all(b"\x1b[2J\x1b[H").unwrap();
+    for n in 0..30 {
+        if n == 7 {
+            write!(
+                out,
+                "\x1b]8;;https://example.com/7\x07line-07\x1b]8;;\x07\r\n"
+            )
+            .unwrap();
+        } else {
+            write!(out, "line-{n:02}\r\n").unwrap();
+        }
+    }
+    out.write_all(b"wrapped-0123456789abcdef\r\n").unwrap();
+    for n in 30..40 {
+        write!(out, "line-{n:02}\r\n").unwrap();
+    }
+    out.write_all(b"\x1b[?1049h\x1b[HALT-READY").unwrap();
+    out.flush().unwrap();
+    loop {
+        let mut byte = [0; 1];
+        input.read_exact(&mut byte).unwrap();
+        match byte[0] {
+            b'k' => out.write_all(b"\x1b[2;1HALT-KEY").unwrap(),
+            b'x' => out.write_all(b"\x1b[?1049lBACK").unwrap(),
+            b'c' => out.write_all(b"\x1b[3J").unwrap(),
+            b'f' => {
+                for n in 0..chasm_shim::vt::HISTORY + 100 {
+                    write!(out, "\r\nflood-{n}").unwrap();
+                }
+                out.write_all(b"\r\nFLOODED").unwrap();
+            }
+            _ => std::process::exit(0),
+        }
+        out.flush().unwrap();
+    }
+}

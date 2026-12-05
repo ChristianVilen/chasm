@@ -144,8 +144,10 @@ pub struct Snapshot {
     pub cursor: Cursor,
     pub alt_screen: bool,
     pub modes: Modes,
+    /// Primary history, also on the alternate screen.
     pub history_len: u64,
     pub history_start: u64,
+    pub history_gen: u64,
     pub rows: Vec<Row>,
     pub hashes: Vec<u64>,
     pub palette: BTreeMap<u8, Rgb>,
@@ -158,7 +160,9 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn of(core: &mut Core) -> Self {
-        let (rev, history_start) = (core.rev(), core.history_start());
+        let (rev, history_start, history_gen) =
+            (core.rev(), core.history_start(), core.history_gen());
+        let history_len = core.primary_grid().history_size() as u64;
         let title = core.title().to_owned();
         let (term, link_ids) = core.term_and_links();
         link_ids.reserve();
@@ -205,8 +209,9 @@ impl Snapshot {
             cursor,
             alt_screen: term.mode().contains(TermMode::ALT_SCREEN),
             modes: modes(*term.mode()),
-            history_len: grid.history_size() as u64,
+            history_len,
             history_start,
+            history_gen,
             rows,
             hashes,
             palette,
@@ -281,6 +286,7 @@ struct Sent {
     modes: Modes,
     history_len: u64,
     history_start: u64,
+    history_gen: u64,
     hashes: Vec<u64>,
     palette: BTreeMap<u8, Rgb>,
     default_colors: DefaultColors,
@@ -328,7 +334,7 @@ impl ClientFrames {
                 palette: Some(snap.palette.iter().map(|(&i, &c)| (i, c)).collect()),
                 title: Some(snap.title.clone()),
                 history_start: snap.history_start,
-                history_gen: None,
+                history_gen: Some(snap.history_gen),
                 modes: Some(snap.modes),
                 palette_resets: Vec::new(),
                 default_colors: Some(snap.default_colors),
@@ -365,12 +371,14 @@ impl ClientFrames {
             let modes = (snap.modes != sent.modes).then_some(snap.modes);
             let default_colors =
                 (snap.default_colors != sent.default_colors).then_some(snap.default_colors);
+            let history_gen = (snap.history_gen != sent.history_gen).then_some(snap.history_gen);
             if rows.is_empty()
                 && palette.is_empty()
                 && palette_resets.is_empty()
                 && title.is_none()
                 && modes.is_none()
                 && default_colors.is_none()
+                && history_gen.is_none()
                 && snap.cursor == sent.cursor
                 && snap.alt_screen == sent.alt_screen
                 && snap.history_len == sent.history_len
@@ -391,7 +399,7 @@ impl ClientFrames {
                 palette: (!palette.is_empty()).then_some(palette),
                 title,
                 history_start: snap.history_start,
-                history_gen: None,
+                history_gen,
                 modes,
                 palette_resets,
                 default_colors,
@@ -406,6 +414,7 @@ impl ClientFrames {
             modes: snap.modes,
             history_len: snap.history_len,
             history_start: snap.history_start,
+            history_gen: snap.history_gen,
             hashes: snap.hashes.clone(),
             palette: snap.palette.clone(),
             default_colors: snap.default_colors,
@@ -416,24 +425,21 @@ impl ClientFrames {
     }
 }
 
-/// Answers `GetRows`: lines by absolute number, from the oldest scrollback
-/// line through the viewport, with link IDs of the page's own. On the
-/// alternate screen, which has no scrollback of its own, no rows are
-/// returned.
+/// Answers `GetRows`: primary screen lines by absolute number, from the
+/// oldest scrollback line through the viewport, with link IDs of the page's
+/// own. While the alternate screen is active, the primary viewport is
+/// hidden and only its scrollback is served; the alternate screen's rows
+/// never are.
 pub fn get_rows(core: &Core, from_abs_line: u64, count: u32) -> Event {
-    let grid = core.term().grid();
+    let grid = core.primary_grid();
     let start = core.history_start();
     let history = grid.history_size() as u64;
-    let end = start + history + grid.screen_lines() as u64;
-    let alt = core.term().mode().contains(TermMode::ALT_SCREEN);
+    let alt = core.mode().contains(TermMode::ALT_SCREEN);
+    let end = start + history + if alt { 0 } else { grid.screen_lines() as u64 };
     let cols = grid.columns();
     let count = count.min(MAX_GET_ROWS).min((MAX_CELLS / cols) as u32);
     let from = from_abs_line.clamp(start, end);
-    let to = if alt {
-        from
-    } else {
-        from.saturating_add(u64::from(count)).min(end)
-    };
+    let to = from.saturating_add(u64::from(count)).min(end);
     let mut next_id = 0;
     let mut links = Links::new(|_: &TermHyperlink| {
         next_id += 1;
@@ -449,7 +455,7 @@ pub fn get_rows(core: &Core, from_abs_line: u64, count: u32) -> Event {
         from_abs_line: from,
         evicted_before: start,
         rows,
-        history_gen: None,
+        history_gen: Some(core.history_gen()),
         links: links
             .table
             .into_iter()
@@ -628,6 +634,7 @@ mod tests {
             10 => rng
                 .pick(&[
                     "\x1b[r", "\x1bD", "\x1bM", "\x1bE", "\x1b7", "\x1b8", "\x1b[s", "\x1b[u",
+                    "\x1bc",
                 ])
                 .to_owned(),
             11 => rng
@@ -812,6 +819,7 @@ mod tests {
             alt_screen,
             history_len,
             history_start,
+            history_gen,
             modes,
             palette,
             default_colors,
@@ -995,6 +1003,193 @@ mod tests {
         client.frames.resync();
         let full = client.frames.frame(&Snapshot::of(&mut core), || 8).unwrap();
         assert!(full.full && full.stream_gen == 8);
+    }
+
+    /// A page's rows as text, its first line, its generation and its links.
+    fn page(event: Event) -> (Vec<String>, u64, Option<u64>, Vec<Hyperlink>, Vec<Row>) {
+        let Event::Rows {
+            from_abs_line,
+            rows,
+            history_gen,
+            links,
+            ..
+        } = event
+        else {
+            panic!("{event:?}");
+        };
+        let text = rows
+            .iter()
+            .map(|r| {
+                let s: String = r.cells.iter().map(|c| c.text.as_str()).collect();
+                s.trim_end().to_owned()
+            })
+            .collect();
+        (text, from_abs_line, history_gen, links, rows)
+    }
+
+    /// Primary scrollback stays pageable, links and soft wraps included,
+    /// while the alternate screen is live; pages never show the alternate
+    /// screen or the hidden primary viewport. Resizes renumber it under a
+    /// new generation; alternate-screen output, `CSI 3 J` there and leaving
+    /// keep the generation.
+    #[test]
+    fn primary_history_is_paged_on_the_alternate_screen() {
+        let feed = |core: &mut Core, b: &[u8]| core.feed(b, &mut Vec::new());
+        let mut core = Core::new(10, 3);
+        for n in 0..10 {
+            let line = if n == 4 {
+                "\x1b]8;;https://e.example/4\x07L4\x1b]8;;\x07\r\n".to_owned()
+            } else {
+                format!("L{n}\r\n")
+            };
+            feed(&mut core, line.as_bytes());
+        }
+        // The long line wraps; `end` and the cursor row push it into history.
+        feed(&mut core, b"0123456789abc\r\nend\r\n");
+        let primary: Vec<String> = (0..10)
+            .map(|n| format!("L{n}"))
+            .chain(["0123456789".to_owned()])
+            .collect();
+        feed(&mut core, b"\x1b[?1049h\x1b[HALT1\r\nALT2");
+
+        let snap = Snapshot::of(&mut core);
+        assert!(snap.alt_screen);
+        assert_eq!((snap.history_start, snap.history_len), (0, 11));
+        let (text, from, gen1, links, rows) = page(get_rows(&core, 0, 1000));
+        assert_eq!((text, from, gen1), (primary.clone(), 0, Some(1)));
+        assert!(rows[10].wrapped && !rows[9].wrapped);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].uri, "https://e.example/4");
+        assert_eq!(rows[4].cells[0].link, Some(links[0].id));
+        // Past the scrollback: nothing, neither `abc`/`end` nor `ALT`.
+        let (text, from, ..) = page(get_rows(&core, 11, 1000));
+        assert_eq!((text.len(), from), (0, 11));
+
+        // The program keeps drawing; history is unchanged.
+        feed(&mut core, b"\x1b[HALT3\x1b[3J");
+        assert_eq!(page(get_rows(&core, 0, 1000)).0, primary);
+        assert_eq!(core.history_gen(), 1);
+
+        // Resizing reflows the primary history under new numbers, past every
+        // old one, twice in a row.
+        let mut old_end = 11 + 3;
+        for (i, cols) in [(2, 5), (3, 10)] {
+            core.resize(cols, 3);
+            let snap = Snapshot::of(&mut core);
+            assert_eq!(snap.history_gen, i);
+            assert!(
+                snap.history_start >= old_end,
+                "{} < {old_end}",
+                snap.history_start
+            );
+            let (text, from, gen_, ..) = page(get_rows(&core, 0, 1000));
+            assert_eq!((from, gen_), (snap.history_start, Some(i)));
+            assert!(!text.iter().any(|r| r.contains("ALT")), "{text:?}");
+            let long: &[&str] = if cols == 5 {
+                &["01234", "56789"]
+            } else {
+                &["0123456789"]
+            };
+            let at = text.iter().position(|r| r == long[0]).expect("reflowed");
+            assert_eq!(&text[at..at + long.len()], long, "{text:?}");
+            old_end = snap.history_start + snap.history_len + 3;
+        }
+
+        // Leaving shows the primary viewport again, in the same generation.
+        feed(&mut core, b"\x1b[?1049l");
+        let snap = Snapshot::of(&mut core);
+        assert!(!snap.alt_screen);
+        let (text, _, gen_, ..) = page(get_rows(&core, 0, 1000));
+        assert_eq!(gen_, Some(3));
+        assert_eq!(text.len() as u64, snap.history_len + 3);
+        assert!(text.ends_with(&["abc".into(), "end".into(), String::new()]));
+    }
+
+    /// Clearing primary history, from either screen, starts a generation;
+    /// evicting its oldest lines doesn't. A reset retires the viewport's
+    /// numbers too, as it wipes it.
+    #[test]
+    fn clears_and_resets_start_a_history_generation() {
+        let feed = |core: &mut Core, b: &[u8]| core.feed(b, &mut Vec::new());
+        let mut core = Core::new(10, 3);
+        let lines: String = (0..crate::vt::HISTORY + 20)
+            .map(|n| format!("{n}\r\n"))
+            .collect();
+        feed(&mut core, lines.as_bytes());
+        assert!(core.history_start() > 0);
+        assert_eq!(core.history_gen(), 1);
+        feed(&mut core, b"\x1b[3J");
+        assert_eq!(core.history_gen(), 2);
+        assert_eq!(core.primary_grid().history_size(), 0);
+
+        // A reset from the alternate screen clears primary history too.
+        feed(&mut core, b"a\r\nb\r\nc\r\nd\r\n\x1b[?1049hALT");
+        let (start, history) = (core.history_start(), core.primary_grid().history_size());
+        assert_eq!(history, 4);
+        feed(&mut core, b"\x1bcafter");
+        let snap = Snapshot::of(&mut core);
+        assert!(!snap.alt_screen);
+        assert_eq!((snap.history_gen, snap.history_len), (3, 0));
+        assert_eq!(snap.history_start, start + 4 + 3);
+        assert_eq!(page(get_rows(&core, 0, 10)).0[0], "after");
+        // With no history to clear as well.
+        feed(&mut core, b"\x1bc");
+        assert_eq!(core.history_gen(), 4);
+        assert_eq!(core.history_start(), start + 4 + 3 + 3);
+    }
+
+    /// Reflow on the alternate screen keeps primary history within
+    /// [`HISTORY`] as it would on the primary screen, so leaving evicts
+    /// nothing more.
+    #[test]
+    fn alternate_screen_reflow_keeps_the_history_limit() {
+        let feed = |core: &mut Core, b: &[u8]| core.feed(b, &mut Vec::new());
+        let mut core = Core::new(10, 3);
+        let lines: String = (0..crate::vt::HISTORY + 20)
+            .map(|n| format!("{n:010}\r\n"))
+            .collect();
+        feed(&mut core, lines.as_bytes());
+        feed(&mut core, b"\x1b[?1049hALT");
+        core.resize(5, 3);
+        let snap = Snapshot::of(&mut core);
+        assert_eq!(snap.history_len, crate::vt::HISTORY as u64);
+        let oldest = page(get_rows(&core, 0, 1)).0;
+        feed(&mut core, b"\x1b[?1049l");
+        let after = Snapshot::of(&mut core);
+        assert_eq!(after.history_start, snap.history_start);
+        assert_eq!(page(get_rows(&core, 0, 1)).0, oldest);
+    }
+
+    /// A new generation reaches a viewer even when nothing else changed,
+    /// and a resize back to the size it saw is a delta that carries one.
+    #[test]
+    fn a_generation_change_alone_is_a_delta() {
+        let mut core = Core::new(10, 3);
+        core.feed(b"\x1b[?1049hALT", &mut Vec::new());
+        let mut gen_ = 0;
+        let mut client = Client::new(Features::EMPTY);
+        client.flush(&mut core, &mut gen_);
+        let mut snap = Snapshot::of(&mut core);
+        assert!(client.frames.frame(&snap, || unreachable!()).is_none());
+        snap.history_gen += 1;
+        let frame = client.frames.frame(&snap, || unreachable!()).unwrap();
+        assert!(!frame.full && frame.rows.is_empty());
+        assert_eq!(frame.history_gen, Some(2));
+
+        core.resize(20, 3);
+        core.resize(10, 3);
+        let frame = client
+            .frames
+            .frame(&Snapshot::of(&mut core), || unreachable!())
+            .unwrap();
+        assert!(!frame.full);
+        assert_eq!(frame.history_gen, Some(3));
+        assert!(
+            client
+                .frames
+                .frame(&Snapshot::of(&mut core), || unreachable!())
+                .is_none()
+        );
     }
 
     /// Modes, default colors and links change without any cell text
