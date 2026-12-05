@@ -28,6 +28,12 @@ the published crate's. Not copied: `tests/`, `examples/`, `CHANGELOG.md`,
   Both default to doing nothing. The PTY shim needs them to read OSC 7, 9,
   777 and 133 and to answer cell size queries without parsing the output a
   second time.
+- `src/ansi.rs`: `Processor::dispatched` counts the characters and
+  sequences handed to the handler, leaving out a sequence that only begins
+  a synchronized update. The PTY shim takes a new screen revision only when
+  output reached the terminal: a read can end one synchronized update and
+  begin the next, which applies the first without ending the timeout, or
+  only begin one, which changes nothing.
 - `Cargo.toml` drops the `[[example]]` target, whose source isn't copied.
 
 Files here are committed without the pre-commit hook (`--no-verify`) so

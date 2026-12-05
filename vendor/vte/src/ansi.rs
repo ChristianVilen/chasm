@@ -247,6 +247,10 @@ struct ProcessorState<T: Timeout> {
 
     /// State for synchronized terminal updates.
     sync_state: SyncState<T>,
+
+    /// Sequences and characters handed to the handler, except those that
+    /// only begin a synchronized update.
+    dispatched: u64,
 }
 
 #[derive(Debug)]
@@ -291,6 +295,15 @@ impl<T: Timeout> Processor<T> {
     /// Synchronized update timeout.
     pub fn sync_timeout(&self) -> &T {
         &self.state.sync_state.timeout
+    }
+
+    /// How many characters and sequences have been handed to the handler,
+    /// counting none that only begins a synchronized update. Unchanged
+    /// across a call to [`Self::advance`] when the handler saw nothing:
+    /// the bytes were buffered in a synchronized update or ended inside a
+    /// sequence.
+    pub fn dispatched(&self) -> u64 {
+        self.state.dispatched
     }
 
     /// Process a new byte from the PTY.
@@ -1295,12 +1308,14 @@ where
 {
     #[inline]
     fn print(&mut self, c: char) {
+        self.state.dispatched += 1;
         self.handler.input(c);
         self.state.preceding_char = Some(c);
     }
 
     #[inline]
     fn execute(&mut self, byte: u8) {
+        self.state.dispatched += 1;
         match byte {
             C0::HT => self.handler.put_tab(1),
             C0::BS => self.handler.backspace(),
@@ -1334,6 +1349,7 @@ where
 
     #[inline]
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+        self.state.dispatched += 1;
         let terminator = if bell_terminated { "\x07" } else { "\x1b\\" };
 
         fn unhandled(params: &[&[u8]]) {
@@ -1550,6 +1566,13 @@ where
                     action, params, intermediates
                 );
             }};
+        }
+
+        let begins_sync = action == 'h'
+            && intermediates == [b'?']
+            && params.iter().all(|param| param[0] == NamedPrivateMode::SyncUpdate as u16);
+        if !begins_sync {
+            self.state.dispatched += 1;
         }
 
         if has_ignored_intermediates || intermediates.len() > 2 {
@@ -1782,6 +1805,7 @@ where
 
     #[inline]
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
+        self.state.dispatched += 1;
         macro_rules! unhandled {
             () => {{
                 debug!(
