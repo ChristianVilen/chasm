@@ -108,8 +108,12 @@ impl SessionFacts {
                 cause_id: format!("run:{session}:{run}:failed"),
             })
         } else if let (TurnState::Idle {}, Some(turn)) = (&live.turn, live.last_turn) {
+            let level = match live.last_turn_error {
+                Some(_) => AttentionLevel::Error,
+                None => AttentionLevel::Done,
+            };
             Some(Attention {
-                level: AttentionLevel::Done,
+                level,
                 cause_id: format!("turn:{session}:{}:{}", turn.run, turn.n),
             })
         } else {
@@ -519,4 +523,32 @@ fn shutdown_for_upgrade(shared: &Shared, conn: &Conn, build_seq: u64, shutdown: 
     shared.stop();
     conn.close_when_drained();
     let _ = shutdown.send(());
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{RunSeq, TurnId};
+
+    use super::*;
+
+    #[test]
+    fn a_turn_that_ended_in_an_error_draws_error_attention() {
+        let session: SessionId = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
+        let mut live = LiveState {
+            run: RunState::Running { run: RunSeq(1) },
+            last_turn: Some(TurnId {
+                run: RunSeq(1),
+                n: 1,
+            }),
+            ..LiveState::default()
+        };
+        let level = |live: &LiveState| {
+            SessionFacts::from_live(&session, live, 0)
+                .attention
+                .map(|a| a.level)
+        };
+        assert_eq!(level(&live), Some(AttentionLevel::Done));
+        live.last_turn_error = Some("overloaded".into());
+        assert_eq!(level(&live), Some(AttentionLevel::Error));
+    }
 }

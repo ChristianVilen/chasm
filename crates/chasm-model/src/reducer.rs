@@ -183,6 +183,7 @@ impl State {
                         since_ms: ev.at_ms,
                     };
                     self.live.last_turn = Some(turn);
+                    self.live.last_turn_error = None;
                 }
             }
             CanonicalEvent::TurnEnded { turn, outcome } => {
@@ -443,6 +444,9 @@ impl State {
                 self.notice(ev, Notice::Interrupted {}, Some(turn), out);
             }
             TurnOutcome::Error { message } => {
+                if turn == current {
+                    self.live.last_turn_error = Some(message.clone());
+                }
                 self.notice(ev, Notice::Error { message }, Some(turn), out);
             }
         }

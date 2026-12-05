@@ -22,6 +22,9 @@ pub struct LiveState {
     /// seen covers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<TurnId>,
+    /// The error the latest turn ended with, if it ended with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_error: Option<String>,
     /// The provider session the latest run reported; a resume continues it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_session: Option<String>,

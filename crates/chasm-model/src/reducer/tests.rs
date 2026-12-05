@@ -329,6 +329,28 @@ fn interrupt_ends_streaming_items_and_leaves_a_notice() {
 }
 
 #[test]
+fn a_turn_error_stays_with_the_live_state_until_the_next_turn() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let message = "overloaded".to_owned();
+    f.ev(turn_ended(
+        1,
+        1,
+        TurnOutcome::Error {
+            message: message.clone(),
+        },
+    ));
+    assert_eq!(f.live().turn, TurnState::Idle {});
+    assert_eq!(f.live().last_turn_error, Some(message));
+
+    f.ev(turn_started(1, 2, prompt()));
+    assert_eq!(f.live().last_turn_error, None);
+    f.ev(turn_ended(1, 2, TurnOutcome::Completed {}));
+    assert_eq!(f.live().last_turn_error, None);
+}
+
+#[test]
 fn steer_supersedes_the_running_turn() {
     let mut f = Fold::new();
     f.ev(run_started(1));
