@@ -272,25 +272,34 @@ pub fn counts(
     Ok((counts, max))
 }
 
-pub enum Cmd {
+enum Cmd {
     /// Upserts `rows` and sets the session's checkpoint, in one
     /// transaction.
     Commit {
         session: String,
         rows: Vec<(ItemSeq, Item)>,
         checkpoint: Checkpoint,
+        /// Every earlier commit of the session was answered when it was
+        /// sent, so it holds every row a failed one didn't write.
+        settled: bool,
+        done: Sender<Result<(), String>>,
     },
     /// Deletes the session's items and checkpoint.
-    Clear(String),
-    /// Answers once every command sent before it is written.
+    Clear {
+        session: String,
+        done: Sender<Result<(), String>>,
+    },
+    /// Answers once every command before it is done.
     Flush(Sender<()>),
 }
 
 /// Commands queued for the writer before senders wait.
 const QUEUE: usize = 64;
 
-/// The thread that writes the cache. Commands are written in the order
-/// they are sent.
+/// The thread that writes the cache, for every session's actor, in the
+/// order commands are sent. After a session's commit fails, its commits are
+/// refused until a settled one, so the cache never holds a checkpoint past
+/// rows it lacks.
 #[derive(Clone)]
 pub struct Writer {
     tx: SyncSender<Cmd>,
@@ -303,29 +312,58 @@ impl Writer {
         Self { tx }
     }
 
-    pub fn send(&self, cmd: Cmd) {
-        let _ = self.tx.send(cmd);
+    /// Queues a commit of `rows` with the session's checkpoint, in one
+    /// transaction, and answers whether it was written; `settled` if every
+    /// earlier commit of the session was answered. A stopped writer drops
+    /// the answer.
+    pub fn commit(
+        &self,
+        session: &str,
+        rows: Vec<(ItemSeq, Item)>,
+        checkpoint: Checkpoint,
+        settled: bool,
+    ) -> Receiver<Result<(), String>> {
+        let (done, answer) = mpsc::channel();
+        let _ = self.tx.send(Cmd::Commit {
+            session: session.to_owned(),
+            rows,
+            checkpoint,
+            settled,
+            done,
+        });
+        answer
     }
 
-    /// Waits until everything sent so far is written.
+    /// Deletes the session's items and checkpoint.
+    pub fn clear(&self, session: &str) -> Result<(), String> {
+        let (done, answer) = mpsc::channel();
+        let cmd = Cmd::Clear {
+            session: session.to_owned(),
+            done,
+        };
+        let stopped = || "the cache writer has stopped".to_owned();
+        self.tx.send(cmd).map_err(|_| stopped())?;
+        answer.recv().map_err(|_| stopped())?
+    }
+
+    /// Waits until every command sent before is done.
     pub fn flush(&self) {
         let (tx, rx) = mpsc::channel();
-        self.send(Cmd::Flush(tx));
-        let _ = rx.recv();
+        if self.tx.send(Cmd::Flush(tx)).is_ok() {
+            let _ = rx.recv();
+        }
     }
 }
 
 fn write_loop(mut conn: Connection, rx: Receiver<Cmd>) {
-    // Sessions a commit failed for. A later commit's checkpoint would skip
-    // the failed one's rows, so none is written: the session is projected
-    // again from its last checkpoint by the next chasmd.
     let mut failed = HashSet::new();
     for cmd in rx {
         match cmd {
             Cmd::Flush(done) => {
                 let _ = done.send(());
             }
-            Cmd::Clear(session) => {
+            Cmd::Clear { session, done } => {
+                failed.remove(&session);
                 let cleared = conn.execute_batch("BEGIN").and_then(|()| {
                     conn.execute(
                         "DELETE FROM timeline_items WHERE session_id = ?1",
@@ -337,27 +375,29 @@ fn write_loop(mut conn: Connection, rx: Receiver<Cmd>) {
                     )?;
                     conn.execute_batch("COMMIT")
                 });
-                match cleared {
-                    Ok(()) => {
-                        failed.remove(&session);
-                    }
-                    Err(e) => {
-                        let _ = conn.execute_batch("ROLLBACK");
-                        eprintln!("chasmd: cannot clear the cache of session {session}: {e}");
-                        failed.insert(session);
-                    }
+                if cleared.is_err() {
+                    let _ = conn.execute_batch("ROLLBACK");
                 }
+                let _ = done.send(cleared.map_err(|e| e.to_string()));
             }
-            Cmd::Commit { session, .. } if failed.contains(&session) => {}
             Cmd::Commit {
                 session,
                 rows,
                 checkpoint,
+                settled,
+                done,
             } => {
-                if let Err(e) = commit(&mut conn, &session, &rows, &checkpoint) {
-                    eprintln!("chasmd: cannot write the cache of session {session}: {e}");
+                let written = if settled || !failed.contains(&session) {
+                    commit(&mut conn, &session, &rows, &checkpoint)
+                } else {
+                    Err("an earlier commit of the session failed".into())
+                };
+                if written.is_ok() {
+                    failed.remove(&session);
+                } else {
                     failed.insert(session);
                 }
+                let _ = done.send(written);
             }
         }
     }
@@ -437,18 +477,12 @@ mod tests {
             ended: false,
             state: "{}".into(),
         };
-        writer.send(Cmd::Commit {
-            session: "S".into(),
-            rows: (0..3).map(|n| (ItemSeq(n as u64), item(n))).collect(),
-            checkpoint: at.clone(),
-        });
+        let rows = (0..3).map(|n| (ItemSeq(n as u64), item(n))).collect();
+        let first = writer.commit("S", rows, at.clone(), true);
         // A later commit of the same ordinal replaces the row.
-        writer.send(Cmd::Commit {
-            session: "S".into(),
-            rows: vec![(ItemSeq(1), item(9))],
-            checkpoint: at.clone(),
-        });
-        writer.flush();
+        let second = writer.commit("S", vec![(ItemSeq(1), item(9))], at.clone(), false);
+        assert_eq!(first.recv().unwrap(), Ok(()));
+        assert_eq!(second.recv().unwrap(), Ok(()));
         let reader = open_reader(&path).unwrap();
         assert_eq!(checkpoint(&reader, "S").unwrap(), Some(at));
         assert_eq!(checkpoint(&reader, "T").unwrap(), None);

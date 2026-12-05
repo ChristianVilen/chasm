@@ -20,7 +20,6 @@
 //! the `older` cursor of its latest snapshot or page, up. Changes to rows
 //! below it aren't sent; `Len` counts the whole scope.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -61,20 +60,14 @@ fn page_rows() -> usize {
 /// the last commit, and items that may still change.
 pub struct Items<'a> {
     pub cache: &'a Connection,
-    pub writer: &'a cache::Writer,
     pub session: &'a str,
     /// Items not committed yet, any seq; a later entry replaces an earlier
     /// one of the same seq.
     pub newer: Vec<(ItemSeq, &'a Item)>,
-    /// Commits were sent that the cache may not hold yet.
-    pub unflushed: &'a Cell<bool>,
 }
 
 impl Items<'_> {
     fn cache(&self) -> &Connection {
-        if self.unflushed.replace(false) {
-            self.writer.flush();
-        }
         self.cache
     }
 
@@ -832,17 +825,14 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(cache::CACHE_FILE);
-        let writer = cache::Writer::spawn(cache::open(&path, "1").unwrap());
+        let _cache = cache::open(&path, "1").unwrap();
         let reader = cache::open_reader(&path).unwrap();
         let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
         let session: SessionId = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
-        let unflushed = Cell::new(false);
         let items = Items {
             cache: &reader,
-            writer: &writer,
             session: "01M91M5TCT9HJRT52DHQ2HS1QE",
             newer: Vec::new(),
-            unflushed: &unflushed,
         };
         let conn = |stream: UnixStream| {
             let conn = Arc::new(Conn::new(stream, Limits::default()));

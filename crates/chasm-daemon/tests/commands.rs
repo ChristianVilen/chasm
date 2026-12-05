@@ -624,6 +624,61 @@ fn an_unavailable_run_holds_up_only_its_own_actions() {
     drop((takeover, reader));
 }
 
+/// While the cache can't be written the session's items stay with its
+/// actor, so the timeline it serves holds them all; once the cache can be
+/// written again they reach it.
+#[test]
+fn items_a_failed_cache_commit_left_out_are_still_served() {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script = format!(
+        ">>> {}\n{}\n{}\n{}\n{}\n### hang\n",
+        user_line(u, "first"),
+        system_init(),
+        replay(u, "first"),
+        assistant("msg_1", "done"),
+        result()
+    );
+    let live = Live::new(&[&script]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    let cache =
+        rusqlite::Connection::open(live.env.paths.data_dir.join(chasm_daemon::cache::CACHE_FILE))
+            .unwrap();
+    cache
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON projection_meta \
+             BEGIN SELECT RAISE(ABORT, 'no room'); END;",
+        )
+        .unwrap();
+    let cached = || -> i64 {
+        cache
+            .query_row(
+                "SELECT count(*) FROM timeline_items WHERE session_id = ?1",
+                [&session_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some()
+    });
+    let items = live.timeline(&session_id);
+    assert_eq!(user_texts(&items), ["first"]);
+    assert_eq!(cached(), 0, "no commit got through");
+
+    cache.execute_batch("DROP TRIGGER fail").unwrap();
+    // The next look at the session commits what is pending.
+    wait_until("the items to be cached", || {
+        live.live_state(&session_id);
+        cached() == items.len() as i64
+    });
+    assert_eq!(live.timeline(&session_id), items);
+}
+
 /// The stored UI state reaches `Workspace` subscribers before the ack, and
 /// survives a restart.
 #[test]

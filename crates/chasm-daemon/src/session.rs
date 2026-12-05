@@ -51,7 +51,6 @@
 //! writing to the child, so the record of anything Claude echoes is on
 //! disk before the echo. The turn a prompt starts is left unattributed.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
@@ -528,6 +527,12 @@ impl RunIo {
     }
 }
 
+/// A commit sent to the cache writer.
+struct InFlight {
+    answer: Receiver<Result<(), String>>,
+    rows: Vec<(ItemSeq, Item)>,
+}
+
 struct Actor {
     engine: Arc<Engine>,
     session: String,
@@ -537,6 +542,9 @@ struct Actor {
     io: Option<RunIo>,
     /// Items in their final form since the last commit.
     pending: BTreeMap<ItemSeq, Item>,
+    /// Commits not answered yet, oldest first, with their rows, which are
+    /// read from here until the cache holds them.
+    in_flight: VecDeque<InFlight>,
     /// Lines decoded since the last commit.
     uncommitted: usize,
     /// The state changed since the last commit.
@@ -544,8 +552,6 @@ struct Actor {
     db: Option<Connection>,
     cache: Option<Connection>,
     publish: SessionPub,
-    /// Commits were sent since the writer was last flushed.
-    unflushed: Cell<bool>,
     /// What the scheduler goes by, as last published.
     sched: Option<(RunState, TurnState, Option<TurnId>, bool)>,
 }
@@ -560,12 +566,12 @@ impl Actor {
             projector: None,
             io: None,
             pending: BTreeMap::new(),
+            in_flight: VecDeque::new(),
             uncommitted: 0,
             dirty: false,
             db: None,
             cache: None,
             publish,
-            unflushed: Cell::new(false),
             sched: None,
         }
     }
@@ -619,15 +625,14 @@ impl Actor {
         let projector = self.projector.as_ref().expect("loaded");
         let items = Items {
             cache: self.cache.as_ref().expect("loaded"),
-            writer: &self.engine.writer,
             session: &self.session,
             newer: self
-                .pending
+                .in_flight
                 .iter()
-                .map(|(seq, item)| (*seq, item))
+                .flat_map(|c| c.rows.iter().map(|(seq, item)| (*seq, item)))
+                .chain(self.pending.iter().map(|(seq, item)| (*seq, item)))
                 .chain(projector.open_items())
                 .collect(),
-            unflushed: &self.unflushed,
         };
         (&mut self.publish, items)
     }
@@ -783,8 +788,8 @@ impl Actor {
                 eprintln!("chasmd: session {}: {e}; projecting it again", self.session);
                 self.engine
                     .writer
-                    .send(cache::Cmd::Clear(self.session.clone()));
-                self.engine.writer.flush();
+                    .clear(&self.session)
+                    .map_err(|e| format!("cannot clear its cache: {e}"))?;
                 Projector::default()
             }
             None => Projector::default(),
@@ -1090,6 +1095,7 @@ impl Actor {
     /// Commits the items since the last commit with a checkpoint, if no
     /// item is streaming.
     fn commit(&mut self) {
+        self.settle();
         let Some(p) = &self.projector else { return };
         let cursor = p.cursor();
         let (Some(run), true) = (cursor.run, p.at_watermark()) else {
@@ -1098,19 +1104,50 @@ impl Actor {
         if !self.dirty && self.uncommitted == 0 && self.pending.is_empty() {
             return;
         }
-        self.engine.writer.send(cache::Cmd::Commit {
-            session: self.session.clone(),
-            rows: std::mem::take(&mut self.pending).into_iter().collect(),
-            checkpoint: Checkpoint {
-                run,
-                offset: cursor.offset,
-                ended: cursor.ended,
-                state: p.checkpoint(),
-            },
-        });
-        self.unflushed.set(true);
+        let checkpoint = Checkpoint {
+            run,
+            offset: cursor.offset,
+            ended: cursor.ended,
+            state: p.checkpoint(),
+        };
+        let rows: Vec<_> = std::mem::take(&mut self.pending).into_iter().collect();
+        let settled = self.in_flight.is_empty();
+        let answer = self
+            .engine
+            .writer
+            .commit(&self.session, rows.clone(), checkpoint, settled);
+        self.in_flight.push_back(InFlight { answer, rows });
         self.uncommitted = 0;
         self.dirty = false;
+    }
+
+    /// Takes the answers to commits. A failed commit's rows, and those of
+    /// every later one, which the writer refuses after it, go back to
+    /// pending, to be committed with the next checkpoint.
+    fn settle(&mut self) {
+        while let Some(front) = self.in_flight.front() {
+            let error = match front.answer.try_recv() {
+                Ok(Ok(())) => {
+                    self.in_flight.pop_front();
+                    continue;
+                }
+                Ok(Err(e)) => e,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => "the cache writer has stopped".into(),
+            };
+            eprintln!(
+                "chasmd: cannot write the cache of session {}: {error}",
+                self.session
+            );
+            let mut rows = BTreeMap::new();
+            for commit in self.in_flight.drain(..) {
+                rows.extend(commit.rows);
+            }
+            rows.append(&mut self.pending);
+            self.pending = rows;
+            self.dirty = true;
+            return;
+        }
     }
 
     fn timeline(
@@ -1120,7 +1157,6 @@ impl Actor {
     ) -> Result<Vec<(ItemSeq, Item)>, String> {
         self.catch_up()?;
         self.commit();
-        self.engine.writer.flush();
         let cache = self.cache.as_ref().expect("loaded");
         let mut items: BTreeMap<ItemSeq, Item> = cache::items(cache, &self.session, after, limit)?
             .into_iter()
@@ -1128,9 +1164,10 @@ impl Actor {
         // What isn't committed yet: items final since the last commit and
         // items that may still change.
         let newer = self
-            .pending
+            .in_flight
             .iter()
-            .map(|(seq, item)| (*seq, item))
+            .flat_map(|c| c.rows.iter().map(|(seq, item)| (*seq, item)))
+            .chain(self.pending.iter().map(|(seq, item)| (*seq, item)))
             .chain(self.projector().open_items());
         for (seq, item) in newer {
             if after.is_none_or(|after| seq > after) {
