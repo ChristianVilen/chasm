@@ -12,7 +12,9 @@ use chasm_protocol::layout::{
     Axis, Binding, LayoutAction, LayoutRev, Node, PlaceResource, Placement, Ratio, Side,
     Window as LayoutWindow,
 };
-use chasm_protocol::{Action, Rejection, TerminalLifecycle, WorktreeRef};
+use chasm_protocol::{
+    Action, AttentionReason, Disposition, Rejection, TerminalLifecycle, WorktreeRef,
+};
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, EmptyView, Entity,
     FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window, div,
@@ -21,7 +23,9 @@ use gpui::{
 
 use super::{Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
+use crate::icons::icon;
 use crate::sidebar;
+use crate::sidebar::model::AgentRow;
 use crate::style;
 use crate::workspace::{self, Selection};
 
@@ -40,9 +44,8 @@ pub(super) struct Tab {
 impl Tab {
     /// The leaves on screen: the selected one alone while zoomed.
     pub fn visible(&self) -> Vec<(PaneId, Binding)> {
-        let leaves = self.window.root.leaves().into_iter();
-        leaves
-            .filter(|(pane, _)| !self.window.zoomed || *pane == self.window.selected)
+        workspace::shown_leaves(&self.window)
+            .into_iter()
             .map(|(pane, binding)| (pane, binding.clone()))
             .collect()
     }
@@ -661,28 +664,61 @@ impl Shell {
         let can_act = self.hub.read(cx).state().can_act();
         let agent = self.model.agent(id);
         let (tag, color) = match agent {
+            // Set aside, it asks nothing of the user.
+            Some(a) if matches!(a.disposition, Some(Disposition::Snoozed { .. })) => {
+                ("snoozed", style::faint())
+            }
             Some(a) => sidebar::status_tag(&a.status),
             None if !self.loaded => ("loading", style::faint()),
             None => ("pending", style::faint()),
         };
+        let (glyph, glyph_color) = sidebar::agent_glyph(agent);
+        // What it needs from the user takes the lifecycle's place.
+        let badge = agent.and_then(attention_badge);
         let title = agent.map_or_else(
             || format!("Session {}", sidebar::model::short_id(id)),
             |a| a.title.clone(),
         );
         let lead = div()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap_2()
-            .child(sidebar::status_dot(color, false))
+            .overflow_hidden()
+            .child(icon(glyph, 13.).text_color(glyph_color).flex_none())
             .child(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(12.5))
                     .text_color(style::text())
                     .child(title),
             )
-            .child(div().text_size(px(11.5)).text_color(color).child(tag))
+            .child(match badge {
+                Some((label, tone)) => div()
+                    .flex_none()
+                    .px(px(6.))
+                    .h(px(18.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(style::alpha(tone, 0.45))
+                    .bg(style::alpha(tone, 0.12))
+                    .text_size(px(11.))
+                    .text_color(tone)
+                    .child(label)
+                    .into_any_element(),
+                None => div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(color)
+                    .child(tag)
+                    .into_any_element(),
+            })
             .child(div().flex_1())
             .children((!can_act).then(read_only));
         let header = self.header(at.as_ref(), lead.into_any_element(), None, cx);
@@ -999,6 +1035,24 @@ impl Shell {
                 }))
             })
     }
+}
+
+/// The label and tone of what an agent needs from the user, if anything.
+fn attention_badge(agent: &AgentRow) -> Option<(&'static str, gpui::Rgba)> {
+    let cause = agent
+        .effective
+        .as_ref()
+        .filter(|_| agent.needs_attention())?;
+    Some(match cause.reason {
+        AttentionReason::Approval { .. } => ("needs approval", style::wait()),
+        AttentionReason::Question {} => ("asks a question", style::ask()),
+        AttentionReason::UnsupportedRequest { .. } => ("waits on input", style::ask()),
+        AttentionReason::RateLimited { .. } => ("rate limited", style::wait()),
+        AttentionReason::TurnFailed { .. }
+        | AttentionReason::SpawnFailed { .. }
+        | AttentionReason::RunLost { .. } => ("failed", style::fail()),
+        AttentionReason::TurnCompleted {} => ("finished", style::text()),
+    })
 }
 
 /// A leaf's place in the tab on screen.

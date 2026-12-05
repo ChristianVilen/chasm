@@ -300,6 +300,12 @@ impl SyncHub {
         self.state.view(lease.handle)
     }
 
+    /// How many snapshots a held topic's view took; see
+    /// [`SyncState::snapshots`].
+    pub fn snapshots(&self, lease: &Lease) -> u64 {
+        self.state.snapshots(lease.handle)
+    }
+
     /// Asks for the page of a held timeline before its shown rows, unless
     /// its start is shown, it isn't current, or a page is on its way.
     pub fn load_older(&mut self, lease: &Lease) {

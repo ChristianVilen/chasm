@@ -73,6 +73,8 @@ pub struct ShellRow {
     pub foreground: Option<String>,
     pub last_activity_ms: i64,
     pub bell_seq: u64,
+    /// The run's count of finished commands, 0 before the first.
+    pub command_seq: u64,
     pub created_ms: i64,
 }
 
@@ -89,6 +91,7 @@ impl ShellRow {
             foreground: text(&t.foreground),
             last_activity_ms: t.last_activity_ms,
             bell_seq: t.bell_seq,
+            command_seq: t.last_command.map_or(0, |c| c.seq),
             created_ms: t.created_ms,
         }
     }

@@ -13,10 +13,10 @@ use chasm_model::{ActionId, PaneId, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{
     Binding, LayoutAction, LayoutRev, LayoutTarget, Window, WorktreeLayout,
 };
-use chasm_protocol::{ActResult, Action, Created, Rejection, WorktreeRef};
+use chasm_protocol::{ActResult, Action, AttentionRank, Created, Rejection, WorktreeRef};
 
 use crate::sidebar::Mark;
-use crate::sidebar::model::SidebarModel;
+use crate::sidebar::model::{AgentRow, SidebarModel};
 
 /// What a pane, or the main area, shows: an agent's conversation or a
 /// terminal.
@@ -109,11 +109,12 @@ pub struct Tab {
     /// The user's name for it, if any.
     pub renamed: bool,
     pub active: bool,
-    /// An agent in it needs the user.
-    pub needs_you: bool,
-    /// What the agent that most needs the user is doing, if it has agents.
-    pub agent: Option<chasm_protocol::SessionStatus>,
-    /// A shell in it ran or rang while out of view.
+    /// The most pressing attention of its agents, zoomed away or not.
+    pub attention: Option<AttentionRank>,
+    /// The agent that most needs the user, else the busiest, if it has
+    /// agents the `Index` names.
+    pub agent: Option<AgentRow>,
+    /// A shell in it rang or finished a command while out of view.
     pub mark: Mark,
     pub panes: Vec<PaneId>,
 }
@@ -136,29 +137,22 @@ pub fn tabs(
                 .filter_map(|(_, b)| Selection::from(*b).agent())
                 .filter_map(|id| model.agent(id))
                 .collect();
-            // The agent that needs the user most, else the busiest: an
-            // unread finish doesn't hide a sibling's work.
-            let lead = crate::sidebar::focus::lead(agents.iter().copied())
-                .filter(|a| a.needs_you)
-                .or_else(|| {
-                    agents.iter().copied().min_by_key(|a| {
-                        use chasm_protocol::SessionStatus::*;
-                        match a.status {
-                            Failed { .. } => 0,
-                            Working {} => 1,
-                            _ => 2,
-                        }
-                    })
-                });
+            // The agent that needs the user most, else the busiest.
+            let lead = crate::sidebar::focus::lead(agents.iter().copied()).or_else(|| {
+                agents.iter().copied().min_by_key(|a| {
+                    use chasm_protocol::SessionStatus::*;
+                    match a.status {
+                        Failed { .. } => 0,
+                        Working {} => 1,
+                        _ => 2,
+                    }
+                })
+            });
             let mark = leaves
                 .iter()
                 .filter_map(|(_, b)| Selection::from(*b).terminal())
                 .map(&mark)
-                .max_by_key(|m| match m {
-                    Mark::None => 0,
-                    Mark::Activity => 1,
-                    Mark::Bell => 2,
-                })
+                .max()
                 .unwrap_or_default();
             Tab {
                 id: window.id,
@@ -166,13 +160,60 @@ pub fn tabs(
                 name: tab_name(window, model),
                 renamed: window.name.is_some(),
                 active: layout.active == Some(window.id),
-                needs_you: lead.is_some_and(|a| a.needs_attention() && a.needs_you),
-                agent: lead.map(|a| a.status.clone()),
+                attention: lead
+                    .filter(|a| a.needs_attention())
+                    .and_then(|a| a.effective.as_ref())
+                    .map(|e| e.rank),
+                agent: lead.cloned(),
                 mark,
                 panes: leaves.iter().map(|(p, _)| *p).collect(),
             }
         })
         .collect()
+}
+
+/// The leaves of `window` on screen when it is: the selected one alone
+/// while zoomed.
+pub fn shown_leaves(window: &Window) -> Vec<(PaneId, &Binding)> {
+    let leaves = window.root.leaves().into_iter();
+    leaves
+        .filter(|(pane, _)| !window.zoomed || *pane == window.selected)
+        .collect()
+}
+
+/// What covers the main area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    None,
+    /// A sheet or the chooser, over everything.
+    Sheet,
+    /// The popup shell, showing its terminal once it has one.
+    Popup(Option<TerminalId>),
+}
+
+/// The leaves the user can see in the main area: those of the tab on
+/// screen, `tab`, or the selection shown by itself, `loose`, under
+/// `overlay`. Nothing shows while the window isn't `presented`: key and
+/// visible on screen. An unselected split pane shows too, read-only.
+pub fn visible_leaves(
+    tab: Option<&Window>,
+    loose: Option<Selection>,
+    overlay: Overlay,
+    presented: bool,
+) -> Vec<Selection> {
+    if !presented {
+        return Vec::new();
+    }
+    match (overlay, loose, tab) {
+        (Overlay::Sheet, ..) => Vec::new(),
+        (Overlay::Popup(shown), ..) => shown.map(Selection::Terminal).into_iter().collect(),
+        (Overlay::None, Some(loose), _) => vec![loose],
+        (Overlay::None, None, Some(tab)) => shown_leaves(tab)
+            .into_iter()
+            .map(|(_, b)| Selection::from(b))
+            .collect(),
+        (Overlay::None, None, None) => Vec::new(),
+    }
 }
 
 /// A tab's name: the user's, else its first agent's title, else what its
@@ -498,8 +539,10 @@ impl LayoutOps {
 
 #[cfg(test)]
 mod tests {
-    use chasm_protocol::ProjectId;
     use chasm_protocol::layout::{Node, PlaceResource, Placement, WorkspaceSelection};
+    use chasm_protocol::{
+        AttentionReason, EffectiveAttention, ProjectId, Row, SessionStatus, SessionSummary,
+    };
 
     use super::*;
 
@@ -623,6 +666,147 @@ mod tests {
         let tabs = super::tabs(&t, &model, |_| Mark::Bell);
         assert_eq!(tabs[0].mark, Mark::Bell);
         assert_eq!(tabs[0].agent, None);
+        assert_eq!(tabs[0].attention, None);
+    }
+
+    fn terminal(n: u8) -> Binding {
+        Binding::Terminal { terminal: id(n) }
+    }
+
+    fn summary(n: u8, status: SessionStatus, cause: Option<(AttentionReason, i64)>) -> Row {
+        Row::Session(SessionSummary {
+            id: session(n),
+            cwd: "/a".into(),
+            project: None,
+            title: Some(format!("agent {n}")),
+            status,
+            attention: None,
+            effective_attention: cause.map(|(reason, cause_ms)| EffectiveAttention {
+                rank: reason.rank(),
+                reason,
+                cause_id: format!("c{n}"),
+                cause_ms,
+            }),
+            disposition: None,
+            stop: None,
+            unseen: false,
+            draft_preview: None,
+            queued: 0,
+            open_request: None,
+            created_ms: 0,
+            last_activity_ms: 0,
+        })
+    }
+
+    fn done() -> Option<(AttentionReason, i64)> {
+        Some((AttentionReason::TurnCompleted {}, 50))
+    }
+
+    fn asks() -> Option<(AttentionReason, i64)> {
+        Some((AttentionReason::Question {}, 10))
+    }
+
+    #[test]
+    fn a_tab_takes_its_most_pressing_agent_hidden_or_not() {
+        let idle = SessionStatus::Idle {};
+        let rows = [
+            summary(1, idle.clone(), done()),
+            summary(2, SessionStatus::Blocked {}, asks()),
+            summary(3, SessionStatus::Working {}, None),
+            summary(4, idle.clone(), done()),
+        ];
+        let model = SidebarModel::build(rows.iter(), |cwd| cwd.into());
+        let mut a = layout(
+            "/a",
+            1,
+            &[
+                // An unread finish beside a question, in either order.
+                (1, &[(1, agent(1)), (2, agent(2))]),
+                (2, &[(3, agent(2)), (4, agent(1))]),
+                // Work beside an unread finish.
+                (3, &[(5, agent(3)), (6, agent(4))]),
+                // Work, a finished command and a bell.
+                (4, &[(7, agent(3)), (8, terminal(61)), (9, terminal(60))]),
+            ],
+            1,
+        );
+        // The question is zoomed away; the tab still shows it.
+        a.windows[0].zoomed = true;
+        let tabs = tabs(&a, &model, |t| match t {
+            t if t == id(60) => Mark::Bell,
+            t if t == id(61) => Mark::Command,
+            _ => Mark::None,
+        });
+        let ranks: Vec<_> = tabs.iter().map(|t| t.attention).collect();
+        use AttentionRank::*;
+        assert_eq!(
+            ranks,
+            [Some(NeedsYou), Some(NeedsYou), Some(FinishedUnread), None]
+        );
+        let lead: Vec<_> = tabs.iter().map(|t| t.agent.as_ref().unwrap().id).collect();
+        assert_eq!(lead, [session(2), session(2), session(4), session(3)]);
+        assert_eq!(tabs[3].mark, Mark::Bell);
+        assert_eq!(tabs[2].mark, Mark::None);
+    }
+
+    #[test]
+    fn a_snoozed_agent_lends_its_tab_no_attention() {
+        let mut row = summary(1, SessionStatus::Blocked {}, asks());
+        if let Row::Session(s) = &mut row {
+            s.disposition = Some(chasm_protocol::Disposition::Snoozed {
+                until: chasm_protocol::SnoozeUntil::UntilNeeded {},
+                since_ms: 0,
+            });
+        }
+        let model = SidebarModel::build([&row], |cwd| cwd.into());
+        let a = layout("/a", 1, &[(1, &[(1, agent(1))])], 1);
+        assert_eq!(tabs(&a, &model, |_| Mark::None)[0].attention, None);
+    }
+
+    #[test]
+    fn visible_leaves_follow_the_split_zoom_and_overlays() {
+        let a = layout(
+            "/a",
+            1,
+            &[(1, &[(1, agent(1)), (2, terminal(60)), (3, agent(3))])],
+            1,
+        );
+        let mut window = a.windows[0].clone();
+        window.selected = id(2);
+        let all = vec![
+            Selection::Agent(session(1)),
+            Selection::Terminal(id(60)),
+            Selection::Agent(session(3)),
+        ];
+        // Read-only split panes show beside the selected one.
+        assert_eq!(
+            visible_leaves(Some(&window), None, Overlay::None, true),
+            all
+        );
+        // Zoomed, only the selected pane.
+        window.zoomed = true;
+        assert_eq!(
+            visible_leaves(Some(&window), None, Overlay::None, true),
+            [Selection::Terminal(id(60))]
+        );
+        window.zoomed = false;
+        // A window that isn't key, or is off screen, shows nothing.
+        assert!(visible_leaves(Some(&window), None, Overlay::None, false).is_empty());
+        // A sheet covers everything; the popup shows only its terminal,
+        // once it has one.
+        assert!(visible_leaves(Some(&window), None, Overlay::Sheet, true).is_empty());
+        assert!(visible_leaves(Some(&window), None, Overlay::Popup(None), true).is_empty());
+        assert_eq!(
+            visible_leaves(Some(&window), None, Overlay::Popup(Some(id(61))), true),
+            [Selection::Terminal(id(61))]
+        );
+        // What shows by itself hides the tab.
+        let loose = Selection::Agent(session(9));
+        assert_eq!(
+            visible_leaves(Some(&window), Some(loose), Overlay::None, true),
+            [loose]
+        );
+        assert!(visible_leaves(None, None, Overlay::None, true).is_empty());
     }
 
     fn select_tab(path: &str, w: u8) -> LayoutAction {

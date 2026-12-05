@@ -108,8 +108,10 @@ impl ChatView {
         .detach();
         // Repainted when it can act again.
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
-        // Marked seen when the window becomes active again.
+        // Marked seen when the window becomes active, or shows, again.
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
             .detach();
         let lease = hub.update(cx, |hub, cx| hub.acquire(Topic::Live { session }, cx));
         let live = Held {
@@ -212,7 +214,7 @@ impl ChatView {
         self.prune_picks(&live.state.open_requests);
         let session = self.session;
         let seen = self.mode.seen_turn(
-            window.is_window_active(),
+            window.is_window_active() && window.is_visible(),
             &live.state.turn,
             live.state.last_turn,
         );

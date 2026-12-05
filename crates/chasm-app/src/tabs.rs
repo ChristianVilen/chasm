@@ -3,11 +3,13 @@
 //! shell or agent tab and a chip for the worktree's popup shell.
 
 use chasm_model::{PaneId, WindowId};
+use chasm_protocol::AttentionRank;
 use gpui::{
     AnyElement, App, ClickEvent, Div, KeyBinding, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window, actions, div, prelude::*, px,
 };
 
+use crate::icons::icon;
 use crate::sidebar::{self, Mark};
 use crate::style;
 use crate::workspace::Tab;
@@ -150,11 +152,15 @@ fn tab_element(
     on_event: &OnEvent,
 ) -> AnyElement {
     let id = tab.id;
-    let attention = tab.needs_you && !tab.active;
+    // An agent that needs the user underlines its tab, the active one too:
+    // a split pane may be zoomed away. Only a hidden tab lights up.
+    let urgent = tab.attention == Some(AttentionRank::NeedsYou);
+    let attention = urgent && !tab.active;
+    let unread = tab.attention == Some(AttentionRank::FinishedUnread);
     let icon = match &tab.agent {
-        Some(status) => {
-            let (_, color) = sidebar::status_tag(status);
-            sidebar::status_dot(color, false).into_any_element()
+        Some(agent) => {
+            let (glyph, color) = sidebar::agent_glyph(Some(agent));
+            icon(glyph, 13.).text_color(color).into_any_element()
         }
         None => div()
             .flex_none()
@@ -184,25 +190,7 @@ fn tab_element(
             .child(SharedString::from(tab.name.clone()))
             .into_any_element(),
     };
-    let flag = match tab.mark {
-        Mark::Bell => Some(
-            div()
-                .flex_none()
-                .text_size(px(10.))
-                .text_color(style::wait())
-                .child("●")
-                .into_any_element(),
-        ),
-        Mark::Activity => Some(
-            div()
-                .flex_none()
-                .size(px(6.))
-                .rounded_full()
-                .bg(style::muted())
-                .into_any_element(),
-        ),
-        Mark::None => None,
-    };
+    let flag = sidebar::mark_flag(tab.mark);
     let panes = (tab.panes.len() > 1).then(|| {
         div()
             .flex_none()
@@ -262,6 +250,8 @@ fn tab_element(
             style::text()
         } else if attention {
             style::wait()
+        } else if unread || tab.mark == Mark::Bell {
+            style::text()
         } else {
             style::muted()
         })
@@ -290,7 +280,7 @@ fn tab_element(
                 .h(px(2.))
                 .bg(style::accent())
         }))
-        .children(attention.then(|| {
+        .children(urgent.then(|| {
             div()
                 .absolute()
                 .bottom_0()

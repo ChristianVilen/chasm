@@ -7,6 +7,7 @@
 //! shows in the main area by itself until something else is selected.
 
 mod keys;
+mod marks;
 mod split;
 
 use std::collections::{HashMap, HashSet};
@@ -45,7 +46,8 @@ use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::style;
 use crate::sync::{Acked, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
-use crate::workspace::{self, LayoutOps, Outcome, Place, Selection};
+use crate::workspace::{self, LayoutOps, Outcome, Overlay, Place, Selection};
+use marks::Seen;
 
 actions!(shell, [NewAgent, NewWorktreeAgent, Quit]);
 
@@ -130,16 +132,6 @@ struct Renaming {
     _blur: Subscription,
 }
 
-/// What a shell did since it was last in view, judged from its `Index`
-/// row against the values it had then.
-#[derive(Clone, Copy, Debug)]
-struct Seen {
-    run: RunSeq,
-    bell_seq: u64,
-    activity_ms: i64,
-    mark: Mark,
-}
-
 /// A session menu open in the window.
 struct OpenMenu {
     target: MenuTarget,
@@ -190,8 +182,13 @@ pub struct Shell {
     cwd_gone: HashMap<TerminalId, split::CwdGone>,
     /// The selected terminal's run: a new one takes focus.
     selected_run: Option<(TerminalId, RunSeq)>,
+    /// Each shell's marks.
     seen: HashMap<TerminalId, Seen>,
+    /// The `Index` snapshot the marks last took as a baseline.
+    index_snapshot: u64,
     window_active: bool,
+    /// The window is on screen, not minimized or fully covered.
+    window_visible: bool,
     /// The selection takes focus once its view exists.
     focus_selected: bool,
     focus: FocusHandle,
@@ -290,7 +287,11 @@ impl Shell {
                 this.settle_preview(false);
                 cx.stop_active_drag(window);
             }
-            this.mark_seen();
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_visibility(window, |this, _, window, cx| {
+            this.window_visible = window.is_visible();
             cx.notify();
         })
         .detach();
@@ -317,7 +318,9 @@ impl Shell {
             cwd_gone: HashMap::new(),
             selected_run: None,
             seen: HashMap::new(),
+            index_snapshot: 0,
             window_active: window.is_window_active(),
+            window_visible: window.is_visible(),
             focus_selected: false,
             focus,
             new_agent: None,
@@ -354,6 +357,7 @@ impl Shell {
             cx.notify();
             return;
         };
+        let snapshot = hub.snapshots(&self.index);
         let mut cache = std::mem::take(&mut self.canonical);
         let mut resolved = HashMap::new();
         let model = SidebarModel::build(rows.values(), |cwd| {
@@ -430,59 +434,60 @@ impl Shell {
             self.focus_selected = true;
         }
         self.selected_run = run;
-        self.update_marks();
+        self.update_marks(current, snapshot);
         cx.notify();
     }
 
-    /// Follows the shells' bells and output, marking those not in view.
-    fn update_marks(&mut self) {
+    /// Follows the shells' bells and finished commands, marking those not
+    /// in view. A stale view tells nothing new; a new snapshot, `snapshot`
+    /// by count, is a baseline.
+    fn update_marks(&mut self, current: bool, snapshot: u64) {
+        if !current {
+            return;
+        }
+        let fresh = snapshot != self.index_snapshot;
+        self.index_snapshot = snapshot;
         let in_view = self.in_view();
         for shell in self.model.shells() {
-            let seen = self.seen.entry(shell.id).or_insert(Seen {
-                run: shell.run,
-                bell_seq: shell.bell_seq,
-                activity_ms: shell.last_activity_ms,
-                mark: Mark::None,
-            });
-            // A first sight or a new run is a baseline, not news.
-            if seen.run != shell.run {
-                *seen = Seen {
-                    run: shell.run,
-                    bell_seq: shell.bell_seq,
-                    activity_ms: shell.last_activity_ms,
-                    mark: Mark::None,
-                };
-            }
-            // A shell's open view reports its bells itself, even while
-            // chasmd is away; counting chasmd's too would mark one twice.
-            let mounted = self
-                .terminals
-                .get(&shell.id)
-                .is_some_and(|m| m.run == shell.run);
-            if in_view.contains(&shell.id) {
-                seen.mark = Mark::None;
-            } else if shell.bell_seq > seen.bell_seq && !mounted {
-                seen.mark = Mark::Bell;
-            } else if shell.last_activity_ms > seen.activity_ms && seen.mark == Mark::None {
-                seen.mark = Mark::Activity;
-            }
-            // A restarted chasmd counts bells from 0 again.
-            seen.bell_seq = shell.bell_seq;
-            seen.activity_ms = seen.activity_ms.max(shell.last_activity_ms);
+            let visible = in_view.contains(&shell.id);
+            self.seen
+                .entry(shell.id)
+                .and_modify(|seen| {
+                    if fresh {
+                        seen.rebase(shell);
+                    }
+                    seen.observe(shell, visible);
+                })
+                .or_insert_with(|| Seen::new(shell));
         }
     }
 
-    /// The shells on screen: visible in the active window, with no sheet
-    /// or popup over them.
+    /// The agents and terminals the user can see now: the leaves of the
+    /// tab on screen, a read-only split pane's too, or what shows by
+    /// itself; none under a sheet or the chooser, only the popup's
+    /// terminal under the popup, and none while the window isn't key or is
+    /// off screen.
+    pub(crate) fn visible_leaves(&self) -> Vec<Selection> {
+        let covered = self.sheet.is_some() || self.chooser.is_some();
+        let overlay = match &self.popup {
+            _ if covered => Overlay::Sheet,
+            Some(popup) => Overlay::Popup(popup.shown.map(|(id, _)| id)),
+            None => Overlay::None,
+        };
+        workspace::visible_leaves(
+            self.tab.as_ref().map(|t| &t.window),
+            self.loose,
+            overlay,
+            self.window_active && self.window_visible,
+        )
+    }
+
+    /// The terminals the user can see now.
     fn in_view(&self) -> Vec<TerminalId> {
-        if !self.window_active
-            || self.sheet.is_some()
-            || self.popup.is_some()
-            || self.chooser.is_some()
-        {
-            return Vec::new();
-        }
-        self.visible_terminals()
+        self.visible_leaves()
+            .into_iter()
+            .filter_map(Selection::terminal)
+            .collect()
     }
 
     /// What the main area shows.
@@ -498,6 +503,7 @@ impl Shell {
         }
     }
 
+    /// Clears the marks of the shells in view.
     fn mark_seen(&mut self) {
         for id in self.in_view() {
             if let Some(seen) = self.seen.get_mut(&id) {
@@ -582,7 +588,6 @@ impl Shell {
             self.renaming = None;
             self.focus_selected = true;
         }
-        self.mark_seen();
         self.send_layout(cx);
         cx.notify();
     }
@@ -632,7 +637,6 @@ impl Shell {
     fn leave_loose(&mut self, cx: &mut Context<Self>) {
         if self.loose.take().is_some() {
             self.focus_selected = true;
-            self.mark_seen();
             cx.notify();
         }
     }
@@ -678,7 +682,6 @@ impl Shell {
             }
             self.loose = Some(selection);
             self.focus_selected = true;
-            self.mark_seen();
             cx.notify();
             return;
         };
@@ -1123,7 +1126,6 @@ impl Shell {
                 SheetEvent::Dismissed => {}
             }
             this.sheet = None;
-            this.mark_seen();
             // Focus goes back to what is selected.
             this.focus_selected = true;
             cx.notify();
@@ -1254,15 +1256,9 @@ impl Shell {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 }
             }
-            TerminalPaneEvent::Bell => {
-                if !this.in_view().contains(&id)
-                    && let Some(seen) = this.seen.get_mut(&id)
-                {
-                    seen.mark = Mark::Bell;
-                    cx.notify();
-                }
-            }
-            TerminalPaneEvent::Notify { .. } => {}
+            // The `Index` row's counters mark the shell, whether or not
+            // a view hears the bell.
+            TerminalPaneEvent::Bell | TerminalPaneEvent::Notify { .. } => {}
         });
         let observe = popup.then(|| {
             cx.observe(&pane, move |this, pane, cx| {
@@ -1480,7 +1476,6 @@ impl Shell {
         let Some(popup) = self.popup.take() else {
             return;
         };
-        self.mark_seen();
         let restore = popup.restore.filter(|_| popup.over == self.selected());
         // The armed prefix was armed in the popup: it gives focus back
         // there instead.
@@ -2029,6 +2024,8 @@ impl Render for Shell {
         self.reconcile_popup(window, cx);
         self.settle_preview(cx.has_active_drag());
         self.reconcile_panes(window, cx);
+        // What shows now is seen, once the overlays and panes settled.
+        self.mark_seen();
         if self.popup.is_none()
             && self.sheet.is_none()
             && self.chooser.is_none()

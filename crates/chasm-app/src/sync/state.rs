@@ -2,12 +2,12 @@
 //! GPUI: the connection's status, the topic views, and which of them
 //! changed since the UI last looked.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use chasm_client::{Applied, ConnState, Desync, Event, Store, TopicHandle, View};
 use chasm_model::ActionId;
-use chasm_protocol::{ActResult, DaemonPhase, FetchBody, FetchError, FetchId};
+use chasm_protocol::{ActResult, DaemonPhase, FetchBody, FetchError, FetchId, ServerMsg};
 
 #[derive(Debug)]
 pub struct SyncState {
@@ -20,6 +20,8 @@ pub struct SyncState {
     /// Why connecting fails, until a connection is welcomed.
     error: Option<String>,
     dirty: BTreeSet<TopicHandle>,
+    /// How many snapshots each topic's view took.
+    snapshots: HashMap<TopicHandle, u64>,
     status_changed: bool,
     acks: Vec<(ActionId, ActResult)>,
     fetches: Vec<Fetch>,
@@ -66,6 +68,7 @@ impl Default for SyncState {
             welcomed: false,
             error: None,
             dirty: BTreeSet::new(),
+            snapshots: HashMap::new(),
             status_changed: false,
             acks: Vec::new(),
             fetches: Vec::new(),
@@ -129,6 +132,12 @@ impl SyncState {
         Some((&state.view, state.is_current()))
     }
 
+    /// How many snapshots the handle's view took: a new count means its
+    /// view starts again from chasmd's word, with no history behind it.
+    pub fn snapshots(&self, handle: TopicHandle) -> u64 {
+        self.snapshots.get(&handle).copied().unwrap_or(0)
+    }
+
     /// Applies one event. A [`Desync`] asks for the handle to be
     /// resubscribed; its last view stays meanwhile.
     pub fn apply(&mut self, event: &Event) -> Option<Desync> {
@@ -171,6 +180,9 @@ impl SyncState {
             Ok(Applied::Ignored) => None,
             Ok(Applied::Changed(handle)) => {
                 self.dirty.insert(handle);
+                if is_snapshot(event) {
+                    *self.snapshots.entry(handle).or_default() += 1;
+                }
                 None
             }
             Ok(Applied::EpochChanged) => {
@@ -184,9 +196,10 @@ impl SyncState {
         }
     }
 
-    /// Applies `first`, then events from `next` until it has none or
-    /// `budget` is spent, handing each desync to `resync`. Returns whether
-    /// the budget ran out, so more events may be waiting.
+    /// Applies `first`, then events from `next` until it has none, a
+    /// snapshot was applied or `budget` is spent, handing each desync to
+    /// `resync`. Returns whether more events may be waiting. A snapshot
+    /// ends the batch so its view is seen before what follows it.
     pub fn drain(
         &mut self,
         first: Event,
@@ -203,7 +216,10 @@ impl SyncState {
                 resync(desync);
             }
             applied += 1;
-            if applied >= budget.events || now().duration_since(start) >= budget.time {
+            if is_snapshot(&event)
+                || applied >= budget.events
+                || now().duration_since(start) >= budget.time
+            {
                 return true;
             }
             match next() {
@@ -222,6 +238,16 @@ impl SyncState {
             fetches: std::mem::take(&mut self.fetches),
         }
     }
+}
+
+fn is_snapshot(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Topic {
+            msg: ServerMsg::Snapshot { .. },
+            ..
+        }
+    )
 }
 
 #[cfg(test)]
@@ -382,6 +408,29 @@ mod tests {
             }
         );
         assert_eq!(state.take_changes(), Changes::default());
+    }
+
+    #[test]
+    fn a_snapshot_ends_its_batch_and_is_counted() {
+        let mut state = connected();
+        assert_eq!(state.snapshots(TopicHandle(1)), 1);
+        state.apply(&Event::Resubscribed {
+            handle: TopicHandle(1),
+            sub: SubId(2),
+        });
+        let mut queue = VecDeque::from([delta(TopicHandle(1), 2, 1)]);
+        let more = state.drain(
+            snapshot(TopicHandle(1), 2),
+            || queue.pop_front(),
+            Budget::DEFAULT,
+            Instant::now,
+            |d| panic!("{d}"),
+        );
+        // The delta after it waits for the next batch.
+        assert!(more);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(state.snapshots(TopicHandle(1)), 2);
+        assert_eq!(state.snapshots(TopicHandle(9)), 0);
     }
 
     #[test]

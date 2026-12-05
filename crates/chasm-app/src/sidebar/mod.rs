@@ -47,14 +47,14 @@ pub enum SidebarEvent {
     OpenMenu(menu::MenuTarget, Point<Pixels>),
 }
 
-/// What a shell did while it wasn't in view.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a shell did while it wasn't in view, the strongest last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mark {
     #[default]
     None,
-    /// New output.
-    Activity,
-    /// It rang its bell, as a finished command does.
+    /// A command finished (OSC 133).
+    Command,
+    /// It rang its bell.
     Bell,
 }
 
@@ -884,11 +884,7 @@ fn line(line: &Line, cx: &Ctx) -> AnyElement {
                 .terminals
                 .iter()
                 .map(|t| (cx.props.mark)(*t))
-                .max_by_key(|m| match m {
-                    Mark::None => 0,
-                    Mark::Activity => 1,
-                    Mark::Bell => 2,
-                })
+                .max()
                 .unwrap_or_default();
             let id = SharedString::from(format!("window-{}", w.id));
             terminal_line(
@@ -1052,22 +1048,7 @@ fn terminal_line(
         )
     });
     let tag = lifecycle.as_ref().and_then(shell_tag);
-    let flag = match mark {
-        Mark::Bell => Some(
-            icon(Icon::Bell, 11.)
-                .text_color(style::wait())
-                .into_any_element(),
-        ),
-        Mark::Activity => Some(
-            div()
-                .flex_none()
-                .size(px(6.))
-                .rounded_full()
-                .bg(style::muted())
-                .into_any_element(),
-        ),
-        Mark::None => None,
-    };
+    let flag = mark_flag(mark);
     let can_act = cx.props.can_act;
     let on_close = cx.on_event.clone();
     let group_name = SharedString::from(format!("ln-{id}"));
@@ -1182,6 +1163,26 @@ pub fn shell_tag(lifecycle: &TerminalLifecycle) -> Option<(String, Rgba)> {
             ..
         } => Some((format!("exited {status}"), style::wait())),
         TerminalLifecycle::Failed { .. } => Some(("failed".into(), style::fail())),
+    }
+}
+
+/// A terminal mark's flag: a bell, or a dot for a finished command.
+pub fn mark_flag(mark: Mark) -> Option<AnyElement> {
+    match mark {
+        Mark::Bell => Some(
+            icon(Icon::Bell, 11.)
+                .text_color(style::wait())
+                .into_any_element(),
+        ),
+        Mark::Command => Some(
+            div()
+                .flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .bg(style::muted())
+                .into_any_element(),
+        ),
+        Mark::None => None,
     }
 }
 
