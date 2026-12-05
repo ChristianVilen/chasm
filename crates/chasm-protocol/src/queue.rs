@@ -529,6 +529,7 @@ impl OutQueue {
             (pending, reason) => reason.or(pending),
         };
         let mut at = self.remove_slots(sub).unwrap_or(self.slots.len());
+        let reset = reason.is_some();
         if let Some(reason) = reason {
             let bytes = json_len(&ServerMsg::Reset {
                 sub,
@@ -555,7 +556,9 @@ impl OutQueue {
             },
         );
         self.bytes += bytes;
-        self.sub_mut(sub).resetting = true;
+        if reset {
+            self.sub_mut(sub).resetting = true;
+        }
     }
 }
 
@@ -1057,6 +1060,18 @@ mod tests {
         q.push_ops(S, vec![big.clone()], now, snap).unwrap();
         assert_eq!(q.push_ops(S, vec![big], now, snap), Err(Overflow));
         assert_eq!(q.push_global(ack()), Err(Overflow));
+    }
+
+    #[test]
+    fn overflow_behind_a_plain_snapshot_resets() {
+        let limits = Limits {
+            sub_bytes: 1000,
+            ..Limits::default()
+        };
+        let (mut q, now) = queue(limits);
+        q.push_snapshot(S, empty()).unwrap();
+        let big = append("a", 2, 0, &"x".repeat(1200));
+        assert_eq!(q.push_ops(S, vec![big], now, empty), Ok(Pushed::Reset));
     }
 
     #[test]
