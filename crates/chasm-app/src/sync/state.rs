@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use chasm_client::{Applied, ConnState, Desync, Event, Store, TopicHandle, View};
-use chasm_protocol::DaemonPhase;
+use chasm_model::ActionId;
+use chasm_protocol::{ActResult, DaemonPhase};
 
 #[derive(Debug)]
 pub struct SyncState {
@@ -20,15 +21,18 @@ pub struct SyncState {
     error: Option<String>,
     dirty: BTreeSet<TopicHandle>,
     status_changed: bool,
+    acks: Vec<(ActionId, ActResult)>,
 }
 
 /// What changed since the last [`SyncState::take_changes`].
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Changes {
     /// Topics whose view or currency changed, each once.
     pub topics: Vec<TopicHandle>,
     /// The connection status changed.
     pub status: bool,
+    /// Actions' results, in the order they arrived.
+    pub acks: Vec<(ActionId, ActResult)>,
 }
 
 /// How much one pump turn may do before it lets the UI run.
@@ -55,6 +59,7 @@ impl Default for SyncState {
             error: None,
             dirty: BTreeSet::new(),
             status_changed: false,
+            acks: Vec::new(),
         }
     }
 }
@@ -85,6 +90,12 @@ impl SyncState {
                 .store
                 .handles()
                 .all(|h| self.store.get(h).is_some_and(|t| t.is_current()))
+    }
+
+    /// Whether chasmd takes actions now, whatever the views. Drafts are
+    /// saved against their own revisions, so they need no current view.
+    pub fn connected(&self) -> bool {
+        self.conn == ConnState::Ready && self.daemon_ready
     }
 
     /// Forgets the last connect failure, as when the user retries.
@@ -133,6 +144,7 @@ impl SyncState {
                 self.error = Some(error.clone());
                 self.status_changed = true;
             }
+            Event::Ack { action_id, result } => self.acks.push((*action_id, result.clone())),
             _ => {}
         }
         match self.store.apply(event) {
@@ -186,6 +198,7 @@ impl SyncState {
         Changes {
             topics: std::mem::take(&mut self.dirty).into_iter().collect(),
             status: std::mem::take(&mut self.status_changed),
+            acks: std::mem::take(&mut self.acks),
         }
     }
 }
@@ -281,7 +294,8 @@ mod tests {
             state.take_changes(),
             Changes {
                 topics: vec![TopicHandle(1)],
-                status: true
+                status: true,
+                acks: Vec::new(),
             }
         );
     }
@@ -332,10 +346,30 @@ mod tests {
             state.take_changes(),
             Changes {
                 topics: vec![TopicHandle(1)],
-                status: false
+                status: false,
+                acks: Vec::new(),
             }
         );
         assert_eq!(state.take_changes(), Changes::default());
+    }
+
+    #[test]
+    fn acks_are_kept_in_order() {
+        let mut state = connected();
+        let (a, b) = (chasm_client::new_action_id(), chasm_client::new_action_id());
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        for id in [a, b] {
+            state.apply(&Event::Ack {
+                action_id: id,
+                result: done.clone(),
+            });
+        }
+        let changes = state.take_changes();
+        assert_eq!(changes.acks, [(a, done.clone()), (b, done)]);
+        assert!(state.take_changes().acks.is_empty());
     }
 
     #[test]

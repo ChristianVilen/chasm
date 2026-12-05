@@ -1909,6 +1909,7 @@ dependencies = [
  "chasm-build",
  "chasm-client",
  "chasm-core",
+ "chasm-editor",
  "chasm-markup",
  "chasm-markup-view",
  "chasm-model",

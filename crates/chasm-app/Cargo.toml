@@ -12,6 +12,7 @@ futures-lite = "2.6.1"
 chasm-build = { path = "../chasm-build" }
 chasm-client = { path = "../chasm-client" }
 chasm-core = { path = "../chasm-core" }
+chasm-editor = { path = "../chasm-editor" }
 chasm-markup-view = { path = "../chasm-markup-view" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }

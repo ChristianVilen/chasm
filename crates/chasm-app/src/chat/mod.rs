@@ -8,6 +8,7 @@
 //! handles. The list follows the tail while it is scrolled to the bottom;
 //! once the user scrolls up it stays on the row it shows.
 
+pub mod composer;
 mod dock;
 mod markdown;
 pub mod model;
@@ -17,14 +18,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use chasm_client::{TimelineView, View};
+use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
-use chasm_model::{ScopeId, SessionId};
-use chasm_protocol::Topic;
+use chasm_model::{ItemId, RequestId, ScopeId, SessionId, TurnState};
+use chasm_protocol::{LiveSnapshot, Topic};
 use gpui::{
-    Context, Entity, FollowMode, ListAlignment, ListOffset, ListState, Render, Subscription,
-    Window, div, list, prelude::*, px,
+    App, Context, Entity, Focusable, FollowMode, ListAlignment, ListOffset, ListState, Render,
+    Subscription, Window, div, list, prelude::*, px,
 };
 
+use crate::actions::Actions;
 use crate::style;
 use crate::sync::{Lease, SyncHub};
 use markdown::MarkdownCache;
@@ -37,6 +40,11 @@ const TAIL: u32 = 150;
 pub struct ChatView {
     session: SessionId,
     hub: Entity<SyncHub>,
+    actions: Entity<Actions>,
+    /// The composer's text.
+    editor: Entity<Editor>,
+    /// Options picked on open questions, until answered.
+    picks: HashMap<RequestId, dock::Picks>,
     live: Held,
     /// The main scope and each expanded subagent's.
     scopes: HashMap<ScopeId, Held>,
@@ -59,20 +67,34 @@ struct Held {
 }
 
 impl ChatView {
-    pub fn new(session: SessionId, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = SyncHub::global(cx);
-        // Only the dock reads it, at render.
+        let actions = Actions::global(cx);
+        cx.observe(&actions, |this, _, cx| {
+            this.sync_editor(cx);
+            cx.notify();
+        })
+        .detach();
+        // Repainted when it can act again.
+        cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        // Marked seen when the window becomes active again.
+        cx.observe_window_activation(window, |_, _, cx| cx.notify())
+            .detach();
         let lease = hub.update(cx, |hub, cx| hub.acquire(Topic::Live { session }, cx));
         let live = Held {
-            _observe: cx.observe(lease.cell(), |_, _, cx| cx.notify()),
+            _observe: cx.observe(lease.cell(), |this, _, cx| this.live_changed(cx)),
             lease,
         };
+        let editor = Self::new_editor(session, &actions, window, cx);
         let main = Self::hold(&hub, timeline(session, ScopeId::Main {}), cx);
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
         list.set_follow_mode(FollowMode::Tail);
-        Self {
+        let mut view = Self {
             session,
             hub,
+            actions,
+            editor,
+            picks: HashMap::new(),
             live,
             scopes: HashMap::from([(ScopeId::Main {}, main)]),
             model: ChatModel::default(),
@@ -82,7 +104,72 @@ impl ChatView {
             markdown: MarkdownCache::default(),
             markup: Rc::new(style::chat_markup(true)),
             markup_plain: Rc::new(style::chat_markup(false)),
+        };
+        // A topic another view holds or that lingers already has its view.
+        view.live_changed(cx);
+        view
+    }
+
+    /// The session's `Live` view, if it arrived.
+    fn live_snapshot(&self, cx: &App) -> Option<Box<LiveSnapshot>> {
+        self.live_ref(cx).cloned().map(Box::new)
+    }
+
+    /// The session's `Live` view, borrowed for rendering.
+    fn live_ref<'a>(&self, cx: &'a App) -> Option<&'a LiveSnapshot> {
+        match self.hub.read(cx).view(&self.live.lease)? {
+            (View::Live(live), _) => live.as_deref(),
+            _ => None,
         }
+    }
+
+    /// The composer's focus.
+    pub fn composer_focus(&self, cx: &App) -> gpui::FocusHandle {
+        self.editor.read(cx).focus_handle(cx)
+    }
+
+    fn live_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(live) = self.live_snapshot(cx) {
+            let session = self.session;
+            self.actions
+                .update(cx, |a, cx| a.live_draft(session, &live.draft, cx));
+        }
+        // The dock and composer follow `Live`.
+        cx.notify();
+    }
+
+    /// Drops the pending prompts `Live` and the transcript have taken over,
+    /// and marks the session seen once its latest turn is over while the
+    /// window is active.
+    fn reconcile(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(live) = self.live_snapshot(cx) else {
+            return;
+        };
+        let hub = self.hub.clone();
+        let echoed: Vec<_> = {
+            let hub = hub.read(cx);
+            let view = self.view(hub, &ScopeId::Main {});
+            self.actions
+                .read(cx)
+                .prompts
+                .shown(self.session, None)
+                .map(|p| p.id)
+                .filter(|id| view.is_some_and(|v| v.get(&ItemId::for_action(*id)).is_some()))
+                .collect()
+        };
+        self.prune_picks(&live.state.open_requests);
+        let session = self.session;
+        let seen = match (&live.state.turn, live.state.last_turn) {
+            (TurnState::Idle {}, Some(turn)) if window.is_window_active() => Some(turn),
+            _ => None,
+        };
+        self.actions.update(cx, |a, cx| {
+            a.prompts
+                .reconcile(session, &live, |id| echoed.contains(&id));
+            if let Some(turn) = seen {
+                a.mark_seen(session, turn, cx);
+            }
+        });
     }
 
     pub fn session(&self) -> SessionId {
@@ -239,6 +326,7 @@ impl Render for ChatView {
             self.dirty = false;
             self.sync(window, cx);
         }
+        self.reconcile(window, cx);
         let transcript = list(
             self.list.clone(),
             cx.processor(|this, ix: usize, window, cx| this.render_row(ix, window, cx)),
@@ -253,5 +341,6 @@ impl Render for ChatView {
             .flex_col()
             .child(div().flex_1().min_h_0().child(transcript))
             .children(self.dock(cx))
+            .child(self.composer(cx))
     }
 }

@@ -1,0 +1,392 @@
+//! What the user asks of chasmd, and what is on its way.
+//!
+//! [`Actions`] is an app global. It outlives the views that start actions,
+//! so a draft save, a send or an approval still settles after its session
+//! is switched away from. It holds each session's [`DraftMachine`], the
+//! [`Prompts`] sent but not yet in the transcript, and the actions in
+//! flight with what they are about, so views can disable what is already
+//! being done. Results come from the hub's [`Acked`] events.
+
+pub mod draft;
+pub mod prompts;
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use chasm_model::{ActionId, RequestId, SessionId, TaskId, TurnId};
+use chasm_protocol::{ActResult, Action, Draft, SendMode};
+use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
+
+use crate::sync::{Acked, SyncHub};
+use draft::{DraftMachine, Effect, describe};
+use prompts::Prompts;
+
+/// How long closing the window waits for drafts to be saved.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
+
+/// What an action in flight is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Busy {
+    Request(SessionId, RequestId),
+    Interrupt(SessionId),
+    Stop(SessionId, TaskId),
+    /// A Resend or Discard of an outbox row.
+    Outbox(SessionId, String),
+    /// A Resend, whose prompt shows until it is queued.
+    Resend(SessionId, String),
+    Seen(SessionId),
+}
+
+impl Busy {
+    fn session(&self) -> SessionId {
+        match self {
+            Self::Request(s, _)
+            | Self::Interrupt(s)
+            | Self::Stop(s, _)
+            | Self::Outbox(s, _)
+            | Self::Resend(s, _)
+            | Self::Seen(s) => *s,
+        }
+    }
+}
+
+pub struct Actions {
+    hub: Entity<SyncHub>,
+    drafts: HashMap<SessionId, DraftMachine>,
+    pub prompts: Prompts,
+    busy: HashMap<ActionId, Busy>,
+    /// Why the session's last action failed, until its next one.
+    notices: HashMap<SessionId, String>,
+    /// The latest turn marked seen, or being marked.
+    seen: HashMap<SessionId, TurnId>,
+    /// Saves the next draft that is due.
+    timer: Option<Task<()>>,
+    /// The window is closing once drafts are saved.
+    closing: bool,
+    /// Closing was held once for drafts that wait on the user.
+    held: bool,
+}
+
+struct GlobalActions(Entity<Actions>);
+
+impl Global for GlobalActions {}
+
+impl Actions {
+    pub fn init(cx: &mut App) {
+        let hub = SyncHub::global(cx);
+        let actions = cx.new(|cx| {
+            cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
+                this.acked(acked, cx)
+            })
+            .detach();
+            // Reconnected: save what was typed meanwhile.
+            cx.observe(&hub, |this, _, cx| this.poll(cx)).detach();
+            Self {
+                hub: hub.clone(),
+                drafts: HashMap::new(),
+                prompts: Prompts::default(),
+                busy: HashMap::new(),
+                notices: HashMap::new(),
+                seen: HashMap::new(),
+                timer: None,
+                closing: false,
+                held: false,
+            }
+        });
+        cx.set_global(GlobalActions(actions));
+    }
+
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalActions>().0.clone()
+    }
+
+    fn can_act(&self, cx: &App) -> bool {
+        self.hub.read(cx).state().can_act()
+    }
+
+    fn connected(&self, cx: &App) -> bool {
+        self.hub.read(cx).state().connected()
+    }
+
+    pub fn draft(&self, session: SessionId) -> Option<&DraftMachine> {
+        self.drafts.get(&session)
+    }
+
+    fn machine(&mut self, session: SessionId) -> &mut DraftMachine {
+        self.drafts
+            .entry(session)
+            .or_insert_with(|| DraftMachine::new(session))
+    }
+
+    pub fn notice(&self, session: SessionId) -> Option<&str> {
+        self.notices.get(&session).map(String::as_str)
+    }
+
+    /// Dismisses the session's notice, or retries its failed draft save.
+    pub fn dismiss_notice(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if self.notices.remove(&session).is_none()
+            && let Some(m) = self.drafts.get_mut(&session)
+        {
+            m.retry(Instant::now());
+            self.poll(cx);
+        }
+        cx.notify();
+    }
+
+    /// Whether an action about `what` is in flight.
+    pub fn is_busy(&self, what: &Busy) -> bool {
+        self.busy.values().any(|b| b == what)
+    }
+
+    /// Whether any action answering a request of the session is in flight.
+    pub fn request_busy(&self, session: SessionId, request: &RequestId) -> bool {
+        self.is_busy(&Busy::Request(session, request.clone()))
+    }
+
+    pub fn edited(&mut self, session: SessionId, text: &str, cx: &mut Context<Self>) {
+        self.machine(session).edited(text, Instant::now());
+        self.poll(cx);
+        cx.notify();
+    }
+
+    /// The draft `Live` published for the session.
+    pub fn live_draft(&mut self, session: SessionId, draft: &Draft, cx: &mut Context<Self>) {
+        let before = self.drafts.get(&session).map(|m| m.text().to_owned());
+        self.machine(session).live(draft);
+        if before.as_deref() != self.drafts.get(&session).map(DraftMachine::text) {
+            cx.notify();
+        }
+        self.poll(cx);
+    }
+
+    /// Saves the session's edits now rather than after the delay.
+    pub fn flush(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if let Some(m) = self.drafts.get_mut(&session) {
+            m.flush(Instant::now());
+        }
+        self.poll(cx);
+    }
+
+    fn flush_all(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        for m in self.drafts.values_mut() {
+            m.flush(now);
+        }
+        self.poll(cx);
+    }
+
+    pub fn keep_mine(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.machine(session).keep_mine(Instant::now());
+        self.poll(cx);
+        cx.notify();
+    }
+
+    pub fn take_theirs(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.machine(session).take_theirs();
+        cx.notify();
+    }
+
+    /// Sends the session's composer text. Returns whether it went.
+    pub fn send(&mut self, session: SessionId, mode: SendMode, cx: &mut Context<Self>) -> bool {
+        if !self.can_act(cx) {
+            return false;
+        }
+        let Some((captured, effect)) = self
+            .machine(session)
+            .send(mode, &mut chasm_client::new_action_id)
+        else {
+            return false;
+        };
+        self.notices.remove(&session);
+        self.prompts
+            .add(session, captured.id, captured.text, captured.mode);
+        if let Some(effect) = effect {
+            self.apply(session, effect, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Submits an action about `what`, unless one about it is in flight or
+    /// chasmd can't take actions now.
+    pub fn act(&mut self, what: Busy, action: Action, cx: &mut Context<Self>) -> Option<ActionId> {
+        if !self.can_act(cx) || self.is_busy(&what) {
+            return None;
+        }
+        self.notices.remove(&what.session());
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.busy.insert(id, what);
+        cx.notify();
+        Some(id)
+    }
+
+    /// Sends the uncertain prompt `intent_id`, whose text is `text`, again
+    /// as a new prompt.
+    pub fn resend(
+        &mut self,
+        session: SessionId,
+        intent_id: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy(&Busy::Outbox(session, intent_id.clone())) {
+            return;
+        }
+        let what = Busy::Resend(session, intent_id.clone());
+        if let Some(id) = self.act(what, Action::Resend { session, intent_id }, cx) {
+            // Queued under the Resend's ID.
+            self.prompts.add(session, id, text, SendMode::Queue);
+        }
+    }
+
+    /// Marks the session seen up to `turn`, once per turn.
+    pub fn mark_seen(&mut self, session: SessionId, turn: TurnId, cx: &mut Context<Self>) {
+        if self.seen.get(&session).is_some_and(|t| *t >= turn) || !self.can_act(cx) {
+            return;
+        }
+        self.seen.insert(session, turn);
+        let id = self
+            .hub
+            .update(cx, |hub, _| hub.act(Action::MarkSeen { session, turn }));
+        self.busy.insert(id, Busy::Seen(session));
+    }
+
+    fn apply(&mut self, session: SessionId, effect: Effect, cx: &mut Context<Self>) {
+        match effect {
+            Effect::Act(id, action) => self.hub.update(cx, |hub, _| hub.act_with_id(id, action)),
+            Effect::SendRejected { id, reason } => {
+                self.prompts.remove(session, id);
+                self.notices.insert(
+                    session,
+                    format!(
+                        "Not sent: {}. The text is back in the composer.",
+                        describe(&reason)
+                    ),
+                );
+            }
+        }
+    }
+
+    fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let owner = self
+            .drafts
+            .iter_mut()
+            .map(|(s, m)| (*s, m.acked(acked.id, &acked.result, now)))
+            .find(|(_, effects)| !effects.is_empty());
+        if let Some((session, effects)) = owner {
+            for effect in effects {
+                self.apply(session, effect, cx);
+            }
+        }
+        if let Some(what) = self.busy.remove(&acked.id)
+            && let ActResult::Rejected { reason } = &acked.result
+        {
+            match what {
+                // Tried again when the turn is seen next.
+                Busy::Seen(session) => {
+                    self.seen.remove(&session);
+                }
+                Busy::Resend(session, _) => {
+                    self.prompts.remove(session, acked.id);
+                    self.notices.insert(session, capitalized(&describe(reason)));
+                }
+                what => {
+                    self.notices
+                        .insert(what.session(), capitalized(&describe(reason)));
+                }
+            }
+        }
+        self.poll(cx);
+        cx.notify();
+    }
+
+    /// Saves the drafts that are due, and arms the timer for the next.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        let ready = self.connected(cx);
+        let now = Instant::now();
+        let mut effects = Vec::new();
+        for (session, m) in &mut self.drafts {
+            if let Some(effect) = m.poll(now, ready, &mut chasm_client::new_action_id) {
+                effects.push((*session, effect));
+            }
+        }
+        for (session, effect) in effects {
+            self.apply(session, effect, cx);
+        }
+        let next = self.drafts.values().filter_map(DraftMachine::due).min();
+        self.timer = next.filter(|_| ready).map(|at| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(at.saturating_duration_since(Instant::now()))
+                    .await;
+                let _ = this.update(cx, |this, cx| this.poll(cx));
+            })
+        });
+    }
+
+    fn settled(&self) -> bool {
+        self.drafts.values().all(DraftMachine::settled)
+    }
+
+    /// Whether closing waits once more for drafts the user has to resolve:
+    /// a conflict or a failed save, shown in its session's composer.
+    fn hold_for_user(&mut self) -> bool {
+        let hold = !self.held && self.drafts.values().any(DraftMachine::needs_user);
+        self.held |= hold;
+        hold
+    }
+
+    /// Asked before the window closes: saves the drafts first, closing the
+    /// window once they are saved or [`CLOSE_WAIT`] passes. Drafts can't be
+    /// saved while chasmd is away, so the window then closes at once. A
+    /// draft that waits on the user keeps the window open the first time.
+    pub fn window_should_close(window: &mut Window, cx: &mut App) -> bool {
+        let actions = Self::global(cx);
+        let handle = window.window_handle();
+        actions.update(cx, |this, cx| {
+            if this.closing {
+                return false;
+            }
+            this.flush_all(cx);
+            if this.settled() || !this.connected(cx) {
+                return !this.hold_for_user();
+            }
+            this.closing = true;
+            cx.spawn(async move |this, cx| {
+                let deadline = Instant::now() + CLOSE_WAIT;
+                while Instant::now() < deadline {
+                    let settled = this
+                        .update(cx, |this, cx| this.settled() || !this.connected(cx))
+                        .unwrap_or(true);
+                    if settled {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
+                }
+                let close = this
+                    .update(cx, |this, cx| {
+                        this.closing = false;
+                        cx.notify();
+                        !this.hold_for_user()
+                    })
+                    .unwrap_or(true);
+                if close {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            })
+            .detach();
+            false
+        })
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect::<String>() + ".",
+        None => String::new(),
+    }
+}

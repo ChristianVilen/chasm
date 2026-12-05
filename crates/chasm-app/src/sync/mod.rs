@@ -12,4 +12,4 @@ pub mod leases;
 pub mod state;
 pub mod ui_state;
 
-pub use hub::{Lease, SyncHub};
+pub use hub::{Acked, Lease, SyncHub};

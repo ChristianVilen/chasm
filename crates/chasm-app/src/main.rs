@@ -1,5 +1,7 @@
+mod actions;
 mod chat;
 mod markdown_demo;
+mod new_worktree;
 mod shell;
 mod sidebar;
 mod style;
@@ -32,7 +34,13 @@ fn run_shell() -> Result<()> {
         .run(move |cx: &mut App| {
             chasm_ui::theme::init(cx);
             chasm_markup_view::init(cx);
+            // App bindings after the editor's, so they win in its context.
+            chasm_editor::init(cx);
+            chat::composer::init(cx);
+            new_worktree::init(cx);
+            shell::init(cx);
             sync::SyncHub::init(paths, cx);
+            actions::Actions::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -48,8 +56,12 @@ fn run_shell() -> Result<()> {
                 }),
                 ..Default::default()
             };
-            cx.open_window(options, |_, cx| cx.new(shell::Shell::new))
-                .expect("open window");
+            cx.open_window(options, |window, cx| {
+                // Drafts are saved before the window goes.
+                window.on_window_should_close(cx, actions::Actions::window_should_close);
+                cx.new(|cx| shell::Shell::new(window, cx))
+            })
+            .expect("open window");
             cx.activate(true);
         });
     Ok(())

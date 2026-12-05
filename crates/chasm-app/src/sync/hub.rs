@@ -6,8 +6,8 @@ use std::time::Instant;
 use chasm_client::{ChannelConnector, Client, Config, Event, Events, TopicHandle, View};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
-use chasm_protocol::{Action, ClientKind, Topic};
-use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use chasm_protocol::{ActResult, Action, ClientKind, Topic};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
 use super::leases::Leases;
 use super::state::{Budget, SyncState};
@@ -30,6 +30,15 @@ pub struct SyncHub {
     _pump: Task<()>,
     _release: Task<()>,
 }
+
+/// An action's result, emitted by the hub once per result.
+#[derive(Clone, Debug)]
+pub struct Acked {
+    pub id: ActionId,
+    pub result: ActResult,
+}
+
+impl EventEmitter<Acked> for SyncHub {}
 
 /// Notified once per pump batch in which its topic's view changed or
 /// turned stale or current. Observe it through a [`Lease`] and read the
@@ -135,6 +144,7 @@ impl SyncHub {
         cx: &mut Context<Self>,
     ) -> bool {
         let client = &self.client;
+        let could_act = self.state.can_act();
         let more = self.state.drain(
             first,
             || rx.try_recv().ok(),
@@ -151,8 +161,15 @@ impl SyncHub {
                 cell.update(cx, |_, cx| cx.notify());
             }
         }
-        if changes.status {
+        // Taking a topic current, or a new one, can flip it too.
+        if changes.status || self.state.can_act() != could_act {
             cx.notify();
+        }
+        for (id, result) in changes.acks {
+            if self.ui_state_action == Some(id) {
+                self.ui_state_action = None;
+            }
+            cx.emit(Acked { id, result });
         }
         more
     }
@@ -167,9 +184,13 @@ impl SyncHub {
             client.subscribe(topic.clone())
         });
         if subscribed {
+            let could_act = self.state.can_act();
             // Tracked before the pump runs again, so no event is missed.
             self.state.store_mut().track(handle, topic.clone());
             self.cells.insert(handle, cx.new(|_| TopicCell));
+            if self.state.can_act() != could_act {
+                cx.notify();
+            }
         }
         self.schedule_linger(cx);
         Lease {
@@ -201,10 +222,14 @@ impl SyncHub {
     }
 
     fn expire(&mut self, cx: &mut Context<Self>) {
+        let could_act = self.state.can_act();
         for handle in self.leases.expire(Instant::now()) {
             self.client.unsubscribe(handle);
             self.state.store_mut().untrack(handle);
             self.cells.remove(&handle);
+        }
+        if self.state.can_act() != could_act {
+            cx.notify();
         }
         self.schedule_linger(cx);
     }
@@ -232,6 +257,18 @@ impl SyncHub {
         self.state.clear_error();
         self.client.retry();
         cx.notify();
+    }
+
+    /// Submits an action under a fresh ID; its result is emitted as
+    /// [`Acked`]. It is sent once chasmd is ready, and again on every
+    /// connection until acknowledged.
+    pub fn act(&mut self, action: Action) -> ActionId {
+        self.client.act(action)
+    }
+
+    /// [`Self::act`] under a chosen ID.
+    pub fn act_with_id(&mut self, id: ActionId, action: Action) {
+        self.client.act_with_id(id, action);
     }
 
     /// Stores the UI state blob. Only the newest one is kept pending:

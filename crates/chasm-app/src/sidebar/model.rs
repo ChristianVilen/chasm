@@ -182,6 +182,66 @@ impl SidebarModel {
     pub fn agent(&self, id: SessionId) -> Option<&AgentRow> {
         self.agents().find(|a| a.id == id)
     }
+
+    /// Where a new agent goes: the selected agent's worktree, or its own
+    /// directory outside one, else the first project's main worktree.
+    pub fn new_agent_target(&self, selected: Option<SessionId>) -> Option<Target> {
+        if let Some(id) = selected {
+            for p in &self.projects {
+                for w in &p.worktrees {
+                    if w.agents.iter().any(|a| a.id == id) {
+                        return Some(Target {
+                            project: Some(p.id.clone()),
+                            cwd: w.path.clone(),
+                        });
+                    }
+                }
+                if let Some(a) = p.loose.iter().find(|a| a.id == id) {
+                    return Some(Target {
+                        project: Some(p.id.clone()),
+                        cwd: a.cwd.clone(),
+                    });
+                }
+            }
+            if let Some(a) = self.other.iter().find(|a| a.id == id) {
+                return Some(Target {
+                    project: None,
+                    cwd: a.cwd.clone(),
+                });
+            }
+        }
+        let p = self.projects.first()?;
+        Some(Target {
+            project: Some(p.id.clone()),
+            cwd: p
+                .worktrees
+                .iter()
+                .find(|w| w.main)
+                .map_or_else(|| p.root.clone(), |w| w.path.clone()),
+        })
+    }
+
+    /// The project a new worktree goes in: the selected agent's, else the
+    /// first.
+    pub fn new_worktree_project(&self, selected: Option<SessionId>) -> Option<&ProjectGroup> {
+        selected
+            .and_then(|id| {
+                self.projects.iter().find(|p| {
+                    p.loose.iter().any(|a| a.id == id)
+                        || p.worktrees
+                            .iter()
+                            .any(|w| w.agents.iter().any(|a| a.id == id))
+                })
+            })
+            .or(self.projects.first())
+    }
+}
+
+/// Where a new agent starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub project: Option<ProjectId>,
+    pub cwd: String,
 }
 
 #[cfg(test)]
@@ -242,6 +302,36 @@ mod tests {
 
     fn titles(agents: &[AgentRow]) -> Vec<SessionId> {
         agents.iter().map(|a| a.id).collect()
+    }
+
+    #[test]
+    fn a_new_agent_goes_in_the_selected_agents_worktree() {
+        let rows = [
+            project("p1", "alpha", "/a"),
+            project("p2", "beta", "/b"),
+            worktree("p1", "/a", Some("main"), true),
+            worktree("p1", "/a-wt/fix", Some("fix"), false),
+            session(1, "/a-wt/fix/src", Some("p1"), SessionStatus::Idle {}),
+            session(2, "/elsewhere", None, SessionStatus::Idle {}),
+            session(3, "/b/sub", Some("p2"), SessionStatus::Idle {}),
+        ];
+        let model = SidebarModel::build(rows.iter(), |c| PathBuf::from(c));
+        let target = |s| model.new_agent_target(s).unwrap();
+        assert_eq!(target(Some(id(1))).cwd, "/a-wt/fix");
+        assert_eq!(target(Some(id(1))).project, Some(ProjectId("p1".into())));
+        assert_eq!(target(Some(id(2))).cwd, "/elsewhere");
+        assert_eq!(target(Some(id(2))).project, None);
+        // Outside any worktree of its project, its own directory.
+        assert_eq!(target(Some(id(3))).cwd, "/b/sub");
+        assert_eq!(target(None).cwd, "/a");
+        assert_eq!(
+            model.new_worktree_project(Some(id(3))).unwrap().name,
+            "beta"
+        );
+        assert_eq!(
+            model.new_worktree_project(Some(id(2))).unwrap().name,
+            "alpha"
+        );
     }
 
     #[test]

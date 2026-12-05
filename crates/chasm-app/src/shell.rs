@@ -6,18 +6,37 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chasm_client::{ConnState, Incompatible, View};
-use chasm_model::SessionId;
-use chasm_protocol::{DaemonPhase, Refusal, Topic};
+use chasm_model::{ActionId, SessionId};
+use chasm_protocol::{ActResult, Action, Created, DaemonPhase, Refusal, Topic};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, FontWeight, Render, SharedString, Task, Window,
-    div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, KeyBinding, Render,
+    SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 
+use crate::actions::Actions;
+use crate::actions::draft::describe;
 use crate::chat::ChatView;
+use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::sync::ui_state::UiState;
-use crate::sync::{Lease, SyncHub};
+use crate::sync::{Acked, Lease, SyncHub};
+
+actions!(shell, [NewAgent, NewWorktreeAgent, Quit]);
+
+/// Binds the window's keys. ⌃T and ⌃N reach the shell from the composer
+/// too, over the editor's own uses of them.
+pub fn init(cx: &mut App) {
+    for ctx in [Some("Shell"), Some("Composer > Editor")] {
+        cx.bind_keys([
+            KeyBinding::new("ctrl-t", NewAgent, ctx),
+            KeyBinding::new("cmd-t", NewAgent, ctx),
+            KeyBinding::new("ctrl-n", NewWorktreeAgent, ctx),
+            KeyBinding::new("cmd-n", NewWorktreeAgent, ctx),
+        ]);
+    }
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+}
 
 /// How long a selection waits before it is stored, so quick moves store
 /// once.
@@ -38,11 +57,25 @@ pub struct Shell {
     canonical: HashMap<String, PathBuf>,
     /// The selected session's conversation.
     chat: Option<Entity<ChatView>>,
+    focus: FocusHandle,
+    /// A `NewSession` whose session is selected once created.
+    new_agent: Option<ActionId>,
+    /// A worktree still being created after its sheet was dismissed.
+    creating: Option<ActionId>,
+    /// Why the last new agent wasn't created.
+    notice: Option<String>,
+    sheet: Option<(Entity<NewWorktree>, Subscription)>,
 }
 
 impl Shell {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = SyncHub::global(cx);
+        cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
+            this.acked(acked, cx)
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let (index, workspace) = hub.update(cx, |hub, cx| {
             (
                 hub.acquire(Topic::Index {}, cx),
@@ -65,6 +98,11 @@ impl Shell {
             save: None,
             canonical: HashMap::new(),
             chat: None,
+            focus,
+            new_agent: None,
+            creating: None,
+            notice: None,
+            sheet: None,
         };
         // A topic another view holds or that lingers already has its view.
         shell.index_changed(cx);
@@ -116,6 +154,10 @@ impl Shell {
         if self.selected == Some(id) {
             return;
         }
+        // The draft left behind is saved now.
+        if let Some(old) = self.selected {
+            Actions::global(cx).update(cx, |a, cx| a.flush(old, cx));
+        }
         self.selected = Some(id);
         // A selection made before the stored one arrived wins over it.
         self.restored = true;
@@ -129,7 +171,99 @@ impl Shell {
         cx.notify();
     }
 
+    /// Starts an agent where the selected one works.
+    fn new_agent(&mut self, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() || self.new_agent.is_some() || self.sheet.is_some()
+        {
+            return;
+        }
+        let Some(target) = self.model.new_agent_target(self.selected) else {
+            self.notice = Some("No project to start an agent in.".into());
+            cx.notify();
+            return;
+        };
+        let action = Action::NewSession {
+            cwd: target.cwd,
+            project: target.project,
+        };
+        self.notice = None;
+        self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        cx.notify();
+    }
+
+    fn new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_some() || !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        let Some(project) = self.model.new_worktree_project(self.selected) else {
+            self.notice = Some("No project to create a worktree in.".into());
+            cx.notify();
+            return;
+        };
+        let (id, name) = (project.id.clone(), project.name.clone());
+        let sheet = cx.new(|cx| NewWorktree::new(id, name, window, cx));
+        let subscription = cx.subscribe_in(&sheet, window, |this, _, event, window, cx| {
+            match event {
+                SheetEvent::Created(session) => this.select(*session, cx),
+                SheetEvent::DismissedCreating(id) => this.creating = Some(*id),
+                SheetEvent::Dismissed => {}
+            }
+            this.sheet = None;
+            // A new chat view takes focus itself.
+            let chat = this.chat.as_ref().map(|c| c.read(cx));
+            match chat {
+                Some(chat) if this.selected == Some(chat.session()) => {
+                    let handle = chat.composer_focus(cx);
+                    window.focus(&handle, cx);
+                }
+                Some(_) => {}
+                None => window.focus(&this.focus, cx),
+            }
+            cx.notify();
+        });
+        self.sheet = Some((sheet, subscription));
+        cx.notify();
+    }
+
+    fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        if self.creating == Some(acked.id) {
+            self.creating = None;
+            if let ActResult::Rejected { reason } = &acked.result {
+                self.notice = Some(format!("No new worktree: {}", describe(reason)));
+                cx.notify();
+            }
+            return;
+        }
+        if self.new_agent != Some(acked.id) {
+            return;
+        }
+        self.new_agent = None;
+        match &acked.result {
+            ActResult::Done {
+                created: Some(Created::Session { session }),
+                ..
+            } => self.select(*session, cx),
+            ActResult::Done { .. } => {}
+            ActResult::Rejected { reason } => {
+                self.notice = Some(format!("No new agent: {}", describe(reason)));
+            }
+        }
+        cx.notify();
+    }
+
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if let Some(notice) = &self.notice {
+            return Some(
+                strip(style::fail(), notice.clone(), None)
+                    .child(button("dismiss-notice", "Dismiss").on_click(cx.listener(
+                        |this, _: &ClickEvent, _, cx| {
+                            this.notice = None;
+                            cx.notify();
+                        },
+                    )))
+                    .into_any_element(),
+            );
+        }
         let state = self.hub.read(cx).state();
         let (tone, message, retry) = match state.conn() {
             ConnState::Ready if state.daemon_ready() => return None,
@@ -173,42 +307,7 @@ impl Shell {
         };
         let detail = state.error().map(|e| SharedString::from(e.to_owned()));
         Some(
-            div()
-                .id("banner")
-                .flex_none()
-                .flex()
-                .items_start()
-                .gap_3()
-                .px_4()
-                .py_2()
-                .bg(style::panel2())
-                .border_b_1()
-                .border_color(style::border())
-                .child(div().mt(px(5.)).child(sidebar::status_dot(tone, false)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(style::text())
-                                .child(message),
-                        )
-                        .children(detail.map(|d| {
-                            div()
-                                .id("banner-detail")
-                                .max_h(px(160.))
-                                .overflow_y_scroll()
-                                .text_size(px(11.))
-                                .font_family(style::MONO)
-                                .text_color(style::muted())
-                                .child(d)
-                        })),
-                )
+            strip(tone, message, detail)
                 .children(retry.then(|| {
                     button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.hub.update(cx, |hub, cx| hub.retry(cx))
@@ -281,6 +380,46 @@ impl Shell {
     }
 }
 
+/// A line across the window's top, about the connection or a failure.
+fn strip(tone: gpui::Rgba, message: String, detail: Option<SharedString>) -> gpui::Stateful<Div> {
+    div()
+        .id("banner")
+        .flex_none()
+        .flex()
+        .items_start()
+        .gap_3()
+        .px_4()
+        .py_2()
+        .bg(style::panel2())
+        .border_b_1()
+        .border_color(style::border())
+        .child(div().mt(px(5.)).child(sidebar::status_dot(tone, false)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(style::text())
+                        .child(message),
+                )
+                .children(detail.map(|d| {
+                    div()
+                        .id("banner-detail")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .text_size(px(11.))
+                        .font_family(style::MONO)
+                        .text_color(style::muted())
+                        .child(d)
+                })),
+        )
+}
+
 fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
@@ -298,15 +437,29 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.chat.as_ref().map(|c| c.read(cx).session()) != self.selected {
-            self.chat = self.selected.map(|id| cx.new(|cx| ChatView::new(id, cx)));
+            self.chat = self
+                .selected
+                .map(|id| cx.new(|cx| ChatView::new(id, window, cx)));
         }
         let this = cx.entity().downgrade();
         let sidebar = sidebar::render(&self.model, self.loaded, self.selected, move |id, _, cx| {
             let _ = this.update(cx, |this, cx| this.select(id, cx));
         });
         div()
+            .key_context("Shell")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &NewAgent, _, cx| this.new_agent(cx)))
+            .on_action(
+                cx.listener(|this, _: &NewWorktreeAgent, window, cx| this.new_worktree(window, cx)),
+            )
+            .on_action(|_: &Quit, window, cx| {
+                if Actions::window_should_close(window, cx) {
+                    window.remove_window();
+                }
+            })
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -321,5 +474,6 @@ impl Render for Shell {
                     .child(sidebar)
                     .child(self.pane(cx)),
             )
+            .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))
     }
 }
