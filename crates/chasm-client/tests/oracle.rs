@@ -132,7 +132,7 @@ impl Client {
             self.inbox.extend(fx.send);
         }
         for event in fx.events {
-            self.event(&event, publisher);
+            self.event(event, publisher);
         }
         if fx.disconnect {
             *self.stats.entry("client disconnect").or_default() += 1;
@@ -140,8 +140,8 @@ impl Client {
         }
     }
 
-    fn event(&mut self, event: &Event, publisher: &mut Publisher) {
-        match event {
+    fn event(&mut self, event: Event, publisher: &mut Publisher) {
+        match &event {
             Event::Ack { action_id, result } => {
                 self.check_ack_follows_state(result);
                 let prev = self.acks.insert(*action_id, result.clone());

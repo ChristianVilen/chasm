@@ -159,8 +159,8 @@ impl SyncState {
 
     /// Applies one event. A [`Desync`] asks for the handle to be
     /// resubscribed; its last view stays meanwhile.
-    pub fn apply(&mut self, event: &Event) -> Option<Desync> {
-        match event {
+    pub fn apply(&mut self, event: Event) -> Option<Desync> {
+        match &event {
             Event::State(state) if *state != self.conn => {
                 self.conn = state.clone();
                 // A refusal replaces the failure; a welcome or a retry ends
@@ -193,27 +193,39 @@ impl SyncState {
                 self.error = Some(error.clone());
                 self.status_changed = true;
             }
-            Event::Ack { action_id, result } => self.acks.push((*action_id, result.clone())),
-            Event::Fetched { req, body } => self.fetches.push((*req, body.clone())),
-            Event::Attention {
-                cause_id, session, ..
-            } => self.edges.push(AttentionEdge::Raised {
-                session: *session,
-                cause_id: cause_id.clone(),
-            }),
-            Event::AttentionCleared {
-                cause_id, session, ..
-            } => self.edges.push(AttentionEdge::Cleared {
-                session: *session,
-                cause_id: cause_id.clone(),
-            }),
             _ => {}
         }
+        // The store keeps only what these don't carry.
+        match event {
+            Event::Ack { action_id, result } => {
+                self.acks.push((action_id, result));
+                return None;
+            }
+            Event::Fetched { req, body } => {
+                self.fetches.push((req, body));
+                return None;
+            }
+            Event::Attention {
+                cause_id, session, ..
+            } => {
+                self.edges.push(AttentionEdge::Raised { session, cause_id });
+                return None;
+            }
+            Event::AttentionCleared {
+                cause_id, session, ..
+            } => {
+                self.edges
+                    .push(AttentionEdge::Cleared { session, cause_id });
+                return None;
+            }
+            _ => {}
+        }
+        let snapshot = is_snapshot(&event);
         match self.store.apply(event) {
             Ok(Applied::Ignored) => None,
             Ok(Applied::Changed(handle)) => {
                 self.dirty.insert(handle);
-                if is_snapshot(event) {
+                if snapshot {
                     *self.snapshots.entry(handle).or_default() += 1;
                 }
                 None
@@ -245,14 +257,12 @@ impl SyncState {
         let mut event = first;
         let mut applied = 0;
         loop {
-            if let Some(desync) = self.apply(&event) {
+            let snapshot = is_snapshot(&event);
+            if let Some(desync) = self.apply(event) {
                 resync(desync);
             }
             applied += 1;
-            if is_snapshot(&event)
-                || applied >= budget.events
-                || now().duration_since(start) >= budget.time
-            {
+            if snapshot || applied >= budget.events || now().duration_since(start) >= budget.time {
                 return true;
             }
             match next() {
@@ -348,7 +358,7 @@ mod tests {
             snapshot(TopicHandle(1), 1),
             Event::State(ConnState::Ready),
         ] {
-            assert_eq!(state.apply(&event), None);
+            assert_eq!(state.apply(event), None);
         }
         state
     }
@@ -357,7 +367,7 @@ mod tests {
     fn status_follows_the_connection() {
         let mut state = SyncState::default();
         assert!(!state.can_act());
-        state.apply(&Event::ConnectFailed("refused".into()));
+        state.apply(Event::ConnectFailed("refused".into()));
         assert_eq!(state.error(), Some("refused"));
         assert!(state.take_changes().status);
 
@@ -367,7 +377,7 @@ mod tests {
         state.take_changes();
 
         // A lost connection leaves the view, read-only and stale.
-        state.apply(&Event::State(ConnState::Disconnected));
+        state.apply(Event::State(ConnState::Disconnected));
         assert!(!state.can_act());
         let (view, current) = state.view(TopicHandle(1)).unwrap();
         assert!(matches!(view, View::Index(rows) if rows.len() == 1));
@@ -387,17 +397,17 @@ mod tests {
     #[test]
     fn a_failure_lasts_until_chasmd_answers() {
         let mut state = SyncState::default();
-        state.apply(&Event::ConnectFailed("refused".into()));
-        state.apply(&Event::State(ConnState::Connecting));
-        state.apply(&Event::State(ConnState::Negotiating));
+        state.apply(Event::ConnectFailed("refused".into()));
+        state.apply(Event::State(ConnState::Connecting));
+        state.apply(Event::State(ConnState::Negotiating));
         assert_eq!(state.error(), Some("refused"));
-        state.apply(&Event::State(ConnState::Incompatible(
+        state.apply(Event::State(ConnState::Incompatible(
             Incompatible::Refused(Refusal::UiLocked {}),
         )));
         assert_eq!(state.error(), None);
-        state.apply(&Event::ConnectFailed("unreadable".into()));
-        state.apply(&Event::State(ConnState::Negotiating));
-        state.apply(&welcome(DaemonPhase::Ready {}));
+        state.apply(Event::ConnectFailed("unreadable".into()));
+        state.apply(Event::State(ConnState::Negotiating));
+        state.apply(welcome(DaemonPhase::Ready {}));
         assert_eq!(state.error(), None);
     }
 
@@ -412,10 +422,10 @@ mod tests {
     #[test]
     fn recovering_chasmd_is_read_only_until_ready() {
         let mut state = SyncState::default();
-        state.apply(&welcome(DaemonPhase::Recovering { done: 0, total: 3 }));
-        state.apply(&Event::State(ConnState::Ready));
+        state.apply(welcome(DaemonPhase::Recovering { done: 0, total: 3 }));
+        state.apply(Event::State(ConnState::Ready));
         assert!(!state.can_act());
-        state.apply(&Event::DaemonReady);
+        state.apply(Event::DaemonReady);
         assert!(state.can_act());
     }
 
@@ -450,7 +460,7 @@ mod tests {
     fn a_snapshot_ends_its_batch_and_is_counted() {
         let mut state = connected();
         assert_eq!(state.snapshots(TopicHandle(1)), 1);
-        state.apply(&Event::Resubscribed {
+        state.apply(Event::Resubscribed {
             handle: TopicHandle(1),
             sub: SubId(2),
         });
@@ -478,7 +488,7 @@ mod tests {
             draft_rev: None,
         };
         for id in [a, b] {
-            state.apply(&Event::Ack {
+            state.apply(Event::Ack {
                 action_id: id,
                 result: done.clone(),
             });
@@ -495,14 +505,14 @@ mod tests {
         let lost = Err(chasm_protocol::FetchError::Internal {
             message: "disconnected".into(),
         });
-        state.apply(&Event::Fetched {
+        state.apply(Event::Fetched {
             req: chasm_protocol::FetchId(7),
             body: lost.clone(),
         });
         // Lost and welcomed again within one batch.
-        state.apply(&Event::State(ConnState::Disconnected));
-        state.apply(&welcome(DaemonPhase::Ready {}));
-        state.apply(&Event::State(ConnState::Ready));
+        state.apply(Event::State(ConnState::Disconnected));
+        state.apply(welcome(DaemonPhase::Ready {}));
+        state.apply(Event::State(ConnState::Ready));
         assert_eq!(state.connection(), first + 1);
         assert_eq!(
             state.take_changes().fetches,
@@ -521,13 +531,13 @@ mod tests {
             reason: None,
         };
         let mut state = connected();
-        state.apply(&raised("a"));
-        state.apply(&Event::AttentionCleared {
+        state.apply(raised("a"));
+        state.apply(Event::AttentionCleared {
             cause_id: "a".into(),
             session,
             at_ms: 2,
         });
-        state.apply(&raised("b"));
+        state.apply(raised("b"));
         assert_eq!(
             state.take_changes().edges,
             [
@@ -546,8 +556,8 @@ mod tests {
             ]
         );
         // Lost before the UI looked: the edge goes with the connection.
-        state.apply(&raised("c"));
-        state.apply(&Event::State(ConnState::Disconnected));
+        state.apply(raised("c"));
+        state.apply(Event::State(ConnState::Disconnected));
         assert!(state.take_changes().edges.is_empty());
     }
 
@@ -606,11 +616,11 @@ mod tests {
         assert!(!current);
 
         // The fresh subscription's snapshot makes it current again.
-        state.apply(&Event::Resubscribed {
+        state.apply(Event::Resubscribed {
             handle: TopicHandle(1),
             sub: SubId(2),
         });
-        assert_eq!(state.apply(&snapshot(TopicHandle(1), 2)), None);
+        assert_eq!(state.apply(snapshot(TopicHandle(1), 2)), None);
         assert!(state.view(TopicHandle(1)).unwrap().1);
     }
 }

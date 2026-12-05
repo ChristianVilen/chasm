@@ -804,7 +804,7 @@ fn a_metadata_flood_publishes_few_rows() {
                 .filter(|op| matches!(op, Op::Upsert(row) if matches!(**row, Row::Terminal(_))))
                 .count();
         }
-        let _ = app.store.apply(&event);
+        let _ = app.store.apply(event);
     }
     // At most one per quarter second, and the first at once.
     let bound = start.elapsed().as_millis() / 250 + 2;

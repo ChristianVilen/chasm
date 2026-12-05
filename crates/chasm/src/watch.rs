@@ -19,62 +19,66 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
     store.track(handle, topic);
     let mut stdout = io::stdout().lock();
     while let Some(event) = events.recv() {
-        if let Err(desync) = store.apply(&event) {
-            eprintln!("chasm: out of sync ({:?}); subscribing again", desync.kind);
-            client.resync(desync.handle, desync.sub);
-        }
         let line = match &event {
-            Event::Topic { msg, .. } => serde_json::to_string(msg)?,
+            Event::Topic { msg, .. } => Some(serde_json::to_string(msg)?),
             Event::Welcome {
                 instance,
                 build_id,
                 build_seq,
                 projection_epoch,
                 phase,
-            } => serde_json::json!({ "Welcome": {
-                "instance": instance,
-                "build_id": build_id,
-                "build_seq": build_seq,
-                "projection_epoch": projection_epoch,
-                "phase": phase,
-            }})
-            .to_string(),
+            } => Some(
+                serde_json::json!({ "Welcome": {
+                    "instance": instance,
+                    "build_id": build_id,
+                    "build_seq": build_seq,
+                    "projection_epoch": projection_epoch,
+                    "phase": phase,
+                }})
+                .to_string(),
+            ),
             Event::Attention {
                 cause_id,
                 session,
                 level,
                 at_ms,
                 reason,
-            } => serde_json::to_string(&ServerMsg::AttentionRaised {
+            } => Some(serde_json::to_string(&ServerMsg::AttentionRaised {
                 cause_id: cause_id.clone(),
                 session: *session,
                 level: *level,
                 at_ms: *at_ms,
                 reason: reason.clone(),
-            })?,
+            })?),
             Event::AttentionCleared {
                 cause_id,
                 session,
                 at_ms,
-            } => serde_json::to_string(&ServerMsg::AttentionCleared {
+            } => Some(serde_json::to_string(&ServerMsg::AttentionCleared {
                 cause_id: cause_id.clone(),
                 session: *session,
                 at_ms: *at_ms,
-            })?,
-            Event::DaemonReady => r#"{"DaemonReady":{}}"#.to_owned(),
+            })?),
+            Event::DaemonReady => Some(r#"{"DaemonReady":{}}"#.to_owned()),
             Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(why)),
             Event::State(state) => {
                 eprintln!("chasm: {state:?}");
-                continue;
+                None
             }
             Event::ConnectFailed(e) => {
                 eprintln!("chasm: cannot connect: {e}");
-                continue;
+                None
             }
-            Event::Resubscribed { .. } | Event::Ack { .. } | Event::Fetched { .. } => continue,
+            Event::Resubscribed { .. } | Event::Ack { .. } | Event::Fetched { .. } => None,
         };
-        writeln!(stdout, "{line}")?;
-        stdout.flush()?;
+        if let Err(desync) = store.apply(event) {
+            eprintln!("chasm: out of sync ({:?}); subscribing again", desync.kind);
+            client.resync(desync.handle, desync.sub);
+        }
+        if let Some(line) = line {
+            writeln!(stdout, "{line}")?;
+            stdout.flush()?;
+        }
     }
     Ok(())
 }

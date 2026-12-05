@@ -9,7 +9,7 @@
 //! wait.
 
 use std::collections::VecDeque;
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::process::Child;
@@ -750,17 +750,23 @@ fn serve(inner: &Inner, stream: UnixStream) -> Option<Served> {
     let mut unreadable = None;
     let mut reader = BufReader::new(stream);
     while let Ok(Some(payload)) = wire::read_payload(&mut reader) {
+        // Decoded before taking the lock, which the consumer's calls wait
+        // on.
+        let msg = wire::decode::<ServerMsg>(&payload).map_err(|e| match welcomed {
+            false => Err(e),
+            true => Ok(wire::routing(&payload)),
+        });
         let mut shared = inner.lock();
-        let fx = match wire::decode::<ServerMsg>(&payload) {
+        let fx = match msg {
             Ok(msg) => shared.core.on_msg(msg),
-            Err(e) if !welcomed => {
+            Err(Err(e)) => {
                 unreadable = Some(format!("cannot read chasmd's handshake: {e}"));
                 Effects {
                     disconnect: true,
                     ..Effects::default()
                 }
             }
-            Err(_) => shared.core.on_undecodable(wire::routing(&payload)),
+            Err(Ok(routing)) => shared.core.on_undecodable(routing),
         };
         welcomed |= shared.core.is_welcomed();
         // Frames already buffered behind a closing message belong to the
@@ -787,8 +793,9 @@ fn serve(inner: &Inner, stream: UnixStream) -> Option<Served> {
 }
 
 fn write_loop(mut stream: UnixStream, rx: &Receiver<ClientMsg>) {
+    let mut frame = Vec::new();
     while let Ok(msg) = rx.recv() {
-        if wire::write(&mut stream, &msg).is_err() || stream.flush().is_err() {
+        if wire::write_with(&mut stream, &mut frame, &msg).is_err() {
             let _ = stream.shutdown(Shutdown::Both);
             return;
         }

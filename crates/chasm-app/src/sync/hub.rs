@@ -214,7 +214,7 @@ impl SyncHub {
     #[cfg(test)]
     pub fn apply_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
         let could_act = self.state.can_act();
-        for event in &events {
+        for event in events {
             self.state.apply(event);
         }
         self.publish_changes(could_act, cx);

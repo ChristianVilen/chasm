@@ -77,7 +77,7 @@ impl App {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let event = self.events.recv_timeout(left).expect("an ack");
-            let _ = self.store.apply(&event);
+            let _ = self.store.apply(event.clone());
             if let Event::Ack { action_id, result } = event
                 && action_id == id
             {
@@ -100,7 +100,7 @@ impl App {
                 .events
                 .recv_timeout(left.min(Duration::from_millis(100)))
             {
-                let _ = self.store.apply(&event);
+                let _ = self.store.apply(event);
             }
         }
     }

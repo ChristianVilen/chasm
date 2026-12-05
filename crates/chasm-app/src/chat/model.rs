@@ -400,7 +400,7 @@ mod tests {
             );
             let mut feed = Self { store, seq: 0 };
             feed.store
-                .apply(&Event::Resubscribed {
+                .apply(Event::Resubscribed {
                     handle: H,
                     sub: SubId(1),
                 })
@@ -425,7 +425,7 @@ mod tests {
                 _ => {}
             }
             self.seq += 1;
-            self.store.apply(&Event::Topic { handle: H, msg }).unwrap();
+            self.store.apply(Event::Topic { handle: H, msg }).unwrap();
         }
 
         fn delta(&mut self, ops: Vec<Op>) {

@@ -393,9 +393,9 @@ fn fresh_index(rows: Vec<Row>) -> View {
     let handle = TopicHandle(0);
     let sub = SubId(1);
     store.track(handle, Topic::Index {});
-    store.apply(&Event::Resubscribed { handle, sub }).unwrap();
+    store.apply(Event::Resubscribed { handle, sub }).unwrap();
     store
-        .apply(&Event::Topic {
+        .apply(Event::Topic {
             handle,
             msg: ServerMsg::Snapshot {
                 sub,
@@ -469,19 +469,23 @@ pub fn run(verbose: bool) -> Result<()> {
             Event::State(state) => states.push(state.clone()),
             _ => {}
         }
-        let applied = store.apply(&event);
+        // The resubscribed timeline's snapshot is the cue for the second
+        // action.
+        let cue = matches!(
+            &event,
+            Event::Topic { handle, msg: ServerMsg::Snapshot { .. } } if *handle == handles[1]
+        );
+        let applied = store.apply(event);
         if applied == Ok(Applied::EpochChanged) {
             epoch_changed = true;
         }
-        // The resubscribed timeline's snapshot is the cue for the second
-        // action.
         if second.is_none()
-            && let Event::Topic {
-                handle,
-                msg: ServerMsg::Snapshot { .. },
-            } = &event
-            && *handle == handles[1]
-            && store.get(*handle).unwrap().sub().is_some_and(|s| s.0 >= 5)
+            && cue
+            && store
+                .get(handles[1])
+                .unwrap()
+                .sub()
+                .is_some_and(|s| s.0 >= 5)
         {
             second = Some(client.act(Action::Send {
                 session: session(),
@@ -746,9 +750,9 @@ fn fresh_workspace(rows: Vec<Row>) -> View {
     let handle = TopicHandle(0);
     let sub = SubId(1);
     store.track(handle, Topic::Workspace {});
-    store.apply(&Event::Resubscribed { handle, sub }).unwrap();
+    store.apply(Event::Resubscribed { handle, sub }).unwrap();
     store
-        .apply(&Event::Topic {
+        .apply(Event::Topic {
             handle,
             msg: ServerMsg::Snapshot {
                 sub,
@@ -803,7 +807,7 @@ fn run_workspace(verbose: bool) -> Result<()> {
         if matches!(event, Event::Resubscribed { .. }) && !desyncs.is_empty() {
             resubscribed = true;
         }
-        let applied = store.apply(&event);
+        let applied = store.apply(event);
         let view = &store.get(handle).unwrap().view;
         if applied == Ok(Applied::Changed(handle))
             && *view != View::Empty

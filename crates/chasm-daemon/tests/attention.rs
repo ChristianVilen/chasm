@@ -383,7 +383,7 @@ fn edges(app: &mut App, handle: chasm_client::TopicHandle, want: usize) -> Vec<E
         let Ok(event) = app.events.recv_timeout(left) else {
             panic!("timed out waiting for {want} edges, got {seen:?}");
         };
-        let _ = app.store.apply(&event);
+        let _ = app.store.apply(event.clone());
         match event {
             Event::Attention {
                 cause_id,

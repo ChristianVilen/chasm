@@ -149,7 +149,7 @@ impl Rng {
 /// Applies `event` to `store`, panicking on a desync.
 fn apply(store: &mut Store, event: &Event, ctx: &str) -> Applied {
     store
-        .apply(event)
+        .apply(event.clone())
         .unwrap_or_else(|d| panic!("{ctx}: desync {d:?} on {event:?}"))
 }
 

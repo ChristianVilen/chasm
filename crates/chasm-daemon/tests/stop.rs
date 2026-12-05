@@ -160,7 +160,7 @@ fn row(
                 app.summary(handle, session)
             );
         };
-        let _ = app.store.apply(&event);
+        let _ = app.store.apply(event.clone());
         if let Event::Attention {
             cause_id,
             session: s,

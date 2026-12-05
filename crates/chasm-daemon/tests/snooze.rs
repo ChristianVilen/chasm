@@ -120,7 +120,7 @@ fn until(app: &mut App, what: &str, cond: impl Fn(&App) -> bool) -> Vec<Edge> {
             .events
             .recv_timeout(left.min(Duration::from_millis(100)))
         {
-            let _ = app.store.apply(&event);
+            let _ = app.store.apply(event.clone());
             edges.extend(edge(&event));
         }
     }
@@ -135,7 +135,7 @@ fn act(app: &mut App, id: ActionId, action: Action) -> (ActResult, Vec<Edge>) {
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let event = app.events.recv_timeout(left).expect("an ack");
-        let _ = app.store.apply(&event);
+        let _ = app.store.apply(event.clone());
         edges.extend(edge(&event));
         if let Event::Ack { action_id, result } = event
             && action_id == id
@@ -153,7 +153,7 @@ fn quiet(app: &mut App, wait: Duration) -> Vec<Edge> {
         .events
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
     {
-        let _ = app.store.apply(&event);
+        let _ = app.store.apply(event.clone());
         edges.extend(edge(&event));
     }
     edges

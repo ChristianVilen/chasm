@@ -82,10 +82,10 @@ impl WorkspaceView {
     }
 
     /// Applies one op; `revs` holds each key's highest revision so far.
-    fn apply(&mut self, op: &Op, revs: &mut HashMap<Key, LayoutRev>) -> Result<(), DesyncKind> {
+    fn apply(&mut self, op: Op, revs: &mut HashMap<Key, LayoutRev>) -> Result<(), DesyncKind> {
         match op {
             Op::Upsert(row) => {
-                let rev = match &**row {
+                let rev = match &*row {
                     Row::WorktreeLayout(layout) => layout.rev,
                     Row::WorkspaceSelection(selection) => selection.rev,
                     _ => return Err(DesyncKind::WrongShape),
@@ -95,16 +95,16 @@ impl WorkspaceView {
                     return Err(DesyncKind::LayoutStale);
                 }
                 revs.insert(key, rev);
-                match &**row {
+                match *row {
                     Row::WorktreeLayout(layout) => {
-                        self.layouts.insert(layout.worktree.clone(), layout.clone());
+                        self.layouts.insert(layout.worktree.clone(), layout);
                     }
-                    Row::WorkspaceSelection(selection) => self.selection = Some(selection.clone()),
+                    Row::WorkspaceSelection(selection) => self.selection = Some(selection),
                     _ => unreachable!("checked above"),
                 }
             }
             Op::Remove(Key::WorktreeLayout { worktree }) => {
-                self.layouts.remove(worktree);
+                self.layouts.remove(&worktree);
             }
             Op::Remove(Key::WorkspaceSelection {}) => self.selection = None,
             _ => return Err(DesyncKind::WrongShape),
@@ -166,7 +166,8 @@ impl TimelineView {
         self.rows.remove(&pos)
     }
 
-    fn insert(&mut self, row: TimelineRow) -> Result<(), DesyncKind> {
+    /// Shows `row`, returning the item's row it replaces.
+    fn insert(&mut self, row: TimelineRow) -> Result<Option<TimelineRow>, DesyncKind> {
         if let Some(&pos) = self.by_id.get(&row.item.id)
             && pos != row.pos
         {
@@ -178,8 +179,8 @@ impl TimelineView {
             return Err(DesyncKind::PosTaken(row.pos));
         }
         self.by_id.insert(row.item.id.clone(), row.pos);
-        self.rows.insert(row.pos, row);
-        Ok(())
+        // The row at its position, if any, is the item's: checked above.
+        Ok(self.rows.insert(row.pos, row))
     }
 }
 
@@ -302,13 +303,13 @@ impl Store {
 
     /// Applies one event from the client. On `Err` the handle's view is no
     /// longer current: resubscribe it.
-    pub fn apply(&mut self, event: &Event) -> Result<Applied, Desync> {
+    pub fn apply(&mut self, event: Event) -> Result<Applied, Desync> {
         match event {
             Event::Welcome {
                 projection_epoch, ..
             } => {
-                let changed = self.epoch.is_some_and(|e| e != *projection_epoch);
-                self.epoch = Some(*projection_epoch);
+                let changed = self.epoch.is_some_and(|e| e != projection_epoch);
+                self.epoch = Some(projection_epoch);
                 Ok(if changed {
                     Applied::EpochChanged
                 } else {
@@ -327,7 +328,7 @@ impl Store {
                 Ok(Applied::Ignored)
             }
             Event::Resubscribed { handle, sub } => {
-                let Some(state) = self.topics.get_mut(handle) else {
+                let Some(state) = self.topics.get_mut(&handle) else {
                     return Ok(Applied::Ignored);
                 };
                 // Subscription IDs only grow: an older one never takes the
@@ -335,26 +336,26 @@ impl Store {
                 if state.sub.is_some_and(|s| s.0 >= sub.0) {
                     return Ok(Applied::Ignored);
                 }
-                state.sub = Some(*sub);
+                state.sub = Some(sub);
                 state.next_seq = 0;
                 state.awaiting = true;
                 state.building = None;
                 state.page_request = None;
-                Ok(Applied::Changed(*handle))
+                Ok(Applied::Changed(handle))
             }
             Event::Topic { handle, msg } => {
                 let epoch = self.epoch;
-                let Some(state) = self.topics.get_mut(handle) else {
+                let Some(state) = self.topics.get_mut(&handle) else {
                     return Ok(Applied::Ignored);
                 };
                 match state.apply(msg, epoch) {
-                    Ok(true) => Ok(Applied::Changed(*handle)),
+                    Ok(true) => Ok(Applied::Changed(handle)),
                     Ok(false) => Ok(Applied::Ignored),
                     Err(kind) => {
                         state.awaiting = true;
                         state.page_request = None;
                         Err(Desync {
-                            handle: *handle,
+                            handle,
                             sub: state.sub.expect("messages apply to a subscription"),
                             kind,
                         })
@@ -376,8 +377,8 @@ impl TopicState {
         self.sub
     }
 
-    fn apply(&mut self, msg: &ServerMsg, epoch: Option<u64>) -> Result<bool, DesyncKind> {
-        let (sub, seq) = match msg {
+    fn apply(&mut self, msg: ServerMsg, epoch: Option<u64>) -> Result<bool, DesyncKind> {
+        let (sub, seq) = match &msg {
             ServerMsg::Snapshot { sub, seq, .. }
             | ServerMsg::Delta { sub, seq, .. }
             | ServerMsg::PageAdded { sub, seq, .. } => (*sub, Some(*seq)),
@@ -404,7 +405,7 @@ impl TopicState {
             }
             ServerMsg::Snapshot { body, .. } => {
                 if let TopicSnapshot::Building { done, total } = body {
-                    self.building = Some((*done, *total));
+                    self.building = Some((done, total));
                     return Ok(true);
                 }
                 self.view = snapshot_view(&self.topic, body, &epoch_ok)?;
@@ -450,7 +451,7 @@ impl TopicState {
                 let View::Timeline(view) = &mut self.view else {
                     return Err(DesyncKind::WrongShape);
                 };
-                add_page(view, scope, rows, *older, &epoch_ok)?;
+                add_page(view, scope, rows, older, &epoch_ok)?;
             }
             _ => unreachable!(),
         }
@@ -460,27 +461,21 @@ impl TopicState {
 
 fn snapshot_view(
     topic: &Topic,
-    body: &TopicSnapshot,
+    body: TopicSnapshot,
     epoch_ok: &impl Fn(u64) -> bool,
 ) -> Result<View, DesyncKind> {
     match (topic, body) {
         (Topic::Index {}, TopicSnapshot::Index { rows }) => {
-            let mut view = View::Index(HashMap::new());
+            let mut view = HashMap::new();
             for row in rows {
-                apply_op(
-                    &mut view,
-                    None,
-                    &Op::Upsert(Box::new(row.clone())),
-                    epoch_ok,
-                    None,
-                )?;
+                upsert_index(&mut view, row)?;
             }
-            Ok(view)
+            Ok(View::Index(view))
         }
-        (Topic::Live { .. }, TopicSnapshot::Live { live }) => Ok(View::Live(Some(live.clone()))),
+        (Topic::Live { .. }, TopicSnapshot::Live { live }) => Ok(View::Live(Some(live))),
         (Topic::Workspace {}, TopicSnapshot::Workspace { ui_state, rows }) => {
             let mut view = WorkspaceView {
-                ui_state: ui_state.clone(),
+                ui_state,
                 ..WorkspaceView::default()
             };
             let mut revs = HashMap::new();
@@ -488,15 +483,15 @@ fn snapshot_view(
                 if revs.contains_key(&row.key()) {
                     return Err(DesyncKind::WrongShape);
                 }
-                view.apply(&Op::Upsert(Box::new(row.clone())), &mut revs)?;
+                view.apply(Op::Upsert(Box::new(row)), &mut revs)?;
             }
             view.check()?;
             Ok(View::Workspace(view))
         }
         (Topic::Timeline { scope, .. }, TopicSnapshot::Timeline { rows, len, older }) => {
             let mut view = TimelineView {
-                len: *len,
-                older: *older,
+                len,
+                older,
                 ..TimelineView::default()
             };
             if older.is_some_and(|c| !epoch_ok(c.epoch)) {
@@ -514,13 +509,26 @@ fn snapshot_view(
                     return Err(DesyncKind::Order);
                 }
                 last = Some(row.pos);
-                view.insert(row.clone())?;
+                view.insert(row)?;
             }
             check_len(&view)?;
             Ok(View::Timeline(view))
         }
         _ => Err(DesyncKind::WrongShape),
     }
+}
+
+/// Shows an `Index` row, returning the row of its key it replaces.
+fn upsert_index(rows: &mut HashMap<Key, Row>, row: Row) -> Result<(Key, Option<Row>), DesyncKind> {
+    if !matches!(
+        row,
+        Row::Session(_) | Row::Terminal(_) | Row::Project(_) | Row::Worktree(_) | Row::Daemon(_)
+    ) {
+        return Err(DesyncKind::WrongShape);
+    }
+    let key = row.key();
+    let old = rows.insert(key.clone(), row);
+    Ok((key, old))
 }
 
 /// The timeline scope a topic shows, if it is a timeline.
@@ -580,7 +588,7 @@ fn roll_back(view: &mut View, undo: Vec<Undo>) {
 fn apply_op(
     view: &mut View,
     scope: Option<&ScopeId>,
-    op: &Op,
+    op: Op,
     epoch_ok: &impl Fn(u64) -> bool,
     undo: Option<&mut Vec<Undo>>,
 ) -> Result<(), DesyncKind> {
@@ -591,18 +599,7 @@ fn apply_op(
     };
     match (view, op) {
         (View::Index(rows), Op::Upsert(row)) => {
-            if !matches!(
-                **row,
-                Row::Session(_)
-                    | Row::Terminal(_)
-                    | Row::Project(_)
-                    | Row::Worktree(_)
-                    | Row::Daemon(_)
-            ) {
-                return Err(DesyncKind::WrongShape);
-            }
-            let key = row.key();
-            let old = rows.insert(key.clone(), (**row).clone());
+            let (key, old) = upsert_index(rows, *row)?;
             record(Undo::Index(key, old));
         }
         (View::Index(rows), Op::Remove(key)) => {
@@ -616,19 +613,19 @@ fn apply_op(
             ) {
                 return Err(DesyncKind::WrongShape);
             }
-            let old = rows.remove(key);
-            record(Undo::Index(key.clone(), old));
+            let old = rows.remove(&key);
+            record(Undo::Index(key, old));
         }
         (View::Live(live), Op::Upsert(row)) => {
-            let Row::Live(snapshot) = &**row else {
+            let Row::Live(snapshot) = *row else {
                 return Err(DesyncKind::WrongShape);
             };
-            let old = live.replace(snapshot.clone());
+            let old = live.replace(snapshot);
             record(Undo::Live(old));
         }
         (View::Live(live), Op::Remove(Key::Live {})) => record(Undo::Live(live.take())),
         (View::Timeline(view), Op::Upsert(row)) => {
-            let Row::Item(row) = &**row else {
+            let Row::Item(row) = *row else {
                 return Err(DesyncKind::WrongShape);
             };
             if Some(&row.item.scope) != scope {
@@ -643,14 +640,14 @@ fn apply_op(
             }
             // Rows on pages not loaded yet arrive with those pages.
             if row.pos >= view.low() || shown.is_some() {
-                let old = shown.cloned();
-                view.insert(row.clone())?;
-                record(Undo::Item(row.item.id.clone(), old));
+                let id = row.item.id.clone();
+                let old = view.insert(row)?;
+                record(Undo::Item(id, old));
             }
         }
         (View::Timeline(view), Op::Remove(Key::Item { id })) => {
-            if let Some(old) = view.remove(id) {
-                record(Undo::Item(id.clone(), Some(old)));
+            if let Some(old) = view.remove(&id) {
+                record(Undo::Item(id, Some(old)));
             }
         }
         (
@@ -667,38 +664,38 @@ fn apply_op(
             }
             let row = view
                 .by_id
-                .get(id)
+                .get(&id)
                 .and_then(|pos| view.rows.get_mut(pos))
                 .ok_or_else(|| DesyncKind::AppendTarget(id.clone()))?;
             if row.item.status != ItemStatus::Streaming {
-                return Err(DesyncKind::AppendTarget(id.clone()));
+                return Err(DesyncKind::AppendTarget(id));
             }
             if row.rev.n >= rev.n {
-                return Err(DesyncKind::StaleRev(id.clone()));
+                return Err(DesyncKind::StaleRev(id));
             }
             let old_rev = row.rev;
             let (ItemBody::AssistantText { text: current } | ItemBody::Reasoning { text: current }) =
                 &mut row.item.body
             else {
-                return Err(DesyncKind::AppendTarget(id.clone()));
+                return Err(DesyncKind::AppendTarget(id));
             };
-            if current.len() != *base_len as usize {
+            if current.len() != base_len as usize {
                 return Err(DesyncKind::BaseLen {
-                    id: id.clone(),
+                    id,
                     expected: current.len() as u64,
-                    got: *base_len,
+                    got: base_len,
                 });
             }
             record(Undo::Append {
-                id: id.clone(),
+                id,
                 len: current.len(),
                 rev: old_rev,
             });
-            current.push_str(text);
-            row.rev = *rev;
+            current.push_str(&text);
+            row.rev = rev;
         }
         (View::Timeline(view), Op::Len { len }) => {
-            record(Undo::Len(std::mem::replace(&mut view.len, *len)))
+            record(Undo::Len(std::mem::replace(&mut view.len, len)))
         }
         _ => return Err(DesyncKind::WrongShape),
     }
@@ -727,7 +724,7 @@ fn check_len(view: &TimelineView) -> Result<(), DesyncKind> {
 fn add_page(
     view: &mut TimelineView,
     scope: Option<&ScopeId>,
-    rows: &[TimelineRow],
+    rows: Vec<TimelineRow>,
     older: Option<PageCursor>,
     epoch_ok: &impl Fn(u64) -> bool,
 ) -> Result<(), DesyncKind> {
@@ -747,7 +744,7 @@ fn add_page(
     }
     let mut last: Option<TimelinePos> = None;
     let mut ids = HashSet::new();
-    for row in rows {
+    for row in &rows {
         if Some(&row.item.scope) != scope {
             return Err(DesyncKind::WrongShape);
         }
@@ -774,7 +771,7 @@ fn add_page(
     // Distinct new ids at free positions below the shown rows: no insert
     // fails.
     for row in rows {
-        view.insert(row.clone())?;
+        view.insert(row)?;
     }
     view.older = older;
     Ok(())
@@ -840,15 +837,15 @@ mod tests {
             projection_epoch: 1,
             phase: chasm_protocol::DaemonPhase::Ready {},
         };
-        store.apply(&welcome).unwrap();
+        store.apply(welcome).unwrap();
         store
-            .apply(&Event::Resubscribed {
+            .apply(Event::Resubscribed {
                 handle: H,
                 sub: SUB,
             })
             .unwrap();
         store
-            .apply(&topic(ServerMsg::Snapshot {
+            .apply(topic(ServerMsg::Snapshot {
                 sub: SUB,
                 seq: 0,
                 body: TopicSnapshot::Timeline {
@@ -888,10 +885,10 @@ mod tests {
     #[test]
     fn appends_check_base_len_in_bytes() {
         let mut store = timeline();
-        store.apply(&delta(1, vec![append(11, 2, "x")])).unwrap();
+        store.apply(delta(1, vec![append(11, 2, "x")])).unwrap();
         assert_eq!(view(&store).rows[&TimelinePos(11)].rev.n, 2);
         let err = store
-            .apply(&delta(2, vec![append_rev(11, 3, 2, "y")]))
+            .apply(delta(2, vec![append_rev(11, 3, 2, "y")]))
             .unwrap_err();
         assert_eq!(
             err.kind,
@@ -907,7 +904,7 @@ mod tests {
     #[test]
     fn seq_gap_is_rejected_and_old_subs_are_ignored() {
         let mut store = timeline();
-        let err = store.apply(&delta(2, vec![])).unwrap_err();
+        let err = store.apply(delta(2, vec![])).unwrap_err();
         assert_eq!(
             err.kind,
             DesyncKind::SeqGap {
@@ -916,20 +913,20 @@ mod tests {
             }
         );
         store
-            .apply(&Event::Resubscribed {
+            .apply(Event::Resubscribed {
                 handle: H,
                 sub: SubId(8),
             })
             .unwrap();
         // The older subscription can't take the handle back.
         assert_eq!(
-            store.apply(&Event::Resubscribed {
+            store.apply(Event::Resubscribed {
                 handle: H,
                 sub: SUB
             }),
             Ok(Applied::Ignored)
         );
-        assert_eq!(store.apply(&delta(1, vec![])), Ok(Applied::Ignored));
+        assert_eq!(store.apply(delta(1, vec![])), Ok(Applied::Ignored));
     }
 
     #[test]
@@ -945,7 +942,7 @@ mod tests {
         // Below the next page's cursor.
         let mut store = timeline();
         let err = store
-            .apply(&page(1, vec![row(5, "")], Some(cursor(6))))
+            .apply(page(1, vec![row(5, "")], Some(cursor(6))))
             .unwrap_err();
         assert_eq!(err.kind, DesyncKind::StalePage);
 
@@ -954,7 +951,7 @@ mod tests {
         let mut stale = cursor(8);
         stale.epoch = 0;
         let err = store
-            .apply(&page(1, vec![row(9, "")], Some(stale)))
+            .apply(page(1, vec![row(9, "")], Some(stale)))
             .unwrap_err();
         assert_eq!(err.kind, DesyncKind::Epoch);
 
@@ -963,7 +960,7 @@ mod tests {
         assert_eq!(store.begin_load_older(H), Some((SUB, cursor(10))));
         assert_eq!(store.begin_load_older(H), None, "one page at a time");
         let err = store
-            .apply(&page(1, vec![row(10, "")], Some(cursor(9))))
+            .apply(page(1, vec![row(10, "")], Some(cursor(9))))
             .unwrap_err();
         assert_eq!(err.kind, DesyncKind::StalePage);
 
@@ -971,26 +968,26 @@ mod tests {
         let mut store = timeline();
         store.begin_load_older(H);
         store
-            .apply(&topic(ServerMsg::Reset {
+            .apply(topic(ServerMsg::Reset {
                 sub: SUB,
                 reason: chasm_protocol::ResetReason::SlowConsumer {},
             }))
             .unwrap();
         let err = store
-            .apply(&page(1, vec![row(9, "")], Some(cursor(9))))
+            .apply(page(1, vec![row(9, "")], Some(cursor(9))))
             .unwrap_err();
         assert_eq!(err.kind, DesyncKind::NoSnapshot);
 
         // After the scope's start is shown.
         let mut store = timeline();
         let start = vec![row(7, ""), row(8, ""), row(9, "")];
-        store.apply(&page(1, start, None)).unwrap();
-        let err = store.apply(&page(2, vec![], None)).unwrap_err();
+        store.apply(page(1, start, None)).unwrap();
+        let err = store.apply(page(2, vec![], None)).unwrap_err();
         assert_eq!(err.kind, DesyncKind::StalePage);
 
         // Claiming the scope's start with items missing.
         let mut store = timeline();
-        let err = store.apply(&page(1, vec![row(9, "")], None)).unwrap_err();
+        let err = store.apply(page(1, vec![row(9, "")], None)).unwrap_err();
         assert_eq!(err.kind, DesyncKind::Len { len: 5, shown: 3 });
 
         // The same item twice.
@@ -998,7 +995,7 @@ mod tests {
         let mut twin = row(8, "");
         twin.item.id = ItemId::user("9");
         let err = store
-            .apply(&page(1, vec![twin, row(9, "")], Some(cursor(8))))
+            .apply(page(1, vec![twin, row(9, "")], Some(cursor(8))))
             .unwrap_err();
         assert_eq!(err.kind, DesyncKind::StalePage);
         assert_eq!(view(&store).rows.len(), 2);
@@ -1007,16 +1004,13 @@ mod tests {
         let mut store = timeline();
         store.begin_load_older(H);
         store
-            .apply(&page(1, vec![row(8, ""), row(9, "")], Some(cursor(8))))
+            .apply(page(1, vec![row(8, ""), row(9, "")], Some(cursor(8))))
             .unwrap();
         assert_eq!(view(&store).rows.len(), 4);
         assert_eq!(view(&store).low(), TimelinePos(8));
         // Changes to rows below the window wait for their page.
         store
-            .apply(&delta(
-                2,
-                vec![Op::Upsert(Box::new(Row::Item(row(3, "z"))))],
-            ))
+            .apply(delta(2, vec![Op::Upsert(Box::new(Row::Item(row(3, "z"))))]))
             .unwrap();
         assert_eq!(view(&store).rows.len(), 4);
     }
@@ -1037,7 +1031,7 @@ mod tests {
             append(12, 1, "x"),
             append_rev(12, 3, 7, "y"),
         ];
-        let err = store.apply(&delta(1, ops)).unwrap_err();
+        let err = store.apply(delta(1, ops)).unwrap_err();
         assert!(matches!(err.kind, DesyncKind::BaseLen { .. }));
         assert_eq!(err.sub, SUB);
         assert_eq!(view(&store), &before);
@@ -1051,20 +1045,20 @@ mod tests {
         agent.item.scope = ScopeId::Agent {
             task: chasm_model::TaskId("t1".into()),
         };
-        let err = store.apply(&upsert(agent)).unwrap_err();
+        let err = store.apply(upsert(agent)).unwrap_err();
         assert_eq!(err.kind, DesyncKind::WrongShape);
 
         let mut store = timeline();
-        let err = store.apply(&upsert(row(11, "old"))).unwrap_err();
+        let err = store.apply(upsert(row(11, "old"))).unwrap_err();
         assert_eq!(err.kind, DesyncKind::StaleRev(ItemId::user("11")));
 
         let mut store = timeline();
         let mut done = row(11, "é");
         done.rev.n = 2;
         done.item.status = ItemStatus::Complete;
-        store.apply(&upsert(done)).unwrap();
+        store.apply(upsert(done)).unwrap();
         let err = store
-            .apply(&delta(2, vec![append_rev(11, 3, 2, "x")]))
+            .apply(delta(2, vec![append_rev(11, 3, 2, "x")]))
             .unwrap_err();
         assert_eq!(err.kind, DesyncKind::AppendTarget(ItemId::user("11")));
 
@@ -1073,7 +1067,7 @@ mod tests {
         let mut moved = row(3, "");
         moved.item.id = ItemId::user("10");
         moved.rev.n = 2;
-        let err = store.apply(&upsert(moved)).unwrap_err();
+        let err = store.apply(upsert(moved)).unwrap_err();
         assert_eq!(err.kind, DesyncKind::PosMoved(ItemId::user("10")));
     }
 
@@ -1081,7 +1075,7 @@ mod tests {
     fn views_stop_being_current_with_the_connection() {
         let mut store = timeline();
         assert!(store.get(H).unwrap().is_current());
-        store.apply(&Event::State(ConnState::Disconnected)).unwrap();
+        store.apply(Event::State(ConnState::Disconnected)).unwrap();
         assert!(!store.get(H).unwrap().is_current());
         assert_eq!(store.begin_load_older(H), None);
         assert_eq!(view(&store).rows.len(), 2, "the last state stays shown");
@@ -1093,7 +1087,7 @@ mod tests {
         let mut stale = row(12, "");
         stale.rev.epoch = 0;
         let err = store
-            .apply(&delta(1, vec![Op::Upsert(Box::new(Row::Item(stale)))]))
+            .apply(delta(1, vec![Op::Upsert(Box::new(Row::Item(stale)))]))
             .unwrap_err();
         assert_eq!(err.kind, DesyncKind::Epoch);
     }
@@ -1109,12 +1103,12 @@ mod tests {
         let mut store = Store::new();
         store.track(H, Topic::Workspace {});
         store
-            .apply(&Event::Resubscribed {
+            .apply(Event::Resubscribed {
                 handle: H,
                 sub: SUB,
             })
             .unwrap();
-        let applied = store.apply(&topic(ServerMsg::Snapshot {
+        let applied = store.apply(topic(ServerMsg::Snapshot {
             sub: SUB,
             seq: 0,
             body: TopicSnapshot::Workspace {
@@ -1127,7 +1121,7 @@ mod tests {
 
     fn workspace_delta(store: &mut Store, seq: u64, ops: Vec<Op>) -> Result<Applied, DesyncKind> {
         store
-            .apply(&topic(ServerMsg::Delta { sub: SUB, seq, ops }))
+            .apply(topic(ServerMsg::Delta { sub: SUB, seq, ops }))
             .map_err(|d| d.kind)
     }
 

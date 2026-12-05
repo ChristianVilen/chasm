@@ -22,7 +22,7 @@
 //! let handle = client.subscribe(topic.clone());
 //! store.track(handle, topic);
 //! while let Some(event) = events.recv() {
-//!     if let Err(desync) = store.apply(&event) {
+//!     if let Err(desync) = store.apply(event) {
 //!         client.resync(desync.handle, desync.sub);
 //!     }
 //! }
