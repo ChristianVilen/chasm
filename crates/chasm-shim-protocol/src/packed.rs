@@ -28,7 +28,7 @@
 
 use compact_str::CompactString;
 
-use crate::{Cell, Color, MAX_CELLS, MAX_COLS, NamedColor, Rgb, Row, Width};
+use crate::{Cell, Color, MAX_CELLS, MAX_COLS, MAX_ROWS, NamedColor, Rgb, Row, Width};
 
 /// Longest cell text the decoder accepts, in bytes: a grapheme cluster
 /// with many combining marks fits.
@@ -101,11 +101,10 @@ pub fn pack_rows<'a>(rows: impl IntoIterator<Item = (u16, &'a Row)>, out: &mut V
                 repeats += 1;
                 continue;
             }
-            if repeats > 0 {
-                out.push(REPEAT);
-                varint(out, repeats);
-                repeats = 0;
+            if let Some(prev) = prev {
+                repeat(out, prev, repeats);
             }
+            repeats = 0;
             let Cell {
                 text,
                 width,
@@ -141,9 +140,21 @@ pub fn pack_rows<'a>(rows: impl IntoIterator<Item = (u16, &'a Row)>, out: &mut V
             }
             prev = Some(cell);
         }
-        if repeats > 0 {
+        if let Some(prev) = prev {
+            repeat(out, prev, repeats);
+        }
+    }
+}
+
+/// Writes `count` more copies of `cell`, which was just written: as a
+/// repeat, or as its byte again if that is shorter.
+fn repeat(out: &mut Vec<u8>, cell: &Cell, count: u64) {
+    match (count, cell.width, cell.text.as_bytes()) {
+        (0, ..) => {}
+        (1, Width::Single, &[b]) if (0x20..=0x7e).contains(&b) => out.push(b),
+        _ => {
             out.push(REPEAT);
-            varint(out, repeats);
+            varint(out, count);
         }
     }
 }
@@ -156,6 +167,10 @@ pub fn unpack_rows(bytes: &[u8], out: &mut Vec<(u16, Row)>) -> Result<(), PackEr
     let mut r = Reader { bytes, at: 0 };
     let mut total = 0usize;
     while !r.done() {
+        // Empty rows cost no cells, so rows are bounded too.
+        if out.len() == usize::from(MAX_ROWS) {
+            return Err(PackError);
+        }
         let index = u16::try_from(r.varint()?).map_err(|_| PackError)?;
         let wrapped = match r.byte()? {
             0 => false,
@@ -184,6 +199,10 @@ pub fn unpack_rows(bytes: &[u8], out: &mut Vec<(u16, Row)>) -> Result<(), PackEr
             if tag == STYLE {
                 style = unpack_style(&mut r)?;
                 tag = r.byte()?;
+                // A repeat copies the cell before it, style and all.
+                if tag == REPEAT {
+                    return Err(PackError);
+                }
             }
             let (width, text) = match tag {
                 0x20..=0x7e => {
@@ -374,6 +393,10 @@ impl<'a> Reader<'a> {
         let mut v = 0u64;
         for shift in (0..64).step_by(7) {
             let b = self.byte()?;
+            // The tenth byte has room for one bit.
+            if shift == 63 && b > 1 {
+                return Err(PackError);
+            }
             v |= u64::from(b & 0x7f) << shift;
             if b & 0x80 == 0 {
                 // Only the shortest form, so each value has one encoding.
@@ -500,7 +523,7 @@ mod tests {
                 .collect(),
         };
         let bytes = roundtrip(&[(1, row)]);
-        assert_eq!(bytes, b"\x01\x00\x0bhel\x04\x01o world");
+        assert_eq!(bytes, b"\x01\x00\x0bhello world");
     }
 
     #[test]
@@ -517,7 +540,7 @@ mod tests {
         assert_eq!(
             bytes,
             [
-                &[0, 0, 3, STYLE, 1, 0, 0, 0, 1, 0, 0, b'b', REPEAT, 1, STYLE][..],
+                &[0, 0, 3, STYLE, 1, 0, 0, 0, 1, 0, 0, b'b', b'b', STYLE][..],
                 &default,
                 b"c"
             ]
@@ -549,6 +572,10 @@ mod tests {
             &[0, 0, 0xe9, 0x07],
             &[0x80, 0x80, 0x04, 0, 0],
             &[0x80, 0x00, 0, 0],
+            // A tenth varint byte past u64, which would wrap to index 0.
+            &[
+                0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02, 0, 0,
+            ],
         ];
         for bytes in bad {
             assert_eq!(
@@ -557,6 +584,26 @@ mod tests {
                 "{bytes:?}"
             );
         }
+        // A style can't precede a repeat, which copies the cell before it.
+        let mut styled = cell("a", Width::Single);
+        styled.fg = Color::Named(NamedColor::DimRed);
+        let mut bytes = vec![0, 0, 2, b'a', STYLE];
+        bytes.extend(style_bytes(&styled));
+        bytes.extend([REPEAT, 1]);
+        assert_eq!(unpack_rows(&bytes, &mut Vec::new()), Err(PackError));
+    }
+
+    #[test]
+    fn frames_hold_at_most_max_rows_rows() {
+        let empty = Row {
+            wrapped: false,
+            cells: Vec::new(),
+        };
+        let mut bytes = Vec::new();
+        pack_rows((0..MAX_ROWS).map(|i| (i, &empty)), &mut bytes);
+        assert!(unpack_rows(&bytes, &mut Vec::new()).is_ok());
+        pack_rows([(0, &empty)], &mut bytes);
+        assert_eq!(unpack_rows(&bytes, &mut Vec::new()), Err(PackError));
     }
 
     #[test]

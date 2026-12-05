@@ -478,6 +478,9 @@ impl TryFrom<WireFrame> for Frame {
         if let Some(packed) = packed {
             let mut unpacked = Vec::new();
             crate::packed::unpack_rows(&packed, &mut unpacked)?;
+            if rows.len() + unpacked.len() > usize::from(crate::MAX_ROWS) {
+                return Err(crate::packed::PackError);
+            }
             if rows.is_empty() {
                 rows = unpacked;
             } else {

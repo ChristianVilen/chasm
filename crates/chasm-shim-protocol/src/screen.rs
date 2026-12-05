@@ -110,17 +110,12 @@ impl Screen {
         if let Some(colors) = frame.default_colors {
             self.default_colors = colors;
         }
-        let mut dropped_link = false;
+        // The rows a shift moves out of its region come round to the rows
+        // it exposes, which the frame replaces (checked above).
         if let Some(shift) = frame.shift {
-            // The rows it exposes are the ones that left the region.
-            dropped_link = shift.exposed().any(|r| {
-                self.rows[usize::from(r)]
-                    .cells
-                    .iter()
-                    .any(|c| c.link.is_some())
-            }) || dropped_link;
             shift.apply(&mut self.rows);
         }
+        let mut dropped_link = false;
         for (i, row) in &frame.rows {
             let slot = &mut self.rows[usize::from(*i)];
             dropped_link = dropped_link || slot.cells.iter().any(|c| c.link.is_some());
