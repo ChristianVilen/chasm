@@ -1,0 +1,1014 @@
+//! The selected tab's panes: its whole split tree, each leaf with a header
+//! and its agent's chat or its terminal, the dividers between them, and
+//! a terminal pane that ended and opens again on Enter.
+//!
+//! Each leaf's views are kept by its `PaneId`, so a split, a ratio, a
+//! zoom or a selection elsewhere in the tab keeps its chat's scroll and
+//! its terminal's screen. A terminal has one view, for its current run,
+//! shared by whatever shows it.
+
+use chasm_model::{ActionId, DividerId, PaneId, RunSeq, TerminalId, WindowId};
+use chasm_protocol::layout::{
+    Axis, Binding, LayoutAction, LayoutRev, Node, PlaceResource, Placement, Ratio, Side,
+    Window as LayoutWindow,
+};
+use chasm_protocol::{Action, Rejection, TerminalLifecycle, WorktreeRef};
+use gpui::{
+    AnyElement, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, EmptyView, Entity,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window, div,
+    prelude::*, px, relative,
+};
+
+use super::{Shell, placeholder, read_only};
+use crate::chat::{self, ChatView};
+use crate::sidebar;
+use crate::style;
+use crate::workspace::{self, Selection};
+
+/// How wide the strip that drags a divider is, over its 1 px line.
+const GRAB: f32 = 6.;
+
+/// The tab on screen: the selected worktree's active window, as the
+/// revision of its record has it.
+#[derive(Clone, Debug)]
+pub(super) struct Tab {
+    pub worktree: WorktreeRef,
+    pub rev: LayoutRev,
+    pub window: LayoutWindow,
+}
+
+impl Tab {
+    /// The leaves on screen: the selected one alone while zoomed.
+    pub fn visible(&self) -> Vec<(PaneId, Binding)> {
+        let leaves = self.window.root.leaves().into_iter();
+        leaves
+            .filter(|(pane, _)| !self.window.zoomed || *pane == self.window.selected)
+            .map(|(pane, binding)| (pane, binding.clone()))
+            .collect()
+    }
+}
+
+/// A leaf's views, kept while its tab is on screen and it shows the same
+/// thing.
+pub(super) struct Slot {
+    binding: Binding,
+    /// Has the keys while it has no view that takes them: an ended or
+    /// starting terminal.
+    pub focus: FocusHandle,
+    pub chat: Option<Entity<ChatView>>,
+}
+
+/// A divider being dragged: the divider of the tab's record at the
+/// revision the user saw. A drag whose record moved on is let go.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SplitDrag {
+    worktree: WorktreeRef,
+    window: WindowId,
+    divider: DividerId,
+    axis: Axis,
+    rev: LayoutRev,
+    /// Its ratio when the drag started.
+    from: Ratio,
+}
+
+/// Where a dragged divider is drawn until chasmd has its new ratio.
+pub(super) struct Preview {
+    drag: SplitDrag,
+    ratio: Ratio,
+    /// Let go and sent; drawn until its record moves on or it is refused.
+    released: bool,
+}
+
+/// A terminal whose directory went away: Enter opens it in its worktree
+/// instead.
+pub(super) struct CwdGone {
+    pub run: RunSeq,
+    path: String,
+    worktree: String,
+}
+
+impl Shell {
+    /// Keeps the views of the leaves on screen: the selected tab's, or an
+    /// agent or shell outside every worktree. The selected agent's chat
+    /// takes input, unless an overlay has it, after the one it replaces
+    /// lets go of it; every other chat is read-only.
+    pub(super) fn reconcile_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let leaves: Vec<(PaneId, Binding)> = match (&self.loose, &self.tab) {
+            (None, Some(tab)) => tab
+                .window
+                .root
+                .leaves()
+                .into_iter()
+                .map(|(p, b)| (p, b.clone()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let visible: Vec<PaneId> = match (&self.loose, &self.tab) {
+            (None, Some(tab)) => tab.visible().into_iter().map(|(p, _)| p).collect(),
+            _ => Vec::new(),
+        };
+        let selected = match (&self.loose, &self.tab) {
+            (None, Some(tab)) => Some(tab.window.selected),
+            _ => None,
+        };
+        // Chats that go, and chats that stop being selected, let go of
+        // input before another takes it.
+        let gone: Vec<PaneId> = self
+            .slots
+            .iter()
+            .filter(|(pane, slot)| !leaves.iter().any(|(p, b)| p == *pane && *b == slot.binding))
+            .map(|(pane, _)| *pane)
+            .collect();
+        for pane in gone {
+            if let Some(chat) = self.slots.remove(&pane).and_then(|s| s.chat) {
+                chat.update(cx, |chat, cx| chat.set_mode(chat::Mode::ReadOnly, cx));
+            }
+        }
+        for (pane, slot) in &self.slots {
+            if Some(*pane) != selected
+                && let Some(chat) = &slot.chat
+            {
+                chat.update(cx, |chat, cx| chat.set_mode(chat::Mode::ReadOnly, cx));
+            }
+        }
+        let loose_agent = self.loose.and_then(Selection::agent);
+        if self
+            .loose_chat
+            .as_ref()
+            .is_some_and(|c| Some(c.read(cx).session()) != loose_agent)
+            && let Some(old) = self.loose_chat.take()
+        {
+            old.update(cx, |chat, cx| chat.set_mode(chat::Mode::ReadOnly, cx));
+        }
+        let overlay = self.sheet.is_some() || self.popup.is_some() || self.renaming.is_some();
+        let mode = chat::Mode::of(true, overlay);
+        for (pane, binding) in &leaves {
+            let slot = self.slots.entry(*pane).or_insert_with(|| Slot {
+                binding: binding.clone(),
+                focus: cx.focus_handle(),
+                chat: None,
+            });
+            let Binding::Agent { session } = binding else {
+                continue;
+            };
+            // A chat is opened once its leaf shows, and kept while zoom
+            // hides it.
+            let shown = visible.contains(pane);
+            let selected = selected == Some(*pane);
+            match &slot.chat {
+                Some(chat) if selected => chat.update(cx, |chat, cx| chat.set_mode(mode, cx)),
+                Some(_) => {}
+                None if shown => {
+                    let mode = if selected { mode } else { chat::Mode::ReadOnly };
+                    let session = *session;
+                    slot.chat = Some(cx.new(|cx| ChatView::new(session, mode, window, cx)));
+                }
+                None => {}
+            }
+        }
+        match (&self.loose_chat, loose_agent) {
+            (Some(chat), Some(_)) => chat.update(cx, |chat, cx| chat.set_mode(mode, cx)),
+            (None, Some(session)) => {
+                self.loose_chat = Some(cx.new(|cx| ChatView::new(session, mode, window, cx)));
+            }
+            _ => {}
+        }
+        for id in self.visible_terminals() {
+            self.mount_terminal(id, window, cx);
+        }
+    }
+
+    /// The terminals on screen: in the selected tab's visible leaves, or
+    /// shown by themselves.
+    pub(super) fn visible_terminals(&self) -> Vec<TerminalId> {
+        match (&self.loose, &self.tab) {
+            (Some(loose), _) => loose.terminal().into_iter().collect(),
+            (None, Some(tab)) => tab
+                .visible()
+                .into_iter()
+                .filter_map(|(_, b)| Selection::from(&b).terminal())
+                .collect(),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// Opens terminal `id`'s view for its current run if it has none. A
+    /// view outlives its run's exit, so its last screen stays, until the
+    /// `Index` names a newer run.
+    fn mount_terminal(&mut self, id: TerminalId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.model.shell(id) else {
+            return;
+        };
+        let run = row.run;
+        if self.terminals.get(&id).is_some_and(|m| m.run < run) {
+            self.terminals.remove(&id);
+        }
+        // A starting shell has no shim to attach to yet.
+        if self.terminals.contains_key(&id) || row.lifecycle != (TerminalLifecycle::Running {}) {
+            return;
+        }
+        self.mount(id, run, false, window, cx);
+    }
+
+    /// Why terminal `id`'s current run is over, once chasmd knows it is.
+    fn ended(&self, id: TerminalId) -> Option<String> {
+        let row = self.model.shell(id)?;
+        Some(match &row.lifecycle {
+            TerminalLifecycle::Starting {} | TerminalLifecycle::Running {} => return None,
+            TerminalLifecycle::Exited { status, signal } => match (status, signal) {
+                (_, Some(signal)) => format!("The shell was killed by signal {signal}."),
+                (Some(status), None) => format!("The shell exited with status {status}."),
+                (None, None) => "The shell exited.".to_owned(),
+            },
+            TerminalLifecycle::Failed { message } => format!("The shell failed: {message}"),
+        })
+    }
+
+    /// The selected tab, every leaf of it, or its selected one alone
+    /// while zoomed.
+    pub(super) fn render_tab(&self, tab: &Tab, cx: &Context<Self>) -> AnyElement {
+        let multi = matches!(tab.window.root, Node::Split { .. });
+        let body = if tab.window.zoomed {
+            match tab.window.root.binding(tab.window.selected) {
+                Some(binding) => self.leaf(tab, tab.window.selected, binding, multi, cx),
+                None => div().flex_1().into_any_element(),
+            }
+        } else {
+            self.node(tab, &tab.window.root, multi, cx)
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .child(body)
+            .into_any_element()
+    }
+
+    fn node(&self, tab: &Tab, node: &Node, multi: bool, cx: &Context<Self>) -> AnyElement {
+        let (divider, axis, ratio, first, second) = match node {
+            Node::Leaf { pane, binding } => return self.leaf(tab, *pane, binding, multi, cx),
+            Node::Split {
+                divider,
+                axis,
+                ratio,
+                first,
+                second,
+            } => (*divider, *axis, *ratio, first, second),
+        };
+        let first = self.node(tab, first, multi, cx);
+        let second = self.node(tab, second, multi, cx);
+        let drag = SplitDrag {
+            worktree: tab.worktree.clone(),
+            window: tab.window.id,
+            divider,
+            axis,
+            rev: tab.rev,
+            from: ratio,
+        };
+        let ratio = match &self.preview {
+            Some(p) if p.drag == drag => p.ratio,
+            _ => ratio,
+        };
+        let fraction = f32::from(ratio.get()) / 1000.;
+        let dragging = self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.drag.divider == divider && !p.released);
+        let first = div()
+            .flex()
+            .flex_none()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .map(|part| match axis {
+                Axis::LeftRight => part.w(relative(fraction)),
+                Axis::TopBottom => part.h(relative(fraction)),
+            })
+            .child(first);
+        let line = div()
+            .flex_none()
+            .bg(if dragging {
+                style::accent()
+            } else {
+                style::border()
+            })
+            .map(|line| match axis {
+                Axis::LeftRight => line.w(px(1.)),
+                Axis::TopBottom => line.h(px(1.)),
+            });
+        let second = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(second);
+        // Over the line, wider than it, and after both panes so neither
+        // covers it.
+        let reset = drag.clone();
+        let grab = div()
+            .id(SharedString::from(format!("divider-{divider}")))
+            .absolute()
+            .occlude()
+            .map(|grab| match axis {
+                Axis::LeftRight => grab
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(fraction))
+                    .ml(px((1. - GRAB) / 2.))
+                    .w(px(GRAB))
+                    .cursor(CursorStyle::ResizeLeftRight),
+                Axis::TopBottom => grab
+                    .left_0()
+                    .right_0()
+                    .top(relative(fraction))
+                    .mt(px((1. - GRAB) / 2.))
+                    .h(px(GRAB))
+                    .cursor(CursorStyle::ResizeUpDown),
+            })
+            .hover(|s| s.bg(style::alpha(style::accent(), 0.35)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2 {
+                        this.set_ratio(&reset, Ratio::HALF, cx);
+                    }
+                }),
+            )
+            .on_drag(drag.clone(), |_, _, _, cx| cx.new(|_| EmptyView));
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(axis == Axis::TopBottom, |split| split.flex_col())
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<SplitDrag>, _, cx| {
+                    if *event.drag(cx) != drag {
+                        return;
+                    }
+                    let (bounds, at) = (event.bounds, event.event.position);
+                    let fraction = match drag.axis {
+                        Axis::LeftRight => {
+                            f32::from(at.x - bounds.origin.x) / f32::from(bounds.size.width).max(1.)
+                        }
+                        Axis::TopBottom => {
+                            f32::from(at.y - bounds.origin.y)
+                                / f32::from(bounds.size.height).max(1.)
+                        }
+                    };
+                    this.drag_to(&drag, Ratio::clamped((fraction * 1000.).round() as i32), cx);
+                }),
+            )
+            .child(first)
+            .child(line)
+            .child(second)
+            .child(grab)
+            .into_any_element()
+    }
+
+    /// Follows a drag of `drag`'s divider to `ratio`.
+    fn drag_to(&mut self, drag: &SplitDrag, ratio: Ratio, cx: &mut Context<Self>) {
+        let current = self.tab.as_ref().is_some_and(|t| {
+            t.worktree == drag.worktree && t.window.id == drag.window && t.rev == drag.rev
+        });
+        // A drag that couldn't be kept doesn't move the panes, and one let
+        // go stays where it was let go until its record shows.
+        if !current
+            || !self.hub.read(cx).state().can_act()
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.released && p.drag == *drag)
+        {
+            return;
+        }
+        match &mut self.preview {
+            Some(p) if p.drag == *drag && !p.released => {
+                if p.ratio == ratio {
+                    return;
+                }
+                p.ratio = ratio;
+            }
+            _ => {
+                self.preview = Some(Preview {
+                    drag: drag.clone(),
+                    ratio,
+                    released: false,
+                })
+            }
+        }
+        cx.notify();
+    }
+
+    /// Lets go of the dragged divider: its ratio goes to chasmd, against
+    /// the revision the drag started at.
+    pub(super) fn release_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = self.preview.as_mut().filter(|p| !p.released) else {
+            return;
+        };
+        preview.released = true;
+        let (drag, ratio) = (preview.drag.clone(), preview.ratio);
+        self.set_ratio(&drag, ratio, cx);
+    }
+
+    /// Sets `drag`'s divider to `ratio`, if its record is still at the
+    /// drag's revision when it goes.
+    fn set_ratio(&mut self, drag: &SplitDrag, ratio: Ratio, cx: &mut Context<Self>) {
+        if ratio == drag.from || !self.hub.read(cx).state().can_act() {
+            self.preview = None;
+            cx.notify();
+            return;
+        }
+        self.preview = Some(Preview {
+            drag: drag.clone(),
+            ratio,
+            released: true,
+        });
+        self.ops.push_pinned(
+            LayoutAction::SetRatio {
+                target: workspace::target(&drag.worktree),
+                window: drag.window,
+                divider: drag.divider,
+                ratio,
+            },
+            drag.rev,
+        );
+        self.send_layout(cx);
+        cx.notify();
+    }
+
+    /// Forgets a preview its tab no longer draws: the record moved on,
+    /// the tab changed or zoomed, or a drag ended out of sight.
+    pub(super) fn settle_preview(&mut self, dragging: bool) {
+        let keep = self.preview.as_ref().is_some_and(|p| {
+            (p.released || dragging)
+                && self.tab.as_ref().is_some_and(|t| {
+                    t.worktree == p.drag.worktree
+                        && t.window.id == p.drag.window
+                        && t.rev == p.drag.rev
+                        && !t.window.zoomed
+                })
+        });
+        if !keep {
+            self.preview = None;
+        }
+    }
+
+    fn leaf(
+        &self,
+        tab: &Tab,
+        pane: PaneId,
+        binding: &Binding,
+        multi: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let selected = tab.window.selected == pane;
+        let slot = self.slots.get(&pane);
+        let shows = Selection::from(binding);
+        let at = Some(At {
+            tab,
+            pane,
+            selected,
+            multi,
+        });
+        let content = match shows {
+            Selection::Agent(id) => self.agent_pane(id, slot.and_then(|s| s.chat.clone()), at, cx),
+            Selection::Terminal(id) => self.terminal_pane(id, at, cx),
+        };
+        let (worktree, window) = (tab.worktree.clone(), tab.window.id);
+        let ended = shows
+            .terminal()
+            .filter(|id| self.ended(*id).is_some())
+            .and_then(|id| Some((id, self.model.shell(id)?.run)));
+        div()
+            .id(SharedString::from(format!("pane-{pane}")))
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .when_some(slot, |el, slot| el.track_focus(&slot.focus))
+            // A click in another pane selects it, and goes on to what it
+            // clicked.
+            .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if event.button == MouseButton::Left {
+                    this.select_pane(&worktree, window, pane, cx)
+                }
+            }))
+            .when_some(ended, |el, (id, run)| {
+                el.capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    let k = &event.keystroke;
+                    if k.key == "enter" && !k.modifiers.modified() {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            this.reopen(id, run, cx);
+                        }
+                    }
+                }))
+            })
+            .child(content)
+            .into_any_element()
+    }
+
+    /// The main area showing one agent or shell outside every worktree.
+    pub(super) fn loose_leaf(&self, shows: Selection, cx: &Context<Self>) -> AnyElement {
+        match shows {
+            Selection::Agent(id) => self.agent_pane(id, self.loose_chat.clone(), None, cx),
+            Selection::Terminal(id) => self.terminal_pane(id, None, cx),
+        }
+    }
+
+    /// Selects `pane` of the tab on screen, unless it is selected and
+    /// nothing on its way may move the selection.
+    fn select_pane(
+        &mut self,
+        worktree: &WorktreeRef,
+        window: WindowId,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_rename(cx);
+        let selected = self
+            .tab
+            .as_ref()
+            .is_some_and(|t| t.window.id == window && t.window.selected == pane);
+        if selected && !self.ops.busy(worktree) {
+            // An ended shell's pane takes the keys again.
+            self.focus_selected = true;
+            cx.notify();
+            return;
+        }
+        // A click while chasmd can't take it isn't kept for later.
+        if !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        self.layout(
+            LayoutAction::SelectPane {
+                target: workspace::target(worktree),
+                window,
+                pane,
+            },
+            cx,
+        );
+    }
+
+    /// Opens a new shell beside `pane`, after it along `axis`.
+    fn split_pane(
+        &mut self,
+        worktree: &WorktreeRef,
+        window: WindowId,
+        pane: PaneId,
+        axis: Axis,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        self.layout(
+            LayoutAction::Place {
+                target: workspace::target(worktree),
+                resource: PlaceResource::Shell { cwd: None },
+                at: Placement::Split {
+                    window,
+                    pane,
+                    axis,
+                    side: Side::After,
+                },
+            },
+            cx,
+        );
+    }
+
+    /// Follows the terminal `id`'s ended `run` with a new one, in the
+    /// directory it was last in, or in its worktree once that is offered.
+    fn reopen(&mut self, id: TerminalId, run: RunSeq, cx: &mut Context<Self>) {
+        if self.model.shell(id).is_none_or(|row| row.run != run)
+            || self.ended(id).is_none()
+            || !self.hub.read(cx).state().can_act()
+            || self.reopening.values().any(|(t, _)| *t == id)
+        {
+            return;
+        }
+        // chasmd looks for the directory again each time, so one restored
+        // since is found.
+        let fallback = self.cwd_gone.get(&id).is_some_and(|gone| gone.run == run);
+        let action = Action::ReopenTerminal {
+            terminal: id,
+            expected_run: run,
+            fallback_to_worktree: fallback,
+        };
+        let action = self.hub.update(cx, |hub, _| hub.act(action));
+        self.reopening.insert(action, (id, run));
+        self.notice = None;
+        cx.notify();
+    }
+
+    /// Takes a `ReopenTerminal`'s result; false if it isn't one.
+    pub(super) fn reopened(
+        &mut self,
+        action: ActionId,
+        reason: Option<&Rejection>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((id, run)) = self.reopening.remove(&action) else {
+            return false;
+        };
+        match reason {
+            None => {
+                self.cwd_gone.remove(&id);
+            }
+            Some(Rejection::CwdGone { path, worktree }) => {
+                self.cwd_gone.insert(
+                    id,
+                    CwdGone {
+                        run,
+                        path: path.clone(),
+                        worktree: worktree.clone(),
+                    },
+                );
+            }
+            // Another reopen got there first, or the run is still going
+            // as far as chasmd knows: the Index tells what it is.
+            Some(
+                Rejection::StaleRun { .. } | Rejection::RunNotEnded {} | Rejection::NotFound {},
+            ) => {}
+            Some(reason) => {
+                self.notice = Some(format!(
+                    "Couldn't open a shell: {}",
+                    crate::actions::draft::describe(reason)
+                ));
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    fn agent_pane(
+        &self,
+        id: chasm_model::SessionId,
+        chat: Option<Entity<ChatView>>,
+        at: Option<At>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let can_act = self.hub.read(cx).state().can_act();
+        let agent = self.model.agent(id);
+        let (tag, color) = match agent {
+            Some(a) => sidebar::status_tag(&a.status),
+            None if !self.loaded => ("loading", style::faint()),
+            None => ("pending", style::faint()),
+        };
+        let title = agent.map_or_else(
+            || format!("Session {}", sidebar::model::short_id(id)),
+            |a| a.title.clone(),
+        );
+        let lead = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(sidebar::status_dot(color, false))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.5))
+                    .text_color(style::text())
+                    .child(title),
+            )
+            .child(div().text_size(px(11.5)).text_color(color).child(tag))
+            .child(div().flex_1())
+            .children((!can_act).then(read_only));
+        let header = self.header(at.as_ref(), lead.into_any_element(), None, cx);
+        let body = match chat {
+            Some(chat) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(chat)
+                .into_any_element(),
+            None => div().flex_1().into_any_element(),
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// A terminal's pane: a header with what it runs and where, then its
+    /// screen, or why it has none.
+    fn terminal_pane(&self, id: TerminalId, at: Option<At>, cx: &Context<Self>) -> AnyElement {
+        let row = self.model.shell(id);
+        let mounted = self.terminals.get(&id);
+        let name = row.map_or("shell", |r| r.name()).to_owned();
+        let path = row
+            .and_then(|r| r.cwd.clone().or_else(|| Some(r.worktree.path.clone())))
+            .map(|p| sidebar::tilde(&p))
+            .unwrap_or_default();
+        let tag = row.and_then(|r| sidebar::shell_tag(&r.lifecycle));
+        let lead = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .font_family(style::MONO)
+                    .text_color(style::muted())
+                    .child(">_"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .font_family(style::MONO)
+                    .text_color(style::strong())
+                    .child(SharedString::from(name)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(11.))
+                    .font_family(style::MONO)
+                    .text_color(style::faint())
+                    .child(SharedString::from(path)),
+            )
+            .children(tag.map(|(tag, color)| {
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(color)
+                    .child(SharedString::from(tag))
+            }));
+        let header = self.header(at.as_ref(), lead.into_any_element(), Some(id), cx);
+        let dim = at.as_ref().is_some_and(|a| a.multi && !a.selected);
+        // What it says once its run ended: the reason, and how to go on.
+        let ended = self.ended(id).map(|reason| {
+            let pending = self.reopening.values().any(|(t, _)| *t == id);
+            let gone = self
+                .cwd_gone
+                .get(&id)
+                .filter(|g| row.is_some_and(|r| r.run == g.run));
+            let next = match gone {
+                _ if pending => "Opening a shell…".to_owned(),
+                _ if at.is_none() => String::new(),
+                Some(g) if g.path == g.worktree => {
+                    format!(
+                        "{} is gone, and so is its worktree. Enter to try again",
+                        sidebar::tilde(&g.path)
+                    )
+                }
+                Some(g) => format!(
+                    "{} is gone. Enter to open a shell in {}",
+                    sidebar::tilde(&g.path),
+                    sidebar::tilde(&g.worktree)
+                ),
+                None => "Enter to open a shell".to_owned(),
+            };
+            (reason, next)
+        });
+        let body = match (mounted, &ended) {
+            (Some(mounted), _) => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .bg(style::well())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(12.))
+                        .pt(px(8.))
+                        .pb(px(10.))
+                        .when(dim, |el| el.opacity(0.62))
+                        .child(mounted.pane.clone()),
+                )
+                .children(ended.as_ref().map(|(reason, next)| {
+                    div()
+                        .flex_none()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .flex()
+                        .gap_3()
+                        .border_t_1()
+                        .border_color(style::border())
+                        .bg(style::panel())
+                        .text_size(px(12.))
+                        .child(div().text_color(style::muted()).child(reason.clone()))
+                        .child(div().text_color(style::text()).child(next.clone()))
+                })),
+            (None, Some((reason, next))) => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .bg(style::well())
+                .child(placeholder(reason.clone()))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(style::text())
+                        .child(next.clone()),
+                ),
+            (None, None) => {
+                let text = match row {
+                    _ if !self.loaded => "Loading…",
+                    None => "Waiting for this shell…",
+                    Some(_) => "Starting shell…",
+                };
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(style::well())
+                    .child(placeholder(text))
+            }
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// A pane's header: `lead` says what it shows; its buttons split,
+    /// zoom and close it. A shell outside every worktree only closes.
+    fn header(
+        &self,
+        at: Option<&At>,
+        lead: AnyElement,
+        terminal: Option<TerminalId>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let can_act = self.hub.read(cx).state().can_act();
+        let lifted = at.is_some_and(|a| a.multi && a.selected);
+        let header = div()
+            .flex_none()
+            .h(px(32.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(style::border())
+            .bg(if lifted {
+                style::panel2()
+            } else {
+                style::panel()
+            })
+            .whitespace_nowrap()
+            .child(lead);
+        let Some(at) = at else {
+            let Some(id) = terminal else {
+                return header;
+            };
+            let closing = self.closing.values().any(|t| *t == id);
+            let enabled = can_act && !closing;
+            return header.child(
+                sidebar::small_button("close-pane".into(), "Close", enabled).when(enabled, |b| {
+                    b.on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.close_shell(id, cx)),
+                    )
+                }),
+            );
+        };
+        let key = at.pane;
+        let leaves = at.tab.window.root.leaves().len();
+        let hidden = if at.tab.window.zoomed && at.selected {
+            leaves - 1
+        } else {
+            0
+        };
+        let button = |what: &str, label: &'static str| {
+            sidebar::small_button(format!("{what}-{key}").into(), label, can_act)
+        };
+        let (worktree, window, pane, zoomed) = (
+            at.tab.worktree.clone(),
+            at.tab.window.id,
+            at.pane,
+            at.tab.window.zoomed,
+        );
+        let split_in = worktree.clone();
+        let split = move |axis: Axis| {
+            let worktree = split_in.clone();
+            move |this: &mut Shell, _: &ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
+                this.split_pane(&worktree, window, pane, axis, cx)
+            }
+        };
+        let target = move || workspace::target(&worktree);
+        let zoom_target = target.clone();
+        let zoom =
+            move |this: &mut Shell, _: &ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
+                if this.hub.read(cx).state().can_act() {
+                    this.layout(
+                        LayoutAction::SetZoom {
+                            target: zoom_target(),
+                            window,
+                            zoomed: !zoomed,
+                        },
+                        cx,
+                    );
+                }
+            };
+        // An agent's only pane closes with its tab.
+        let closes = terminal.is_some() || leaves > 1;
+        header
+            .when(hidden > 0, |h| {
+                h.child(
+                    div()
+                        .id(SharedString::from(format!("zoomed-{key}")))
+                        .flex_none()
+                        .h(px(20.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .border_1()
+                        .border_color(style::edge())
+                        .rounded(px(10.))
+                        .text_size(px(11.))
+                        .text_color(style::soft())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::hover()))
+                        .child("Zoomed")
+                        .child(
+                            div()
+                                .text_color(style::faint())
+                                .child(format!("{hidden} hidden")),
+                        )
+                        .on_click(cx.listener(zoom.clone())),
+                )
+            })
+            .child(
+                button("split-right", "Split →")
+                    .when(can_act, |b| b.on_click(cx.listener(split(Axis::LeftRight)))),
+            )
+            .child(
+                button("split-down", "Split ↓")
+                    .when(can_act, |b| b.on_click(cx.listener(split(Axis::TopBottom)))),
+            )
+            .when(leaves > 1, |h| {
+                h.child(
+                    button("zoom", if zoomed { "Unzoom" } else { "Zoom" })
+                        .when(can_act, |b| b.on_click(cx.listener(zoom))),
+                )
+            })
+            .when(closes, |h| {
+                h.child(button("close", "Close").when(can_act, |b| {
+                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if this.hub.read(cx).state().can_act() {
+                            this.layout(
+                                LayoutAction::ClosePane {
+                                    target: target(),
+                                    window,
+                                    pane,
+                                },
+                                cx,
+                            );
+                        }
+                    }))
+                }))
+            })
+    }
+}
+
+/// A leaf's place in the tab on screen.
+struct At<'a> {
+    tab: &'a Tab,
+    pane: PaneId,
+    selected: bool,
+    /// The tab has more than one leaf.
+    multi: bool,
+}
+
+impl Preview {
+    pub(super) fn released(&self) -> bool {
+        self.released
+    }
+}

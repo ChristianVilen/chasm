@@ -268,6 +268,9 @@ struct Queued {
     /// The panes its tab had when the user asked: it goes only while the
     /// tab still has just these.
     panes: Option<Vec<PaneId>>,
+    /// The revision the user saw when asking: it goes against that one
+    /// only, and not at all once its record moved on.
+    pinned: Option<LayoutRev>,
 }
 
 impl Queued {
@@ -276,6 +279,7 @@ impl Queued {
             action,
             retried: false,
             panes,
+            pinned: None,
         }
     }
 
@@ -320,17 +324,36 @@ pub struct LayoutOps {
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Done(Option<Created>),
-    /// Rejected: worth telling the user, unless it only moved a
-    /// selection.
+    /// Rejected. A `quiet` one only moved a selection, or a divider as it
+    /// was when the user saw it: its target going away or moving on since
+    /// isn't news.
     Rejected {
         reason: Rejection,
-        selection: bool,
+        quiet: bool,
     },
 }
 
 impl LayoutOps {
     pub fn push(&mut self, action: LayoutAction) {
         self.enqueue(Queued::new(action, None));
+    }
+
+    /// Asks for an edit of its worktree's record at revision `rev`, the
+    /// one the user acted on. It is dropped if the record moved on before
+    /// it goes, and not sent again if it moved on before chasmd took it: a
+    /// late divider drag never moves a divider the user hasn't seen.
+    pub fn push_pinned(&mut self, action: LayoutAction, rev: LayoutRev) {
+        self.enqueue(Queued {
+            pinned: Some(rev),
+            ..Queued::new(action, None)
+        });
+    }
+
+    /// Whether an edit of `worktree`'s record waits or is on its way: the
+    /// record shown may not be the one it leaves.
+    pub fn busy(&self, worktree: &WorktreeRef) -> bool {
+        let record = Record::Worktree(worktree.clone());
+        self.queued.contains_key(&record) || self.sent.values().any(|(r, _)| *r == record)
     }
 
     /// Asks to close a tab that has `panes`; it is dropped if the tab
@@ -371,19 +394,21 @@ impl LayoutOps {
             if self.sent.values().any(|(r, _)| *r == record) {
                 continue;
             }
+            let rev = match &record {
+                Record::Selection => view.selection.as_ref().map(|s| s.rev),
+                Record::Worktree(w) => view.layouts.get(w).map(|l| l.rev),
+            };
             let queue = self.queued.get_mut(&record).expect("a queued record");
             let next = loop {
                 match queue.pop_front() {
                     Some(q) if q.outdated(view) => self.outdated += 1,
+                    // What the user saw moved on: they can do it again.
+                    Some(q) if q.pinned.is_some_and(|pinned| rev != Some(pinned)) => {}
                     next => break next,
                 }
             };
             let Some(mut next) = next else {
                 continue;
-            };
-            let rev = match &record {
-                Record::Selection => view.selection.as_ref().map(|s| s.rev),
-                Record::Worktree(w) => view.layouts.get(w).map(|l| l.rev),
             };
             set_base(&mut next.action, rev);
             let id = chasm_client::new_action_id();
@@ -402,7 +427,7 @@ impl LayoutOps {
             ActResult::Done { created, .. } => Some(Outcome::Done(created.clone())),
             ActResult::Rejected {
                 reason: Rejection::LayoutConflict { .. },
-            } if !sent.retried && !self.superseded(&record, &sent) => {
+            } if !sent.retried && sent.pinned.is_none() && !self.superseded(&record, &sent) => {
                 self.queued.entry(record).or_default().push_front(Queued {
                     retried: true,
                     ..sent
@@ -411,7 +436,7 @@ impl LayoutOps {
             }
             ActResult::Rejected { reason } => Some(Outcome::Rejected {
                 reason: reason.clone(),
-                selection: selects(&sent.action),
+                quiet: selects(&sent.action) || sent.pinned.is_some(),
             }),
         }
     }
@@ -628,7 +653,7 @@ mod tests {
                 reason: Rejection::LayoutConflict {
                     current: Some(LayoutRev(9))
                 },
-                selection: true
+                quiet: true
             })
         );
         // Not one of these.
@@ -678,10 +703,7 @@ mod tests {
         // The first is outdated by the two waiting: it isn't sent again.
         assert!(matches!(
             ops.acked(first[0].0, &conflict),
-            Some(Outcome::Rejected {
-                selection: true,
-                ..
-            })
+            Some(Outcome::Rejected { quiet: true, .. })
         ));
         let pane = ops.ready(&v);
         assert!(matches!(
@@ -713,6 +735,56 @@ mod tests {
 
         ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(1), id::<_>(2)]);
         assert_eq!(ops.ready(&v).len(), 1);
+    }
+
+    #[test]
+    fn a_pinned_ratio_goes_only_against_the_revision_it_saw() {
+        let mut ops = LayoutOps::default();
+        let mut v = view(
+            vec![layout("/a", 4, &[(1, &[(1, agent(1)), (2, agent(2))])], 1)],
+            None,
+        );
+        let ratio = |permille| LayoutAction::SetRatio {
+            target: target(&wt("/a")),
+            window: id::<_>(1),
+            divider: id::<_>(102),
+            ratio: chasm_protocol::layout::Ratio::clamped(permille),
+        };
+        // Behind another edit of the record, which moves it on: dropped.
+        ops.push(select_tab("/a", 1));
+        let first = ops.ready(&v);
+        ops.push_pinned(ratio(300), LayoutRev(4));
+        assert!(ops.ready(&v).is_empty());
+        v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(5);
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        ops.acked(first[0].0, &done);
+        assert!(ops.ready(&v).is_empty());
+        assert_eq!(ops.take_outdated(), 0);
+
+        // At its revision it goes with it, and a conflict isn't retried.
+        ops.push_pinned(ratio(300), LayoutRev(5));
+        let sent = ops.ready(&v);
+        let Action::Layout(LayoutAction::SetRatio { target, .. }) = &sent[0].1 else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(target.base_rev, Some(LayoutRev(5)));
+        assert!(ops.busy(&wt("/a")));
+        assert!(!ops.busy(&wt("/b")));
+        let conflict = ActResult::Rejected {
+            reason: Rejection::LayoutConflict {
+                current: Some(LayoutRev(6)),
+            },
+        };
+        assert!(matches!(
+            ops.acked(sent[0].0, &conflict),
+            Some(Outcome::Rejected { quiet: true, .. })
+        ));
+        v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(6);
+        assert!(ops.ready(&v).is_empty());
+        assert!(!ops.busy(&wt("/a")));
     }
 
     #[test]
