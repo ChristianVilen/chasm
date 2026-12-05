@@ -48,12 +48,13 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::term::TermMode;
 use chasm_shim_protocol::{
     Effect, Event, Features, Gated, InputEvent, Key, MAX_CELLS, MAX_COLS, MAX_ROWS, Meta, PROTOCOL,
     Refusal, Request, Role, ShimKind, write_gated,
@@ -138,13 +139,15 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let (mut child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone(), slave)?;
     let child_pid = info.pid;
 
+    let core = Core::with_history(cols, rows, history);
+    let mode = AtomicU32::new(core.mode().bits());
     let shim = Arc::new(Shim {
         dir: dir.to_owned(),
         intent: startup.intent,
         info,
         master,
         term: Mutex::new(Terminal {
-            core: Core::with_history(cols, rows, history),
+            core,
             snapshot: None,
         }),
         state: Mutex::new(State::default()),
@@ -153,6 +156,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         dropping_replies: AtomicBool::new(false),
         next_gen: AtomicU64::new(0),
         stop_reading: AtomicBool::new(false),
+        mode,
     });
 
     let (read_done_tx, read_done) = mpsc::channel();
@@ -375,6 +379,9 @@ struct Shim {
     dropping_replies: AtomicBool,
     next_gen: AtomicU64,
     stop_reading: AtomicBool,
+    /// The terminal's modes as of the last output published, which input
+    /// is encoded for without waiting for the terminal's lock.
+    mode: AtomicU32,
 }
 
 struct Terminal {
@@ -629,6 +636,9 @@ impl Shim {
     /// locked, so what clients see follows the terminal's order: a client
     /// admitted after an effect never gets it.
     fn publish(&self, term: Option<&Terminal>, read: u64, out: Vec<Output>) {
+        if let Some(term) = term {
+            self.mode.store(term.core.mode().bits(), Ordering::Relaxed);
+        }
         let mut events = Vec::new();
         for output in out {
             match output {
@@ -900,7 +910,7 @@ impl Shim {
             }
             InputEvent::Focus(focused) => self.focus(id, focused),
             event => {
-                let mode = self.term().core.mode();
+                let mode = TermMode::from_bits_truncate(self.mode.load(Ordering::Relaxed));
                 if let Err(refusal) = self.push_input(encode(&event, mode)) {
                     self.reply(id, refusal);
                 }
