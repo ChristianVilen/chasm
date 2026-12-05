@@ -119,22 +119,23 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             Err(e) => Response::Error(e),
         },
         Request::ProjectAdd { path } => {
-            let tools = chasm_catalog::Tools::inherit();
-            // Its own connection: git runs while it is used.
-            let registered = crate::db::open(&shared.paths.data_dir.join(crate::db::DB_FILE))
-                .map_err(|e| e.to_string())
-                .and_then(|db| super::catalog::register(&db, &tools, &path));
-            match registered {
-                Ok((row, worktrees)) => {
-                    let response = Response::ProjectAdded {
-                        project_id: row.id.0.clone(),
-                        name: row.name.clone(),
-                        root: row.root.clone(),
-                        worktrees: worktrees.iter().map(|w| w.path.clone()).collect(),
-                    };
-                    shared.publish(GlobalMsg::Project { row, worktrees });
-                    response
-                }
+            // Through the catalog thread, so its rows and those of other
+            // loads reach the global actor in the order git was read.
+            let (done, loaded) = std::sync::mpsc::channel();
+            shared.load(super::catalog::Load {
+                path,
+                done: Some(done),
+            });
+            let loaded = loaded
+                .recv()
+                .unwrap_or_else(|_| Err("the project catalog has stopped".into()));
+            match loaded {
+                Ok((row, worktrees)) => Response::ProjectAdded {
+                    project_id: row.id.0.clone(),
+                    name: row.name.clone(),
+                    root: row.root.clone(),
+                    worktrees: worktrees.iter().map(|w| w.path.clone()).collect(),
+                },
                 Err(e) => Response::Error(e),
             }
         }

@@ -16,12 +16,16 @@ use rusqlite::{Connection, params};
 
 use super::global::GlobalMsg;
 
+/// What a load came to: the project's row and worktrees, queued for the
+/// global actor.
+pub type Loaded = Result<(ProjectRow, Vec<WorktreeRow>), String>;
+
 /// A path for the catalog thread to load.
 pub struct Load {
     pub path: PathBuf,
     /// Told once the project's rows are queued for the global actor, or
-    /// dropped if the path is in no project.
-    pub done: Option<Sender<()>>,
+    /// why the path's project couldn't be read.
+    pub done: Option<Sender<Loaded>>,
 }
 
 impl Load {
@@ -48,13 +52,18 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
         };
         let tools = Tools::inherit();
         while let Ok(Load { path, done }) = rx.recv() {
-            if let Ok((row, worktrees)) = register(&db, &tools, &path) {
-                if global.send(GlobalMsg::Project { row, worktrees }).is_err() {
+            let loaded = register(&db, &tools, &path);
+            if let Ok((row, worktrees)) = &loaded {
+                let msg = GlobalMsg::Project {
+                    row: row.clone(),
+                    worktrees: worktrees.clone(),
+                };
+                if global.send(msg).is_err() {
                     return;
                 }
-                if let Some(done) = done {
-                    let _ = done.send(());
-                }
+            }
+            if let Some(done) = done {
+                let _ = done.send(loaded);
             }
         }
     });
