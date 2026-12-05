@@ -309,6 +309,11 @@ mod tests {
             palette: None,
             title: None,
             history_start: 0,
+            history_gen: None,
+            modes: None,
+            palette_resets: Vec::new(),
+            default_colors: None,
+            links: Vec::new(),
         }
     }
 

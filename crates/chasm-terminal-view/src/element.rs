@@ -108,7 +108,7 @@ impl Element for TerminalElement {
     ) {
         let view = self.view.read(cx);
         let screen = view.screen();
-        let theme = view.theme();
+        let theme = &view.effective_theme();
         let font_size = view.font().size;
         let g = *g;
         // Cells past the bounds are clipped, so they aren't painted.
@@ -241,7 +241,7 @@ fn cursor(view: &TerminalView, focused: bool) -> Option<PaintedCursor> {
     } else {
         CursorShape::HollowBlock
     };
-    let theme = view.theme();
+    let theme = &view.effective_theme();
     let (fg, bg) = cells
         .get(col)
         .map_or((theme.foreground, theme.background), |cell| {

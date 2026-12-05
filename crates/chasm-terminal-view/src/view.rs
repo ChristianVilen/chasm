@@ -107,6 +107,16 @@ impl TerminalView {
         &self.theme
     }
 
+    /// The theme with the default colours the program changed.
+    pub fn effective_theme(&self) -> TerminalTheme {
+        let colors = self.screen.default_colors;
+        let mut theme = self.theme.clone();
+        theme.foreground = colors.fg.unwrap_or(theme.foreground);
+        theme.background = colors.bg.unwrap_or(theme.background);
+        theme.cursor = colors.cursor.unwrap_or(theme.cursor);
+        theme
+    }
+
     pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.notify();
@@ -135,7 +145,8 @@ impl TerminalView {
         }
         let text_system = window.text_system();
         let font = &self.font;
-        self.grid.sync(&self.screen, &self.theme, |key| {
+        let theme = self.effective_theme();
+        self.grid.sync(&self.screen, &theme, |key| {
             let run = TextRun {
                 len: key.text.len(),
                 font: font.font(key.bold, key.italic),
