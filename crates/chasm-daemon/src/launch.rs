@@ -192,14 +192,24 @@ pub(crate) fn shim_bin() -> Result<PathBuf, String> {
     Ok(bin)
 }
 
-/// Whether a child variable is a credential, kept out of `intent.json`: it
-/// reaches the agent through the shim's own environment, which the agent
-/// inherits, and isn't written to the run's durable history.
+/// Whether a child variable may hold a credential, kept out of
+/// `intent.json`: it reaches the agent through the shim's own environment,
+/// which the agent inherits, and isn't written to the run's durable
+/// history. Proxy URLs may carry a user and password, and extra headers an
+/// authorization.
 pub(crate) fn is_secret(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
-    ["KEY", "TOKEN", "SECRET", "PASSWORD"]
-        .iter()
-        .any(|word| key.contains(word))
+    [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "CREDENTIAL",
+        "PROXY",
+        "HEADER",
+    ]
+    .iter()
+    .any(|word| key.contains(word))
 }
 
 /// Creates `dir` and its missing parents, syncing each parent whose entry
@@ -480,7 +490,14 @@ mod tests {
 
     #[test]
     fn credentials_stay_out_of_the_intent() {
-        for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "github_token"] {
+        for key in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_CUSTOM_HEADERS",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "github_token",
+        ] {
             assert!(is_secret(key), "{key}");
         }
         for key in ["ANTHROPIC_BASE_URL", "HOME", "PATH", "CHASM_RUN_ID"] {
