@@ -38,6 +38,8 @@ pub const CRASH_WINDOW: Duration = Duration::from_secs(10);
 
 /// Opens the socket to chasmd.
 pub trait Connector: Send + 'static {
+    /// A [`io::ErrorKind::WouldBlock`] error means the daemon is starting:
+    /// the attempt is retried without reporting [`Event::ConnectFailed`].
     fn connect(&mut self) -> io::Result<UnixStream>;
 
     /// The user asked to try again ([`Client::retry`]): forget past
@@ -52,10 +54,12 @@ impl<F: FnMut() -> io::Result<UnixStream> + Send + 'static> Connector for F {
 }
 
 /// Connects to a channel's `chasmd.sock`, starting chasmd when nobody
-/// listens and `chasmd.lock` is free. After [`CRASH_LIMIT`] exits within
-/// [`CRASH_WINDOW`] it stops starting chasmd until [`Connector::reset`],
-/// and its connect error names chasmd's log. The runtime directory must be
-/// private to the user, as chasmd checks before it listens.
+/// listens and `chasmd.lock` is free. Once chasmd has exited [`CRASH_LIMIT`]
+/// times within [`CRASH_WINDOW`] it stops starting chasmd until
+/// [`Connector::reset`], and its connect error ends with the tail of
+/// chasmd's log. It still connects to a chasmd started by someone else. The
+/// runtime directory must be private to the user, as chasmd checks before it
+/// listens.
 pub struct ChannelConnector {
     paths: ChannelPaths,
     spawn: bool,
@@ -69,20 +73,62 @@ struct Started {
     /// When they exited, other than for losing the lock, within
     /// [`CRASH_WINDOW`].
     exits: VecDeque<Instant>,
+    /// [`CRASH_LIMIT`] was reached: no more starts until reset.
+    tripped: bool,
 }
 
 impl Started {
-    fn crashes(&mut self) -> usize {
-        let now = Instant::now();
+    /// Whether chasmd may be started: not once [`CRASH_LIMIT`] exits fell
+    /// within [`CRASH_WINDOW`], until [`Self::reset`].
+    fn may_start(&self) -> bool {
+        !self.tripped
+    }
+
+    /// Records an exit at `at`, tripping the cutoff if it is the
+    /// [`CRASH_LIMIT`]th within [`CRASH_WINDOW`].
+    fn exited(&mut self, at: Instant) {
+        self.running = false;
         while self
             .exits
             .front()
-            .is_some_and(|&t| now.duration_since(t) > CRASH_WINDOW)
+            .is_some_and(|&t| at.duration_since(t) > CRASH_WINDOW)
         {
             self.exits.pop_front();
         }
-        self.exits.len()
+        self.exits.push_back(at);
+        self.tripped |= self.exits.len() >= CRASH_LIMIT;
     }
+
+    fn reset(&mut self) {
+        self.exits.clear();
+        self.tripped = false;
+    }
+}
+
+/// Bytes of chasmd's log a crash-loop error quotes.
+const LOG_TAIL: u64 = 2048;
+
+/// The last lines of `path`, up to [`LOG_TAIL`] bytes; empty if unreadable.
+fn log_tail(path: &std::path::Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map_or(0, |m| m.len());
+    let start = len.saturating_sub(LOG_TAIL);
+    let mut bytes = Vec::new();
+    if file.seek(SeekFrom::Start(start)).is_err()
+        || file.take(LOG_TAIL).read_to_end(&mut bytes).is_err()
+    {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    // A cut first line is dropped, unless it is all there is.
+    let text = match text.split_once('\n') {
+        Some((_, rest)) if start > 0 && !rest.trim().is_empty() => rest,
+        _ => &text,
+    };
+    text.trim_end().to_owned()
 }
 
 impl ChannelConnector {
@@ -96,14 +142,19 @@ impl ChannelConnector {
 
     fn ensure_started(&mut self) -> io::Result<()> {
         let mut started = self.started.lock().unwrap_or_else(|e| e.into_inner());
-        let crashes = started.crashes();
-        if crashes >= CRASH_LIMIT {
+        if !started.may_start() {
             let log = self.paths.data_dir.join(daemon::LOG_FILE);
-            return Err(io::Error::other(format!(
-                "chasmd exited {crashes} times within {} s; see {}",
+            let mut message = format!(
+                "chasmd exited {CRASH_LIMIT} times within {} s; see {}",
                 CRASH_WINDOW.as_secs(),
                 log.display()
-            )));
+            );
+            let tail = log_tail(&log);
+            if !tail.is_empty() {
+                message.push('\n');
+                message.push_str(&tail);
+            }
+            return Err(io::Error::other(message));
         }
         if started.running || !daemon::lock_free(&self.paths)? {
             return Ok(());
@@ -121,10 +172,11 @@ impl ChannelConnector {
 fn wait_child(mut child: Child, started: &Mutex<Started>) {
     let status = child.wait();
     let mut started = started.lock().unwrap_or_else(|e| e.into_inner());
-    started.running = false;
     // Losing the race for the lock is no crash.
-    if !status.is_ok_and(|s| s.code() == Some(daemon::ALREADY_RUNNING)) {
-        started.exits.push_back(Instant::now());
+    if status.is_ok_and(|s| s.code() == Some(daemon::ALREADY_RUNNING)) {
+        started.running = false;
+    } else {
+        started.exited(Instant::now());
     }
 }
 
@@ -144,15 +196,18 @@ impl Connector for ChannelConnector {
                     ) =>
             {
                 self.ensure_started()?;
-                Err(e)
+                // chasmd is starting: no failure to report yet.
+                Err(io::Error::new(io::ErrorKind::WouldBlock, e))
             }
             other => other,
         }
     }
 
     fn reset(&mut self) {
-        let mut started = self.started.lock().unwrap_or_else(|e| e.into_inner());
-        started.exits.clear();
+        self.started
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset();
     }
 }
 
@@ -462,6 +517,7 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
             drop(shared);
             connector.reset();
             delay = min;
+            last_error = None;
             shared = inner.lock();
         }
         // Each attempt adds events: wait for the consumer like the socket
@@ -481,6 +537,7 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
                     None => return,
                 }
             }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => false,
             Err(e) => {
                 let error = e.to_string();
                 if last_error.as_ref() != Some(&error) {
@@ -569,5 +626,88 @@ fn write_loop(mut stream: UnixStream, rx: &Receiver<ClientMsg>) {
             let _ = stream.shutdown(Shutdown::Both);
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_limit_latches_until_reset() {
+        let t0 = Instant::now();
+        let mut started = Started::default();
+        for i in 0..CRASH_LIMIT - 1 {
+            started.exited(t0 + Duration::from_secs(i as u64 * 4));
+            assert!(started.may_start());
+        }
+        // The last exit falls inside the first's window; the cutoff holds
+        // however late the next start is considered.
+        started.exited(t0 + CRASH_WINDOW - Duration::from_secs(1));
+        assert!(!started.may_start());
+        started.reset();
+        assert!(started.may_start());
+    }
+
+    #[test]
+    fn exits_spread_out_never_trip() {
+        let t0 = Instant::now();
+        let mut started = Started::default();
+        for i in 0..10u32 {
+            started.exited(t0 + (CRASH_WINDOW / 2 + Duration::from_secs(1)) * i);
+            assert!(started.may_start(), "exit {i}");
+        }
+    }
+
+    #[test]
+    fn a_starting_daemon_is_no_failure() {
+        let mut attempts = 0;
+        let connector = move || {
+            attempts += 1;
+            let kind = if attempts < 3 {
+                io::ErrorKind::WouldBlock
+            } else {
+                io::ErrorKind::ConnectionRefused
+            };
+            Err(io::Error::new(kind, format!("attempt {attempts}")))
+        };
+        let config = Config {
+            channel: "test".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        };
+        let (client, events) = Client::with_backoff(
+            config,
+            connector,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        );
+        let failure = loop {
+            match events.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Event::ConnectFailed(error) => break error,
+                _ => continue,
+            }
+        };
+        assert_eq!(failure, "attempt 3");
+        drop(client);
+    }
+
+    #[test]
+    fn log_tail_keeps_whole_last_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chasmd.log");
+        assert_eq!(log_tail(&path), "");
+        let mut text = String::new();
+        for i in 0..400 {
+            text.push_str(&format!("line {i}\n"));
+        }
+        std::fs::write(&path, &text).unwrap();
+        let tail = log_tail(&path);
+        assert!(tail.len() <= LOG_TAIL as usize);
+        assert!(tail.ends_with("line 399"));
+        assert!(tail.starts_with("line "), "{tail:?}");
+        std::fs::write(&path, "chasmd: boom\n").unwrap();
+        assert_eq!(log_tail(&path), "chasmd: boom");
     }
 }
