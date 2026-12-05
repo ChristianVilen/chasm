@@ -31,8 +31,8 @@ pub struct SessionSummary {
     /// Activity the user hasn't seen.
     #[serde(default)]
     pub unseen: bool,
-    /// What the user set aside the session as, if anything. A snoozed
-    /// session shows no attention: [`Self::attention`] and
+    /// What the user set aside the session as, if anything. A snoozed or
+    /// settled session shows no attention: [`Self::attention`] and
     /// [`Self::effective_attention`] are `None` and it raises no edges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disposition: Option<Disposition>,
@@ -58,6 +58,9 @@ pub enum Disposition {
         until: crate::action::SnoozeUntil,
         since_ms: i64,
     },
+    /// Settled at `since_ms`: out of the Focus list until restored. While
+    /// its run stops, [`SessionSummary::stop`] shows it.
+    Settled { since_ms: i64 },
 }
 
 /// A stop of run `run` asked for at `since_ms`.

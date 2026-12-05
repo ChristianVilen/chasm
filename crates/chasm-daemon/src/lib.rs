@@ -349,6 +349,14 @@ impl Shared {
         }
     }
 
+    /// Whether a resume of `session` is under way.
+    pub(crate) fn resuming(&self, session: &str) -> bool {
+        self.resuming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(session)
+    }
+
     /// Has the [`stop`] worker look at the stops `wake` names.
     pub fn wake_stop(&self, wake: stop::Wake) {
         if let Some(stops) = self.stops.get() {

@@ -16,9 +16,9 @@
 //! snapshots and reconnects carry no edges. The actor wakes when a cause
 //! lapses, so a rate limit clears at its reset time.
 //!
-//! A snoozed session's row shows no attention and raises no edges: what
-//! it showed clears when it is snoozed, and what comes into force while it
-//! is snoozed is known, so waking raises nothing old. The actor ends a
+//! A snoozed or settled session's row shows no attention and raises no
+//! edges: what it showed clears when it is set aside, and what comes into
+//! force meanwhile is known, so waking or restoring raises nothing old. The actor ends a
 //! snooze ([`crate::disposition`]) at its deadline, also one that passed
 //! while chasmd was down, and when a session actor reports an urgent cause
 //! that wasn't open when it began, which is then raised. Facts from a
@@ -1149,17 +1149,21 @@ impl Actor {
         if let Some(at) = entry.lapses_ms {
             self.next_lapse = Some(self.next_lapse.map_or(at, |next| next.min(at)));
         }
-        let snoozed = entry.snooze().is_some();
+        let set_aside = entry.disposition.set_aside();
         let summary = SessionSummary {
             id,
             cwd: entry.cwd.clone(),
             project,
             title: None,
             status: entry.facts.status.clone(),
-            attention: entry.facts.attention.clone().filter(|_| !snoozed),
-            effective_attention: entry.facts.effective_at(now).filter(|_| !snoozed).cloned(),
+            attention: entry.facts.attention.clone().filter(|_| !set_aside),
+            effective_attention: entry
+                .facts
+                .effective_at(now)
+                .filter(|_| !set_aside)
+                .cloned(),
             unseen: entry.facts.unseen,
-            disposition: entry.snooze().map(disposition::Snooze::disposition),
+            disposition: entry.disposition.disposition(),
             stop: entry.stop.clone(),
             draft_preview: entry.facts.draft_preview.clone(),
             queued: entry.facts.queued,
@@ -1183,9 +1187,10 @@ impl Actor {
         let live = self.live(id);
         let entry = self.sessions.get_mut(&id).expect("tracked");
         let in_force: Vec<&EffectiveAttention> = entry.facts.in_force_at(now).collect();
-        // A snoozed session shows none: they clear when it is snoozed, and
-        // are known, so none is raised when it wakes.
-        let next = if entry.snooze().is_some() {
+        // A snoozed or settled session shows none: they clear when it is
+        // set aside, and are known, so none is raised when it wakes or is
+        // restored.
+        let next = if entry.disposition.set_aside() {
             Vec::new()
         } else {
             in_force.clone()
@@ -1240,19 +1245,29 @@ impl Actor {
             .flatten()
     }
 
-    /// Reads session `id`'s disposition again, after an action, and
-    /// publishes its row. The facts it has are as new as those the action
-    /// decided on, so a cause in them the snooze's baseline lacks is new.
+    /// Reads session `id`'s disposition and stop again, after an action,
+    /// and publishes its row. The facts it has are as new as those the
+    /// action decided on, so a cause in them the snooze's baseline lacks
+    /// is new.
     fn reload_disposition(&mut self, id: SessionId) {
-        let Some(entry) = self.sessions.get_mut(&id) else {
+        if !self.sessions.contains_key(&id) {
             return;
-        };
-        match disposition::read(&self.setup.db, &id.to_string()) {
-            Ok(d) => entry.disposition = d,
-            Err(e) => return eprintln!("chasmd: cannot read session {id}'s disposition: {e}"),
         }
-        entry.retry_ms = None;
-        entry.fresh |= entry.snooze().is_some();
+        let session = id.to_string();
+        // Unread, the row keeps what it shows.
+        let stop = crate::stop::pending(&self.setup.db, &session)
+            .inspect_err(|e| eprintln!("chasmd: cannot read session {id}'s stop: {e}"));
+        let read = disposition::read(&self.setup.db, &session)
+            .inspect_err(|e| eprintln!("chasmd: cannot read session {id}'s disposition: {e}"));
+        let entry = self.sessions.get_mut(&id).expect("tracked");
+        if let Ok(stop) = stop {
+            entry.stop = stop;
+        }
+        if let Ok(d) = read {
+            entry.disposition = d;
+            entry.retry_ms = None;
+            entry.fresh |= entry.snooze().is_some();
+        }
         self.publish_session(id);
     }
 
@@ -1289,7 +1304,7 @@ impl Actor {
             .and_then(|woke| match woke {
                 Some(generation) => Ok(disposition::Stored {
                     generation,
-                    snooze: None,
+                    ..disposition::Stored::default()
                 }),
                 // An action changed it first; its Ack reads it again.
                 None => disposition::read(&self.setup.db, &session),

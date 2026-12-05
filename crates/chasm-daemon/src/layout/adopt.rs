@@ -123,7 +123,9 @@ fn candidates(
     let mut stmt = tx.prepare(
         "SELECT session_id, cwd, created_at, current_run IS NULL OR NOT EXISTS \
          (SELECT 1 FROM runs r WHERE r.session_id = s.session_id AND r.run_id = s.current_run) \
-         FROM sessions s WHERE created_at < ?1",
+         FROM sessions s WHERE created_at < ?1 AND NOT EXISTS \
+         (SELECT 1 FROM dispositions d WHERE d.session_id = s.session_id \
+          AND d.kind = 'settled')",
     )?;
     let rows = stmt.query_map([since], |r| {
         Ok((

@@ -31,9 +31,20 @@
 //! [`crate::layout`]: the runs one reserves are started, and the runs of
 //! the terminals one closes ended, after its commit, before its `Ack`.
 //!
-//! Snooze actions change the session's [`crate::disposition`]; the global
-//! actor reads it again when their `Ack` reaches it, behind the facts the
-//! session actor sends first.
+//! Snooze and settle actions change the session's [`crate::disposition`];
+//! the global actor reads it again, with the session's stop, when their
+//! `Ack` reaches it, behind the facts the session actor sends first.
+//!
+//! `Settle` is decided on the session actor's view of the session and the
+//! prompts stored: it is refused while a turn runs, a request is open, a
+//! prompt is queued, one is on its way to the run or written and its turn
+//! not started, or a resume of the session is under way. In its transaction the session is settled, its pane
+//! removed ([`crate::layout::unbind_agent`]) and a stop of its current run
+//! recorded ([`crate::stop`]), which the worker acts on after the commit.
+//! A settled session takes no prompt, snooze or pane, and no run of it
+//! starts, until a `Restore` or `UndoSettle`, which wait for the stop to
+//! complete and change nothing but its disposition. No session takes a
+//! prompt while a run of it is being stopped.
 
 use std::fs;
 use std::path::Path;
@@ -47,8 +58,8 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
-    ActResult, Action, AttentionRank, Created, Draft, DraftRev, QuestionAnswer, QueuedPrompt,
-    Rejection, SendMode, ServerMsg, SnoozeUntil, WorktreeRef,
+    ActResult, Action, AttentionRank, BusyReason, Created, Draft, DraftRev, QuestionAnswer,
+    QueuedPrompt, Rejection, SendMode, ServerMsg, SnoozeUntil, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -61,7 +72,7 @@ use crate::outbox::{self, EnqueueError, IntentId};
 use crate::publish::SessionFacts;
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
-use crate::{Shared, State, disposition, now_ms, seal, terminal};
+use crate::{Shared, State, disposition, now_ms, seal, stop, terminal};
 
 /// A session's durable state beside its evidence.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -258,7 +269,10 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::Discard { session, .. }
         | Action::Snooze { session, .. }
         | Action::Wake { session }
-        | Action::UndoSnooze { session, .. } => Some(*session),
+        | Action::UndoSnooze { session, .. }
+        | Action::Settle { session }
+        | Action::UndoSettle { session, .. }
+        | Action::Restore { session } => Some(*session),
         Action::NewSession { .. }
         | Action::CreateWorktree { .. }
         | Action::SetUiState { .. }
@@ -287,6 +301,8 @@ fn needs_live(action: &Action) -> bool {
             | Action::Layout(_)
             | Action::Wake { .. }
             | Action::UndoSnooze { .. }
+            | Action::UndoSettle { .. }
+            | Action::Restore { .. }
     )
 }
 
@@ -343,6 +359,8 @@ struct Effects {
     queued: bool,
     /// Terminal runs to start or end.
     terminals: Vec<terminal::Effect>,
+    /// A run whose stop was recorded and hasn't completed.
+    stop: Option<(String, String)>,
 }
 
 /// Decides and commits `action`.
@@ -404,6 +422,9 @@ struct Prepared {
     fresh: Option<Result<crate::layout::Fresh, Rejection>>,
     /// Where a `ReopenTerminal` starts its run.
     reopen: Option<terminal::Reopen>,
+    /// A `Settle`'s session is being resumed, as seen under the database
+    /// lock: a resume that starts later sees it settled.
+    resuming: bool,
 }
 
 impl Prepared {
@@ -498,6 +519,10 @@ fn execute_with(
         Err(e) => return (internal(e), fx),
     }
     let st = shared.state();
+    let mut prepared = prepared;
+    if let Action::Settle { session } = action {
+        prepared.resuming = shared.resuming(&session.to_string());
+    }
     let result = if !st.global_blockers().is_empty() {
         Ok(rejected(Rejection::NotReady {}))
     } else if !known {
@@ -533,7 +558,7 @@ fn execute_with(
     let retryable = matches!(
         result,
         ActResult::Rejected {
-            reason: Rejection::NotReady {} | Rejection::Internal { .. }
+            reason: Rejection::NotReady {} | Rejection::StopPending {} | Rejection::Internal { .. }
         }
     );
     if retryable {
@@ -635,7 +660,8 @@ pub(crate) enum Writable {
 }
 
 /// Whether `run` of `session` takes a write now: it is the session's
-/// current run, with no end recorded, attached and not blocked.
+/// current run, with no end recorded and no stop asked for, attached and
+/// not blocked.
 pub(crate) fn writable(
     tx: &Connection,
     st: &State,
@@ -650,8 +676,13 @@ pub(crate) fn writable(
         )
         .optional()?
         .flatten();
+    let seq = run;
     let run = run.to_string();
-    if current.as_deref() != Some(run.as_str()) || seal::ended(tx, session, &run)?.is_some() {
+    // A run the user asked to stop takes nothing more.
+    if current.as_deref() != Some(run.as_str())
+        || seal::ended(tx, session, &run)?.is_some()
+        || stop::is_stopped(tx, session, seq)?
+    {
         return Ok(Writable::Gone);
     }
     let key = (session.to_owned(), run.clone());
@@ -689,6 +720,7 @@ fn decide(
         allocated,
         fresh,
         reopen,
+        resuming,
     } = prepared;
     let target = target.as_ref();
     let default_live = LiveState::default();
@@ -755,6 +787,9 @@ fn decide(
             mode,
             consumes_draft_rev,
         } => {
+            if let Some(reason) = fenced(tx, &session.to_string())? {
+                return Ok(rejected(reason));
+            }
             if unsupported(live) {
                 return Ok(rejected(Rejection::UnsupportedRequest {}));
             }
@@ -872,6 +907,11 @@ fn decide(
             if retired.is_some() || !matches!(status.as_str(), "uncertain" | "failed" | "unsent") {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
+            if matches!(action, Action::Resend { .. })
+                && let Some(reason) = fenced(tx, &session)?
+            {
+                return Ok(rejected(reason));
+            }
             tx.execute(
                 "UPDATE outbox SET retired_by = ?1 WHERE intent_id = ?2",
                 params![action_id.to_string(), intent_id],
@@ -883,6 +923,9 @@ fn decide(
             done()
         }
         Action::Snooze { session, until } => {
+            if disposition::is_settled(tx, &session.to_string())? {
+                return Ok(rejected(Rejection::Settled {}));
+            }
             if matches!(until, SnoozeUntil::Deadline { at_ms } if *at_ms <= now) {
                 return Ok(rejected(Rejection::Expired {}));
             }
@@ -909,7 +952,127 @@ fn decide(
             }
             done()
         }
+        Action::Settle { session } => settle(tx, st, action_id, *session, live, resuming, now, fx)?,
+        Action::UndoSettle { session, settle } => {
+            let session = session.to_string();
+            if receipt_exists(tx, *settle)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            // A later settle's stop doesn't make a stale undo wait.
+            if !disposition::settled_by(tx, &session, *settle)? {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            restore(tx, &session)?
+        }
+        Action::Restore { session } => {
+            let session = session.to_string();
+            if !disposition::is_settled(tx, &session)? {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            restore(tx, &session)?
+        }
     })
+}
+
+/// Settles `session`, if nothing it does could race its stop: see the
+/// module documentation.
+#[allow(clippy::too_many_arguments)]
+fn settle(
+    tx: &Connection,
+    st: &State,
+    action_id: ActionId,
+    id: SessionId,
+    live: &LiveState,
+    resuming: bool,
+    now: i64,
+    fx: &mut Effects,
+) -> rusqlite::Result<ActResult> {
+    let session = id.to_string();
+    if disposition::is_settled(tx, &session)? {
+        return Ok(rejected(Rejection::Settled {}));
+    }
+    let busy = |reason| Ok(rejected(Rejection::Busy { reason }));
+    let current = session_row(tx, &session)?.and_then(|(_, run)| run);
+    let running = match &current {
+        Some(run) if seal::ended(tx, &session, run)?.is_none() => Some(run.as_str()),
+        _ => None,
+    };
+    if let Some(run) = running {
+        let seq = crate::source::parse_run(run)
+            .ok_or_else(|| rusqlite::Error::InvalidColumnName(format!("current_run {run:?}")))?;
+        // A run shows in the evidence from its first line on.
+        let seen = match live.run {
+            RunState::Running { run } => run == seq,
+            RunState::NotStarted {} => true,
+            RunState::Ended { run, .. } => run < seq,
+        };
+        // Starting, unattached or blocked, its evidence may be behind. A
+        // run already being stopped takes no write, attached or not.
+        let attached = stop::is_stopped(tx, &session, seq)?
+            || matches!(writable(tx, st, &session, seq)?, Writable::Yes(_));
+        if !seen || !attached {
+            return Ok(rejected(Rejection::RunUnavailable {}));
+        }
+        if !live.open_requests.is_empty() {
+            return busy(BusyReason::Request {});
+        }
+        if matches!(live.turn, TurnState::Running { .. }) {
+            return busy(BusyReason::Turn {});
+        }
+        let on_its_way: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
+             AND status = 'pending' AND kind IN ('user', 'raw'))",
+            [&session, run],
+            |r| r.get(0),
+        )?;
+        if on_its_way || crate::scheduler::in_flight(tx, &session, run, live)? {
+            return busy(BusyReason::Prompt {});
+        }
+    } else if resuming {
+        // Its next run is being started.
+        return Ok(rejected(Rejection::RunUnavailable {}));
+    }
+    let queued: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
+        [&session],
+        |r| r.get(0),
+    )?;
+    if queued {
+        return busy(BusyReason::Prompt {});
+    }
+    disposition::settle(tx, &session, action_id, now)?;
+    crate::layout::unbind_agent(tx, id)?;
+    if let Some(run) = running {
+        match stop::request(tx, &session, run, now) {
+            Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
+                fx.stop = Some((session, run.to_owned()));
+            }
+            Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {}
+            Err(e) => return Ok(internal(e)),
+        }
+    }
+    Ok(done())
+}
+
+/// Why `session` takes no prompt now, if it doesn't: it is settled, or a
+/// run of it is being stopped, which a prompt would only wait behind.
+fn fenced(tx: &Connection, session: &str) -> rusqlite::Result<Option<Rejection>> {
+    Ok(if disposition::is_settled(tx, session)? {
+        Some(Rejection::Settled {})
+    } else if stop::pending(tx, session)?.is_some() {
+        Some(Rejection::StopPending {})
+    } else {
+        None
+    })
+}
+
+/// Restores settled `session` once its stop has completed.
+fn restore(tx: &Connection, session: &str) -> rusqlite::Result<ActResult> {
+    if stop::pending(tx, session)?.is_some() {
+        return Ok(rejected(Rejection::StopPending {}));
+    }
+    disposition::restore(tx, session)?;
+    Ok(done())
 }
 
 fn receipt_exists(tx: &Connection, action_id: ActionId) -> rusqlite::Result<Option<()>> {
@@ -1119,6 +1282,12 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         shared.engine().control_changed(session);
         crate::live::kick(shared, &(session.clone(), run.clone()));
     }
+    // The row shows the stop with the disposition, once the `Ack` reaches
+    // the global actor.
+    if let Some((session, run)) = fx.stop {
+        shared.engine().control_changed(&session);
+        shared.wake_stop(stop::Wake::Run((session, run)));
+    }
     let session = target(action).map(|s| s.to_string());
     if fx.queued
         && let Some(session) = &session
@@ -1152,6 +1321,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::CloseTerminal { .. }
             | Action::NewSession { .. }
             | Action::CreateShell { .. }
+            | Action::Settle { .. }
     ) {
         shared.publish(GlobalMsg::Workspace);
     }
@@ -1168,7 +1338,10 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         disposition: match action {
             Action::Snooze { session, .. }
             | Action::Wake { session }
-            | Action::UndoSnooze { session, .. } => Some(*session),
+            | Action::UndoSnooze { session, .. }
+            | Action::Settle { session }
+            | Action::UndoSettle { session, .. }
+            | Action::Restore { session } => Some(*session),
             _ => None,
         },
     };

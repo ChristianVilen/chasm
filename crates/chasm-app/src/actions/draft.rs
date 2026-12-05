@@ -461,6 +461,13 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::RunNotEnded {} => "it is still running".into(),
         Rejection::CwdGone { path, .. } => format!("{path} no longer exists"),
         Rejection::WorktreeFailed(f) => f.message.clone(),
+        Rejection::Settled {} => "the session is settled; restore it first".into(),
+        Rejection::Busy { reason } => match reason {
+            chasm_protocol::BusyReason::Turn {} => "a turn is running".into(),
+            chasm_protocol::BusyReason::Request {} => "a request is waiting for you".into(),
+            chasm_protocol::BusyReason::Prompt {} => "a prompt is on its way".into(),
+        },
+        Rejection::StopPending {} => "its run is still stopping".into(),
         Rejection::Internal { message } => message.clone(),
     }
 }

@@ -351,7 +351,7 @@ fn snoozes_hold_their_baseline_and_deadlines_across_a_restart() {
             until: SnoozeUntil::Deadline { at_ms: hour },
             since_ms: match rows[1].disposition {
                 Some(Disposition::Snoozed { since_ms, .. }) => since_ms,
-                None => 0,
+                _ => 0,
             },
         })
     );

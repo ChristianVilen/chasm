@@ -148,6 +148,26 @@ pub enum Action {
         session: SessionId,
         snooze: ActionId,
     },
+    /// Archives the session: removes its pane, if one shows it, leaving the
+    /// rest of its tab as it is, and stops its run and the tasks it
+    /// started. It leaves the Focus list, its attention and counts, and
+    /// takes no prompts, until it is restored; its transcript, draft and
+    /// seen mark stay. Rejected as `Busy` while a turn runs, a request is
+    /// open or a prompt is queued or on its way, and as `Settled` if it is
+    /// settled already.
+    Settle { session: SessionId },
+    /// Restores the session the `Settle` action `settle` settled, if it is
+    /// still settled by it: rejected as `AlreadyResolved` once a restore or
+    /// a later settle ended it. Otherwise as [`Self::Restore`].
+    UndoSettle {
+        session: SessionId,
+        settle: ActionId,
+    },
+    /// Restores a settled session, in no pane, once its run has stopped:
+    /// until then rejected as `StopPending`. Nothing is started or sent
+    /// again; its draft is as it was. Rejected as `AlreadyResolved` for a
+    /// session that isn't settled.
+    Restore { session: SessionId },
 }
 
 /// When a snooze ends by itself.
@@ -225,8 +245,8 @@ pub enum Rejection {
     PayloadMismatch {},
     /// The target doesn't exist.
     NotFound {},
-    /// The request was answered, or the snooze an undo names already
-    /// ended.
+    /// The request was answered, the snooze or settle an undo names
+    /// already ended, or the session a restore names isn't settled.
     AlreadyResolved {},
     /// The request's run ended, or a snooze's deadline already passed.
     Expired {},
@@ -271,9 +291,32 @@ pub enum Rejection {
         worktree: String,
     },
     WorktreeFailed(WorktreeFailure),
+    /// The session is settled: it takes no prompts, snooze or pane until
+    /// it is restored.
+    Settled {},
+    /// The session can't be settled now: `reason` is what it is busy with.
+    Busy {
+        reason: BusyReason,
+    },
+    /// A run of the session is being stopped: a restore waits for it, and
+    /// a prompt would only wait behind it. Not stored as the action's
+    /// receipt: retry the same action once the session's row shows no
+    /// stop.
+    StopPending {},
     Internal {
         message: String,
     },
+}
+
+/// What keeps a session from being settled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BusyReason {
+    /// A turn is running.
+    Turn {},
+    /// A request waits for the user.
+    Request {},
+    /// A prompt is queued, or written and its turn not started yet.
+    Prompt {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

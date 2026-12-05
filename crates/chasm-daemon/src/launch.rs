@@ -413,6 +413,10 @@ pub(crate) fn launch_run(
         let mut db = shared.db();
         gate()?;
         let tx = db.transaction().map_err(|e| e.to_string())?;
+        // Settling it commits first, or sees the run starting and waits.
+        if crate::disposition::is_settled(&tx, session).map_err(|e| e.to_string())? {
+            return Err(format!("session {session} is settled"));
+        }
         record(&tx)?;
         tx.commit()
             .map_err(|e| format!("cannot record run {run}: {e}"))?;

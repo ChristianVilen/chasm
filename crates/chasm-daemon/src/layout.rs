@@ -27,6 +27,9 @@
 //! the Index lists it with no project. What chasmd made before layouts gets
 //! its tabs once ([`adopt`]).
 //!
+//! A settled session can't be placed; settling it removes its pane
+//! ([`unbind_agent`]).
+//!
 //! Closing a pane or tab closes the terminals it showed, in the same
 //! transaction, and leaves their runs to end once it commits; a session it
 //! showed keeps running, with its draft, in no pane. `CloseTerminal`
@@ -849,9 +852,32 @@ pub(crate) fn shows(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<b
 
 /// Removes the pane showing `terminal`, if one does.
 pub(crate) fn unbind(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<()> {
-    let Some((layout, window, pane)) = pane_of(tx, terminal)? else {
-        return Ok(());
-    };
+    match pane_of(tx, terminal)? {
+        Some((layout, window, pane)) => remove_pane(tx, &layout, window, pane),
+        None => Ok(()),
+    }
+}
+
+/// Removes the pane showing agent session `session`, wherever it is, if
+/// one does: its tab keeps its other panes, and goes if that was its last.
+pub(crate) fn unbind_agent(tx: &Connection, session: SessionId) -> rusqlite::Result<()> {
+    let binding = Binding::Agent { session };
+    match layouts(tx)?
+        .into_iter()
+        .find_map(|l| l.find(&binding).map(|at| (l, at)))
+    {
+        Some((layout, (window, pane))) => remove_pane(tx, &layout, window, pane),
+        None => Ok(()),
+    }
+}
+
+/// Removes `pane` of `window` from `layout`, as stored now.
+fn remove_pane(
+    tx: &Connection,
+    layout: &WorktreeLayout,
+    window: WindowId,
+    pane: PaneId,
+) -> rusqlite::Result<()> {
     let target = LayoutTarget {
         worktree: layout.worktree.clone(),
         base_rev: Some(layout.rev),
@@ -864,7 +890,8 @@ pub(crate) fn unbind(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<
     match result {
         ActResult::Done { .. } => Ok(()),
         ActResult::Rejected { reason } => Err(bad_column(format!(
-            "cannot remove the pane of {terminal}: {reason:?}"
+            "cannot remove pane {pane} of {}: {reason:?}",
+            layout.worktree.path
         ))),
     }
 }
@@ -1091,6 +1118,9 @@ fn placeable(
                 .optional()?;
             if known.is_none() {
                 return Ok(Err(Rejection::NotFound {}));
+            }
+            if crate::disposition::is_settled(tx, &session.to_string())? {
+                return Ok(Err(Rejection::Settled {}));
             }
             if owner != Some(worktree) {
                 return Ok(Err(Rejection::NotPlaceable {}));

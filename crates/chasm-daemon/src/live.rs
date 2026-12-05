@@ -299,6 +299,16 @@ pub(crate) fn send_raw(
         {
             return Err(format!("run {run} of session {session} has ended"));
         }
+        let stopped = match crate::source::parse_run(&run) {
+            Some(seq) => crate::stop::is_stopped(&db, session, seq).map_err(|e| e.to_string())?,
+            None => false,
+        };
+        if stopped {
+            return Err(format!("run {run} of session {session} is being stopped"));
+        }
+        if crate::disposition::is_settled(&db, session).map_err(|e| e.to_string())? {
+            return Err(format!("session {session} is settled"));
+        }
         outbox::enqueue(&db, &intent_id, session, &run, "raw", &payload, now_ms()).map_err(
             |e| match e {
                 EnqueueError::Conflict(_) => format!("{e}: pick another nonce"),

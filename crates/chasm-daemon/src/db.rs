@@ -27,6 +27,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0014_terminal_commands.sql"),
     include_str!("../migrations/0015_dispositions.sql"),
     include_str!("../migrations/0016_stop_intents.sql"),
+    include_str!("../migrations/0017_settled.sql"),
 ];
 
 #[derive(Debug)]

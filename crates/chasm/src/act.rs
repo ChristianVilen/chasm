@@ -153,6 +153,18 @@ enum Command {
         /// The snooze's action ID
         snooze: ActionId,
     },
+    /// Archive a session: close its pane and stop its run, keeping its
+    /// transcript and draft
+    Settle { session: SessionId },
+    /// Restore the session a settle action settled, if nothing ended it
+    /// since
+    UndoSettle {
+        session: SessionId,
+        /// The settle's action ID
+        settle: ActionId,
+    },
+    /// Restore a settled session, in no pane, once its run has stopped
+    Restore { session: SessionId },
 }
 
 #[derive(Args)]
@@ -325,6 +337,9 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::Wake { session } => Action::Wake { session },
         Command::UndoSnooze { session, snooze } => Action::UndoSnooze { session, snooze },
+        Command::Settle { session } => Action::Settle { session },
+        Command::UndoSettle { session, settle } => Action::UndoSettle { session, settle },
+        Command::Restore { session } => Action::Restore { session },
         Command::NewWorktree {
             project,
             name,

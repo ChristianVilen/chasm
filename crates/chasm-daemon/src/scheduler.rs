@@ -125,7 +125,7 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
 /// Whether the latest prompt written to `run` while no turn ran hasn't
 /// started a turn yet: it went out, or is going out, and the session's
 /// latest turn is still the one it waited behind.
-fn in_flight(
+pub(crate) fn in_flight(
     db: &Connection,
     session: &str,
     run: &str,

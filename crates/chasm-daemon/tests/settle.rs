@@ -1,0 +1,438 @@
+//! Settling a real fake-claude agent that shares its tab with a shell: the
+//! refusals while it is busy, its pane removed and the shell's kept, its
+//! run and background task stopped across a chasmd restart, and its restore
+//! by ID with its draft, in no pane and with nothing started.
+
+mod support;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use chasm_claude_rpc::scenario;
+use chasm_client::{TopicHandle, View};
+use chasm_daemon::ctl::{Request as Ctl, Response, RunState};
+use chasm_daemon::terminal::SHELL_BIN_ENV;
+use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TerminalId};
+use chasm_protocol::layout::{
+    Axis, Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placed, Placement, Side,
+    WorktreeLayout,
+};
+use chasm_protocol::{
+    ActResult, Action, BusyReason, ClientKind, Created, Disposition, DraftRev, ProjectId,
+    Rejection, SendMode, SessionSummary, Topic, WorktreeRef,
+};
+use chasm_run::session_dir::{self, CHILD, ChildInfo};
+use support::app::App;
+use support::live::Live;
+use support::{alive, wait_until};
+
+const INIT: &str =
+    r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
+const INIT_OK: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[]}}}"#;
+const SYSTEM: &str = r#"{"type":"system","subtype":"init","cwd":"/tmp/project","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","tools":["Bash"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}"#;
+const USER: &str = r#"{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-000000000001","message":{"role":"user","content":"one"}}"#;
+const ECHO: &str = r#"{"type":"user","message":{"role":"user","content":"one"},"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-000000000001","isReplay":true}"#;
+const TOOL_USE: &str = r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_a1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_a1","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"msg_a1-u"}"#;
+const REQUEST: &str = r#"{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_a1"}}"#;
+const ALLOW: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"perm-1","response":{"behavior":"allow","updatedInput":{"command":"ls"}}}}"#;
+const SUCCESS: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","terminal_reason":"completed","num_turns":1,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"}"#;
+
+/// An approval; once allowed, the turn runs until `go` exists, then
+/// completes.
+fn script(go: &Path) -> String {
+    [
+        format!(">>> {INIT}"),
+        INIT_OK.to_owned(),
+        format!(">>> {USER}"),
+        SYSTEM.to_owned(),
+        ECHO.to_owned(),
+        TOOL_USE.to_owned(),
+        REQUEST.to_owned(),
+        format!(">>> {ALLOW}"),
+        ALLOW.to_owned(),
+        format!("### await {}", go.display()),
+        SUCCESS.to_owned(),
+        "### hang".to_owned(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A chasmd whose shells are `/bin/sh` and whose agents ignore SIGTERM and
+/// start a background task that ignores it too, writing their pids to
+/// `<run token>.pids` in the fake directory.
+fn live(go: &Path) -> Live {
+    let live = Live::with_vars(&[&script(go)], &[(SHELL_BIN_ENV, "/bin/sh")]);
+    let fake = live.fake.path().display();
+    fs::write(
+        &live.claude,
+        format!(
+            "#!/bin/sh\n\
+             trap '' TERM\n\
+             sleep 600 &\n\
+             echo $! >> '{fake}/'\"$CHASM_RUN_ID\".pids\n\
+             FAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
+            scenario::fake_claude().display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&live.claude, fs::Permissions::from_mode(0o755)).unwrap();
+    live
+}
+
+/// The run's agent and its background task, once both have started.
+fn processes(live: &Live, session: &str, run: &str) -> Vec<i32> {
+    let dir = live.dir(session, run);
+    let mut pids = Vec::new();
+    wait_until("the agent and its task to start", || {
+        let Ok(Some(child)) = session_dir::read_json::<ChildInfo>(&dir, CHILD) else {
+            return false;
+        };
+        let file = live.fake.path().join(format!("{}.pids", child.run_token));
+        let tasks: Vec<i32> = fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect();
+        pids = [child.pid].into_iter().chain(tasks).collect();
+        pids.len() == 2
+    });
+    pids
+}
+
+fn connect(live: &Live) -> (App, TopicHandle, TopicHandle) {
+    let mut app = App::with_kind(live, ClientKind::Ctl);
+    let index = app.subscribe(Topic::Index {});
+    let workspace = app.subscribe(Topic::Workspace {});
+    app.wait("the snapshots", |app| {
+        [index, workspace].iter().all(|h| {
+            app.store
+                .get(*h)
+                .is_some_and(|t| t.is_current() && !matches!(t.view, View::Empty))
+        })
+    });
+    (app, index, workspace)
+}
+
+fn layout(app: &App, handle: TopicHandle, worktree: &WorktreeRef) -> WorktreeLayout {
+    match &app.store.get(handle).unwrap().view {
+        View::Workspace(w) => w.layouts.get(worktree).cloned().expect("the layout"),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn rejection(result: ActResult) -> Rejection {
+    match result {
+        ActResult::Rejected { reason } => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn done(result: ActResult) {
+    assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+}
+
+fn row(app: &mut App, handle: TopicHandle, session: SessionId, what: &str) -> SessionSummary {
+    app.summary(handle, session)
+        .unwrap_or_else(|| panic!("{what}: no row"))
+}
+
+fn draft(live: &Live, session: &str) -> (i64, String) {
+    live.env
+        .db()
+        .query_row(
+            "SELECT rev, text FROM drafts WHERE session_id = ?1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+fn current_run(live: &Live, session: &str) -> String {
+    live.env
+        .db()
+        .query_row(
+            "SELECT current_run FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn terminal_attached(live: &Live, terminal: TerminalId) -> Option<i32> {
+    let terminal = terminal.to_string();
+    live.env
+        .status()?
+        .runs
+        .into_iter()
+        .find_map(|r| match r.state {
+            RunState::Attached { child_pid } if r.session_id == terminal => Some(child_pid),
+            _ => None,
+        })
+}
+
+#[test]
+fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    let mut live = live(&go);
+    let root = fs::canonicalize(live.env.home.path()).unwrap().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+    git(
+        &root,
+        &[&commit[..], &["--allow-empty", "-m", "init"]].concat(),
+    );
+    let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+        Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
+        other => panic!("{other:?}"),
+    };
+    let worktree = WorktreeRef {
+        project,
+        path: root.to_str().unwrap().into(),
+    };
+    let (session, run) = match live.ctl(Ctl::SessionNew { cwd: root.clone() }) {
+        Response::SessionStarted {
+            session_id, run_id, ..
+        } => (session_id, run_id),
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let id: SessionId = session.parse().unwrap();
+    let pids = processes(&live, &session, &run);
+    let (mut app, index, workspace) = connect(&live);
+
+    // The agent's tab gets a shell beside it.
+    let agent = Binding::Agent { session: id };
+    let l = layout(&app, workspace, &worktree);
+    let (window, agent_pane) = l.find(&agent).expect("the agent's tab");
+    let Created::Placed {
+        pane: shell_pane,
+        resource: Placed::Terminal {
+            terminal: shell, ..
+        },
+        ..
+    } = (match app.act(Action::Layout(L::Place {
+        target: LayoutTarget {
+            worktree: worktree.clone(),
+            base_rev: Some(l.rev),
+        },
+        resource: PlaceResource::Shell { cwd: None },
+        at: Placement::Split {
+            window,
+            pane: agent_pane,
+            axis: Axis::LeftRight,
+            side: Side::After,
+        },
+    })) {
+        ActResult::Done {
+            created: Some(created),
+            ..
+        } => created,
+        other => panic!("{other:?}"),
+    })
+    else {
+        panic!()
+    };
+    let mut shell_pid = None;
+    wait_until("the shell to attach", || {
+        shell_pid = terminal_attached(&live, shell);
+        shell_pid.is_some()
+    });
+    let shell_pid = shell_pid.unwrap();
+
+    // Not while a request is open, nor while its turn runs.
+    let settle = |s| Action::Settle { session: s };
+    live.sent(&session, INIT);
+    live.sent(&session, USER);
+    app.wait("the approval", |app| {
+        app.summary(index, id)
+            .is_some_and(|s| s.open_request.is_some())
+    });
+    assert_eq!(
+        rejection(app.act(settle(id))),
+        Rejection::Busy {
+            reason: BusyReason::Request {}
+        }
+    );
+    done(app.act(Action::Approve {
+        session: id,
+        request: RequestId {
+            run: RunSeq(run.parse().unwrap()),
+            provider: "perm-1".into(),
+        },
+    }));
+    app.wait("the approval answered", |app| {
+        app.summary(index, id)
+            .is_some_and(|s| s.open_request.is_none())
+    });
+    assert_eq!(
+        rejection(app.act(settle(id))),
+        Rejection::Busy {
+            reason: BusyReason::Turn {}
+        }
+    );
+    fs::write(&go, "").unwrap();
+    app.wait("the turn to complete", |app| {
+        app.summary(index, id)
+            .is_some_and(|s| s.status == chasm_protocol::SessionStatus::Idle {})
+    });
+
+    // A saved draft doesn't keep it from settling.
+    let set_draft = chasm_client::new_action_id();
+    done(app.act_as(
+        set_draft,
+        Action::SetDraft {
+            session: id,
+            text: "keep me".into(),
+            base_rev: DraftRev(0),
+        },
+    ));
+    let settle_id = chasm_client::new_action_id();
+    let settled = app.act_as(settle_id, settle(id));
+    done(settled.clone());
+    // Before its Ack: its pane gone, the shell's kept, and its row settled
+    // and stopping, with no attention.
+    let l = layout(&app, workspace, &worktree);
+    assert_eq!(l.find(&agent), None);
+    assert_eq!(
+        l.find(&Binding::Terminal { terminal: shell }),
+        Some((window, shell_pane))
+    );
+    let shown = row(&mut app, index, id, "settled");
+    assert!(
+        matches!(shown.disposition, Some(Disposition::Settled { .. })),
+        "{shown:?}"
+    );
+    assert!(shown.stop.is_some(), "{shown:?}");
+    assert!(shown.attention.is_none() && shown.effective_attention.is_none());
+    // The same action is the same settle; another is refused, and so are
+    // prompts, snoozes, panes and an early restore.
+    assert_eq!(app.act_as(settle_id, settle(id)), settled);
+    assert_eq!(rejection(app.act(settle(id))), Rejection::Settled {});
+    assert_eq!(
+        rejection(app.act(Action::Send {
+            session: id,
+            text: "more".into(),
+            mode: SendMode::Queue,
+            consumes_draft_rev: None,
+        })),
+        Rejection::Settled {}
+    );
+    assert_eq!(
+        rejection(app.act(Action::Layout(L::OpenAgent {
+            target: LayoutTarget {
+                worktree: worktree.clone(),
+                base_rev: Some(l.rev),
+            },
+            session: id,
+        }))),
+        Rejection::Settled {}
+    );
+    let restore_id = chasm_client::new_action_id();
+    let restore = Action::Restore { session: id };
+    assert_eq!(
+        rejection(app.act_as(restore_id, restore.clone())),
+        Rejection::StopPending {}
+    );
+    assert!(matches!(live.send(&session, USER), Response::Error(_)));
+
+    // chasmd dies mid-stop, the agent ignoring SIGTERM; the next one
+    // finishes it.
+    let completed = |live: &Live| {
+        live.env
+            .db()
+            .query_row(
+                "SELECT completed_ms IS NOT NULL FROM stop_intents \
+                 WHERE session_id = ?1 AND run_id = ?2",
+                [&session, &run],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    drop(app);
+    assert!(!completed(&live), "the stop completed before chasmd died");
+    live.kill9();
+    live.start();
+    wait_until("the stop to complete", || completed(&live));
+    for pid in pids {
+        assert!(!alive(pid), "{pid} of the settled run is left");
+    }
+    assert_eq!(terminal_attached(&live, shell), Some(shell_pid));
+    assert!(alive(shell_pid));
+
+    let (mut app, index, workspace) = connect(&live);
+    app.wait("the stop gone from the row", |app| {
+        app.summary(index, id).is_some_and(|s| s.stop.is_none())
+    });
+    let shown = row(&mut app, index, id, "settled after the restart");
+    assert!(matches!(
+        shown.disposition,
+        Some(Disposition::Settled { .. })
+    ));
+
+    // An undo naming another action is stale; the restore retried under
+    // its ID now goes through.
+    let stale = Action::UndoSettle {
+        session: id,
+        settle: set_draft,
+    };
+    assert_eq!(rejection(app.act(stale)), Rejection::AlreadyResolved {});
+    let unknown = Action::UndoSettle {
+        session: id,
+        settle: ActionId(ulid::Ulid::generate()),
+    };
+    assert_eq!(rejection(app.act(unknown)), Rejection::NotFound {});
+    done(app.act_as(restore_id, restore));
+    let shown = row(&mut app, index, id, "restored");
+    assert_eq!(shown.disposition, None);
+    // Detached, its draft as it was, and nothing started.
+    assert_eq!(layout(&app, workspace, &worktree).find(&agent), None);
+    assert_eq!(draft(&live, &session), (1, "keep me".into()));
+    assert_eq!(current_run(&live, &session), run);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        assert_eq!(current_run(&live, &session), run);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The settle's own undo is stale now too.
+    let undo = Action::UndoSettle {
+        session: id,
+        settle: settle_id,
+    };
+    assert_eq!(
+        rejection(app.act(undo.clone())),
+        Rejection::AlreadyResolved {}
+    );
+
+    // Settled again with no run to stop, only the newer settle's undo
+    // undoes it.
+    let again = ActionId(ulid::Ulid::generate());
+    done(app.act_as(again, Action::Settle { session: id }));
+    let shown = row(&mut app, index, id, "settled again");
+    assert!(matches!(
+        shown.disposition,
+        Some(Disposition::Settled { .. })
+    ));
+    assert_eq!(rejection(app.act(undo)), Rejection::AlreadyResolved {});
+    done(app.act(Action::UndoSettle {
+        session: id,
+        settle: again,
+    }));
+    let shown = row(&mut app, index, id, "undone");
+    assert_eq!(shown.disposition, None);
+    assert_eq!(draft(&live, &session), (1, "keep me".into()));
+    assert_eq!(current_run(&live, &session), run);
+}
