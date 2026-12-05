@@ -684,7 +684,7 @@ fn snoozed(focus: &FocusModel, cx: &Ctx) -> Div {
                     cx.stop_propagation();
                     on_wake(SidebarEvent::Act(id, FocusOp::Wake), window, cx)
                 });
-            row_actions(&group_name, selected)
+            row_actions(&group_name, selected, px(-4.))
                 .child(wake)
                 .child(menu_button(id, cx))
         });
@@ -833,12 +833,10 @@ fn card_frame(on: bool, quiet: bool) -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        // One inset on every side, so a highlighted line sits evenly in
-        // its card; a quiet card keeps only the sides, for its header's
-        // rail.
-        .px(style::space::S4)
-        .when(!quiet, |d| d.py(style::space::S4))
-        .rounded(style::radius::R10)
+        // With the lines' side margins, a highlighted line sits 4px in
+        // from the card's sides and bottom.
+        .when(!quiet, |d| d.pt(style::space::S2).pb(style::space::S4))
+        .rounded(style::radius::R8)
         .border_1()
         .border_color(if on {
             style::border()
@@ -928,8 +926,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .items_center()
         .gap(px(7.))
         .h(px(24.))
-        // With the card's inset, the icon keeps the fold lines' rail.
-        .pl(px(3.))
+        .pl(px(7.))
         .pr(px(8.))
         .rounded(style::radius::R6)
         .cursor_pointer()
@@ -992,7 +989,7 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
                 .flex()
                 .items_center()
                 .h(px(24.))
-                .pl(px(3.))
+                .pl(px(7.))
                 .text_size(style::size::S11_5)
                 .text_color(style::faint())
                 .child(SharedString::from(label.to_owned())),
@@ -1065,7 +1062,11 @@ fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
         .flex_none()
         .flex()
         .flex_col()
-        .px(style::space::S8)
+        // The indent under the worktree is padding, so the highlight is
+        // inset by the margin alone.
+        .mx(style::space::S4)
+        .pl(px(10.))
+        .pr(style::space::S4)
         .py(px(3.))
         .rounded(style::radius::R6)
         .cursor_pointer()
@@ -1238,7 +1239,7 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
                 on_settle(SidebarEvent::Act(id, FocusOp::Settle), window, cx)
             })
         });
-        row_actions(&group_name, selected)
+        row_actions(&group_name, selected, px(0.))
             .child(menu_button(id, cx))
             .children(settle)
     });
@@ -1333,7 +1334,7 @@ fn terminal_line(
         })
     };
     let close = close.filter(|_| can_act).map(|terminal| {
-        row_actions(&group_name, selected).child(
+        row_actions(&group_name, selected, px(0.)).child(
             row_button(
                 SharedString::from(format!("close-{terminal}")),
                 Icon::X,
@@ -1369,13 +1370,14 @@ fn terminal_line(
 
 /// The strip of buttons over the end of a line's first row, shown while
 /// its `group` is hovered, on the line's own background with a fade
-/// before it, so a long title runs under it.
+/// before it, so a long title runs under it. Its end sits `right` in
+/// from the row's edge.
 ///
 /// Hidden by visibility, never by display: GPUI hit-tests again between
 /// prepaint and paint, so when the rows move under the pointer an
 /// element can have no display in one and some in the other, and one
 /// painted without being prepainted panics.
-fn row_actions(group: &SharedString, selected: bool) -> Div {
+fn row_actions(group: &SharedString, selected: bool, right: Pixels) -> Div {
     let bg = if selected {
         style::sel()
     } else {
@@ -1385,7 +1387,7 @@ fn row_actions(group: &SharedString, selected: bool) -> Div {
         .absolute()
         .top_0()
         .bottom_0()
-        .right(px(-4.))
+        .right(right)
         .flex()
         .items_center()
         .gap(px(1.))
