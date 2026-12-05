@@ -814,8 +814,12 @@ fn card_frame(on: bool, quiet: bool) -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        .when(!quiet, |d| d.pt(px(2.)).pb(px(3.)))
-        .rounded(style::radius::R8)
+        // One inset on every side, so a highlighted line sits evenly in
+        // its card; a quiet card keeps only the sides, for its header's
+        // rail.
+        .px(style::space::S4)
+        .when(!quiet, |d| d.py(style::space::S4))
+        .rounded(style::radius::R10)
         .border_1()
         .border_color(if on {
             style::border()
@@ -909,7 +913,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .items_center()
         .gap(px(7.))
         .h(px(24.))
-        .pl(px(7.))
+        // With the card's inset, the icon keeps the fold lines' rail.
+        .pl(px(3.))
         .pr(px(8.))
         .rounded(style::radius::R6)
         .cursor_pointer()
@@ -965,7 +970,7 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
                 .flex()
                 .items_center()
                 .h(px(24.))
-                .pl(px(7.))
+                .pl(px(3.))
                 .text_size(style::size::S11_5)
                 .text_color(style::faint())
                 .child(SharedString::from(label.to_owned())),
@@ -1038,9 +1043,7 @@ fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
         .flex_none()
         .flex()
         .flex_col()
-        .ml(px(8.))
-        .pl(px(6.))
-        .pr(px(8.))
+        .px(style::space::S8)
         .py(px(3.))
         .rounded(style::radius::R6)
         .cursor_pointer()
