@@ -881,18 +881,6 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         }
     });
     let group_name = SharedString::from(format!("wth-{}", group.path));
-    // The hover action takes the time's place.
-    let time = card.time.map(|ms| {
-        div()
-            .id("time")
-            .flex_none()
-            .when(can_act, |d| {
-                d.group_hover(group_name.clone(), |s| s.invisible())
-            })
-            .text_size(style::size::S11_5)
-            .text_color(style::faint())
-            .child(SharedString::from(ago(ms, cx.now_ms)))
-    });
     let tip = SharedString::from(tilde(&group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();
@@ -973,8 +961,6 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 })),
         )
         .children(diff)
-        .child(div().flex_1())
-        .children(time)
         .children(add);
     card_frame(on, quiet)
         .child(header)

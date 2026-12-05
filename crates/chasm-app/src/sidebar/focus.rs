@@ -124,9 +124,6 @@ pub struct Card<'a> {
     pub lines: Vec<Line<'a>>,
     /// It has a tab, even one whose agents are all snoozed.
     pub tabs: bool,
-    /// When its terminals were last active, while no agent's line is
-    /// among its lines: an agent's line shows its own time.
-    pub time: Option<i64>,
 }
 
 impl Card<'_> {
@@ -187,14 +184,6 @@ impl WindowLine<'_> {
             .iter()
             .map(|s| &s.lifecycle)
             .min_by_key(|l| rank(l))
-    }
-
-    pub fn last_activity_ms(&self) -> i64 {
-        self.shells
-            .iter()
-            .map(|s| s.last_activity_ms)
-            .max()
-            .unwrap_or(0)
     }
 }
 
@@ -458,7 +447,6 @@ impl<'a> FocusModel<'a> {
                                 .unwrap_or_default(),
                         );
                         Card {
-                            time: card_time(&lines),
                             tabs: layout.is_some_and(|l| !l.windows.is_empty()),
                             worktree,
                             group: w,
@@ -591,24 +579,6 @@ fn shown_quiet<'a>(
         None => quiet.truncate(QUIET_SHOWN),
     }
     quiet
-}
-
-/// A card's time: when its terminals were last active, unless an agent's
-/// line, which shows its own time, is among its lines.
-fn card_time(lines: &[Line]) -> Option<i64> {
-    let dated = |a: &AgentRow| a.last_activity_ms > 0 || a.effective.is_some();
-    if lines.iter().filter_map(Line::agent).any(dated) {
-        return None;
-    }
-    lines
-        .iter()
-        .map(|l| match &l.kind {
-            LineKind::Agent(_) => 0,
-            LineKind::Window(w) => w.last_activity_ms(),
-            LineKind::Shell(s) => s.last_activity_ms,
-        })
-        .max()
-        .filter(|ms| *ms > 0)
 }
 
 #[cfg(test)]
@@ -985,8 +955,6 @@ mod tests {
         let f = FocusModel::build(&m, Some(&v), Presentation::default());
         let p = &f.projects[0];
         assert_eq!(ls(&p.cards[0].lines), [L::A(1), L::A(2), L::A(3), L::A(4)]);
-        // Its agents' lines carry the times, so the card shows none.
-        assert_eq!(p.cards[0].time, None);
         assert_eq!(
             p.attention,
             Summary {
@@ -998,21 +966,6 @@ mod tests {
         // Of unread turns, the newest leads.
         let unread = m.agents().filter(|a| [1, 4].map(sid).contains(&a.id));
         assert_eq!(lead(unread).map(|a| a.id), Some(sid(4)));
-        // Without an agent, its terminals' latest activity dates it.
-        let rows: Vec<Row> = project()
-            .into_iter()
-            .chain([
-                with(6, "/b", SessionStatus::Working {}, None),
-                terminal(1, "/b"),
-                worktree("/c", Some("fix"), false),
-                terminal(2, "/c"),
-            ])
-            .collect();
-        let m = model(&rows);
-        let f = FocusModel::build(&m, None, Presentation::default());
-        assert_eq!(card(&f, "/b").time, None);
-        assert_eq!(card(&f, "/c").time, Some(5002));
-        assert_eq!(card(&f, "/a").time, None);
     }
 
     #[test]
