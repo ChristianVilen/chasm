@@ -227,8 +227,14 @@ impl SessionPub {
 
     fn counts(&mut self, items: &Items) -> Result<&Counts, String> {
         if self.counts.is_none() {
+            // One read snapshot, so a commit landing meanwhile is counted
+            // exactly once, from the cache or from `newer`.
+            let snapshot = items
+                .cache()
+                .unchecked_transaction()
+                .map_err(|e| e.to_string())?;
             let (mut scopes, max) =
-                cache::counts(items.cache(), items.session).map_err(|e| e.to_string())?;
+                cache::counts(&snapshot, items.session).map_err(|e| e.to_string())?;
             let mut next = max.map_or(ItemSeq(0), |s| ItemSeq(s.0 + 1));
             let mut seen = std::collections::HashSet::new();
             for (seq, item) in &items.newer {
@@ -236,7 +242,7 @@ impl SessionPub {
                     next = ItemSeq(seq.0 + 1);
                 }
                 if seen.insert(*seq)
-                    && cache::item(items.cache(), items.session, item.id.as_str())?.is_none()
+                    && cache::item(&snapshot, items.session, item.id.as_str())?.is_none()
                 {
                     *scopes.entry(cache::scope_key(&item.scope)).or_default() += 1;
                 }
