@@ -29,10 +29,13 @@ impl Features {
     pub const OWNERSHIP: Self = Self(1 << 2);
     /// `Frame::palette_resets` on a delta.
     pub const PALETTE_RESETS: Self = Self(1 << 3);
-    /// With [`Self::OWNERSHIP`]: a display viewer's `Resize` sets the size
-    /// and theme while no viewer owns them and no other display is
-    /// attached, without focus or clipboard writes. Gates no message; it
-    /// changes what an existing one does.
+    /// With [`Self::OWNERSHIP`]: a display viewer's `Resize` claims the
+    /// size and theme while no viewer owns them and no other display is
+    /// attached, without focus or clipboard writes; once the other
+    /// displays leave, its last `Resize` claims them. The claim lasts until
+    /// the claimant leaves or a viewer takes ownership; a display attaching
+    /// later doesn't end it. Gates no message; it changes what an existing
+    /// one does.
     pub const CLAIM_GEOMETRY: Self = Self(1 << 4);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
