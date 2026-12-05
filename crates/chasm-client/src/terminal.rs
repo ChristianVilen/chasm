@@ -61,8 +61,8 @@ use std::time::{Duration, Instant};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
 use chasm_shim_protocol::{
-    Effect, Event, Features, Hyperlink, InputEvent, Refusal, Request, Rgb, Row, Screen, read_msg,
-    write_gated,
+    Effect, Event, Features, Hyperlink, InputEvent, Refusal, Request, Rgb, Row, RowShift, Screen,
+    read_msg, write_gated,
 };
 
 use self::state::{Handshake, State};
@@ -287,6 +287,10 @@ pub struct Updates {
     /// The rows that changed, when `screen_changed`; the cursor, modes,
     /// colours or title may change without any.
     pub damage: Damage,
+    /// With [`Damage::Rows`], the shifts that moved rows since the copy the
+    /// damage is relative to, in order: rows they move keep their cells,
+    /// though the damage names them too. Empty with [`Damage::All`].
+    pub shifts: Vec<RowShift>,
     pub effects: Vec<Effect>,
     pub pages: Vec<HistoryPage>,
     /// Requests the shim refused on a live connection. A PTY request has
@@ -463,6 +467,15 @@ impl Viewer {
     /// Reported in order with input, even when the input queue is full.
     pub fn set_focus(&self, focused: bool) -> Result<(), SendError> {
         self.shared.request(|s| s.set_focus(focused))
+    }
+
+    /// Stops frames (`false`) or starts them again (`true`), for a view
+    /// not on screen: the screen stays as it is until the program exits,
+    /// whose last frame still comes, and events still arrive. Remembered
+    /// for later connections; refused if the shim predates it, which
+    /// keeps sending frames.
+    pub fn set_frames(&self, on: bool) -> Result<(), SendError> {
+        self.shared.request(|s| s.set_frames(on))
     }
 
     /// Asks for `count` scrollback rows from line `from_abs_line`. The

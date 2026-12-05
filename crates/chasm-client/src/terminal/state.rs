@@ -24,8 +24,13 @@ pub(super) const OFFERED: Features = Features(
         | Features::OWNERSHIP.0
         | Features::PALETTE_RESETS.0
         | Features::CLAIM_GEOMETRY.0
-        | Features::PACKED_FRAMES.0,
+        | Features::PACKED_FRAMES.0
+        | Features::PAUSE_FRAMES.0,
 );
+
+/// The most shifts [`Updates::shifts`] holds; more come as
+/// [`Damage::All`].
+const MAX_SHIFTS: usize = 64;
 
 /// The `Hello` a viewer opens every connection with.
 pub(super) fn hello(target: &Target) -> Request {
@@ -133,6 +138,8 @@ pub(super) struct Outbox {
     theme: Option<InputEvent>,
     /// Take ownership again on a new connection: `Focus(true)`.
     refocus: bool,
+    /// Ask for frames to stop or start again (`Frames`).
+    frames: Option<bool>,
     rows: Option<Request>,
     input: VecDeque<InputEvent>,
     input_bytes: usize,
@@ -168,6 +175,8 @@ pub(super) struct State {
     theme: Option<InputEvent>,
     /// Whether the view has focus, so a new connection takes ownership.
     focused: bool,
+    /// Frames are paused, on each new connection too.
+    paused: bool,
     rows: Option<PendingRows>,
     /// Waiting for the consumer.
     updates: Updates,
@@ -193,6 +202,7 @@ impl State {
             size: None,
             theme: None,
             focused: false,
+            paused: false,
             rows: None,
             updates: Updates::default(),
             copied: None,
@@ -209,6 +219,7 @@ impl State {
             size: self.size.clone(),
             theme: self.theme.clone(),
             focused: self.focused,
+            paused: self.paused,
             ..Self::new()
         }
     }
@@ -263,6 +274,7 @@ impl State {
             _ => {
                 *screen = Some(src.clone());
                 updates.damage = Damage::All;
+                updates.shifts.clear();
                 updates.screen_changed = true;
             }
         }
@@ -298,6 +310,8 @@ impl State {
         self.out.theme.clone_from(&self.theme);
         // After the size and theme, so taking ownership applies both.
         self.out.refocus = self.focused;
+        self.out.frames =
+            (self.paused && features.contains(Features::PAUSE_FRAMES)).then_some(false);
         self.rows = None;
         // The shim starts every connection with a full frame. Until it
         // arrives the screen is the last connection's, which deltas don't
@@ -414,6 +428,22 @@ impl State {
         Ok(())
     }
 
+    /// Records whether frames are wanted and, when attached, asks for
+    /// them to stop or start again. Paused, the screen stays as it is
+    /// until the program exits, whose last frame still comes.
+    pub fn set_frames(&mut self, on: bool) -> Result<(), SendError> {
+        if self.paused == !on {
+            return Ok(());
+        }
+        self.paused = !on;
+        let features = self.attached()?.features;
+        if !features.contains(Features::PAUSE_FRAMES) {
+            return Err(SendError::NotNegotiated(Features::PAUSE_FRAMES));
+        }
+        self.out.frames = Some(on);
+        Ok(())
+    }
+
     pub fn get_rows(&mut self, from_abs_line: u64, count: u32) -> Result<(), SendError> {
         self.attached()?;
         if self.rows.is_some() {
@@ -452,6 +482,9 @@ impl State {
         }
         if mem::take(&mut out.refocus) {
             return Some(Request::Input(InputEvent::Focus(true)));
+        }
+        if let Some(on) = out.frames.take() {
+            return Some(Request::Frames { on });
         }
         if let Some(request) = out.rows.take() {
             return Some(request);
@@ -536,8 +569,16 @@ impl State {
         self.out.resync &= !frame.full;
         if frame.full {
             self.updates.damage = Damage::All;
+            self.updates.shifts.clear();
         } else {
             self.updates.damage.add(frame.changed_rows());
+            if frame.shift.is_some() && self.updates.shifts.len() == MAX_SHIFTS {
+                // Replaying more would cost more than preparing every row.
+                self.updates.damage = Damage::All;
+                self.updates.shifts.clear();
+            } else if self.updates.damage != Damage::All {
+                self.updates.shifts.extend(frame.shift);
+            }
         }
         let screen = self.screen.as_ref().expect("applied");
         if frame.full || gen_before != Some((screen.stream_gen, screen.history_gen)) {
@@ -1020,10 +1061,18 @@ mod tests {
         });
         shifted.rows = vec![(2, row("w"))];
         state.apply(conn, frame(&shifted));
+        let shift = shifted.shift.unwrap();
+        // Two shifts before a take come in order.
+        let mut again = delta(&shifted, "");
+        again.shift = Some(shift);
+        again.rows = vec![(2, row("v"))];
+        state.apply(conn, frame(&again));
         let updates = state.take_updates_into(&mut copy);
         assert_eq!(updates.damage, Damage::Rows([1, 2].into()));
+        assert_eq!(updates.shifts, [shift, shift]);
         assert_eq!(copy.as_ref(), state.screen.as_ref());
-        assert_eq!(state.screen.as_ref().unwrap().text(), ["z", "y", "w"]);
+        assert_eq!(state.screen.as_ref().unwrap().text(), ["z", "w", "v"]);
+        let shifted = again;
 
         // A cursor-only frame changes no row.
         let mut fourth = delta(&shifted, "");
@@ -1055,6 +1104,31 @@ mod tests {
         let updates = state.take_updates_into(&mut other);
         assert_eq!(updates.damage, Damage::All);
         assert_eq!(other.as_ref(), state.screen.as_ref());
+
+        // A consumer that falls behind gets the whole screen instead.
+        let mut last = sixth.clone();
+        for _ in 0..=MAX_SHIFTS {
+            let mut next = delta(&last, "");
+            next.shift = Some(shift);
+            next.rows = vec![(2, row("s"))];
+            state.apply(conn, frame(&next));
+            last = next;
+        }
+        let updates = state.take_updates_into(&mut copy);
+        assert_eq!(updates.damage, Damage::All);
+        assert!(updates.shifts.is_empty());
+        assert_eq!(copy.as_ref(), state.screen.as_ref());
+        let sixth = last;
+
+        // A full frame after a shift leaves no shift to replay.
+        let mut seventh = delta(&sixth, "");
+        seventh.shift = Some(shift);
+        seventh.rows = vec![(2, row("u"))];
+        state.apply(conn, frame(&seventh));
+        state.apply(conn, frame(&full(1, seventh.rev + 1, "")));
+        let updates = state.take_updates();
+        assert_eq!(updates.damage, Damage::All);
+        assert!(updates.shifts.is_empty());
     }
 
     #[test]

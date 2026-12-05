@@ -39,6 +39,8 @@ impl Features {
     pub const CLAIM_GEOMETRY: Self = Self(1 << 4);
     /// `Frame::shift` and `Frame::packed`.
     pub const PACKED_FRAMES: Self = Self(1 << 5);
+    /// `Request::Frames`.
+    pub const PAUSE_FRAMES: Self = Self(1 << 6);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -46,7 +48,8 @@ impl Features {
             | Self::OWNERSHIP.0
             | Self::PALETTE_RESETS.0
             | Self::CLAIM_GEOMETRY.0
-            | Self::PACKED_FRAMES.0,
+            | Self::PACKED_FRAMES.0
+            | Self::PAUSE_FRAMES.0,
     );
 
     pub const fn is_empty(&self) -> bool {
@@ -90,6 +93,7 @@ impl Gated for Request {
             | Request::GetRows { .. }
             | Request::Signal { .. }
             | Request::Ack { .. } => Features::EMPTY,
+            Request::Frames { .. } => Features::PAUSE_FRAMES,
         }
     }
 }

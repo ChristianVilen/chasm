@@ -68,6 +68,11 @@ pub enum Request {
     /// may ignore it and finalize the exit once output is drained and
     /// synced.
     Ack { out_offset: u64 },
+    /// PTY display: stop sending frames (`on: false`) until asked to
+    /// start again (`on: true`). Events still come, and the program's exit
+    /// still brings its last frame before `Exited`. Starting again sends
+    /// what changed since the last frame. Needs [`Features::PAUSE_FRAMES`].
+    Frames { on: bool },
 }
 
 /// A connection's role. Only a controller may `Write` or `Signal`.

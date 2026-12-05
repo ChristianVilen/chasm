@@ -750,6 +750,116 @@ pub(super) mod tests {
         assert_eq!(top(&shell, cx), before, "the top row moved");
     }
 
+    /// The Index's events, as chasmd sends them, for the view under
+    /// `handle`: a snapshot of `rows` or a delta upserting them.
+    fn index_events(
+        handle: chasm_client::TopicHandle,
+        snapshot: bool,
+        seq: u64,
+        rows: Vec<chasm_protocol::Row>,
+    ) -> Vec<chasm_client::Event> {
+        use chasm_client::{ConnState, Event};
+        use chasm_protocol::{DaemonPhase, Op, ServerMsg, SubId, TopicSnapshot};
+        let sub = SubId(1);
+        if !snapshot {
+            let ops = rows.into_iter().map(|r| Op::Upsert(Box::new(r))).collect();
+            let msg = ServerMsg::Delta { sub, seq, ops };
+            return vec![Event::Topic { handle, msg }];
+        }
+        let body = TopicSnapshot::Index { rows };
+        vec![
+            Event::State(ConnState::Connecting),
+            Event::State(ConnState::Negotiating),
+            Event::Welcome {
+                instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                build_id: "b".into(),
+                build_seq: 1,
+                projection_epoch: 1,
+                phase: DaemonPhase::Ready {},
+            },
+            Event::State(ConnState::Synchronizing),
+            Event::Resubscribed { handle, sub },
+            Event::Topic {
+                handle,
+                msg: ServerMsg::Snapshot { sub, seq, body },
+            },
+            Event::State(ConnState::Ready),
+        ]
+    }
+
+    #[gpui::test]
+    fn a_terminals_output_time_alone_draws_nothing(cx: &mut TestAppContext) {
+        use chasm_protocol::{Row, TerminalKind, TerminalLifecycle, TerminalRow, Topic};
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let mut listed = rows(2, 0);
+        let terminal = TerminalRow {
+            id: "01JEB6Q8Z3M4N5P6Q7R8S9T101".parse().unwrap(),
+            worktree: chasm_protocol::WorktreeRef {
+                project: chasm_protocol::ProjectId("p".into()),
+                path: "/w/0".into(),
+            },
+            kind: TerminalKind::Shell {},
+            run: chasm_model::RunSeq(1),
+            lifecycle: TerminalLifecycle::Running {},
+            title: None,
+            cwd: None,
+            foreground: Some("zsh".into()),
+            created_ms: 0,
+            last_activity_ms: 0,
+            bell_seq: 0,
+            last_command: None,
+            command: None,
+        };
+        listed.push(Row::Terminal(terminal.clone()));
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(handle, true, 0, listed), cx)
+        });
+        cx.run_until_parked();
+        let drawn = |cx: &mut VisualTestContext| {
+            let rev = shell.read_with(cx, |shell, _| shell.sidebar_rev);
+            (rev, renders(), super::super::tests::frames())
+        };
+        let before = drawn(cx);
+        assert!(
+            shell.read_with(cx, |shell, _| shell.model.shell(terminal.id).is_some()),
+            "the shell isn't listed"
+        );
+
+        // Output moves its time on, every few seconds while it runs.
+        for seq in 1..=3 {
+            let busy = TerminalRow {
+                last_activity_ms: 5_000 * seq as i64,
+                ..terminal.clone()
+            };
+            hub.update(cx, |hub, cx| {
+                hub.apply_events(
+                    index_events(handle, false, seq, vec![Row::Terminal(busy)]),
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(drawn(cx), before, "an output time drew the window");
+
+        // A bell is shown.
+        let rung = TerminalRow {
+            bell_seq: 1,
+            ..terminal.clone()
+        };
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                index_events(handle, false, 4, vec![Row::Terminal(rung)]),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let after = drawn(cx);
+        assert!(after.0 > before.0, "the bell didn't reach the sidebar");
+        assert!(after.2 > before.2, "the bell drew no frame");
+    }
+
     #[gpui::test]
     fn spinner_ticks_draw_neither_the_sidebar_nor_the_pane(cx: &mut TestAppContext) {
         let (_, cx, _) = mount_listing(cx, rows(4, 3));

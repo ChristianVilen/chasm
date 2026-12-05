@@ -451,9 +451,50 @@ struct Conn {
     /// The first output after input came: send the next frame without
     /// waiting for the frame interval.
     urgent: bool,
+    /// The client asked for no frames for now (`Request::Frames`): only
+    /// the last one, once the program has exited, is sent.
+    paused: bool,
     /// Send what is queued, then close. Nothing more is queued.
     closing: bool,
     exit_sent: bool,
+}
+
+/// What sets when a connection's next frame is due, besides the time.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pace {
+    /// Input came within [`INPUT_WINDOW`].
+    typing: bool,
+    /// The next frame is a full one.
+    resync: bool,
+    /// The program has exited.
+    exited: bool,
+    /// The frame may be an echo of input.
+    urgent: bool,
+}
+
+/// When a connection's next frame is due at `now`, the last one rendered
+/// at `last_frame`, frames following each other within [`BUSY_GAP`] since
+/// `busy_since`. A busy screen goes at [`BUSY_FRAME_INTERVAL`] unless the
+/// user is typing; once the program has exited no more output can come to
+/// share the frame, and an echo is due at once.
+fn frame_due(
+    now: Instant,
+    last_frame: Option<Instant>,
+    busy_since: Option<Instant>,
+    pace: Pace,
+) -> Instant {
+    let busy = !pace.typing
+        && !pace.resync
+        && busy_since.is_some_and(|t| now.duration_since(t) >= BUSY_AFTER);
+    let interval = if busy {
+        BUSY_FRAME_INTERVAL
+    } else {
+        FRAME_INTERVAL
+    };
+    match last_frame {
+        Some(t) if !pace.exited && !pace.urgent => t + interval,
+        _ => now,
+    }
 }
 
 /// Queues `event` for connection `id`, unless it is closing. An event
@@ -652,16 +693,8 @@ impl Shim {
         // need no wake-up for a newer revision, which that frame will
         // show; under a flood that is every batch.
         let mut wake = !events.is_empty();
-        if let Some(term) = term
-            && st.rev != term.core.rev()
-        {
-            let shown = Some(st.rev);
-            st.rev = term.core.rev();
-            let urgent = std::mem::take(&mut st.input_unanswered);
-            for conn in st.conns.values_mut() {
-                conn.urgent |= urgent && conn.frames;
-                wake |= conn.frames && (urgent || conn.seen_rev == shown);
-            }
+        if let Some(term) = term {
+            wake |= st.advance(term.core.rev());
         }
         st.out_end += read;
         for event in events {
@@ -764,7 +797,9 @@ impl Shim {
                     let Some(conn) = st.conns.get_mut(&id) else {
                         break Next::Close;
                     };
-                    let dirty = conn.frames && (conn.resync || conn.seen_rev != Some(rev));
+                    let dirty = conn.frames
+                        && (!conn.paused || exit.is_some())
+                        && (conn.resync || conn.seen_rev != Some(rev));
                     // Once the program has exited, its last frame goes
                     // ahead of events still queued; `Exited` follows them
                     // all. A connection that has had no frame yet gets its
@@ -778,20 +813,17 @@ impl Shim {
                     }
                     if dirty {
                         let now = Instant::now();
-                        let busy = !typing
-                            && !conn.resync
-                            && busy_since.is_some_and(|t| now.duration_since(t) >= BUSY_AFTER);
-                        let interval = if busy {
-                            BUSY_FRAME_INTERVAL
-                        } else {
-                            FRAME_INTERVAL
-                        };
-                        // Once the program has exited, no more output can
-                        // come to share the frame; an echo is due at once.
-                        let due = match last_frame {
-                            Some(t) if exit.is_none() && !conn.urgent => t + interval,
-                            _ => now,
-                        };
+                        let due = frame_due(
+                            now,
+                            last_frame,
+                            busy_since,
+                            Pace {
+                                typing,
+                                resync: conn.resync,
+                                exited: exit.is_some(),
+                                urgent: conn.urgent,
+                            },
+                        );
                         if now >= due {
                             conn.urgent = false;
                             break Next::Frame {
@@ -1125,6 +1157,27 @@ impl Shim {
 }
 
 impl State {
+    /// Takes the terminal's revision `rev` as published: the first output
+    /// after input makes the next frame of every connection taking frames
+    /// now due at once, as it may be the input's echo. Returns whether a
+    /// writer must wake: one that was up to date, or one with an echo to
+    /// send.
+    fn advance(&mut self, rev: u64) -> bool {
+        if self.rev == rev {
+            return false;
+        }
+        let shown = Some(self.rev);
+        self.rev = rev;
+        let urgent = std::mem::take(&mut self.input_unanswered);
+        let mut wake = false;
+        for conn in self.conns.values_mut() {
+            let frames = conn.frames && !conn.paused;
+            conn.urgent |= urgent && frames;
+            wake |= frames && (urgent || conn.seen_rev == shown);
+        }
+        wake
+    }
+
     /// Forgets `id` as the controller and the owner.
     fn release(&mut self, id: u64) {
         self.roles.release(id);
@@ -1181,7 +1234,8 @@ impl Service for Shim {
         // Any connection may type.
         let mut features = Features::KEY_EVENTS.0 | Features::IME_COMMIT.0;
         if hello.frames {
-            features |= Features::PALETTE_RESETS.0 | Features::PACKED_FRAMES.0;
+            features |=
+                Features::PALETTE_RESETS.0 | Features::PACKED_FRAMES.0 | Features::PAUSE_FRAMES.0;
             // Only a display can own the terminal, and claim it only with
             // ownership.
             if hello.role == Role::Viewer {
@@ -1242,6 +1296,7 @@ impl Service for Shim {
                 closing: false,
                 exit_sent: false,
                 urgent: false,
+                paused: false,
             },
         );
         self.changed.notify_all();
@@ -1304,6 +1359,12 @@ impl Service for Shim {
                 self.reply(id, refused(Refusal::Unsupported, Some(req_id), detail));
             }
             Request::Ack { .. } => {}
+            Request::Frames { on } => {
+                if let Some(conn) = self.state().conns.get_mut(&id) {
+                    conn.paused = !on;
+                }
+                self.changed.notify_all();
+            }
         }
     }
 
@@ -1327,4 +1388,84 @@ fn proc_name(pid: i32) -> Option<String> {
     // SAFETY: `buf` is valid for its length.
     let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn(frames: bool, seen_rev: Option<u64>) -> Conn {
+        Conn {
+            role: Role::Viewer {},
+            events: VecDeque::new(),
+            features: Features::default(),
+            socket: None,
+            geometry: None,
+            theme: None,
+            frames,
+            resync: false,
+            seen_rev,
+            urgent: false,
+            paused: false,
+            closing: false,
+            exit_sent: false,
+        }
+    }
+
+    #[test]
+    fn an_echo_is_due_at_once_whatever_the_pace() {
+        let start = Instant::now();
+        let busy_since = Some(start);
+        let now = start + Duration::from_secs(1);
+        let last = Some(now - Duration::from_millis(1));
+        let busy = Pace::default();
+        assert_eq!(
+            frame_due(now, last, busy_since, busy),
+            now - Duration::from_millis(1) + BUSY_FRAME_INTERVAL
+        );
+        let typing = Pace {
+            typing: true,
+            ..busy
+        };
+        assert_eq!(
+            frame_due(now, last, busy_since, typing),
+            now - Duration::from_millis(1) + FRAME_INTERVAL
+        );
+        let echo = Pace {
+            urgent: true,
+            ..busy
+        };
+        assert_eq!(frame_due(now, last, busy_since, echo), now);
+        let exited = Pace {
+            exited: true,
+            ..busy
+        };
+        assert_eq!(frame_due(now, last, busy_since, exited), now);
+    }
+
+    #[test]
+    fn the_first_output_after_input_is_urgent_for_frame_viewers_alone() {
+        let mut st = State::default();
+        st.conns.insert(1, conn(true, Some(0)));
+        st.conns.insert(2, conn(true, None));
+        st.conns.insert(3, conn(false, None));
+
+        // Output with no input waiting: only the up-to-date writer wakes.
+        assert!(st.advance(1));
+        assert!(st.conns.values().all(|c| !c.urgent));
+        assert!(!st.advance(2), "a writer behind needed waking");
+
+        // Input, then output: frame viewers send at once, and wake.
+        st.input_unanswered = true;
+        assert!(st.advance(3));
+        assert!(st.conns[&1].urgent && st.conns[&2].urgent);
+        assert!(!st.conns[&3].urgent);
+        assert!(!st.input_unanswered);
+
+        // The same revision again is no news.
+        st.conns.get_mut(&1).unwrap().urgent = false;
+        st.input_unanswered = true;
+        assert!(!st.advance(3));
+        assert!(!st.conns[&1].urgent);
+    }
 }

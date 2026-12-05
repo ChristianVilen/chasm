@@ -64,6 +64,9 @@ use crate::{Shared, now_ms};
 /// shell, or `/bin/zsh` if the user has none.
 pub const SHELL_BIN_ENV: &str = "CHASM_SHELL_BIN";
 const FALLBACK_SHELL: &str = "/bin/zsh";
+/// Lines of scrollback history new terminal runs keep, 0 for none, up to
+/// the shim's limit; unset or not a number, the shim's default.
+pub const SCROLLBACK_ENV: &str = "CHASM_TERMINAL_SCROLLBACK";
 /// `(cols, rows)` until a viewer resizes the terminal.
 const SIZE: (u16, u16) = (80, 24);
 /// How long a closed terminal's shell has to exit after its hangup.
@@ -603,7 +606,7 @@ fn start(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         size: Some(SIZE),
-        scrollback: None,
+        scrollback: scrollback(std::env::var(SCROLLBACK_ENV).ok().as_deref()),
     };
     let dir = run_dir(&shared.paths, terminal, run);
     launch::create_dir_synced(&dir)
@@ -611,6 +614,11 @@ fn start(
         .map_err(|e| format!("cannot write {INTENT}: {e}"))?;
     launch::spawn(shared, ShimKind::Pty, terminal, run, &dir, &shim, &env);
     Ok(())
+}
+
+/// The scrollback [`SCROLLBACK_ENV`] sets, if it is a number of lines.
+fn scrollback(value: Option<&str>) -> Option<usize> {
+    value?.trim().parse().ok()
 }
 
 /// Records a run that failed before its shim was spawned. No shim runs
@@ -741,4 +749,18 @@ pub(crate) fn is_terminal(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     )
     .optional()
     .map(|r| r.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scrollback;
+
+    #[test]
+    fn scrollback_takes_a_number_of_lines_or_leaves_the_default() {
+        assert_eq!(scrollback(Some("100000")), Some(100_000));
+        assert_eq!(scrollback(Some(" 0 ")), Some(0));
+        assert_eq!(scrollback(Some("lots")), None);
+        assert_eq!(scrollback(Some("-1")), None);
+        assert_eq!(scrollback(None), None);
+    }
 }

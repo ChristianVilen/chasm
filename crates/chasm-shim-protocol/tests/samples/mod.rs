@@ -153,6 +153,7 @@ pub fn requests() -> Vec<Request> {
         },
         Request::Signal { sig: -9 },
         Request::Ack { out_offset: 99 },
+        Request::Frames { on: false },
     ]
 }
 

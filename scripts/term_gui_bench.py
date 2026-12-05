@@ -20,6 +20,11 @@ Scenarios:
 - scrollback: 10,000 lines, then scrolling through them at 120 events/s.
 - pinned: scrolled back while the terminal floods.
 - resize: resizing the window during a flood.
+- tui-unicode: a btop-like screen of box drawing, block elements and
+  braille at 120 Hz, in one pane and then in a second one.
+- region-scroll: a line scrolled into a scrolling region per frame.
+- visited-hidden: two terminals shown before redraw at 120 Hz while a
+  third is shown.
 - splits: four panes, one flooding, then all four flooding.
 - memory: app RSS before and after the scrollback scenario.
 
@@ -28,6 +33,7 @@ any check fails:
 - pinned: scrolled back above the live screen, output paints nothing.
 - splits: with one pane busy, only that pane paints repeatedly.
 - latency: every key's echo is painted.
+- visited-hidden: hidden terminals take no updates on the main thread.
 """
 
 from __future__ import annotations
@@ -92,19 +98,24 @@ while True:
         out.write(data)
         out.write(f"\x1b[0m\r\nEND-{tag}".encode())
         out.flush()
-    elif cmd[0] == "fps":
+    elif cmd[0] in ("fps", "tui", "region"):
         rate, secs = float(cmd[1]), float(cmd[2])
         cols, rows = os.get_terminal_size()
         rng = random.Random(1)
+        frame = {
+            "fps": lambda i: w.fullscreen_frame(rng, i, cols, rows),
+            "tui": lambda i: w.tui_frame(rng, i, cols, rows),
+            "region": lambda i: w.region_step(i, cols, rows),
+        }[cmd[0]]
         out.write(b"\x1b[?1049h\x1b[?25l")
         t0 = time.perf_counter()
         i = 0
         while time.perf_counter() - t0 < secs:
-            out.write(w.fullscreen_frame(rng, i, cols, rows).encode())
+            out.write(frame(i).encode())
             out.flush()
             i += 1
             time.sleep(max(0, t0 + i / rate - time.perf_counter()))
-        out.write(f"\x1b[?25h\x1b[?1049l\r\nEND-{tag} frames={i}".encode())
+        out.write(f"\x1b[r\x1b[?25h\x1b[?1049l\r\nEND-{tag} frames={i}".encode())
         out.flush()
     elif cmd[0] == "lines":
         n = int(cmd[1])
@@ -411,6 +422,61 @@ class Bench:
 
         self.measure("resize-busy", drive)
 
+    def tui(self) -> None:
+        """A btop-like screen of box drawing, block elements and braille at
+        120 Hz in one pane, then in another, whose glyphs the first already
+        shaped."""
+        for term, label in ((self.terms[0], "tui-unicode"), (self.terms[3], "tui-unicode-second")):
+            self.show(term)
+            self.settle()
+
+            def drive(term=term):
+                tag = self.command(term, "tui 120 4")
+                self.wait_done(term, tag)
+                self.settle(0.3)
+
+            r = self.measure(label, drive)
+            log(f"{label}: shaped {r['shaped']}, prepare max {r['prepare_us'] and r['prepare_us']['max']} us")
+
+    def region(self) -> None:
+        """A line a frame scrolled into a scrolling region with a still
+        header and footer, at 120 Hz."""
+        t = self.terms[0]
+        self.show(t)
+        self.settle()
+
+        def drive():
+            tag = self.command(t, "region 120 3")
+            self.wait_done(t, tag)
+            self.settle(0.3)
+
+        r = self.measure("region-scroll", drive)
+        r["rows_prepared_per_paint"] = round(r["rows_prepared"] / max(1, r["paints"]), 2)
+        log(f"region-scroll: {r['rows_prepared_per_paint']} rows prepared per paint")
+
+    def hidden(self) -> None:
+        """Two visited terminals, t0 and t1 (t1 with its history fetched by
+        the scrollback scenario), redrawing at 120 Hz while another is
+        shown. They pump and paint nothing once hidden."""
+        shown = self.terms[3]
+        self.show(shown)
+        self.settle(4)
+        rss0 = proc_stats([self.app.pid])[self.app.pid][1]
+        busy = self.terms[:2]
+
+        def drive():
+            tags = [(t, self.command(t, "fps 120 4")) for t in busy]
+            for t, tag in tags:
+                self.wait_done(t, tag)
+            self.settle(0.3)
+
+        with self.app.cond:
+            index = len(self.app.lines)
+        r = self.measure("visited-hidden", drive)
+        r["pumps"] = sum(1 for p in self.trace.since(index) if p["event"] == "pump")
+        r["app_rss_mib_shown"] = round(rss0 / 1024, 1)
+        log(f"visited-hidden: {r['pumps']} pumps, app CPU {r['cpu_pct'].get('app')}%")
+
     def splits(self) -> None:
         first = self.terms[2]
         panes = [first]
@@ -455,6 +521,9 @@ class Bench:
             self.scrollback()
             self.pinned()
             self.resize()
+            self.tui()
+            self.region()
+            self.hidden()
             self.splits()
         finally:
             (self.out / "gui.json").write_text(json.dumps(self.results, indent=1))
@@ -471,8 +540,10 @@ class Bench:
             # A paint or two as the scroll settles, none for the flood.
             "pinned-flood paints nothing": r["pinned-flood"]["paints"] <= 2,
             "one busy split repaints alone":
-                sum(1 for n in r["splits-one-busy"]["paints_by_view"] if n > 5) <= 1,
+                sum(1 for n in r["splits-one-busy"]["paints_by_view"] if n > 5) == 1,
             "every key's echo is painted": lat.get("keys") == (60 if self.quick else 200),
+            # A wake or two as they hide, none for their output.
+            "hidden terminals pump nothing": r["visited-hidden"]["pumps"] <= 4,
         }
         for name, ok in checks.items():
             log(f"check: {name}: {'ok' if ok else 'FAILED'}")

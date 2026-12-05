@@ -1088,6 +1088,15 @@ class Bench:
         self.scenario("flood-hidden", at(quiet, w - 20, 2), lambda: self.flood(hidden, 4000, 6),
                       6, usage=True, sample=self.sample_pids)
 
+        # The same terminals once shown, so the app keeps their views, then
+        # hidden for longer than it takes to let their views go idle.
+        def visited():
+            for t in hidden:
+                at({"Terminal": {"terminal": t["terminal"]}}, PANE_X, 1)()
+            at(quiet, w - 20, 5)()
+        self.scenario("flood-visited-hidden", visited, lambda: self.flood(hidden, 4000, 6),
+                      6, usage=True, sample=self.sample_pids)
+
         # Idle again with three agents working, their spinners in the
         # sidebar's first cards after the shown agent's; a `work` prompt
         # keeps a turn open until it is stopped.

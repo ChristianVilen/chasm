@@ -206,6 +206,29 @@ impl SyncHub {
             },
         );
         self.announce();
+        self.publish_changes(could_act, cx);
+        more
+    }
+
+    /// Applies `events` as a batch from chasmd.
+    #[cfg(test)]
+    pub fn apply_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        let could_act = self.state.can_act();
+        for event in &events {
+            self.state.apply(event);
+        }
+        self.publish_changes(could_act, cx);
+    }
+
+    /// The handle `topic`'s view is tracked under.
+    #[cfg(test)]
+    pub fn handle(&self, topic: &Topic) -> Option<TopicHandle> {
+        self.leases.handle(topic)
+    }
+
+    /// Tells the views' cells and the hub's observers what the last batch
+    /// changed. `could_act`: whether actions could be sent before it.
+    fn publish_changes(&mut self, could_act: bool, cx: &mut Context<Self>) {
         let changes = self.state.take_changes();
         for handle in changes.topics {
             if let Some(cell) = self.cells.get(&handle) {
@@ -225,7 +248,6 @@ impl SyncHub {
         if !changes.edges.is_empty() {
             cx.emit(AttentionEdges(changes.edges));
         }
-        more
     }
 
     /// Tells stderr when chasmd welcomes a connection and when it is ready,

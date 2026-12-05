@@ -4,7 +4,8 @@
 //! change. Rows the owner marks as changed are the only ones compared, so
 //! a frame that moves only the cursor touches no row. A row that moved to
 //! another slot keeps its preparation: rows are matched by [`LineId`], so
-//! output scrolling the screen prepares only the lines it adds. Preparing
+//! output scrolling the screen prepares only the lines it adds, and
+//! [`Grid::shift`] moves rows a scrolling region moved with them. Preparing
 //! a row shapes only graphemes not shaped before: shapes are cached by
 //! grapheme and font style, not by colour or position, so a grapheme seen
 //! anywhere on the grid is never shaped twice.
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use compact_str::CompactString;
 #[cfg(test)]
 use chasm_shim_protocol::Screen;
-use chasm_shim_protocol::{Cell, Rgb, Row, Width};
+use chasm_shim_protocol::{Cell, Rgb, Row, RowShift, Width};
 use gpui::Hsla;
 
 use crate::theme::{DIM, TerminalTheme, hsla, mix};
@@ -127,6 +128,25 @@ impl<S: Clone> Grid<S> {
     /// Says any row of the screen may have changed.
     pub fn mark_all(&mut self) {
         self.dirty = None;
+    }
+
+    /// Moves the prepared rows as `shifts` moved the screen's, so the rows
+    /// they keep are not prepared again. The rows must be the screen's,
+    /// slot for slot, and the moved ones marked.
+    pub fn shift(&mut self, shifts: &[RowShift]) {
+        for shift in shifts {
+            if u16::try_from(self.rows.len()).is_ok_and(|n| shift.is_valid(n)) {
+                // Lines name slots, and stay with them.
+                let lines: Vec<_> = self.rows.iter().map(|r| r.line).collect();
+                shift.apply(&mut self.rows);
+                for (row, line) in self.rows.iter_mut().zip(lines) {
+                    row.line = line;
+                }
+            } else {
+                self.rows.clear();
+                return;
+            }
+        }
     }
 
     /// [`sync_rows`](Self::sync_rows) for a live primary screen's rows,
@@ -553,6 +573,44 @@ mod tests {
             .unwrap();
         grid.mark_all();
         assert_eq!(sync_at(&mut grid, &screen, 12).0.rows_prepared, 2);
+    }
+
+    #[test]
+    fn rows_a_scrolling_region_moved_keep_their_preparation() {
+        let mut screen = Screen::from_full(&frame(
+            1,
+            true,
+            vec![(0, row("abc")), (1, row("def")), (2, row("ghi"))],
+        ))
+        .unwrap();
+        let mut grid = Grid::default();
+        sync(&mut grid, &screen);
+        let mut scroll = |grid: &mut Grid<u32>, rev, top, bottom, delta, rows| {
+            let mut f = frame(rev, false, rows);
+            f.shift = Some(RowShift { top, bottom, delta });
+            screen.apply(&f).unwrap();
+            grid.shift(&[f.shift.unwrap()]);
+            // The top line stays put, so the rows are synced in place.
+            assert_eq!(grid.rows()[0].line, Some(LineId::Primary(0)));
+            grid.mark_rows(f.changed_rows().map(usize::from));
+            let (stats, shaped) = sync(grid, &screen);
+            let sources: Vec<_> = grid.rows().iter().map(|r| r.source.clone()).collect();
+            assert_eq!(sources, screen.rows);
+            (stats.rows_prepared, shaped)
+        };
+
+        // A region of the top two rows scrolls up a line; the last row
+        // stays, and so does the top line's number.
+        let (prepared, shaped) = scroll(&mut grid, 2, 0, 2, 1, vec![(1, row("jkl"))]);
+        assert_eq!(
+            (prepared, shaped),
+            (1, vec!["j".into(), "k".into(), "l".into()])
+        );
+        // And down a line.
+        assert_eq!(scroll(&mut grid, 3, 0, 2, -1, vec![(0, row("mno"))]).0, 1);
+        // The whole screen, two lines at once.
+        let rows = vec![(1, row("pqr")), (2, row("stu"))];
+        assert_eq!(scroll(&mut grid, 4, 0, 3, 2, rows).0, 2);
     }
 
     #[test]

@@ -513,3 +513,41 @@ fn a_lost_frame_resyncs_and_a_drop_replays_nothing() {
         "held input reached the shell"
     );
 }
+
+#[test]
+fn paused_frames_hold_the_screen_but_not_input_or_the_last_frame() {
+    let shell = Shell::start();
+    let viewer = shell.open();
+    ready(&viewer);
+    until(&viewer, "the prompt", |v| {
+        v.with_screen(|s| s.is_some_and(|s| s.row_text(0).starts_with("chasm$")))
+    });
+    let shows = |row: &str| {
+        viewer.take_updates();
+        viewer.with_screen(|s| s.is_some_and(|s| s.text().iter().any(|r| r == row)))
+    };
+
+    // Paused, input still runs, but its output isn't shown...
+    viewer.set_frames(false).unwrap();
+    type_line(&viewer, "echo paused-$((6*7))");
+    thread::sleep(Duration::from_millis(500));
+    assert!(!shows("paused-42"), "a paused viewer got a frame");
+    // ...until frames start again, on the same connection.
+    viewer.set_frames(true).unwrap();
+    until_row(&viewer, "paused-42");
+
+    // The run's last frame comes ahead of its exit, paused or not.
+    viewer.set_frames(false).unwrap();
+    type_line(&viewer, "echo last-$((2+3)); exit 4");
+    until(&viewer, "the exit", |v| {
+        matches!(v.status(), Status::Exited { .. })
+    });
+    assert!(shows("last-5"), "the last frame didn't come");
+    assert_eq!(
+        viewer.take_updates().status,
+        Status::Exited {
+            status: Some(4),
+            signal: None
+        }
+    );
+}

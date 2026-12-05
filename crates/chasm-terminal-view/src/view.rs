@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use chasm_client::terminal::{Damage, HistoryPage, Status, Updates, Viewer};
-use chasm_shim_protocol::{DefaultColors, Frame, InputEvent, OutOfSync, Rgb, Row, Screen};
+use chasm_shim_protocol::{DefaultColors, Frame, InputEvent, OutOfSync, Rgb, Row, RowShift, Screen};
 use gpui::{
     Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, LineLayout,
@@ -14,7 +14,7 @@ use gpui::{
 
 use crate::element::{TerminalElement, font_metrics};
 use crate::geometry::CellGeometry;
-use crate::grid::Grid;
+use crate::grid::{Grid, ShapeKey};
 use crate::pointer::Pointer;
 use crate::selection::Selection;
 use crate::theme::TerminalTheme;
@@ -112,9 +112,6 @@ pub struct TerminalView {
     pub(crate) grid: Grid<Shaped>,
     /// The font `grid`'s shapes were made with.
     shaped_with: Option<TerminalFont>,
-    /// Printable ASCII shaped at once for a style (bold, italic), or
-    /// `None` where the font doesn't draw it one glyph per character.
-    ascii: HashMap<(bool, bool), Option<Vec<Shaped>>>,
     geometry: Option<CellGeometry>,
     pub(crate) scroll: Scrollback,
     pub(crate) selection: Option<Selection>,
@@ -123,6 +120,8 @@ pub struct TerminalView {
     copy_pending: bool,
     /// Whether the grid was last prepared from the live screen.
     prepared_live: bool,
+    /// Graphemes the last prepare shaped that no view had shaped.
+    pub(crate) shaped: usize,
     /// Whether the program can take input: it hasn't exited and the
     /// connection hasn't failed. Otherwise the mouse stays local.
     pub(crate) takes_input: bool,
@@ -146,13 +145,13 @@ impl TerminalView {
             focus_handle: cx.focus_handle(),
             grid: Grid::default(),
             shaped_with: None,
-            ascii: HashMap::new(),
             geometry: None,
             scroll: Scrollback::default(),
             selection: None,
             pointer: Pointer::default(),
             copy_pending: false,
             prepared_live: true,
+            shaped: 0,
             takes_input: true,
         }
     }
@@ -174,6 +173,7 @@ impl TerminalView {
         match &mut self.screen {
             Some(screen) if !frame.full => {
                 screen.apply(frame)?;
+                self.shift_rows(frame.shift.as_slice());
                 self.grid.mark_rows(frame.changed_rows().map(usize::from));
             }
             _ => {
@@ -199,6 +199,9 @@ impl TerminalView {
             .then(|| self.colors())
             .flatten();
         let mut updates = viewer.take_updates_into(&mut self.screen);
+        if updates.damage != Damage::All {
+            self.shift_rows(&updates.shifts);
+        }
         match &updates.damage {
             Damage::None => {}
             Damage::Rows(rows) => self.grid.mark_rows(rows.iter().map(|r| usize::from(*r))),
@@ -226,6 +229,14 @@ impl TerminalView {
         }
         self.request_history(viewer);
         updates
+    }
+
+    /// Moves the prepared rows as `shifts` moved the screen's, while they
+    /// are the live screen's rows.
+    fn shift_rows(&mut self, shifts: &[RowShift]) {
+        if !shifts.is_empty() && self.prepared_live && self.scroll.position == Position::Live {
+            self.grid.shift(shifts);
+        }
     }
 
     /// What the view shows of the screen, beyond the rows' cells.
@@ -284,6 +295,18 @@ impl TerminalView {
             .flatten();
         self.scroll
             .request(screen, must, |from, count| viewer.get_rows(from, count));
+    }
+
+    /// Keeps the screen and where the view is, but lets go of what is
+    /// held only to paint: prepared rows, shapes and, showing the live
+    /// screen with no selection to copy, history rows. For a view its
+    /// host stopped showing.
+    pub fn park(&mut self) {
+        self.grid.clear();
+        self.shaped_with = None;
+        if self.selection.is_none() && !self.copy_pending {
+            self.scroll.trim();
+        }
     }
 
     /// Shows the live screen again, as when the user types.
@@ -381,7 +404,6 @@ impl TerminalView {
         self.geometry = Some(geometry);
         if self.shaped_with.as_ref() != Some(&self.font) {
             self.grid.clear();
-            self.ascii.clear();
             self.shaped_with = Some(self.font.clone());
         }
         let Some(screen) = &self.screen else {
@@ -403,19 +425,26 @@ impl TerminalView {
         let font = &self.font;
         let theme = self.effective_theme();
         let palette = &screen.palette;
-        let ascii = &mut self.ascii;
-        self.grid
-            .sync_rows(screen.rows.len(), row, cols, palette, &theme, |key| {
-                if let Some(i) = ascii_index(&key.text) {
-                    let table = ascii
-                        .entry((key.bold, key.italic))
-                        .or_insert_with(|| shape_ascii(text_system, font, key.bold, key.italic));
-                    if let Some(table) = table {
-                        return table[i].clone();
-                    }
-                }
-                shape(text_system, font, &key.text, key.bold, key.italic)
-            });
+        let mut shaped = 0;
+        SHAPES.with_borrow_mut(|shapes| {
+            let shapes = shapes.for_font(font);
+            self.grid
+                .sync_rows(screen.rows.len(), row, cols, palette, &theme, |key| {
+                    shapes.get(key, |key, ascii| {
+                        shaped += 1;
+                        if let Some(i) = ascii_index(&key.text) {
+                            let table = ascii.entry((key.bold, key.italic)).or_insert_with(|| {
+                                shape_ascii(text_system, font, key.bold, key.italic)
+                            });
+                            if let Some(table) = table {
+                                return table[i].clone();
+                            }
+                        }
+                        shape(text_system, font, &key.text, key.bold, key.italic)
+                    })
+                })
+        });
+        self.shaped = shaped;
         geometry
     }
 
@@ -439,6 +468,76 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .size_full()
             .child(TerminalElement::new(cx.entity(), focused))
+    }
+}
+
+thread_local! {
+    /// Graphemes shaped for any view, by font: a view opened later, or
+    /// one that let go of its own while hidden, shapes only what no view
+    /// has. Shaping happens on the main thread alone.
+    static SHAPES: std::cell::RefCell<SharedShapes> = std::cell::RefCell::default();
+}
+
+/// Fonts whose shapes are kept; the least recently used goes first.
+const SHAPED_FONTS: usize = 4;
+/// Shapes a generation holds before it becomes the old one and the old
+/// one is dropped: what any view still paints is soon in the new one.
+const SHAPES_PER_GENERATION: usize = 4096;
+
+/// Printable ASCII shaped at once for a style (bold, italic), or `None`
+/// where the font doesn't draw it one glyph per character.
+type AsciiTables = HashMap<(bool, bool), Option<Vec<Shaped>>>;
+
+#[derive(Default)]
+struct SharedShapes {
+    /// The most recently used last.
+    fonts: Vec<(TerminalFont, FontShapes)>,
+}
+
+impl SharedShapes {
+    fn for_font(&mut self, font: &TerminalFont) -> &mut FontShapes {
+        match self.fonts.iter().position(|(f, _)| f == font) {
+            Some(i) => {
+                let entry = self.fonts.remove(i);
+                self.fonts.push(entry);
+            }
+            None => {
+                if self.fonts.len() >= SHAPED_FONTS {
+                    self.fonts.remove(0);
+                }
+                self.fonts.push((font.clone(), FontShapes::default()));
+            }
+        }
+        &mut self.fonts.last_mut().expect("just pushed").1
+    }
+}
+
+#[derive(Default)]
+struct FontShapes {
+    current: HashMap<ShapeKey, Shaped>,
+    previous: HashMap<ShapeKey, Shaped>,
+    ascii: AsciiTables,
+}
+
+impl FontShapes {
+    /// `key`'s shape, made by `make` if no view has it.
+    fn get(
+        &mut self,
+        key: &ShapeKey,
+        make: impl FnOnce(&ShapeKey, &mut AsciiTables) -> Shaped,
+    ) -> Shaped {
+        if let Some(s) = self.current.get(key) {
+            return s.clone();
+        }
+        let s = match self.previous.remove(key) {
+            Some(s) => s,
+            None => make(key, &mut self.ascii),
+        };
+        if self.current.len() >= SHAPES_PER_GENERATION {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        self.current.insert(key.clone(), s.clone());
+        s
     }
 }
 

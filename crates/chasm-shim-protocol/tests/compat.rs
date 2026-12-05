@@ -344,6 +344,7 @@ fn each_gated_message_needs_its_own_feature() {
             Request::Input(InputEvent::ImeCommit { text: "x".into() }),
             Features::IME_COMMIT,
         ),
+        (Request::Frames { on: true }, Features::PAUSE_FRAMES),
     ];
     let events = [
         (Event::Ownership { owned: true }, Features::OWNERSHIP),

@@ -292,7 +292,7 @@ impl Element for TerminalElement {
                 screen.rev,
                 started.elapsed().as_micros(),
                 stats.rows_prepared,
-                stats.shaped,
+                view.shaped,
             ),
         );
     }

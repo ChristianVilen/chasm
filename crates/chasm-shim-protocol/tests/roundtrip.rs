@@ -14,6 +14,7 @@ fn request_variant(r: &Request) -> usize {
         Request::GetRows { .. } => 5,
         Request::Signal { .. } => 6,
         Request::Ack { .. } => 7,
+        Request::Frames { .. } => 8,
     }
 }
 
@@ -110,7 +111,7 @@ fn covers(seen: impl IntoIterator<Item = usize>, count: usize) -> bool {
 fn samples_cover_every_variant() {
     let requests = requests();
     let events = events();
-    assert!(covers(requests.iter().map(request_variant), 8));
+    assert!(covers(requests.iter().map(request_variant), 9));
     assert!(covers(
         requests.iter().filter_map(|r| match r {
             Request::Input(i) => Some(input_variant(i)),

@@ -140,6 +140,17 @@ fn distance(l: u64, view: &Range<u64>) -> u64 {
 }
 
 impl Scrollback {
+    /// Lets go of the history rows when the view shows the live screen;
+    /// scrolling back asks for them again.
+    pub fn trim(&mut self) {
+        if self.position == Position::Live {
+            self.rows = BTreeMap::new();
+            self.cells = 0;
+            self.asked = None;
+            self.limit = None;
+        }
+    }
+
     /// Brings the view up to date with `screen` and takes `pages`.
     /// `changed`: the screen changed since the last sync. Rows inside
     /// `pin` (a selection) are kept over others.

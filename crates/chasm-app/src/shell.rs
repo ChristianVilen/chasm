@@ -250,6 +250,9 @@ pub struct Shell {
     fullscreen: bool,
     /// Counts the `Index` and `Workspace` views taken in.
     sidebar_rev: u64,
+    /// Whether the `Index` view last taken in was current, and its
+    /// snapshot count.
+    index_seen: (bool, u64),
     /// What it showed of `Actions` when last notified by them.
     actions_shown: ActionsShown,
     _intercept: Subscription,
@@ -329,6 +332,8 @@ impl Shell {
         .detach();
         cx.observe_window_visibility(window, |this, _, window, cx| {
             this.window_visible = window.is_visible();
+            // A hidden window may draw no frame to say so.
+            this.park_hidden(cx);
             cx.notify();
         })
         .detach();
@@ -387,6 +392,7 @@ impl Shell {
             pane_drawn: None,
             fullscreen: false,
             sidebar_rev: 0,
+            index_seen: (false, 0),
             actions_shown: ActionsShown::of(Actions::global(cx).read(cx)),
             _intercept: intercept,
         };
@@ -397,9 +403,9 @@ impl Shell {
     }
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_rev += 1;
         let hub = self.hub.read(cx);
         let Some((View::Index(rows), current)) = hub.view(&self.index) else {
+            self.sidebar_rev += 1;
             cx.notify();
             return;
         };
@@ -423,6 +429,21 @@ impl Shell {
         });
         // Only the cwds still in the index stay cached.
         self.canonical = resolved;
+        // The model keeps only what the app shows or acts on: a change to
+        // nothing else, as a terminal's last output time, draws nothing.
+        let seen = (current, snapshot);
+        if self.loaded
+            && self.index_seen == seen
+            && self.restoring.is_empty()
+            && model == *self.model
+        {
+            // The selection may have moved since; its run is the baseline
+            // for the next one.
+            self.selected_run = self.selected_terminal_run();
+            return;
+        }
+        self.index_seen = seen;
+        self.sidebar_rev += 1;
         self.model = Rc::new(model);
         self.loaded = true;
         if current {
@@ -469,10 +490,7 @@ impl Shell {
         }
         // A new run of the selected terminal, reopened here or not, takes
         // focus once it shows.
-        let run = self
-            .selected()
-            .and_then(Selection::terminal)
-            .and_then(|id| Some((id, self.model.shell(id)?.run)));
+        let run = self.selected_terminal_run();
         if let (Some((was, before)), Some((id, now))) = (self.selected_run, run)
             && was == id
             && before != now
@@ -482,6 +500,13 @@ impl Shell {
         self.selected_run = run;
         self.update_marks(current, snapshot);
         cx.notify();
+    }
+
+    /// The selected terminal and its current run, if a terminal is
+    /// selected.
+    fn selected_terminal_run(&self) -> Option<(TerminalId, RunSeq)> {
+        let id = self.selected()?.terminal()?;
+        Some((id, self.model.shell(id)?.run))
     }
 
     /// Follows the shells' bells and finished commands, marking those not
@@ -526,6 +551,22 @@ impl Shell {
             overlay,
             self.window_active && self.window_visible,
         )
+    }
+
+    /// Tells each terminal view whether the window draws it, so a hidden
+    /// one stops taking frames a while after.
+    fn park_hidden(&mut self, cx: &mut Context<Self>) {
+        let mut drawn = Vec::new();
+        if self.window_visible {
+            drawn = self.visible_terminals();
+            drawn.extend(self.popup.as_ref().and_then(|p| p.shown).map(|(id, _)| id));
+        }
+        for (id, mounted) in &self.terminals {
+            let shown = drawn.contains(id);
+            mounted
+                .pane
+                .update(cx, |pane, cx| pane.set_shown(shown, cx));
+        }
     }
 
     /// The terminals the user can see now.
@@ -2210,6 +2251,7 @@ impl Shell {
         self.reconcile_popup(window, cx);
         self.settle_preview(cx.has_active_drag());
         self.reconcile_panes(window, cx);
+        self.park_hidden(cx);
         // What shows now is seen, once the overlays and panes settled.
         self.mark_seen();
         if self.popup.is_none()
@@ -2259,8 +2301,14 @@ impl Shell {
             .map(|(open, items)| self.menu_overlay(open, items, cx));
         let (sidebar, spinners) = self.sidebar_child(window, cx);
         let stamp = self.pane_stamp(window, cx);
-        // A pane not yet rendered has no cache to replay.
-        let pane = if self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp) {
+        // A pane showing more than one terminal isn't cached itself: a
+        // cached view that renders again renders every cached view inside
+        // it again, so one busy terminal would repaint the others. They
+        // keep their own caches. A pane not yet rendered has no cache to
+        // replay.
+        let terminals = self.visible_terminals().len();
+        let pane = if terminals < 2 && self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp)
+        {
             let mut style = div().flex_1().min_w_0().h_full();
             cx.entity().cached(style.style().clone()).into_any_element()
         } else {

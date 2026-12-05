@@ -16,6 +16,10 @@ parses, in the spirit of vtebench's benchmarks:
 - lines:      exactly 100,000 numbered lines of 100 columns, for scrollback
               memory
 - tiny:       one line, for a terminal's memory before any output
+
+`tui_frame` and `region_step` make frames for `scripts/term-gui-bench` to
+send at a rate: a btop-like screen of box drawing, block elements and
+braille, and a line scrolled into a scrolling region.
 """
 
 from __future__ import annotations
@@ -121,6 +125,84 @@ def fullscreen_frame(rng: random.Random, i: int, cols: int, rows: int) -> str:
             f" \x1b[2m{i % 100000:8d}\x1b[0m\x1b[K"
         )
     return "".join(parts)
+
+
+BARS = " ▁▂▃▄▅▆▇█"
+EIGHTHS = " ▏▎▍▌▋▊▉█"
+SHADES = "░▒▓"
+
+
+def braille(left: int, right: int) -> str:
+    """A braille cell plotting two columns of a graph, each 0..4 dots high
+    from the bottom."""
+    bits = 0
+    for k in range(left):
+        bits |= (0x40, 0x04, 0x02, 0x01)[k]
+    for k in range(right):
+        bits |= (0x80, 0x20, 0x10, 0x08)[k]
+    return chr(0x2800 + bits)
+
+
+def tui_frame(rng: random.Random, i: int, cols: int, rows: int) -> str:
+    """A btop-like frame: rounded and square box-drawing panels, block
+    element bars and meters, a braille graph and shaded fills, in colour."""
+    rows = max(rows, 12)
+    cols = max(cols, 40)
+    half = cols // 2
+    graph_h = rows // 2
+    parts = ["\x1b[H"]
+
+    def at(r: int, c: int, s: str) -> None:
+        parts.append(f"\x1b[{r + 1};{c + 1}H{s}")
+
+    def panel(top: int, left: int, h: int, w: int, title: str, rounded: bool, colour: int) -> None:
+        tl, tr, bl, br = "╭╮╰╯" if rounded else "┌┐└┘"
+        at(top, left, f"\x1b[{colour}m{tl}─┤\x1b[1m{title}\x1b[22m├"
+           + "─" * (w - len(title) - 5) + tr)
+        for r in range(top + 1, top + h - 1):
+            at(r, left, "│")
+            at(r, left + w - 1, "│")
+        at(top + h - 1, left, bl + "─" * (w - 2) + br + "\x1b[0m")
+
+    # CPU graph: braille, two samples per cell, scrolling with the frame.
+    panel(0, 0, graph_h, cols, "cpu", True, 36)
+    width = cols - 2
+    for r in range(1, graph_h - 1):
+        line = []
+        level = (graph_h - 2 - r) * 4
+        for c in range(width):
+            a = (c * 2 + i) * 7 % 97
+            b = (c * 2 + 1 + i) * 7 % 97
+            ha, hb = a * (graph_h - 2) * 4 // 97, b * (graph_h - 2) * 4 // 97
+            line.append(braille(max(0, min(4, ha - level)), max(0, min(4, hb - level))))
+        at(r, 1, f"\x1b[3{1 + r % 6}m" + "".join(line) + "\x1b[0m")
+    # Memory: eighth-block meters; processes: bars, a tree and shades.
+    lower = rows - graph_h
+    panel(graph_h, 0, lower, half, "mem", False, 33)
+    for r in range(graph_h + 1, rows - 1):
+        v = (i * 3 + r * 17) % 101
+        full, part = divmod(v * (half - 14) * 8 // 100, 8)
+        bar = "█" * full + (EIGHTHS[part] if part else "")
+        at(r, 1, f"\x1b[32m{rng.choice(WORDS)[:6]:>6} \x1b[0m{bar:<{half - 14}}\x1b[2m{v:3d}%\x1b[0m")
+    panel(graph_h, half, lower, cols - half, "proc", True, 35)
+    for r in range(graph_h + 1, rows - 1):
+        k = r - graph_h
+        tree = "├─" if r < rows - 2 else "└─"
+        spark = "".join(BARS[(i + k * 3 + c) * 5 % 9] for c in range(8))
+        shade = SHADES[(i + k) % 3] * 4
+        at(r, half + 1, f"{tree}\x1b[1m{rng.choice(WORDS)[:8]:<8}\x1b[22m "
+           f"\x1b[34m{spark}\x1b[0m \x1b[31m{shade}\x1b[0m ▐▌▀▄▖▗▘▝")
+    return "".join(parts)
+
+
+def region_step(i: int, cols: int, rows: int) -> str:
+    """One line scrolled into a scrolling region (DECSTBM) between a still
+    header and footer, as a pager or a log view inside a TUI does."""
+    head = f"\x1b[1;1H\x1b[7m header {i:8d}\x1b[K\x1b[0m"
+    foot = f"\x1b[{rows};1H\x1b[7m footer\x1b[K\x1b[0m"
+    line = (f"\x1b[{rows - 1};1H\n\x1b[33m{i:07d}\x1b[0m "
+            + " ".join(WORDS[(i + k) % len(WORDS)] for k in range(8)))[: cols + 20]
+    return f"\x1b[2;{rows - 1}r{head}{line}\x1b[K{foot}"
 
 
 def fullscreen(rng: random.Random, size: int, cols: int, rows: int) -> bytes:

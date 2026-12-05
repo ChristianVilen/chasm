@@ -15,10 +15,16 @@
 //! terminal; an older shim waits for focus. The viewer remembers all three
 //! and restores them when it reconnects to the run. Status (connecting, exited, failed) and refusals are drawn over the
 //! last screen without changing the grid's size.
+//!
+//! A pane its host no longer shows stops its frames after [`PARK_AFTER`],
+//! so the program's output costs the shim, the viewer and the main thread
+//! nothing while hidden. It stays attached: input, events and the exit,
+//! with the run's last frame, still arrive. Shown again, it gets what
+//! changed meanwhile.
 
 use std::time::Duration;
 
-use chasm_client::terminal::{Status, Viewer};
+use chasm_client::terminal::{SendError, Status, Viewer};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
 use chasm_shim_protocol::{Effect, InputEvent, MAX_CELLS, MAX_COLS, MAX_ROWS};
@@ -40,6 +46,9 @@ use crate::view::{TerminalView, ViewRequest};
 
 /// How long a refusal or unsent input stays on screen.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
+/// How long a pane stays attached once its host hides it, so switching
+/// back and forth keeps the connection.
+pub const PARK_AFTER: Duration = Duration::from_secs(2);
 
 /// Something the program did that isn't on its screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +92,12 @@ pub struct TerminalPane {
     exit_notice: bool,
     _notice_timer: Option<Task<()>>,
     _pump: Task<()>,
+    /// Whether the host shows the pane.
+    shown: bool,
+    /// Hidden past [`PARK_AFTER`]: frames are stopped until the pane is
+    /// shown again.
+    parked: bool,
+    _park: Option<Task<()>>,
 }
 
 impl EventEmitter<TerminalPaneEvent> for TerminalPane {}
@@ -128,6 +143,9 @@ impl TerminalPane {
             exit_notice: true,
             _notice_timer: None,
             _pump: pump,
+            shown: true,
+            parked: false,
+            _park: None,
         };
         pane.send_theme(cx);
         pane
@@ -168,6 +186,60 @@ impl TerminalPane {
         self._pump = pump;
         self.status = Status::Connecting;
         cx.notify();
+    }
+
+    /// Says whether the host shows the pane. Hidden for [`PARK_AFTER`],
+    /// it parks; shown, it takes frames again at once.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        if shown {
+            self._park = None;
+            if self.parked {
+                self.unpark(cx);
+            }
+            return;
+        }
+        self._park = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PARK_AFTER).await;
+            this.update(cx, |pane, cx| pane.park(cx)).ok();
+        }));
+    }
+
+    /// Whether the pane's frames are stopped while hidden.
+    pub fn is_parked(&self) -> bool {
+        self.parked
+    }
+
+    /// Stops frames while hidden, keeping the last screen and where the
+    /// view is, and drops what the view holds only to paint. A shim that
+    /// can't stop them keeps sending.
+    fn park(&mut self, cx: &mut Context<Self>) {
+        self._park = None;
+        if self.shown || self.parked || !self.takes_input() {
+            return;
+        }
+        // Not attached, the viewer asks once it is.
+        if let Err(SendError::NotNegotiated(_)) = self.viewer.set_frames(false) {
+            return;
+        }
+        self.parked = true;
+        self._blink = None;
+        self.blink_off = false;
+        self.view.update(cx, |view, _| view.park());
+        if trace::enabled() {
+            self.trace("park", cx);
+        }
+    }
+
+    /// Takes frames again after [`park`](Self::park).
+    fn unpark(&mut self, cx: &mut Context<Self>) {
+        self.parked = false;
+        // Not attached, the viewer asks for none to stop.
+        self.viewer.set_frames(true).ok();
+        self.restart_blink(cx);
     }
 
     /// Mouse reports and history requests from the view's pointer
@@ -215,7 +287,7 @@ impl TerminalPane {
     /// keyboard: half of `TERMINAL_BLINK` solid, half hollow.
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_off = false;
-        if !self.focused || cx.reduce_motion() {
+        if !self.focused || self.parked || cx.reduce_motion() {
             self._blink = None;
             return;
         }
@@ -320,7 +392,7 @@ impl TerminalPane {
     /// sends modifier changes only to the focused element and its
     /// ancestors, so the host passes them on to every pane.
     pub fn modifiers_changed(&mut self, cx: &mut Context<Self>) {
-        if self.view.read(cx).reporting().is_some() {
+        if self.shown && self.view.read(cx).reporting().is_some() {
             cx.notify();
         }
     }

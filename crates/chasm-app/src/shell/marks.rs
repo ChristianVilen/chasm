@@ -85,7 +85,6 @@ mod tests {
             title: None,
             cwd: None,
             foreground: None,
-            last_activity_ms: 0,
             bell_seq: bell,
             command_seq: command,
             created_ms: 0,
@@ -96,15 +95,6 @@ mod tests {
     fn a_first_sight_is_a_baseline() {
         let mut seen = Seen::new(&row(1, 4, 9));
         seen.observe(&row(1, 4, 9), false);
-        assert_eq!(seen.mark, Mark::None);
-    }
-
-    #[test]
-    fn output_alone_marks_nothing() {
-        let mut seen = Seen::new(&row(1, 0, 0));
-        let mut busy = row(1, 0, 0);
-        busy.last_activity_ms = 5_000;
-        seen.observe(&busy, false);
         assert_eq!(seen.mark, Mark::None);
     }
 
