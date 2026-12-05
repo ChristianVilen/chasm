@@ -8,12 +8,14 @@
 //!
 //! Uses the current channel (`CHASM_CHANNEL`, `chasm ctl channel`); `run`
 //! defaults to 1. Option composes characters unless `--option-as-meta`;
-//! ⌘V pastes. The window title is the program's; bells and notifications are printed,
-//! and clipboard writes go to the system clipboard.
+//! ⌘V pastes. The mouse selects (Shift or Option when the program takes the
+//! mouse), ⌘C copies, the wheel scrolls back, and ⌘-click opens a link. The
+//! window title is the program's; bells and notifications are printed, and
+//! clipboard writes go to the system clipboard.
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
-use chasm_terminal_view::{TerminalFont, TerminalPane, TerminalPaneEvent};
+use chasm_terminal_view::{TerminalFont, TerminalPane, TerminalPaneEvent, bind_keys};
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, Entity, Focusable, IntoElement, ParentElement,
     QuitMode, Render, Styled, Window, WindowBounds, WindowOptions, div, px, rgb, size,
@@ -116,7 +118,7 @@ fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
-            chasm_terminal_view::bind_keys(cx);
+            bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(760.), px(470.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use compact_str::CompactString;
-use chasm_shim_protocol::{Cell, Rgb, Row, Screen, Width};
+#[cfg(test)]
+use chasm_shim_protocol::Screen;
+use chasm_shim_protocol::{Cell, Rgb, Row, Width};
 use gpui::Hsla;
 
 use crate::theme::{DIM, TerminalTheme, hsla, mix};
@@ -114,28 +116,42 @@ impl<S: Clone> Grid<S> {
         self.dirty = None;
     }
 
-    /// Prepares the rows of `screen` that changed since the last sync,
-    /// among those marked, shaping graphemes with `shape`.
+    /// [`sync_rows`](Self::sync_rows) for a screen's rows.
+    #[cfg(test)]
     pub fn sync(
         &mut self,
         screen: &Screen,
         theme: &TerminalTheme,
+        shape: impl FnMut(&ShapeKey) -> S,
+    ) -> SyncStats {
+        let rows: Vec<&Row> = screen.rows.iter().collect();
+        let cols = usize::from(screen.size.0);
+        self.sync_rows(&rows, cols, &screen.palette, theme, shape)
+    }
+
+    /// Prepares the displayed rows that changed since the last sync,
+    /// among those marked, shaping graphemes with `shape`.
+    pub fn sync_rows(
+        &mut self,
+        rows: &[&Row],
+        cols: usize,
+        palette: &BTreeMap<u8, Rgb>,
+        theme: &TerminalTheme,
         mut shape: impl FnMut(&ShapeKey) -> S,
     ) -> SyncStats {
-        let cols = usize::from(screen.size.0);
         let colors_changed = self
             .colors
             .as_ref()
-            .is_none_or(|(t, p, c)| t != theme || p != &screen.palette || *c != cols);
+            .is_none_or(|(t, p, c)| t != theme || p != palette || *c != cols);
         if colors_changed {
-            self.colors = Some((theme.clone(), screen.palette.clone(), cols));
+            self.colors = Some((theme.clone(), palette.clone(), cols));
             self.rows.clear();
         }
-        self.rows.truncate(screen.rows.len());
+        self.rows.truncate(rows.len());
         let dirty = self
             .dirty
             .replace(BTreeSet::new())
-            .filter(|_| self.rows.len() == screen.rows.len());
+            .filter(|_| self.rows.len() == rows.len());
         let mut stats = SyncStats::default();
         let mut shaped = 0;
         let mut shape = |key: ShapeKey| {
@@ -150,12 +166,12 @@ impl<S: Clone> Grid<S> {
             self.shapes.insert(key, s.clone());
             s
         };
-        for (i, row) in screen.rows.iter().enumerate() {
+        for (i, &row) in rows.iter().enumerate() {
             let unmarked = dirty.as_ref().is_some_and(|d| !d.contains(&i));
             if unmarked || self.rows.get(i).is_some_and(|p| p.source == *row) {
                 continue;
             }
-            let prepared = prepare(row, cols, theme, &screen.palette, &mut shape);
+            let prepared = prepare(row, cols, theme, palette, &mut shape);
             stats.rows_prepared += 1;
             if i < self.rows.len() {
                 self.rows[i] = prepared;

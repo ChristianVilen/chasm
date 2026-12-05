@@ -19,6 +19,8 @@ pub struct TerminalTheme {
     pub cursor: Rgb,
     /// Text under a block cursor.
     pub cursor_text: Rgb,
+    /// The background of selected text.
+    pub selection: Rgb,
     /// Palette entries 0-15: normal then bright.
     pub ansi: [Rgb; 16],
 }
@@ -41,6 +43,7 @@ impl Default for TerminalTheme {
             bright_foreground: rgb(0xffffff),
             cursor: rgb(0xd4d4d4),
             cursor_text: rgb(0x1e1e1e),
+            selection: rgb(0x264f78),
             ansi: [
                 rgb(0x000000),
                 rgb(0xcd3131),

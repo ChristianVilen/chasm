@@ -30,8 +30,9 @@ use crate::element::TerminalElement;
 use crate::geometry::CellGeometry;
 use crate::ime::{Preedit, ime_layer};
 use crate::keyboard::{KEY_CONTEXT, KeyDown, Keyboard, Paste, fit};
+use crate::pointer;
 use crate::theme::TerminalTheme;
-use crate::view::TerminalView;
+use crate::view::{TerminalView, ViewRequest};
 
 /// How long a refusal or unsent input stays on screen.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
@@ -101,6 +102,7 @@ impl TerminalPane {
             .detach();
         // The view's font and theme change the cell size and the painting.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&view, Self::view_request).detach();
         let (wake, pump) = pump(cx);
         let viewer = Viewer::open(paths.clone(), terminal, run, wake);
         let pane = Self {
@@ -153,6 +155,27 @@ impl TerminalPane {
         self._pump = pump;
         self.status = Status::Connecting;
         cx.notify();
+    }
+
+    /// Mouse reports and history requests from the view's pointer
+    /// handling.
+    fn view_request(
+        &mut self,
+        view: Entity<TerminalView>,
+        request: &ViewRequest,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            ViewRequest::Input(input) => {
+                if let Err(e) = self.viewer.input(input.clone()) {
+                    self.show_notice(format!("not sent: {e}"), cx);
+                }
+            }
+            ViewRequest::History => {
+                let viewer = &self.viewer;
+                view.update(cx, |view, _| view.request_history(viewer));
+            }
+        }
     }
 
     /// Tells the viewer whether the pane has focus in an active window.
@@ -256,7 +279,8 @@ impl TerminalPane {
         self.deliver(event, cx);
     }
 
-    /// Sends `event`; false if it wasn't.
+    /// Sends `event`, showing the live screen again if it was scrolled
+    /// back; false if it wasn't sent.
     fn deliver(&mut self, event: InputEvent, cx: &mut Context<Self>) -> bool {
         let events = match self.viewer.status() {
             Status::Ready(attached) => fit(event, attached.features),
@@ -268,6 +292,7 @@ impl TerminalPane {
                 return false;
             }
         }
+        self.view.update(cx, |view, cx| view.follow_live(cx));
         true
     }
 
@@ -345,6 +370,8 @@ impl TerminalPane {
         let preedit = preedit.filter(|_| self.takes_input());
         if preedit.is_some() {
             self.keyboard.compose();
+            // The composition is drawn at the cursor, on the live screen.
+            self.view.update(cx, |view, cx| view.follow_live(cx));
         }
         if self.preedit != preedit {
             self.preedit = preedit;
@@ -453,7 +480,7 @@ impl Render for TerminalPane {
                 pane.update(cx, |pane, _| pane.layout(geometry)).ok();
             },
         );
-        div()
+        pointer::pane_listeners(div(), &self.view)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_key_down(cx.listener(Self::key_down))

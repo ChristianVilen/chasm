@@ -10,13 +10,14 @@
 
 use chasm_shim_protocol::{CursorShape, Width};
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, Pixels, StrikethroughStyle, Style, UnderlineStyle,
-    Window, fill, outline, point, px, relative, size,
+    App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior,
+    Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, StrikethroughStyle, Style,
+    UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
 
 use crate::geometry::{CellGeometry, FontMetrics};
 use crate::grid::{Span, UnderlineKind, cell_colors};
+use crate::pointer;
 use crate::theme::hsla;
 use crate::view::{TerminalFont, TerminalView};
 
@@ -77,7 +78,7 @@ pub fn font_metrics(font: &TerminalFont, window: &Window) -> FontMetrics {
 
 impl Element for TerminalElement {
     type RequestLayoutState = ();
-    type PrepaintState = CellGeometry;
+    type PrepaintState = (CellGeometry, Hitbox);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -108,8 +109,9 @@ impl Element for TerminalElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> CellGeometry {
+    ) -> (CellGeometry, Hitbox) {
         let geometry = self.view.update(cx, |view, _| view.prepare(bounds, window));
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let cell = geometry.cell_size();
         if let Some(f) = &self.on_layout
             && bounds.size.width >= cell.width
@@ -117,7 +119,7 @@ impl Element for TerminalElement {
         {
             f(geometry, window, cx);
         }
-        geometry
+        (geometry, hitbox)
     }
 
     fn paint(
@@ -126,10 +128,11 @@ impl Element for TerminalElement {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        g: &mut CellGeometry,
+        (g, hitbox): &mut (CellGeometry, Hitbox),
         window: &mut Window,
         cx: &mut App,
     ) {
+        pointer::paint(&self.view, hitbox, *g, window, cx);
         let view = self.view.read(cx);
         let theme = &view.effective_theme();
         let Some(screen) = view.screen() else {
@@ -141,7 +144,9 @@ impl Element for TerminalElement {
         // Cells past the bounds are clipped, so they aren't painted.
         let cols = usize::from(screen.size.0).min(usize::from(g.fit.0) + 1);
         let rows = usize::from(screen.size.1).min(usize::from(g.fit.1) + 1);
-        let cursor = cursor(view, self.focused);
+        let cursor = cursor(view, self.focused).filter(|_| view.is_live());
+        let (selected, linked) = view.decorations(rows);
+        let selection = hsla(theme.selection);
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, hsla(theme.background)));
@@ -150,6 +155,10 @@ impl Element for TerminalElement {
                 for span in &row.backgrounds {
                     window.paint_quad(fill(g.cells_bounds(span.col, r, span.cols), span.color));
                 }
+            }
+            for (r, cells) in &selected {
+                let b = g.cells_bounds(cells.start, *r, cells.len());
+                window.paint_quad(fill(b, selection));
             }
             if let Some(c) = cursor.filter(|c| c.shape == CursorShape::Block) {
                 window.paint_quad(fill(g.cells_bounds(c.col, c.row, c.cols), c.color));
@@ -205,6 +214,20 @@ impl Element for TerminalElement {
                         paint(window);
                     }
                 }
+            }
+            for (r, cells) in &linked {
+                let color = view.grid.rows().get(*r).and_then(|row| {
+                    row.glyphs
+                        .iter()
+                        .find(|glyph| cells.contains(&glyph.col))
+                        .map(|glyph| glyph.color)
+                });
+                let span = Span {
+                    col: cells.start,
+                    cols: cells.len(),
+                    color: color.unwrap_or(hsla(theme.foreground)),
+                };
+                paint_underline(window, &g, *r, UnderlineKind::Single, &span);
             }
             for (r, row) in prepared {
                 for (kind, span) in &row.underlines {

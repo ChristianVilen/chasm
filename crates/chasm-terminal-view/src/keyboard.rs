@@ -21,6 +21,8 @@
 use chasm_shim_protocol::{Features, InputEvent, Key, KeyKind, Mods};
 use gpui::{App, KeyBinding, Keystroke, Modifiers, actions};
 
+use crate::pointer::Copy;
+
 /// The key context of a terminal pane. Bindings in it, or in an enclosing
 /// context, take keys before the program sees them: an app reserves a key
 /// for itself by binding it here.
@@ -35,9 +37,12 @@ actions!(
     ]
 );
 
-/// Binds the pane's own keys: ⌘V pastes.
+/// Binds the pane's own keys: ⌘V pastes and ⌘C copies the selection.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-v", Paste, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("cmd-v", Paste, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT)),
+    ]);
 }
 
 /// What the key-down listener does with a keystroke.
@@ -311,6 +316,7 @@ fn single(s: &str) -> Option<char> {
     chars.next().filter(|_| chars.next().is_none())
 }
 
+/// The protocol modifiers held in `m`.
 pub(crate) fn mods(m: Modifiers) -> Mods {
     let mut bits = 0;
     for (on, bit) in [
