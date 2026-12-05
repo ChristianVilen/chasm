@@ -92,6 +92,10 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
     },
+    /// Replaces the app's stored UI state, the [`Topic::Workspace`] blob.
+    ///
+    /// [`Topic::Workspace`]: crate::Topic::Workspace
+    SetUiState { ui_state: String },
 }
 
 /// The answer to one question of a `Question` request.
