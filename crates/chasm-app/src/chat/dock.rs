@@ -3,7 +3,6 @@
 //! Requests are answered, tasks stopped and uncertain prompts resent or
 //! discarded from here.
 
-use chasm_model::{ItemBody, ItemStatus, ScopeId, Todo, TodoStatus};
 use chasm_model::{
     LiveState, OpenRequest, Question, Request, RequestId, RunState, TaskKind, TaskStatus, TurnState,
 };
@@ -72,8 +71,8 @@ impl ChatView {
                         .children(cards)
                         .children(working)
                         .children(tasks)
-                        .children(prompts)
-                        .children(strip),
+                        .children(strip)
+                        .children(prompts),
                 )
                 .into_any_element(),
         )
@@ -652,120 +651,6 @@ impl ChatView {
                 .children(queued)
                 .into_any_element(),
         )
-    }
-
-    /// The latest whole task list while its work goes on (`.tdock`): done
-    /// of all and the task in hand, and open, the whole list. An `inert`
-    /// strip stays shut and takes no click.
-    pub(super) fn task_strip(
-        &self,
-        state: &LiveState,
-        inert: bool,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let hub = self.hub.read(cx);
-        let view = self.view(hub, &ScopeId::Main {})?;
-        let todos: &Vec<Todo> = view
-            .rows
-            .values()
-            .rev()
-            .filter(|r| r.item.status == ItemStatus::Complete)
-            .find_map(|r| match &r.item.body {
-                ItemBody::TodoList { todos } => Some(todos),
-                _ => None,
-            })?;
-        let running = matches!(state.turn, TurnState::Running { .. });
-        let done = todos
-            .iter()
-            .filter(|t| t.status == TodoStatus::Completed)
-            .count();
-        if todos.is_empty() || (!running && done == todos.len()) {
-            return None;
-        }
-        let current = todos
-            .iter()
-            .find(|t| t.status == TodoStatus::InProgress)
-            .map(|t| t.content.clone())
-            .or_else(|| (done == todos.len()).then(|| "All done".to_owned()))
-            .unwrap_or_default();
-        let open = self.tasks_open && !inert;
-        let header = div()
-            .id("tasks")
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(style::height::H28)
-            .px(style::space::S10)
-            .text_color(style::muted())
-            .when(!inert, |d| {
-                d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                    this.tasks_open = !this.tasks_open;
-                    cx.notify();
-                }))
-            })
-            .child(ui::chevron(open, style::icon::I12))
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(style::text())
-                    .child("Tasks"),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .font_family(style::mono())
-                    .text_size(style::size::S11)
-                    .text_color(style::faint())
-                    .child(format!("{done}/{}", todos.len())),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .text_color(style::text2())
-                    .child(SharedString::from(current)),
-            );
-        let list = open.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .border_t_1()
-                .border_color(style::border())
-                .pt(style::space::S5)
-                .pb(style::space::S6)
-                .px(style::space::S10)
-                .children(todos.iter().map(|t| {
-                    let (glyph, glyph_color, text) = match t.status {
-                        TodoStatus::Completed => {
-                            (Icon::CheckCircle, style::muted(), style::faint())
-                        }
-                        TodoStatus::InProgress => (Icon::Dot, style::run(), style::strong()),
-                        TodoStatus::Pending => (Icon::Circle, style::faint(), style::text2()),
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(px(21.))
-                        .text_color(text)
-                        .child(icon(glyph, style::icon::I12).text_color(glyph_color))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .when(t.status == TodoStatus::Completed, |d| d.line_through())
-                                .child(SharedString::from(t.content.clone())),
-                        )
-                }))
-        });
-        Some(strip().child(header).children(list).into_any_element())
     }
 
     /// Forgets the picks of requests no longer open.

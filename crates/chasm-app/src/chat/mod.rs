@@ -18,6 +18,7 @@ mod dock;
 mod markdown;
 pub mod model;
 mod rows;
+mod tasks;
 mod ui;
 
 use std::collections::{HashMap, HashSet};
@@ -55,8 +56,8 @@ pub struct ChatView {
     editor: Entity<Editor>,
     /// Options picked on open questions, until answered.
     picks: HashMap<RequestId, dock::Picks>,
-    /// The task strip above the composer lists every task.
-    tasks_open: bool,
+    /// The task dock above the composer.
+    tasks: tasks::TaskDock,
     live: Held,
     /// The main scope and each expanded subagent's.
     scopes: HashMap<ScopeId, Held>,
@@ -134,7 +135,7 @@ impl ChatView {
             actions,
             editor,
             picks: HashMap::new(),
-            tasks_open: false,
+            tasks: tasks::TaskDock::default(),
             live,
             scopes: HashMap::from([(ScopeId::Main {}, main)]),
             model: ChatModel::default(),
@@ -400,6 +401,9 @@ impl Render for ChatView {
             self.sync(window, cx);
         }
         self.reconcile(window, cx);
+        if self.mode != Mode::ReadOnly {
+            self.track_tasks(window, cx);
+        }
         let transcript = list(
             self.list.clone(),
             cx.processor(|this, ix: usize, window, cx| this.render_row(ix, window, cx)),

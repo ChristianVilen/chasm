@@ -14,7 +14,7 @@ use std::hash::{Hash, Hasher};
 
 use super::ChatView;
 use super::model::{Gap, Row, RowKey};
-use super::ui;
+use super::{tasks, ui};
 use crate::icons::{Icon, icon};
 use crate::style;
 
@@ -184,17 +184,18 @@ impl ChatView {
                             .pl(style::space::S2)
                             .text_color(style::muted())
                             .child("Tasks")
-                            .child(div().flex().gap(px(2.)).children(todos.iter().map(|t| {
-                                div()
-                                    .w(px(10.))
-                                    .h(px(3.))
-                                    .rounded(style::radius::R1_5)
-                                    .bg(match t.status {
-                                        TodoStatus::Completed => style::muted(),
-                                        TodoStatus::InProgress => style::run(),
-                                        TodoStatus::Pending => style::edge(),
-                                    })
-                            })))
+                            .child(if done == todos.len() {
+                                icon(Icon::CheckCircle, style::icon::I12)
+                                    .text_color(style::faint())
+                                    .into_any_element()
+                            } else {
+                                tasks::ring(
+                                    style::icon::I12,
+                                    done as f32 / todos.len() as f32,
+                                    style::muted(),
+                                )
+                                .into_any_element()
+                            })
                             .child(
                                 div()
                                     .font_family(style::mono())

@@ -328,11 +328,12 @@ fn tab_element(
 }
 
 /// A tooltip saying what a button does.
-pub fn tip(label: &'static str, cx: &mut App) -> gpui::AnyView {
+pub fn tip(label: impl Into<gpui::SharedString>, cx: &mut App) -> gpui::AnyView {
+    let label = label.into();
     cx.new(|_| Tip(label)).into()
 }
 
-struct Tip(&'static str);
+struct Tip(gpui::SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -345,6 +346,6 @@ impl Render for Tip {
             .bg(style::panel2())
             .text_size(style::size::S11_5)
             .text_color(style::text2())
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
