@@ -51,7 +51,7 @@ pub struct TerminalFont {
 impl Default for TerminalFont {
     fn default() -> Self {
         Self {
-            family: editor::platform::MONO.into(),
+            family: chasm_ui::tokens::font::mono(),
             fallbacks: Vec::new(),
             size: px(13.),
             line_height: 1.2,

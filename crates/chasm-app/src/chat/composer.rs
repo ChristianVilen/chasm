@@ -33,8 +33,8 @@ fn editor_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
-        font_size: px(13.5),
-        line_height: px(13.5 * 1.5),
+        font_size: style::size::S13_5,
+        line_height: style::size::S13_5 * style::size::LINE_HEIGHT,
         padding_x: px(14.),
         padding_top: px(11.),
         padding_bottom: px(4.),
@@ -189,7 +189,12 @@ impl ChatView {
                 false,
                 enabled,
             )
-            .child(div().size(px(8.)).rounded(px(2.)).bg(style::text2()))
+            .child(
+                div()
+                    .size(px(8.))
+                    .rounded(style::radius::R2)
+                    .bg(style::text2()),
+            )
             .when(enabled, |b| {
                 b.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
             })
@@ -224,7 +229,7 @@ impl ChatView {
             .flex_col()
             .border_1()
             .border_color(style::edge())
-            .rounded(px(10.))
+            .rounded(style::radius::R10)
             .bg(style::panel())
             .child(div().relative().child(self.editor.clone()).when(
                 empty && draft.is_none_or(|d| d.text().is_empty()),
@@ -234,7 +239,7 @@ impl ChatView {
                             .absolute()
                             .top(px(11.))
                             .left(px(14.))
-                            .text_size(px(13.5))
+                            .text_size(style::size::S13_5)
                             .text_color(style::faint())
                             .child(if turn.running.is_some() {
                                 "Queue a follow-up, or steer with ⌘↵"
@@ -252,7 +257,7 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(px(14.))
-                    .text_size(px(11.5))
+                    .text_size(style::size::S11_5)
                     .text_color(style::faint())
                     .child(div().flex_1())
                     .children(hint.map(|h| div().child(SharedString::from(h))))
@@ -326,10 +331,10 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .rounded(px(8.))
+                    .rounded(style::radius::R8)
                     .border_1()
                     .border_color(style::border())
-                    .text_size(px(12.))
+                    .text_size(style::size::S12)
                     .text_color(style::faint())
                     .cursor_pointer()
                     .hover(|s| s.border_color(style::edge()).text_color(style::text2()))
@@ -406,11 +411,11 @@ fn bar(tone: gpui::Rgba) -> Div {
         .gap(px(12.))
         .px(px(10.))
         .py(px(6.))
-        .rounded(px(8.))
+        .rounded(style::radius::R8)
         .border_1()
         .border_color(style::alpha(tone, 0.4))
         .bg(style::alpha(tone, 0.08))
-        .text_size(px(12.))
+        .text_size(style::size::S12)
         .text_color(style::text2())
 }
 
@@ -446,13 +451,13 @@ fn send_button(
         .gap(px(6.))
         .h(px(24.))
         .px(px(9.))
-        .rounded(px(6.))
+        .rounded(style::radius::R6)
         .bg(bg)
         .text_color(fg)
-        .text_size(px(12.))
+        .text_size(style::size::S12)
         .font_weight(FontWeight::MEDIUM)
         .when(!enabled, |b| b.opacity(0.45))
         .when(enabled, |b| b.cursor_pointer())
-        .child(div().text_size(px(11.)).opacity(0.7).child(key))
+        .child(div().text_size(style::size::S11).opacity(0.7).child(key))
         .child(label)
 }

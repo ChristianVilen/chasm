@@ -171,13 +171,13 @@ impl NewWorktree {
                     div()
                         .border_1()
                         .border_color(style::edge())
-                        .rounded(px(6.))
+                        .rounded(style::radius::R6)
                         .bg(style::well())
                         .child(self.name.clone()),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(style::size::S11_5)
                         .text_color(if error.is_some() {
                             style::fail()
                         } else {
@@ -189,7 +189,7 @@ impl NewWorktree {
                 )
                 .into_any_element(),
             Stage::Creating(_) => div()
-                .text_size(px(12.5))
+                .text_size(style::size::S12_5)
                 .text_color(style::muted())
                 .child("Creating the worktree and running its hooks…")
                 .into_any_element(),
@@ -215,13 +215,13 @@ impl NewWorktree {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(style::size::S12_5)
                             .text_color(style::fail())
                             .child(SharedString::from(format!("{stage}{exit}"))),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(style::size::S12)
                             .text_color(style::text2())
                             .child(SharedString::from(failure.message.clone())),
                     )
@@ -233,12 +233,12 @@ impl NewWorktree {
                                 .overflow_y_scroll()
                                 .px(px(10.))
                                 .py(px(8.))
-                                .rounded(px(6.))
+                                .rounded(style::radius::R6)
                                 .bg(style::well())
                                 .border_1()
                                 .border_color(style::border())
-                                .font_family(style::MONO)
-                                .text_size(px(11.))
+                                .font_family(style::mono())
+                                .text_size(style::size::S11)
                                 .text_color(style::soft())
                                 .child(SharedString::from(log)),
                         )
@@ -253,7 +253,7 @@ fn name_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
-        font_size: px(13.),
+        font_size: style::size::S13,
         line_height: px(19.),
         padding_x: px(9.),
         padding_top: px(6.),
@@ -278,7 +278,7 @@ fn sheet_button(id: &'static str, label: &'static str, primary: bool) -> gpui::S
         .px(px(11.))
         .flex()
         .items_center()
-        .rounded(px(6.))
+        .rounded(style::radius::R6)
         .border_1()
         .border_color(if primary {
             style::accent()
@@ -287,7 +287,7 @@ fn sheet_button(id: &'static str, label: &'static str, primary: bool) -> gpui::S
         })
         .bg(bg)
         .text_color(fg)
-        .text_size(px(12.5))
+        .text_size(style::size::S12_5)
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
@@ -346,7 +346,7 @@ impl Render for NewWorktree {
             .justify_center()
             .items_start()
             .pt(px(90.))
-            .bg(style::alpha(style::bg(), 0.6))
+            .bg(style::modal_scrim())
             .child(
                 div()
                     .w(px(520.))
@@ -354,7 +354,7 @@ impl Render for NewWorktree {
                     .flex_col()
                     .gap(px(12.))
                     .p(px(16.))
-                    .rounded(px(10.))
+                    .rounded(style::radius::R10)
                     .border_1()
                     .border_color(style::edge())
                     .bg(style::panel())
@@ -367,13 +367,13 @@ impl Render for NewWorktree {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(14.))
+                                    .text_size(style::size::S14)
                                     .text_color(style::text())
                                     .child("New worktree"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(style::size::S12)
                                     .text_color(style::muted())
                                     .child(SharedString::from(format!("in {}", self.project_name))),
                             ),

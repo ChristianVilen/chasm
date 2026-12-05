@@ -94,7 +94,7 @@ pub fn render(
             .flex()
             .items_center()
             .px(px(10.))
-            .text_size(px(12.))
+            .text_size(style::size::S12)
             .text_color(style::faint())
             .when(props.can_act, |d| {
                 d.cursor_pointer()
@@ -122,8 +122,8 @@ pub fn render(
                 .px(px(8.))
                 .border_1()
                 .border_color(style::border())
-                .rounded(px(5.))
-                .text_size(px(11.5))
+                .rounded(style::radius::R5)
+                .text_size(style::size::S11_5)
                 .text_color(style::muted())
                 .whitespace_nowrap()
                 .cursor_pointer()
@@ -160,12 +160,14 @@ fn tab_element(
     let icon = match &tab.agent {
         Some(agent) => {
             let (glyph, color) = sidebar::agent_glyph(Some(agent));
-            icon(glyph, 13.).text_color(color).into_any_element()
+            icon(glyph, style::icon::I13)
+                .text_color(color)
+                .into_any_element()
         }
         None => div()
             .flex_none()
-            .text_size(px(10.5))
-            .font_family(style::MONO)
+            .text_size(style::size::S10_5)
+            .font_family(style::mono())
             .text_color(style::faint())
             .child(">_")
             .into_any_element(),
@@ -180,7 +182,7 @@ fn tab_element(
             .bg(style::well())
             .border_1()
             .border_color(style::accent())
-            .rounded(px(4.))
+            .rounded(style::radius::R4)
             .child(editor)
             .into_any_element(),
         None => div()
@@ -197,8 +199,8 @@ fn tab_element(
             .px(px(3.))
             .border_1()
             .border_color(style::border())
-            .rounded(px(3.))
-            .text_size(px(10.))
+            .rounded(style::radius::R3)
+            .text_size(style::size::S10)
             .text_color(style::faint())
             .child(SharedString::from(tab.panes.len().to_string()))
     });
@@ -211,8 +213,8 @@ fn tab_element(
         .items_center()
         .justify_center()
         .size(px(16.))
-        .rounded(px(3.))
-        .text_size(px(12.))
+        .rounded(style::radius::R3)
+        .text_size(style::size::S12)
         .text_color(style::faint())
         .when(!tab.active, |d| {
             d.invisible().group_hover("tab", |s| s.visible())
@@ -243,7 +245,7 @@ fn tab_element(
         .pr(px(8.))
         .border_r_1()
         .border_color(style::border())
-        .text_size(px(12.5))
+        .text_size(style::size::S12_5)
         .whitespace_nowrap()
         .cursor_pointer()
         .text_color(if tab.active {
@@ -292,8 +294,8 @@ fn tab_element(
         .child(
             div()
                 .flex_none()
-                .text_size(px(11.))
-                .font_family(style::MONO)
+                .text_size(style::size::S11)
+                .font_family(style::mono())
                 .text_color(if tab.active {
                     style::accent()
                 } else {

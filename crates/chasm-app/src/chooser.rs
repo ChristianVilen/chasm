@@ -255,7 +255,7 @@ impl Chooser {
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded(px(7.))
+            .rounded(style::radius::R7)
             .cursor_pointer()
             .when(selected, |d| d.bg(style::hover()))
             .when(!selected, |d| {
@@ -273,17 +273,17 @@ impl Chooser {
                 div()
                     .flex_none()
                     .w(px(12.))
-                    .text_size(px(11.))
-                    .font_family(style::MONO)
+                    .text_size(style::size::S11)
+                    .font_family(style::mono())
                     .text_color(style::muted())
                     .child(SharedString::from(lead)),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(13.))
+                    .text_size(style::size::S13)
                     .when(worktree_row || self.mode == Mode::NewShell, |d| {
-                        d.font_family(style::MONO)
+                        d.font_family(style::mono())
                     })
                     .when(!tab, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .text_color(style::text())
@@ -293,7 +293,7 @@ impl Chooser {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_size(style::size::S12)
                         .text_color(style::muted())
                         .child(SharedString::from(row.detail.clone())),
                 )
@@ -305,8 +305,8 @@ impl Chooser {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(px(11.))
-                    .font_family(style::MONO)
+                    .text_size(style::size::S11)
+                    .font_family(style::mono())
                     .text_color(style::faint())
                     .when(!tab, |d| d.child(SharedString::from(row.path.clone()))),
             )
@@ -321,10 +321,10 @@ fn tag(text: String, color: gpui::Rgba) -> impl IntoElement {
     div()
         .flex_none()
         .px(px(7.))
-        .rounded(px(9.))
+        .rounded(style::radius::R9)
         .border_1()
         .border_color(style::edge())
-        .text_size(px(10.5))
+        .text_size(style::size::S10_5)
         .text_color(color)
         .child(SharedString::from(text))
 }
@@ -333,7 +333,7 @@ fn query_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
-        font_size: px(14.5),
+        font_size: style::size::S14_5,
         line_height: px(20.),
         padding_x: px(0.),
         padding_top: px(0.),
@@ -359,10 +359,10 @@ fn key_hint(key: &'static str, what: &'static str) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.))
-                .bg(style::alpha(gpui::rgb(0xffffff), 0.07))
+                .rounded(style::radius::R4)
+                .bg(style::wash())
                 .text_color(style::text2())
-                .font_family(style::MONO)
+                .font_family(style::mono())
                 .child(key),
         )
         .child(what)
@@ -414,7 +414,7 @@ impl Render for Chooser {
             .justify_center()
             .items_start()
             .pt(px(90.))
-            .bg(style::alpha(style::bg(), 0.6))
+            .bg(style::modal_scrim())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(ChooserEvent::Dismissed(None))),
@@ -426,7 +426,7 @@ impl Render for Chooser {
                     .max_w(window.viewport_size().width - px(48.))
                     .flex()
                     .flex_col()
-                    .rounded(px(10.))
+                    .rounded(style::radius::R10)
                     .border_1()
                     .border_color(style::edge())
                     .bg(style::panel())
@@ -460,7 +460,7 @@ impl Render for Chooser {
                                                 .absolute()
                                                 .top_0()
                                                 .left_0()
-                                                .text_size(px(14.5))
+                                                .text_size(style::size::S14_5)
                                                 .text_color(style::faint())
                                                 .child(placeholder),
                                         )
@@ -484,7 +484,7 @@ impl Render for Chooser {
                                     div()
                                         .px(px(14.))
                                         .py(px(18.))
-                                        .text_size(px(12.5))
+                                        .text_size(style::size::S12_5)
                                         .text_color(style::faint())
                                         .child(empty),
                                 )
@@ -501,7 +501,7 @@ impl Render for Chooser {
                             .gap(px(14.))
                             .border_t_1()
                             .border_color(style::border())
-                            .text_size(px(11.))
+                            .text_size(style::size::S11)
                             .text_color(style::muted())
                             .child(key_hint("↑↓", "choose"))
                             .child(key_hint("↵", enter))

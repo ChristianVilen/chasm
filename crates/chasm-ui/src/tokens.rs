@@ -1,0 +1,314 @@
+//! The app's design tokens, from the HTML prototype's dark theme: colours,
+//! font families, the type scale, radii, spacing, borders, row heights,
+//! icon sizes and timings.
+//!
+//! Surfaces take values from here rather than writing literals, so the
+//! prototype's CSS has one counterpart. The scales are named by their pixel
+//! values (`text::S11_5` is 11.5 px), as the prototype writes them; a
+//! surface picks the step its CSS rule uses.
+
+/// Colours. The prototype's `:root` variables first, then the neutrals and
+/// overlays its class rules repeat.
+pub mod color {
+    use gpui::Rgba;
+
+    const fn rgb(hex: u32) -> Rgba {
+        rgba((hex << 8) | 0xff)
+    }
+
+    const fn rgba(hex: u32) -> Rgba {
+        Rgba {
+            r: ((hex >> 24) & 0xff) as f32 / 255.,
+            g: ((hex >> 16) & 0xff) as f32 / 255.,
+            b: ((hex >> 8) & 0xff) as f32 / 255.,
+            a: (hex & 0xff) as f32 / 255.,
+        }
+    }
+
+    /// `color` at `alpha` (0 to 1).
+    pub const fn alpha(color: Rgba, alpha: f32) -> Rgba {
+        Rgba { a: alpha, ..color }
+    }
+
+    /// The window and chat background (`--bg`).
+    pub const fn bg() -> Rgba {
+        rgb(0x131417)
+    }
+    /// The sidebar and raised panels (`--panel`).
+    pub const fn panel() -> Rgba {
+        rgb(0x191a1e)
+    }
+    /// Menus, popovers and cards (`--panel2`).
+    pub const fn panel2() -> Rgba {
+        rgb(0x202227)
+    }
+    pub const fn hover() -> Rgba {
+        rgb(0x25272d)
+    }
+    /// A selected row (`--sel`).
+    pub const fn sel() -> Rgba {
+        rgb(0x2b2e36)
+    }
+    /// Hairlines between regions (`--border`).
+    pub const fn border() -> Rgba {
+        rgb(0x2b2d33)
+    }
+    /// The edge of a floating surface or a bordered control (`--edge`).
+    pub const fn edge() -> Rgba {
+        rgb(0x3a3d46)
+    }
+    /// Quiet stripes, such as a turn's left rule (`--stripe`).
+    pub const fn stripe() -> Rgba {
+        rgb(0x3a3d45)
+    }
+    pub const fn text() -> Rgba {
+        rgb(0xd9dbe0)
+    }
+    /// Secondary text, such as an agent's reply (`--text2`).
+    pub const fn text2() -> Rgba {
+        rgb(0xb4b7bf)
+    }
+    /// Emphasised text, brighter than `text` (`--strong`).
+    pub const fn strong() -> Rgba {
+        rgb(0xeceef2)
+    }
+    /// Text inside a well, such as a tool's output (`--soft`).
+    pub const fn soft() -> Rgba {
+        rgb(0xb6bac3)
+    }
+    pub const fn muted() -> Rgba {
+        rgb(0x8d919b)
+    }
+    pub const fn faint() -> Rgba {
+        rgb(0x666a74)
+    }
+    /// Running, passing, added.
+    pub const fn run() -> Rgba {
+        rgb(0x6fcf97)
+    }
+    /// Waiting on the user.
+    pub const fn wait() -> Rgba {
+        rgb(0xf2b155)
+    }
+    /// Failed, removed.
+    pub const fn fail() -> Rgba {
+        rgb(0xef6b73)
+    }
+    /// A merged pull request.
+    pub const fn merged() -> Rgba {
+        rgb(0xb48ef0)
+    }
+    /// A draft pull request.
+    pub const fn draft() -> Rgba {
+        muted()
+    }
+    /// Finished work.
+    pub const fn done() -> Rgba {
+        rgb(0xb5d86b)
+    }
+    pub const fn accent() -> Rgba {
+        rgb(0x7aa2f7)
+    }
+    /// Text on an accent fill, such as a primary button's.
+    pub const fn on_accent() -> Rgba {
+        rgb(0x0e1014)
+    }
+    /// What waits on the user's answer to a question (`--ask`).
+    pub const fn ask() -> Rgba {
+        rgb(0xa3adff)
+    }
+    /// Behind tool output, code inside a card, and terminals (`--well`).
+    pub const fn well() -> Rgba {
+        rgb(0x0f1013)
+    }
+    /// Claude's mark.
+    pub const fn claude() -> Rgba {
+        rgb(0xd97757)
+    }
+    /// The text of an added line in a diff.
+    pub const fn diff_added() -> Rgba {
+        rgb(0xa8e0bf)
+    }
+    /// The text of a removed line in a diff.
+    pub const fn diff_removed() -> Rgba {
+        rgb(0xf0a3a8)
+    }
+    /// A light wash behind key caps and meters on a dark surface.
+    pub const fn wash() -> Rgba {
+        rgba(0xffffff12)
+    }
+    /// Dims the window behind a popup.
+    pub const fn popup_scrim() -> Rgba {
+        rgba(0x00000052)
+    }
+    /// Dims the window behind a modal sheet or picker.
+    pub const fn modal_scrim() -> Rgba {
+        rgba(0x05060894)
+    }
+    /// The dark ring and drop shadow around a floating surface.
+    pub const fn shadow() -> Rgba {
+        rgba(0x00000080)
+    }
+}
+
+/// Font families. The mono family is the first of the prototype's stack
+/// that is installed, found by [`init`]; until then it is the platform's
+/// monospaced font. The UI family is the system font, as the prototype's
+/// `--ui` stack starts with `-apple-system`; GPUI's text style defaults to
+/// it, and editors take it from `editor::platform::ui_font`.
+pub mod font {
+    use std::sync::OnceLock;
+
+    use gpui::{App, SharedString};
+
+    /// The prototype's `--mono` stack, in order of preference.
+    pub const MONO_STACK: &[&str] = &["Berkeley Mono", "JetBrains Mono", "SF Mono", "Menlo"];
+
+    static MONO: OnceLock<SharedString> = OnceLock::new();
+
+    /// Picks the mono family from the installed fonts.
+    pub fn init(cx: &App) {
+        MONO.get_or_init(|| pick(&cx.text_system().all_font_names()));
+    }
+
+    fn pick(installed: &[String]) -> SharedString {
+        MONO_STACK
+            .iter()
+            .find_map(|family| {
+                installed
+                    .iter()
+                    .find(|name| name.eq_ignore_ascii_case(family))
+            })
+            .map_or_else(|| editor::platform::MONO.into(), |name| name.clone().into())
+    }
+
+    /// The monospaced family for code, paths, model names and terminals.
+    pub fn mono() -> SharedString {
+        MONO.get()
+            .cloned()
+            .unwrap_or_else(|| editor::platform::MONO.into())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn picks_the_first_installed_family_of_the_stack() {
+            let installed = ["Berkeley Mono Trial", "Menlo", "jetbrains mono"].map(String::from);
+            assert_eq!(pick(&installed), "jetbrains mono");
+            assert_eq!(pick(&[]), editor::platform::MONO);
+        }
+    }
+}
+
+/// Text sizes, the prototype's `font-size` steps.
+pub mod text {
+    use gpui::{Pixels, px};
+
+    pub const S10: Pixels = px(10.);
+    pub const S10_5: Pixels = px(10.5);
+    pub const S11: Pixels = px(11.);
+    pub const S11_5: Pixels = px(11.5);
+    pub const S12: Pixels = px(12.);
+    pub const S12_5: Pixels = px(12.5);
+    pub const S13: Pixels = px(13.);
+    pub const S13_5: Pixels = px(13.5);
+    pub const S14: Pixels = px(14.);
+    pub const S14_5: Pixels = px(14.5);
+    pub const S15: Pixels = px(15.);
+    pub const S15_5: Pixels = px(15.5);
+    /// Chat prose's line height, as a multiple of its size.
+    pub const BODY_LINE_HEIGHT: f32 = 1.62;
+    /// Most other multi-line text's line height.
+    pub const LINE_HEIGHT: f32 = 1.5;
+}
+
+/// Corner radii, the prototype's `border-radius` steps.
+pub mod radius {
+    use gpui::{Pixels, px};
+
+    pub const R1: Pixels = px(1.);
+    pub const R1_5: Pixels = px(1.5);
+    pub const R2: Pixels = px(2.);
+    pub const R3: Pixels = px(3.);
+    pub const R4: Pixels = px(4.);
+    pub const R5: Pixels = px(5.);
+    pub const R6: Pixels = px(6.);
+    pub const R7: Pixels = px(7.);
+    pub const R8: Pixels = px(8.);
+    pub const R9: Pixels = px(9.);
+    pub const R10: Pixels = px(10.);
+    pub const R13: Pixels = px(13.);
+    pub const R16: Pixels = px(16.);
+}
+
+/// Gaps and padding, the prototype's most used `gap` and `padding` steps.
+pub mod space {
+    use gpui::{Pixels, px};
+
+    pub const S2: Pixels = px(2.);
+    pub const S4: Pixels = px(4.);
+    pub const S5: Pixels = px(5.);
+    pub const S6: Pixels = px(6.);
+    pub const S7: Pixels = px(7.);
+    pub const S8: Pixels = px(8.);
+    pub const S9: Pixels = px(9.);
+    pub const S10: Pixels = px(10.);
+    pub const S12: Pixels = px(12.);
+    pub const S14: Pixels = px(14.);
+    pub const S16: Pixels = px(16.);
+}
+
+/// Border widths.
+pub mod border {
+    use gpui::{Pixels, px};
+
+    pub const HAIRLINE: Pixels = px(1.);
+    /// A turn's or a quote's left rule.
+    pub const RULE: Pixels = px(2.);
+}
+
+/// Row and control heights, the prototype's most used `height` steps.
+pub mod height {
+    use gpui::{Pixels, px};
+
+    pub const H20: Pixels = px(20.);
+    pub const H22: Pixels = px(22.);
+    pub const H24: Pixels = px(24.);
+    pub const H26: Pixels = px(26.);
+    pub const H28: Pixels = px(28.);
+    pub const H30: Pixels = px(30.);
+    pub const H32: Pixels = px(32.);
+}
+
+/// Icon sizes, the prototype's `<svg>` widths.
+pub mod icon {
+    pub const I9: f32 = 9.;
+    pub const I10: f32 = 10.;
+    pub const I11: f32 = 11.;
+    pub const I12: f32 = 12.;
+    pub const I13: f32 = 13.;
+    pub const I14: f32 = 14.;
+    pub const I15: f32 = 15.;
+}
+
+/// Durations of the prototype's transitions and animations.
+pub mod motion {
+    use std::time::Duration;
+
+    /// Hover and opacity fades (`opacity .12s ease-out`).
+    pub const FADE: Duration = Duration::from_millis(120);
+    /// A minimap tick widening under the pointer (`width 120ms ease-out`).
+    pub const TICK: Duration = Duration::from_millis(120);
+    /// A menu fading in; it closes at once.
+    pub const MENU_FADE_IN: Duration = Duration::from_millis(100);
+    /// One turn of a spinner (`spin .9s linear infinite`).
+    pub const SPIN: Duration = Duration::from_millis(900);
+    /// One blink of the streaming caret (`blink 1s steps(2)`).
+    pub const CARET_BLINK: Duration = Duration::from_millis(1000);
+    /// One blink of a focused terminal's cursor (`term-blink 1.1s steps(1)`).
+    pub const TERMINAL_BLINK: Duration = Duration::from_millis(1100);
+    /// One pass of the shimmer over text being written (`shim 1.6s linear`).
+    pub const SHIMMER: Duration = Duration::from_millis(1600);
+}

@@ -30,6 +30,11 @@ The alert icons are GitHub's octicons (Primer, MIT).
 - `assets.rs` keeps only the checkbox and alert icons, which the markdown
   renderer draws.
 - The `tempfile` dev-dependency is removed with `file_watch`.
+- `tokens.rs` is Chasm's own: the prototype's design tokens. `theme.rs` has
+  one dark `Palette` built from them, pruned to the fields Chasm's widgets
+  read, without draftmux's light palette or Reduce Transparency tints, and
+  `menu.rs` draws menus with the prototype's colours, edge, shadow, radii
+  and text size.
 
 ## Copied but unused
 

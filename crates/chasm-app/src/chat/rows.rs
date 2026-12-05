@@ -99,7 +99,7 @@ impl ChatView {
                         div()
                             .pl(px(20.))
                             .pt(px(2.))
-                            .text_size(px(12.5))
+                            .text_size(style::size::S12_5)
                             .line_height(relative(1.55))
                             .text_color(style::faint())
                             .child(SharedString::from(text.trim().to_owned())),
@@ -132,8 +132,8 @@ impl ChatView {
                     .px(px(10.))
                     .border_1()
                     .border_color(style::border())
-                    .rounded(px(8.))
-                    .text_size(px(12.5))
+                    .rounded(style::radius::R8)
+                    .text_size(style::size::S12_5)
                     .text_color(style::text2())
                     .when(task.is_some(), |d| d.child(chevron(open)))
                     .child(chip("agent"))
@@ -141,7 +141,7 @@ impl ChatView {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(11.5))
+                            .text_size(style::size::S11_5)
                             .text_color(status.1)
                             .child(status.0),
                     );
@@ -162,7 +162,7 @@ impl ChatView {
                     .flex()
                     .flex_col()
                     .gap(px(1.))
-                    .text_size(px(12.5))
+                    .text_size(style::size::S12_5)
                     .child(
                         div()
                             .flex()
@@ -175,7 +175,7 @@ impl ChatView {
                                 div()
                                     .w(px(10.))
                                     .h(px(3.))
-                                    .rounded(px(1.5))
+                                    .rounded(style::radius::R1_5)
                                     .bg(match t.status {
                                         TodoStatus::Completed => style::muted(),
                                         TodoStatus::InProgress => style::run(),
@@ -184,8 +184,8 @@ impl ChatView {
                             })))
                             .child(
                                 div()
-                                    .font_family(style::MONO)
-                                    .text_size(px(11.))
+                                    .font_family(style::mono())
+                                    .text_size(style::size::S11)
                                     .text_color(style::faint())
                                     .child(format!("{done}/{}", todos.len())),
                             ),
@@ -214,11 +214,11 @@ impl ChatView {
                 .p(px(12.))
                 .border_1()
                 .border_color(style::border())
-                .rounded(px(8.))
+                .rounded(style::radius::R8)
                 .bg(style::panel())
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(style::size::S11_5)
                         .text_color(style::faint())
                         .child("Plan"),
                 )
@@ -234,7 +234,7 @@ impl ChatView {
                 .border_1()
                 .border_dashed()
                 .border_color(style::edge())
-                .rounded(px(8.))
+                .rounded(style::radius::R8)
                 .child(
                     div()
                         .flex()
@@ -242,7 +242,7 @@ impl ChatView {
                         .gap_2()
                         .h(px(28.))
                         .px(px(10.))
-                        .text_size(px(12.5))
+                        .text_size(style::size::S12_5)
                         .text_color(style::muted())
                         .child("Unrecognized event"),
                 )
@@ -275,14 +275,14 @@ impl ChatView {
             .rounded_tr(px(12.))
             .rounded_bl(px(12.))
             .rounded_br(px(4.))
-            .text_size(px(13.5))
+            .text_size(style::size::S13_5)
             .line_height(relative(1.55))
             .child(SharedString::from(shown))
             .children(long.then(|| {
                 div()
                     .id("more")
                     .mt(px(3.))
-                    .text_size(px(12.))
+                    .text_size(style::size::S12)
                     .text_color(style::accent())
                     .cursor_pointer()
                     .on_click(cx.listener(toggle(key)))
@@ -342,7 +342,7 @@ impl ChatView {
                     .mt(px(4.))
                     .w(px(7.))
                     .h(px(15.))
-                    .rounded(px(1.))
+                    .rounded(style::radius::R1)
                     .bg(style::accent()),
             );
         }
@@ -350,7 +350,7 @@ impl ChatView {
             body = body.child(
                 div()
                     .mt(px(4.))
-                    .text_size(px(11.5))
+                    .text_size(style::size::S11_5)
                     .text_color(style::wait())
                     .child("The reply was cut off when the run ended."),
             );
@@ -399,21 +399,21 @@ impl ChatView {
                 div()
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(12.))
+                    .text_size(style::size::S12)
                     .text_color(style::soft())
                     .child(SharedString::from(name.clone())),
             )
             .child(
                 ellipsis(tool_arg(*tool, input))
                     .flex_1()
-                    .font_family(style::MONO)
-                    .text_size(px(11.5))
+                    .font_family(style::mono())
+                    .text_size(style::size::S11_5)
                     .text_color(style::muted()),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.5))
+                    .text_size(style::size::S11_5)
                     .text_color(annotation.1)
                     .child(annotation.0),
             );
@@ -422,7 +422,7 @@ impl ChatView {
             .flex_col()
             .border_1()
             .border_color(style::border())
-            .rounded(px(8.))
+            .rounded(style::radius::R8)
             .overflow_hidden()
             .child(header);
         if open {
@@ -529,7 +529,7 @@ fn faint_line(text: &'static str) -> Div {
         .justify_center()
         .h(px(24.))
         .items_center()
-        .text_size(px(11.5))
+        .text_size(style::size::S11_5)
         .text_color(style::faint())
         .child(text)
 }
@@ -547,7 +547,7 @@ fn fold_header(
         .min_h(px(24.))
         .pl(px(2.))
         .max_w_full()
-        .text_size(px(12.5))
+        .text_size(style::size::S12_5)
         .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.text_color(style::text()))
@@ -559,7 +559,7 @@ fn chevron(open: bool) -> Div {
     div()
         .flex_none()
         .w(px(12.))
-        .text_size(px(10.))
+        .text_size(style::size::S10)
         .text_color(style::faint())
         .child(if open { "▾" } else { "▸" })
 }
@@ -568,10 +568,10 @@ fn chip(text: &'static str) -> Div {
     div()
         .flex_none()
         .px(px(5.))
-        .rounded(px(4.))
+        .rounded(style::radius::R4)
         .bg(style::panel2())
-        .font_family(style::MONO)
-        .text_size(px(10.5))
+        .font_family(style::mono())
+        .text_size(style::size::S10_5)
         .text_color(style::muted())
         .child(text)
 }
@@ -587,8 +587,8 @@ fn ellipsis(text: impl Into<SharedString>) -> Div {
 
 fn pre(text: impl Into<SharedString>) -> Div {
     div()
-        .font_family(style::MONO)
-        .text_size(px(11.5))
+        .font_family(style::mono())
+        .text_size(style::size::S11_5)
         .line_height(relative(1.55))
         .child(text.into())
 }
@@ -703,7 +703,7 @@ fn tool_details(
     let mut cut_note = (partial || cut > 0).then(|| {
         well()
             .py(px(5.))
-            .text_size(px(11.5))
+            .text_size(style::size::S11_5)
             .text_color(style::faint())
             .child(if partial {
                 "Later output not shown · chasmd keeps the full output".to_owned()
@@ -717,7 +717,7 @@ fn tool_details(
     }
     let note = |text: &'static str, color| {
         well()
-            .text_size(px(11.5))
+            .text_size(style::size::S11_5)
             .text_color(color)
             .child(text)
             .into_any_element()
@@ -751,8 +751,8 @@ fn diff_lines(old: &str, new: &str) -> Vec<AnyElement> {
             .border_color(bar)
             .bg(bg)
             .text_color(fg)
-            .font_family(style::MONO)
-            .text_size(px(11.5))
+            .font_family(style::mono())
+            .text_size(style::size::S11_5)
             .line_height(relative(1.55))
             .child(SharedString::from(if text.is_empty() {
                 " ".to_owned()
@@ -772,7 +772,7 @@ fn diff_lines(old: &str, new: &str) -> Vec<AnyElement> {
         out.push(line(
             &l,
             style::alpha(style::fail(), 0.10),
-            gpui::rgb(0xf0a3a8),
+            style::diff_removed(),
             style::alpha(style::fail(), 0.55),
         ));
     }
@@ -780,7 +780,7 @@ fn diff_lines(old: &str, new: &str) -> Vec<AnyElement> {
         out.push(line(
             &l,
             style::alpha(style::run(), 0.10),
-            gpui::rgb(0xa8e0bf),
+            style::diff_added(),
             style::alpha(style::run(), 0.55),
         ));
     }
@@ -899,7 +899,7 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
         .gap_2()
         .min_w_0()
         .pl(px(2.))
-        .text_size(px(12.5))
+        .text_size(style::size::S12_5)
         .text_color(style::muted())
         .child(
             div()
@@ -911,8 +911,8 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
         .child(div().flex_none().child(label))
         .child(
             ellipsis(what)
-                .font_family(style::MONO)
-                .text_size(px(11.5))
+                .font_family(style::mono())
+                .text_size(style::size::S11_5)
                 .text_color(style::soft()),
         )
         .children(message.map(|m| ellipsis(format!("· {m}")).text_color(style::faint())))
@@ -939,7 +939,7 @@ fn notice_row(notice: &Notice) -> AnyElement {
         .flex()
         .items_center()
         .gap_3()
-        .text_size(px(11.5))
+        .text_size(style::size::S11_5)
         .text_color(color)
         .child(div().flex_1().h(px(1.)).bg(style::border()))
         .child(div().flex_none().max_w(relative(0.8)).child(text))

@@ -687,14 +687,18 @@ impl Shell {
             .items_center()
             .gap_2()
             .overflow_hidden()
-            .child(icon(glyph, 13.).text_color(glyph_color).flex_none())
+            .child(
+                icon(glyph, style::icon::I13)
+                    .text_color(glyph_color)
+                    .flex_none(),
+            )
             .child(
                 div()
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(12.5))
+                    .text_size(style::size::S12_5)
                     .text_color(style::text())
                     .child(title),
             )
@@ -705,17 +709,17 @@ impl Shell {
                     .h(px(18.))
                     .flex()
                     .items_center()
-                    .rounded(px(9.))
+                    .rounded(style::radius::R9)
                     .border_1()
                     .border_color(style::alpha(tone, 0.45))
                     .bg(style::alpha(tone, 0.12))
-                    .text_size(px(11.))
+                    .text_size(style::size::S11)
                     .text_color(tone)
                     .child(label)
                     .into_any_element(),
                 None => div()
                     .flex_none()
-                    .text_size(px(11.5))
+                    .text_size(style::size::S11_5)
                     .text_color(color)
                     .child(tag)
                     .into_any_element(),
@@ -765,16 +769,16 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
-                    .font_family(style::MONO)
+                    .text_size(style::size::S11)
+                    .font_family(style::mono())
                     .text_color(style::muted())
                     .child(">_"),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
-                    .font_family(style::MONO)
+                    .text_size(style::size::S12)
+                    .font_family(style::mono())
                     .text_color(style::strong())
                     .child(SharedString::from(name)),
             )
@@ -784,15 +788,15 @@ impl Shell {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(px(11.))
-                    .font_family(style::MONO)
+                    .text_size(style::size::S11)
+                    .font_family(style::mono())
                     .text_color(style::faint())
                     .child(SharedString::from(path)),
             )
             .children(tag.map(|(tag, color)| {
                 div()
                     .flex_none()
-                    .text_size(px(11.5))
+                    .text_size(style::size::S11_5)
                     .text_color(color)
                     .child(SharedString::from(tag))
             }));
@@ -850,7 +854,7 @@ impl Shell {
                         .border_t_1()
                         .border_color(style::border())
                         .bg(style::panel())
-                        .text_size(px(12.))
+                        .text_size(style::size::S12)
                         .child(div().text_color(style::muted()).child(reason.clone()))
                         .child(div().text_color(style::text()).child(next.clone()))
                 })),
@@ -865,7 +869,7 @@ impl Shell {
                 .child(placeholder(reason.clone()))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(style::size::S13)
                         .text_color(style::text())
                         .child(next.clone()),
                 ),
@@ -991,8 +995,8 @@ impl Shell {
                         .gap_1()
                         .border_1()
                         .border_color(style::edge())
-                        .rounded(px(10.))
-                        .text_size(px(11.))
+                        .rounded(style::radius::R10)
+                        .text_size(style::size::S11)
                         .text_color(style::soft())
                         .cursor_pointer()
                         .hover(|s| s.bg(style::hover()))

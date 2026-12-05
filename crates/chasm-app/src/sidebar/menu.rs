@@ -279,7 +279,7 @@ pub fn toast(
         .pl(px(12.))
         .pr(px(6.))
         .py(px(6.))
-        .rounded(px(8.))
+        .rounded(style::radius::R8)
         .border_1()
         .border_color(style::edge())
         .bg(style::panel2())
@@ -291,7 +291,7 @@ pub fn toast(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(12.))
+                .text_size(style::size::S12)
                 .text_color(style::text())
                 .child(SharedString::from(offer.text())),
         )

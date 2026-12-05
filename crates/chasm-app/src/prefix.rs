@@ -407,7 +407,7 @@ fn strip() -> Div {
         .border_color(style::border())
         .bg(style::panel2())
         .text_color(style::muted())
-        .text_size(px(11.))
+        .text_size(style::size::S11)
         .whitespace_nowrap()
         .overflow_hidden()
 }
@@ -420,10 +420,10 @@ fn kbd(label: &'static str) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
-        .bg(style::alpha(gpui::rgb(0xffffff), 0.07))
+        .rounded(style::radius::R4)
+        .bg(style::wash())
         .text_color(style::text2())
-        .font_family(style::MONO)
+        .font_family(style::mono())
         .child(SharedString::from(label))
 }
 

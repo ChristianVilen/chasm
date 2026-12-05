@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Renders the HTML prototype in headless Chrome to a PNG; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  scripts/proto-shot [--html PATH] [--size WxH] [--scale N]
+                     [--js CODE | --js-file PATH] [--wait MS] PATH
+
+Renders the HTML prototype in headless Chrome and saves a PNG of the page
+to PATH, to compare with `scripts/demo-app shot`.
+
+Options:
+  --html PATH     The prototype to render. Default:
+                  ~/code/gpui-agent-session-manager-prototype/gpui-agent-session-manager-prototype.html
+  --size WxH      The page size in CSS pixels (points). Default: 1400x900.
+  --scale N       Pixels per CSS pixel. Default: 1. The PNG is W*N by H*N.
+  --js CODE       JavaScript to run once the page has loaded, to put it in
+                  a state before the capture, e.g.
+                  "document.querySelector('[data-act=adhoc]').click()".
+                  It runs as the body of an async function, so it may
+                  `await`. It may be given more than once. The capture
+                  fails if the page raises an error or the script hasn't
+                  finished within --wait.
+  --js-file PATH  Like --js, with the code read from PATH.
+  --wait MS       How long the page may run (in its own, fast-forwarded
+                  time) before the capture. Default: 1500.
+
+CHROME names the Chrome binary; by default the installed Google Chrome.
+USAGE
+}
+
+html="$HOME/code/gpui-agent-session-manager-prototype/gpui-agent-session-manager-prototype.html"
+size=1400x900
+scale=1
+wait_ms=1500
+js=()
+out=
+
+while (($#)); do
+  case "$1" in
+    --html | --size | --scale | --js | --js-file | --wait)
+      (($# >= 2)) || { echo "proto-shot: $1 wants a value" >&2; exit 2; } ;;&
+    --html) html="$2"; shift 2 ;;
+    --size) size="$2"; shift 2 ;;
+    --scale) scale="$2"; shift 2 ;;
+    --js) js+=("$2"); shift 2 ;;
+    --js-file) js+=("$(cat "$2")"); shift 2 ;;
+    --wait) wait_ms="$2"; shift 2 ;;
+    -h | --help) usage; exit 0 ;;
+    -*) echo "proto-shot: unknown option $1" >&2; usage >&2; exit 2 ;;
+    *)
+      [[ -z $out ]] || { echo "proto-shot: one PATH only" >&2; exit 2; }
+      out="$1"; shift ;;
+  esac
+done
+
+[[ -n $out ]] || { usage >&2; exit 2; }
+[[ -f $html ]] || { echo "proto-shot: no prototype at $html" >&2; exit 1; }
+[[ $size =~ ^([1-9][0-9]*)x([1-9][0-9]*)$ ]] || { echo "proto-shot: --size wants WxH" >&2; exit 2; }
+width=${BASH_REMATCH[1]}
+height=${BASH_REMATCH[2]}
+[[ $scale =~ ^[1-9][0-9]*$ ]] || { echo "proto-shot: --scale wants a whole number" >&2; exit 2; }
+[[ $wait_ms =~ ^[0-9]+$ ]] || { echo "proto-shot: --wait wants milliseconds" >&2; exit 2; }
+
+chrome="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+[[ -x $chrome ]] || { echo "proto-shot: no Chrome at $chrome; set CHROME" >&2; exit 1; }
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+# The prototype is one self-contained file, so a copy with the state script
+# appended renders the same. A guard script before it reports any error the
+# page raises, including the state script's syntax errors, and the state
+# script logs when it is done; Chrome writes both to its log.
+page="$tmp/page.html"
+cp "$html" "$page"
+if ((${#js[@]})); then
+  {
+    printf '\n<script>\n'
+    printf 'const protoShotFail = (e) => console.error("proto-shot-error: " + String(e).replace(/\\s+/g, " "));\n'
+    printf 'addEventListener("error", (ev) => protoShotFail(ev.error || ev.message));\n'
+    printf 'addEventListener("unhandledrejection", (ev) => protoShotFail(ev.reason));\n'
+    printf '</script>\n<script>\naddEventListener("load", () => setTimeout(async () => {\n'
+    for code in "${js[@]}"; do
+      printf '  await (async () => {\n%s\n  })();\n' "$code"
+    done
+    printf '  console.log("proto-shot-done");\n'
+    printf '}, 0));\n</script>\n'
+  } >>"$page"
+fi
+
+shot="$tmp/shot.png"
+"$chrome" --headless=new --disable-gpu --hide-scrollbars --no-first-run \
+  --user-data-dir="$tmp/profile" --enable-logging=stderr --v=0 \
+  --window-size="$width,$height" --force-device-scale-factor="$scale" \
+  --virtual-time-budget="$wait_ms" \
+  --screenshot="$shot" "file://$page" >"$tmp/chrome.log" 2>&1 || {
+  cat "$tmp/chrome.log" >&2
+  exit 1
+}
+
+if ((${#js[@]})); then
+  error="$(sed -n 's/.*"proto-shot-error: \(.*\)", source:.*/\1/p' "$tmp/chrome.log" | head -1)"
+  if [[ -n $error ]]; then
+    echo "proto-shot: the page failed: $error" >&2
+    exit 1
+  fi
+  grep -q '"proto-shot-done"' "$tmp/chrome.log" || {
+    echo "proto-shot: the --js script didn't finish within --wait ${wait_ms}ms" >&2
+    exit 1
+  }
+fi
+
+[[ -s $shot ]] || { cat "$tmp/chrome.log" >&2; echo "proto-shot: no screenshot" >&2; exit 1; }
+got="$(sips -g pixelWidth -g pixelHeight "$shot" | awk '/pixel/ {print $2}' | paste -sd x -)"
+want="$((width * scale))x$((height * scale))"
+[[ $got == "$want" ]] || { echo "proto-shot: got a ${got} PNG, wanted ${want}" >&2; exit 1; }
+
+mkdir -p "$(dirname "$out")"
+mv "$shot" "$out"
+echo "$out ($got)"

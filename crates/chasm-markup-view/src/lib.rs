@@ -261,7 +261,7 @@ impl MarkupStyle {
         Self {
             background: c(0xffffffff, 0x0d1117ff),
             font_family: editor::platform::ui_font(),
-            mono_family: chasm_ui::theme::MONO.into(),
+            mono_family: chasm_ui::tokens::font::mono(),
             text_size: px(14.),
             line_height: 1.5,
             heading_scale: [2., 1.5, 1.25, 1., 0.875, 0.85],

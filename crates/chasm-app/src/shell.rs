@@ -1642,16 +1642,16 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
-                    .font_family(style::MONO)
+                    .text_size(style::size::S11)
+                    .font_family(style::mono())
                     .text_color(style::muted())
                     .child(">_"),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
-                    .font_family(style::MONO)
+                    .text_size(style::size::S12)
+                    .font_family(style::mono())
                     .text_color(style::strong())
                     .child(SharedString::from(name)),
             )
@@ -1661,8 +1661,8 @@ impl Shell {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(px(11.))
-                    .font_family(style::MONO)
+                    .text_size(style::size::S11)
+                    .font_family(style::mono())
                     .text_color(style::faint())
                     .child(SharedString::from(sidebar::tilde(&path))),
             )
@@ -1691,7 +1691,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::rgba(0x00000052))
+                .bg(style::popup_scrim())
                 // It covers the window's own handler.
                 .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                     this.cancel_prefix(window, cx)
@@ -1711,7 +1711,7 @@ impl Shell {
                         .bg(style::well())
                         .border_1()
                         .border_color(style::edge())
-                        .rounded(px(10.))
+                        .rounded(style::radius::R10)
                         .overflow_hidden()
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1941,7 +1941,7 @@ fn theme() -> TerminalTheme {
 
 fn placeholder(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(13.))
+        .text_size(style::size::S13)
         .text_color(style::faint())
         .child(text.into())
 }
@@ -1951,10 +1951,10 @@ fn read_only() -> Div {
     div()
         .flex_none()
         .px(px(7.))
-        .rounded(px(9.))
+        .rounded(style::radius::R9)
         .border_1()
         .border_color(style::edge())
-        .text_size(px(10.5))
+        .text_size(style::size::S10_5)
         .text_color(style::muted())
         .child("read-only")
 }
@@ -1982,7 +1982,7 @@ fn strip(tone: gpui::Rgba, message: String, detail: Option<SharedString>) -> gpu
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(style::size::S13)
                         .text_color(style::text())
                         .child(message),
                 )
@@ -1991,8 +1991,8 @@ fn strip(tone: gpui::Rgba, message: String, detail: Option<SharedString>) -> gpu
                         .id("banner-detail")
                         .max_h(px(160.))
                         .overflow_y_scroll()
-                        .text_size(px(11.))
-                        .font_family(style::MONO)
+                        .text_size(style::size::S11)
+                        .font_family(style::mono())
                         .text_color(style::muted())
                         .child(d)
                 })),
@@ -2004,7 +2004,7 @@ fn rename_style() -> chasm_editor::EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     chasm_editor::EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: px(12.5),
+        font_size: style::size::S12_5,
         line_height: px(17.),
         padding_x: px(0.),
         padding_top: px(0.),
@@ -2023,10 +2023,10 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
         .flex_none()
         .px(px(10.))
         .py(px(3.))
-        .rounded(px(6.))
+        .rounded(style::radius::R6)
         .border_1()
         .border_color(style::edge())
-        .text_size(px(12.))
+        .text_size(style::size::S12)
         .text_color(style::text())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))

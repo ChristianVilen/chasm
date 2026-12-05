@@ -455,7 +455,7 @@ pub fn hook(
 
 fn label(text: &'static str) -> Div {
     div()
-        .text_size(px(10.5))
+        .text_size(style::size::S10_5)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::faint())
         .child(text)
@@ -504,15 +504,19 @@ fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
         div()
             .px(px(8.))
             .py(px(5.))
-            .rounded(px(6.))
+            .rounded(style::radius::R6)
             .bg(if tinted {
                 style::alpha(color, 0.1)
             } else {
                 style::panel()
             })
             .text_color(color)
-            .text_size(px(if mono { 11.5 } else { 12. }))
-            .when(mono, |d| d.font_family(style::MONO))
+            .text_size(if mono {
+                style::size::S11_5
+            } else {
+                style::size::S12
+            })
+            .when(mono, |d| d.font_family(style::mono()))
             .line_clamp(3)
             .child(SharedString::from(text))
             .into_any_element(),
@@ -564,7 +568,7 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
     let meta = div()
         .flex()
         .gap(px(12.))
-        .text_size(px(11.))
+        .text_size(style::size::S11)
         .text_color(style::faint())
         .children(shown.branch.clone().map(|b| {
             div()
@@ -572,7 +576,7 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .font_family(style::MONO)
+                .font_family(style::mono())
                 .child(SharedString::from(b))
         }))
         .children(activity.map(|a| div().flex_none().child(SharedString::from(a))));
@@ -584,12 +588,12 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
         .px(px(12.))
         .pt(px(10.))
         .pb(px(11.))
-        .rounded(px(8.))
+        .rounded(style::radius::R8)
         .border_1()
         .border_color(style::edge())
         .bg(style::panel2())
         .shadow_lg()
-        .text_size(px(12.5))
+        .text_size(style::size::S12_5)
         .children(prompt)
         .children(reply)
         .children(loading)

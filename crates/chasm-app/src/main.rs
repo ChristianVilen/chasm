@@ -42,6 +42,9 @@ fn run_shell() -> Result<()> {
             // First, so a banner click that launched the app reaches it.
             chasm_ui::notify::init(cx);
             chasm_ui::theme::init(cx);
+            // The theme is dark only, so the title bar and native controls are
+            // too.
+            cx.set_window_appearance(Some(gpui::WindowAppearance::Dark));
             chasm_ui::menu::init(cx);
             chasm_markup_view::init(cx);
             // App bindings after the editor's, so they win in its context.

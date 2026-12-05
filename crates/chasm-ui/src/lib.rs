@@ -1,5 +1,6 @@
-//! GPUI building blocks: the theme and the system settings it follows,
-//! icons, menus, and text that can be selected across paragraphs.
+//! GPUI building blocks: the design tokens, the theme and the system
+//! settings it follows, icons, menus, and text that can be selected across
+//! paragraphs.
 //!
 //! Hosts serve [`assets::Assets`] from their application, call
 //! [`theme::init`] before opening windows, and [`menu::init`] and
@@ -13,6 +14,7 @@ pub mod selectable;
 #[cfg_attr(not(target_os = "macos"), path = "system_other.rs")]
 pub mod system;
 pub mod theme;
+pub mod tokens;
 
 use gpui::{BoxShadow, Hsla, point, px};
 

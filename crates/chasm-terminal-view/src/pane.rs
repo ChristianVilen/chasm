@@ -22,10 +22,11 @@ use chasm_client::terminal::{Status, Viewer};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
 use chasm_shim_protocol::{Effect, InputEvent, MAX_CELLS, MAX_COLS, MAX_ROWS};
+use chasm_ui::tokens::{border, color, text};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, KeyUpEvent, ParentElement, Render, SharedString, Styled, Task,
-    Window, div, rgb, rgba,
+    Window, div,
 };
 
 use crate::element::TerminalElement;
@@ -406,7 +407,7 @@ impl TerminalPane {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(rgb(0x8a8a8a))
+                        .text_color(color::muted())
                         .child("Connecting…"),
                 );
             }
@@ -420,12 +421,12 @@ impl TerminalPane {
             Status::Failed(failure) => format!("{failure}. Press Enter to reconnect.").into(),
         };
         let color = match &self.status {
-            Status::Failed(_) => rgb(0xf14c4c),
+            Status::Failed(_) => color::fail(),
             Status::Exited {
                 status: Some(0), ..
-            } => rgb(0x9a9a9a),
-            Status::Exited { .. } => rgb(0xe5e510),
-            _ => rgb(0xd4d4d4),
+            } => color::muted(),
+            Status::Exited { .. } => color::wait(),
+            _ => color::text(),
         };
         Some(
             div()
@@ -435,10 +436,10 @@ impl TerminalPane {
                 .right_0()
                 .px_2()
                 .py_1()
-                .bg(rgba(0x000000d0))
-                .border_t_1()
-                .border_color(rgb(0x3a3a3a))
-                .text_sm()
+                .bg(color::alpha(color::panel(), 0.94))
+                .border_t(border::HAIRLINE)
+                .border_color(color::edge())
+                .text_size(text::S12)
                 .text_color(color)
                 .child(text),
         )

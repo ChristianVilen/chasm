@@ -1,7 +1,7 @@
 //! AppKit-style pop-up and context menus, drawn in the window.
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::{
     App, FocusHandle, FontWeight, IntoElement, RenderOnce, ScrollHandle, SharedString, Window,
@@ -9,7 +9,8 @@ use gpui::{
 };
 
 use crate::shadow;
-use crate::theme::{Palette, hex};
+use crate::theme::Palette;
+use crate::tokens::{motion, radius, text};
 
 #[derive(Clone)]
 pub struct MenuItem<A> {
@@ -85,14 +86,14 @@ fn row_height<A>(item: &MenuItem<A>) -> f32 {
     }
 }
 
+/// How far the first row sits inside the panel: its padding and edge.
+const INSET: f32 = 4. + 1.;
+
 fn popup_geometry(checked_top: f32, window_height: f32) -> (f32, f32, f32) {
-    let height = (window_height - 16.).clamp(30., 308.);
-    let visible_top = checked_top.min(height - 30.);
+    let height = (window_height - 16.).clamp(22. + 2. * INSET, 308.);
+    let visible_top = checked_top.min(height - 22. - 2. * INSET);
     (height, visible_top, checked_top - visible_top)
 }
-
-/// How long a menu takes to fade in. As in AppKit, it closes at once.
-const FADE_IN: Duration = Duration::from_millis(100);
 
 type Pick<A> = Rc<dyn Fn(A, &mut Window, &mut App)>;
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -209,14 +210,16 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .max_h(px(height))
             .overflow_y_scroll()
             .track_scroll(&state.read(cx).scroll)
-            .p(px(4.))
-            .rounded(px(7.))
-            .text_size(px(13.))
+            .p(px(INSET - 1.))
+            .rounded(radius::R8)
+            .text_size(text::S12_5)
             .line_height(px(16.))
             .bg(c.menu)
+            .border_1()
+            .border_color(c.menu_edge)
             .shadow(vec![
-                shadow(hex(0x00000033), 0., 0., 0.5),
-                shadow(hex(0x00000029), 6., 18., 0.),
+                shadow(c.menu_shadow, 0., 0., 1.),
+                shadow(c.menu_shadow, 14., 36., 0.),
             ])
             .on_mouse_down_out({
                 let dismiss = dismiss.clone();
@@ -256,7 +259,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .h(px(22.))
                     .pl(px(20.))
                     .pr(px(10.))
-                    .text_size(px(11.))
+                    .text_size(text::S10_5)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.faint)
                     .child(item.label.clone())
@@ -291,12 +294,10 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         .items_center()
                         .h(px(22.))
                         .pr(px(10.))
-                        .rounded(px(4.))
+                        .rounded(radius::R5)
                         .text_color(if enabled { c.text } else { c.faint })
                         .when(enabled, |row| row.active(|style| style.opacity(0.8)))
-                        .when(selected == Some(ix), |row| {
-                            row.bg(c.accent).text_color(c.on_accent)
-                        })
+                        .when(selected == Some(ix), |row| row.bg(c.menu_selected))
                         .child(
                             div()
                                 .w(px(20.))
@@ -311,15 +312,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                 .flex_none()
                                 .flex()
                                 .justify_center()
-                                .child(svg().path(path).size(px(size)).text_color(
-                                    if selected == Some(ix) {
-                                        c.on_accent
-                                    } else if enabled {
-                                        c.muted
-                                    } else {
-                                        c.faint
-                                    },
-                                ))
+                                .child(svg().path(path).size(px(size)).text_color(if enabled {
+                                    c.muted
+                                } else {
+                                    c.faint
+                                }))
                         }))
                         .child(div().min_w_0().truncate().child(item.label.clone()))
                         .children(item.detail.clone().map(|detail| {
@@ -327,11 +324,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                 .flex_none()
                                 .ml_auto()
                                 .pl(px(18.))
-                                .text_color(if selected == Some(ix) {
-                                    c.on_accent_muted
-                                } else {
-                                    c.faint
-                                })
+                                .text_color(c.faint)
                                 .child(detail)
                         }))
                         .on_mouse_move(move |_, _, cx| {
@@ -353,14 +346,15 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 }
             });
         }
-        let fade = state.read(cx).opened.elapsed().as_secs_f32() / FADE_IN.as_secs_f32();
+        let fade =
+            state.read(cx).opened.elapsed().as_secs_f32() / motion::MENU_FADE_IN.as_secs_f32();
         if fade < 1. {
             panel = panel.opacity(ease_out_quint()(fade));
             window.request_animation_frame();
         }
         if self.popup {
             anchored()
-                .offset(point(px(0.), px(-4. - visible_top)))
+                .offset(point(px(0.), px(-INSET - visible_top)))
                 .snap_to_window_with_margin(px(8.))
                 .child(panel)
                 .into_any_element()
@@ -372,14 +366,14 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_enabled, popup_geometry};
+    use super::{INSET, next_enabled, popup_geometry};
 
     #[test]
     fn popup_keeps_checked_row_visible_and_aligned() {
         for (top, window_height) in [(0., 600.), (44., 600.), (880., 600.), (880., 120.)] {
             let (height, visible_top, scroll) = popup_geometry(top, window_height);
             assert!(height <= window_height - 16.);
-            assert!(visible_top + 22. <= height - 8.);
+            assert!(visible_top + 22. <= height - 2. * INSET);
             assert_eq!(top - scroll, visible_top);
             assert!(scroll >= 0.);
         }

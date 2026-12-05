@@ -98,7 +98,7 @@ impl ChatView {
                 .flex_col()
                 .border_1()
                 .border_color(style::border())
-                .rounded(px(8.))
+                .rounded(style::radius::R8)
                 .bg(style::panel())
                 .overflow_hidden()
                 .children(running.into_iter().enumerate().map(|(i, task)| {
@@ -127,7 +127,7 @@ impl ChatView {
                         .pl(px(10.))
                         .pr(px(4.))
                         .when(i > 0, |d| d.border_t_1().border_color(style::border()))
-                        .text_size(px(12.))
+                        .text_size(style::size::S12)
                         .text_color(style::text2())
                         .child(
                             div()
@@ -144,8 +144,8 @@ impl ChatView {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .font_family(style::MONO)
-                                .text_size(px(11.5))
+                                .font_family(style::mono())
+                                .text_size(style::size::S11_5)
                                 .text_color(style::soft())
                                 .child(SharedString::from(task.description.clone())),
                         )
@@ -182,8 +182,8 @@ impl ChatView {
             .border_1()
             .border_color(style::alpha(style::wait(), 0.45))
             .bg(style::alpha(style::wait(), 0.06))
-            .rounded(px(10.))
-            .text_size(px(13.))
+            .rounded(style::radius::R10)
+            .text_size(style::size::S13)
             .text_color(style::text());
         let deny = self.deny_button(&open.id, enabled, cx);
         match &open.req {
@@ -328,7 +328,7 @@ impl ChatView {
                     .gap_2()
                     .children(q.header.clone().map(|h| {
                         div()
-                            .text_size(px(11.))
+                            .text_size(style::size::S11)
                             .text_color(style::wait())
                             .child(SharedString::from(h))
                     }))
@@ -363,7 +363,7 @@ impl ChatView {
                     .py(px(6.))
                     .border_1()
                     .border_color(if on { style::accent() } else { style::border() })
-                    .rounded(px(6.))
+                    .rounded(style::radius::R6)
                     .bg(if on {
                         style::alpha(style::accent(), 0.1)
                     } else {
@@ -377,7 +377,7 @@ impl ChatView {
                         div()
                             .flex_none()
                             .mt(px(1.))
-                            .text_size(px(11.))
+                            .text_size(style::size::S11)
                             .text_color(style::faint())
                             .child(SharedString::from((oi + 1).to_string())),
                     )
@@ -392,7 +392,7 @@ impl ChatView {
                             )
                             .children(o.description.clone().map(|d| {
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(style::size::S12)
                                     .text_color(style::muted())
                                     .child(SharedString::from(d))
                             })),
@@ -485,7 +485,7 @@ impl ChatView {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .text_size(px(11.5))
+                            .text_size(style::size::S11_5)
                             .child(div().flex_1().text_color(style::fail()).child(why))
                             .child(
                                 quiet_button(
@@ -537,7 +537,7 @@ impl ChatView {
                     .opacity(0.7)
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(style::size::S11)
                             .text_color(style::faint())
                             .child(label),
                     )
@@ -552,9 +552,9 @@ impl ChatView {
                 .flex_col()
                 .border_1()
                 .border_color(style::border())
-                .rounded(px(8.))
+                .rounded(style::radius::R8)
                 .bg(style::panel())
-                .text_size(px(12.5))
+                .text_size(style::size::S12_5)
                 .child(
                     div()
                         .h(px(28.))
@@ -583,7 +583,7 @@ impl ChatView {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(style::size::S11)
                                 .text_color(style::faint())
                                 .child(SharedString::from((i + 1).to_string())),
                         )
@@ -600,7 +600,7 @@ impl ChatView {
                         .when(q.mode == SendMode::Steer, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(style::size::S11)
                                     .text_color(style::faint())
                                     .child("steer"),
                             )
@@ -643,7 +643,7 @@ fn working_line(state: &LiveState) -> Option<AnyElement> {
             .items_center()
             .gap_2()
             .h(px(22.))
-            .text_size(px(12.5))
+            .text_size(style::size::S12_5)
             .text_color(style::muted())
             .child(div().size(px(7.)).rounded_full().bg(style::run()))
             .child("Working…")
@@ -665,11 +665,11 @@ fn bubble(text: String) -> Div {
         .gap(px(5.))
         .px(px(12.))
         .py(px(8.))
-        .rounded(px(10.))
+        .rounded(style::radius::R10)
         .border_1()
         .border_color(style::border())
         .bg(style::panel2())
-        .text_size(px(13.5))
+        .text_size(style::size::S13_5)
         .text_color(style::text())
         .child(SharedString::from(text))
 }
@@ -696,12 +696,12 @@ fn button(
         .px(px(11.))
         .flex()
         .items_center()
-        .rounded(px(6.))
+        .rounded(style::radius::R6)
         .border_1()
         .border_color(border)
         .bg(bg)
         .text_color(fg)
-        .text_size(px(12.5))
+        .text_size(style::size::S12_5)
         .font_weight(FontWeight::MEDIUM)
         .when(!enabled, |b| b.opacity(0.45))
         .when(enabled, |b| b.cursor_pointer().hover(|s| s.opacity(0.85)))
@@ -714,8 +714,8 @@ fn quiet_button(id: impl Into<SharedString>, label: &'static str, enabled: bool)
         .flex_none()
         .px(px(7.))
         .py(px(3.))
-        .rounded(px(5.))
-        .text_size(px(11.5))
+        .rounded(style::radius::R5)
+        .text_size(style::size::S11_5)
         .text_color(style::muted())
         .when(!enabled, |b| b.opacity(0.5))
         .when(enabled, |b| {
@@ -771,10 +771,10 @@ fn prefixed(prefix: &str, text: &str) -> String {
 fn code(text: String) -> Div {
     div()
         .px(px(4.))
-        .rounded(px(4.))
+        .rounded(style::radius::R4)
         .bg(style::panel2())
-        .font_family(style::MONO)
-        .text_size(px(12.))
+        .font_family(style::mono())
+        .text_size(style::size::S12)
         .text_color(style::strong())
         .child(SharedString::from(text))
 }
@@ -783,12 +783,12 @@ fn well(text: String) -> Div {
     div()
         .px(px(10.))
         .py(px(8.))
-        .rounded(px(6.))
+        .rounded(style::radius::R6)
         .bg(style::well())
         .border_1()
         .border_color(style::border())
-        .font_family(style::MONO)
-        .text_size(px(11.5))
+        .font_family(style::mono())
+        .text_size(style::size::S11_5)
         .line_height(relative(1.55))
         .text_color(style::soft())
         .child(SharedString::from(text))
@@ -796,7 +796,7 @@ fn well(text: String) -> Div {
 
 fn hint(text: &'static str) -> Div {
     div()
-        .text_size(px(11.5))
+        .text_size(style::size::S11_5)
         .text_color(style::faint())
         .child(text)
 }

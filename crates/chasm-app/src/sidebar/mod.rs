@@ -143,7 +143,7 @@ pub fn render(
         list = list.child(
             div()
                 .p_3()
-                .text_size(px(12.))
+                .text_size(style::size::S12)
                 .text_color(style::faint())
                 .child(text),
         );
@@ -153,7 +153,7 @@ pub fn render(
         div()
             .ml_auto()
             .flex_none()
-            .text_size(px(11.5))
+            .text_size(style::size::S11_5)
             .font_weight(FontWeight::NORMAL)
             .text_color(style::wait())
             .child(SharedString::from(format!(
@@ -178,7 +178,7 @@ pub fn render(
                 .px_3()
                 .flex()
                 .items_center()
-                .text_size(px(12.))
+                .text_size(style::size::S12)
                 .text_color(style::muted())
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Agents")
@@ -208,7 +208,7 @@ fn settled_footer(rows: &[&AgentRow], cx: &Ctx) -> Stateful<Div> {
         .px(px(15.))
         .border_t_1()
         .border_color(style::border())
-        .text_size(px(11.5))
+        .text_size(style::size::S11_5)
         .text_color(style::faint())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
@@ -220,7 +220,7 @@ fn settled_footer(rows: &[&AgentRow], cx: &Ctx) -> Stateful<Div> {
                 cx,
             )
         })
-        .child(icon(Icon::StatusDone, 12.))
+        .child(icon(Icon::StatusDone, style::icon::I12))
         .child(SharedString::from(format!("Settled · {}", rows.len())))
         .children(stop.map(|(label, color)| time_label(label.to_owned(), color).ml_auto()))
 }
@@ -239,7 +239,7 @@ fn menu_button(id: SessionId, group: &SharedString, cx: &Ctx) -> Stateful<Div> {
                 cx,
             )
         })
-        .child(icon(Icon::More, 12.).text_color(style::muted()))
+        .child(icon(Icon::More, style::icon::I12).text_color(style::muted()))
 }
 
 /// A right click on a session's row opens its menu there.
@@ -302,7 +302,7 @@ fn heading_name(name: &str) -> Div {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(px(13.))
+        .text_size(style::size::S13)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::text())
         .child(SharedString::from(name.to_owned()))
@@ -315,8 +315,8 @@ fn heading_path(path: &str) -> Div {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(px(11.))
-        .font_family(style::MONO)
+        .text_size(style::size::S11)
+        .font_family(style::mono())
         .text_color(style::faint())
         .child(SharedString::from(tilde(path)))
 }
@@ -358,10 +358,10 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
             .flex()
             .items_center()
             .gap(px(4.))
-            .text_size(px(11.5))
+            .text_size(style::size::S11_5)
             .text_color(color)
             .when(n > 0, |d| {
-                d.child(icon(Icon::StatusApproval, 11.).text_color(style::wait()))
+                d.child(icon(Icon::StatusApproval, style::icon::I11).text_color(style::wait()))
             })
             .child(SharedString::from(text))
     });
@@ -387,13 +387,13 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
             "project-{}",
             project.group.id.0
         )))
-        .rounded(px(6.))
+        .rounded(style::radius::R6)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
         })
-        .child(icon(chevron, 10.).text_color(style::faint()))
+        .child(icon(chevron, style::icon::I10).text_color(style::faint()))
         .child(heading_name(&project.group.name))
         .when(!folded, |d| d.child(heading_path(&project.group.root)))
         .children(pips)
@@ -414,7 +414,7 @@ fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(5.))
+        .rounded(style::radius::R5)
         .when(selected, |d| d.bg(style::sel()))
         .hover(|s| s.bg(style::hover()))
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
@@ -422,7 +422,7 @@ fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
             cx.stop_propagation();
             on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
         })
-        .child(icon(glyph, 13.).text_color(color))
+        .child(icon(glyph, style::icon::I13).text_color(color))
 }
 
 /// The line under a project's cards that shows or hides its quiet
@@ -446,7 +446,7 @@ fn quiet_toggle(project: &FocusProject, cx: &Ctx) -> Option<Stateful<Div>> {
             .on_click(move |_: &ClickEvent, window, cx| {
                 on_toggle(SidebarEvent::ToggleQuiet(toggle.clone()), window, cx)
             })
-            .child(icon(chevron, 10.))
+            .child(icon(chevron, style::icon::I10))
             .child(SharedString::from(label)),
     )
 }
@@ -460,8 +460,8 @@ fn fold_line(id: SharedString) -> Stateful<Div> {
         .gap(px(8.))
         .h(px(24.))
         .px(px(7.))
-        .rounded(px(6.))
-        .text_size(px(11.5))
+        .rounded(style::radius::R6)
+        .text_size(style::size::S11_5)
         .text_color(style::faint())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
@@ -471,12 +471,12 @@ fn fold_line(id: SharedString) -> Stateful<Div> {
 /// it.
 fn snoozed(rows: &[&AgentRow], cx: &Ctx) -> Div {
     let header = heading_frame()
-        .child(icon(Icon::Alarm, 12.).text_color(style::faint()))
+        .child(icon(Icon::Alarm, style::icon::I12).text_color(style::faint()))
         .child(heading_name("Snoozed"))
         .child(
             div()
-                .text_size(px(11.))
-                .font_family(style::MONO)
+                .text_size(style::size::S11)
+                .font_family(style::mono())
                 .text_color(style::faint())
                 .child(SharedString::from(rows.len().to_string())),
         );
@@ -502,7 +502,7 @@ fn snoozed(rows: &[&AgentRow], cx: &Ctx) -> Div {
                     cx.stop_propagation();
                     on_wake(SidebarEvent::Act(id, FocusOp::Wake), window, cx)
                 })
-                .child(icon(Icon::Undo, 12.).text_color(style::muted()))
+                .child(icon(Icon::Undo, style::icon::I12).text_color(style::muted()))
         });
         let more = cx.props.can_act.then(|| menu_button(id, &group_name, cx));
         let stop = row.stop.as_ref().map(|s| {
@@ -517,7 +517,7 @@ fn snoozed(rows: &[&AgentRow], cx: &Ctx) -> Div {
             })
             .child(
                 l1().child(shortcut(None, selected))
-                    .child(icon(Icon::Alarm, 13.).text_color(style::accent()))
+                    .child(icon(Icon::Alarm, style::icon::I13).text_color(style::accent()))
                     .child(
                         div()
                             .flex_1()
@@ -525,7 +525,7 @@ fn snoozed(rows: &[&AgentRow], cx: &Ctx) -> Div {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(13.))
+                            .text_size(style::size::S13)
                             .text_color(if selected {
                                 style::text()
                             } else {
@@ -589,12 +589,12 @@ impl Render for Tip {
         div()
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(6.))
+            .rounded(style::radius::R6)
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())
-            .text_size(px(11.5))
-            .font_family(style::MONO)
+            .text_size(style::size::S11_5)
+            .font_family(style::mono())
             .text_color(style::text2())
             .child(self.0.clone())
     }
@@ -606,7 +606,7 @@ fn card_frame(on: bool, quiet: bool) -> Div {
         .flex()
         .flex_col()
         .when(!quiet, |d| d.pt(px(2.)).pb(px(3.)))
-        .rounded(px(8.))
+        .rounded(style::radius::R8)
         .border_1()
         .border_color(if on {
             style::border()
@@ -639,8 +639,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             .flex_none()
             .flex()
             .gap(px(6.))
-            .text_size(px(11.))
-            .font_family(style::MONO);
+            .text_size(style::size::S11)
+            .font_family(style::mono());
         if d.added == 0 && d.deleted == 0 {
             // Binary or mode changes only.
             let files = if d.files == 1 { "file" } else { "files" };
@@ -659,7 +659,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             .when(can_act, |d| {
                 d.group_hover(group_name.clone(), |s| s.invisible())
             })
-            .text_size(px(11.5))
+            .text_size(style::size::S11_5)
             .text_color(match t.tone {
                 Tone::NeedsYou => style::wait(),
                 Tone::Working => style::run(),
@@ -686,7 +686,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             cx.stop_propagation();
             on_new(SidebarEvent::NewShell(new_shell.clone()), window, cx)
         })
-        .child(icon(Icon::Plus, 12.).text_color(style::muted()))
+        .child(icon(Icon::Plus, style::icon::I12).text_color(style::muted()))
     });
     let header = div()
         .id(header_id)
@@ -698,7 +698,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .h(px(24.))
         .pl(px(7.))
         .pr(px(4.))
-        .rounded(px(6.))
+        .rounded(style::radius::R6)
         .cursor_pointer()
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         .on_click(move |_: &ClickEvent, window, cx| {
@@ -710,7 +710,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             on_select(event, window, cx)
         })
         .child(
-            icon(Icon::Branch, 13.)
+            icon(Icon::Branch, style::icon::I13)
                 .text_color(style::alpha(style::faint(), if quiet { 0.7 } else { 1. })),
         )
         .child(
@@ -720,8 +720,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(11.5))
-                .font_family(style::MONO)
+                .text_size(style::size::S11_5)
+                .font_family(style::mono())
                 .text_color(name_color)
                 .hover(|s| s.text_color(style::text()))
                 .child(SharedString::from(if group.detached {
@@ -733,7 +733,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .children(
             group
                 .main
-                .then(|| icon(Icon::Home, 11.).text_color(style::faint())),
+                .then(|| icon(Icon::Home, style::icon::I11).text_color(style::faint())),
         )
         .children(diff)
         .child(div().flex_1())
@@ -753,7 +753,7 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
                 .items_center()
                 .h(px(24.))
                 .pl(px(7.))
-                .text_size(px(11.5))
+                .text_size(style::size::S11_5)
                 .text_color(style::faint())
                 .child(SharedString::from(label.to_owned())),
         )
@@ -829,7 +829,7 @@ fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
         .pl(px(6.))
         .pr(px(8.))
         .py(px(3.))
-        .rounded(px(6.))
+        .rounded(style::radius::R6)
         .cursor_pointer()
         .when(selected, |d| d.bg(style::sel()))
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
@@ -850,8 +850,8 @@ fn shortcut(n: Option<usize>, selected: bool) -> Div {
         .w(px(10.))
         .flex()
         .justify_end()
-        .text_size(px(11.))
-        .font_family(style::MONO)
+        .text_size(style::size::S11)
+        .font_family(style::mono())
         .text_color(if selected {
             style::text2()
         } else {
@@ -863,7 +863,7 @@ fn shortcut(n: Option<usize>, selected: bool) -> Div {
 fn time_label(text: String, color: Rgba) -> Div {
     div()
         .flex_none()
-        .text_size(px(11.5))
+        .text_size(style::size::S11_5)
         .text_color(color)
         .child(SharedString::from(text))
 }
@@ -953,14 +953,14 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(px(11.5))
+                .text_size(style::size::S11_5)
                 .text_color(style::muted())
                 .child(SharedString::from(text)),
         )
     });
     let draft = row
         .is_some_and(|r| r.draft && !selected)
-        .then(|| icon(Icon::Pencil, 11.).text_color(style::wait()));
+        .then(|| icon(Icon::Pencil, style::icon::I11).text_color(style::wait()));
     let stop = row.and_then(|r| r.stop.as_ref()).map(|s| {
         let (label, color) = menu::stop_tag(s);
         let tag = time_label(label.to_owned(), color).id("stop");
@@ -986,8 +986,8 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
             .px(px(5.))
             .border_1()
             .border_color(style::border())
-            .rounded(px(4.))
-            .text_size(px(10.5))
+            .rounded(style::radius::R4)
+            .text_size(style::size::S10_5)
             .text_color(style::faint())
             .child("No window")
     });
@@ -1000,11 +1000,13 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
         .group(group_name)
         .child(
             l1().child(shortcut(n, selected))
-                .child(icon(glyph, 14.).text_color(color))
-                .child(icon(Icon::Claude, 14.).text_color(style::alpha(
-                    style::claude(),
-                    if selected { 1. } else { 0.6 },
-                )))
+                .child(icon(glyph, style::icon::I14).text_color(color))
+                .child(
+                    icon(Icon::Claude, style::icon::I14).text_color(style::alpha(
+                        style::claude(),
+                        if selected { 1. } else { 0.6 },
+                    )),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -1012,7 +1014,7 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(px(13.))
+                        .text_size(style::size::S13)
                         .when(cause.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD))
                         .text_color(match () {
                             _ if selected || cause.is_some() => style::text(),
@@ -1064,11 +1066,11 @@ fn terminal_line(
             cx.stop_propagation();
             on_close(SidebarEvent::CloseShell(terminal), window, cx)
         })
-        .child(icon(Icon::X, 11.).text_color(style::muted()))
+        .child(icon(Icon::X, style::icon::I11).text_color(style::muted()))
     });
     line_frame(id, selected).group(group_name.clone()).child(
         l1().child(shortcut(n, selected))
-            .child(icon(Icon::Terminal, 13.).text_color(if live {
+            .child(icon(Icon::Terminal, style::icon::I13).text_color(if live {
                 style::muted()
             } else {
                 style::faint()
@@ -1081,8 +1083,8 @@ fn terminal_line(
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(11.5))
-                    .font_family(style::MONO)
+                    .text_size(style::size::S11_5)
+                    .font_family(style::mono())
                     .text_color(match () {
                         _ if selected || mark == Mark::Bell => style::text(),
                         _ => style::muted(),
@@ -1118,7 +1120,7 @@ fn hover_button(id: SharedString, group: &SharedString, top: f32) -> Stateful<Di
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
+        .rounded(style::radius::R4)
         .invisible()
         .group_hover(group.clone(), |s| s.visible())
 }
@@ -1132,8 +1134,8 @@ pub fn small_button(id: SharedString, label: &'static str, enabled: bool) -> Sta
         .h(px(18.))
         .flex()
         .items_center()
-        .rounded(px(5.))
-        .text_size(px(11.))
+        .rounded(style::radius::R5)
+        .text_size(style::size::S11)
         .text_color(if enabled {
             style::muted()
         } else {
@@ -1171,7 +1173,7 @@ pub fn shell_tag(lifecycle: &TerminalLifecycle) -> Option<(String, Rgba)> {
 pub fn mark_flag(mark: Mark) -> Option<AnyElement> {
     match mark {
         Mark::Bell => Some(
-            icon(Icon::Bell, 11.)
+            icon(Icon::Bell, style::icon::I11)
                 .text_color(style::wait())
                 .into_any_element(),
         ),

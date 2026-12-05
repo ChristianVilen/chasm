@@ -53,3 +53,18 @@ explicitly asked:
   Prefer them over clicks and OS-level keys. If you must send foreground
   input anyway, first verify the Chasm window is the frontmost window under
   the target point; input has landed in the user's Slack.
+- `scripts/proto-shot [--size WxH] [--scale N] [--js CODE] PATH` renders the
+  HTML prototype in headless Chrome to a PNG of the same size, for
+  side-by-side comparison with `scripts/demo-app shot`. `--js` runs once the
+  page has loaded, to put it in a state first (e.g. click a row); a script
+  that throws fails the capture.
+
+# Styling
+
+- `chasm_ui::tokens` holds the prototype CSS's design tokens: colours, font
+  families, text sizes, radii, spacing, heights, icon sizes and timings.
+  chasm-app reaches them through `style`. Take colours, fonts, text sizes,
+  radii and icon sizes from it rather than writing literals, adding a token
+  when the prototype has a new value; use its spacing and heights where a
+  surface follows the prototype's steps.
+
