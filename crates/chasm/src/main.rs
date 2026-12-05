@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use chasm_client::{Config, Incompatible, Upgrade};
 use chasm_core::channel::ChannelPaths;
 use chasm_core::daemon::{self, ALREADY_RUNNING};
 use chasm_daemon::ctl::{self, Phase, Response};
+use chasm_protocol::{ClientKind, Refusal};
 use chasm_run::session_dir;
 
 mod act;
@@ -292,10 +294,61 @@ fn tail(paths: &ChannelPaths, session: &str, follow: bool, mut from: u64) -> Res
 
 /// The running chasmd's status, or `None` if none answers.
 fn status(paths: &ChannelPaths) -> Result<Option<ctl::Status>> {
+    match probe(paths)? {
+        Probe::Running(status) => Ok(Some(status)),
+        Probe::NotRunning => Ok(None),
+        Probe::OtherProtocol(e) => Err(e).context("cannot reach chasmd"),
+    }
+}
+
+/// What answers on the channel's socket.
+enum Probe {
+    Running(ctl::Status),
+    NotRunning,
+    /// A chasmd that refuses this build's protocol.
+    OtherProtocol(io::Error),
+}
+
+fn probe(paths: &ChannelPaths) -> Result<Probe> {
     match ctl::request(paths, &ctl::Request::Status) {
-        Ok(Response::Status(status)) => Ok(Some(status)),
+        Ok(Response::Status(status)) => Ok(Probe::Running(status)),
         Ok(other) => bail!("unexpected response {other:?}"),
-        Err(e) if not_running(&e) => Ok(None),
+        Err(e) if not_running(&e) => Ok(Probe::NotRunning),
+        Err(e) if matches!(ctl::Refused::of(&e), Some(Refusal::Protocol { .. })) => {
+            Ok(Probe::OtherProtocol(e))
+        }
+        Err(e) => Err(e).context("cannot reach chasmd"),
+    }
+}
+
+/// This build as a client of chasmd.
+pub(crate) fn config(paths: &ChannelPaths) -> Config {
+    Config {
+        channel: paths.channel.to_string(),
+        kind: ClientKind::Ctl,
+        build_id: chasm_build::BUILD_ID.to_owned(),
+        build_seq: chasm_build::BUILD_SEQ,
+    }
+}
+
+/// Why chasmd won't serve this build, for an error.
+pub(crate) fn incompatible(why: &Incompatible) -> String {
+    match why {
+        Incompatible::Refused(reason) => ctl::Refused(reason.clone()).to_string(),
+        Incompatible::Protocol(protocol) => {
+            format!("chasmd answered with protocol {protocol}, which this chasm doesn't speak")
+        }
+    }
+}
+
+/// Asks a chasmd that refuses this build's protocol to exit for it, as a
+/// newer client replaces an older chasmd. Fails if chasmd refuses, being
+/// newer.
+fn replace_older(paths: &ChannelPaths) -> Result<()> {
+    match chasm_client::shutdown_older(paths, &config(paths).hello()) {
+        Ok(Upgrade::Welcomed | Upgrade::Asked) => Ok(()),
+        Ok(Upgrade::Refused(reason)) => bail!("chasmd refused to stop for this build: {reason:?}"),
+        Err(e) if not_running(&e) => Ok(()),
         Err(e) => Err(e).context("cannot reach chasmd"),
     }
 }
@@ -310,11 +363,26 @@ fn not_running(e: &io::Error) -> bool {
 /// Asks chasmd to stop and waits until it has released the channel's lock,
 /// so a `start` right after finds the channel free. A chasmd that holds
 /// the lock but doesn't answer yet is asked once it does.
+///
+/// A chasmd that refuses this build's protocol is asked once to exit for it
+/// with `ShutdownForUpgrade`.
 fn stop(paths: &ChannelPaths) -> Result<()> {
     let deadline = Instant::now() + START_TIMEOUT;
     let mut first = true;
+    let mut asked = false;
     loop {
-        let current = status(paths)?;
+        let current = match probe(paths)? {
+            Probe::Running(status) => Some(status),
+            Probe::NotRunning => None,
+            Probe::OtherProtocol(_) => {
+                if !asked {
+                    replace_older(paths)?;
+                    asked = true;
+                }
+                first = false;
+                None
+            }
+        };
         if current.is_none() && lock_free(paths)? {
             println!("{}", if first { "not running" } else { "stopped" });
             return Ok(());
@@ -340,11 +408,13 @@ fn lock_free(paths: &ChannelPaths) -> Result<bool> {
 
 /// Waits until a chasmd serving the channel has finished recovery, starting
 /// one whenever nobody answers and the channel's lock is free: at first,
-/// and again if the chasmd it was waiting for exits.
+/// and again if the chasmd it was waiting for exits. A chasmd that refuses
+/// this build's protocol is asked once to exit for it, and replaced.
 fn start(paths: &ChannelPaths) -> Result<()> {
     let deadline = Instant::now() + START_TIMEOUT;
     let log_path = paths.data_dir.join(daemon::LOG_FILE);
     let mut child: Option<Child> = None;
+    let mut asked = false;
     loop {
         if let Some(chasmd) = &mut child
             && let Some(exit) = chasmd.try_wait()?
@@ -356,7 +426,25 @@ fn start(paths: &ChannelPaths) -> Result<()> {
             child = None;
         }
         // A stopping chasmd is about to let go of the channel.
-        let current = status(paths)?.filter(|s| !s.stopping);
+        let current = match probe(paths)? {
+            Probe::Running(status) => Some(status).filter(|s| !s.stopping),
+            Probe::NotRunning => None,
+            Probe::OtherProtocol(e) => {
+                // A chasmd this start spawned that refuses is no older build.
+                if child.is_some() {
+                    return Err(e).context("the chasmd started speaks another protocol");
+                }
+                if !asked {
+                    replace_older(paths)?;
+                    asked = true;
+                }
+                if Instant::now() >= deadline {
+                    return Err(e).context("the chasmd of another protocol did not stop");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        };
         match &current {
             Some(status) if status.phase == Phase::Ready => {
                 if child.as_ref().is_none_or(|c| c.id() != status.pid) {

@@ -237,7 +237,7 @@ fn failure(stage: WorktreeStage, message: impl Into<String>) -> ActResult {
 }
 
 /// git and workmux as chasmd runs them, with a child's environment.
-fn tools() -> Result<Tools, String> {
+pub(crate) fn tools() -> Result<Tools, String> {
     let env = child_env(DEFAULT_PROFILE, None, std::env::vars_os())?;
     Ok(Tools {
         git: "git".into(),

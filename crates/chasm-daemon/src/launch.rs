@@ -39,8 +39,8 @@ use chasm_run::session_dir::{self, INTENT, Intent, RUN_TOKEN_ENV, SHIM_LOG};
 use chasm_shim_protocol::ShimKind;
 
 use crate::ctl::RunState;
-use crate::recovery;
 use crate::{Shared, now_ms};
+use crate::{recovery, seal};
 
 /// Overrides where chasmd finds `chasm-shim`; by default it is the `chasm-shim`
 /// next to chasmd's executable.
@@ -174,12 +174,12 @@ pub fn claude_argv(
     .to_vec())
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-fn shim_bin() -> Result<PathBuf, String> {
+pub(crate) fn shim_bin() -> Result<PathBuf, String> {
     let bin = match std::env::var_os(SHIM_BIN_ENV) {
         Some(bin) => PathBuf::from(bin),
         None => std::env::current_exe()
@@ -195,7 +195,7 @@ fn shim_bin() -> Result<PathBuf, String> {
 /// Whether a child variable is a credential, kept out of `intent.json`: it
 /// reaches the agent through the shim's own environment, which the agent
 /// inherits, and isn't written to the run's durable history.
-fn is_secret(key: &str) -> bool {
+pub(crate) fn is_secret(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
     ["KEY", "TOKEN", "SECRET", "PASSWORD"]
         .iter()
@@ -204,7 +204,7 @@ fn is_secret(key: &str) -> bool {
 
 /// Creates `dir` and its missing parents, syncing each parent whose entry
 /// changed, so a committed row never names a directory a power loss undid.
-fn create_dir_synced(dir: &Path) -> io::Result<()> {
+pub(crate) fn create_dir_synced(dir: &Path) -> io::Result<()> {
     if dir.is_dir() {
         return Ok(());
     }
@@ -333,14 +333,15 @@ pub(crate) fn launch_run(
         let _ = fs::remove_dir_all(&dir);
         return Err(e);
     }
-    spawn(shared, session, &run, &dir, &shim, &env);
+    spawn(shared, ShimKind::Agent, session, &run, &dir, &shim, &env);
     Ok(run)
 }
 
-/// Spawns the shim for the run in `dir` and follows it in the background
-/// until chasmd attaches to it or it exits.
-fn spawn(
+/// Spawns the `kind` shim for the run in `dir` and follows it in the
+/// background until chasmd attaches to it or it exits.
+pub(crate) fn spawn(
     shared: &Arc<Shared>,
+    kind: ShimKind,
     session: &str,
     run: &str,
     dir: &Path,
@@ -349,7 +350,10 @@ fn spawn(
 ) {
     let mut command = Command::new(shim);
     command
-        .arg("--agent")
+        .arg(match kind {
+            ShimKind::Agent => "--agent",
+            ShimKind::Pty => "--pty",
+        })
         .arg(dir)
         // The shim passes its own environment on to the child under the
         // intent's, so it gets the child's. Not the run's token: cleanup
@@ -380,9 +384,18 @@ fn spawn(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
-            eprintln!("chasmd: cannot start {}: {e}", shim.display());
-            // No shim took the lock, so the run is a failed spawn.
-            thread::spawn(move || recovery::recover_launched(&shared, &session, &run, &dir));
+            let detail = format!("cannot start {}: {e}", shim.display());
+            eprintln!("chasmd: {detail}");
+            // No shim took the lock, so the run is a failed spawn; its
+            // end is recorded with why before recovery settles it.
+            thread::spawn(move || {
+                let recorded =
+                    shared.with_db(|db| seal::record_failed(db, &session, &run, &detail, now_ms()));
+                if let Err(e) = recorded {
+                    eprintln!("chasmd: cannot record the failed start of {session}: {e}");
+                }
+                recovery::recover_launched(&shared, &session, &run, &dir);
+            });
             return;
         }
     };

@@ -198,7 +198,14 @@ pub(crate) fn finish(
 ) -> Result<(), String> {
     let intent: Option<Intent> =
         session_dir::read_json(dir, INTENT).map_err(|e| format!("cannot read {INTENT}: {e}"))?;
-    if intent.is_some_and(|i| i.kind != ShimKind::Agent) {
+    // A terminal's run whose intent wasn't written is no agent's either.
+    let terminal = match &intent {
+        Some(intent) => intent.kind != ShimKind::Agent,
+        None => shared
+            .with_db(|db| crate::terminal::is_terminal(db, &key.0))
+            .map_err(|e| format!("cannot read the terminals: {e}"))?,
+    };
+    if terminal {
         return Ok(());
     }
     let feed = shared.feed(key);

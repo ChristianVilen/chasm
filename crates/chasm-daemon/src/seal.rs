@@ -80,6 +80,44 @@ pub fn spool_broken_at(
     .map(|o| o.flatten().map(|o| o as u64))
 }
 
+/// Records that a run failed to start, and why, in one statement; as with
+/// [`record_end`], a run's first record stands.
+pub fn record_failed(
+    conn: &Connection,
+    session_id: &str,
+    run_id: &str,
+    detail: &str,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO runs (session_id, run_id, end_reason, end_detail, ended_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            session_id,
+            run_id,
+            End::SpawnFailed.reason(),
+            detail,
+            now_ms
+        ],
+    )?;
+    Ok(())
+}
+
+/// The recorded detail of an ended run.
+pub fn detail(
+    conn: &Connection,
+    session_id: &str,
+    run_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT end_detail FROM runs WHERE session_id = ?1 AND run_id = ?2",
+        [session_id, run_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
 /// How a run ended, if recorded.
 pub fn ended(conn: &Connection, session_id: &str, run_id: &str) -> rusqlite::Result<Option<End>> {
     conn.query_row(
@@ -127,6 +165,12 @@ mod tests {
         assert_eq!(ended(&conn, "s", "r").unwrap(), Some(exited));
         assert_eq!(spool_broken_at(&conn, "s", "r").unwrap(), Some(7));
         assert_eq!(ended(&conn, "t", "r").unwrap(), None);
+        record_failed(&conn, "s", "r", "lost", 3).unwrap();
+        assert_eq!(detail(&conn, "s", "r").unwrap(), None);
+        record_failed(&conn, "t", "r", "first", 3).unwrap();
+        record_failed(&conn, "t", "r", "second", 4).unwrap();
+        assert_eq!(ended(&conn, "t", "r").unwrap(), Some(End::SpawnFailed));
+        assert_eq!(detail(&conn, "t", "r").unwrap().as_deref(), Some("first"));
         for end in [
             End::SpawnFailed,
             End::Interrupted(InterruptReason::ShimCrash),

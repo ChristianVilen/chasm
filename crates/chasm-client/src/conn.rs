@@ -22,10 +22,10 @@ use chasm_core::channel::ChannelPaths;
 use chasm_core::daemon;
 use chasm_model::ActionId;
 use chasm_protocol::{
-    Action, ClientMsg, FetchId, FetchReq, PageCursor, ServerMsg, SubId, Topic, wire,
+    Action, ClientMsg, FetchId, FetchReq, PageCursor, Refusal, ServerMsg, SubId, Topic, wire,
 };
 
-use crate::core::{ClientCore, Config, ConnState, Effects, Event, TopicHandle};
+use crate::core::{ClientCore, Config, ConnState, Effects, Event, Incompatible, TopicHandle};
 
 /// Events waiting for the consumer before the socket waits.
 pub const EVENT_CAPACITY: usize = 256;
@@ -45,6 +45,79 @@ pub trait Connector: Send + 'static {
     /// The user asked to try again ([`Client::retry`]): forget past
     /// failures.
     fn reset(&mut self) {}
+
+    /// chasmd refused `hello` for its protocol with `refusal`: replaces it,
+    /// if this connector may, so connecting again reaches a chasmd that
+    /// speaks the client's protocol. Returns whether chasmd was asked to
+    /// exit.
+    fn upgrade(&mut self, hello: &ClientMsg, refusal: &Refusal) -> bool {
+        let _ = (hello, refusal);
+        false
+    }
+}
+
+/// How long [`shutdown_older`] waits for chasmd's answers.
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a connector that asked chasmd to exit waits for its lock.
+const UPGRADE_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What [`shutdown_older`] came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Upgrade {
+    /// chasmd speaks the protocol: nothing to replace.
+    Welcomed,
+    /// chasmd refused the protocol and accepted `ShutdownForUpgrade`; it
+    /// exits once it has stopped.
+    Asked,
+    /// chasmd refused the `Hello` for another reason, or refused to exit
+    /// for this build ([`Refusal::OlderBuild`]).
+    Refused(Refusal),
+}
+
+/// Says `hello` to the channel's chasmd and, if chasmd refuses its protocol,
+/// asks it on the same connection to exit for this build
+/// (`ShutdownForUpgrade`): chasmd takes only that request after refusing a
+/// `Hello`, and only on that connection. chasmd refuses a build older than
+/// its own.
+pub fn shutdown_older(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<Upgrade> {
+    let ClientMsg::Hello { build_seq, .. } = hello else {
+        return Err(io::Error::other("not a Hello"));
+    };
+    let stream = UnixStream::connect(
+        paths
+            .socket_path(daemon::SOCKET)
+            .map_err(io::Error::other)?,
+    )?;
+    stream.set_read_timeout(Some(UPGRADE_TIMEOUT))?;
+    stream.set_write_timeout(Some(UPGRADE_TIMEOUT))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = BufReader::new(stream);
+    wire::write(&mut writer, hello).map_err(io::Error::other)?;
+    let reply = loop {
+        match wire::read::<ServerMsg>(&mut reader).map_err(io::Error::other)? {
+            Some(ServerMsg::Welcome { .. }) => return Ok(Upgrade::Welcomed),
+            Some(ServerMsg::Refused { reason }) => break reason,
+            Some(_) => {}
+            None => return Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+    };
+    if !matches!(reply, Refusal::Protocol { .. }) {
+        return Ok(Upgrade::Refused(reply));
+    }
+    let ask = ClientMsg::ShutdownForUpgrade {
+        build_seq: *build_seq,
+    };
+    wire::write(&mut writer, &ask).map_err(io::Error::other)?;
+    // chasmd refuses, or closes the connection as it starts to stop.
+    match wire::read::<ServerMsg>(&mut reader) {
+        Ok(Some(ServerMsg::Refused { reason })) => Ok(Upgrade::Refused(reason)),
+        Ok(None) => Ok(Upgrade::Asked),
+        Err(wire::Error::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset => Ok(Upgrade::Asked),
+        Ok(Some(other)) => Err(io::Error::other(format!(
+            "chasmd answered ShutdownForUpgrade with {other:?}"
+        ))),
+        Err(e) => Err(io::Error::other(e)),
+    }
 }
 
 impl<F: FnMut() -> io::Result<UnixStream> + Send + 'static> Connector for F {
@@ -75,6 +148,9 @@ struct Started {
     exits: VecDeque<Instant>,
     /// [`CRASH_LIMIT`] was reached: no more starts until reset.
     tripped: bool,
+    /// An older chasmd was asked to exit; no other is until reset, so a
+    /// [`daemon::chasmd_bin`] that is itself older isn't replaced in a loop.
+    upgraded: bool,
 }
 
 impl Started {
@@ -102,6 +178,7 @@ impl Started {
     fn reset(&mut self) {
         self.exits.clear();
         self.tripped = false;
+        self.upgraded = false;
     }
 }
 
@@ -208,6 +285,54 @@ impl Connector for ChannelConnector {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .reset();
+    }
+
+    /// A connector that starts chasmd replaces one that refuses its protocol
+    /// and is no newer, as the skew policy has a newer client do: it asks
+    /// it to exit and waits for its lock, and connecting again starts this
+    /// build's chasmd.
+    fn upgrade(&mut self, hello: &ClientMsg, refusal: &Refusal) -> bool {
+        let (
+            ClientMsg::Hello {
+                build_seq: ours, ..
+            },
+            Refusal::Protocol { build_seq, .. },
+        ) = (hello, refusal)
+        else {
+            return false;
+        };
+        if !self.spawn || ours < build_seq {
+            return false;
+        }
+        {
+            let mut started = self.started.lock().unwrap_or_else(|e| e.into_inner());
+            if started.upgraded {
+                return false;
+            }
+            started.upgraded = true;
+        }
+        match shutdown_older(&self.paths, hello) {
+            Ok(Upgrade::Asked) => {}
+            // Someone else replaced it, or it is gone: connect again.
+            Ok(Upgrade::Welcomed) => return true,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return true;
+            }
+            Ok(Upgrade::Refused(_)) | Err(_) => return false,
+        }
+        // Connecting again after the wait either way: to the chasmd that
+        // replaced it, or to the same one, which `upgraded` doesn't ask
+        // again.
+        let deadline = Instant::now() + UPGRADE_EXIT_TIMEOUT;
+        while Instant::now() < deadline && !daemon::lock_free(&self.paths).unwrap_or(false) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        true
     }
 }
 
@@ -552,6 +677,19 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
         inner.apply(&mut shared, fx);
         if welcomed {
             delay = min;
+        }
+        if let ConnState::Incompatible(Incompatible::Refused(refusal @ Refusal::Protocol { .. })) =
+            shared.core.state()
+        {
+            let (refusal, hello) = (refusal.clone(), shared.core.config().hello());
+            drop(shared);
+            let upgraded = connector.upgrade(&hello, &refusal);
+            shared = inner.lock();
+            if upgraded {
+                let fx = shared.core.retry();
+                inner.apply(&mut shared, fx);
+                delay = min;
+            }
         }
         let deadline = Instant::now() + delay;
         while !shared.stopped && !shared.retry {

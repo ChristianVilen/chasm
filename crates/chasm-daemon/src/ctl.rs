@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{Item, ItemBody, LiveState, RawJson, ScopeId};
-use chasm_protocol::{ClientKind, ClientMsg, FetchId, PROTOCOL, ServerMsg, wire};
+use chasm_protocol::{ClientKind, ClientMsg, FetchId, PROTOCOL, Refusal, ServerMsg, wire};
 use chasm_shim_protocol::ShimKind;
 use serde::{Deserialize, Serialize};
 
@@ -417,8 +417,37 @@ fn opt(v: Option<i32>) -> String {
     v.map_or_else(|| "-".into(), |v| v.to_string())
 }
 
+/// chasmd refused a ctl connection's `Hello`.
+#[derive(Debug)]
+pub struct Refused(pub Refusal);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Refusal::Protocol {
+                min, max, build_id, ..
+            } => write!(
+                f,
+                "chasmd (build {build_id}) speaks protocol {min}..={max}, this chasm speaks \
+                 {PROTOCOL}; `chasm ctl stop` replaces an older chasmd"
+            ),
+            reason => write!(f, "chasmd refused: {reason:?}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+impl Refused {
+    /// The refusal `e` carries, if it is one.
+    pub fn of(e: &io::Error) -> Option<&Refusal> {
+        e.get_ref()?.downcast_ref::<Self>().map(|r| &r.0)
+    }
+}
+
 /// Sends one request to the channel's chasmd. Fails with `NotFound` or
-/// `ConnectionRefused` if none is running.
+/// `ConnectionRefused` if none is running, and with a [`Refused`] error if
+/// chasmd refuses the connection.
 pub fn request(paths: &ChannelPaths, request: &Request) -> io::Result<Response> {
     let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
     let stream = UnixStream::connect(path)?;
@@ -454,9 +483,7 @@ pub fn request(paths: &ChannelPaths, request: &Request) -> io::Result<Response> 
             ServerMsg::CtlResult { req: r, response } if r == req => {
                 return serde_json::from_str(response.0.get()).map_err(io::Error::other);
             }
-            ServerMsg::Refused { reason } => {
-                return Err(io::Error::other(format!("chasmd refused: {reason:?}")));
-            }
+            ServerMsg::Refused { reason } => return Err(io::Error::other(Refused(reason))),
             _ => {}
         }
     }

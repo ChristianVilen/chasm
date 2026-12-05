@@ -7,11 +7,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
-use chasm_client::{ChannelConnector, Client, Config, Event};
+use chasm_client::{ChannelConnector, Client, ConnState, Event};
 use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{self, Response};
-use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TurnId};
-use chasm_protocol::{ActResult, Action, ClientKind, DraftRev, ProjectId, QuestionAnswer, SendMode};
+use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
+use chasm_protocol::{
+    ActResult, Action, DraftRev, ProjectId, QuestionAnswer, SendMode, WorktreeRef,
+};
 
 /// How long to wait for the action's result.
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -118,6 +120,43 @@ enum Command {
         #[arg(long)]
         prompt: Option<String>,
     },
+    /// Start a new shell in a worktree, registering its project if needed
+    CreateShell(WorktreeArgs),
+    /// Name the worktree's popup shell, starting one if it has none
+    EnsurePopup(WorktreeArgs),
+    /// End a terminal's shell and close it
+    CloseTerminal { terminal: TerminalId },
+}
+
+#[derive(Args)]
+struct WorktreeArgs {
+    /// The worktree's directory
+    worktree: std::path::PathBuf,
+    /// The worktree's project, taken as given: the worktree path isn't
+    /// resolved, so it may name a directory that is gone
+    #[arg(long)]
+    project_id: Option<String>,
+}
+
+fn worktree(paths: &ChannelPaths, args: WorktreeArgs) -> Result<WorktreeRef> {
+    let path = std::path::absolute(&args.worktree)?;
+    let (project, path) = match args.project_id {
+        Some(id) => (ProjectId(id), path),
+        None => {
+            let path = std::fs::canonicalize(&path)?;
+            let request = ctl::Request::ProjectAdd { path: path.clone() };
+            match ctl::request(paths, &request)? {
+                Response::ProjectAdded { project_id, .. } => (ProjectId(project_id), path),
+                Response::Error(e) => bail!("{e}"),
+                other => bail!("unexpected response {other:?}"),
+            }
+        }
+    };
+    let path = path
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("the path is not UTF-8"))?;
+    Ok(WorktreeRef { project, path })
 }
 
 fn request(run: u32, provider: String) -> RequestId {
@@ -228,6 +267,13 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             intent_id: intent,
         },
         Command::SetUiState { ui_state } => Action::SetUiState { ui_state },
+        Command::CreateShell(args) => Action::CreateShell {
+            worktree: worktree(paths, args)?,
+        },
+        Command::EnsurePopup(args) => Action::EnsurePopup {
+            worktree: worktree(paths, args)?,
+        },
+        Command::CloseTerminal { terminal } => Action::CloseTerminal { terminal },
         Command::NewWorktree {
             project,
             name,
@@ -260,12 +306,7 @@ pub fn run(paths: &ChannelPaths, act: Act) -> Result<bool> {
         _ => ACK_TIMEOUT,
     };
     let id = act.action_id.unwrap_or_else(chasm_client::new_action_id);
-    let config = Config {
-        channel: paths.channel.to_string(),
-        kind: ClientKind::Ctl,
-        build_id: chasm_build::BUILD_ID.to_owned(),
-        build_seq: chasm_build::BUILD_SEQ,
-    };
+    let config = crate::config(paths);
     let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
     client.act_with_id(id, action);
     let deadline = Instant::now() + timeout;
@@ -287,6 +328,7 @@ pub fn run(paths: &ChannelPaths, act: Act) -> Result<bool> {
                 return Ok(!rejected);
             }
             Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
+            Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(&why)),
             _ => {}
         }
     }

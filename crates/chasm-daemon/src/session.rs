@@ -70,6 +70,7 @@ use chasm_model::{
 };
 use chasm_protocol::{FetchId, FetchReq, LiveSnapshot, PageCursor, SubId, Topic, TopicSnapshot};
 use chasm_run::session_dir::InRecord;
+use chasm_shim_protocol::ShimKind;
 use rusqlite::Connection;
 
 use crate::cache::{self, Checkpoint};
@@ -255,10 +256,19 @@ impl Engine {
     }
 
     /// Whether `session` has a run directory, which every chasm session
-    /// has.
+    /// has, and isn't a terminal: those run PTY shims, and are registered.
     pub(crate) fn exists(&self, session: &str) -> bool {
         let dir = self.source.dir(session, RunSeq(1));
-        dir.parent().is_some_and(|runs| runs.exists())
+        if !dir.parent().is_some_and(|runs| runs.exists()) {
+            return false;
+        }
+        let pty = matches!(
+            self.source.intent(session, RunSeq(1)),
+            Ok(Some(intent)) if intent.kind == ShimKind::Pty
+        );
+        let registered =
+            || crate::terminal::is_terminal(&self.db.lock().unwrap(), session).unwrap_or(false);
+        !pty && !registered()
     }
 
     /// Sends `msg` to the session's actor if one is running.

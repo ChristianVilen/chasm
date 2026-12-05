@@ -201,6 +201,7 @@ pub(crate) fn recover_all(shared: &Arc<Shared>) -> Vec<String> {
         recover_run(shared, session, run, dir);
         seen.insert((session.clone(), run.clone()));
     }
+    errors.extend(recover_reserved(shared, &scan, &seen));
     let pending = match outbox::pending_runs(&shared.db()) {
         Ok(pending) => pending,
         Err(e) => {
@@ -232,6 +233,43 @@ pub(crate) fn recover_all(shared: &Arc<Shared>) -> Vec<String> {
         eprintln!("chasmd: {e}");
     }
     errors
+}
+
+/// Settles terminal runs that were reserved and have no directory: their
+/// end is recorded already, or chasmd stopped before starting them, which
+/// is recorded as a failed start. Returns why terminals couldn't be listed.
+fn recover_reserved(
+    shared: &Shared,
+    scan: &Scan,
+    seen: &HashSet<(String, String)>,
+) -> Option<String> {
+    let reserved = match shared.with_db(crate::terminal::current_runs) {
+        Ok(reserved) => reserved,
+        Err(e) => return Some(format!("cannot list terminals: {e}")),
+    };
+    for (terminal, run) in reserved.into_iter().filter(|key| !seen.contains(key)) {
+        if let Some(why) = scan.unlisted(&terminal) {
+            shared.set_run(blocked(&terminal, &run, why));
+            continue;
+        }
+        let settled = shared.with_db(|db| {
+            let end = match seal::ended(db, &terminal, &run)? {
+                Some(end) => end,
+                None => {
+                    let why = "chasmd stopped before starting the shell";
+                    seal::record_failed(db, &terminal, &run, why, now_ms())?;
+                    End::SpawnFailed
+                }
+            };
+            Ok::<_, rusqlite::Error>(RunStatus {
+                kind: Some(ShimKind::Pty),
+                detail: seal::detail(db, &terminal, &run)?.unwrap_or_default(),
+                ..status(&terminal, &run, end.into())
+            })
+        });
+        shared.set_run(settled.unwrap_or_else(|e| blocked(&terminal, &run, e.to_string())));
+    }
+    None
 }
 
 pub(crate) fn status(session: &str, run: &str, state: RunState) -> RunStatus {
@@ -470,6 +508,9 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         drop(writer);
         // Prompts may have waited for this run.
         shared.engine.poke(session);
+    } else {
+        drop(writer);
+        crate::terminal::attached(shared, session, run);
     }
     Ok(())
 }
@@ -656,6 +697,10 @@ fn follow(
 /// Handles a run whose lock is free: decides how it ended, settles its
 /// pending rows as dead and seals it. A run already recorded with nothing
 /// pending is not read again.
+/// Why a run whose shim never recorded a child failed, when nothing more
+/// is known.
+const NEVER_STARTED: &str = "the shim never started the child";
+
 fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &SessionLock) {
     let result = (|| -> Result<RunStatus, String> {
         fn err(name: &str) -> impl Fn(io::Error) -> String + '_ {
@@ -720,8 +765,12 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
         };
         reconcile_dead(shared, session, run, &state, liveness)?;
         if ended.is_none() {
-            seal::record_end(&shared.db(), session, run, end, spool_broken_at, now_ms())
-                .map_err(|e| format!("cannot record the run's end: {e}"))?;
+            let db = shared.db();
+            match end {
+                End::SpawnFailed => seal::record_failed(&db, session, run, NEVER_STARTED, now_ms()),
+                _ => seal::record_end(&db, session, run, end, spool_broken_at, now_ms()),
+            }
+            .map_err(|e| format!("cannot record the run's end: {e}"))?;
         }
         // The sink reads the end recorded.
         live::finish(shared, &key, dir, end, None)?;
@@ -736,6 +785,17 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
             ..status(session, run, end.into())
         })
     })();
+    let result = result.and_then(|mut status| {
+        if status.detail.is_empty() {
+            let detail = seal::detail(&shared.db(), session, run).map_err(|e| e.to_string())?;
+            status.detail = detail.unwrap_or_default();
+        }
+        status.kind = session_dir::read_json::<Intent>(dir, INTENT)
+            .ok()
+            .flatten()
+            .map(|intent| intent.kind);
+        Ok(status)
+    });
     shared.set_run(result.unwrap_or_else(|e| blocked(session, run, e)));
 }
 

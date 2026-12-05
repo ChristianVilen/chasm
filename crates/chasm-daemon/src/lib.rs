@@ -39,6 +39,7 @@ pub mod singleton;
 pub mod sink;
 pub mod source;
 pub mod spool;
+pub mod terminal;
 pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

@@ -34,6 +34,20 @@ pub struct Config {
     pub build_seq: u64,
 }
 
+impl Config {
+    /// The `Hello` that opens each connection.
+    pub fn hello(&self) -> ClientMsg {
+        ClientMsg::Hello {
+            protocol_min: PROTOCOL,
+            protocol_max: PROTOCOL,
+            channel: self.channel.clone(),
+            client: self.kind,
+            build_id: self.build_id.clone(),
+            build_seq: self.build_seq,
+        }
+    }
+}
+
 /// A topic the consumer subscribed, stable across reconnects and
 /// resubscribes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -163,6 +177,10 @@ impl ClientCore {
         &self.pending
     }
 
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
     pub fn is_incompatible(&self) -> bool {
         matches!(self.state, ConnState::Incompatible(_))
     }
@@ -177,14 +195,7 @@ impl ClientCore {
     /// The socket is open: say hello.
     pub fn connected(&mut self) -> Effects {
         let mut fx = Effects::default();
-        fx.send.push(ClientMsg::Hello {
-            protocol_min: PROTOCOL,
-            protocol_max: PROTOCOL,
-            channel: self.config.channel.clone(),
-            client: self.config.kind,
-            build_id: self.config.build_id.clone(),
-            build_seq: self.config.build_seq,
-        });
+        fx.send.push(self.config.hello());
         self.set_state(ConnState::Negotiating, &mut fx);
         fx
     }

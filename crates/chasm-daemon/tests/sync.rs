@@ -634,9 +634,7 @@ fn skew_ui_lock_and_actions() {
         })
     ));
 
-    // Terminal actions are decoded but not yet carried out, and leave no
-    // receipt: the ID still takes another action.
-    let action_id = chasm_client::new_action_id();
+    // Terminal actions on an unknown project or terminal are rejected.
     let worktree = chasm_protocol::WorktreeRef {
         project: chasm_protocol::ProjectId("p".into()),
         path: "/w".into(),
@@ -650,17 +648,19 @@ fn skew_ui_lock_and_actions() {
             terminal: chasm_protocol::TerminalId(ulid::Ulid(1)),
         },
     ] {
+        let action_id = chasm_client::new_action_id();
         app.send(&ClientMsg::Act { action_id, action });
         assert_eq!(
             app.recv(),
             Some(ServerMsg::Ack {
                 action_id,
                 result: ActResult::Rejected {
-                    reason: Rejection::Unsupported {}
+                    reason: Rejection::NotFound {}
                 }
             })
         );
     }
+    let action_id = chasm_client::new_action_id();
     app.send(&ClientMsg::Act {
         action_id,
         action: Action::SetUiState {

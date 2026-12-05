@@ -25,7 +25,9 @@
 //! finish.
 //!
 //! Prompts aren't written by `Send`: they are durable `prompts` rows that
-//! the [`scheduler`](crate::scheduler) moves to the outbox.
+//! the [`scheduler`](crate::scheduler) moves to the outbox. Terminal
+//! actions are decided by [`crate::terminal`]: the run one reserves is
+//! started after its commit, before its `Ack`.
 
 use std::fs;
 use std::path::Path;
@@ -50,7 +52,7 @@ use crate::launch::DEFAULT_PROFILE;
 use crate::outbox::{self, EnqueueError, IntentId};
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
-use crate::{Shared, State, now_ms, seal};
+use crate::{Shared, State, now_ms, seal, terminal};
 
 /// A session's durable state beside its evidence.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -304,19 +306,13 @@ struct Effects {
     /// A prompt was queued: the scheduler looks at the session, resuming
     /// it if its run has ended.
     wake: bool,
+    /// A terminal run to start or end.
+    terminal: Option<terminal::Effect>,
 }
 
 /// Decides and commits `action`.
 fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult, Effects) {
     let mut fx = Effects::default();
-    if matches!(
-        action,
-        Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::CloseTerminal { .. }
-    ) {
-        // Not stored, as for an action chasmd can't decode: a chasmd that
-        // implements it answers a retry under the same ID.
-        return (rejected(Rejection::Unsupported {}), fx);
-    }
     let hash = hash(action);
     match receipt(&shared.db(), action_id, &hash) {
         Ok(Some(result)) => return (result, fx),
@@ -326,6 +322,16 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
     if !shared.state().global_blockers().is_empty() {
         return (rejected(Rejection::NotReady {}), fx);
     }
+    // Asks git, so outside the transaction.
+    let worktree = match action {
+        Action::CreateShell { worktree } | Action::EnsurePopup { worktree } => {
+            match terminal::resolve(shared, worktree) {
+                Ok(target) => Some(target),
+                Err(e) => return (internal(e), fx),
+            }
+        }
+        _ => None,
+    };
     // Read without the database or state locks, which no actor waits on.
     let session = target(action).map(|s| s.to_string());
     let known = match &session {
@@ -365,7 +371,16 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
     } else if !known {
         Ok(rejected(Rejection::NotFound {}))
     } else {
-        decide(&tx, &st, shared, action_id, action, live.as_ref(), &mut fx)
+        decide(
+            &tx,
+            &st,
+            shared,
+            action_id,
+            action,
+            live.as_ref(),
+            worktree.as_ref(),
+            &mut fx,
+        )
     };
     let result = match result {
         Ok(result) => result,
@@ -513,6 +528,7 @@ fn unsupported(live: &LiveState) -> bool {
         .any(|r| matches!(r.req, Request::Unsupported { .. }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decide(
     tx: &Connection,
     st: &State,
@@ -520,6 +536,7 @@ fn decide(
     action_id: ActionId,
     action: &Action,
     live: Option<&LiveState>,
+    target: Option<&terminal::Target>,
     fx: &mut Effects,
 ) -> rusqlite::Result<ActResult> {
     let default_live = LiveState::default();
@@ -538,7 +555,7 @@ fn decide(
         },
         Action::CreateWorktree { .. } => unreachable!("decided by crate::worktree"),
         Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::CloseTerminal { .. } => {
-            unreachable!("refused by execute")
+            terminal::decide(tx, action, target, &mut fx.terminal)?
         }
         Action::SetUiState { ui_state } => {
             tx.execute(
@@ -869,7 +886,11 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if matches!(action, Action::CreateWorktree { .. }) {
         return crate::worktree::act(shared, conn, action_id, action);
     }
-    let (result, fx) = execute(shared, action_id, action);
+    let (result, mut fx) = execute(shared, action_id, action);
+    // Before the `Ack`, so a terminal it created has its run's state.
+    if let Some(effect) = fx.terminal.take() {
+        terminal::apply(shared, effect);
+    }
     if let Some((session, run)) = &fx.kick {
         shared.engine().control_changed(session);
         crate::live::kick(shared, &(session.clone(), run.clone()));

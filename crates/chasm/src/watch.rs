@@ -5,19 +5,14 @@
 use std::io::{self, Write as _};
 
 use anyhow::{Result, bail};
-use chasm_client::{ChannelConnector, Client, Config, Event, Store};
+use chasm_client::{ChannelConnector, Client, ConnState, Event, Store};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{ScopeId, SessionId, TaskId};
-use chasm_protocol::{ClientKind, Topic};
+use chasm_protocol::Topic;
 
 pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<()> {
     let topic = parse_topic(topic, scope, tail)?;
-    let config = Config {
-        channel: paths.channel.to_string(),
-        kind: ClientKind::Ctl,
-        build_id: chasm_build::BUILD_ID.to_owned(),
-        build_seq: chasm_build::BUILD_SEQ,
-    };
+    let config = crate::config(paths);
     let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
     let handle = client.subscribe(topic.clone());
     let mut store = Store::new();
@@ -57,6 +52,7 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
             }})
             .to_string(),
             Event::DaemonReady => r#"{"DaemonReady":{}}"#.to_owned(),
+            Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(why)),
             Event::State(state) => {
                 eprintln!("chasm: {state:?}");
                 continue;

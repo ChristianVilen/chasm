@@ -213,3 +213,112 @@ fn stop_waits_for_a_chasmd_that_holds_the_lock() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A chasmd of protocol 1, as builds before terminals were: it refuses this
+/// build's `Hello`, then takes only `ShutdownForUpgrade` on the connection.
+/// Returns whether it was asked, after holding its lock a while longer.
+fn old_chasmd(
+    paths: chasm_core::channel::ChannelPaths,
+    data_dir: &std::path::Path,
+) -> std::thread::JoinHandle<bool> {
+    use chasm_protocol::{ClientMsg, Refusal, ServerMsg, wire};
+    let lock = chasm_daemon::singleton::DaemonLock::try_acquire(data_dir)
+        .unwrap()
+        .unwrap();
+    let socket = chasm_daemon::singleton::SocketGuard::publish(&paths, &lock).unwrap();
+    std::thread::spawn(move || {
+        for stream in socket.listener.incoming() {
+            let stream = stream.unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let Ok(Some(ClientMsg::Hello { .. })) = wire::read::<ClientMsg>(&mut reader) else {
+                continue;
+            };
+            let refused = ServerMsg::Refused {
+                reason: Refusal::Protocol {
+                    min: 1,
+                    max: 1,
+                    build_id: "old".into(),
+                    build_seq: 0,
+                },
+            };
+            wire::write(&mut writer, &refused).unwrap();
+            if let Ok(Some(ClientMsg::ShutdownForUpgrade { .. })) = wire::read(&mut reader) {
+                drop((writer, reader));
+                drop(socket);
+                // Stopping takes a moment; `stop` waits for the lock.
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                drop(lock);
+                return true;
+            }
+        }
+        false
+    })
+}
+
+#[test]
+fn stop_replaces_a_chasmd_of_an_older_protocol() {
+    let channel = format!("test-ctl-old-{}", std::process::id());
+    let home = tempfile::tempdir().unwrap();
+    let data_dir = home
+        .path()
+        .join("Library/Application Support/chasm")
+        .join(&channel);
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let uid = current_uid().parse().unwrap();
+    let paths = chasm_core::channel::ChannelPaths::new(
+        chasm_core::channel::Channel::parse(&channel).unwrap(),
+        home.path(),
+        uid,
+    );
+    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let old = old_chasmd(paths.clone(), &data_dir);
+    let ctl = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
+            .arg("ctl")
+            .args(args)
+            .env("CHASM_CHANNEL", &channel)
+            .env("CHASMD_BIN", &chasmd)
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    // Clients that only talk to chasmd say why it refused them, at once.
+    for args in [
+        &["watch", "index"][..],
+        &["act", "set-ui-state", "{}"],
+        &["status"],
+    ] {
+        let (ok, _, stderr) = ctl(args);
+        assert!(!ok, "{args:?}");
+        assert!(
+            stderr.contains("speaks protocol 1..=1") && stderr.contains("chasm ctl stop"),
+            "{args:?}: {stderr}"
+        );
+    }
+    let (ok, stdout, stderr) = ctl(&["stop"]);
+    assert!(ok, "{stdout}{stderr}");
+    assert_eq!(stdout, "stopped\n", "{stderr}");
+    // `stop` returned once the old chasmd let go of the channel.
+    assert!(
+        chasm_daemon::singleton::DaemonLock::try_acquire(&data_dir)
+            .unwrap()
+            .is_some()
+    );
+    assert!(old.join().unwrap(), "no ShutdownForUpgrade");
+
+    // `start` replaces one with this build's chasmd.
+    let old = old_chasmd(paths, &data_dir);
+    let (ok, stdout, stderr) = ctl(&["start"]);
+    assert!(ok, "{stdout}{stderr}");
+    assert!(stdout.contains("phase=ready\n"), "{stdout}");
+    assert!(old.join().unwrap(), "no ShutdownForUpgrade");
+    let (ok, stdout, stderr) = ctl(&["stop"]);
+    assert!(ok && stdout == "stopped\n", "{stdout}{stderr}");
+    let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
+}
