@@ -1962,9 +1962,13 @@ dependencies = [
 name = "chasm-client"
 version = "0.1.0"
 dependencies = [
+ "chasm-claude-rpc",
  "chasm-core",
  "chasm-model",
  "chasm-protocol",
+ "chasm-run",
+ "chasm-shim-protocol",
+ "libc",
  "serde_json",
  "tempfile",
  "ulid",

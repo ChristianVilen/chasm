@@ -22,5 +22,9 @@ filter = "package(chasm-shim) & binary(agent)"
 setup = "fake-claude"
 
 [[profile.default.scripts]]
+filter = "package(chasm-client) & binary(terminal)"
+setup = "chasm-shim"
+
+[[profile.default.scripts]]
 filter = "package(chasm) & binary(ctl)"
 setup = "chasmd"

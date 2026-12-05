@@ -9,6 +9,9 @@
 //! - [`Store`] keeps the subscribed topics' views from the client's events,
 //!   checking `seq`, `base_len` and pages; a [`Desync`] means resubscribe.
 //!
+//! - [`terminal::Viewer`] attaches to a terminal run's PTY shim directly,
+//!   separately from the chasmd connection.
+//!
 //! A consumer loop:
 //!
 //! ```no_run
@@ -29,6 +32,7 @@
 mod conn;
 mod core;
 mod store;
+pub mod terminal;
 
 pub use conn::{
     BACKOFF_MAX, BACKOFF_MIN, CRASH_LIMIT, CRASH_WINDOW, ChannelConnector, Client, Connector,

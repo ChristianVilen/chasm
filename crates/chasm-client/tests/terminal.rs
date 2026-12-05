@@ -1,0 +1,508 @@
+//! Runs [`Viewer`] against a real `chasm-shim --pty` running `/bin/sh`,
+//! directly and through a proxy that can drop a frame, hold input and cut
+//! the connection.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_client::terminal::{Failure, Refused, SendError, Status, Target, Viewer};
+use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_model::{RunSeq, TerminalId};
+use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, INTENT, Intent, SHIM_LOG};
+use chasm_shim_protocol::{
+    Event, Features, InputEvent, Key, Mods, PROTOCOL, Refusal, Request, Role, ShimKind, read_msg,
+    write_msg,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+const RUN: RunSeq = RunSeq(1);
+const CONTROLLER_ENV: &str = "CHASM_TERMINAL_TEST_CONTROLLER";
+
+fn terminal() -> TerminalId {
+    "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()
+}
+
+fn shim_bin() -> PathBuf {
+    chasm_claude_rpc::scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN")
+}
+
+/// A PTY shim running `/bin/sh` in a fresh session directory on its own
+/// channel.
+struct Shell {
+    tmp: tempfile::TempDir,
+    paths: ChannelPaths,
+    shim: Child,
+}
+
+impl Shell {
+    fn start() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let channel = format!("test-term-{}-{n}", std::process::id());
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("session");
+        fs::create_dir(&dir).unwrap();
+        let env = BTreeMap::from([
+            ("PS1".to_owned(), "chasm$ ".to_owned()),
+            ("ENV".to_owned(), String::new()),
+            ("HISTFILE".to_owned(), "/dev/null".to_owned()),
+        ]);
+        let intent = Intent {
+            session_id: terminal().to_string(),
+            run_id: RUN.to_string(),
+            kind: ShimKind::Pty,
+            run_token: session_dir::new_run_token().unwrap(),
+            channel: channel.clone(),
+            argv: vec!["/bin/sh".into()],
+            cwd: Some(tmp.path().to_owned()),
+            env,
+            size: Some((80, 24)),
+        };
+        session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
+        let paths = ChannelPaths::new(
+            Channel::parse(&channel).unwrap(),
+            &std::env::home_dir().unwrap(),
+            // SAFETY: no preconditions.
+            unsafe { libc::geteuid() },
+        );
+        let shim = Command::new(shim_bin())
+            .arg("--pty")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(File::create(tmp.path().join("shim.stderr")).unwrap())
+            .spawn()
+            .unwrap();
+        let shell = Self { tmp, paths, shim };
+        let deadline = Instant::now() + TIMEOUT;
+        while !shell.socket().exists() {
+            assert!(Instant::now() < deadline, "no socket: {}", shell.stderr());
+            thread::sleep(Duration::from_millis(20));
+        }
+        shell
+    }
+
+    fn dir(&self) -> PathBuf {
+        self.tmp.path().join("session")
+    }
+
+    fn socket(&self) -> PathBuf {
+        let target = self.target();
+        self.paths
+            .shim_socket_path(&target.session_id, &target.run_id)
+            .unwrap()
+    }
+
+    fn target(&self) -> Target {
+        Target::new(&self.paths, terminal(), RUN)
+    }
+
+    fn stderr(&self) -> String {
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+        read(self.tmp.path().join("shim.stderr")) + &read(self.dir().join(SHIM_LOG))
+    }
+
+    fn child(&self) -> ChildInfo {
+        session_dir::read_json(&self.dir(), CHILD).unwrap().unwrap()
+    }
+
+    fn open(&self) -> Viewer {
+        Viewer::open(self.paths.clone(), terminal(), RUN, || {})
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            eprintln!("shim stderr:\n{}", self.stderr());
+        }
+        if let Ok(Some(child)) = session_dir::read_json::<ChildInfo>(&self.dir(), CHILD)
+            && !self.dir().join(EXIT).exists()
+        {
+            // SAFETY: no preconditions.
+            unsafe { libc::kill(-child.pgid, libc::SIGKILL) };
+        }
+        let _ = self.shim.kill();
+        let _ = self.shim.wait();
+        let _ = fs::remove_dir_all(&self.paths.runtime_dir);
+    }
+}
+
+/// Waits until `done` holds, taking updates as they come.
+fn until(viewer: &Viewer, what: &str, done: impl Fn(&Viewer) -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !done(viewer) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}: {:?}\n{:#?}",
+            viewer.status(),
+            viewer.screen().map(|s| s.text())
+        );
+        viewer.wait(Duration::from_millis(50));
+        viewer.take_updates();
+    }
+}
+
+fn until_row(viewer: &Viewer, row: &str) {
+    until(viewer, row, |v| {
+        v.with_screen(|s| s.is_some_and(|s| s.text().iter().any(|r| r == row)))
+    });
+}
+
+fn ready(viewer: &Viewer) -> (u64, i32) {
+    until(viewer, "a verified connection", |v| {
+        matches!(v.status(), Status::Ready(_))
+    });
+    match viewer.status() {
+        Status::Ready(attached) => (attached.conn, attached.child_pid),
+        _ => unreachable!(),
+    }
+}
+
+/// Types `line` and Enter, as a paste so the queue takes it whole.
+fn type_line(viewer: &Viewer, line: &str) {
+    viewer.input(InputEvent::Paste(line.into())).unwrap();
+    viewer
+        .input(InputEvent::key(Key::Enter, Mods::default(), None))
+        .unwrap();
+}
+
+#[test]
+fn types_detaches_and_reattaches_to_the_same_child() {
+    let shell = Shell::start();
+    let viewer = shell.open();
+    let (conn, pid) = ready(&viewer);
+    assert_eq!(pid, shell.child().pid);
+    until(&viewer, "the prompt", |v| {
+        v.with_screen(|s| s.is_some_and(|s| s.row_text(0).starts_with("chasm$")))
+    });
+    // The arithmetic shows the shell ran the line, not just echoed it.
+    type_line(&viewer, "echo hi-$((6*7))");
+    until_row(&viewer, "hi-42");
+
+    // chasmd's controller connection dies with its process; the viewer's
+    // connection doesn't notice.
+    let mut controller = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "controller_process", "--ignored", "--nocapture"])
+        .env(
+            CONTROLLER_ENV,
+            format!(
+                "{}\n{}",
+                shell.socket().display(),
+                shell.paths.channel.as_str()
+            ),
+        )
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut stdout = BufReader::new(controller.stdout.take().unwrap());
+    // libtest may print the test's name on the same line first.
+    while !line.contains("controller attached") {
+        line.clear();
+        assert_ne!(stdout.read_line(&mut line).unwrap(), 0, "controller exited");
+    }
+    controller.kill().unwrap();
+    controller.wait().unwrap();
+    type_line(&viewer, "echo after-$((1+1))");
+    until_row(&viewer, "after-2");
+    assert!(matches!(viewer.status(), Status::Ready(a) if a.conn == conn));
+
+    // Detach, then attach again: the same child, its screen as it was.
+    drop(viewer);
+    let viewer = shell.open();
+    let (_, again) = ready(&viewer);
+    assert_eq!(again, pid);
+    until_row(&viewer, "hi-42");
+    // Size belongs to the focused viewer. The resize goes out ahead of
+    // the focus, so it applies when ownership arrives and it is resent.
+    viewer.input(InputEvent::Focus(true)).unwrap();
+    viewer.resize(100, 30, 0, 0).unwrap();
+    until(
+        &viewer,
+        "ownership",
+        |v| matches!(v.status(), Status::Ready(a) if a.owned == Some(true)),
+    );
+    type_line(&viewer, "stty size");
+    until_row(&viewer, "30 100");
+
+    // Scrollback.
+    type_line(&viewer, "seq 1 60");
+    until_row(&viewer, "60");
+    viewer.get_rows(0, 1000).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    let page = loop {
+        assert!(Instant::now() < deadline, "no history page");
+        viewer.wait(Duration::from_millis(50));
+        if let Some(page) = viewer.take_updates().pages.pop() {
+            break page;
+        }
+    };
+    let text: Vec<String> = page
+        .rows
+        .iter()
+        .map(|r| r.cells.iter().map(|c| c.text.as_str()).collect::<String>())
+        .map(|r| r.trim_end().to_owned())
+        .collect();
+    assert!(text.iter().any(|r| r == "1"), "{text:#?}");
+
+    type_line(&viewer, "exit 3");
+    until(&viewer, "the exit", |v| {
+        matches!(v.status(), Status::Exited { .. })
+    });
+    assert_eq!(
+        viewer.status(),
+        Status::Exited {
+            status: Some(3),
+            signal: None
+        }
+    );
+    assert_eq!(
+        viewer.input(InputEvent::Paste("x".into())),
+        Err(SendError::Exited)
+    );
+}
+
+/// Run by the test above as chasmd would be: holds a controller connection
+/// until killed.
+#[test]
+#[ignore = "a helper process for another test"]
+fn controller_process() {
+    let Ok(spec) = std::env::var(CONTROLLER_ENV) else {
+        return;
+    };
+    let (socket, channel) = spec.split_once('\n').unwrap();
+    let mut stream = UnixStream::connect(socket).unwrap();
+    let hello = Request::Hello {
+        protocol: PROTOCOL,
+        channel: channel.into(),
+        epoch: 1,
+        role: Role::Controller,
+        frames: false,
+        session_id: Some(terminal().to_string()),
+        run_id: Some(RUN.to_string()),
+        features: Features::EMPTY,
+    };
+    write_msg(&mut stream, &hello).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let ack: Option<Event> = read_msg(&mut reader).unwrap();
+    assert!(matches!(ack, Some(Event::HelloAck { .. })), "{ack:?}");
+    println!("controller attached");
+    while let Ok(Some(_)) = read_msg::<Event>(&mut reader) {}
+    thread::sleep(Duration::from_secs(60));
+}
+
+#[test]
+fn wrong_channel_terminal_or_run_fail_before_input() {
+    let shell = Shell::start();
+    let socket = shell.socket();
+    let right = shell.target();
+    let cases = [
+        (
+            Target {
+                channel: "other".into(),
+                ..right.clone()
+            },
+            Refusal::WrongChannel,
+        ),
+        (
+            Target {
+                session_id: "01BX5ZZKBKACTAV9WEVGEMMVRZ".into(),
+                ..right.clone()
+            },
+            Refusal::WrongSession,
+        ),
+        (
+            Target {
+                run_id: "2".into(),
+                ..right.clone()
+            },
+            Refusal::WrongSession,
+        ),
+    ];
+    for (target, reason) in cases {
+        let socket = socket.clone();
+        let viewer = Viewer::attach(
+            target,
+            move |_: &Target| UnixStream::connect(&socket),
+            || {},
+        );
+        assert_eq!(
+            viewer.input(InputEvent::Paste("x".into())),
+            Err(SendError::NotReady)
+        );
+        until(&viewer, "the refusal", |v| {
+            matches!(v.status(), Status::Failed(_))
+        });
+        match viewer.status() {
+            Status::Failed(Failure::Refused(Refused { reason: r, .. })) => assert_eq!(r, reason),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            viewer.input(InputEvent::Paste("x".into())),
+            Err(SendError::NotReady)
+        );
+    }
+}
+
+/// What the proxy does and saw.
+#[derive(Default)]
+struct ProxyState {
+    /// Requests from the viewer, by proxied connection.
+    requests: Vec<(usize, Request)>,
+    /// Drop the next delta frame on its way to the viewer.
+    drop_delta: bool,
+    /// Full frames passed to the viewer, by connection.
+    fulls: Vec<usize>,
+    /// Keep input from the shim.
+    hold_input: bool,
+    /// The viewer's end of each connection, to cut it.
+    viewer_side: Vec<UnixStream>,
+}
+
+/// Stands between the viewer and the shim, one pair of threads per
+/// connection.
+#[derive(Clone)]
+struct Proxy {
+    socket: PathBuf,
+    state: Arc<Mutex<ProxyState>>,
+}
+
+impl Proxy {
+    fn connect(&self) -> std::io::Result<UnixStream> {
+        let shim = UnixStream::connect(&self.socket)?;
+        let (ours, theirs) = UnixStream::pair()?;
+        let n = {
+            let mut st = self.state.lock().unwrap();
+            st.viewer_side.push(ours.try_clone()?);
+            st.viewer_side.len()
+        };
+        let state = self.state.clone();
+        let (mut from_viewer, mut to_shim) = (BufReader::new(ours.try_clone()?), shim.try_clone()?);
+        thread::spawn(move || {
+            while let Ok(Some(request)) = read_msg::<Request>(&mut from_viewer) {
+                let mut st = state.lock().unwrap();
+                let hold = st.hold_input && matches!(request, Request::Input(_));
+                st.requests.push((n, request.clone()));
+                drop(st);
+                if !hold && write_msg(&mut to_shim, &request).is_err() {
+                    break;
+                }
+            }
+            let _ = to_shim.shutdown(std::net::Shutdown::Both);
+        });
+        let state = self.state.clone();
+        let (mut from_shim, mut to_viewer) = (BufReader::new(shim), ours);
+        thread::spawn(move || {
+            while let Ok(Some(event)) = read_msg::<Event>(&mut from_shim) {
+                if let Event::Frame(frame) = &event {
+                    let mut st = state.lock().unwrap();
+                    if frame.full {
+                        st.fulls.push(n);
+                    } else if std::mem::take(&mut st.drop_delta) {
+                        continue;
+                    }
+                }
+                if write_msg(&mut to_viewer, &event).is_err() {
+                    break;
+                }
+            }
+            let _ = to_viewer.shutdown(std::net::Shutdown::Both);
+        });
+        Ok(theirs)
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, ProxyState> {
+        self.state.lock().unwrap()
+    }
+}
+
+#[test]
+fn a_lost_frame_resyncs_and_a_drop_replays_nothing() {
+    let shell = Shell::start();
+    let proxy = Proxy {
+        socket: shell.socket(),
+        state: Arc::default(),
+    };
+    let connect = proxy.clone();
+    let viewer = Viewer::attach(shell.target(), move |_: &Target| connect.connect(), || {});
+    let (_, pid) = ready(&viewer);
+    until(&viewer, "the prompt", |v| {
+        v.with_screen(|s| s.is_some_and(|s| s.row_text(0).starts_with("chasm$")))
+    });
+
+    // A delta goes missing: the next one doesn't follow, and the viewer
+    // asks for a full frame, which brings the screen up to date.
+    proxy.state().drop_delta = true;
+    type_line(&viewer, "echo gap-$((2*3))");
+    until(&viewer, "a dropped delta", |_| !proxy.state().drop_delta);
+    type_line(&viewer, "echo gap-$((2*4))");
+    until_row(&viewer, "gap-6");
+    until_row(&viewer, "gap-8");
+    {
+        let st = proxy.state();
+        assert!(
+            st.requests
+                .iter()
+                .any(|(n, r)| *n == 1 && *r == Request::Attach { from_offset: 0 }),
+            "no resync asked for"
+        );
+        assert_eq!(st.fulls, vec![1, 1]);
+    }
+
+    // Input the shim never got, then the connection drops: the viewer
+    // reattaches to the same child and doesn't send the input again.
+    proxy.state().hold_input = true;
+    type_line(&viewer, "echo lost-$((3*3))");
+    until(&viewer, "the held input", |_| {
+        proxy
+            .state()
+            .requests
+            .iter()
+            .filter(|(_, r)| matches!(r, Request::Input(_)))
+            .count()
+            >= 6
+    });
+    proxy.state().hold_input = false;
+    let cut = proxy.state().viewer_side[0].try_clone().unwrap();
+    cut.shutdown(std::net::Shutdown::Both).unwrap();
+    until(
+        &viewer,
+        "the second connection",
+        |v| matches!(v.status(), Status::Ready(a) if a.conn == 2),
+    );
+    let (_, again) = ready(&viewer);
+    assert_eq!(again, pid);
+    type_line(&viewer, "echo next-$((4*4))");
+    until_row(&viewer, "next-16");
+    let st = proxy.state();
+    let second: Vec<&InputEvent> = st
+        .requests
+        .iter()
+        .filter_map(|(n, r)| match r {
+            Request::Input(input) if *n == 2 => Some(input),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        second,
+        [
+            &InputEvent::Paste("echo next-$((4*4))".into()),
+            &InputEvent::key(Key::Enter, Mods::default(), None)
+        ],
+        "only the new input went to the new connection"
+    );
+    drop(st);
+    assert!(
+        viewer.with_screen(|s| !s.unwrap().text().iter().any(|r| r == "lost-9")),
+        "held input reached the shell"
+    );
+}

@@ -1,0 +1,986 @@
+//! A viewer's state without I/O: the handshake check, the screen and its
+//! resync, history replies, effects and the outgoing queue. The driver in
+//! the parent module holds it behind one mutex.
+
+use std::collections::VecDeque;
+use std::mem;
+
+use chasm_shim_protocol::{
+    Effect, Event, Features, Frame, Gated, Hyperlink, InputEvent, Key, PROTOCOL, Request, Row,
+    Screen, ShimKind,
+};
+
+use super::{
+    Attached, Failure, HistoryPage, MAX_EFFECTS, MAX_INPUT_BYTES, MAX_INPUT_EVENTS, Refused,
+    SendError, Status, Target, Updates,
+};
+
+/// The features a viewer offers: those whose events it handles and whose
+/// requests it gates. Named one by one, so a feature added to the protocol
+/// is offered only once the viewer implements it.
+pub(super) const OFFERED: Features = Features(
+    Features::KEY_EVENTS.0
+        | Features::IME_COMMIT.0
+        | Features::OWNERSHIP.0
+        | Features::PALETTE_RESETS.0,
+);
+
+/// The `Hello` a viewer opens every connection with.
+pub(super) fn hello(target: &Target) -> Request {
+    Request::Hello {
+        protocol: PROTOCOL,
+        channel: target.channel.clone(),
+        // Viewers are never fenced; only controllers compare epochs.
+        epoch: 0,
+        role: chasm_shim_protocol::Role::Viewer,
+        frames: true,
+        session_id: Some(target.session_id.clone()),
+        run_id: Some(target.run_id.clone()),
+        features: OFFERED,
+    }
+}
+
+/// What a connection's first event says about it.
+#[derive(Debug)]
+pub(super) enum Handshake {
+    /// The shim runs the target: a PTY, the session and run asked for.
+    Verified {
+        child_pid: i32,
+        build_id: String,
+        features: Features,
+    },
+    /// The shim refused or is not the target. Retrying can't help.
+    Failed(Failure),
+}
+
+/// Checks the shim's answer to [`hello`]. The shim has checked the channel
+/// and refuses another one; the session, run and kind are checked here too,
+/// since an ack that leaves them out comes from a shim that checked nothing.
+pub(super) fn check_ack(target: &Target, first: Event) -> Handshake {
+    let failed = |detail: String| Handshake::Failed(Failure::Mismatch(detail));
+    match first {
+        Event::HelloAck {
+            protocol,
+            kind,
+            build_id,
+            child_pid,
+            session_id,
+            run_id,
+            features,
+            ..
+        } => {
+            if protocol < 1 {
+                return failed(format!("shim speaks protocol {protocol}"));
+            }
+            if kind != ShimKind::Pty {
+                return failed(format!("shim runs {kind:?}, not a PTY"));
+            }
+            if session_id.as_deref() != Some(&target.session_id) {
+                return failed(format!("shim runs session {session_id:?}"));
+            }
+            if run_id.as_deref() != Some(&target.run_id) {
+                return failed(format!("shim runs run {run_id:?}"));
+            }
+            Handshake::Verified {
+                child_pid,
+                build_id,
+                features: OFFERED.intersection(features),
+            }
+        }
+        Event::Refused { reason, detail, .. } => {
+            Handshake::Failed(Failure::Refused(Refused { reason, detail }))
+        }
+        other => failed(format!("expected HelloAck, got {}", event_name(&other))),
+    }
+}
+
+fn event_name(event: &Event) -> &'static str {
+    match event {
+        Event::HelloAck { .. } => "HelloAck",
+        Event::Data { .. } => "Data",
+        Event::WriteAck { .. } => "WriteAck",
+        Event::Frame(_) => "Frame",
+        Event::Rows { .. } => "Rows",
+        Event::Effect(_) => "Effect",
+        Event::Meta(_) => "Meta",
+        Event::Exited { .. } => "Exited",
+        Event::Refused { .. } => "Refused",
+        Event::Ownership { .. } => "Ownership",
+    }
+}
+
+/// A `GetRows` waiting for its `Rows`. The shim answers requests in order
+/// and `Rows` carries no request ID, so a connection has at most one.
+#[derive(Debug)]
+struct PendingRows {
+    stream_gen: u64,
+    history_gen: Option<u64>,
+    /// A full frame or a history generation change came in since it was
+    /// asked: its reply is dropped. It still holds the slot until then, so
+    /// the reply can't be taken for a newer request's.
+    stale: bool,
+}
+
+/// Requests waiting for the writer of the current connection, taken in
+/// this order. Only input is queued in full, and it is bounded.
+#[derive(Debug, Default)]
+pub(super) struct Outbox {
+    /// Ask for a full frame (`Attach`).
+    resync: bool,
+    resize: Option<Request>,
+    rows: Option<Request>,
+    input: VecDeque<InputEvent>,
+    input_bytes: usize,
+}
+
+impl Outbox {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Everything the viewer knows, shared by the consumer, the reader and the
+/// writer.
+#[derive(Debug)]
+pub(super) struct State {
+    pub status: Status,
+    pub screen: Option<Screen>,
+    /// A delta didn't follow the screen: deltas are dropped until the full
+    /// frame asked for arrives.
+    resyncing: bool,
+    /// The connection writes go to; 0 while there is none.
+    pub conn: u64,
+    /// The number of verified connections so far, which numbers them.
+    conns: u64,
+    /// The child of the first verified connection: a later connection to
+    /// another child is not the same run.
+    pinned_pid: Option<i32>,
+    pub out: Outbox,
+    /// The last size asked for, sent again on each new connection: it is
+    /// the view's state, not input.
+    size: Option<Request>,
+    rows: Option<PendingRows>,
+    /// Waiting for the consumer.
+    updates: Updates,
+    /// Something for the consumer since it last took updates.
+    pub dirty: bool,
+    pub closed: bool,
+}
+
+impl State {
+    pub fn new() -> Self {
+        Self {
+            status: Status::Connecting,
+            screen: None,
+            resyncing: false,
+            conn: 0,
+            conns: 0,
+            pinned_pid: None,
+            out: Outbox::default(),
+            size: None,
+            rows: None,
+            updates: Updates::default(),
+            dirty: false,
+            closed: false,
+        }
+    }
+
+    /// Marks a change for the consumer. Returns whether it is the first
+    /// since the consumer last took updates, which is when to wake it.
+    fn changed(&mut self) -> bool {
+        !mem::replace(&mut self.dirty, true)
+    }
+
+    fn set_status(&mut self, status: Status) -> bool {
+        self.status = status;
+        self.changed()
+    }
+
+    /// The consumer takes what changed.
+    pub fn take_updates(&mut self) -> Updates {
+        self.dirty = false;
+        Updates {
+            status: self.status.clone(),
+            ..mem::take(&mut self.updates)
+        }
+    }
+
+    /// Whether the viewer is done: nothing more will happen.
+    pub fn finished(&self) -> bool {
+        self.closed || matches!(self.status, Status::Exited { .. } | Status::Failed(_))
+    }
+
+    /// A connection passed [`check_ack`]. Returns its number and whether
+    /// to wake the consumer, or a failure when it reached another child
+    /// than the first one did.
+    pub fn connected(
+        &mut self,
+        child_pid: i32,
+        build_id: String,
+        features: Features,
+    ) -> Result<(u64, bool), Failure> {
+        if let Some(pinned) = self.pinned_pid
+            && pinned != child_pid
+        {
+            return Err(Failure::Mismatch(format!(
+                "shim runs child {child_pid}, not {pinned}"
+            )));
+        }
+        self.pinned_pid = Some(child_pid);
+        self.conns += 1;
+        self.conn = self.conns;
+        self.out.clear();
+        self.out.resize.clone_from(&self.size);
+        self.rows = None;
+        // The shim starts every connection with a full frame. Until it
+        // arrives the screen is the last connection's, which deltas don't
+        // follow and history can't be read against.
+        self.resyncing = self.screen.is_some();
+        let owned = features.contains(Features::OWNERSHIP).then_some(false);
+        let wake = self.set_status(Status::Ready(Attached {
+            conn: self.conn,
+            child_pid,
+            build_id,
+            features,
+            owned,
+        }));
+        Ok((self.conn, wake))
+    }
+
+    /// Forgets the current connection's requests and replies. `live`
+    /// effects stay: those of a connection that ended cleanly happened.
+    fn end_connection(&mut self, live: bool) {
+        self.conn = 0;
+        self.out.clear();
+        self.rows = None;
+        self.updates.pages.clear();
+        if !live {
+            // Effects are live: those the consumer didn't take before the
+            // drop aren't shown late.
+            self.updates.effects.clear();
+        }
+    }
+
+    /// Connection `conn` closed. Whatever it hadn't written is dropped,
+    /// never sent on another connection: the shim may have received part
+    /// of it.
+    pub fn disconnected(&mut self, conn: u64) -> bool {
+        if self.conn != conn {
+            return false;
+        }
+        self.end_connection(false);
+        matches!(self.status, Status::Ready(_)) && self.set_status(Status::Connecting)
+    }
+
+    pub fn fail(&mut self, failure: Failure) -> bool {
+        self.end_connection(false);
+        self.set_status(Status::Failed(failure))
+    }
+
+    fn attached(&self) -> Result<&Attached, SendError> {
+        match &self.status {
+            Status::Ready(attached) if !self.closed => Ok(attached),
+            Status::Exited { .. } => Err(SendError::Exited),
+            _ => Err(SendError::NotReady),
+        }
+    }
+
+    pub fn input(&mut self, event: InputEvent) -> Result<(), SendError> {
+        let features = self.attached()?.features;
+        let required = event.required_features();
+        if !features.contains(required) {
+            return Err(SendError::NotNegotiated(required));
+        }
+        let bytes = input_bytes(&event);
+        if bytes > MAX_INPUT_BYTES {
+            return Err(SendError::TooLarge);
+        }
+        if self.out.input.len() >= MAX_INPUT_EVENTS
+            || self.out.input_bytes + bytes > MAX_INPUT_BYTES
+        {
+            return Err(SendError::Full);
+        }
+        self.out.input_bytes += bytes;
+        self.out.input.push_back(event);
+        Ok(())
+    }
+
+    /// Records the size for later connections and, when attached, asks
+    /// for it now, replacing a size not yet sent.
+    pub fn resize(&mut self, request: Request) -> Result<(), SendError> {
+        self.size = Some(request.clone());
+        self.attached()?;
+        self.out.resize = Some(request);
+        Ok(())
+    }
+
+    pub fn get_rows(&mut self, from_abs_line: u64, count: u32) -> Result<(), SendError> {
+        self.attached()?;
+        if self.rows.is_some() {
+            return Err(SendError::Busy);
+        }
+        let screen = self.screen.as_ref().ok_or(SendError::NotReady)?;
+        if self.resyncing {
+            return Err(SendError::NotReady);
+        }
+        self.rows = Some(PendingRows {
+            stream_gen: screen.stream_gen,
+            history_gen: screen.history_gen,
+            stale: false,
+        });
+        self.out.rows = Some(Request::GetRows {
+            from_abs_line,
+            count,
+        });
+        Ok(())
+    }
+
+    /// The next request for connection `conn`'s writer.
+    pub fn next_request(&mut self, conn: u64) -> Option<Request> {
+        if self.conn != conn {
+            return None;
+        }
+        let out = &mut self.out;
+        if mem::take(&mut out.resync) {
+            return Some(Request::Attach { from_offset: 0 });
+        }
+        if let Some(request) = out.resize.take().or_else(|| out.rows.take()) {
+            return Some(request);
+        }
+        let event = out.input.pop_front()?;
+        out.input_bytes -= input_bytes(&event);
+        Some(Request::Input(event))
+    }
+
+    /// Applies an event from connection `conn`. Returns whether to wake
+    /// the consumer.
+    pub fn apply(&mut self, conn: u64, event: Event) -> bool {
+        if self.conn != conn {
+            return false;
+        }
+        match event {
+            Event::Frame(frame) => self.frame(&frame),
+            Event::Rows {
+                from_abs_line,
+                evicted_before,
+                rows,
+                history_gen,
+                links,
+            } => self.rows(from_abs_line, evicted_before, rows, history_gen, links),
+            Event::Effect(effect) => self.effect(effect),
+            Event::Ownership { owned } => match &mut self.status {
+                Status::Ready(attached) if attached.owned.is_some() => {
+                    attached.owned = Some(owned);
+                    // A size asked for before ownership came didn't apply.
+                    if owned {
+                        self.out.resize.clone_from(&self.size);
+                    }
+                    self.changed()
+                }
+                _ => false,
+            },
+            Event::Exited { status, signal, .. } => {
+                self.end_connection(true);
+                self.set_status(Status::Exited { status, signal })
+            }
+            Event::Refused { reason, detail, .. } => {
+                let refusals = &mut self.updates.refusals;
+                if refusals.len() >= MAX_EFFECTS {
+                    refusals.remove(0);
+                }
+                refusals.push(Refused { reason, detail });
+                self.changed()
+            }
+            // Metadata is chasmd's to fold into the sidebar; the title the
+            // view shows is in the frames.
+            Event::Meta(_)
+            | Event::HelloAck { .. }
+            | Event::Data { .. }
+            | Event::WriteAck { .. } => false,
+        }
+    }
+
+    fn frame(&mut self, frame: &Frame) -> bool {
+        if self.resyncing && !frame.full {
+            return false;
+        }
+        let gen_before = self.screen.as_ref().map(|s| (s.stream_gen, s.history_gen));
+        let applied = match &mut self.screen {
+            Some(screen) if !self.resyncing => screen.apply(frame).is_ok(),
+            _ => match Screen::from_full(frame) {
+                Some(screen) => {
+                    self.screen = Some(screen);
+                    true
+                }
+                None => false,
+            },
+        };
+        if !applied {
+            // The screen keeps its last good state meanwhile.
+            self.resyncing = true;
+            self.out.resync = true;
+            self.invalidate_rows();
+            return false;
+        }
+        self.resyncing = false;
+        // A full frame that came anyway answers a resync not yet asked for.
+        self.out.resync &= !frame.full;
+        let screen = self.screen.as_ref().expect("applied");
+        if frame.full || gen_before != Some((screen.stream_gen, screen.history_gen)) {
+            self.invalidate_rows();
+        }
+        self.updates.screen_changed = true;
+        self.changed()
+    }
+
+    /// The history's line numbers may have changed: pages and requests
+    /// made under the old ones are stale.
+    fn invalidate_rows(&mut self) {
+        self.updates.pages.clear();
+        if self.out.rows.take().is_some() {
+            // Not sent yet, so no reply will come.
+            self.rows = None;
+        } else if let Some(pending) = &mut self.rows {
+            pending.stale = true;
+        }
+    }
+
+    fn rows(
+        &mut self,
+        from_abs_line: u64,
+        evicted_before: u64,
+        rows: Vec<Row>,
+        history_gen: Option<u64>,
+        links: Vec<Hyperlink>,
+    ) -> bool {
+        let Some(pending) = self.rows.take() else {
+            return false;
+        };
+        let current = self.screen.as_ref().map(|s| (s.stream_gen, s.history_gen));
+        if pending.stale
+            || self.resyncing
+            || history_gen != pending.history_gen
+            || current != Some((pending.stream_gen, pending.history_gen))
+        {
+            // The slot is free again: a consumer told `Busy` may ask anew.
+            return self.changed();
+        }
+        self.updates.pages.push(HistoryPage {
+            from_abs_line,
+            evicted_before,
+            rows,
+            history_gen,
+            links,
+        });
+        self.changed()
+    }
+
+    fn effect(&mut self, effect: Effect) -> bool {
+        let effects = &mut self.updates.effects;
+        // Like the shim: only the latest bell or clipboard write matters.
+        let same_kind = |e: &Effect| {
+            matches!(
+                (&effect, e),
+                (Effect::Bell, Effect::Bell) | (Effect::Clipboard(_), Effect::Clipboard(_))
+            )
+        };
+        if let Some(i) = effects.iter().position(same_kind) {
+            effects.remove(i);
+        } else if effects.len() >= MAX_EFFECTS {
+            effects.remove(0);
+        }
+        effects.push(effect);
+        self.changed()
+    }
+}
+
+/// What an input event costs the queue: its text, plus a fixed amount.
+fn input_bytes(event: &InputEvent) -> usize {
+    const FIXED: usize = 16;
+    FIXED
+        + match event {
+            InputEvent::Key { key, text, .. } => {
+                let key_len = match key {
+                    Key::Char(s) => s.len(),
+                    _ => 0,
+                };
+                key_len + text.as_ref().map_or(0, String::len)
+            }
+            InputEvent::Paste(text) | InputEvent::ImeCommit { text } => text.len(),
+            InputEvent::Mouse { .. } | InputEvent::Focus(_) | InputEvent::Theme { .. } => 0,
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_shim_protocol::{Cell, Cursor, CursorShape, Mods, Refusal, Width};
+
+    use super::*;
+
+    fn target() -> Target {
+        Target {
+            channel: "dev".into(),
+            session_id: "S".into(),
+            run_id: "1".into(),
+        }
+    }
+
+    fn ack(kind: ShimKind, session: &str, run: &str, pid: i32) -> Event {
+        Event::HelloAck {
+            protocol: PROTOCOL,
+            kind,
+            build_id: "b".into(),
+            child_pid: pid,
+            pgid: pid,
+            out_start: 0,
+            out_end: 0,
+            session_id: Some(session.into()),
+            run_id: Some(run.into()),
+            features: Features::ALL,
+        }
+    }
+
+    fn row(text: &str) -> Row {
+        Row {
+            wrapped: false,
+            cells: text
+                .chars()
+                .map(|c| Cell {
+                    text: c.to_string().into(),
+                    width: Width::Single,
+                    fg: chasm_shim_protocol::Color::fg(),
+                    bg: chasm_shim_protocol::Color::bg(),
+                    underline: None,
+                    flags: 0,
+                    link: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn full(stream_gen: u64, rev: u64, text: &str) -> Frame {
+        Frame {
+            stream_gen,
+            rev,
+            full: true,
+            size: (4, 1),
+            cursor: Cursor {
+                col: 0,
+                row: 0,
+                shape: CursorShape::Block,
+                visible: true,
+            },
+            alt_screen: false,
+            history_len: 0,
+            rows: vec![(0, row(text))],
+            palette: None,
+            title: None,
+            history_start: 0,
+            history_gen: Some(1),
+            modes: None,
+            palette_resets: Vec::new(),
+            default_colors: None,
+            links: Vec::new(),
+        }
+    }
+
+    fn delta(prev: &Frame, text: &str) -> Frame {
+        Frame {
+            full: false,
+            rev: prev.rev + 1,
+            rows: vec![(0, row(text))],
+            ..prev.clone()
+        }
+    }
+
+    fn frame(f: &Frame) -> Event {
+        Event::Frame(Box::new(f.clone()))
+    }
+
+    fn ready() -> State {
+        let mut state = State::new();
+        state.connected(10, "b".into(), OFFERED).unwrap();
+        state.take_updates();
+        state
+    }
+
+    fn text(state: &State) -> String {
+        state.screen.as_ref().unwrap().row_text(0)
+    }
+
+    fn drain(state: &mut State) -> Vec<Request> {
+        std::iter::from_fn(|| state.next_request(state.conn)).collect()
+    }
+
+    fn key(c: &str) -> InputEvent {
+        InputEvent::key(Key::Char(c.into()), Mods::default(), None)
+    }
+
+    #[test]
+    fn ack_must_name_the_target_pty() {
+        let t = target();
+        assert!(matches!(
+            check_ack(&t, ack(ShimKind::Pty, "S", "1", 5)),
+            Handshake::Verified { child_pid: 5, .. }
+        ));
+        for wrong in [
+            ack(ShimKind::Agent, "S", "1", 5),
+            ack(ShimKind::Pty, "T", "1", 5),
+            ack(ShimKind::Pty, "S", "2", 5),
+            frame(&full(1, 1, "x")),
+        ] {
+            assert!(
+                matches!(
+                    check_ack(&t, wrong),
+                    Handshake::Failed(Failure::Mismatch(_))
+                ),
+                "accepted"
+            );
+        }
+        let mut no_ids = ack(ShimKind::Pty, "S", "1", 5);
+        if let Event::HelloAck {
+            session_id, run_id, ..
+        } = &mut no_ids
+        {
+            *session_id = None;
+            *run_id = None;
+        }
+        assert!(matches!(check_ack(&t, no_ids), Handshake::Failed(_)));
+        let refused = Event::Refused {
+            reason: Refusal::WrongChannel,
+            req_id: None,
+            detail: "shim channel is other".into(),
+        };
+        assert!(matches!(
+            check_ack(&t, refused),
+            Handshake::Failed(Failure::Refused(Refused {
+                reason: Refusal::WrongChannel,
+                ..
+            }))
+        ));
+    }
+
+    #[test]
+    fn negotiates_only_what_both_offer() {
+        let mut ack = ack(ShimKind::Pty, "S", "1", 5);
+        if let Event::HelloAck { features, .. } = &mut ack {
+            *features = Features(Features::OWNERSHIP.0 | 1 << 40);
+        }
+        let Handshake::Verified { features, .. } = check_ack(&target(), ack) else {
+            panic!();
+        };
+        assert_eq!(features, Features::OWNERSHIP);
+    }
+
+    #[test]
+    fn no_input_before_a_verified_connection_or_after_exit() {
+        let mut state = State::new();
+        assert_eq!(state.input(key("a")), Err(SendError::NotReady));
+        let (conn, _) = state.connected(10, "b".into(), Features::EMPTY).unwrap();
+        state.input(key("a")).unwrap();
+        state.apply(
+            conn,
+            Event::Exited {
+                status: Some(0),
+                signal: None,
+                final_offset: 0,
+            },
+        );
+        assert_eq!(state.input(key("b")), Err(SendError::Exited));
+        assert!(drain(&mut state).is_empty());
+    }
+
+    #[test]
+    fn gated_input_needs_its_feature() {
+        let mut state = State::new();
+        state.connected(10, "b".into(), Features::EMPTY).unwrap();
+        let ime = InputEvent::ImeCommit { text: "あ".into() };
+        assert_eq!(
+            state.input(ime.clone()),
+            Err(SendError::NotNegotiated(Features::IME_COMMIT))
+        );
+        let mut state = ready();
+        state.input(ime).unwrap();
+    }
+
+    #[test]
+    fn input_is_bounded_by_count_and_bytes() {
+        let mut state = ready();
+        let big = "x".repeat(MAX_INPUT_BYTES);
+        assert_eq!(
+            state.input(InputEvent::Paste(big)),
+            Err(SendError::TooLarge)
+        );
+        let half = "x".repeat(MAX_INPUT_BYTES / 2);
+        state.input(InputEvent::Paste(half.clone())).unwrap();
+        assert_eq!(state.input(InputEvent::Paste(half)), Err(SendError::Full));
+        drain(&mut state);
+        for _ in 0..MAX_INPUT_EVENTS {
+            state.input(key("a")).unwrap();
+        }
+        assert_eq!(state.input(key("a")), Err(SendError::Full));
+        assert_eq!(drain(&mut state).len(), MAX_INPUT_EVENTS);
+        state.input(key("a")).unwrap();
+    }
+
+    #[test]
+    fn unsent_input_is_dropped_with_its_connection() {
+        let mut state = ready();
+        let first = state.conn;
+        state.input(key("a")).unwrap();
+        state.input(InputEvent::Paste("rm -rf x\n".into())).unwrap();
+        state.disconnected(first);
+        assert!(matches!(state.status, Status::Connecting));
+        assert_eq!(state.next_request(first), None);
+        let (second, _) = state.connected(10, "b".into(), OFFERED).unwrap();
+        assert_ne!(first, second);
+        assert!(drain(&mut state).is_empty());
+    }
+
+    #[test]
+    fn size_is_sent_again_to_a_new_connection() {
+        let mut state = ready();
+        let resize = |cols| Request::Resize {
+            cols,
+            rows: 10,
+            cell_width: 0,
+            cell_height: 0,
+        };
+        state.resize(resize(80)).unwrap();
+        state.resize(resize(90)).unwrap();
+        assert_eq!(drain(&mut state), vec![resize(90)]);
+        let conn = state.conn;
+        state.disconnected(conn);
+        state.connected(10, "b".into(), OFFERED).unwrap();
+        assert_eq!(drain(&mut state), vec![resize(90)]);
+    }
+
+    #[test]
+    fn another_child_is_another_run() {
+        let mut state = ready();
+        let conn = state.conn;
+        state.disconnected(conn);
+        assert!(matches!(
+            state.connected(11, "b".into(), OFFERED),
+            Err(Failure::Mismatch(_))
+        ));
+    }
+
+    #[test]
+    fn a_gap_asks_once_for_a_full_frame_and_keeps_the_last_screen() {
+        let mut state = ready();
+        let conn = state.conn;
+        let f1 = full(1, 1, "a");
+        assert!(state.apply(conn, frame(&f1)));
+        let d2 = delta(&f1, "b");
+        state.apply(conn, frame(&d2));
+        state.take_updates();
+        // d3 is lost: d4 doesn't follow.
+        let d3 = delta(&d2, "c");
+        let d4 = delta(&d3, "d");
+        assert!(!state.apply(conn, frame(&d4)));
+        assert_eq!(text(&state), "b");
+        // Deltas already in flight are dropped without asking again.
+        assert!(!state.apply(conn, frame(&delta(&d4, "e"))));
+        assert_eq!(drain(&mut state), vec![Request::Attach { from_offset: 0 }]);
+        assert!(state.apply(conn, frame(&full(2, 7, "f"))));
+        assert_eq!(text(&state), "f");
+        state.apply(conn, frame(&delta(&full(2, 7, "f"), "g")));
+        assert_eq!(text(&state), "g");
+        assert!(state.take_updates().screen_changed);
+    }
+
+    #[test]
+    fn a_first_delta_asks_for_a_full_frame() {
+        let mut state = ready();
+        let conn = state.conn;
+        assert!(!state.apply(conn, frame(&delta(&full(1, 1, "a"), "b"))));
+        assert!(state.screen.is_none());
+        assert_eq!(drain(&mut state), vec![Request::Attach { from_offset: 0 }]);
+    }
+
+    #[test]
+    fn events_of_an_old_connection_are_ignored() {
+        let mut state = ready();
+        let old = state.conn;
+        state.disconnected(old);
+        state.connected(10, "b".into(), OFFERED).unwrap();
+        assert!(!state.apply(old, frame(&full(1, 1, "a"))));
+        assert!(!state.apply(old, Event::Effect(Effect::Bell)));
+        assert!(state.screen.is_none());
+    }
+
+    fn rows_reply(history_gen: Option<u64>) -> Event {
+        Event::Rows {
+            from_abs_line: 0,
+            evicted_before: 0,
+            rows: vec![row("h")],
+            history_gen,
+            links: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn history_is_kept_only_under_the_generation_it_was_asked_in() {
+        let mut state = ready();
+        let conn = state.conn;
+        let f1 = full(1, 1, "a");
+        assert_eq!(state.get_rows(0, 1), Err(SendError::NotReady));
+        state.apply(conn, frame(&f1));
+        // Asks, and lets the writer send the request.
+        let ask = |state: &mut State| {
+            state.get_rows(0, 1).unwrap();
+            assert!(matches!(drain(state)[..], [Request::GetRows { .. }]));
+        };
+        let pages = |state: &mut State, reply| {
+            state.apply(conn, reply);
+            state.take_updates().pages.len()
+        };
+
+        ask(&mut state);
+        assert_eq!(state.get_rows(0, 1), Err(SendError::Busy));
+        assert_eq!(pages(&mut state, rows_reply(Some(1))), 1);
+
+        // The generation changes while the request is out: the reply is
+        // dropped, and the slot stays taken until it arrives, which wakes
+        // the consumer to ask again.
+        ask(&mut state);
+        let mut d2 = delta(&f1, "b");
+        d2.history_gen = Some(2);
+        state.apply(conn, frame(&d2));
+        assert_eq!(state.get_rows(0, 1), Err(SendError::Busy));
+        state.take_updates();
+        assert!(state.apply(conn, rows_reply(Some(1))));
+        assert!(state.take_updates().pages.is_empty());
+
+        // A reply read under another generation than the screen's.
+        ask(&mut state);
+        assert_eq!(pages(&mut state, rows_reply(Some(1))), 0);
+
+        // A full frame makes an outstanding request stale.
+        ask(&mut state);
+        state.apply(conn, frame(&full(3, 1, "c")));
+        assert_eq!(pages(&mut state, rows_reply(Some(2))), 0);
+
+        // A page not yet taken goes stale with its generation.
+        ask(&mut state);
+        state.apply(conn, rows_reply(Some(1)));
+        let mut d = delta(&full(3, 1, "c"), "d");
+        d.history_gen = Some(5);
+        state.apply(conn, frame(&d));
+        assert!(state.take_updates().pages.is_empty());
+
+        // A request not yet sent is dropped, freeing the slot.
+        state.get_rows(0, 1).unwrap();
+        state.apply(conn, frame(&full(4, 1, "e")));
+        assert!(drain(&mut state).is_empty());
+        state.get_rows(0, 1).unwrap();
+        drain(&mut state);
+        assert_eq!(pages(&mut state, rows_reply(Some(1))), 1);
+
+        // Unasked rows are dropped.
+        assert_eq!(pages(&mut state, rows_reply(Some(1))), 0);
+    }
+
+    #[test]
+    fn history_waits_for_a_new_connections_first_frame() {
+        let mut state = ready();
+        let conn = state.conn;
+        state.apply(conn, frame(&full(1, 1, "a")));
+        state.get_rows(0, 1).unwrap();
+        state.apply(conn, rows_reply(Some(1)));
+        state.disconnected(conn);
+        assert!(state.take_updates().pages.is_empty());
+        let (conn, _) = state.connected(10, "b".into(), OFFERED).unwrap();
+        assert_eq!(state.get_rows(0, 1), Err(SendError::NotReady));
+        // A delta of the old stream is no use; the new full frame is.
+        assert!(!state.apply(conn, frame(&delta(&full(1, 1, "a"), "x"))));
+        assert!(drain(&mut state).is_empty(), "the shim sends it unasked");
+        state.apply(conn, frame(&full(2, 1, "b")));
+        assert_eq!(text(&state), "b");
+        state.get_rows(0, 1).unwrap();
+    }
+
+    #[test]
+    fn effects_are_coalesced_bounded_and_not_kept_across_connections() {
+        let mut state = ready();
+        let conn = state.conn;
+        for i in 0..3 {
+            state.apply(conn, Event::Effect(Effect::Bell));
+            state.apply(conn, Event::Effect(Effect::Clipboard(i.to_string())));
+        }
+        assert_eq!(
+            state.take_updates().effects,
+            vec![Effect::Bell, Effect::Clipboard("2".into())]
+        );
+        for i in 0..MAX_EFFECTS + 5 {
+            let n = i.to_string();
+            state.apply(
+                conn,
+                Event::Effect(Effect::Notify {
+                    title: n.clone(),
+                    body: n,
+                }),
+            );
+        }
+        let effects = state.take_updates().effects;
+        assert_eq!(effects.len(), MAX_EFFECTS);
+        assert!(matches!(&effects[0], Effect::Notify { title, .. } if title == "5"));
+
+        state.apply(conn, Event::Effect(Effect::Bell));
+        state.disconnected(conn);
+        assert!(state.take_updates().effects.is_empty());
+    }
+
+    #[test]
+    fn wakes_once_until_the_consumer_takes_updates() {
+        let mut state = ready();
+        state.take_updates();
+        let conn = state.conn;
+        let f1 = full(1, 1, "a");
+        assert!(state.apply(conn, frame(&f1)));
+        let d2 = delta(&f1, "b");
+        assert!(!state.apply(conn, frame(&d2)));
+        assert!(!state.apply(conn, frame(&delta(&d2, "c"))));
+        assert_eq!(text(&state), "c");
+        state.take_updates();
+        assert!(state.apply(conn, Event::Effect(Effect::Bell)));
+
+        // A reconnect before the consumer took the drop wakes it once.
+        state.take_updates();
+        assert!(state.disconnected(conn));
+        let (_, wake) = state.connected(10, "b".into(), OFFERED).unwrap();
+        assert!(!wake);
+    }
+
+    #[test]
+    fn ownership_is_tracked_when_negotiated() {
+        let mut state = ready();
+        let conn = state.conn;
+        state
+            .resize(Request::Resize {
+                cols: 90,
+                rows: 10,
+                cell_width: 0,
+                cell_height: 0,
+            })
+            .unwrap();
+        drain(&mut state);
+        state.apply(conn, Event::Ownership { owned: true });
+        // The size is asked for again now that it applies.
+        assert!(matches!(
+            drain(&mut state)[..],
+            [Request::Resize { cols: 90, .. }]
+        ));
+        assert!(matches!(
+            &state.status,
+            Status::Ready(Attached {
+                owned: Some(true),
+                ..
+            })
+        ));
+        let mut state = State::new();
+        let (conn, _) = state.connected(10, "b".into(), Features::EMPTY).unwrap();
+        assert!(!state.apply(conn, Event::Ownership { owned: true }));
+    }
+}

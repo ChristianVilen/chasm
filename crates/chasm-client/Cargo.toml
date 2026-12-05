@@ -11,8 +11,12 @@ license.workspace = true
 chasm-core = { path = "../chasm-core" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
+chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 ulid = { version = "3", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+chasm-claude-rpc = { path = "../chasm-claude-rpc" }
+chasm-run = { path = "../chasm-run" }
+libc = "0.2"
 serde_json = "1"
 tempfile = "3"

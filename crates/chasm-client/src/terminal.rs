@@ -1,0 +1,591 @@
+//! A direct view of one terminal run: the client side of its PTY shim's
+//! socket, independent of the chasmd connection, so a terminal stays usable
+//! while chasmd is down or restarting.
+//!
+//! [`Viewer::open`] resolves the run's socket with
+//! [`ChannelPaths::shim_socket_path`] inside the private per-user runtime
+//! directory, the trust boundary, and checks every connection before
+//! enabling input: the shim refuses a `Hello` for another channel, session
+//! or run, and the viewer refuses an ack that isn't from a PTY shim of the
+//! session and run asked for, or that names another child than the first
+//! connection did.
+//!
+//! A background thread reads the socket and applies every frame to the
+//! [`Screen`] in order. A delta that doesn't follow asks the shim for a
+//! full frame, and the screen keeps its last good state until it arrives.
+//! The consumer is woken once per batch of changes: the `wake` callback
+//! runs when the first change lands after [`Viewer::take_updates`], which
+//! the consumer calls to see what changed and to arm the next wake.
+//!
+//! Input is queued per connection, bounded by [`MAX_INPUT_EVENTS`] and
+//! [`MAX_INPUT_BYTES`], and written by that connection's writer thread.
+//! When the connection drops, what it hadn't written is discarded: the
+//! viewer reconnects to the same run, but never replays keystrokes or
+//! pastes the shim may already have received. Effects (bell, clipboard,
+//! notifications) arrive only while attached and are never replayed.
+//!
+//! ```no_run
+//! # use chasm_client::terminal::*;
+//! # fn demo(paths: chasm_core::channel::ChannelPaths, id: chasm_model::TerminalId) {
+//! let (tx, rx) = std::sync::mpsc::sync_channel(1);
+//! let viewer = Viewer::open(paths, id, chasm_model::RunSeq(1), move || {
+//!     let _ = tx.try_send(());
+//! });
+//! while rx.recv().is_ok() {
+//!     let updates = viewer.take_updates();
+//!     if updates.screen_changed {
+//!         viewer.with_screen(|screen| { /* paint */ });
+//!     }
+//!     if matches!(updates.status, Status::Exited { .. } | Status::Failed(_)) {
+//!         break;
+//!     }
+//! }
+//! # }
+//! ```
+
+mod state;
+
+use std::fmt;
+use std::io::{self, BufReader};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_core::channel::ChannelPaths;
+use chasm_model::{RunSeq, TerminalId};
+use chasm_shim_protocol::{
+    Effect, Event, Features, Hyperlink, InputEvent, Refusal, Request, Row, Screen, read_msg,
+    write_gated,
+};
+
+use self::state::{Handshake, State};
+
+/// Input events waiting to be written, per connection.
+pub const MAX_INPUT_EVENTS: usize = 1024;
+/// Bytes of input text waiting to be written, per connection. A single
+/// event above it is refused as [`SendError::TooLarge`].
+pub const MAX_INPUT_BYTES: usize = 1 << 20;
+/// Effects, and refusals, waiting for the consumer; older ones are
+/// dropped beyond it.
+pub const MAX_EFFECTS: usize = 64;
+/// How long a shim may take to answer `Hello`, and to take one write.
+pub const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the run's socket may stay unreachable, from the start or from
+/// the end of the last verified connection, before the viewer gives up.
+pub const OUTAGE_LIMIT: Duration = Duration::from_secs(5);
+const BACKOFF_MIN: Duration = Duration::from_millis(50);
+const BACKOFF_MAX: Duration = Duration::from_secs(1);
+
+/// The run a viewer attaches to, in the shim's terms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub channel: String,
+    /// The terminal ID.
+    pub session_id: String,
+    /// The run of the terminal.
+    pub run_id: String,
+}
+
+impl Target {
+    pub fn new(paths: &ChannelPaths, terminal: TerminalId, run: RunSeq) -> Self {
+        Self {
+            channel: paths.channel.as_str().to_owned(),
+            session_id: terminal.to_string(),
+            run_id: run.to_string(),
+        }
+    }
+}
+
+/// Opens a connection to a target's shim.
+pub trait ShimConnector: Send + 'static {
+    fn connect(&mut self, target: &Target) -> io::Result<UnixStream>;
+}
+
+impl<F: FnMut(&Target) -> io::Result<UnixStream> + Send + 'static> ShimConnector for F {
+    fn connect(&mut self, target: &Target) -> io::Result<UnixStream> {
+        self(target)
+    }
+}
+
+/// Connects to the run's socket in a channel's runtime directory, after
+/// checking the directory is private to the user.
+pub struct ShimSocket(pub ChannelPaths);
+
+impl ShimConnector for ShimSocket {
+    fn connect(&mut self, target: &Target) -> io::Result<UnixStream> {
+        self.0.ensure_shim_socket_dir()?;
+        let path = self
+            .0
+            .shim_socket_path(&target.session_id, &target.run_id)
+            .map_err(io::Error::other)?;
+        UnixStream::connect(path)
+    }
+}
+
+/// Where a viewer stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    /// No verified connection: attaching, or reattaching after a drop.
+    #[default]
+    Connecting,
+    /// A verified connection; input goes to it.
+    Ready(Attached),
+    /// The child exited. Final.
+    Exited {
+        status: Option<i32>,
+        signal: Option<i32>,
+    },
+    /// The viewer gave up. Final.
+    Failed(Failure),
+}
+
+/// A verified connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attached {
+    /// Numbers the viewer's connections from 1.
+    pub conn: u64,
+    pub child_pid: i32,
+    pub build_id: String,
+    /// What the connection negotiated. Input needing more is refused.
+    pub features: Features,
+    /// Whether this viewer owns the terminal's size, theme and clipboard
+    /// writes; `None` when the shim doesn't assign ownership.
+    pub owned: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The shim refused the `Hello`: another channel, session or run.
+    Refused(Refused),
+    /// The shim isn't the target: another kind, session, run or child.
+    Mismatch(String),
+    /// The socket stayed unreachable for [`OUTAGE_LIMIT`].
+    Unreachable(String),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Refused(refused) => write!(f, "shim refused: {refused}"),
+            Failure::Mismatch(detail) => write!(f, "not the terminal asked for: {detail}"),
+            Failure::Unreachable(detail) => write!(f, "shim unreachable: {detail}"),
+        }
+    }
+}
+
+/// A refusal from the shim.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub reason: Refusal,
+    pub detail: String,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.reason)?;
+        if !self.detail.is_empty() {
+            write!(f, " ({})", self.detail)?;
+        }
+        Ok(())
+    }
+}
+
+/// Why a request wasn't queued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendError {
+    /// No verified connection, or (for history) no screen yet.
+    NotReady,
+    Exited,
+    /// The connection didn't negotiate the features the input needs.
+    NotNegotiated(Features),
+    /// The input alone exceeds [`MAX_INPUT_BYTES`].
+    TooLarge,
+    /// The input queue is full; try again once the shim has taken some.
+    Full,
+    /// A history request is already waiting for its reply.
+    Busy,
+}
+
+impl fmt::Display for SendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SendError::NotReady => f.write_str("not attached"),
+            SendError::Exited => f.write_str("the terminal exited"),
+            SendError::NotNegotiated(features) => {
+                write!(f, "needs unnegotiated features {:#x}", features.0)
+            }
+            SendError::TooLarge => f.write_str("input too large"),
+            SendError::Full => f.write_str("input queue full"),
+            SendError::Busy => f.write_str("a history request is pending"),
+        }
+    }
+}
+
+impl std::error::Error for SendError {}
+
+/// Scrollback rows, answering [`Viewer::get_rows`]. Delivered only if the
+/// screen's history generation hasn't changed since the request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryPage {
+    /// The first row's line: may differ from the line asked for when the
+    /// range reached past either end.
+    pub from_abs_line: u64,
+    pub evicted_before: u64,
+    pub rows: Vec<Row>,
+    pub history_gen: Option<u64>,
+    /// The page's own hyperlink table.
+    pub links: Vec<Hyperlink>,
+}
+
+/// What happened since the consumer last took updates.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Updates {
+    pub status: Status,
+    /// The screen changed: read it with [`Viewer::with_screen`].
+    pub screen_changed: bool,
+    pub effects: Vec<Effect>,
+    pub pages: Vec<HistoryPage>,
+    /// Requests the shim refused on a live connection. A PTY request has
+    /// no ID, so a refusal can't be tied to one input.
+    pub refusals: Vec<Refused>,
+}
+
+/// A live view of one terminal run. Dropping it closes the connection;
+/// the shim and its child keep running.
+pub struct Viewer {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// Signalled on every change, for [`Viewer::wait`].
+    consumer: Condvar,
+    /// Signalled when there may be something to write, or to stop.
+    writer: Condvar,
+    wake: Box<dyn Fn() + Send + Sync>,
+    /// The current socket, shut down to stop the reader when the viewer
+    /// closes.
+    socket: Mutex<Option<UnixStream>>,
+}
+
+impl Viewer {
+    /// Attaches to run `run` of `terminal` in `paths`' channel.
+    pub fn open(
+        paths: ChannelPaths,
+        terminal: TerminalId,
+        run: RunSeq,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let target = Target::new(&paths, terminal, run);
+        Self::attach(target, ShimSocket(paths), wake)
+    }
+
+    /// Attaches to `target` through `connector`. Returns at once; the
+    /// status says how attaching goes.
+    pub fn attach(
+        target: Target,
+        connector: impl ShimConnector,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::new()),
+            consumer: Condvar::new(),
+            writer: Condvar::new(),
+            wake: Box::new(wake),
+            socket: Mutex::new(None),
+        });
+        let run = shared.clone();
+        thread::Builder::new()
+            .name("chasm-terminal-viewer".into())
+            .spawn(move || run.supervise(&target, connector))
+            .expect("spawn the terminal viewer thread");
+        Self { shared }
+    }
+
+    pub fn status(&self) -> Status {
+        self.shared.lock().status.clone()
+    }
+
+    /// Runs `f` on the screen, `None` before the first full frame. Holds
+    /// the viewer's lock, so frames wait meanwhile.
+    pub fn with_screen<R>(&self, f: impl FnOnce(Option<&Screen>) -> R) -> R {
+        f(self.shared.lock().screen.as_ref())
+    }
+
+    /// A copy of the screen.
+    pub fn screen(&self) -> Option<Screen> {
+        self.with_screen(|s| s.cloned())
+    }
+
+    /// Takes what changed, and arms the next wake.
+    pub fn take_updates(&self) -> Updates {
+        self.shared.lock().take_updates()
+    }
+
+    /// Waits up to `timeout` for a change not yet taken. Returns whether
+    /// there is one.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let st = self.shared.lock();
+        let (st, _) = self
+            .shared
+            .consumer
+            .wait_timeout_while(st, timeout, |s| !s.dirty)
+            .unwrap_or_else(|e| e.into_inner());
+        st.dirty
+    }
+
+    /// Queues input for the current connection.
+    pub fn input(&self, event: InputEvent) -> Result<(), SendError> {
+        self.shared.request(|s| s.input(event))
+    }
+
+    /// Sets the terminal size, now and on every later connection. Queued
+    /// even while not attached, though the error says it wasn't sent yet.
+    pub fn resize(
+        &self,
+        cols: u16,
+        rows: u16,
+        cell_width: u16,
+        cell_height: u16,
+    ) -> Result<(), SendError> {
+        self.shared.request(|s| {
+            s.resize(Request::Resize {
+                cols,
+                rows,
+                cell_width,
+                cell_height,
+            })
+        })
+    }
+
+    /// Asks for `count` scrollback rows from line `from_abs_line`. The
+    /// reply arrives in [`Updates::pages`], unless the history changed
+    /// meanwhile.
+    pub fn get_rows(&self, from_abs_line: u64, count: u32) -> Result<(), SendError> {
+        self.shared.request(|s| s.get_rows(from_abs_line, count))
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.shared.lock().closed = true;
+        self.shared.writer.notify_all();
+        self.shared.consumer.notify_all();
+        let socket = self.shared.socket.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(socket) = socket.as_ref() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+/// How a connection ended.
+enum Served {
+    /// Nothing more to do: the child exited, the viewer failed or closed.
+    Done,
+    /// The connection dropped or never got going; try again. `synced`: it
+    /// got as far as a frame, so the run was reachable.
+    Dropped { synced: bool, error: String },
+}
+
+/// The current socket, registered for [`Viewer`]'s drop to shut down, and
+/// shut down and unregistered when the connection ends.
+struct Registered<'a> {
+    shared: &'a Shared,
+    stream: UnixStream,
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+        self.shared
+            .socket
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // A consumer's closure panicking in `with_screen` leaves the state
+        // as it was.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Changes the state; `f` returns whether to wake the consumer, which
+    /// a closed viewer never is.
+    fn update(&self, f: impl FnOnce(&mut State) -> bool) {
+        let wake = {
+            let mut st = self.lock();
+            f(&mut st) && !st.closed
+        };
+        self.writer.notify_all();
+        self.consumer.notify_all();
+        if wake {
+            (self.wake)();
+        }
+    }
+
+    fn request(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<(), SendError>,
+    ) -> Result<(), SendError> {
+        let result = f(&mut self.lock());
+        self.writer.notify_all();
+        result
+    }
+
+    /// Connects, serves and reconnects until the run exits, the viewer
+    /// fails or it closes.
+    fn supervise(&self, target: &Target, mut connector: impl ShimConnector) {
+        let mut backoff = BACKOFF_MIN;
+        let mut deadline = Instant::now() + OUTAGE_LIMIT;
+        loop {
+            if self.lock().finished() {
+                return;
+            }
+            let error = match connector.connect(target) {
+                Ok(stream) => match self.serve(target, stream) {
+                    Served::Done => return,
+                    Served::Dropped { synced, error } => {
+                        if synced {
+                            deadline = Instant::now() + OUTAGE_LIMIT;
+                            backoff = BACKOFF_MIN;
+                        }
+                        error
+                    }
+                },
+                Err(e) => e.to_string(),
+            };
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.update(|s| s.fail(Failure::Unreachable(error)));
+                return;
+            }
+            let st = self.lock();
+            drop(
+                self.writer
+                    .wait_timeout_while(st, backoff.min(left), |s| !s.closed)
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+            backoff = (backoff * 2).min(BACKOFF_MAX);
+        }
+    }
+
+    /// Runs one connection: the handshake, then reading until it ends.
+    fn serve(&self, target: &Target, stream: UnixStream) -> Served {
+        let dropped = |synced, error: String| Served::Dropped { synced, error };
+        let setup = (|| {
+            stream.set_read_timeout(Some(IO_TIMEOUT))?;
+            stream.set_write_timeout(Some(IO_TIMEOUT))?;
+            let halves = (BufReader::new(stream.try_clone()?), stream.try_clone()?);
+            *self.socket.lock().unwrap_or_else(|e| e.into_inner()) = Some(stream.try_clone()?);
+            Ok::<_, io::Error>(halves)
+        })();
+        let stream = Registered {
+            shared: self,
+            stream,
+        };
+        let (mut reader, mut writer) = match setup {
+            Ok(halves) => halves,
+            Err(e) => return dropped(false, e.to_string()),
+        };
+        // Closed before the socket was registered for shutdown.
+        if self.lock().closed {
+            return Served::Done;
+        }
+        if let Err(e) = write_gated(&mut writer, Features::EMPTY, &state::hello(target)) {
+            return dropped(false, format!("sending Hello: {e}"));
+        }
+        let first = match read_msg::<Event>(&mut reader) {
+            Ok(Some(event)) => event,
+            Ok(None) => return dropped(false, "closed before HelloAck".into()),
+            Err(e) => return dropped(false, format!("reading HelloAck: {e}")),
+        };
+        let (child_pid, build_id, features) = match state::check_ack(target, first) {
+            Handshake::Verified {
+                child_pid,
+                build_id,
+                features,
+            } => (child_pid, build_id, features),
+            Handshake::Failed(failure) => {
+                self.update(|s| s.fail(failure));
+                return Served::Done;
+            }
+        };
+        if let Err(e) = stream.stream.set_read_timeout(None) {
+            return dropped(false, e.to_string());
+        }
+        let mut conn = 0;
+        self.update(|s| {
+            if s.closed {
+                return false;
+            }
+            match s.connected(child_pid, build_id, features) {
+                Ok((c, wake)) => {
+                    conn = c;
+                    wake
+                }
+                Err(failure) => s.fail(failure),
+            }
+        });
+        if conn == 0 {
+            return Served::Done;
+        }
+
+        thread::scope(|scope| {
+            scope.spawn(|| self.write(conn, writer, features));
+            let mut synced = false;
+            let outcome = loop {
+                match read_msg::<Event>(&mut reader) {
+                    Ok(Some(event)) => {
+                        let exited = matches!(event, Event::Exited { .. });
+                        synced |= matches!(event, Event::Frame(_));
+                        self.update(|s| s.apply(conn, event));
+                        if exited {
+                            break Served::Done;
+                        }
+                    }
+                    Ok(None) => break dropped(synced, "the shim closed the connection".into()),
+                    Err(e) if !e.is_fatal() => {}
+                    Err(e) => break dropped(synced, e.to_string()),
+                }
+            };
+            self.update(|s| s.disconnected(conn));
+            // Stops the writer if it is blocked writing.
+            let _ = stream.stream.shutdown(Shutdown::Both);
+            if self.lock().closed {
+                Served::Done
+            } else {
+                outcome
+            }
+        })
+    }
+
+    /// Writes connection `conn`'s requests until it ends.
+    fn write(&self, conn: u64, mut stream: UnixStream, features: Features) {
+        loop {
+            let request = {
+                let mut st = self.lock();
+                loop {
+                    if st.conn != conn || st.closed {
+                        return;
+                    }
+                    if let Some(request) = st.next_request(conn) {
+                        break request;
+                    }
+                    st = self.writer.wait(st).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            if let Err(e) = write_gated(&mut stream, features, &request)
+                && e.is_fatal()
+            {
+                // Wakes the reader, which ends the connection.
+                let _ = stream.shutdown(Shutdown::Both);
+                return;
+            }
+        }
+    }
+}
