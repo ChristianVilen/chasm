@@ -37,9 +37,13 @@ pub struct MarkupStyle {
     pub heading_line_height: f32,
     /// Level 6 headings take `muted_color`.
     pub muted_h6: bool,
+    /// `None` keeps the text color.
+    pub heading_color: Option<Hsla>,
     pub block_gap: Pixels,
     pub heading_gap: Pixels,
     pub strong_weight: FontWeight,
+    /// `None` keeps the surrounding color.
+    pub strong_color: Option<Hsla>,
     /// Gap between items of a tight list.
     pub tight_item_gap: Pixels,
     /// Gap between two blocks of running text (paragraphs, headings and
@@ -48,6 +52,8 @@ pub struct MarkupStyle {
     /// Offset of an item's text from the list's left edge.
     pub list_indent: Pixels,
     pub bullet: Bullet,
+    /// Bullets' and item numbers' color; `None` is the text color.
+    pub marker_color: Option<Hsla>,
     /// Space between an ordered item's number and its text.
     pub ordered_marker_gap: Pixels,
     pub text_color: Hsla,
@@ -63,6 +69,11 @@ pub struct MarkupStyle {
     pub code_text_size: Pixels,
     pub code_line_height: f32,
     pub code_padding: Pixels,
+    /// The code's top, horizontal and bottom padding, in place of
+    /// `code_padding` on every side.
+    pub code_inset: Option<(Pixels, Pixels, Pixels)>,
+    /// A strip above a fenced block naming its language.
+    pub code_header: Option<CodeHeader>,
     pub code_border: Option<Hsla>,
     /// Wrap long code lines instead of scrolling them sideways.
     pub code_wraps: bool,
@@ -92,6 +103,16 @@ pub struct MarkupStyle {
     /// Called with the path of a task list item whose checkbox is clicked;
     /// `None` leaves checkboxes inert.
     pub on_task: Option<TaskClick>,
+}
+
+/// The strip above a code block that names its language, with a rule
+/// under it in `code_border`'s color.
+#[derive(Clone)]
+pub struct CodeHeader {
+    pub height: Pixels,
+    pub padding_x: Pixels,
+    pub text_size: Pixels,
+    pub color: Hsla,
 }
 
 /// Toggles the task list item at a path of block, item and cell indexes.
@@ -133,6 +154,7 @@ pub struct SyntaxColors {
     pub changed: Hsla,
     pub diff_range: Hsla,
     pub invalid: Hsla,
+    pub italic_comments: bool,
 }
 
 impl SyntaxColors {
@@ -156,6 +178,7 @@ impl SyntaxColors {
             changed: c(0x953800ff, 0xffdfb6ff),
             diff_range: c(0x8250dfff, 0xd2a8ffff),
             invalid: c(0x82071eff, 0xf85149ff),
+            italic_comments: false,
         }
     }
 
@@ -182,7 +205,8 @@ impl SyntaxColors {
         };
         segment.color = color;
         segment.weight = bold.then_some(FontWeight::BOLD);
-        segment.italic = token == Token::Italic;
+        segment.italic =
+            token == Token::Italic || (token == Token::Comment && self.italic_comments);
     }
 }
 
@@ -246,6 +270,15 @@ impl MarkupStyle {
             inline_code: self.inline_code.zoomed(zoom),
             code_text_size: self.code_text_size * zoom,
             code_padding: self.code_padding * zoom,
+            code_inset: self
+                .code_inset
+                .map(|(top, x, bottom)| (top * zoom, x * zoom, bottom * zoom)),
+            code_header: self.code_header.map(|h| CodeHeader {
+                height: h.height * zoom,
+                padding_x: h.padding_x * zoom,
+                text_size: h.text_size * zoom,
+                color: h.color,
+            }),
             quote_padding: self.quote_padding * zoom,
             table_cell_padding: (pad_x * zoom, pad_y * zoom),
             rule_padding: self.rule_padding * zoom,
@@ -269,9 +302,11 @@ impl MarkupStyle {
             heading_weight: FontWeight::SEMIBOLD,
             heading_line_height: 1.25,
             muted_h6: true,
+            heading_color: None,
             block_gap: px(16.),
             heading_gap: px(24.),
             strong_weight: FontWeight::SEMIBOLD,
+            strong_color: None,
             tight_item_gap: px(3.5),
             text_gap: px(16.),
             list_indent: px(28.),
@@ -281,6 +316,7 @@ impl MarkupStyle {
                 top: px(9.),
                 ring_width: px(1.),
             },
+            marker_color: None,
             ordered_marker_gap: px(6.),
             text_color: c(0x1f2328ff, 0xe6edf3ff),
             muted_color: c(0x59636eff, 0x9198a1ff),
@@ -307,6 +343,8 @@ impl MarkupStyle {
             code_text_size: px(11.9),
             code_line_height: 1.45,
             code_padding: px(16.),
+            code_inset: None,
+            code_header: None,
             code_border: None,
             code_wraps: false,
             syntax: Some(SyntaxColors::github(dark)),
@@ -528,6 +566,7 @@ impl<'a> Renderer<'a> {
                     .text_size(style.text_size * scale)
                     .line_height(relative(style.heading_line_height))
                     .font_weight(style.heading_weight)
+                    .when_some(style.heading_color, |this, color| this.text_color(color))
                     .when(*level == 6 && style.muted_h6, |this| {
                         this.text_color(style.muted_color)
                     })
@@ -587,30 +626,60 @@ impl<'a> Renderer<'a> {
                     .children(self.blocks(blocks, style.block_gap))
                     .into_any_element()
             }
-            Block::Code { lang, text } if style.code_wraps => self
-                .code_box()
-                .font_family(style.mono_family.clone())
-                .text_size(style.code_text_size)
-                .line_height(relative(style.code_line_height))
-                .child(self.code(lang.as_deref(), text))
-                .into_any_element(),
-            Block::Code { lang, text } => self
-                .code_box()
-                .id(self.id())
-                .overflow_x_scroll()
-                .restrict_scroll_to_axis()
-                .flex()
-                .child(
-                    // Unshrunk so long lines widen the content and scroll.
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
+            Block::Code { lang, text } => {
+                let code = self.code(lang.as_deref(), text);
+                let body = if style.code_wraps {
+                    self.code_inset(div())
                         .font_family(style.mono_family.clone())
                         .text_size(style.code_text_size)
                         .line_height(relative(style.code_line_height))
-                        .child(self.code(lang.as_deref(), text)),
-                )
-                .into_any_element(),
+                        .child(code)
+                        .into_any_element()
+                } else {
+                    self.code_inset(div())
+                        .id(self.id())
+                        .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
+                        .flex()
+                        .child(
+                            // Unshrunk so long lines widen the content and
+                            // scroll.
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .font_family(style.mono_family.clone())
+                                .text_size(style.code_text_size)
+                                .line_height(relative(style.code_line_height))
+                                .child(code),
+                        )
+                        .into_any_element()
+                };
+                let header = style
+                    .code_header
+                    .as_ref()
+                    .zip(lang.as_deref().filter(|l| !l.is_empty()))
+                    .map(|(h, lang)| {
+                        div()
+                            .flex_none()
+                            .h(h.height)
+                            .px(h.padding_x)
+                            .flex()
+                            .items_center()
+                            .when_some(style.code_border, |this, color| {
+                                this.border_b_1().border_color(color)
+                            })
+                            .text_size(h.text_size)
+                            .text_color(h.color)
+                            .child(SharedString::from(lang.to_owned()))
+                    });
+                self.code_box()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .children(header)
+                    .child(body)
+                    .into_any_element()
+            }
             Block::Table(table) => self.table(table),
             Block::Rule => div()
                 .py(style.rule_padding)
@@ -628,12 +697,20 @@ impl<'a> Renderer<'a> {
     fn code_box(&self) -> gpui::Div {
         let style = self.style;
         div()
-            .p(style.code_padding)
             .rounded(style.radius)
             .bg(style.code_background)
             .when_some(style.code_border, |this, color| {
                 this.border_1().border_color(color)
             })
+    }
+
+    /// `body` padded as code in a block is.
+    fn code_inset(&self, body: gpui::Div) -> gpui::Div {
+        let style = self.style;
+        match style.code_inset {
+            Some((top, x, bottom)) => body.pt(top).px(x).pb(bottom),
+            None => body.p(style.code_padding),
+        }
     }
 
     fn list(&mut self, list: &List) -> AnyElement {
@@ -662,9 +739,14 @@ impl<'a> Renderer<'a> {
                         .flex()
                         .justify_end()
                         .pr(style.ordered_marker_gap)
+                        .when_some(style.marker_color, |this, color| this.text_color(color))
                         .child(format!("{}.", ordered_marker(start + ix as u64, numbering)))
                         .into_any_element(),
-                    (None, None) => bullet(&style.bullet, bullet_kind, style.text_color),
+                    (None, None) => bullet(
+                        &style.bullet,
+                        bullet_kind,
+                        style.marker_color.unwrap_or(style.text_color),
+                    ),
                 };
                 let blocks = self.blocks(&item.blocks, inner_gap);
                 self.path.pop();
@@ -802,6 +884,7 @@ impl<'a> Renderer<'a> {
         for span in spans {
             let base = Segment {
                 weight: span.style.strong.then_some(style.strong_weight),
+                color: style.strong_color.filter(|_| span.style.strong),
                 italic: span.style.emph,
                 strike: span.style.strike,
                 link: span

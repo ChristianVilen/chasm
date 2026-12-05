@@ -5,10 +5,11 @@
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_protocol::{Action, LiveSnapshot, SendMode};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Focusable, FontWeight, KeyBinding, SharedString, Window,
-    actions, div, font, prelude::*, px,
+    AnyElement, App, BoxShadow, Context, Div, Entity, Focusable, FontWeight, KeyBinding,
+    SharedString, Window, actions, div, font, point, prelude::*, px, relative,
 };
 
+use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
 use crate::actions::{Actions, Busy};
 use crate::style;
@@ -170,7 +171,7 @@ impl ChatView {
         });
     }
 
-    pub(super) fn composer(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn composer(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let turn = Turn::of(self.live_ref(cx));
         let can_act = self.hub.read(cx).state().can_act();
         let actions = self.actions.read(cx);
@@ -179,90 +180,90 @@ impl ChatView {
         let sending = draft.is_some_and(|d| d.sending());
         let conflict = draft.is_some_and(|d| d.conflict().is_some());
         let stopping = actions.is_busy(&Busy::Interrupt(self.session));
+        let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
 
         let foot_action = if turn.running.is_some() && empty {
             let enabled = can_act && !stopping;
-            send_button(
-                "stop",
-                if stopping { "Stopping…" } else { "Stop" },
-                "esc",
-                false,
-                enabled,
-            )
-            .child(
-                div()
-                    .size(px(8.))
-                    .rounded(style::radius::R2)
-                    .bg(style::text2()),
-            )
-            .when(enabled, |b| {
-                b.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
-            })
-            .into_any_element()
+            if stopping {
+                send_button("stop", "Stopping…", None, false, Press::Dimmed).into_any_element()
+            } else {
+                send_button("stop", "Stop", Some("esc"), false, Press::when(enabled))
+                    .child(stop_square())
+                    .when(enabled, |b| {
+                        b.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
+                    })
+                    .into_any_element()
+            }
         } else {
             let enabled = can_act && !empty && !sending && !conflict && !turn.unsupported;
-            let (label, key) = if turn.running.is_some() {
-                ("Queue", "↵")
+            let label = if turn.running.is_some() {
+                "Queue"
             } else {
-                ("Send", "↵")
+                "Send"
             };
-            send_button("send", label, key, !empty, enabled)
+            let blocked = !can_act || sending || conflict || turn.unsupported;
+            // An empty composer's button is plain rather than dimmed.
+            let press = if enabled {
+                Press::Live
+            } else if empty && !blocked {
+                Press::Idle
+            } else {
+                Press::Dimmed
+            };
+            send_button("send", label, Some("↵"), enabled, press)
                 .when(enabled, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| this.send(SendMode::Queue, cx)))
                 })
                 .into_any_element()
         };
-        let hint = if turn.unsupported {
-            Some("Deny the request or interrupt to go on".to_owned())
+        let hint: Option<AnyElement> = if turn.unsupported {
+            Some(hint_text(
+                "Deny the request or interrupt to go on",
+                style::wait(),
+            ))
         } else if !can_act {
-            Some("Offline: the draft is saved once chasmd is back".to_owned())
+            Some(hint_text(
+                "Offline: the draft is saved once chasmd is back",
+                style::wait(),
+            ))
         } else if turn.running.is_some() && !empty {
-            Some("⌘↵ steer".to_owned())
+            Some(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S5)
+                    .child(kbd("⌘↵", Cap::Outline))
+                    .child("steer")
+                    .into_any_element(),
+            )
         } else {
             None
         };
-
-        let editor_box = div()
-            .w_full()
-            .max_w(px(752.))
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(style::edge())
-            .rounded(style::radius::R10)
-            .bg(style::panel())
-            .child(div().relative().child(self.editor.clone()).when(
-                empty && draft.is_none_or(|d| d.text().is_empty()),
-                |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top(px(11.))
-                            .left(px(14.))
-                            .text_size(style::size::S13_5)
-                            .text_color(style::faint())
-                            .child(if turn.running.is_some() {
-                                "Queue a follow-up, or steer with ⌘↵"
-                            } else {
-                                "Message Claude"
-                            }),
-                    )
-                },
-            ))
-            .child(
-                div()
-                    .h(px(30.))
-                    .px(px(12.))
-                    .pb(px(4.))
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .text_size(style::size::S11_5)
-                    .text_color(style::faint())
-                    .child(div().flex_1())
-                    .children(hint.map(|h| div().child(SharedString::from(h))))
-                    .child(foot_action),
-            );
+        let placeholder = (empty && draft.is_none_or(|d| d.text().is_empty())).then(|| {
+            div()
+                .absolute()
+                .top(px(11.))
+                .left(style::space::S14)
+                .text_size(style::size::S13_5)
+                .text_color(style::faint())
+                .child(if turn.running.is_some() {
+                    "Queue a follow-up, or steer with ⌘↵"
+                } else {
+                    "Message Claude"
+                })
+        });
+        let editor_box = composer_box(
+            div()
+                .relative()
+                .child(self.editor.clone())
+                .children(placeholder)
+                .into_any_element(),
+            foot(hint, foot_action),
+        )
+        .when(focused, |b| {
+            b.border_color(style::accent()).shadow(vec![ring()])
+        });
 
         div()
             .when(self.mode == Mode::Active, |d| d.key_context(CONTEXT))
@@ -282,71 +283,76 @@ impl ChatView {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.))
-            .px(px(24.))
-            .pb(px(16.))
+            .gap(style::space::S8)
+            .px(style::column::GUTTER)
+            .pb(style::space::S16)
             .children(self.draft_bar(cx))
             .child(editor_box)
             .into_any_element()
     }
 
-    /// A read-only chat's stand-in for the composer: what waits in the
-    /// session, and that a click makes the chat the active one.
-    pub(super) fn focus_bar(&self, cx: &Context<Self>) -> AnyElement {
+    /// A read-only chat's composer, dimmed and inert (`.apv-comp`): the
+    /// draft or a placeholder, and what the session waits on. A click
+    /// anywhere in the pane makes the chat the active one.
+    pub(super) fn composer_preview(&self, cx: &Context<Self>) -> AnyElement {
         let live = self.live_ref(cx);
+        let running = Turn::of(live).running.is_some();
+        let strip = live.and_then(|l| self.task_strip(&l.state, true, cx));
         let waiting = live.map_or(0, |l| l.state.open_requests.len());
-        let status = if waiting > 0 {
-            Some((
-                style::wait(),
+        let draft = self
+            .actions
+            .read(cx)
+            .draft(self.session)
+            .map(|d| d.text().trim().to_owned())
+            .filter(|t| !t.is_empty());
+        let status = (waiting > 0).then(|| {
+            hint_text(
                 if waiting == 1 {
                     "Waiting for you".to_owned()
                 } else {
                     format!("{waiting} requests waiting")
                 },
-            ))
-        } else if Turn::of(live).running.is_some() {
-            Some((style::text2(), "Working…".to_owned()))
+                style::wait(),
+            )
+        });
+        let action = if running {
+            send_button("stop", "Stop", Some("esc"), false, Press::Idle).child(stop_square())
         } else {
-            None
+            send_button("send", "Send", Some("↵"), false, Press::Idle)
         };
-        let has_draft = self
-            .actions
-            .read(cx)
-            .draft(self.session)
-            .is_some_and(|d| !d.text().trim().is_empty());
+        let body = div()
+            .h(px(58.))
+            .pt(px(11.))
+            .px(style::space::S14)
+            .pb(style::space::S4)
+            .overflow_hidden()
+            .text_size(style::size::S13_5)
+            .line_height(relative(style::size::LINE_HEIGHT))
+            .text_color(if draft.is_some() {
+                style::text()
+            } else {
+                style::faint()
+            })
+            .child(SharedString::from(
+                draft.unwrap_or_else(|| "Message Claude".to_owned()),
+            ));
         div()
-            .id("focus-bar")
+            .id("composer-preview")
             .flex_none()
             .w_full()
             .flex()
-            .justify_center()
-            .px(px(24.))
-            .pb(px(12.))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(752.))
-                    .h(px(30.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .rounded(style::radius::R8)
-                    .border_1()
-                    .border_color(style::border())
-                    .text_size(style::size::S12)
-                    .text_color(style::faint())
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(style::edge()).text_color(style::text2()))
-                    .children(
-                        status.map(|(tone, text)| {
-                            div().text_color(tone).child(SharedString::from(text))
-                        }),
-                    )
-                    .when(has_draft, |d| d.child(div().child("Unsent draft")))
-                    .child(div().flex_1())
-                    .child("Click to focus"),
-            )
+            .flex_col()
+            .items_center()
+            .px(style::column::GUTTER)
+            .pb(style::space::S16)
+            .gap(style::space::S8)
+            .opacity(0.55)
+            .cursor_pointer()
+            .children(strip.map(|s| div().w_full().max_w(style::column::MAX_WIDTH).child(s)))
+            .child(composer_box(
+                body.into_any_element(),
+                foot(status, action.into_any_element()),
+            ))
             .into_any_element()
     }
 
@@ -429,35 +435,131 @@ fn link(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
         .child(label)
 }
 
-/// The composer's main button, with its key.
+/// The composer's frame (`.cbox`): what it edits or shows, then its foot.
+fn composer_box(body: AnyElement, foot: Div) -> Div {
+    div()
+        .w_full()
+        .max_w(style::column::MAX_WIDTH)
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(style::edge())
+        .rounded(style::radius::R10)
+        .bg(style::panel())
+        .child(body)
+        .child(foot)
+}
+
+/// The composer's foot (`.cfoot`): a hint, then its button.
+fn foot(hint: Option<AnyElement>, action: AnyElement) -> Div {
+    div()
+        .h(style::height::H30)
+        .pl(style::space::S14)
+        .pr(style::space::S12)
+        .pb(style::space::S4)
+        .flex()
+        .items_center()
+        .gap(style::space::S14)
+        .text_size(style::size::S11_5)
+        .text_color(style::faint())
+        .whitespace_nowrap()
+        .child(div().flex_1())
+        .children(hint)
+        .child(action)
+}
+
+fn hint_text(text: impl Into<SharedString>, tone: gpui::Rgba) -> AnyElement {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .text_color(tone)
+        .child(text.into())
+        .into_any_element()
+}
+
+/// The glow around the focused composer (`--ring`, 3 px).
+fn ring() -> BoxShadow {
+    BoxShadow {
+        color: style::ring().into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(3.),
+        inset: false,
+    }
+}
+
+/// Stop's square (`.sendb .sq`).
+fn stop_square() -> Div {
+    div()
+        .size(style::space::S8)
+        .rounded(style::radius::R1_5)
+        .bg(style::text())
+}
+
+/// Whether the composer's button acts on a click, and how it looks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Press {
+    /// Takes the pointer; the caller attaches the click.
+    Live,
+    /// Looks ready, with its key, but takes no click: nothing to send yet,
+    /// or a preview.
+    Idle,
+    /// Dimmed and without its key.
+    Dimmed,
+}
+
+impl Press {
+    fn when(live: bool) -> Self {
+        if live { Press::Live } else { Press::Dimmed }
+    }
+}
+
+/// The composer's main button (`.sendb`), with its key. `primary` fills it
+/// with the accent.
 fn send_button(
     id: &'static str,
     label: &'static str,
-    key: &'static str,
+    key: Option<&'static str>,
     primary: bool,
-    enabled: bool,
+    press: Press,
 ) -> gpui::Stateful<Div> {
-    let (bg, fg) = if primary && enabled {
-        (style::accent(), style::bg())
-    } else {
-        (style::panel2(), style::text2())
-    };
+    let live = press == Press::Live;
+    let key = key.filter(|_| press != Press::Dimmed);
     div()
         .id(id)
         .flex_none()
         .flex()
         .flex_row_reverse()
         .items_center()
-        .gap(px(6.))
-        .h(px(24.))
-        .px(px(9.))
+        .gap(style::space::S7)
+        .h(style::height::H24)
+        .pl(style::space::S10)
+        .pr(if key.is_some() {
+            style::space::S5
+        } else {
+            style::space::S10
+        })
         .rounded(style::radius::R6)
-        .bg(bg)
-        .text_color(fg)
+        .border_1()
         .text_size(style::size::S12)
-        .font_weight(FontWeight::MEDIUM)
-        .when(!enabled, |b| b.opacity(0.45))
-        .when(enabled, |b| b.cursor_pointer())
-        .child(div().text_size(style::size::S11).opacity(0.7).child(key))
+        .map(|b| {
+            if primary {
+                let lit = style::mix(style::strong(), 0.08, style::accent());
+                b.bg(style::accent())
+                    .border_color(style::accent())
+                    .text_color(style::on_accent())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(live, |b| b.hover(|s| s.bg(lit).border_color(lit)))
+            } else {
+                b.bg(style::panel2())
+                    .border_color(style::edge())
+                    .text_color(style::text())
+                    .when(live, |b| b.hover(|s| s.bg(style::hover())))
+            }
+        })
+        .when(press == Press::Dimmed, |b| b.opacity(0.6))
+        .when(live, |b| b.cursor_pointer())
+        .children(key.map(|k| kbd(k, if primary { Cap::OnAccent } else { Cap::Fill })))
         .child(label)
 }

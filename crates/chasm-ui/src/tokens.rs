@@ -30,6 +30,29 @@ pub mod color {
         Rgba { a: alpha, ..color }
     }
 
+    /// `a` mixed into `b` at `weight` (0 to 1), as CSS's
+    /// `color-mix(in srgb, a weight, b)`: the channels are weighted by
+    /// their alpha, so a transparent side adds no colour.
+    pub const fn mix(a: Rgba, weight: f32, b: Rgba) -> Rgba {
+        let wa = a.a * weight;
+        let wb = b.a * (1. - weight);
+        let alpha = wa + wb;
+        if alpha == 0. {
+            return Rgba {
+                r: 0.,
+                g: 0.,
+                b: 0.,
+                a: 0.,
+            };
+        }
+        Rgba {
+            r: (a.r * wa + b.r * wb) / alpha,
+            g: (a.g * wa + b.g * wb) / alpha,
+            b: (a.b * wa + b.b * wb) / alpha,
+            a: alpha,
+        }
+    }
+
     /// The window and chat background (`--bg`).
     pub const fn bg() -> Rgba {
         rgb(0x131417)
@@ -61,6 +84,14 @@ pub mod color {
     /// The edge of a floating surface or a bordered control (`--edge`).
     pub const fn edge() -> Rgba {
         rgb(0x3a3d46)
+    }
+    /// A bordered button's edge under the pointer.
+    pub const fn edge_hover() -> Rgba {
+        rgb(0x484c57)
+    }
+    /// The glow around a focused field or control (`--ring`).
+    pub const fn ring() -> Rgba {
+        alpha(accent(), 0.22)
     }
     /// Quiet stripes, such as a turn's left rule (`--stripe`).
     pub const fn stripe() -> Rgba {
@@ -142,6 +173,10 @@ pub mod color {
     pub const fn wash() -> Rgba {
         rgba(0xffffff12)
     }
+    /// A dark wash behind a key cap on an accent fill.
+    pub const fn wash_dark() -> Rgba {
+        rgba(0x00000021)
+    }
     /// Dims the window behind a popup.
     pub const fn popup_scrim() -> Rgba {
         rgba(0x00000052)
@@ -153,6 +188,28 @@ pub mod color {
     /// The dark ring and drop shadow around a floating surface.
     pub const fn shadow() -> Rgba {
         rgba(0x00000080)
+    }
+
+    /// Highlighted code (the prototype's `.tk-*` classes).
+    pub mod syntax {
+        use super::rgb;
+        use gpui::Rgba;
+
+        pub const fn keyword() -> Rgba {
+            rgb(0xc3a1f2)
+        }
+        pub const fn string() -> Rgba {
+            rgb(0xa8d48e)
+        }
+        pub const fn number() -> Rgba {
+            rgb(0xf0a774)
+        }
+        pub const fn ty() -> Rgba {
+            rgb(0x7fcdd8)
+        }
+        pub const fn function() -> Rgba {
+            rgb(0x8fb1f9)
+        }
     }
 }
 
@@ -264,6 +321,16 @@ pub mod space {
     pub const S12: Pixels = px(12.);
     pub const S14: Pixels = px(14.);
     pub const S16: Pixels = px(16.);
+}
+
+/// The chat's centered column.
+pub mod column {
+    use gpui::{Pixels, px};
+
+    /// The widest a transcript, dock or composer gets, inside its gutters.
+    pub const MAX_WIDTH: Pixels = px(752.);
+    /// The space on either side of the column.
+    pub const GUTTER: Pixels = px(24.);
 }
 
 /// Border widths.

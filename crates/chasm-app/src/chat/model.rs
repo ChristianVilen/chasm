@@ -51,6 +51,18 @@ pub enum Gap {
     /// Between consecutive steps: tool runs, tool calls and subagents.
     Tight,
     Normal,
+    /// Above a user's message that follows other rows.
+    Turn,
+}
+
+/// What a projected row is, for the gap above the next.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A tool run, tool call or subagent.
+    Step,
+    /// A user's message.
+    User,
+    Other,
 }
 
 /// What the projection keeps between calls: which rows the user opened,
@@ -83,14 +95,17 @@ impl ChatModel {
         let mut out = Vec::new();
         let mut shown = HashSet::new();
         self.scope(&ScopeId::Main {}, 0, &views, &mut shown, &mut out);
-        let mut prev: Option<(bool, u8)> = None;
-        for (row, step) in out.iter_mut() {
+        let mut prev: Option<(Kind, u8)> = None;
+        for (row, kind) in out.iter_mut() {
             row.gap = match prev {
                 None => Gap::None,
-                Some((true, depth)) if *step && depth == row.depth => Gap::Tight,
+                Some((Kind::Step, depth)) if *kind == Kind::Step && depth == row.depth => {
+                    Gap::Tight
+                }
+                Some(_) if *kind == Kind::User => Gap::Turn,
                 Some(_) => Gap::Normal,
             };
-            prev = Some((*step, row.depth));
+            prev = Some((*kind, row.depth));
             let mut h = DefaultHasher::new();
             row.ver.hash(&mut h);
             row.gap.hash(&mut h);
@@ -155,18 +170,18 @@ impl ChatModel {
         depth: u8,
         views: &impl Fn(&ScopeId) -> Option<&'a TimelineView>,
         shown: &mut HashSet<ScopeId>,
-        out: &mut Vec<(Row, bool)>,
+        out: &mut Vec<(Row, Kind)>,
     ) {
         // Each scope shows once, so its keys stay unique.
         if !shown.insert(scope.clone()) {
             return;
         }
         let Some(view) = views(scope) else {
-            out.push((row(RowKey::Pending(scope.clone()), depth, 0), false));
+            out.push((row(RowKey::Pending(scope.clone()), depth, 0), Kind::Other));
             return;
         };
         if view.older.is_some() {
-            out.push((row(RowKey::Older(scope.clone()), depth, 0), false));
+            out.push((row(RowKey::Older(scope.clone()), depth, 0), Kind::Other));
         }
         // Runs don't reach across a page seam, so a page arriving above a
         // run never changes the run's key or members.
@@ -190,8 +205,12 @@ impl ChatModel {
             self.flush_run(scope, depth, &mut run, out);
             let key = RowKey::Item(scope.clone(), item.item.id.clone());
             let open = self.is_open(&key);
-            let step = matches!(item.item.body, ItemBody::Subagent { .. });
-            out.push((row(key, depth, rev_ver(item, open)), step));
+            let kind = match item.item.body {
+                ItemBody::Subagent { .. } => Kind::Step,
+                ItemBody::UserMessage { .. } => Kind::User,
+                _ => Kind::Other,
+            };
+            out.push((row(key, depth, rev_ver(item, open)), kind));
             if let Some(child) = self.open_child(scope, item) {
                 self.scope(&child, depth + 1, views, shown, out);
             }
@@ -204,7 +223,7 @@ impl ChatModel {
         scope: &ScopeId,
         depth: u8,
         run: &mut Vec<&TimelineRow>,
-        out: &mut Vec<(Row, bool)>,
+        out: &mut Vec<(Row, Kind)>,
     ) {
         let Some(first) = run.first() else { return };
         let key = RowKey::Run(scope.clone(), first.item.id.clone());
@@ -217,13 +236,13 @@ impl ChatModel {
         }
         let mut header = row(key, depth, h.finish());
         header.members = run.iter().map(|m| m.item.id.clone()).collect();
-        out.push((header, true));
+        out.push((header, Kind::Step));
         // A lone call shows its own output; a longer run lists its calls.
         if open && run.len() > 1 {
             for member in run.iter() {
                 let key = RowKey::Item(scope.clone(), member.item.id.clone());
                 let open = self.is_open(&key);
-                out.push((row(key, depth, rev_ver(member, open)), true));
+                out.push((row(key, depth, rev_ver(member, open)), Kind::Step));
             }
         }
         run.clear();

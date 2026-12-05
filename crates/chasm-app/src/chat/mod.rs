@@ -18,6 +18,7 @@ mod dock;
 mod markdown;
 pub mod model;
 mod rows;
+mod ui;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -54,6 +55,8 @@ pub struct ChatView {
     editor: Entity<Editor>,
     /// Options picked on open questions, until answered.
     picks: HashMap<RequestId, dock::Picks>,
+    /// The task strip above the composer lists every task.
+    tasks_open: bool,
     live: Held,
     /// The main scope and each expanded subagent's.
     scopes: HashMap<ScopeId, Held>,
@@ -129,6 +132,7 @@ impl ChatView {
             actions,
             editor,
             picks: HashMap::new(),
+            tasks_open: false,
             live,
             scopes: HashMap::from([(ScopeId::Main {}, main)]),
             model: ChatModel::default(),
@@ -387,16 +391,39 @@ impl Render for ChatView {
             cx.processor(|this, ix: usize, window, cx| this.render_row(ix, window, cx)),
         )
         .size_full()
-        .pt(px(20.))
-        .pb(px(24.));
-        let pane = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(transcript));
+        .pt(style::space::S16 + style::space::S8)
+        .pb(px(32.));
+        // The transcript fades out above the composer instead of being cut
+        // by it (`.composer::before`).
+        let fade = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(px(20.))
+            .bg(gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(style::alpha(style::bg(), 0.), 0.),
+                gpui::linear_color_stop(style::bg(), 1.),
+            ));
+        let pane = div().flex_1().min_h_0().flex().flex_col().child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    div()
+                        .size_full()
+                        // An inactive chat recedes (`.apv .conv`).
+                        .when(self.mode == Mode::ReadOnly, |d| d.opacity(0.7))
+                        .child(transcript),
+                )
+                .child(fade),
+        );
         match self.mode {
-            Mode::Active => pane.children(self.dock(cx)).child(self.composer(cx)),
+            Mode::Active => pane
+                .children(self.dock(cx))
+                .child(self.composer(window, cx)),
             // Shown as it was, but nothing under the overlay takes a click.
             Mode::Suspended => pane.child(
                 div()
@@ -405,7 +432,7 @@ impl Render for ChatView {
                     .flex_col()
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .children(self.dock(cx))
-                    .child(self.composer(cx)),
+                    .child(self.composer(window, cx)),
             ),
             // A click anywhere asks for focus and goes on to what it hit.
             Mode::ReadOnly => pane
@@ -414,7 +441,7 @@ impl Render for ChatView {
                         cx.emit(FocusRequested);
                     }
                 }))
-                .child(self.focus_bar(cx)),
+                .child(self.composer_preview(cx)),
         }
     }
 }

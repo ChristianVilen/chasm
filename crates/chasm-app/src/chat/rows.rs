@@ -14,6 +14,8 @@ use std::hash::{Hash, Hasher};
 
 use super::ChatView;
 use super::model::{Gap, Row, RowKey};
+use super::ui;
+use crate::icons::{Icon, icon};
 use crate::style;
 
 /// Lines of tool output shown: its end, or the start of a cut preview.
@@ -89,15 +91,20 @@ impl ChatView {
             ItemBody::AssistantText { text } => self.markdown(item, text),
             ItemBody::Reasoning { text } => {
                 let streaming = item.status == ItemStatus::Streaming;
-                let label = if streaming { "Thinking…" } else { "Thought" };
-                let mut col = div()
-                    .flex()
-                    .flex_col()
-                    .child(fold_header(open, cx.listener(toggle(key))).child(div().child(label)));
+                // A thought still being had shows a shimmering label by its
+                // icon in place of the chevron; either way a click folds it.
+                let header = if streaming {
+                    fold_row(icon(Icon::Brain, style::icon::I12).text_color(style::faint()))
+                        .child(ui::shimmer("thinking", "Thinking…"))
+                } else {
+                    fold_row(ui::chevron(open, style::icon::I12)).child(div().child("Thought"))
+                };
+                let header = foldable(header, cx.listener(toggle(key)));
+                let mut col = div().flex().flex_col().child(header);
                 if open {
                     col = col.child(
                         div()
-                            .pl(px(20.))
+                            .pl(px(22.))
                             .pt(px(2.))
                             .text_size(style::size::S12_5)
                             .line_height(relative(1.55))
@@ -128,14 +135,14 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(30.))
-                    .px(px(10.))
+                    .h(style::height::H30)
+                    .px(style::space::S10)
                     .border_1()
                     .border_color(style::border())
                     .rounded(style::radius::R8)
                     .text_size(style::size::S12_5)
                     .text_color(style::text2())
-                    .when(task.is_some(), |d| d.child(chevron(open)))
+                    .child(icon(Icon::Agent, style::icon::I13).text_color(style::faint()))
                     .child(chip("agent"))
                     .child(ellipsis(description.clone()).flex_1())
                     .child(
@@ -144,11 +151,14 @@ impl ChatView {
                             .text_size(style::size::S11_5)
                             .text_color(status.1)
                             .child(status.0),
-                    );
+                    )
+                    .when(task.is_some(), |d| {
+                        d.child(ui::chevron(open, style::icon::I12))
+                    });
                 if task.is_some() {
                     header = header
                         .cursor_pointer()
-                        .hover(|s| s.bg(style::panel2()))
+                        .hover(|s| s.bg(style::panel()).border_color(style::edge()))
                         .on_click(cx.listener(toggle(key)));
                 }
                 header.into_any_element()
@@ -167,8 +177,9 @@ impl ChatView {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .h(px(24.))
+                            .gap(style::space::S9)
+                            .min_h(style::height::H24)
+                            .pl(style::space::S2)
                             .text_color(style::muted())
                             .child("Tasks")
                             .child(div().flex().gap(px(2.)).children(todos.iter().map(|t| {
@@ -192,17 +203,18 @@ impl ChatView {
                     )
                     .children(todos.iter().map(|t| {
                         let (glyph, color, glyph_color) = match t.status {
-                            TodoStatus::Completed => ("✓", style::faint(), style::muted()),
-                            TodoStatus::InProgress => ("●", style::strong(), style::run()),
-                            TodoStatus::Pending => ("○", style::text2(), style::faint()),
+                            TodoStatus::Completed => (Icon::Check, style::text2(), style::muted()),
+                            TodoStatus::InProgress => (Icon::Dot, style::strong(), style::run()),
+                            TodoStatus::Pending => (Icon::Circle, style::text2(), style::faint()),
                         };
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .h(px(21.))
+                            .h(style::height::H22)
+                            .pl(style::space::S2)
                             .text_color(color)
-                            .child(div().w(px(12.)).text_color(glyph_color).child(glyph))
+                            .child(icon(glyph, style::icon::I12).text_color(glyph_color))
                             .child(ellipsis(t.content.clone()))
                     }))
                     .into_any_element()
@@ -337,14 +349,7 @@ impl ChatView {
             )));
         }
         if streaming {
-            body = body.child(
-                div()
-                    .mt(px(4.))
-                    .w(px(7.))
-                    .h(px(15.))
-                    .rounded(style::radius::R1)
-                    .bg(style::accent()),
-            );
+            body = body.child(div().mt(style::space::S4).child(ui::caret("caret")));
         }
         if item.status == ItemStatus::Interrupted {
             body = body.child(
@@ -388,13 +393,13 @@ impl ChatView {
             .flex()
             .items_center()
             .gap_2()
-            .h(px(28.))
-            .px(px(10.))
+            .h(style::height::H28)
+            .px(style::space::S10)
             .cursor_pointer()
             .hover(|s| s.bg(style::panel()))
             .when(open, |d| d.bg(style::panel()))
             .on_click(cx.listener(toggle(key)))
-            .child(chevron(open))
+            .child(ui::chevron(open, style::icon::I12))
             .child(
                 div()
                     .flex_none()
@@ -488,10 +493,12 @@ fn toggle(
 fn frame(row: &Row, content: AnyElement) -> AnyElement {
     let gap = match row.gap {
         Gap::None => px(0.),
-        Gap::Tight => px(6.),
-        Gap::Normal => px(14.),
+        Gap::Tight => style::space::S6,
+        Gap::Normal => style::space::S14,
+        // `.col > * + .uwrap { margin-top: 10px }` on the column's gap.
+        Gap::Turn => style::space::S14 + style::space::S10,
     };
-    let mut inner = div().w_full().max_w(px(800.));
+    let mut inner = div().w_full().max_w(style::column::MAX_WIDTH);
     // Inside a subagent the gap is part of the indent, so its rule runs on.
     inner = if row.depth > 0 {
         inner.child(
@@ -511,7 +518,7 @@ fn frame(row: &Row, content: AnyElement) -> AnyElement {
         .w_full()
         .flex()
         .justify_center()
-        .px(px(24.))
+        .px(style::column::GUTTER)
         .child(inner)
         .into_any_element()
 }
@@ -534,34 +541,38 @@ fn faint_line(text: &'static str) -> Div {
         .child(text)
 }
 
+/// A one-line row of the transcript's column (`.tfold`): a 12 px glyph
+/// at 2 px, then what the caller adds.
+fn fold_row(glyph: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_h(style::height::H24)
+        .pl(style::space::S2)
+        .max_w_full()
+        .text_size(style::size::S12_5)
+        .text_color(style::muted())
+        .child(glyph)
+}
+
 /// A one-line clickable row: chevron, then what the caller adds.
 fn fold_header(
     open: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
-    div()
-        .id("fold")
-        .flex()
-        .items_center()
-        .gap_2()
-        .min_h(px(24.))
-        .pl(px(2.))
-        .max_w_full()
-        .text_size(style::size::S12_5)
-        .text_color(style::muted())
+    foldable(fold_row(ui::chevron(open, style::icon::I12)), on_click)
+}
+
+/// `row` as a header that folds what it heads on a click.
+fn foldable(
+    row: Div,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    row.id("fold")
         .cursor_pointer()
         .hover(|s| s.text_color(style::text()))
         .on_click(on_click)
-        .child(chevron(open))
-}
-
-fn chevron(open: bool) -> Div {
-    div()
-        .flex_none()
-        .w(px(12.))
-        .text_size(style::size::S10)
-        .text_color(style::faint())
-        .child(if open { "▾" } else { "▸" })
 }
 
 fn chip(text: &'static str) -> Div {
@@ -659,23 +670,41 @@ fn tool_details(
     state: ToolState,
 ) -> Vec<AnyElement> {
     let mut out = Vec::new();
-    let well = || {
+    // Output is cut by lines rather than scrolled, so the transcript is
+    // the only thing the wheel moves.
+    let bare = || {
         div()
-            .px(px(10.))
-            .py(px(8.))
             .border_t_1()
             .border_color(style::border())
             .bg(style::well())
     };
+    let well = || {
+        bare()
+            .pt(style::space::S8)
+            .pb(style::space::S9)
+            .pl(style::space::S10)
+            .pr(style::space::S12)
+    };
     let field = |k: &str| input.get(k).and_then(|v| v.as_str()).unwrap_or("");
     match tool {
+        // Diff lines run edge to edge, so the well has no side padding.
         ToolKind::Edit => {
             let lines = diff_lines(field("old_string"), field("new_string"));
-            out.push(well().flex().flex_col().children(lines).into_any_element());
+            let body = bare()
+                .pt(style::space::S8)
+                .pb(style::space::S9)
+                .flex()
+                .flex_col();
+            out.push(body.children(lines).into_any_element());
         }
         ToolKind::Write => {
             let lines = diff_lines("", field("content"));
-            out.push(well().flex().flex_col().children(lines).into_any_element());
+            let body = bare()
+                .pt(style::space::S8)
+                .pb(style::space::S9)
+                .flex()
+                .flex_col();
+            out.push(body.children(lines).into_any_element());
         }
         ToolKind::Bash
         | ToolKind::Read
@@ -701,8 +730,9 @@ fn tool_details(
         Some(r) => last_lines(&r.preview, OUTPUT_LINES),
     };
     let mut cut_note = (partial || cut > 0).then(|| {
-        well()
-            .py(px(5.))
+        bare()
+            .px(style::space::S10)
+            .py(style::space::S5)
             .text_size(style::size::S11_5)
             .text_color(style::faint())
             .child(if partial {
@@ -746,7 +776,8 @@ fn tool_details(
 fn diff_lines(old: &str, new: &str) -> Vec<AnyElement> {
     let line = |text: &str, bg: Rgba, fg: Rgba, bar: Rgba| {
         div()
-            .pl(px(8.))
+            .pl(style::space::S8)
+            .pr(style::space::S12)
             .border_l_2()
             .border_color(bar)
             .bg(bg)
@@ -872,20 +903,42 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
             .map_or_else(String::new, |q| q.question.clone()),
         Request::Unsupported { subtype, .. } => subtype.clone(),
     };
-    let (glyph, glyph_color, label) = match resolution {
-        None => (
-            "●",
-            style::wait(),
-            match req {
-                Request::Question { .. } => "Waiting for an answer",
-                _ => "Waiting for approval",
-            },
-        ),
-        Some(Resolution::Approved { .. }) => ("✓", style::run(), "Allowed"),
-        Some(Resolution::Denied { .. }) => ("✕", style::fail(), "Denied"),
-        Some(Resolution::Answered { .. }) => ("✓", style::run(), "Answered"),
-        Some(Resolution::Cancelled {}) => ("–", style::faint(), "Withdrawn"),
-        Some(Resolution::Expired {}) => ("–", style::faint(), "Unanswered when the run ended"),
+    let question = matches!(req, Request::Question { .. });
+    let (glyph, label): (AnyElement, _) = match resolution {
+        None => {
+            let (tone, label) = if question {
+                (style::ask(), "Waiting for an answer")
+            } else {
+                (style::wait(), "Waiting for approval")
+            };
+            (
+                div()
+                    .flex_none()
+                    .w(px(style::icon::I13))
+                    .flex()
+                    .justify_center()
+                    .child(ui::halo_dot(tone))
+                    .into_any_element(),
+                label,
+            )
+        }
+        Some(r) => {
+            let (glyph, tone, label) = match r {
+                Resolution::Approved { .. } => (Icon::Shield, style::run(), "Allowed"),
+                Resolution::Denied { .. } => (Icon::ShieldX, style::fail(), "Denied"),
+                Resolution::Answered { .. } => (Icon::Check, style::run(), "Answered"),
+                Resolution::Cancelled {} => (Icon::X, style::faint(), "Withdrawn"),
+                Resolution::Expired {} => {
+                    (Icon::X, style::faint(), "Unanswered when the run ended")
+                }
+            };
+            (
+                icon(glyph, style::icon::I13)
+                    .text_color(tone)
+                    .into_any_element(),
+                label,
+            )
+        }
     };
     let message = match resolution {
         Some(Resolution::Denied {
@@ -898,17 +951,11 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
         .items_center()
         .gap_2()
         .min_w_0()
-        .pl(px(2.))
+        .pl(style::space::S2)
         .text_size(style::size::S12_5)
         .text_color(style::muted())
-        .child(
-            div()
-                .flex_none()
-                .w(px(12.))
-                .text_color(glyph_color)
-                .child(glyph),
-        )
-        .child(div().flex_none().child(label))
+        .child(glyph)
+        .child(div().flex_none().text_color(style::faint()).child(label))
         .child(
             ellipsis(what)
                 .font_family(style::mono())
@@ -919,6 +966,7 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
 }
 
 fn notice_row(notice: &Notice) -> AnyElement {
+    let compacted = matches!(notice, Notice::Compacted { .. });
     let (text, color) = match notice {
         Notice::Compacted {
             pre_tokens,
@@ -941,9 +989,22 @@ fn notice_row(notice: &Notice) -> AnyElement {
         .gap_3()
         .text_size(style::size::S11_5)
         .text_color(color)
-        .child(div().flex_1().h(px(1.)).bg(style::border()))
+        .child(
+            div()
+                .flex_1()
+                .h(style::border::HAIRLINE)
+                .bg(style::border()),
+        )
+        .when(compacted, |d| {
+            d.child(icon(Icon::Compact, style::icon::I12).text_color(style::faint()))
+        })
         .child(div().flex_none().max_w(relative(0.8)).child(text))
-        .child(div().flex_1().h(px(1.)).bg(style::border()))
+        .child(
+            div()
+                .flex_1()
+                .h(style::border::HAIRLINE)
+                .bg(style::border()),
+        )
         .into_any_element()
 }
 

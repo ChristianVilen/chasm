@@ -3,7 +3,7 @@
 
 pub use chasm_ui::tokens::color::*;
 pub use chasm_ui::tokens::font::mono;
-pub use chasm_ui::tokens::{border, height, icon, motion, radius, space, text as size};
+pub use chasm_ui::tokens::{border, column, height, icon, motion, radius, space, text as size};
 
 /// Markdown in the chat: the prototype's 13.5 px body on its dark
 /// palette. Without `syntax`, code stays uncolored, as a block that is
@@ -18,8 +18,16 @@ pub fn chat_markup(syntax: bool) -> chasm_markup_view::MarkupStyle {
     s.block_gap = space::S12;
     s.text_gap = space::S9;
     s.heading_gap = gpui::px(18.);
+    s.heading_color = Some(strong().into());
+    s.strong_color = Some(strong().into());
     s.tight_item_gap = space::S4;
-    s.list_indent = gpui::px(21.);
+    // `padding-left: 21px` on the list and 2px on each item; the marker
+    // sits in the space before, in the faint 12.5 px marker's size.
+    s.list_indent = gpui::px(23.);
+    s.bullet.size = gpui::px(4.5);
+    s.bullet.left = gpui::px(9.);
+    s.bullet.top = gpui::px(9.);
+    s.marker_color = Some(faint().into());
     s.text_color = text().into();
     s.muted_color = muted().into();
     s.link_color = accent().into();
@@ -30,7 +38,13 @@ pub fn chat_markup(syntax: bool) -> chasm_markup_view::MarkupStyle {
     s.inline_code.color = Some(strong().into());
     s.code_background = panel().into();
     s.code_border = Some(border().into());
-    s.code_padding = space::S12;
+    s.code_inset = Some((space::S10, space::S14, gpui::px(11.)));
+    s.code_header = Some(chasm_markup_view::CodeHeader {
+        height: height::H26,
+        padding_x: space::S14,
+        text_size: size::S10_5,
+        color: faint().into(),
+    });
     s.code_text_size = size::S12;
     s.code_line_height = 1.55;
     s.radius = radius::R8;
@@ -40,8 +54,18 @@ pub fn chat_markup(syntax: bool) -> chasm_markup_view::MarkupStyle {
     s.quote_padding = gpui::px(13.);
     s.table_stripe = panel().into();
     s.rule_color = border().into();
-    if !syntax {
-        s.syntax = None;
+    match &mut s.syntax {
+        Some(colors) if syntax => {
+            colors.keyword = syntax::keyword().into();
+            colors.string = syntax::string().into();
+            colors.constant = syntax::number().into();
+            colors.variable = syntax::ty().into();
+            colors.tag = syntax::ty().into();
+            colors.entity = syntax::function().into();
+            colors.comment = faint().into();
+            colors.italic_comments = true;
+        }
+        _ => s.syntax = None,
     }
     s
 }

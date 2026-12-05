@@ -3,18 +3,21 @@
 //! Requests are answered, tasks stopped and uncertain prompts resent or
 //! discarded from here.
 
+use chasm_model::{ItemBody, ItemStatus, ScopeId, Todo, TodoStatus};
 use chasm_model::{
     LiveState, OpenRequest, Question, Request, RequestId, RunState, TaskKind, TaskStatus, TurnState,
 };
 use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, SendMode};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, px,
-    relative,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, FontWeight, SharedString,
+    Stateful, div, prelude::*, px, relative,
 };
 
 use super::ChatView;
+use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use crate::actions::prompts::needs_recovery;
 use crate::actions::{Actions, Busy};
+use crate::icons::{Icon, icon};
 use crate::style;
 
 /// The options picked for each question of an open `Question` request.
@@ -39,7 +42,13 @@ impl ChatView {
         let tasks = self.running_tasks(state, can_act && !unsupported, actions, cx);
         let working = working_line(state);
         let prompts = self.prompts(live, can_act, actions, cx);
-        if cards.is_empty() && tasks.is_none() && working.is_none() && prompts.is_none() {
+        let strip = self.task_strip(state, false, cx);
+        if cards.is_empty()
+            && tasks.is_none()
+            && working.is_none()
+            && prompts.is_none()
+            && strip.is_none()
+        {
             return None;
         }
         Some(
@@ -51,19 +60,20 @@ impl ChatView {
                 .w_full()
                 .flex()
                 .justify_center()
-                .px(px(24.))
-                .pb(px(10.))
+                .px(style::column::GUTTER)
+                .pb(style::space::S6)
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(752.))
+                        .max_w(style::column::MAX_WIDTH)
                         .flex()
                         .flex_col()
-                        .gap(px(10.))
-                        .children(prompts)
+                        .gap(style::space::S6)
+                        .children(cards)
                         .children(working)
                         .children(tasks)
-                        .children(cards),
+                        .children(prompts)
+                        .children(strip),
                 )
                 .into_any_element(),
         )
@@ -123,19 +133,13 @@ impl ChatView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .h(px(28.))
-                        .pl(px(10.))
-                        .pr(px(4.))
+                        .h(style::height::H28)
+                        .pl(style::space::S10)
+                        .pr(style::space::S4)
                         .when(i > 0, |d| d.border_t_1().border_color(style::border()))
-                        .text_size(style::size::S12)
-                        .text_color(style::text2())
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(style::run()),
-                        )
+                        .text_size(style::size::S12_5)
+                        .text_color(style::muted())
+                        .child(icon(Icon::Terminal, style::icon::I12).text_color(style::run()))
                         .child(div().flex_none().child("Running"))
                         .child(
                             div()
@@ -146,12 +150,12 @@ impl ChatView {
                                 .whitespace_nowrap()
                                 .font_family(style::mono())
                                 .text_size(style::size::S11_5)
-                                .text_color(style::soft())
+                                .text_color(style::text())
                                 .child(SharedString::from(task.description.clone())),
                         )
                         .child(
-                            quiet_button(
-                                SharedString::from(format!("stop-{}", task.id.0)),
+                            text_button(
+                                format!("stop-{}", task.id.0),
                                 if busy { "Stopping…" } else { "Stop" },
                                 stop.is_some(),
                             )
@@ -174,14 +178,21 @@ impl ChatView {
         let session = self.session;
         let busy = actions.request_busy(session, &open.id);
         let enabled = can_act && !busy;
+        // `.appr`, and `.appr.k-ask` for a question.
+        let (tone, edge, fill) = match open.req {
+            Request::Question { .. } => (style::ask(), 0.38, 0.04),
+            _ => (style::wait(), 0.40, 0.05),
+        };
         let card = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .p(px(12.))
+            .gap(style::space::S10)
+            .pt(style::space::S12)
+            .px(style::space::S14)
+            .pb(px(13.))
             .border_1()
-            .border_color(style::alpha(style::wait(), 0.45))
-            .bg(style::alpha(style::wait(), 0.06))
+            .border_color(style::mix(tone, edge, style::border()))
+            .bg(style::mix(tone, fill, style::panel()))
             .rounded(style::radius::R10)
             .text_size(style::size::S13)
             .text_color(style::text());
@@ -191,9 +202,9 @@ impl ChatView {
                 let (verb, body) = approval_text(tool, input);
                 let request = open.id.clone();
                 let allow = button(
-                    SharedString::from(format!("allow-{}", open.id.provider)),
+                    format!("allow-{}", open.id.provider),
                     if busy { "Sending…" } else { "Allow once" },
-                    true,
+                    Tone::Primary,
                     enabled && !unsupported,
                 )
                 .when(enabled && !unsupported, |b| {
@@ -208,21 +219,19 @@ impl ChatView {
                     }))
                 });
                 card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(div().mr_1().size(px(8.)).rounded_full().bg(style::wait()))
-                        .child("Allow")
-                        .child(
-                            code(tool.clone())
-                                .bg(style::alpha(style::wait(), 0.16))
-                                .text_color(style::wait()),
-                        )
-                        .child(SharedString::from(verb)),
+                    card_heading(tone).child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(style::space::S6)
+                            .min_w_0()
+                            .child("Allow")
+                            .child(tool_chip(tool.clone()))
+                            .child(SharedString::from(verb)),
+                    ),
                 )
-                .children(body.map(|b| well(b).into_any_element()))
+                .children(body.map(|(shell, b)| well(shell, b).into_any_element()))
                 .child(buttons().child(allow).child(div().flex_1()).child(deny))
                 .into_any_element()
             }
@@ -236,9 +245,9 @@ impl ChatView {
                 let qs = questions.clone();
                 let submit = (!single).then(|| {
                     button(
-                        SharedString::from(format!("answer-{}", open.id.provider)),
+                        format!("answer-{}", open.id.provider),
                         if busy { "Sending…" } else { "Answer" },
-                        true,
+                        Tone::Primary,
                         submit_enabled,
                     )
                     .when(submit_enabled, |b| {
@@ -264,13 +273,13 @@ impl ChatView {
                 .child(
                     buttons().child(deny).child(
                         button(
-                            SharedString::from(format!("interrupt-{}", open.id.provider)),
+                            format!("interrupt-{}", open.id.provider),
                             if interrupt_busy {
                                 "Interrupting…"
                             } else {
                                 "Interrupt"
                             },
-                            false,
+                            Tone::Secondary,
                             interrupt_enabled,
                         )
                         .when(interrupt_enabled, |b| {
@@ -287,9 +296,9 @@ impl ChatView {
         let session = self.session;
         let request = request.clone();
         button(
-            SharedString::from(format!("deny-{}", request.provider)),
+            format!("deny-{}", request.provider),
             "Deny",
-            false,
+            Tone::Secondary,
             enabled,
         )
         .when(enabled, |b| {
@@ -318,109 +327,133 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let picked = self.picks.get(&open.id).and_then(|p| p.get(qi));
+        // Every question's heading has the card's dot, so several read as
+        // a list.
         div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(style::space::S10)
             .child(
-                div()
-                    .flex()
-                    .gap_2()
+                card_heading(style::ask())
                     .children(q.header.clone().map(|h| {
                         div()
-                            .text_size(style::size::S11)
-                            .text_color(style::wait())
+                            .flex_none()
+                            .px(style::space::S6)
+                            .py(px(1.))
+                            .rounded(style::radius::R4)
+                            .bg(style::mix(style::ask(), 0.14, style::panel2()))
+                            .text_size(style::size::S12)
+                            .text_color(style::ask())
                             .child(SharedString::from(h))
                     }))
                     .child(
                         div()
-                            .font_weight(FontWeight::MEDIUM)
+                            .min_w_0()
                             .child(SharedString::from(q.question.clone())),
                     ),
             )
-            .children(q.options.iter().enumerate().map(|(oi, o)| {
-                let on = picked.is_some_and(|p| p.contains(&o.label));
-                let request = open.id.clone();
-                let label = o.label.clone();
-                let count = match &open.req {
-                    Request::Question { questions } => questions.len(),
-                    _ => 0,
-                };
-                let questions = match &open.req {
-                    Request::Question { questions } => questions.clone(),
-                    _ => Vec::new(),
-                };
-                let multi = q.multi_select;
-                div()
-                    .id(SharedString::from(format!(
-                        "opt-{}-{qi}-{oi}",
-                        open.id.provider
-                    )))
-                    .flex()
-                    .items_start()
-                    .gap(px(9.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .border_1()
-                    .border_color(if on { style::accent() } else { style::border() })
-                    .rounded(style::radius::R6)
-                    .bg(if on {
-                        style::alpha(style::accent(), 0.1)
-                    } else {
-                        style::panel()
-                    })
-                    .when(enabled, |d| {
-                        d.cursor_pointer().hover(|s| s.border_color(style::edge()))
-                    })
-                    .when(busy, |d| d.opacity(0.6))
-                    .child(
-                        div()
-                            .flex_none()
-                            .mt(px(1.))
-                            .text_size(style::size::S11)
-                            .text_color(style::faint())
-                            .child(SharedString::from((oi + 1).to_string())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_color(style::strong())
-                                    .child(SharedString::from(o.label.clone())),
-                            )
-                            .children(o.description.clone().map(|d| {
-                                div()
-                                    .text_size(style::size::S12)
-                                    .text_color(style::muted())
-                                    .child(SharedString::from(d))
-                            })),
-                    )
-                    .when(enabled, |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            if single {
-                                this.answer(&request, &questions, vec![vec![label.clone()]], cx);
-                                return;
-                            }
-                            let picks = this
-                                .picks
-                                .entry(request.clone())
-                                .or_insert_with(|| vec![Vec::new(); count]);
-                            let chosen = &mut picks[qi];
-                            if multi {
-                                if let Some(ix) = chosen.iter().position(|l| *l == label) {
-                                    chosen.remove(ix);
-                                } else {
-                                    chosen.push(label.clone());
-                                }
-                            } else {
-                                *chosen = vec![label.clone()];
-                            }
-                            cx.notify();
+            .child(div().flex().flex_col().gap(style::space::S6).children(
+                q.options.iter().enumerate().map(|(oi, o)| {
+                    let on = picked.is_some_and(|p| p.contains(&o.label));
+                    let request = open.id.clone();
+                    let label = o.label.clone();
+                    let count = match &open.req {
+                        Request::Question { questions } => questions.len(),
+                        _ => 0,
+                    };
+                    let questions = match &open.req {
+                        Request::Question { questions } => questions.clone(),
+                        _ => Vec::new(),
+                    };
+                    let multi = q.multi_select;
+                    let lit = style::mix(style::accent(), 0.07, style::bg());
+                    let number = SharedString::from((oi + 1).to_string());
+                    let group = SharedString::from(format!(
+                        "opt-{}-{}-{qi}-{oi}",
+                        self.session, open.id.provider
+                    ));
+                    // `.opt`, and `.opt.hi` once picked or under the pointer.
+                    div()
+                        .id(SharedString::from(format!(
+                            "opt-{}-{qi}-{oi}",
+                            open.id.provider
+                        )))
+                        .group(group.clone())
+                        .flex()
+                        .items_start()
+                        .gap(px(11.))
+                        .pt(style::space::S9)
+                        .pr(style::space::S12)
+                        .pb(style::space::S10)
+                        .pl(style::space::S10)
+                        .border_1()
+                        .border_color(if on { style::accent() } else { style::border() })
+                        .rounded(style::radius::R8)
+                        .bg(if on { lit } else { style::bg() })
+                        .when(enabled, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.border_color(style::accent()).bg(lit))
+                        })
+                        .when(busy, |d| d.opacity(0.6))
+                        .child(div().mt(px(1.5)).child(if on {
+                            kbd(number, Cap::Accent)
+                        } else {
+                            kbd(number, Cap::Outline).when(enabled, |k| {
+                                k.group_hover(group, |s| {
+                                    s.border_color(style::accent()).text_color(style::text())
+                                })
+                            })
                         }))
-                    })
-            }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(style::strong())
+                                        .child(SharedString::from(o.label.clone())),
+                                )
+                                .children(o.description.clone().map(|d| {
+                                    div()
+                                        .mt(style::space::S2)
+                                        .text_size(style::size::S12_5)
+                                        .line_height(relative(style::size::LINE_HEIGHT))
+                                        .text_color(style::muted())
+                                        .child(SharedString::from(d))
+                                })),
+                        )
+                        .when(enabled, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                if single {
+                                    this.answer(
+                                        &request,
+                                        &questions,
+                                        vec![vec![label.clone()]],
+                                        cx,
+                                    );
+                                    return;
+                                }
+                                let picks = this
+                                    .picks
+                                    .entry(request.clone())
+                                    .or_insert_with(|| vec![Vec::new(); count]);
+                                let chosen = &mut picks[qi];
+                                if multi {
+                                    if let Some(ix) = chosen.iter().position(|l| *l == label) {
+                                        chosen.remove(ix);
+                                    } else {
+                                        chosen.push(label.clone());
+                                    }
+                                } else {
+                                    *chosen = vec![label.clone()];
+                                }
+                                cx.notify();
+                            }))
+                        })
+                }),
+            ))
             .children(q.multi_select.then(|| hint("Several may be chosen.")))
             .into_any_element()
     }
@@ -488,23 +521,20 @@ impl ChatView {
                             .text_size(style::size::S11_5)
                             .child(div().flex_1().text_color(style::fail()).child(why))
                             .child(
-                                quiet_button(
-                                    SharedString::from(format!("resend-{}", row.intent_id)),
-                                    "Resend",
-                                    enabled,
-                                )
-                                .when(enabled, |b| {
-                                    b.on_click(cx.listener(move |this, _, _, cx| {
-                                        let (intent, text) = (resend_intent.clone(), text.clone());
-                                        this.actions.update(cx, |a, cx| {
-                                            a.resend(session, intent, text, cx)
-                                        });
-                                    }))
-                                }),
+                                text_button(format!("resend-{}", row.intent_id), "Resend", enabled)
+                                    .when(enabled, |b| {
+                                        b.on_click(cx.listener(move |this, _, _, cx| {
+                                            let (intent, text) =
+                                                (resend_intent.clone(), text.clone());
+                                            this.actions.update(cx, |a, cx| {
+                                                a.resend(session, intent, text, cx)
+                                            });
+                                        }))
+                                    }),
                             )
                             .child(
-                                quiet_button(
-                                    SharedString::from(format!("discard-{}", row.intent_id)),
+                                text_button(
+                                    format!("discard-{}", row.intent_id),
                                     "Discard",
                                     enabled,
                                 )
@@ -547,18 +577,11 @@ impl ChatView {
         let queued = (!live.queued.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
             let n = live.queued.len();
-            div()
-                .flex()
-                .flex_col()
-                .border_1()
-                .border_color(style::border())
-                .rounded(style::radius::R8)
-                .bg(style::panel())
-                .text_size(style::size::S12_5)
+            strip()
                 .child(
                     div()
-                        .h(px(28.))
-                        .px(px(10.))
+                        .h(style::height::H28)
+                        .px(style::space::S10)
                         .flex()
                         .items_center()
                         .text_color(style::muted())
@@ -575,14 +598,17 @@ impl ChatView {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(9.))
-                        .h(px(28.))
-                        .px(px(10.))
+                        .gap(style::space::S2)
+                        .h(style::height::H28)
+                        .pl(style::space::S10)
+                        .pr(style::space::S10)
                         .border_t_1()
                         .border_color(style::border())
                         .child(
                             div()
                                 .flex_none()
+                                .w(px(18.))
+                                .font_family(style::mono())
                                 .text_size(style::size::S11)
                                 .text_color(style::faint())
                                 .child(SharedString::from((i + 1).to_string())),
@@ -594,15 +620,20 @@ impl ChatView {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .text_color(style::text2())
+                                .text_color(style::text())
                                 .child(SharedString::from(first_line(&q.text))),
                         )
                         .when(q.mode == SendMode::Steer, |d| {
                             d.child(
                                 div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(style::space::S5)
                                     .text_size(style::size::S11)
-                                    .text_color(style::faint())
-                                    .child("steer"),
+                                    .text_color(style::muted())
+                                    .child(icon(Icon::Steer, style::icon::I11))
+                                    .child("Steer"),
                             )
                         })
                 }))
@@ -615,12 +646,126 @@ impl ChatView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
+                .gap(style::space::S6)
                 .children(recover)
                 .children(pending)
                 .children(queued)
                 .into_any_element(),
         )
+    }
+
+    /// The latest whole task list while its work goes on (`.tdock`): done
+    /// of all and the task in hand, and open, the whole list. An `inert`
+    /// strip stays shut and takes no click.
+    pub(super) fn task_strip(
+        &self,
+        state: &LiveState,
+        inert: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let hub = self.hub.read(cx);
+        let view = self.view(hub, &ScopeId::Main {})?;
+        let todos: &Vec<Todo> = view
+            .rows
+            .values()
+            .rev()
+            .filter(|r| r.item.status == ItemStatus::Complete)
+            .find_map(|r| match &r.item.body {
+                ItemBody::TodoList { todos } => Some(todos),
+                _ => None,
+            })?;
+        let running = matches!(state.turn, TurnState::Running { .. });
+        let done = todos
+            .iter()
+            .filter(|t| t.status == TodoStatus::Completed)
+            .count();
+        if todos.is_empty() || (!running && done == todos.len()) {
+            return None;
+        }
+        let current = todos
+            .iter()
+            .find(|t| t.status == TodoStatus::InProgress)
+            .map(|t| t.content.clone())
+            .or_else(|| (done == todos.len()).then(|| "All done".to_owned()))
+            .unwrap_or_default();
+        let open = self.tasks_open && !inert;
+        let header = div()
+            .id("tasks")
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(style::height::H28)
+            .px(style::space::S10)
+            .text_color(style::muted())
+            .when(!inert, |d| {
+                d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                    this.tasks_open = !this.tasks_open;
+                    cx.notify();
+                }))
+            })
+            .child(ui::chevron(open, style::icon::I12))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(style::text())
+                    .child("Tasks"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(style::mono())
+                    .text_size(style::size::S11)
+                    .text_color(style::faint())
+                    .child(format!("{done}/{}", todos.len())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(style::text2())
+                    .child(SharedString::from(current)),
+            );
+        let list = open.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .border_t_1()
+                .border_color(style::border())
+                .pt(style::space::S5)
+                .pb(style::space::S6)
+                .px(style::space::S10)
+                .children(todos.iter().map(|t| {
+                    let (glyph, glyph_color, text) = match t.status {
+                        TodoStatus::Completed => {
+                            (Icon::CheckCircle, style::muted(), style::faint())
+                        }
+                        TodoStatus::InProgress => (Icon::Dot, style::run(), style::strong()),
+                        TodoStatus::Pending => (Icon::Circle, style::faint(), style::text2()),
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(21.))
+                        .text_color(text)
+                        .child(icon(glyph, style::icon::I12).text_color(glyph_color))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .when(t.status == TodoStatus::Completed, |d| d.line_through())
+                                .child(SharedString::from(t.content.clone())),
+                        )
+                }))
+        });
+        Some(strip().child(header).children(list).into_any_element())
     }
 
     /// Forgets the picks of requests no longer open.
@@ -629,26 +774,57 @@ impl ChatView {
     }
 }
 
+/// What the running turn is doing (`.live`): a spinner, the shimmering
+/// verb and how long it has run.
 fn working_line(state: &LiveState) -> Option<AnyElement> {
-    let TurnState::Running { .. } = state.turn else {
+    let TurnState::Running { since_ms, .. } = state.turn else {
         return None;
     };
     // An open request is the more useful thing to look at.
     if !state.open_requests.is_empty() {
         return None;
     }
+    let elapsed = div()
+        .flex_none()
+        .text_size(style::size::S11_5)
+        .text_color(style::faint())
+        .with_animation(
+            "working-for",
+            Animation::new(std::time::Duration::from_secs(1))
+                .repeat()
+                .with_max_fps(1.),
+            move |el, _| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64);
+                el.child(format!("Working for {}", duration((now - since_ms) / 1000)))
+            },
+        );
     Some(
         div()
             .flex()
             .items_center()
             .gap_2()
-            .h(px(22.))
+            .min_h(style::height::H24)
+            .pl(style::space::S2)
             .text_size(style::size::S12_5)
             .text_color(style::muted())
-            .child(div().size(px(7.)).rounded_full().bg(style::run()))
-            .child("Working…")
+            .child(ui::spinner("working", style::icon::I11, style::run()))
+            .child(ui::shimmer("working-verb", "Working"))
+            .child(div().flex_1())
+            .child(elapsed)
             .into_any_element(),
     )
+}
+
+/// `secs` as `42s`, `3m 05s` or `1h 02m`.
+fn duration(secs: i64) -> String {
+    let secs = secs.max(0);
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs / 60 % 60),
+    }
 }
 
 fn first_line(text: &str) -> String {
@@ -662,10 +838,13 @@ fn bubble(text: String) -> Div {
         .max_w(relative(0.8))
         .flex()
         .flex_col()
-        .gap(px(5.))
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(style::radius::R10)
+        .gap(style::space::S5)
+        .px(px(13.))
+        .py(style::space::S8)
+        .rounded_tl(style::radius::R12)
+        .rounded_tr(style::radius::R12)
+        .rounded_bl(style::radius::R12)
+        .rounded_br(style::radius::R4)
         .border_1()
         .border_color(style::border())
         .bg(style::panel2())
@@ -674,70 +853,67 @@ fn bubble(text: String) -> Div {
         .child(SharedString::from(text))
 }
 
-fn buttons() -> Div {
-    div().flex().items_center().gap(px(8.)).mt(px(2.))
+/// A bordered strip above the composer (`.qdock`, `.tdock`, `.bgdock`).
+fn strip() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R8)
+        .bg(style::panel())
+        .overflow_hidden()
+        .text_size(style::size::S12_5)
 }
 
-fn button(
-    id: impl Into<SharedString>,
-    label: &'static str,
-    primary: bool,
-    enabled: bool,
-) -> Stateful<Div> {
-    let (bg, fg, border) = if primary {
-        (style::accent(), style::bg(), style::accent())
-    } else {
-        (style::panel2(), style::text(), style::edge())
-    };
+/// A request card's first line (`.appr .q`): its dot, then what the
+/// caller adds.
+fn card_heading(tone: gpui::Rgba) -> Div {
     div()
-        .id(gpui::ElementId::Name(id.into()))
-        .flex_none()
-        .h(px(26.))
-        .px(px(11.))
         .flex()
         .items_center()
-        .rounded(style::radius::R6)
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .text_color(fg)
-        .text_size(style::size::S12_5)
-        .font_weight(FontWeight::MEDIUM)
-        .when(!enabled, |b| b.opacity(0.45))
-        .when(enabled, |b| b.cursor_pointer().hover(|s| s.opacity(0.85)))
-        .child(label)
+        .gap(style::space::S10)
+        .pl(px(3.))
+        .text_size(style::size::S13_5)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::strong())
+        .child(ui::halo_dot(tone))
 }
 
-fn quiet_button(id: impl Into<SharedString>, label: &'static str, enabled: bool) -> Stateful<Div> {
+/// The tool an approval names (`.appr .q .tk`).
+fn tool_chip(tool: String) -> Div {
     div()
-        .id(gpui::ElementId::Name(id.into()))
         .flex_none()
-        .px(px(7.))
-        .py(px(3.))
-        .rounded(style::radius::R5)
-        .text_size(style::size::S11_5)
-        .text_color(style::muted())
-        .when(!enabled, |b| b.opacity(0.5))
-        .when(enabled, |b| {
-            b.cursor_pointer()
-                .hover(|s| s.bg(style::hover()).text_color(style::text()))
-        })
-        .child(label)
+        .px(style::space::S6)
+        .py(px(1.))
+        .rounded(style::radius::R4)
+        .bg(style::mix(style::wait(), 0.14, style::panel2()))
+        .font_family(style::mono())
+        .text_size(style::size::S12)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::wait())
+        .child(SharedString::from(tool))
+}
+
+fn buttons() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(style::space::S8)
 }
 
 /// What the approval asks, after the tool name, and all of the input it
 /// would allow.
-fn approval_text(tool: &str, input: &serde_json::Value) -> (String, Option<String>) {
+/// A shell command's text comes without its `$`, which the well adds.
+fn approval_text(tool: &str, input: &serde_json::Value) -> (String, Option<(bool, String)>) {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_owned);
     let json = || match input {
         serde_json::Value::Object(m) if m.is_empty() => None,
         _ => Some(serde_json::to_string_pretty(input).unwrap_or_default()),
     };
-    match tool {
-        "Bash" => (
-            "to run this command?".into(),
-            field("command").map(|c| format!("$ {c}")),
-        ),
+    let (verb, text) = match tool {
+        "Bash" => ("to run this command?".into(), field("command")),
         "Edit" => (
             "to change this file?".into(),
             match (field("file_path"), field("old_string"), field("new_string")) {
@@ -758,7 +934,8 @@ fn approval_text(tool: &str, input: &serde_json::Value) -> (String, Option<Strin
         ),
         "WebFetch" => ("to fetch this page?".into(), field("url")),
         _ => ("to run?".into(), json()),
-    }
+    };
+    (verb, text.map(|t| (tool == "Bash", t)))
 }
 
 fn prefixed(prefix: &str, text: &str) -> String {
@@ -768,30 +945,26 @@ fn prefixed(prefix: &str, text: &str) -> String {
         .join("\n")
 }
 
-fn code(text: String) -> Div {
+/// What an approval would allow, in a well (`.appr pre`); a shell
+/// command follows a faint `$`.
+fn well(shell: bool, text: String) -> Div {
     div()
-        .px(px(4.))
-        .rounded(style::radius::R4)
-        .bg(style::panel2())
-        .font_family(style::mono())
-        .text_size(style::size::S12)
-        .text_color(style::strong())
-        .child(SharedString::from(text))
-}
-
-fn well(text: String) -> Div {
-    div()
-        .px(px(10.))
-        .py(px(8.))
+        .flex()
+        .gap(style::space::S9)
+        .px(px(11.))
+        .py(style::space::S8)
         .rounded(style::radius::R6)
         .bg(style::well())
         .border_1()
         .border_color(style::border())
         .font_family(style::mono())
-        .text_size(style::size::S11_5)
-        .line_height(relative(1.55))
-        .text_color(style::soft())
-        .child(SharedString::from(text))
+        .text_size(style::size::S12)
+        .line_height(relative(style::size::LINE_HEIGHT))
+        .text_color(style::text())
+        .when(shell, |d| {
+            d.child(div().flex_none().text_color(style::faint()).child("$"))
+        })
+        .child(div().min_w_0().child(SharedString::from(text)))
 }
 
 fn hint(text: &'static str) -> Div {
