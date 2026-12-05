@@ -33,7 +33,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chasm_model::{InstanceId, LiveState, RunState, SessionId, TurnState};
 use chasm_protocol::queue::Limits;
@@ -49,6 +49,9 @@ use crate::command::{Control, Worker};
 
 /// The lock an app holds for as long as it is connected.
 pub const UI_LOCK: &str = "ui.lock";
+
+/// How long an app's hello waits for another app's lock to go.
+const UI_LOCK_WAIT: Duration = Duration::from_millis(500);
 /// Characters of a draft an index row previews.
 const DRAFT_PREVIEW: usize = 80;
 /// How long a connection may take to say `Hello`.
@@ -240,7 +243,7 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
     thread::spawn(move || writer.run_writer());
     let _ = read.set_read_timeout(Some(HELLO_TIMEOUT));
     let mut reader = BufReader::new(read);
-    let (_ui_lock, build_seq) = match hello(shared, &conn, &mut reader) {
+    let (ui_lock, build_seq) = match hello(shared, &conn, &mut reader) {
         Hello::Accepted { ui_lock, build_seq } => (ui_lock, build_seq),
         Hello::Refused {
             may_upgrade: Some(build_seq),
@@ -301,6 +304,7 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
             break;
         }
     }
+    drop(ui_lock);
     // What was queued, such as a refusal, still goes out.
     conn.close_when_drained();
     shared.publish(GlobalMsg::Closed(conn.id));
@@ -473,7 +477,18 @@ fn ui_lock(shared: &Shared) -> Option<File> {
         .open(shared.paths.data_dir.join(UI_LOCK))
         .inspect_err(|e| eprintln!("chasmd: cannot open {UI_LOCK}: {e}"))
         .ok()?;
-    file.try_lock().is_ok().then_some(file)
+    // The lock of an app that just disconnected goes once its connection
+    // is torn down, which may trail the app's reconnect.
+    let deadline = Instant::now() + UI_LOCK_WAIT;
+    loop {
+        if file.try_lock().is_ok() {
+            return Some(file);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// After a refused `Hello` from `build_seq`, waits for a

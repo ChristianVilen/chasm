@@ -690,12 +690,19 @@ fn skew_ui_lock_and_actions() {
         })
     );
 
-    // The lock goes with the connection.
+    // The lock goes with the connection, and an app reconnecting while it
+    // is still held is welcomed once it goes.
     drop(app);
-    wait_until("the UI lock to be free", || {
-        let mut next = Raw::hello(paths, ClientKind::App, PROTOCOL, ours);
-        matches!(next.recv(), Some(ServerMsg::Welcome { .. }))
+    let lock = std::fs::File::open(paths.data_dir.join(chasm_daemon::publish::UI_LOCK)).unwrap();
+    wait_until("the UI lock to be free", || lock.try_lock().is_ok());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(lock);
     });
+    let mut again = Raw::hello(paths, ClientKind::App, PROTOCOL, ours);
+    assert!(matches!(again.recv(), Some(ServerMsg::Welcome { .. })));
+    release.join().unwrap();
+    drop(again);
 
     // An upgrade from this build or a newer one stops chasmd.
     let mut newer = Raw::hello(paths, ClientKind::Ctl, PROTOCOL, ours + 1);
