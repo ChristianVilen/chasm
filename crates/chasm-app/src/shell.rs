@@ -13,6 +13,7 @@ use gpui::{
     div, prelude::*, px,
 };
 
+use crate::chat::ChatView;
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::sync::ui_state::UiState;
@@ -35,6 +36,8 @@ pub struct Shell {
     save: Option<Task<()>>,
     /// Session cwds resolved as chasmd resolves them.
     canonical: HashMap<String, PathBuf>,
+    /// The selected session's conversation.
+    chat: Option<Entity<ChatView>>,
 }
 
 impl Shell {
@@ -61,6 +64,7 @@ impl Shell {
             restored: false,
             save: None,
             canonical: HashMap::new(),
+            chat: None,
         };
         // A topic another view holds or that lingers already has its view.
         shell.index_changed(cx);
@@ -221,7 +225,7 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
-            .bg(style::panel());
+            .bg(style::bg());
         let Some(id) = self.selected else {
             return pane.items_center().justify_center().child(
                 div()
@@ -269,48 +273,10 @@ impl Shell {
                     .text_color(style::muted())
                     .child("read-only")
             }));
-        let mut facts = vec![("session", id.to_string())];
-        if let Some(a) = agent {
-            facts.push(("cwd", sidebar::tilde(&a.cwd)));
-            if let chasm_protocol::SessionStatus::Failed { message } = &a.status {
-                facts.push(("error", message.clone()));
-            }
-            if let Some(request) = &a.open_request {
-                facts.push(("request", request.clone()));
-            }
-        }
-        let body = div()
-            .flex_1()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(facts.into_iter().map(|(k, v)| {
-                div()
-                    .flex()
-                    .gap_3()
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .w(px(64.))
-                            .flex_none()
-                            .text_color(style::faint())
-                            .child(k),
-                    )
-                    .child(
-                        div()
-                            .font_family(style::MONO)
-                            .text_color(style::text2())
-                            .child(SharedString::from(v)),
-                    )
-            }))
-            .child(
-                div()
-                    .mt_4()
-                    .text_size(px(12.))
-                    .text_color(style::faint())
-                    .child("The conversation will show here."),
-            );
+        let body = match &self.chat {
+            Some(chat) => chat.clone().into_any_element(),
+            None => div().flex_1().into_any_element(),
+        };
         pane.child(header).child(body)
     }
 }
@@ -333,6 +299,9 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.chat.as_ref().map(|c| c.read(cx).session()) != self.selected {
+            self.chat = self.selected.map(|id| cx.new(|cx| ChatView::new(id, cx)));
+        }
         let this = cx.entity().downgrade();
         let sidebar = sidebar::render(&self.model, self.loaded, self.selected, move |id, _, cx| {
             let _ = this.update(cx, |this, cx| this.select(id, cx));

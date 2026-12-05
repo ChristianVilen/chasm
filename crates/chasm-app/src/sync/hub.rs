@@ -218,6 +218,14 @@ impl SyncHub {
         self.state.view(lease.handle)
     }
 
+    /// Asks for the page of a held timeline before its shown rows, unless
+    /// its start is shown, it isn't current, or a page is on its way.
+    pub fn load_older(&mut self, lease: &Lease) {
+        if let Some((sub, cursor)) = self.state.store_mut().begin_load_older(lease.handle) {
+            self.client.load_older(lease.handle, sub, cursor);
+        }
+    }
+
     /// Connects again now, clearing the cutoff after chasmd crashed
     /// repeatedly.
     pub fn retry(&mut self, cx: &mut Context<Self>) {

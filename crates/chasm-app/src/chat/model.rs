@@ -1,0 +1,771 @@
+//! The chat pane's rows, without GPUI.
+//!
+//! [`ChatModel::project`] turns the shown timeline scopes into a flat list
+//! of keyed [`Row`]s: one per item, consecutive tool calls under one run
+//! row, and an expanded subagent's transcript right below its row. [`diff`]
+//! compares two projections by key and says how to update the GPUI list:
+//! splices only for rows that came or went, and remeasures for rows that
+//! stayed but changed. A row that stays is never spliced, so the row at the
+//! top of the viewport keeps its place and offset when a page of older rows
+//! arrives above it.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::ops::Bound::{Excluded, Included};
+use std::ops::Range;
+
+use chasm_client::TimelineView;
+use chasm_model::{ItemBody, ItemId, ScopeId, TurnId};
+use chasm_protocol::{TimelinePos, TimelineRow};
+
+/// A row's identity across projections.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RowKey {
+    /// Where a scope's older items load, above its first shown row.
+    Older(ScopeId),
+    /// An item on its own row.
+    Item(ScopeId, ItemId),
+    /// Consecutive tool calls, named by the first one.
+    Run(ScopeId, ItemId),
+    /// An expanded subagent whose transcript hasn't arrived yet.
+    Pending(ScopeId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub key: RowKey,
+    /// The tool calls of a run row, oldest first.
+    pub members: Vec<ItemId>,
+    /// 0 in the main transcript, one more per enclosing subagent.
+    pub depth: u8,
+    pub gap: Gap,
+    /// Changes whenever what the row shows may change its height.
+    pub ver: u64,
+}
+
+/// Space above a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Gap {
+    None,
+    /// Between consecutive steps: tool runs, tool calls and subagents.
+    Tight,
+    Normal,
+}
+
+/// What the projection keeps between calls: which rows the user opened,
+/// and where pages of each scope met.
+#[derive(Debug, Default)]
+pub struct ChatModel {
+    open: HashSet<RowKey>,
+    /// Per scope, the lowest shown position last time and the positions
+    /// where a loaded page met the rows shown before it.
+    seams: HashMap<ScopeId, (TimelinePos, BTreeSet<TimelinePos>)>,
+}
+
+impl ChatModel {
+    pub fn is_open(&self, key: &RowKey) -> bool {
+        self.open.contains(key)
+    }
+
+    pub fn toggle(&mut self, key: RowKey) {
+        if !self.open.remove(&key) {
+            self.open.insert(key);
+        }
+    }
+
+    /// The rows of the main transcript, with the expanded subagents' rows
+    /// below their own. `views` gives a scope's view if it is subscribed.
+    pub fn project<'a>(
+        &mut self,
+        views: impl Fn(&ScopeId) -> Option<&'a TimelineView>,
+    ) -> Vec<Row> {
+        let mut out = Vec::new();
+        let mut shown = HashSet::new();
+        self.scope(&ScopeId::Main {}, 0, &views, &mut shown, &mut out);
+        let mut prev: Option<(bool, u8)> = None;
+        for (row, step) in out.iter_mut() {
+            row.gap = match prev {
+                None => Gap::None,
+                Some((true, depth)) if *step && depth == row.depth => Gap::Tight,
+                Some(_) => Gap::Normal,
+            };
+            prev = Some((*step, row.depth));
+            let mut h = DefaultHasher::new();
+            row.ver.hash(&mut h);
+            row.gap.hash(&mut h);
+            row.ver = h.finish();
+        }
+        out.into_iter().map(|(row, _)| row).collect()
+    }
+
+    /// The scopes the projection wants subscribed: those of open subagents
+    /// whose task is known.
+    pub fn open_scopes<'a>(
+        &self,
+        views: impl Fn(&ScopeId) -> Option<&'a TimelineView>,
+    ) -> Vec<ScopeId> {
+        let mut scopes = Vec::new();
+        let mut stack = vec![ScopeId::Main {}];
+        while let Some(scope) = stack.pop() {
+            let Some(view) = views(&scope) else { continue };
+            for row in view.rows.values() {
+                if let Some(child) = self.open_child(&scope, row)
+                    && !scopes.contains(&child)
+                {
+                    scopes.push(child.clone());
+                    stack.push(child);
+                }
+            }
+        }
+        scopes
+    }
+
+    fn open_child(&self, scope: &ScopeId, row: &TimelineRow) -> Option<ScopeId> {
+        let ItemBody::Subagent {
+            task: Some(task), ..
+        } = &row.item.body
+        else {
+            return None;
+        };
+        self.is_open(&RowKey::Item(scope.clone(), row.item.id.clone()))
+            .then(|| ScopeId::Agent { task: task.clone() })
+    }
+
+    /// Notes the scope's lowest shown position; a lower one than before
+    /// means a page arrived, and the old one becomes a seam.
+    fn seams(&mut self, scope: &ScopeId, low: TimelinePos) -> &BTreeSet<TimelinePos> {
+        let entry = self
+            .seams
+            .entry(scope.clone())
+            .or_insert_with(|| (low, BTreeSet::new()));
+        if low < entry.0 {
+            entry.1.insert(entry.0);
+        } else if low > entry.0 {
+            // A fresh snapshot with a shorter window.
+            entry.1.clear();
+        }
+        entry.0 = low;
+        &entry.1
+    }
+
+    fn scope<'a>(
+        &mut self,
+        scope: &ScopeId,
+        depth: u8,
+        views: &impl Fn(&ScopeId) -> Option<&'a TimelineView>,
+        shown: &mut HashSet<ScopeId>,
+        out: &mut Vec<(Row, bool)>,
+    ) {
+        // Each scope shows once, so its keys stay unique.
+        if !shown.insert(scope.clone()) {
+            return;
+        }
+        let Some(view) = views(scope) else {
+            out.push((row(RowKey::Pending(scope.clone()), depth, 0), false));
+            return;
+        };
+        if view.older.is_some() {
+            out.push((row(RowKey::Older(scope.clone()), depth, 0), false));
+        }
+        // Runs don't reach across a page seam, so a page arriving above a
+        // run never changes the run's key or members.
+        let seams = self.seams(scope, view.low()).clone();
+        let mut run: Vec<&TimelineRow> = Vec::new();
+        for item in view.rows.values() {
+            if let ItemBody::ToolCall { .. } = item.item.body {
+                let joins = run.last().is_some_and(|last| {
+                    same_turn(&last.item.turn, &item.item.turn)
+                        && seams
+                            .range((Excluded(last.pos), Included(item.pos)))
+                            .next()
+                            .is_none()
+                });
+                if !joins {
+                    self.flush_run(scope, depth, &mut run, out);
+                }
+                run.push(item);
+                continue;
+            }
+            self.flush_run(scope, depth, &mut run, out);
+            let key = RowKey::Item(scope.clone(), item.item.id.clone());
+            let open = self.is_open(&key);
+            let step = matches!(item.item.body, ItemBody::Subagent { .. });
+            out.push((row(key, depth, rev_ver(item, open)), step));
+            if let Some(child) = self.open_child(scope, item) {
+                self.scope(&child, depth + 1, views, shown, out);
+            }
+        }
+        self.flush_run(scope, depth, &mut run, out);
+    }
+
+    fn flush_run(
+        &self,
+        scope: &ScopeId,
+        depth: u8,
+        run: &mut Vec<&TimelineRow>,
+        out: &mut Vec<(Row, bool)>,
+    ) {
+        let Some(first) = run.first() else { return };
+        let key = RowKey::Run(scope.clone(), first.item.id.clone());
+        let open = self.is_open(&key);
+        let mut h = DefaultHasher::new();
+        open.hash(&mut h);
+        for member in run.iter() {
+            member.rev.hash(&mut h);
+            member.item.id.hash(&mut h);
+        }
+        let mut header = row(key, depth, h.finish());
+        header.members = run.iter().map(|m| m.item.id.clone()).collect();
+        out.push((header, true));
+        // A lone call shows its own output; a longer run lists its calls.
+        if open && run.len() > 1 {
+            for member in run.iter() {
+                let key = RowKey::Item(scope.clone(), member.item.id.clone());
+                let open = self.is_open(&key);
+                out.push((row(key, depth, rev_ver(member, open)), true));
+            }
+        }
+        run.clear();
+    }
+}
+
+fn same_turn(a: &Option<TurnId>, b: &Option<TurnId>) -> bool {
+    a == b
+}
+
+fn row(key: RowKey, depth: u8, ver: u64) -> Row {
+    Row {
+        key,
+        members: Vec::new(),
+        depth,
+        gap: Gap::None,
+        ver,
+    }
+}
+
+fn rev_ver(row: &TimelineRow, open: bool) -> u64 {
+    let mut h = DefaultHasher::new();
+    row.rev.hash(&mut h);
+    open.hash(&mut h);
+    h.finish()
+}
+
+/// How to turn a list of `old` rows into `new` ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Patch {
+    /// In `old`'s indexes, highest first, so each applies as is.
+    pub splices: Vec<Splice>,
+    /// Rows that stayed but changed, in `new`'s indexes; apply after the
+    /// splices.
+    pub remeasure: Vec<Range<usize>>,
+}
+
+/// `old` rows replaced by `count` new ones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Splice {
+    pub old: Range<usize>,
+    pub count: usize,
+}
+
+/// Matches rows by key, in order: every row in both lists stays, and only
+/// the gaps between them are spliced.
+pub fn diff(old: &[Row], new: &[Row]) -> Patch {
+    let index: HashMap<&RowKey, usize> = old.iter().enumerate().map(|(i, r)| (&r.key, i)).collect();
+    let mut patch = Patch::default();
+    // The next unmatched row of each list.
+    let (mut o, mut n) = (0, 0);
+    for (ni, row) in new.iter().enumerate() {
+        let Some(&oi) = index.get(&row.key) else {
+            continue;
+        };
+        if oi < o {
+            // Out of order: it was already spliced out, so it is new here.
+            continue;
+        }
+        if oi > o || ni > n {
+            patch.splices.push(Splice {
+                old: o..oi,
+                count: ni - n,
+            });
+        }
+        if old[oi].ver != row.ver {
+            match patch.remeasure.last_mut() {
+                Some(r) if r.end == ni => r.end += 1,
+                _ => patch.remeasure.push(ni..ni + 1),
+            }
+        }
+        o = oi + 1;
+        n = ni + 1;
+    }
+    if o < old.len() || n < new.len() {
+        patch.splices.push(Splice {
+            old: o..old.len(),
+            count: new.len() - n,
+        });
+    }
+    patch.splices.reverse();
+    patch
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_client::{Event, Store, TopicHandle, View};
+    use chasm_model::{Item, ItemStatus, TaskId, ToolKind};
+    use chasm_protocol::{
+        ItemRev, Op, PageCursor, Row as WireRow, ServerMsg, SubId, Topic, TopicSnapshot,
+    };
+    use gpui::{ListAlignment, ListOffset, ListState, px};
+
+    use super::*;
+
+    const H: TopicHandle = TopicHandle(1);
+
+    fn session() -> chasm_model::SessionId {
+        "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()
+    }
+
+    fn item(pos: u64, body: ItemBody) -> TimelineRow {
+        TimelineRow {
+            pos: TimelinePos(pos),
+            rev: ItemRev { epoch: 1, n: 1 },
+            item: Item {
+                id: ItemId::user(&format!("i{pos}")),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: None,
+                status: ItemStatus::Complete,
+                at_ms: 0,
+                body,
+            },
+        }
+    }
+
+    fn text(pos: u64) -> TimelineRow {
+        item(
+            pos,
+            ItemBody::AssistantText {
+                text: format!("text {pos}"),
+            },
+        )
+    }
+
+    fn tool(pos: u64) -> TimelineRow {
+        item(
+            pos,
+            ItemBody::ToolCall {
+                tool: ToolKind::Bash,
+                name: "Bash".into(),
+                input: serde_json::json!({"command": "ls"}),
+                result: None,
+            },
+        )
+    }
+
+    /// A store tracking a main-scope timeline, fed by `msgs` in turn.
+    struct Feed {
+        store: Store,
+        seq: u64,
+    }
+
+    impl Feed {
+        fn new(rows: Vec<TimelineRow>, len: u64, older: Option<u64>) -> Self {
+            let mut store = Store::new();
+            store.track(
+                H,
+                Topic::Timeline {
+                    session: session(),
+                    scope: ScopeId::Main {},
+                    tail: 100,
+                },
+            );
+            let mut feed = Self { store, seq: 0 };
+            feed.store
+                .apply(&Event::Resubscribed {
+                    handle: H,
+                    sub: SubId(1),
+                })
+                .unwrap();
+            feed.send(ServerMsg::Snapshot {
+                sub: SubId(1),
+                seq: 0,
+                body: TopicSnapshot::Timeline {
+                    rows,
+                    len,
+                    older: older.map(cursor),
+                },
+            });
+            feed
+        }
+
+        fn send(&mut self, mut msg: ServerMsg) {
+            match &mut msg {
+                ServerMsg::Snapshot { seq, .. }
+                | ServerMsg::Delta { seq, .. }
+                | ServerMsg::PageAdded { seq, .. } => *seq = self.seq,
+                _ => {}
+            }
+            self.seq += 1;
+            self.store.apply(&Event::Topic { handle: H, msg }).unwrap();
+        }
+
+        fn delta(&mut self, ops: Vec<Op>) {
+            self.send(ServerMsg::Delta {
+                sub: SubId(1),
+                seq: 0,
+                ops,
+            });
+        }
+
+        fn page(&mut self, rows: Vec<TimelineRow>, older: Option<u64>) {
+            self.send(ServerMsg::PageAdded {
+                sub: SubId(1),
+                seq: 0,
+                rows,
+                older: older.map(cursor),
+            });
+        }
+
+        fn view(&self) -> &TimelineView {
+            match &self.store.get(H).unwrap().view {
+                View::Timeline(v) => v,
+                v => panic!("{v:?}"),
+            }
+        }
+
+        fn project(&self, model: &mut ChatModel) -> Vec<Row> {
+            let view = self.view();
+            model.project(|scope| (*scope == ScopeId::Main {}).then_some(view))
+        }
+    }
+
+    fn cursor(before: u64) -> PageCursor {
+        PageCursor {
+            epoch: 1,
+            before: TimelinePos(before),
+        }
+    }
+
+    fn upsert(row: TimelineRow) -> Op {
+        Op::Upsert(Box::new(WireRow::Item(row)))
+    }
+
+    fn keys(rows: &[Row]) -> Vec<RowKey> {
+        rows.iter().map(|r| r.key.clone()).collect()
+    }
+
+    /// Applies `patch` to `old`'s keys the way the list applies it, filling
+    /// spliced-in slots from `new`.
+    fn replay(old: &[Row], new: &[Row], patch: &Patch) -> Vec<Option<RowKey>> {
+        let mut keys: Vec<Option<RowKey>> = old.iter().map(|r| Some(r.key.clone())).collect();
+        for s in &patch.splices {
+            keys.splice(s.old.clone(), std::iter::repeat_n(None, s.count));
+        }
+        assert_eq!(keys.len(), new.len());
+        for (slot, row) in keys.iter_mut().zip(new) {
+            match slot {
+                Some(k) => assert_eq!(k, &row.key, "a kept row moved"),
+                None => *slot = Some(row.key.clone()),
+            }
+        }
+        keys
+    }
+
+    fn list_with(rows: &[Row]) -> ListState {
+        ListState::new(rows.len(), ListAlignment::Bottom, px(600.))
+    }
+
+    fn apply(list: &ListState, patch: &Patch) {
+        for s in &patch.splices {
+            list.splice(s.old.clone(), s.count);
+        }
+        for r in &patch.remeasure {
+            list.remeasure_items(r.clone());
+        }
+    }
+
+    #[test]
+    fn a_page_and_a_stream_in_one_batch_keep_the_top_row() {
+        let mut model = ChatModel::default();
+        let rows: Vec<_> = (10..20).map(text).collect();
+        let mut streaming = text(20);
+        streaming.item.status = ItemStatus::Streaming;
+        let mut all = rows.clone();
+        all.push(streaming.clone());
+        let mut feed = Feed::new(all, 30, Some(10));
+        let old = feed.project(&mut model);
+        assert_eq!(old[0].key, RowKey::Older(ScopeId::Main {}));
+
+        // The reader is 17 px into the item at position 13.
+        let list = list_with(&old);
+        let top = old
+            .iter()
+            .position(|r| r.key == RowKey::Item(ScopeId::Main {}, ItemId::user("i13")))
+            .unwrap();
+        list.scroll_to(ListOffset {
+            item_ix: top,
+            offset_in_item: px(17.),
+        });
+
+        // One batch: a page arrives, the streaming item grows, a new item.
+        feed.page((2..10).map(text).collect(), Some(2));
+        feed.delta(vec![
+            Op::Append {
+                id: streaming.item.id.clone(),
+                rev: ItemRev { epoch: 1, n: 2 },
+                base_len: "text 20".len() as u32,
+                text: " more".into(),
+            },
+            upsert(text(21)),
+            Op::Len { len: 31 },
+        ]);
+        let new = feed.project(&mut model);
+        let patch = diff(&old, &new);
+        replay(&old, &new, &patch);
+        // No splice touches the top row.
+        for s in &patch.splices {
+            assert!(!s.old.contains(&top), "{s:?}");
+        }
+        apply(&list, &patch);
+        assert_eq!(list.item_count(), new.len());
+        let after = list.logical_scroll_top();
+        assert_eq!(new[after.item_ix].key, old[top].key);
+        assert_eq!(after.offset_in_item, px(17.));
+        // The streaming row is remeasured, not replaced.
+        let streaming_ix = new
+            .iter()
+            .position(|r| r.key == RowKey::Item(ScopeId::Main {}, streaming.item.id.clone()))
+            .unwrap();
+        assert!(patch.remeasure.iter().any(|r| r.contains(&streaming_ix)));
+    }
+
+    #[test]
+    fn the_last_page_removes_the_older_row_separately() {
+        let mut model = ChatModel::default();
+        let mut feed = Feed::new((5..8).map(text).collect(), 8, Some(5));
+        let old = feed.project(&mut model);
+        feed.page((0..5).map(text).collect(), None);
+        let new = feed.project(&mut model);
+        assert!(!keys(&new).contains(&RowKey::Older(ScopeId::Main {})));
+        let patch = diff(&old, &new);
+        assert_eq!(
+            patch.splices,
+            vec![Splice {
+                old: 0..1,
+                count: 5
+            }],
+            "the older row gives way to the page, the rest stays"
+        );
+        replay(&old, &new, &patch);
+    }
+
+    #[test]
+    fn a_growing_row_is_remeasured_in_place() {
+        let mut model = ChatModel::default();
+        let mut streaming = text(1);
+        streaming.item.status = ItemStatus::Streaming;
+        let mut feed = Feed::new(vec![text(0), streaming.clone()], 2, None);
+        let old = feed.project(&mut model);
+        feed.delta(vec![Op::Append {
+            id: streaming.item.id.clone(),
+            rev: ItemRev { epoch: 1, n: 2 },
+            base_len: "text 1".len() as u32,
+            text: "!".into(),
+        }]);
+        let new = feed.project(&mut model);
+        assert_eq!(
+            diff(&old, &new),
+            Patch {
+                splices: vec![],
+                remeasure: std::iter::once(1..2).collect::<Vec<_>>()
+            }
+        );
+    }
+
+    #[test]
+    fn consecutive_tool_calls_share_a_run_row() {
+        let mut model = ChatModel::default();
+        let mut feed = Feed::new(vec![text(0), tool(1), tool(2), text(3)], 4, None);
+        let rows = feed.project(&mut model);
+        let run = RowKey::Run(ScopeId::Main {}, ItemId::user("i1"));
+        assert_eq!(
+            keys(&rows),
+            vec![
+                RowKey::Item(ScopeId::Main {}, ItemId::user("i0")),
+                run.clone(),
+                RowKey::Item(ScopeId::Main {}, ItemId::user("i3")),
+            ]
+        );
+        assert_eq!(rows[1].members.len(), 2);
+
+        // Opening the run lists its calls below the same header row.
+        model.toggle(run.clone());
+        let open = feed.project(&mut model);
+        let patch = diff(&rows, &open);
+        assert_eq!(
+            patch.splices,
+            vec![Splice {
+                old: 2..2,
+                count: 2
+            }]
+        );
+        assert_eq!(patch.remeasure, std::iter::once(1..2).collect::<Vec<_>>());
+        assert_eq!(open[2].gap, Gap::Tight);
+
+        // A call joining the run at the tail keeps its key.
+        feed.delta(vec![upsert(tool(4)), Op::Len { len: 5 }]);
+        let grown = feed.project(&mut model);
+        assert_eq!(grown[1].key, run);
+        let patch = diff(&open, &grown);
+        replay(&open, &grown, &patch);
+    }
+
+    #[test]
+    fn a_page_never_extends_a_shown_run() {
+        let mut model = ChatModel::default();
+        let mut feed = Feed::new(vec![tool(5), tool(6)], 7, Some(5));
+        let old = feed.project(&mut model);
+        let run = RowKey::Run(ScopeId::Main {}, ItemId::user("i5"));
+        assert_eq!(old[1].key, run);
+        let list = list_with(&old);
+        list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(4.),
+        });
+
+        // The page ends in a tool call of the same turn: a run of its own.
+        feed.page(vec![text(2), tool(3), tool(4)], Some(2));
+        let new = feed.project(&mut model);
+        assert_eq!(
+            keys(&new),
+            vec![
+                RowKey::Older(ScopeId::Main {}),
+                RowKey::Item(ScopeId::Main {}, ItemId::user("i2")),
+                RowKey::Run(ScopeId::Main {}, ItemId::user("i3")),
+                run.clone(),
+            ]
+        );
+        let patch = diff(&old, &new);
+        // The shown run only moves closer to the run above it.
+        assert_eq!(
+            patch.splices,
+            vec![Splice {
+                old: 1..1,
+                count: 2
+            }]
+        );
+        assert_eq!(new[3].gap, Gap::Tight);
+        apply(&list, &patch);
+        assert_eq!(
+            list.logical_scroll_top(),
+            ListOffset {
+                item_ix: 3,
+                offset_in_item: px(4.)
+            }
+        );
+    }
+
+    #[test]
+    fn an_open_subagent_shows_its_scope_below_it() {
+        let task = TaskId("t1".into());
+        let scope = ScopeId::Agent { task: task.clone() };
+        let mut model = ChatModel::default();
+        let sub = item(
+            1,
+            ItemBody::Subagent {
+                task: Some(task.clone()),
+                description: "look around".into(),
+                prompt: "p".into(),
+                result: None,
+            },
+        );
+        let feed = Feed::new(vec![text(0), sub.clone(), text(2)], 3, None);
+        let sub_key = RowKey::Item(ScopeId::Main {}, sub.item.id.clone());
+        let main = feed.view();
+        let closed = model.project(|s| (*s == ScopeId::Main {}).then_some(main));
+        assert_eq!(closed.len(), 3);
+        assert!(
+            model
+                .open_scopes(|s| (*s == ScopeId::Main {}).then_some(main))
+                .is_empty()
+        );
+
+        model.toggle(sub_key.clone());
+        assert_eq!(
+            model.open_scopes(|s| (*s == ScopeId::Main {}).then_some(main)),
+            vec![scope.clone()]
+        );
+        // Until the scope's view arrives, a pending row stands in.
+        let pending = model.project(|s| (*s == ScopeId::Main {}).then_some(main));
+        assert_eq!(pending[2].key, RowKey::Pending(scope.clone()));
+        assert_eq!(pending[2].depth, 1);
+
+        let mut child = TimelineView::default();
+        let mut inner = text(0);
+        inner.item.scope = scope.clone();
+        child.rows.insert(inner.pos, inner.clone());
+        child.len = 1;
+        let shown = model.project(|s| match s {
+            ScopeId::Main {} => Some(main),
+            s if *s == scope => Some(&child),
+            _ => None,
+        });
+        assert_eq!(
+            shown[2].key,
+            RowKey::Item(scope.clone(), inner.item.id.clone())
+        );
+        let patch = diff(&pending, &shown);
+        assert_eq!(
+            patch.splices,
+            vec![Splice {
+                old: 2..3,
+                count: 1
+            }]
+        );
+    }
+
+    #[test]
+    fn diff_handles_removals_and_replacements() {
+        let rows = |ks: &[u64]| -> Vec<Row> {
+            ks.iter()
+                .map(|k| {
+                    row(
+                        RowKey::Item(ScopeId::Main {}, ItemId::user(&k.to_string())),
+                        0,
+                        *k,
+                    )
+                })
+                .collect()
+        };
+        let old = rows(&[1, 2, 3, 4, 5]);
+        let new = rows(&[0, 2, 4, 6]);
+        let patch = diff(&old, &new);
+        assert_eq!(
+            patch.splices,
+            vec![
+                Splice {
+                    old: 4..5,
+                    count: 1
+                },
+                Splice {
+                    old: 2..3,
+                    count: 0
+                },
+                Splice {
+                    old: 0..1,
+                    count: 1
+                },
+            ]
+        );
+        replay(&old, &new, &patch);
+        assert_eq!(diff(&new, &new), Patch::default());
+        let patch = diff(&[], &new);
+        assert_eq!(
+            patch.splices,
+            vec![Splice {
+                old: 0..0,
+                count: 4
+            }]
+        );
+    }
+}

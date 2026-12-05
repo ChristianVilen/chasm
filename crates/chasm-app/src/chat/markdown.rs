@@ -1,0 +1,364 @@
+//! Parsed markdown of the chat's items, cached by block so a streaming
+//! message reparses only its last block, without GPUI.
+//!
+//! An item's text is cut into top-level chunks at blank lines where a new
+//! block surely starts (see [`chunks`]); each chunk parses on its own and is
+//! kept under the item, its index and a hash of its source. Text that a cut
+//! could change the meaning of, such as link reference definitions or HTML
+//! blocks that may span blank lines, parses whole.
+
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::rc::Rc;
+
+use chasm_model::ItemId;
+use markup::{Block, Document};
+
+/// Items kept before the least recently used are dropped.
+const CAPACITY: usize = 400;
+
+#[derive(Default)]
+pub struct MarkdownCache {
+    items: HashMap<ItemId, Entry>,
+    clock: u64,
+    /// Chunks parsed, for tests.
+    parses: usize,
+}
+
+struct Entry {
+    /// The text the entry was built from, to skip the work when it repeats.
+    source_hash: u64,
+    streaming: bool,
+    chunks: Vec<Chunk>,
+    parsed: Parsed,
+    used: u64,
+}
+
+struct Chunk {
+    hash: u64,
+    blocks: Vec<Block>,
+}
+
+/// An item's markdown, as two documents: the settled blocks, and while it
+/// streams, the last block, which may still change.
+#[derive(Clone, Default)]
+pub struct Parsed {
+    pub settled: Rc<Document>,
+    pub tail: Option<Rc<Document>>,
+}
+
+impl MarkdownCache {
+    /// `text` of item `id` parsed. While `streaming`, its last chunk is
+    /// [`Parsed::tail`].
+    pub fn get(&mut self, id: &ItemId, text: &str, streaming: bool) -> Parsed {
+        self.clock += 1;
+        let source_hash = hash(text);
+        if let Some(entry) = self.items.get_mut(id)
+            && entry.source_hash == source_hash
+            && entry.streaming == streaming
+        {
+            entry.used = self.clock;
+            return entry.parsed.clone();
+        }
+        let old = self.items.remove(id);
+        let ranges = chunks(text);
+        let settled_len = if streaming {
+            ranges.len().saturating_sub(1)
+        } else {
+            ranges.len()
+        };
+        let (old_chunks, old_settled) = match old {
+            Some(e) => {
+                let settled_len = e.chunks.len() - usize::from(e.parsed.tail.is_some());
+                (e.chunks, Some((settled_len, e.parsed.settled)))
+            }
+            None => (Vec::new(), None),
+        };
+        let mut old_chunks = old_chunks.into_iter();
+        let mut chunks = Vec::with_capacity(ranges.len());
+        // The settled chunks are the old ones, so their document is too.
+        let mut same_settled = old_settled.as_ref().is_some_and(|(n, _)| *n == settled_len);
+        for (i, range) in ranges.into_iter().enumerate() {
+            let source = &text[range];
+            let h = hash(source);
+            let blocks = match old_chunks.next() {
+                Some(chunk) if chunk.hash == h => chunk.blocks,
+                _ => {
+                    same_settled &= i >= settled_len;
+                    self.parses += 1;
+                    markup::github::parse(source).blocks
+                }
+            };
+            chunks.push(Chunk { hash: h, blocks });
+        }
+        let settled = match old_settled {
+            Some((_, doc)) if same_settled => doc,
+            _ => Rc::new(Document {
+                blocks: chunks[..settled_len]
+                    .iter()
+                    .flat_map(|c| c.blocks.iter().cloned())
+                    .collect(),
+            }),
+        };
+        let tail = chunks[settled_len..].first().map(|c| {
+            Rc::new(Document {
+                blocks: c.blocks.clone(),
+            })
+        });
+        let parsed = Parsed { settled, tail };
+        self.items.insert(
+            id.clone(),
+            Entry {
+                source_hash,
+                streaming,
+                chunks,
+                parsed: parsed.clone(),
+                used: self.clock,
+            },
+        );
+        if self.items.len() > CAPACITY {
+            self.evict();
+        }
+        parsed
+    }
+
+    fn evict(&mut self) {
+        let mut used: Vec<u64> = self.items.values().map(|e| e.used).collect();
+        used.sort_unstable();
+        let cutoff = used[self.items.len() - CAPACITY * 3 / 4];
+        self.items.retain(|_, e| e.used >= cutoff);
+    }
+}
+
+fn hash(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// Cuts markdown into top-level chunks that parse alone as they do in the
+/// whole text: at a blank line outside a code fence that is followed by a
+/// line starting a new block. A cut never goes inside a list, an indented
+/// block or a fence. Text that may hold a link reference definition, or an
+/// HTML block that may hold blank lines, is one chunk.
+pub fn chunks(text: &str) -> Vec<Range<usize>> {
+    let whole = || std::iter::once(0..text.len()).collect();
+    let mut cuts = vec![0];
+    let mut fence: Option<(u8, usize)> = None;
+    let mut blank_before = false;
+    // The last non-blank line was in a list or indented, or continued one.
+    let mut in_list = false;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let content = line.trim_end_matches(['\n', '\r']);
+        let indent = columns(content);
+        let trimmed = content.trim_start();
+        if let Some((ch, len)) = fence {
+            if indent < 4 && closes_fence(trimmed, ch, len) {
+                fence = None;
+            }
+            blank_before = false;
+            continue;
+        }
+        if trimmed.is_empty() {
+            blank_before = true;
+            continue;
+        }
+        if whole_text_line(content, indent) {
+            return whole();
+        }
+        let list_line = indent >= 4 || is_list_marker(trimmed);
+        if blank_before && start > 0 && indent == 0 && !(in_list && list_line) {
+            cuts.push(start);
+        }
+        // A line right after a list's may be a lazy continuation of it.
+        in_list = list_line || (in_list && (indent > 0 || !blank_before));
+        blank_before = false;
+        if indent < 4 {
+            fence = opens_fence(trimmed);
+        }
+    }
+    let mut ranges: Vec<Range<usize>> = cuts.windows(2).map(|w| w[0]..w[1]).collect();
+    ranges.push(*cuts.last().unwrap()..text.len());
+    ranges
+}
+
+/// A line outside a fence that makes the whole text one chunk.
+fn whole_text_line(line: &str, indent: usize) -> bool {
+    // A link reference definition, possibly inside a container or with a
+    // label over several lines, can change any block before it.
+    if line.contains("]:") {
+        return true;
+    }
+    if indent > 3 {
+        return false;
+    }
+    let t = line.trim_start();
+    let lower = t.get(..8).unwrap_or(t).to_ascii_lowercase();
+    // These HTML blocks end only at their closing marker.
+    ["<!", "<pre", "<script", "<style", "<textare", "<?"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+}
+
+/// The columns of a line's leading whitespace, tabs to the next stop of 4.
+fn columns(line: &str) -> usize {
+    let mut cols = 0;
+    for b in line.bytes() {
+        match b {
+            b' ' => cols += 1,
+            b'\t' => cols += 4 - cols % 4,
+            _ => break,
+        }
+    }
+    cols
+}
+
+fn opens_fence(line: &str) -> Option<(u8, usize)> {
+    let ch = *line.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let len = line.bytes().take_while(|&b| b == ch).count();
+    // A backtick fence's info string has no backticks.
+    let code_span = ch == b'`' && line[len..].contains('`');
+    (len >= 3 && !code_span).then_some((ch, len))
+}
+
+fn closes_fence(line: &str, ch: u8, len: usize) -> bool {
+    let run = line.bytes().take_while(|&b| b == ch).count();
+    run >= len && line[run..].trim().is_empty()
+}
+
+fn is_list_marker(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    match bytes.first() {
+        Some(b'-' | b'*' | b'+') => bytes.get(1).is_none_or(|b| *b == b' ' || *b == b'\t'),
+        Some(b'0'..=b'9') => {
+            let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+            matches!(bytes.get(digits), Some(b'.' | b')'))
+                && bytes
+                    .get(digits + 1)
+                    .is_none_or(|b| *b == b' ' || *b == b'\t')
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(text: &str) -> Vec<&str> {
+        chunks(text).into_iter().map(|r| &text[r]).collect()
+    }
+
+    #[test]
+    fn cuts_between_top_level_blocks_only() {
+        assert_eq!(
+            parts(
+                "# Title\n\nOne\ntwo\n\n```rust\nlet a;\n\nlet b;\n```\n\n- a\n\n- b\n\n  more\n\nEnd"
+            ),
+            vec![
+                "# Title\n\n",
+                "One\ntwo\n\n",
+                "```rust\nlet a;\n\nlet b;\n```\n\n",
+                "- a\n\n- b\n\n  more\n\n",
+                "End"
+            ]
+        );
+        assert_eq!(parts("1. a\n\n2. b"), vec!["1. a\n\n2. b"]);
+        // An indented line may continue the block above; it never starts a chunk.
+        assert_eq!(
+            parts("Para\n\n    code\n\nEnd"),
+            vec!["Para\n\n    code\n\n", "End"]
+        );
+        assert_eq!(
+            parts("See [x].\n\n[x]: /url"),
+            vec!["See [x].\n\n[x]: /url"]
+        );
+        assert_eq!(parts("<!--\n\n-->\n\nText"), vec!["<!--\n\n-->\n\nText"]);
+        // A definition is noticed inside a fence only as code.
+        assert_eq!(
+            parts("```\n[x]: y\n```\n\nEnd"),
+            vec!["```\n[x]: y\n```\n\n", "End"]
+        );
+        // An inline code span opens no fence.
+        assert_eq!(parts("```a``` b\n\nEnd"), vec!["```a``` b\n\n", "End"]);
+        assert_eq!(parts(""), vec![""]);
+    }
+
+    #[test]
+    fn chunks_parse_like_the_whole_text() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/markdown-kitchen-sink.md"
+        ))
+        .unwrap();
+        let mut cache = MarkdownCache::default();
+        assert!(chunks(&text).len() > 10);
+        let parsed = cache.get(&ItemId::user("k"), &text, false);
+        assert_eq!(*parsed.settled, markup::github::parse(&text));
+    }
+
+    #[test]
+    fn cut_texts_parse_like_the_whole_text() {
+        let cases = [
+            "- first\ncontinued\n\n- second",
+            "See [x].\n\n> [x]: /url",
+            "See [x].\n\n- [x]: /url",
+            "See [foo\nbar].\n\n[foo\nbar]: /url",
+            "Para\n\n\tcode\n\n\tmore\n\nEnd",
+            "```a``` b\n\n```\nx\n\ny\n```\n\nEnd",
+            "<!DOCTYPE html>\n\nText",
+            "1. a\nlazy\n\n   more\n\nEnd",
+        ];
+        for text in cases {
+            let mut cache = MarkdownCache::default();
+            let parsed = cache.get(&ItemId::user("case"), text, false);
+            assert_eq!(*parsed.settled, markup::github::parse(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_streamed_definition_resolves_earlier_links() {
+        let mut cache = MarkdownCache::default();
+        let id = ItemId::user("d");
+        let mut text = String::from("See [x].\n\nMore");
+        cache.get(&id, &text, true);
+        text.push_str("\n\n[x]: /url");
+        let done = cache.get(&id, &text, false);
+        assert_eq!(*done.settled, markup::github::parse(&text));
+    }
+
+    #[test]
+    fn streaming_reparses_only_the_last_block() {
+        let mut cache = MarkdownCache::default();
+        let id = ItemId::user("s");
+        let mut text = String::from("# Plan\n\nFirst paragraph.\n\nSecond");
+        let p = cache.get(&id, &text, true);
+        assert_eq!(cache.parses, 3);
+        assert_eq!(p.settled.blocks.len(), 2);
+        assert!(p.tail.is_some());
+
+        text.push_str(" grows");
+        let grown = cache.get(&id, &text, true);
+        assert_eq!(cache.parses, 4, "only the tail parsed again");
+        assert!(
+            Rc::ptr_eq(&p.settled, &grown.settled),
+            "settled blocks shared"
+        );
+
+        // The same text again is free; finishing settles the tail.
+        cache.get(&id, &text, true);
+        assert_eq!(cache.parses, 4);
+        let done = cache.get(&id, &text, false);
+        assert_eq!(cache.parses, 4);
+        assert!(done.tail.is_none());
+        assert_eq!(*done.settled, markup::github::parse(&text));
+    }
+}

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Runs chasm-app on a throwaway channel against a fixture repository: a
-# project with three worktrees and a scripted fake claude in each, one
-# idle, one working and one waiting for an approval. Closing the app (or
+# project with five worktrees and a scripted fake claude in each: one idle
+# after a long conversation, one streaming a reply, one waiting for an
+# approval, one with a command running in the background and one whose
+# claude was killed mid-turn. Closing the app (or
 # Ctrl-C) stops the agents and chasmd and removes the channel and fixture.
 set -euo pipefail
 
@@ -30,6 +32,8 @@ cleanup() {
   # The agents first: chasmd leaves running shims behind on stop.
   for record in "$fake"/record-*; do
     [[ -e "$record" ]] || continue
+    # One that killed itself is gone, and its pid may be another's now.
+    grep -qx '### kill' "$fake/script-${record##*record-}" 2>/dev/null && continue
     pid="$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$record")"
     [[ -n "$pid" ]] && kill "$pid" 2>/dev/null
   done
@@ -59,6 +63,8 @@ git -C "$repo" -c user.name=demo -c user.email=demo@example.invalid \
   commit -q -m "initial commit"
 git -C "$repo" worktree add -q -b feature/login "$tmp/acme-login"
 git -C "$repo" worktree add -q -b fix/sidebar "$tmp/acme-sidebar"
+git -C "$repo" worktree add -q -b chore/jobs "$tmp/acme-jobs"
+git -C "$repo" worktree add -q -b fix/flaky "$tmp/acme-flaky"
 
 # fake-claude's scripts, one per process in start order. chasmd hands the
 # agent a filtered environment, so a wrapper sets FAKE_CLAUDE_DIR. Each
@@ -70,27 +76,100 @@ turn_start() {
   printf '{"type":"system","subtype":"init","cwd":"%s","session_id":"%s","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}\n' "$1" "$sid"
   printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"%s","parent_tool_use_id":null,"uuid":"c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2","isReplay":true}\n' "$2" "$sid"
 }
+# An assistant message with content blocks $1 (JSON), in the subagent
+# scope of tool call $2 if given.
+assistant() {
+  local parent=null
+  [[ -n "${2:-}" ]] && parent="\"$2\""
+  n=$((n + 1))
+  printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_%s","type":"message","role":"assistant","content":[%s]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"msg_%s-u"}\n' "$n" "$1" "$parent" "$sid" "$n"
+}
+# A tool call: $1 name, $2 input (JSON), $3 output (JSON string body),
+# $4 true for an error, $5 the subagent's tool call.
+tool() {
+  n=$((n + 1))
+  local id="toolu_$n" parent=null
+  [[ -n "${5:-}" ]] && parent="\"$5\""
+  assistant "{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"$1\",\"input\":$2}" "${5:-}"
+  printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"%s","is_error":%s}]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"r%s"}\n' "$id" "$3" "${4:-false}" "$parent" "$sid" "$n"
+}
+turn_end() {
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"","terminal_reason":"completed","stop_reason":"end_turn","num_turns":1,"session_id":"%s"}\n' "$sid"
+}
+# A turn claude reports a prompt for, as it does for one sent by another
+# client.
+replayed_turn() {
+  printf '{"type":"system","subtype":"init","cwd":"%s","session_id":"%s","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"init-%s"}\n' "$1" "$sid" "$n"
+  printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"%s","parent_tool_use_id":null,"uuid":"0000%04d-0000-4000-8000-000000000000","isReplay":true}\n' "$2" "$sid" "$n"
+}
+n=0
 main_prompt='say hello'
 login_prompt='add a login form'
 sidebar_prompt='list the files'
 
-# Idle: one turn done, waiting for the next prompt.
+# Idle after a long conversation: more items than the app shows at first,
+# with tool runs, thinking, a compaction, a subagent and a todo list.
 sid='3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915'
 {
   printf '>>> %s\n' "$(user "$main_prompt")"
   turn_start "$repo" "$main_prompt"
-  printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_i1","type":"message","role":"assistant","content":[{"type":"text","text":"Hello!"}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_i1-u"}\n' "$sid"
-  printf '{"type":"result","subtype":"success","is_error":false,"result":"Hello!","terminal_reason":"completed","stop_reason":"end_turn","num_turns":1,"session_id":"%s"}\n' "$sid"
+  assistant '{"type":"text","text":"Hello! What should we work on?"}'
+  turn_end
+  for i in $(seq 1 18); do
+    replayed_turn "$repo" "Step $i: tidy up module $i and run the tests"
+    assistant "{\"type\":\"thinking\",\"thinking\":\"Module $i first. I should read it, look for callers, then run the tests before and after the change.\"}"
+    assistant "{\"type\":\"text\",\"text\":\"Looking at **module $i** before changing it.\"}"
+    tool Read "{\"file_path\":\"src/module_$i.rs\"}" 'pub fn run() {\n    todo!()\n}'
+    tool Grep "{\"pattern\":\"module_$i::run\"}" "src/main.rs:12: module_$i::run();"
+    if ((i % 4 == 0)); then
+      tool Bash '{"command":"cargo test"}' 'running 3 tests\ntest a ... ok\ntest b ... FAILED\ntest c ... ok\n\nfailures:\n    b: assertion failed\n\ntest result: FAILED. 2 passed; 1 failed' true
+    else
+      tool Bash '{"command":"cargo test"}' 'running 3 tests\ntest a ... ok\ntest b ... ok\ntest c ... ok\n\ntest result: ok. 3 passed; 0 failed'
+    fi
+    tool Edit "{\"file_path\":\"src/module_$i.rs\",\"old_string\":\"    todo!()\",\"new_string\":\"    println!(\\\"module $i\\\");\"}" 'The file was updated.'
+    assistant "{\"type\":\"text\",\"text\":\"## Module $i\\n\\nDone. The change:\\n\\n- replaced the \`todo!()\` with a print\\n- kept the signature\\n\\n\`\`\`rust\\npub fn run() {\\n    println!(\\\"module $i\\\");\\n}\\n\`\`\`\\n\\nThe tests pass.\"}"
+    turn_end
+    if ((i == 6)); then
+      printf '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":187412,"post_tokens":39120},"session_id":"%s","uuid":"cb1"}\n' "$sid"
+    fi
+    if ((i == 15)); then
+      printf '{"type":"mystery_event","detail":"a frame chasm does not know"}\n'
+    fi
+  done
+  replayed_turn "$repo" "Survey the remaining modules and plan the rest"
+  tool TodoWrite '{"todos":[{"content":"Survey the modules","status":"completed","activeForm":"Surveying the modules"},{"content":"Tidy module 19","status":"in_progress","activeForm":"Tidying module 19"},{"content":"Tidy module 20","status":"pending","activeForm":"Tidying module 20"}]}' 'Todos have been modified successfully.'
+  n=$((n + 1))
+  agent="toolu_$n"
+  assistant "{\"type\":\"tool_use\",\"id\":\"$agent\",\"name\":\"Task\",\"input\":{\"description\":\"Survey the remaining modules\",\"prompt\":\"List the modules not tidied yet.\",\"subagent_type\":\"Explore\"}}"
+  printf '{"type":"system","subtype":"task_started","task_id":"agent-1","tool_use_id":"%s","description":"Survey the remaining modules","task_type":"local_agent","session_id":"%s","uuid":"ts1"}\n' "$agent" "$sid"
+  assistant '{"type":"text","text":"Listing the modules."}' "$agent"
+  tool Glob '{"pattern":"src/module_*.rs"}' 'src/module_19.rs\nsrc/module_20.rs' false "$agent"
+  tool Read '{"file_path":"src/module_19.rs"}' 'pub fn run() {\n    todo!()\n}' false "$agent"
+  assistant '{"type":"text","text":"Two modules remain: 19 and 20."}' "$agent"
+  printf '{"type":"system","subtype":"task_notification","task_id":"agent-1","tool_use_id":"%s","status":"completed","summary":"Survey the remaining modules","session_id":"%s","uuid":"tn1"}\n' "$agent" "$sid"
+  printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"Two modules remain: 19 and 20."}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"ra1"}\n' "$agent" "$sid"
+  assistant '{"type":"text","text":"Two modules are left, **19** and **20**. Shall I go on?"}'
+  turn_end
   printf '### eof\n'
 } >"$fake/script-0"
-# Working: mid-reply.
+# Working: streams a long reply, a few words at a time.
 sid='9a41d7c2-6e08-4b3f-b215-c7d80e5f1a64'
 {
   printf '>>> %s\n' "$(user "$login_prompt")"
   turn_start "$tmp/acme-login" "$login_prompt"
+  tool Read '{"file_path":"src/routes.rs"}' 'pub fn routes() -> Router {\n    Router::new()\n}'
   printf '{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_w1","type":"message","role":"assistant","content":[]}},"parent_tool_use_id":null,"session_id":"%s","uuid":"e0"}\n' "$sid"
   printf '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null,"session_id":"%s","uuid":"e1"}\n' "$sid"
-  printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Looking at the routes first. "}},"parent_tool_use_id":null,"session_id":"%s","uuid":"e2"}\n' "$sid"
+  for i in $(seq 1 400); do
+    case $((i % 40)) in
+      0) chunk="\\n\\n## Part $((i / 40 + 1))\\n\\n" ;;
+      13) chunk=".\\n\\n- the form posts to \`/login\`\\n- errors show inline\\n\\n" ;;
+      26) chunk=".\\n\\n\`\`\`rust\\nlet form = LoginForm::new();\\n\`\`\`\\n\\n" ;;
+      *) chunk="word$i " ;;
+    esac
+    printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}},"parent_tool_use_id":null,"session_id":"%s","uuid":"d%s"}\n' "$chunk" "$sid" "$i"
+    printf '### sleep 150\n'
+  done
   printf '### eof\n'
 } >"$fake/script-1"
 # Blocked: asks to run a tool and waits for the answer.
@@ -102,6 +181,32 @@ sid='d25b8f13-47ca-49e6-8a0d-3e6f9b17c258'
   printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_a1"}}\n'
   printf '### eof\n'
 } >"$fake/script-2"
+
+# Background: a command left running after the turn.
+sid='5e2b9c41-7a3d-4f68-b0e1-9c4d2a7f3b85'
+jobs_prompt='start the dev server in the background'
+{
+  printf '>>> %s\n' "$(user "$jobs_prompt")"
+  turn_start "$tmp/acme-jobs" "$jobs_prompt"
+  n=$((n + 1))
+  printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_b1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_b1","name":"Bash","input":{"command":"npm run dev","description":"Run the dev server","run_in_background":true}}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_b1-u"}\n' "$sid"
+  printf '{"type":"system","subtype":"task_started","task_id":"bash-1","tool_use_id":"toolu_b1","description":"npm run dev","is_backgrounded":true,"task_type":"local_bash","session_id":"%s","uuid":"tb1"}\n' "$sid"
+  printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_b1","type":"tool_result","content":"Command running in background with ID: bash-1."}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"rb1"}\n' "$sid"
+  assistant '{"type":"text","text":"The dev server is starting in the background."}'
+  turn_end
+  printf '### eof\n'
+} >"$fake/script-3"
+# Crashed: claude is killed partway through a record, a tool call open.
+sid='b7d41e29-3c8a-4f05-9e6b-2a1f8c5d7e43'
+flaky_prompt='run the tests'
+{
+  printf '>>> %s\n' "$(user "$flaky_prompt")"
+  turn_start "$tmp/acme-flaky" "$flaky_prompt"
+  assistant '{"type":"text","text":"Running the test suite."}'
+  printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_c1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_c1","name":"Bash","input":{"command":"cargo test"}}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_c1-u"}\n' "$sid"
+  printf '### raw "{\\"type\\":\\"assistant\\",\\"message\\":{\\"id\\":\\"msg_c2\\",\\"content\\":[{\\"type\\":\\"te"\n'
+  printf '### kill\n'
+} >"$fake/script-4"
 
 claude="$tmp/claude"
 printf '#!/usr/bin/env bash\nFAKE_CLAUDE_DIR=%q exec %q "$@"\n' "$fake" "$bin/fake-claude" >"$claude"
@@ -137,6 +242,10 @@ login="$(start_agent "$tmp/acme-login" 1)"
 "$bin/chasm" ctl send-raw "$login" "$(user "$login_prompt")" >/dev/null
 sidebar="$(start_agent "$tmp/acme-sidebar" 2)"
 "$bin/chasm" ctl send-raw "$sidebar" "$(user "$sidebar_prompt")" >/dev/null
+jobs="$(start_agent "$tmp/acme-jobs" 3)"
+"$bin/chasm" ctl send-raw "$jobs" "$(user "$jobs_prompt")" >/dev/null
+flaky="$(start_agent "$tmp/acme-flaky" 4)"
+"$bin/chasm" ctl send-raw "$flaky" "$(user "$flaky_prompt")" >/dev/null
 
 echo "demo channel $CHASM_CHANNEL, fixture in $tmp"
 "$bin/chasm-app"

@@ -1,0 +1,1024 @@
+//! How each kind of row draws, after the HTML prototype's chat column.
+
+use chasm_model::{
+    InterruptReason, Item, ItemBody, ItemStatus, Notice, Request, Resolution, RunOutcome, ScopeId,
+    TodoStatus, ToolKind, ToolOutcome, ToolResult,
+};
+use chasm_protocol::TimelineRow;
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Rgba, SharedString, Stateful,
+    Window, div, prelude::*, px, relative,
+};
+
+use std::hash::{Hash, Hasher};
+
+use super::ChatView;
+use super::model::{Gap, Row, RowKey};
+use crate::style;
+
+/// Lines of tool output shown: its end, or the start of a cut preview.
+const OUTPUT_LINES: usize = 40;
+/// Lines of a user message shown before it folds.
+const USER_LINES: usize = 12;
+
+impl ChatView {
+    pub(super) fn render_row(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(row) = self.rows.get(ix).cloned() else {
+            return div().into_any_element();
+        };
+        let content = match &row.key {
+            RowKey::Older(ScopeId::Main {}) => {
+                // Drawn means measured or near the viewport; the page loads
+                // once the row is in view.
+                cx.defer_in(window, |this, _, cx| this.load_older_in_view(cx));
+                faint_line("Loading earlier messages…").into_any_element()
+            }
+            // Inside the transcript a subagent's start could stay in view
+            // while every page loads, so its pages load on demand.
+            RowKey::Older(scope) => {
+                let scope = scope.clone();
+                faint_line("Show earlier messages")
+                    .id("older")
+                    .cursor_pointer()
+                    .text_color(style::accent())
+                    .on_click(cx.listener(move |this, _, _, cx| this.load_older(&scope, cx)))
+                    .into_any_element()
+            }
+            RowKey::Pending(ScopeId::Main {}) => faint_line("Loading messages…").into_any_element(),
+            RowKey::Pending(_) => {
+                faint_line("Loading the subagent's transcript…").into_any_element()
+            }
+            RowKey::Item(scope, id) | RowKey::Run(scope, id) => {
+                let hub = self.hub.clone();
+                let hub = hub.read(cx);
+                let Some(view) = self.view(hub, scope) else {
+                    return div().into_any_element();
+                };
+                let items: Vec<TimelineRow> = match &row.key {
+                    RowKey::Run(..) => row
+                        .members
+                        .iter()
+                        .filter_map(|m| view.get(m))
+                        .cloned()
+                        .collect(),
+                    _ => view.get(id).cloned().into_iter().collect(),
+                };
+                match (&row.key, items.as_slice()) {
+                    (_, []) => div().into_any_element(),
+                    (RowKey::Run(..), [one]) => self.tool(&row.key, &one.item, cx),
+                    (RowKey::Run(..), members) => {
+                        let refs: Vec<&TimelineRow> = members.iter().collect();
+                        self.run(&row.key, &refs, cx)
+                    }
+                    (_, [one, ..]) => self.item(&row.key, &one.item, cx),
+                }
+            }
+        };
+        frame(&row, content)
+    }
+
+    fn item(&mut self, key: &RowKey, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.model.is_open(key);
+        match &item.body {
+            ItemBody::UserMessage { text, .. } => self.user(key, text, open, cx),
+            ItemBody::AssistantText { text } => self.markdown(item, text),
+            ItemBody::Reasoning { text } => {
+                let streaming = item.status == ItemStatus::Streaming;
+                let label = if streaming { "Thinking…" } else { "Thought" };
+                let mut col = div()
+                    .flex()
+                    .flex_col()
+                    .child(fold_header(open, cx.listener(toggle(key))).child(div().child(label)));
+                if open {
+                    col = col.child(
+                        div()
+                            .pl(px(20.))
+                            .pt(px(2.))
+                            .text_size(px(12.5))
+                            .line_height(relative(1.55))
+                            .text_color(style::faint())
+                            .child(SharedString::from(text.trim().to_owned())),
+                    );
+                }
+                col.into_any_element()
+            }
+            ItemBody::ToolCall { .. } => self.tool(key, item, cx),
+            ItemBody::Subagent {
+                task,
+                description,
+                result,
+                ..
+            } => {
+                let status = match (result, item.status) {
+                    (_, ItemStatus::Interrupted) => ("interrupted", style::wait()),
+                    (Some(r), _) if r.outcome == ToolOutcome::Error => ("failed", style::fail()),
+                    (Some(r), _) if r.outcome == ToolOutcome::Interrupted => {
+                        ("interrupted", style::wait())
+                    }
+                    (Some(_), _) => ("done", style::faint()),
+                    (None, _) => ("running", style::run()),
+                };
+                let mut header = div()
+                    .id("subagent")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(30.))
+                    .px(px(10.))
+                    .border_1()
+                    .border_color(style::border())
+                    .rounded(px(8.))
+                    .text_size(px(12.5))
+                    .text_color(style::text2())
+                    .when(task.is_some(), |d| d.child(chevron(open)))
+                    .child(chip("agent"))
+                    .child(ellipsis(description.clone()).flex_1())
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.5))
+                            .text_color(status.1)
+                            .child(status.0),
+                    );
+                if task.is_some() {
+                    header = header
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::panel2()))
+                        .on_click(cx.listener(toggle(key)));
+                }
+                header.into_any_element()
+            }
+            ItemBody::TodoList { todos } => {
+                let done = todos
+                    .iter()
+                    .filter(|t| t.status == TodoStatus::Completed)
+                    .count();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .text_size(px(12.5))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(24.))
+                            .text_color(style::muted())
+                            .child("Tasks")
+                            .child(div().flex().gap(px(2.)).children(todos.iter().map(|t| {
+                                div()
+                                    .w(px(10.))
+                                    .h(px(3.))
+                                    .rounded(px(1.5))
+                                    .bg(match t.status {
+                                        TodoStatus::Completed => style::muted(),
+                                        TodoStatus::InProgress => style::run(),
+                                        TodoStatus::Pending => style::edge(),
+                                    })
+                            })))
+                            .child(
+                                div()
+                                    .font_family(style::MONO)
+                                    .text_size(px(11.))
+                                    .text_color(style::faint())
+                                    .child(format!("{done}/{}", todos.len())),
+                            ),
+                    )
+                    .children(todos.iter().map(|t| {
+                        let (glyph, color, glyph_color) = match t.status {
+                            TodoStatus::Completed => ("✓", style::faint(), style::muted()),
+                            TodoStatus::InProgress => ("●", style::strong(), style::run()),
+                            TodoStatus::Pending => ("○", style::text2(), style::faint()),
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(21.))
+                            .text_color(color)
+                            .child(div().w(px(12.)).text_color(glyph_color).child(glyph))
+                            .child(ellipsis(t.content.clone()))
+                    }))
+                    .into_any_element()
+            }
+            ItemBody::Plan { markdown } => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(12.))
+                .border_1()
+                .border_color(style::border())
+                .rounded(px(8.))
+                .bg(style::panel())
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(style::faint())
+                        .child("Plan"),
+                )
+                .child(self.markdown(item, markdown))
+                .into_any_element(),
+            ItemBody::Request {
+                req, resolution, ..
+            } => request_line(req, resolution.as_ref()).into_any_element(),
+            ItemBody::Notice { notice } => notice_row(notice),
+            ItemBody::Raw { preview, .. } => div()
+                .flex()
+                .flex_col()
+                .border_1()
+                .border_dashed()
+                .border_color(style::edge())
+                .rounded(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(28.))
+                        .px(px(10.))
+                        .text_size(px(12.5))
+                        .text_color(style::muted())
+                        .child("Unrecognized event"),
+                )
+                .child(
+                    pre(last_lines(preview, 12).1)
+                        .pl(px(10.))
+                        .pb(px(9.))
+                        .text_color(style::faint()),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn user(&mut self, key: &RowKey, text: &str, open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let lines = text.lines().count();
+        let long = lines > USER_LINES;
+        let shown: String = if long && !open {
+            text.lines().take(USER_LINES).collect::<Vec<_>>().join("\n")
+        } else {
+            text.to_owned()
+        };
+        let bubble = div()
+            .max_w(relative(0.8))
+            .px(px(13.))
+            .py(px(8.))
+            .bg(style::panel2())
+            .border_1()
+            .border_color(style::border())
+            .rounded_tl(px(12.))
+            .rounded_tr(px(12.))
+            .rounded_bl(px(12.))
+            .rounded_br(px(4.))
+            .text_size(px(13.5))
+            .line_height(relative(1.55))
+            .child(SharedString::from(shown))
+            .children(long.then(|| {
+                div()
+                    .id("more")
+                    .mt(px(3.))
+                    .text_size(px(12.))
+                    .text_color(style::accent())
+                    .cursor_pointer()
+                    .on_click(cx.listener(toggle(key)))
+                    .child(if open {
+                        "Show less".to_owned()
+                    } else {
+                        format!("Show more · {lines} lines")
+                    })
+            }));
+        div().flex().justify_end().child(bubble).into_any_element()
+    }
+
+    fn markdown(&mut self, item: &Item, text: &str) -> AnyElement {
+        let streaming = item.status == ItemStatus::Streaming;
+        let parsed = self.markdown.get(&item.id, text, streaming);
+        let mut body = div().flex().flex_col().w_full();
+        if !parsed.settled.blocks.is_empty() {
+            body = body.child(chasm_markup_view::render(
+                &parsed.settled,
+                &self.markup,
+                ElementId::Name("md".into()),
+                None,
+            ));
+        }
+        if let Some(tail) = &parsed.tail {
+            // The gap the whole document would have between these blocks.
+            let is_text = |b: Option<&markup::Block>| {
+                matches!(
+                    b,
+                    Some(
+                        markup::Block::Paragraph(_)
+                            | markup::Block::Heading { .. }
+                            | markup::Block::List(_)
+                    )
+                )
+            };
+            let (prev, next) = (parsed.settled.blocks.last(), tail.blocks.first());
+            let gap = if prev.is_none() {
+                px(0.)
+            } else if matches!(next, Some(markup::Block::Heading { .. })) {
+                self.markup.heading_gap
+            } else if is_text(prev) && is_text(next) {
+                self.markup.text_gap.min(self.markup.block_gap)
+            } else {
+                self.markup.block_gap
+            };
+            body = body.child(div().pt(gap).child(chasm_markup_view::render(
+                tail,
+                &self.markup_plain,
+                ElementId::Name("md-tail".into()),
+                None,
+            )));
+        }
+        if streaming {
+            body = body.child(
+                div()
+                    .mt(px(4.))
+                    .w(px(7.))
+                    .h(px(15.))
+                    .rounded(px(1.))
+                    .bg(style::accent()),
+            );
+        }
+        if item.status == ItemStatus::Interrupted {
+            body = body.child(
+                div()
+                    .mt(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(style::wait())
+                    .child("The reply was cut off when the run ended."),
+            );
+        }
+        body.into_any_element()
+    }
+
+    /// One tool call as a card; open, it shows its output.
+    fn tool(&mut self, key: &RowKey, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let ItemBody::ToolCall {
+            tool,
+            name,
+            input,
+            result,
+        } = &item.body
+        else {
+            return div().into_any_element();
+        };
+        let open = self.model.is_open(key);
+        let state = tool_state(item.status, result.as_ref());
+        let annotation = match state {
+            ToolState::Failed => ("failed".to_owned(), style::fail()),
+            ToolState::Interrupted => ("interrupted".to_owned(), style::wait()),
+            ToolState::Running => ("running…".to_owned(), style::run()),
+            ToolState::Done => {
+                let n = result.as_ref().map_or(0, |r| r.preview.lines().count());
+                (
+                    format!("{n} line{}", if n == 1 { "" } else { "s" }),
+                    style::faint(),
+                )
+            }
+        };
+        let header = div()
+            .id("tool")
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(28.))
+            .px(px(10.))
+            .cursor_pointer()
+            .hover(|s| s.bg(style::panel()))
+            .when(open, |d| d.bg(style::panel()))
+            .on_click(cx.listener(toggle(key)))
+            .child(chevron(open))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .text_color(style::soft())
+                    .child(SharedString::from(name.clone())),
+            )
+            .child(
+                ellipsis(tool_arg(*tool, input))
+                    .flex_1()
+                    .font_family(style::MONO)
+                    .text_size(px(11.5))
+                    .text_color(style::muted()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(annotation.1)
+                    .child(annotation.0),
+            );
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(style::border())
+            .rounded(px(8.))
+            .overflow_hidden()
+            .child(header);
+        if open {
+            card = card.children(tool_details(*tool, input, result.as_ref(), state));
+        }
+        card.into_any_element()
+    }
+
+    /// Several tool calls as one sentence; open, the calls follow as rows.
+    fn run(
+        &mut self,
+        key: &RowKey,
+        members: &[&TimelineRow],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.model.is_open(key);
+        let states: Vec<ToolState> = members
+            .iter()
+            .map(|m| match &m.item.body {
+                ItemBody::ToolCall { result, .. } => tool_state(m.item.status, result.as_ref()),
+                _ => ToolState::Done,
+            })
+            .collect();
+        let failed = states.iter().filter(|s| **s == ToolState::Failed).count();
+        let interrupted = states
+            .iter()
+            .filter(|s| **s == ToolState::Interrupted)
+            .count();
+        let running = states.contains(&ToolState::Running);
+        fold_header(open, cx.listener(toggle(key)))
+            .child(ellipsis(run_sentence(members)))
+            .children((failed > 0).then(|| {
+                div()
+                    .flex_none()
+                    .text_color(style::fail())
+                    .child(format!("· {failed} failed"))
+            }))
+            .children((interrupted > 0).then(|| {
+                div()
+                    .flex_none()
+                    .text_color(style::wait())
+                    .child(format!("· {interrupted} interrupted"))
+            }))
+            .children(running.then(|| {
+                div()
+                    .flex_none()
+                    .text_color(style::run())
+                    .child("· running")
+            }))
+            .into_any_element()
+    }
+}
+
+/// The handler that opens or closes `key`.
+fn toggle(
+    key: &RowKey,
+) -> impl Fn(&mut ChatView, &ClickEvent, &mut Window, &mut Context<ChatView>) + 'static {
+    let key = key.clone();
+    move |this, _, _, cx| this.toggle(key.clone(), cx)
+}
+
+/// A row placed in the centered column, indented under its subagents.
+fn frame(row: &Row, content: AnyElement) -> AnyElement {
+    let gap = match row.gap {
+        Gap::None => px(0.),
+        Gap::Tight => px(6.),
+        Gap::Normal => px(14.),
+    };
+    let mut inner = div().w_full().max_w(px(800.));
+    // Inside a subagent the gap is part of the indent, so its rule runs on.
+    inner = if row.depth > 0 {
+        inner.child(
+            div()
+                .ml(px(7. + 16. * f32::from(row.depth - 1)))
+                .pl(px(14.))
+                .pt(gap)
+                .border_l_1()
+                .border_color(style::border())
+                .child(content),
+        )
+    } else {
+        inner.pt(gap).child(content)
+    };
+    div()
+        .id(row_id(&row.key))
+        .w_full()
+        .flex()
+        .justify_center()
+        .px(px(24.))
+        .child(inner)
+        .into_any_element()
+}
+
+/// The id that scopes a row's element state, the same wherever it moves.
+fn row_id(key: &RowKey) -> ElementId {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    ElementId::NamedInteger("row".into(), h.finish())
+}
+
+fn faint_line(text: &'static str) -> Div {
+    div()
+        .flex()
+        .justify_center()
+        .h(px(24.))
+        .items_center()
+        .text_size(px(11.5))
+        .text_color(style::faint())
+        .child(text)
+}
+
+/// A one-line clickable row: chevron, then what the caller adds.
+fn fold_header(
+    open: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id("fold")
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_h(px(24.))
+        .pl(px(2.))
+        .max_w_full()
+        .text_size(px(12.5))
+        .text_color(style::muted())
+        .cursor_pointer()
+        .hover(|s| s.text_color(style::text()))
+        .on_click(on_click)
+        .child(chevron(open))
+}
+
+fn chevron(open: bool) -> Div {
+    div()
+        .flex_none()
+        .w(px(12.))
+        .text_size(px(10.))
+        .text_color(style::faint())
+        .child(if open { "▾" } else { "▸" })
+}
+
+fn chip(text: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(4.))
+        .bg(style::panel2())
+        .font_family(style::MONO)
+        .text_size(px(10.5))
+        .text_color(style::muted())
+        .child(text)
+}
+
+fn ellipsis(text: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .child(text.into())
+}
+
+fn pre(text: impl Into<SharedString>) -> Div {
+    div()
+        .font_family(style::MONO)
+        .text_size(px(11.5))
+        .line_height(relative(1.55))
+        .child(text.into())
+}
+
+/// The last `n` lines of `text`, and how many came before them.
+fn first_lines(text: &str, n: usize) -> (usize, String) {
+    let lines: Vec<&str> = text.trim_end_matches('\n').lines().collect();
+    let cut = lines.len().saturating_sub(n);
+    (cut, lines[..lines.len() - cut].join("\n"))
+}
+
+fn last_lines(text: &str, n: usize) -> (usize, String) {
+    let lines: Vec<&str> = text.trim_end_matches('\n').lines().collect();
+    let cut = lines.len().saturating_sub(n);
+    (cut, lines[cut..].join("\n"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolState {
+    Running,
+    Done,
+    Failed,
+    /// The run ended before a result arrived, or the user stopped it.
+    Interrupted,
+}
+
+fn tool_state(status: ItemStatus, result: Option<&ToolResult>) -> ToolState {
+    match result.map(|r| r.outcome) {
+        Some(ToolOutcome::Success) => ToolState::Done,
+        Some(ToolOutcome::Error) => ToolState::Failed,
+        Some(ToolOutcome::Interrupted) => ToolState::Interrupted,
+        None if status == ItemStatus::Interrupted => ToolState::Interrupted,
+        None => ToolState::Running,
+    }
+}
+
+/// What a call works on, for its one-line header.
+fn tool_arg(tool: ToolKind, input: &serde_json::Value) -> String {
+    let field = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+    let arg = match tool {
+        ToolKind::Bash => field("command"),
+        ToolKind::Read | ToolKind::Edit | ToolKind::Write => field("file_path"),
+        ToolKind::Glob | ToolKind::Grep => field("pattern"),
+        ToolKind::WebFetch => field("url"),
+        ToolKind::WebSearch => field("query"),
+        ToolKind::Mcp | ToolKind::Other => None,
+    };
+    let arg = arg.unwrap_or_else(|| match input {
+        serde_json::Value::Object(map) if map.is_empty() => String::new(),
+        _ => {
+            let json = input.to_string();
+            if json.len() > 200 {
+                format!("{}…", &json[..json.floor_char_boundary(200)])
+            } else {
+                json
+            }
+        }
+    });
+    // Only the first line fits the header.
+    arg.lines().next().unwrap_or("").to_owned()
+}
+
+/// What an open tool card shows below its header.
+fn tool_details(
+    tool: ToolKind,
+    input: &serde_json::Value,
+    result: Option<&ToolResult>,
+    state: ToolState,
+) -> Vec<AnyElement> {
+    let mut out = Vec::new();
+    let well = || {
+        div()
+            .px(px(10.))
+            .py(px(8.))
+            .border_t_1()
+            .border_color(style::border())
+            .bg(style::well())
+    };
+    let field = |k: &str| input.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    match tool {
+        ToolKind::Edit => {
+            let lines = diff_lines(field("old_string"), field("new_string"));
+            out.push(well().flex().flex_col().children(lines).into_any_element());
+        }
+        ToolKind::Write => {
+            let lines = diff_lines("", field("content"));
+            out.push(well().flex().flex_col().children(lines).into_any_element());
+        }
+        ToolKind::Bash
+        | ToolKind::Read
+        | ToolKind::Glob
+        | ToolKind::Grep
+        | ToolKind::WebFetch
+        | ToolKind::WebSearch => {}
+        ToolKind::Mcp | ToolKind::Other => {
+            let json = serde_json::to_string_pretty(input).unwrap_or_default();
+            out.push(
+                well()
+                    .child(pre(json).text_color(style::muted()))
+                    .into_any_element(),
+            );
+        }
+    }
+    // A preview cut short is the start of the output; a whole one shows
+    // its end.
+    let partial = result.is_some_and(|r| r.full.is_some());
+    let (cut, text) = match result {
+        None => (0, String::new()),
+        Some(r) if partial => first_lines(&r.preview, OUTPUT_LINES),
+        Some(r) => last_lines(&r.preview, OUTPUT_LINES),
+    };
+    let mut cut_note = (partial || cut > 0).then(|| {
+        well()
+            .py(px(5.))
+            .text_size(px(11.5))
+            .text_color(style::faint())
+            .child(if partial {
+                "Later output not shown · chasmd keeps the full output".to_owned()
+            } else {
+                format!("Earlier output not shown · last {OUTPUT_LINES} lines")
+            })
+            .into_any_element()
+    });
+    if !partial {
+        out.extend(cut_note.take());
+    }
+    let note = |text: &'static str, color| {
+        well()
+            .text_size(px(11.5))
+            .text_color(color)
+            .child(text)
+            .into_any_element()
+    };
+    match state {
+        _ if !text.is_empty() => {
+            let color = if state == ToolState::Failed {
+                style::fail()
+            } else {
+                style::muted()
+            };
+            out.push(well().child(pre(text).text_color(color)).into_any_element());
+        }
+        ToolState::Interrupted => out.push(note(
+            "No result: the run ended or was stopped first. The tool may have finished outside Chasm's view.",
+            style::wait(),
+        )),
+        ToolState::Running => out.push(note("No output yet.", style::faint())),
+        ToolState::Done | ToolState::Failed => out.push(note("No output.", style::faint())),
+    }
+    out.extend(cut_note);
+    out
+}
+
+/// Removed lines, then added ones.
+fn diff_lines(old: &str, new: &str) -> Vec<AnyElement> {
+    let line = |text: &str, bg: Rgba, fg: Rgba, bar: Rgba| {
+        div()
+            .pl(px(8.))
+            .border_l_2()
+            .border_color(bar)
+            .bg(bg)
+            .text_color(fg)
+            .font_family(style::MONO)
+            .text_size(px(11.5))
+            .line_height(relative(1.55))
+            .child(SharedString::from(if text.is_empty() {
+                " ".to_owned()
+            } else {
+                text.to_owned()
+            }))
+            .into_any_element()
+    };
+    let mut out = Vec::new();
+    let take = |s: &str| {
+        s.lines()
+            .take(OUTPUT_LINES)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    for l in take(old) {
+        out.push(line(
+            &l,
+            style::alpha(style::fail(), 0.10),
+            gpui::rgb(0xf0a3a8),
+            style::alpha(style::fail(), 0.55),
+        ));
+    }
+    for l in take(new) {
+        out.push(line(
+            &l,
+            style::alpha(style::run(), 0.10),
+            gpui::rgb(0xa8e0bf),
+            style::alpha(style::run(), 0.55),
+        ));
+    }
+    out
+}
+
+/// "Read 2 files, searched once and ran 3 commands".
+fn run_sentence(members: &[&TimelineRow]) -> String {
+    struct Group {
+        verb: &'static str,
+        noun: &'static str,
+        calls: usize,
+        args: Vec<String>,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for m in members {
+        let ItemBody::ToolCall { tool, input, .. } = &m.item.body else {
+            continue;
+        };
+        let (verb, noun) = match tool {
+            ToolKind::Read => ("read", "file"),
+            ToolKind::Grep | ToolKind::Glob | ToolKind::WebSearch => ("searched", "time"),
+            ToolKind::Edit | ToolKind::Write => ("edited", "file"),
+            ToolKind::Bash => ("ran", "command"),
+            ToolKind::WebFetch => ("fetched", "page"),
+            ToolKind::Mcp | ToolKind::Other => ("performed", "other action"),
+        };
+        let arg = tool_arg(*tool, input);
+        match groups.iter_mut().find(|g| g.verb == verb) {
+            Some(g) => {
+                g.calls += 1;
+                if !g.args.contains(&arg) {
+                    g.args.push(arg);
+                }
+            }
+            None => groups.push(Group {
+                verb,
+                noun,
+                calls: 1,
+                args: vec![arg],
+            }),
+        }
+    }
+    let parts: Vec<String> = groups
+        .iter()
+        .map(|g| {
+            let n = if g.noun == "file" {
+                g.args.len()
+            } else {
+                g.calls
+            };
+            if g.verb == "searched" {
+                match n {
+                    1 => "searched once".to_owned(),
+                    2 => "searched twice".to_owned(),
+                    n => format!("searched {n} times"),
+                }
+            } else {
+                format!("{} {n} {}{}", g.verb, g.noun, if n == 1 { "" } else { "s" })
+            }
+        })
+        .collect();
+    let text = match parts.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    };
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => text,
+    }
+}
+
+/// A request's line in the transcript: waiting, or how it was answered.
+/// The card to answer it is in the dock while it is open.
+fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
+    let what = match req {
+        Request::Approval { tool, input, .. } => {
+            let arg = input
+                .get("command")
+                .or_else(|| input.get("file_path"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.lines().next().unwrap_or("").to_owned());
+            arg.map_or_else(|| tool.clone(), |a| format!("{tool} {a}"))
+        }
+        Request::Question { questions } => questions
+            .first()
+            .map_or_else(String::new, |q| q.question.clone()),
+        Request::Unsupported { subtype, .. } => subtype.clone(),
+    };
+    let (glyph, glyph_color, label) = match resolution {
+        None => (
+            "●",
+            style::wait(),
+            match req {
+                Request::Question { .. } => "Waiting for an answer",
+                _ => "Waiting for approval",
+            },
+        ),
+        Some(Resolution::Approved { .. }) => ("✓", style::run(), "Allowed"),
+        Some(Resolution::Denied { .. }) => ("✕", style::fail(), "Denied"),
+        Some(Resolution::Answered { .. }) => ("✓", style::run(), "Answered"),
+        Some(Resolution::Cancelled {}) => ("–", style::faint(), "Withdrawn"),
+        Some(Resolution::Expired {}) => ("–", style::faint(), "Unanswered when the run ended"),
+    };
+    let message = match resolution {
+        Some(Resolution::Denied {
+            message: Some(m), ..
+        }) => Some(m.clone()),
+        _ => None,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .pl(px(2.))
+        .text_size(px(12.5))
+        .text_color(style::muted())
+        .child(
+            div()
+                .flex_none()
+                .w(px(12.))
+                .text_color(glyph_color)
+                .child(glyph),
+        )
+        .child(div().flex_none().child(label))
+        .child(
+            ellipsis(what)
+                .font_family(style::MONO)
+                .text_size(px(11.5))
+                .text_color(style::soft()),
+        )
+        .children(message.map(|m| ellipsis(format!("· {m}")).text_color(style::faint())))
+}
+
+fn notice_row(notice: &Notice) -> AnyElement {
+    let (text, color) = match notice {
+        Notice::Compacted {
+            pre_tokens,
+            post_tokens,
+        } => {
+            let k = |n: u64| format!("{}k", (n + 500) / 1000);
+            let text = match (pre_tokens, post_tokens) {
+                (Some(a), Some(b)) => format!("Context compacted · {} → {} tokens", k(*a), k(*b)),
+                _ => "Context compacted".to_owned(),
+            };
+            (text, style::faint())
+        }
+        Notice::Interrupted {} => ("Interrupted".to_owned(), style::wait()),
+        Notice::RunEnded { outcome } => (run_ended(outcome), style::faint()),
+        Notice::Error { message } => (format!("Error · {message}"), style::fail()),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .text_size(px(11.5))
+        .text_color(color)
+        .child(div().flex_1().h(px(1.)).bg(style::border()))
+        .child(div().flex_none().max_w(relative(0.8)).child(text))
+        .child(div().flex_1().h(px(1.)).bg(style::border()))
+        .into_any_element()
+}
+
+fn run_ended(outcome: &RunOutcome) -> String {
+    match outcome {
+        RunOutcome::Exited {
+            status: Some(0), ..
+        } => "Agent exited".to_owned(),
+        RunOutcome::Exited {
+            status: Some(s), ..
+        } => format!("Agent exited with status {s}"),
+        RunOutcome::Exited {
+            signal: Some(9), ..
+        } => "Agent was killed".to_owned(),
+        RunOutcome::Exited {
+            signal: Some(s), ..
+        } => format!("Agent ended by signal {s}"),
+        RunOutcome::Exited { .. } => "Agent exited".to_owned(),
+        RunOutcome::Interrupted {
+            reason: InterruptReason::HostRestart,
+        } => "Run lost when the machine restarted".to_owned(),
+        RunOutcome::Interrupted {
+            reason: InterruptReason::ShimCrash,
+        } => "Run lost: its chasm-shim crashed".to_owned(),
+        RunOutcome::SpawnFailed { message } => format!("The agent didn't start: {message}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{ItemId, ScopeId};
+    use chasm_protocol::{ItemRev, TimelinePos};
+
+    use super::*;
+
+    fn call(tool: ToolKind, name: &str, arg: &str) -> TimelineRow {
+        let key = match tool {
+            ToolKind::Bash => "command",
+            ToolKind::Grep => "pattern",
+            _ => "file_path",
+        };
+        TimelineRow {
+            pos: TimelinePos(0),
+            rev: ItemRev { epoch: 1, n: 1 },
+            item: Item {
+                id: ItemId::user(arg),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: None,
+                status: ItemStatus::Complete,
+                at_ms: 0,
+                body: ItemBody::ToolCall {
+                    tool,
+                    name: name.into(),
+                    input: serde_json::json!({ key: arg }),
+                    result: None,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn run_sentences_count_files_and_calls() {
+        let rows = [
+            call(ToolKind::Read, "Read", "a.rs"),
+            call(ToolKind::Grep, "Grep", "x"),
+            call(ToolKind::Read, "Read", "b.rs"),
+            call(ToolKind::Read, "Read", "a.rs"),
+            call(ToolKind::Bash, "Bash", "cargo test"),
+            call(ToolKind::Bash, "Bash", "cargo test"),
+        ];
+        let refs: Vec<&TimelineRow> = rows.iter().collect();
+        assert_eq!(
+            run_sentence(&refs),
+            "Read 2 files, searched once and ran 2 commands"
+        );
+    }
+}

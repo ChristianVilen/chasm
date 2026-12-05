@@ -1,3 +1,4 @@
+mod chat;
 mod markdown_demo;
 mod shell;
 mod sidebar;
@@ -26,26 +27,30 @@ fn run_shell() -> Result<()> {
     paths.ensure_runtime_dir()?;
     let title: SharedString = format!("Chasm ({})", paths.channel).into();
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        sync::SyncHub::init(paths, cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some(title),
+    gpui_platform::application()
+        .with_assets(chasm_ui::assets::Assets)
+        .run(move |cx: &mut App| {
+            chasm_ui::theme::init(cx);
+            chasm_markup_view::init(cx);
+            sync::SyncHub::init(paths, cx);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(title),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
-        cx.open_window(options, |_, cx| cx.new(shell::Shell::new))
-            .expect("open window");
-        cx.activate(true);
-    });
+            };
+            cx.open_window(options, |_, cx| cx.new(shell::Shell::new))
+                .expect("open window");
+            cx.activate(true);
+        });
     Ok(())
 }
