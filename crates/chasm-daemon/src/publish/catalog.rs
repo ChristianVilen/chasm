@@ -6,10 +6,15 @@
 //! `projects` table, and its row and worktrees go to the global actor. A
 //! path in no repository is left alone.
 //!
+//! A session's directory is loaded only if no worktree the catalog has
+//! listed holds it: it would list the same worktrees again. A repository
+//! nested in that worktree is loaded, as its own project.
+//!
 //! Worktree diff stats are read on a thread of their own after each load,
 //! so a caller waiting on a load never waits on them. A project loaded again
 //! before its stats are read has them read once, from the newer load.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::thread;
@@ -34,6 +39,8 @@ pub struct Load {
     /// Told once the project's rows are queued for the global actor, or
     /// why the path's project couldn't be read.
     pub done: Option<Sender<Loaded>>,
+    /// Skipped if a worktree the catalog has listed holds the path.
+    pub unless_listed: bool,
 }
 
 impl Load {
@@ -41,6 +48,24 @@ impl Load {
         Self {
             path: path.into(),
             done: None,
+            unless_listed: false,
+        }
+    }
+
+    /// The path's project, unless a worktree the catalog has listed holds
+    /// the path.
+    pub fn unless_listed(path: impl Into<PathBuf>) -> Self {
+        Self {
+            unless_listed: true,
+            ..Self::path(path)
+        }
+    }
+
+    /// The path's project, `done` told once it is loaded.
+    pub fn waited(path: impl Into<PathBuf>, done: Sender<Loaded>) -> Self {
+        Self {
+            done: Some(done),
+            ..Self::path(path)
         }
     }
 }
@@ -60,8 +85,21 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
         };
         let tools = Tools::inherit();
         let diffs = spawn_diffs(tools.clone(), global.clone());
-        while let Ok(Load { path, done }) = rx.recv() {
+        // The worktrees of each project as last listed, by common git dir.
+        let mut listed: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+        while let Ok(load) = rx.recv() {
+            let Load {
+                path,
+                done,
+                unless_listed,
+            } = load;
+            if unless_listed && listed_already(&listed, &path) {
+                continue;
+            }
             let loaded = register(&db, &tools, &path).map(|(row, worktrees, catalog)| {
+                let paths = catalog.worktrees.iter().filter(|w| !w.bare);
+                let paths = paths.map(|w| w.path.clone()).collect();
+                listed.insert(catalog.project.git_dir.clone(), paths);
                 let _ = diffs.send((row.id.clone(), catalog));
                 (row, worktrees)
             });
@@ -80,6 +118,25 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
         }
     });
     tx
+}
+
+/// Whether the deepest of the `listed` worktrees that holds `path` holds
+/// it with no repository nested between them.
+fn listed_already(listed: &HashMap<PathBuf, Vec<PathBuf>>, path: &Path) -> bool {
+    let Ok(path) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    let Some(worktree) = listed
+        .values()
+        .flatten()
+        .filter(|w| path.starts_with(w))
+        .max_by_key(|w| w.components().count())
+    else {
+        return false;
+    };
+    path.ancestors()
+        .take_while(|dir| dir != worktree)
+        .all(|dir| dir.join(".git").symlink_metadata().is_err())
 }
 
 /// Starts the diff thread, which reads the diff stats of each loaded
@@ -143,7 +200,8 @@ fn register(
     db.execute(
         "INSERT INTO projects (project_id, common_git_dir, root, name, created_at) \
          VALUES (?1, ?2, ?3, ?4, ?5) \
-         ON CONFLICT (common_git_dir) DO UPDATE SET root = excluded.root, name = excluded.name",
+         ON CONFLICT (common_git_dir) DO UPDATE SET root = excluded.root, name = excluded.name \
+         WHERE root IS NOT excluded.root OR name IS NOT excluded.name",
         params![
             ulid::Ulid::generate().to_string(),
             git_dir,

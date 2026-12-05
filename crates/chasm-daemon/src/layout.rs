@@ -951,7 +951,18 @@ pub(crate) fn place_new_session(
 /// the project holding it is registered, as the Index will register it.
 /// Asks git.
 pub(crate) fn owner_of_new(shared: &Shared, cwd: &Path) -> Result<Option<WorktreeRef>, String> {
-    crate::worktree::refresh(shared, cwd);
+    // Git finds `cwd` in the innermost repository holding it, so that
+    // project's worktree holding it is the deepest of any project's, and
+    // the listing registering it is the only one needed.
+    if let Some(Ok((_, worktrees))) = crate::worktree::refresh(shared, cwd) {
+        let listed: Vec<_> = worktrees
+            .into_iter()
+            .map(|w| (w.project, PathBuf::from(w.path)))
+            .collect();
+        if let Some(owner) = owner_in(&listed, cwd) {
+            return Ok(Some(owner));
+        }
+    }
     owner_of_dir(shared, cwd)
 }
 

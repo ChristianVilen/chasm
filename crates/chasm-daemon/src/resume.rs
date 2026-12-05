@@ -207,10 +207,12 @@ fn resume_from(
         attempt(tx, Some(&run_id))
     };
     let cwd = PathBuf::from(cwd);
+    let owner = launch::worktree_of(shared, &cwd);
+    let owner = owner.as_ref();
     let state = match expected {
-        None => launch::start_run(shared, session, run, cwd, &args, record)?,
+        None => launch::start_run(shared, session, run, cwd, owner, &args, record)?,
         Some(_) => {
-            launch::launch_run(shared, session, run, cwd, &args, record)?;
+            launch::launch_run(shared, session, run, cwd, owner, &args, record)?;
             RunState::Starting
         }
     };

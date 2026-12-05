@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
 use chasm_model::{RunSeq, SessionId};
+use chasm_protocol::WorktreeRef;
 use chasm_run::run_dir;
 use chasm_run::session_dir::{self, INTENT, Intent, RUN_TOKEN_ENV, SHIM_LOG};
 use chasm_shim_protocol::ShimKind;
@@ -318,7 +319,7 @@ pub(crate) fn new_session(
     let id = SessionId(ulid::Ulid::generate());
     let session = id.to_string();
     let run = RunSeq(1);
-    let state = start_run(shared, &session, run, cwd, &[], |db| {
+    let state = start_run(shared, &session, run, cwd, owner.as_ref(), &[], |db| {
         db.execute(
             "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -334,19 +335,30 @@ pub(crate) fn new_session(
     Ok((session, run.to_string(), state))
 }
 
-/// Starts agent run `run` of `session` in `cwd`, with `args` after Claude's
-/// own. `record` makes it the session's current run, in the transaction
-/// that commits it; failing, it leaves the run unstarted, for the next
-/// chasmd to abandon. Returns where the run got to in [`START_WAIT`].
+/// The worktree a run in `cwd` runs in: the deepest registered one that
+/// holds it, or none. Asks git.
+pub(crate) fn worktree_of(shared: &Shared, cwd: &Path) -> Option<WorktreeRef> {
+    crate::layout::owner_of_dir(shared, cwd).unwrap_or_else(|e| {
+        eprintln!("chasmd: cannot find the worktree of {}: {e}", cwd.display());
+        None
+    })
+}
+
+/// Starts agent run `run` of `session` in `cwd`, in worktree `owner` (see
+/// [`worktree_of`]), with `args` after Claude's own. `record` makes it the
+/// session's current run, in the transaction that commits it; failing, it
+/// leaves the run unstarted, for the next chasmd to abandon. Returns where
+/// the run got to in [`START_WAIT`].
 pub(crate) fn start_run(
     shared: &Arc<Shared>,
     session: &str,
     run: RunSeq,
     cwd: PathBuf,
+    owner: Option<&WorktreeRef>,
     args: &[String],
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
 ) -> Result<RunState, String> {
-    let run = launch_run(shared, session, run, cwd, args, record)?;
+    let run = launch_run(shared, session, run, cwd, owner, args, record)?;
     let deadline = Instant::now() + START_WAIT;
     let key = (session.to_owned(), run);
     loop {
@@ -365,6 +377,7 @@ pub(crate) fn launch_run(
     session: &str,
     run: RunSeq,
     cwd: PathBuf,
+    owner: Option<&WorktreeRef>,
     args: &[String],
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
 ) -> Result<String, String> {
@@ -383,11 +396,7 @@ pub(crate) fn launch_run(
     argv.extend(plugin_args(&shared.paths.data_dir));
     argv.extend(args.iter().cloned());
     // A session in no registered worktree runs without one.
-    let owner = crate::layout::owner_of_dir(shared, &cwd).unwrap_or_else(|e| {
-        eprintln!("chasmd: cannot find the worktree of {}: {e}", cwd.display());
-        None
-    });
-    managed_env(shared, &mut env, owner.as_ref().map(|w| w.path.as_str()));
+    managed_env(shared, &mut env, owner.map(|w| w.path.as_str()));
     let run = run.to_string();
 
     let dir = run_dir(&shared.paths, session, &run);

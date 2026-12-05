@@ -996,7 +996,8 @@ impl Actor {
 
     fn catalog(&mut self, path: &str) {
         if self.cataloged.insert(path.to_owned()) {
-            let _ = self.setup.catalog.send(super::catalog::Load::path(path));
+            let load = super::catalog::Load::unless_listed(path);
+            let _ = self.setup.catalog.send(load);
         }
     }
 

@@ -370,7 +370,9 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         .last()
         .copied();
     let run = RunSeq(last.map_or(1, |r| r.0 + 1));
-    launch::launch_run(shared, session, run, PathBuf::from(cwd), &[], |tx| {
+    let cwd = PathBuf::from(cwd);
+    let owner = launch::worktree_of(shared, &cwd);
+    launch::launch_run(shared, session, run, cwd, owner.as_ref(), &[], |tx| {
         let moved = tx
             .execute(
                 "UPDATE sessions SET current_run = ?1 WHERE session_id = ?2 \

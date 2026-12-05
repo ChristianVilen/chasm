@@ -127,10 +127,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             // Through the catalog thread, so its rows and those of other
             // loads reach the global actor in the order git was read.
             let (done, loaded) = std::sync::mpsc::channel();
-            shared.load(super::catalog::Load {
-                path,
-                done: Some(done),
-            });
+            shared.load(super::catalog::Load::waited(path, done));
             let loaded = loaded
                 .recv()
                 .unwrap_or_else(|_| Err("the project catalog has stopped".into()));

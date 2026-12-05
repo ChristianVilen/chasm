@@ -38,7 +38,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::command::{self, allocate, internal, rejected};
 use crate::launch::{DEFAULT_PROFILE, child_env};
-use crate::publish::catalog::Load;
+use crate::publish::catalog::{Load, Loaded};
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
 use crate::{Shared, now_ms};
@@ -351,14 +351,12 @@ fn worktree_failure(e: &CreateFailure) -> WorktreeFailure {
 }
 
 /// Has the catalog read the project's worktrees again and waits until
-/// their rows are queued for the global actor.
-pub(crate) fn refresh(shared: &Shared, root: &Path) {
+/// their rows are queued for the global actor. `None` if the catalog
+/// didn't answer in time.
+pub(crate) fn refresh(shared: &Shared, root: &Path) -> Option<Loaded> {
     let (done, loaded) = mpsc::channel();
-    shared.load(Load {
-        path: root.to_owned(),
-        done: Some(done),
-    });
-    let _ = loaded.recv_timeout(REFRESH_TIMEOUT);
+    shared.load(Load::waited(root, done));
+    loaded.recv_timeout(REFRESH_TIMEOUT).ok()
 }
 
 /// Stores the result, allocating the session asked for on success.

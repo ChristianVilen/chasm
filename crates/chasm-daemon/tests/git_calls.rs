@@ -1,0 +1,210 @@
+//! How often chasmd asks git for a project's worktrees: a real chasmd whose
+//! `git` is a wrapper logging each call.
+
+mod support;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use chasm_daemon::ctl::{Request as Ctl, Response};
+use support::live::Live;
+use support::wait_until;
+
+struct Fixture {
+    live: Live,
+    log: PathBuf,
+    /// Two projects' main worktrees; the first has a linked one.
+    roots: [PathBuf; 2],
+    linked: PathBuf,
+    _repos: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let repos = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(repos.path()).unwrap();
+        let roots = ["a", "b"].map(|name| {
+            let root = base.join(name);
+            fs::create_dir(&root).unwrap();
+            git(&root, &["init", "-q", "-b", "main"]);
+            git(
+                &root,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "init",
+                ],
+            );
+            root
+        });
+        let linked = base.join("a-feat");
+        git(
+            &roots[0],
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat",
+                linked.to_str().unwrap(),
+            ],
+        );
+        fs::create_dir(linked.join("sub")).unwrap();
+
+        let log = base.join("git.log");
+        let bin = base.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let real = String::from_utf8(
+            Command::new("sh")
+                .args(["-c", "command -v git"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        fs::write(
+            bin.join("git"),
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                log.display(),
+                real.trim()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let path: &'static str = Box::leak(path.into_boxed_str());
+        let live = Live::with_vars(&["### respond\n"; 8], &[("PATH", path)]);
+        for root in &roots {
+            match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+                Response::ProjectAdded { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        Self {
+            live,
+            log,
+            roots,
+            linked,
+            _repos: repos,
+        }
+    }
+
+    /// The calls listing worktrees or finding a path's repository; diff
+    /// stats run in the background and aren't counted.
+    fn catalog_calls(&self) -> usize {
+        fs::read_to_string(&self.log).map_or(0, |log| {
+            log.lines()
+                .filter(|l| l.contains("--git-common-dir") || l.contains("worktree list"))
+                .count()
+        })
+    }
+
+    /// Loads the second project, after every load asked for before:
+    /// two calls of its own.
+    fn barrier(&self) {
+        match self.live.ctl(Ctl::ProjectAdd {
+            path: self.roots[1].clone(),
+        }) {
+            Response::ProjectAdded { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn new_session(&self, cwd: &Path) {
+        match self.live.ctl(Ctl::SessionNew { cwd: cwd.into() }) {
+            Response::SessionStarted { .. } => {}
+            other => panic!("{other:?}\n{}", self.live.log()),
+        }
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn a_new_session_lists_only_its_own_project() {
+    let fx = Fixture::new();
+    let before = fx.catalog_calls();
+    fx.new_session(&fx.linked);
+    fx.barrier();
+    // Finding the session's project and listing its worktrees, then the
+    // barrier's two: no other project is listed, and the session's
+    // directory isn't loaded again once the Index sees it.
+    assert_eq!(fx.catalog_calls() - before, 2 + 2);
+}
+
+#[test]
+fn startup_lists_each_project_once() {
+    let mut fx = Fixture::new();
+    fx.new_session(&fx.linked);
+    fx.new_session(&fx.linked.join("sub"));
+    fx.new_session(&fx.roots[0]);
+    fx.live.kill9();
+    fs::remove_file(&fx.log).unwrap();
+    fx.live.start();
+    // Startup loads both projects, then each session's directory; the
+    // barrier follows them.
+    wait_until("both projects to be listed", || {
+        fs::read_to_string(&fx.log)
+            .is_ok_and(|log| log.lines().filter(|l| l.contains("worktree list")).count() >= 2)
+    });
+    fx.barrier();
+    assert_eq!(fx.catalog_calls(), 2 * 2 + 2);
+}
+
+#[test]
+fn a_repository_nested_in_a_listed_worktree_is_its_own_project() {
+    let mut fx = Fixture::new();
+    let nested = fx.linked.join("sub").join("nested");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q", "-b", "main"]);
+    git(
+        &nested,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+    fx.new_session(&nested);
+    fx.live.kill9();
+    fx.live.start();
+    let projects = |fx: &Fixture| -> Vec<String> {
+        let db = fx.live.env.db();
+        let mut stmt = db
+            .prepare("SELECT root FROM projects ORDER BY root")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    fx.barrier();
+    let mut want: Vec<String> = [&fx.roots[0], &fx.roots[1], &nested]
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    want.sort();
+    assert_eq!(projects(&fx), want);
+}
