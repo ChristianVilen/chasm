@@ -559,7 +559,9 @@ class App:
                     die(f"chasm-app printed no line matching {pattern!r}")
                 self.cond.wait(left)
 
-    def control(self, line: str, timeout: float = 120) -> str:
+    def control(self, line: str, timeout: float = 120, check: bool = True) -> str:
+        """Sends LINE and returns the answer's fields; an error ends the
+        run, or with CHECK false is returned as `error <message>`."""
         path = self.env.runtime_dir / "dev-control.sock"
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(timeout)
@@ -573,6 +575,8 @@ class App:
                 answer += chunk
         text = answer.decode().strip()
         if not text.startswith("ok"):
+            if not check:
+                return text or "error no answer"
             die(f"dev control {line!r}: {text or 'no answer'}")
         return text[2:].strip()
 
@@ -858,6 +862,7 @@ class Bench:
         was over the window, whose moves there redraw it, up to RETRIES
         times; after that the result is marked contaminated."""
         for attempt in range(1, RETRIES + 2):
+            self.front()
             setup()
             result = self.frame_scenario(label, drive, seconds, usage,
                                          sample() if sample else None, attempt)
@@ -869,6 +874,20 @@ class Bench:
         result["contaminated"] = True
         return result
 
+    def front(self) -> str:
+        """Floats the window in the corner, waiting while something covers
+        it, such as another Space the user went to."""
+        assert self.app
+        w, h = SIZE
+        for _ in range(30):
+            info = self.app.control(f"front {w}x{h} passthrough corner", check=False)
+            if not info.startswith("error"):
+                return info
+            log(f"window: {info}; trying again in 10 s")
+            time.sleep(10)
+        die("the window stayed covered")
+        return ""
+
     def run_frames(self) -> None:
         env, m, app = self.env, self.m, self.app
         assert app
@@ -879,7 +898,7 @@ class Bench:
         flood_visible = m["terminals"][0]
         # The user's pointer passing over the window would redraw it, and
         # its clicks would land there.
-        info = app.control(f"front {w}x{h} passthrough corner")
+        info = self.front()
         self.results["window"] = dict(f.split("=", 1) for f in info.split())
         log(f"window: {info}")
 
