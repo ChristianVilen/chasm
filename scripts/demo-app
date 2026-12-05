@@ -10,7 +10,7 @@ Usage:
   scripts/demo-app front --state DIR [--size WxH]
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y
-  scripts/demo-app click --state DIR X Y [right]
+  scripts/demo-app click --state DIR X Y [right|double]
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
   scripts/demo-app back --state DIR
   scripts/demo-app down --state DIR
@@ -69,7 +69,8 @@ or the mouse from the app in front:
                with -.
   move         Move the pointer to X, Y points from the top left of the
                window's content, so hover follows it. It must be in front.
-  click        Move there, then click the left button, or the right one.
+  click        Move there, then click the left button, the right one, or
+               the left one twice as a double click.
   shot         Do what front does, then save a PNG of just the window,
                title bar included, to PATH, at N pixels per point if given
                (no more than the display's own).
@@ -246,7 +247,7 @@ case "$command" in
       move | click)
         point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
         [[ ${args[0]} =~ $point && ${args[1]} =~ $point &&
-          (${#args[@]} -eq 2 || "${args[2]}" == right) ]] || {
+          (${#args[@]} -eq 2 || "${args[2]}" == right || "${args[2]}" == double) ]] || {
           usage >&2
           exit 2
         }

@@ -12,6 +12,7 @@ mod sidebar;
 mod style;
 mod sync;
 mod tabs;
+mod titlebar;
 mod workspace;
 
 use std::path::PathBuf;
@@ -34,7 +35,13 @@ fn main() -> Result<()> {
 fn run_shell() -> Result<()> {
     let paths = ChannelPaths::current()?;
     paths.ensure_runtime_dir()?;
-    let title: SharedString = format!("Chasm ({})", paths.channel).into();
+    // The window menu and Mission Control show the title; a debug build
+    // names its channel there too.
+    let title: SharedString = if cfg!(debug_assertions) {
+        format!("Chasm ({})", paths.channel).into()
+    } else {
+        "Chasm".into()
+    };
 
     gpui_platform::application()
         .with_assets(icons::Assets)
@@ -67,10 +74,14 @@ fn run_shell() -> Result<()> {
             let controlled = dev_control::enabled();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // The content runs under a title bar that doesn't draw, and
+                // the top rows move the window themselves (`titlebar`).
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some(title),
-                    ..Default::default()
+                    appears_transparent: true,
+                    traffic_light_position: Some(titlebar::traffic_light_position()),
                 }),
+                app_owns_titlebar_drag: true,
                 // Under control, the window opens without taking the
                 // keyboard from the app the user is in.
                 focus: !controlled,

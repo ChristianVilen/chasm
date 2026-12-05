@@ -44,9 +44,6 @@ pub struct FocusModel<'a> {
     pub projects: Vec<FocusProject<'a>>,
     /// Lines outside every registered project.
     pub other: Vec<Line<'a>>,
-    /// The channel's sessions that can't go on without the user, each
-    /// once, wherever they are listed; snoozed ones don't count.
-    pub needs_you: usize,
     /// Snoozed sessions, the earliest snoozed first.
     pub snoozed: Vec<&'a AgentRow>,
     /// The Snoozed group shows its sessions, not only their count.
@@ -497,7 +494,6 @@ impl<'a> FocusModel<'a> {
                 }
             })
             .collect();
-        let needs_you = summary(join.agents.values().copied()).needs_you;
         let mut snoozed: Vec<&AgentRow> = join
             .agents
             .values()
@@ -527,7 +523,6 @@ impl<'a> FocusModel<'a> {
         let mut focus = Self {
             projects,
             other: unbound.remove(&Bucket::Other).unwrap_or_default(),
-            needs_you,
             snoozed,
             snoozed_open: shown.folds.is_some_and(|f| f.snoozed_open),
             settled,
@@ -1000,7 +995,6 @@ mod tests {
                 unread: 2
             }
         );
-        assert_eq!(f.needs_you, 3);
         // Of unread turns, the newest leads.
         let unread = m.agents().filter(|a| [1, 4].map(sid).contains(&a.id));
         assert_eq!(lead(unread).map(|a| a.id), Some(sid(4)));
@@ -1245,7 +1239,6 @@ mod tests {
         let agents: Vec<_> = p.agents().iter().map(|a| a.id).collect();
         assert_eq!(agents, [sid(1), sid(2)]);
         assert_eq!(p.attention.needs_you, 1);
-        assert_eq!(f.needs_you, 1);
         let waiting: Vec<_> = p.waiting().iter().map(|a| a.id).collect();
         assert_eq!(waiting, [sid(2)]);
         // The folded project's lines go without numbers.

@@ -26,6 +26,7 @@ pub use model::SidebarModel;
 use crate::actions::focus::FocusOp;
 use crate::icons::{Icon, icon, status_icon};
 use crate::style;
+use crate::titlebar;
 use crate::workspace::Selection;
 
 pub const WIDTH: f32 = 336.;
@@ -76,6 +77,16 @@ pub struct Props<'a> {
     /// What besides its row decides what a session's buttons offer.
     pub menu_ctx: &'a dyn Fn(SessionId) -> menu::MenuCtx,
     pub peek: &'a peek::Hooks,
+    pub top: TopRow<'a>,
+}
+
+/// The window's top left, which the sidebar's first row holds.
+pub struct TopRow<'a> {
+    /// macOS hides the traffic lights, so the row needn't clear them.
+    pub fullscreen: bool,
+    /// Said faintly in the row, in debug builds.
+    pub channel: Option<&'a str>,
+    pub drag: &'a titlebar::Drag,
 }
 
 type OnEvent = std::rc::Rc<dyn Fn(SidebarEvent, &mut Window, &mut App)>;
@@ -159,19 +170,6 @@ pub fn render(
                 .child(text),
         );
     }
-    let needs_you = (focus.needs_you > 0).then(|| {
-        let n = focus.needs_you;
-        div()
-            .mr(px(8.))
-            .flex_none()
-            .text_size(style::size::S11_5)
-            .font_weight(FontWeight::NORMAL)
-            .text_color(style::wait())
-            .child(SharedString::from(format!(
-                "{n} need{} you",
-                if n == 1 { "s" } else { "" }
-            )))
-    });
     div()
         .id("sidebar")
         .w(px(WIDTH))
@@ -182,28 +180,49 @@ pub fn render(
         .bg(style::panel())
         .border_r_1()
         .border_color(style::border())
-        .child(
-            div()
-                .flex_none()
-                .h(px(40.))
-                .pl_3()
-                .pr(px(9.))
-                .flex()
-                .items_center()
-                .text_size(style::size::S12)
-                .text_color(style::muted())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Agents")
-                .child(div().flex_1())
-                .children(needs_you)
-                .child(new_agent_button(&cx)),
-        )
+        .child(top_row(&props.top, &cx))
         .child(list)
         .children(undo)
         .children((!focus.settled.is_empty()).then(|| settled_footer(&focus.settled, &cx)))
 }
 
-/// The header's `+`, a new agent in a tab of the worktree in view.
+/// The row at the window's top: the traffic lights, room for the profile
+/// switcher, and the `+`. Its empty space moves the window.
+fn top_row(top: &TopRow, cx: &Ctx) -> Div {
+    let inset = if top.fullscreen {
+        titlebar::PLAIN_INSET
+    } else {
+        titlebar::LIGHTS_INSET
+    };
+    div()
+        .flex_none()
+        .h(px(titlebar::ROW_HEIGHT))
+        .pr(px(9.))
+        .flex()
+        .items_center()
+        .child(
+            top.drag
+                .area("sidebar-top")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .pl(px(inset))
+                .pr(px(8.))
+                .flex()
+                .items_center()
+                .children(top.channel.map(|channel| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(style::size::S12)
+                        .text_color(style::faint())
+                        .child(SharedString::from(channel.to_owned()))
+                })),
+        )
+        .child(new_agent_button(cx))
+}
+
+/// The top row's `+`, a new agent in a tab of the worktree in view.
 fn new_agent_button(cx: &Ctx) -> Stateful<Div> {
     let can_act = cx.props.can_act;
     let on_new = cx.on_event.clone();

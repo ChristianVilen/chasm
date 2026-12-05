@@ -16,8 +16,9 @@
 //!   `ctrl-f w`) as a press and a release, a frame apart.
 //! - `move X Y` moves the pointer to (X, Y) points in the window's
 //!   content, as a mouse move would, so hover state follows it.
-//! - `click X Y [right]` moves there, waits for a frame, then presses and
-//!   releases the left (or right) button. Points are inside the content.
+//! - `click X Y [right|double]` moves there, waits for a frame, then
+//!   presses and releases the left (or right) button, or the left twice
+//!   as a double click. Points are inside the content.
 //! - `info` answers `window=<number> width=<points> height=<points>
 //!   scale=<backing scale> visible=<bool> active=<bool>`; active is
 //!   whether the window has the keyboard, which the requests leave alone.
@@ -154,11 +155,12 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             Ok(String::new())
         }
         (Some(verb @ ("move" | "click")), rest) => {
-            let (at, button) = match (verb, rest) {
-                ("move", [x, y]) => (parse_point(x, y)?, None),
-                ("click", [x, y]) => (parse_point(x, y)?, Some(MouseButton::Left)),
-                ("click", [x, y, "right"]) => (parse_point(x, y)?, Some(MouseButton::Right)),
-                _ => bail!("usage: move X Y, or click X Y [right]"),
+            let (at, button, clicks) = match (verb, rest) {
+                ("move", [x, y]) => (parse_point(x, y)?, None, 0),
+                ("click", [x, y]) => (parse_point(x, y)?, Some(MouseButton::Left), 1),
+                ("click", [x, y, "right"]) => (parse_point(x, y)?, Some(MouseButton::Right), 1),
+                ("click", [x, y, "double"]) => (parse_point(x, y)?, Some(MouseButton::Left), 2),
+                _ => bail!("usage: move X Y, or click X Y [right|double]"),
             };
             window.update(cx, |_, window, _| -> Result<()> {
                 if !window.is_visible() {
@@ -192,35 +194,38 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             if let Some(button) = button {
                 // One turn, as a click is: nothing redraws or moves between
                 // the press and the release, and no button stays held.
-                window.update(cx, |_, window, cx| {
-                    window.dispatch_event(
-                        PlatformInput::MouseDown(MouseDownEvent {
-                            button,
-                            position: at,
-                            modifiers,
-                            click_count: 1,
-                            first_mouse: false,
-                        }),
-                        cx,
-                    );
-                    window.dispatch_event(
-                        PlatformInput::MouseUp(MouseUpEvent {
-                            button,
-                            position: at,
-                            modifiers,
-                            click_count: 1,
-                        }),
-                        cx,
-                    );
-                })?;
-                drawn(window, cx).await?;
+                for click_count in 1..=clicks {
+                    window.update(cx, |_, window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button,
+                                position: at,
+                                modifiers,
+                                click_count,
+                                first_mouse: false,
+                            }),
+                            cx,
+                        );
+                        window.dispatch_event(
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                button,
+                                position: at,
+                                modifiers,
+                                click_count,
+                            }),
+                            cx,
+                        );
+                    })?;
+                    // A second click lands on what the first one left.
+                    drawn(window, cx).await?;
+                }
             }
             Ok(String::new())
         }
         (Some("info"), []) => info(window, cx),
         _ => bail!(
             "unknown request {line:?}; one of: front [WxH], back, keys KEY..., move X Y, \
-             click X Y [right], info"
+             click X Y [right|double], info"
         ),
     }
 }

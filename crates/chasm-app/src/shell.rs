@@ -49,6 +49,7 @@ use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::style;
 use crate::sync::{Acked, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
+use crate::titlebar;
 use crate::workspace::{self, LayoutOps, Outcome, Overlay, Place, Selection};
 use marks::Seen;
 
@@ -151,6 +152,8 @@ struct OpenMenu {
 pub struct Shell {
     hub: Entity<SyncHub>,
     paths: ChannelPaths,
+    /// A press on the top rows' empty space, which moves the window.
+    drag: titlebar::Drag,
     index: Lease,
     workspace: Lease,
     model: SidebarModel,
@@ -303,6 +306,7 @@ impl Shell {
         let mut shell = Self {
             hub,
             paths,
+            drag: titlebar::Drag::default(),
             index,
             workspace,
             model: SidebarModel::default(),
@@ -1840,8 +1844,8 @@ impl Shell {
         )
     }
 
-    /// The main area: the selected worktree's tabs over its selected
-    /// tab's panes.
+    /// The main area: a worktree's tab strip at the window's top edge,
+    /// what the window has to say under it, then what is in view.
     fn pane(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let area = div()
             .flex_1()
@@ -1850,21 +1854,29 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(style::bg());
+        let worktree = self.worktree.clone().filter(|_| self.loose.is_none());
+        let area = area
+            .children(worktree.as_ref().map(|w| self.tab_strip(w, window, cx)))
+            .children(self.banner(cx));
         if let Some(loose) = self.loose {
             return area.child(self.loose_leaf(loose, cx));
         }
-        let Some(worktree) = self.worktree.clone() else {
+        let Some(worktree) = worktree else {
             let text = if self.workspace_loaded {
                 "Select a worktree, an agent or a shell"
             } else {
                 "Loading…"
             };
-            return area
-                .items_center()
-                .justify_center()
-                .child(placeholder(text));
+            return area.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(placeholder(text)),
+            );
         };
-        let area = area.child(self.tab_strip(&worktree, window, cx));
         match &self.tab {
             Some(tab) => area.child(self.render_tab(tab, cx)),
             None => area.child(self.empty_worktree(&worktree, cx)),
@@ -1910,6 +1922,7 @@ impl Shell {
                 can_act: self.hub.read(cx).state().can_act(),
                 renaming,
                 popup,
+                drag: self.drag.clone(),
             },
             move |event, window, cx| {
                 let _ = this.update(cx, |this, cx| this.tab_event(event, window, cx));
@@ -2153,6 +2166,11 @@ impl Render for Shell {
                 sending: actions.draft(id).is_some_and(|d| d.sending()),
             },
             peek: &hooks,
+            top: sidebar::TopRow {
+                fullscreen: window.is_fullscreen() || window.is_simple_fullscreen(),
+                channel: cfg!(debug_assertions).then_some(self.paths.channel.as_str()),
+                drag: &self.drag,
+            },
         };
         let toast = self.undo_toast(cx);
         let sidebar = sidebar::render(&focus, &props, toast, move |event, _, cx| {
@@ -2179,7 +2197,8 @@ impl Render for Shell {
         let menu = (self.menu.as_ref())
             .zip(items.filter(|_| still))
             .map(|(open, items)| self.menu_overlay(open, items, cx));
-        div()
+        self.drag
+            .follow(div())
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NewAgent, _, cx| this.new_agent(cx)))
@@ -2229,7 +2248,6 @@ impl Render for Shell {
             .flex_col()
             .bg(style::bg())
             .text_color(style::text())
-            .children(self.banner(cx))
             .child(
                 div()
                     .relative()

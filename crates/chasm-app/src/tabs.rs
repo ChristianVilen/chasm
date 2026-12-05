@@ -13,6 +13,7 @@ use gpui::{
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar::{self, Mark};
 use crate::style;
+use crate::titlebar;
 use crate::workspace::Tab;
 
 actions!(tabs, [CommitRename, CancelRename]);
@@ -48,6 +49,8 @@ pub struct Props {
     pub renaming: Option<(WindowId, AnyElement)>,
     /// The worktree's popup shell: what it runs and whether it runs.
     pub popup: Option<(String, bool)>,
+    /// The strip's empty space moves the window.
+    pub drag: titlebar::Drag,
 }
 
 type OnEvent = std::rc::Rc<dyn Fn(TabEvent, &mut Window, &mut App)>;
@@ -115,7 +118,8 @@ pub fn render(
             "New window with a shell (⌃F c)",
             TabEvent::NewShell,
         ))
-        .child(div().flex_1());
+        // Room to drag the window by however many tabs there are.
+        .child(props.drag.area("tab-strip-space").flex_1().min_w(px(32.)));
     if let Some((name, live)) = &props.popup {
         let on_event = on_event.clone();
         strip = strip.child(
