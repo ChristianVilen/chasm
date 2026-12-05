@@ -1,16 +1,15 @@
 //! The task dock above the composer (`.tdock`), after t3code's task
 //! section: a "Tasks" heading with the count and a chevron, then the
-//! current step, or every step when open. Steps show how long they took,
-//! timed from the transcript's task updates.
+//! current step, or every step when open, from the live snapshot's task
+//! list. Steps show how long they took, as chasmd timed them.
 
-use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 use std::time::{Duration, Instant};
 
-use chasm_model::{ItemBody, ItemStatus, LiveState, ScopeId, Todo, TodoStatus, TurnState};
+use chasm_model::{LiveState, LiveTodo, TodoStatus, TurnState};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Context, Div, ElementId, FontWeight, Pixels,
-    SharedString, Transformation, div, prelude::*, px, radians,
+    Animation, AnimationExt, AnyElement, Context, Div, ElementId, FontWeight, Pixels, SharedString,
+    Transformation, div, prelude::*, px, radians,
 };
 
 use super::ChatView;
@@ -30,83 +29,27 @@ pub(super) struct TaskDock {
     turned: Option<Instant>,
 }
 
-/// The latest whole task list, while the turn runs or a step is left.
-struct TaskList {
-    todos: Vec<Todo>,
+/// The agent's task list, while the turn runs or a step is left.
+struct TaskList<'a> {
+    todos: &'a [LiveTodo],
     done: usize,
-    spans: HashMap<String, Span>,
 }
 
-/// When a step started and, once done, ended, in Unix milliseconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Span {
-    start: i64,
-    end: Option<i64>,
-}
-
-/// Times each step by the task updates, `(at_ms, todos)` in order: from
-/// the first that shows it running to the first after that shows it
-/// done. A step never seen running has no time; one running again
-/// restarts, and one put back to pending loses its time.
-fn spans<'a>(updates: impl IntoIterator<Item = (i64, &'a [Todo])>) -> HashMap<String, Span> {
-    let mut spans: HashMap<String, Span> = HashMap::new();
-    for (at, todos) in updates {
-        for t in todos {
-            match t.status {
-                TodoStatus::InProgress => {
-                    if spans.get(&t.content).is_none_or(|s| s.end.is_some()) {
-                        let span = Span {
-                            start: at,
-                            end: None,
-                        };
-                        spans.insert(t.content.clone(), span);
-                    }
-                }
-                TodoStatus::Completed => {
-                    if let Some(span) = spans.get_mut(&t.content)
-                        && span.end.is_none()
-                    {
-                        span.end = Some(at);
-                    }
-                }
-                TodoStatus::Pending => {
-                    spans.remove(&t.content);
-                }
-            }
-        }
+/// The list the dock shows, if any.
+fn task_list(state: &LiveState) -> Option<TaskList<'_>> {
+    let todos = state.todos.as_slice();
+    let running = matches!(state.turn, TurnState::Running { .. });
+    let done = todos
+        .iter()
+        .filter(|t| t.status == TodoStatus::Completed)
+        .count();
+    if todos.is_empty() || (!running && done == todos.len()) {
+        return None;
     }
-    spans
+    Some(TaskList { todos, done })
 }
 
 impl ChatView {
-    fn task_list(&self, state: &LiveState, cx: &App) -> Option<TaskList> {
-        let hub = self.hub.read(cx);
-        let view = self.view(hub, &ScopeId::Main {})?;
-        let updates: Vec<(i64, &[Todo])> = view
-            .rows
-            .values()
-            .filter(|r| r.item.status == ItemStatus::Complete)
-            .filter_map(|r| match &r.item.body {
-                ItemBody::TodoList { todos } => Some((r.item.at_ms, todos.as_slice())),
-                _ => None,
-            })
-            .collect();
-        let todos = updates.last()?.1;
-        let running = matches!(state.turn, TurnState::Running { .. });
-        let done = todos
-            .iter()
-            .filter(|t| t.status == TodoStatus::Completed)
-            .count();
-        if todos.is_empty() || (!running && done == todos.len()) {
-            return None;
-        }
-        Some(TaskList {
-            todos: todos.to_vec(),
-            done,
-            spans: spans(updates),
-        })
-    }
-
     /// The dock: the heading over the current step, or open, every step.
     /// An `inert` dock, in another chat's preview, stays shut and takes
     /// no click.
@@ -116,7 +59,7 @@ impl ChatView {
         inert: bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let list = self.task_list(state, cx)?;
+        let list = task_list(state)?;
         let n = list.todos.len();
         let done = list.done;
         let open = self.tasks.open && !inert;
@@ -198,7 +141,7 @@ impl ChatView {
             list.todos
                 .iter()
                 .enumerate()
-                .map(|(k, t)| step(k, t, &list.spans))
+                .map(|(k, t)| step(k, t))
                 .collect()
         } else {
             // The running step, else the next one.
@@ -208,7 +151,7 @@ impl ChatView {
                     (list.todos.iter().enumerate()).find(|(_, t)| t.status == TodoStatus::Pending)
                 });
             vec![match current {
-                Some((k, t)) => step(k, t, &list.spans),
+                Some((k, t)) => step(k, t),
                 None => row()
                     .text_color(style::alpha(style::muted(), 0.6))
                     .child("All done")
@@ -242,8 +185,7 @@ impl ChatView {
 }
 
 /// A step's row (`.ti`): its glyph, its title, wrapped, and its time.
-fn step(k: usize, todo: &Todo, spans: &HashMap<String, Span>) -> AnyElement {
-    let span = spans.get(&todo.content);
+fn step(k: usize, todo: &LiveTodo) -> AnyElement {
     let (glyph, glyph_color, color) = match todo.status {
         TodoStatus::Completed => (Icon::Check, style::run(), style::alpha(style::muted(), 0.6)),
         TodoStatus::InProgress => (
@@ -263,21 +205,15 @@ fn step(k: usize, todo: &Todo, spans: &HashMap<String, Span>) -> AnyElement {
             .text_size(style::size::S10_5)
             .font_features(style::tabular())
     };
-    let time = match (todo.status, span) {
-        (
-            TodoStatus::Completed,
-            Some(&Span {
-                start,
-                end: Some(end),
-            }),
-        ) => Some(
+    let time = match (todo.status, todo.started_ms, todo.ended_ms) {
+        (TodoStatus::Completed, Some(start), Some(end)) => Some(
             time()
                 .child(duration((end - start) / 1000))
                 .text_color(style::alpha(style::muted(), 0.5))
                 .into_any_element(),
         ),
         // Counts up once a second, waiting on approval too.
-        (TodoStatus::InProgress, Some(&Span { start, .. })) => Some(
+        (TodoStatus::InProgress, Some(start), _) => Some(
             time()
                 .text_color(style::muted())
                 .with_animation(
@@ -330,52 +266,4 @@ fn now_ms() -> i64 {
 /// CSS's `ease-out`, near enough.
 fn ease_out(t: f32) -> f32 {
     1. - (1. - t) * (1. - t)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn todo(content: &str, status: TodoStatus) -> Todo {
-        Todo {
-            content: content.into(),
-            status,
-            active_form: None,
-        }
-    }
-
-    #[test]
-    fn times_steps_from_running_to_done() {
-        use TodoStatus::*;
-        let updates = [
-            (1_000, vec![todo("a", InProgress), todo("b", Pending)]),
-            (4_000, vec![todo("a", InProgress), todo("b", Pending)]),
-            (9_000, vec![todo("a", Completed), todo("b", InProgress)]),
-            (12_000, vec![todo("a", Completed), todo("b", Completed)]),
-        ];
-        let s = spans(updates.iter().map(|(at, t)| (*at, t.as_slice())));
-        let span = |start, end| Some(Span { start, end });
-        assert_eq!(s.get("a").copied(), span(1_000, Some(9_000)));
-        assert_eq!(s.get("b").copied(), span(9_000, Some(12_000)));
-    }
-
-    #[test]
-    fn untimed_without_a_running_update() {
-        use TodoStatus::*;
-        let updates = [
-            (1_000, vec![todo("a", Pending), todo("b", InProgress)]),
-            (2_000, vec![todo("a", Completed), todo("b", Pending)]),
-            (3_000, vec![todo("a", Completed), todo("b", InProgress)]),
-        ];
-        let s = spans(updates.iter().map(|(at, t)| (*at, t.as_slice())));
-        assert_eq!(s.get("a"), None);
-        // Put back, then running again: timed from the second start.
-        assert_eq!(
-            s.get("b").copied(),
-            Some(Span {
-                start: 3_000,
-                end: None
-            })
-        );
-    }
 }

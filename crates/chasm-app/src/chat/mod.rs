@@ -16,6 +16,7 @@ mod activation;
 pub mod composer;
 mod dock;
 mod markdown;
+mod meta;
 pub mod model;
 mod rows;
 mod tasks;

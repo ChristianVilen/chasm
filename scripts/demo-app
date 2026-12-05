@@ -41,6 +41,8 @@ composer, or send it with `trigger`.
 Any of them also answers `tasks N [run|wait]`, which records a list of
 ten tasks with N done; `run` keeps the turn working, and a `tasks N`
 sent to it then records the list again; `wait` asks for an approval.
+`context P` completes with the context P percent full; every reply fills
+it a little more.
 
 Options:
   --headless   Don't build or run chasm-app. Without --state, waits until

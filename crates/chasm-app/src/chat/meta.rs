@@ -1,0 +1,271 @@
+//! The session's model and context in the composer's foot: the model pill
+//! (`.mpill`) and the context ring (`.ctxr`), with its popover (`.cpop`)
+//! on hover, from the live snapshot.
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use chasm_model::LiveState;
+use gpui::{
+    AnyElement, App, Bounds, FontWeight, PathBuilder, Pixels, Rgba, SharedString, Window, canvas,
+    div, point, prelude::*, px,
+};
+
+use crate::icons::{Icon, icon};
+use crate::style;
+
+/// The ring's size and stroke (`ringSvg`: r 5.5 in 14, 2 wide).
+const RING: Pixels = px(14.);
+const RING_STROKE: f32 = 2.;
+
+/// The model pill: Claude's mark and the model's name, cut short to fit,
+/// and the model's ID in its tooltip unless `inert`.
+pub(super) fn model_pill(state: &LiveState, inert: bool) -> Option<AnyElement> {
+    let model = SharedString::from(state.model.clone()?);
+    Some(
+        div()
+            .id("model")
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(style::space::S5)
+            .h(style::height::H22)
+            .ml(px(-6.))
+            .px(style::space::S6)
+            .rounded(style::radius::R5)
+            .text_size(style::size::S12)
+            .text_color(style::muted())
+            .child(
+                icon(Icon::Claude, style::icon::I14)
+                    .flex_none()
+                    .text_color(style::claude()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(model_name(&model)),
+            )
+            .when(!inert, |pill| {
+                pill.tooltip(move |_, cx| crate::tabs::tip(model.clone(), cx))
+            })
+            .into_any_element(),
+    )
+}
+
+/// How full the context is, as a ring and a percentage, once both its size
+/// and the model's window are known. The popover gives the numbers unless
+/// `inert`.
+pub(super) fn context_ring(state: &LiveState, inert: bool) -> Option<AnyElement> {
+    let context = state.context.as_ref()?;
+    let (tokens, window) = (context.tokens?, context.window.filter(|w| *w > 0)?);
+    let pct = (tokens as f32 / window as f32).min(1.);
+    let tone = tone(pct);
+    Some(
+        div()
+            .id("context")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S5)
+            .text_size(style::size::S11)
+            .font_features(style::tabular())
+            .text_color(style::faint())
+            .child(ring(pct, tone))
+            .child(format!("{}%", (pct * 100.).round()))
+            .when(!inert, |ring| {
+                ring.tooltip(move |_, cx| {
+                    cx.new(|_| ContextPop {
+                        tokens,
+                        window,
+                        pct,
+                        tone,
+                    })
+                    .into()
+                })
+            })
+            .into_any_element(),
+    )
+}
+
+/// The ring's colour: muted, then waiting past 70 %, failing past 90 %.
+fn tone(pct: f32) -> Rgba {
+    if pct > 0.9 {
+        style::fail()
+    } else if pct > 0.7 {
+        style::wait()
+    } else {
+        style::muted()
+    }
+}
+
+/// A track circle with an arc from twelve o'clock, clockwise, for `pct`.
+fn ring(pct: f32, tone: Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+            let center = bounds.center();
+            let r = (bounds.size.width.min(bounds.size.height) - px(RING_STROKE)) / 2.;
+            let arc = |from: f32, to: f32| {
+                let mut path = PathBuilder::stroke(px(RING_STROKE));
+                let steps = ((to - from) / TAU * 48.).ceil().max(1.) as usize;
+                for i in 0..=steps {
+                    let a = from + (to - from) * i as f32 / steps as f32;
+                    let p = point(center.x + r * a.cos(), center.y + r * a.sin());
+                    if i == 0 {
+                        path.move_to(p);
+                    } else {
+                        path.line_to(p);
+                    }
+                }
+                path.build().ok()
+            };
+            if let Some(track) = arc(0., TAU) {
+                window.paint_path(track, style::edge());
+            }
+            if pct > 0.
+                && let Some(fill) = arc(-FRAC_PI_2, -FRAC_PI_2 + TAU * pct)
+            {
+                window.paint_path(fill, tone);
+            }
+        },
+    )
+    .flex_none()
+    .size(RING)
+}
+
+/// The ring's popover: the context's size against the window, and a bar.
+struct ContextPop {
+    tokens: u64,
+    window: u64,
+    pct: f32,
+    tone: Rgba,
+}
+
+impl Render for ContextPop {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let bar = div()
+            .relative()
+            .h(px(4.))
+            .my(style::space::S2)
+            .rounded(px(2.))
+            .bg(style::border())
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(gpui::relative(self.pct))
+                    .rounded(px(2.))
+                    .bg(self.tone),
+            );
+        div()
+            .w(px(250.))
+            .flex()
+            .flex_col()
+            .gap(style::space::S5)
+            .px(style::space::S12)
+            .py(style::space::S10)
+            .rounded(style::radius::R8)
+            .border_1()
+            .border_color(style::edge())
+            .bg(style::panel2())
+            .text_size(style::size::S12)
+            .text_color(style::muted())
+            .child(
+                div().flex().justify_between().child("Context").child(
+                    div()
+                        .text_color(style::text())
+                        .font_weight(FontWeight::MEDIUM)
+                        .font_features(style::tabular())
+                        .child(format!("{} / {}", ktok(self.tokens), ktok(self.window))),
+                ),
+            )
+            .child(bar)
+            .child(
+                div()
+                    .text_color(style::faint())
+                    .child("As of the agent's latest model call or compaction"),
+            )
+    }
+}
+
+/// Tokens in thousands, or tenths of millions from a million up, rounded:
+/// `148k`, `1M`, `1.2M`; fewer than 500 as they are.
+fn ktok(n: u64) -> String {
+    match n {
+        0..500 => n.to_string(),
+        500..999_500 => format!("{}k", (n + 500) / 1_000),
+        _ => {
+            let tenths = (n + 50_000) / 100_000;
+            match tenths % 10 {
+                0 => format!("{}M", tenths / 10),
+                t => format!("{}.{t}M", tenths / 10),
+            }
+        }
+    }
+}
+
+/// A Claude model ID as people say it: `claude-opus-5-5` is `Opus 5.5`,
+/// with a dated snapshot's date left out and a `[1m]` window kept as
+/// `1M`. Any other ID shows as it is.
+fn model_name(id: &str) -> String {
+    let (base, window) = match id.split_once('[') {
+        Some((base, tag)) => (base, Some(tag.trim_end_matches(']').to_uppercase())),
+        None => (id, None),
+    };
+    let named = base.strip_prefix("claude-").and_then(|rest| {
+        let mut parts: Vec<&str> = rest.split('-').collect();
+        if parts
+            .last()
+            .is_some_and(|p| p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            parts.pop();
+        }
+        let (family, version) = parts.split_first()?;
+        let numeric = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+        if version.is_empty()
+            || !version.iter().all(numeric)
+            || !family.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            return None;
+        }
+        let mut chars = family.chars();
+        let first = chars.next()?.to_uppercase();
+        Some(format!("{first}{} {}", chars.as_str(), version.join(".")))
+    });
+    let name = named.unwrap_or_else(|| base.to_owned());
+    match window {
+        Some(window) => format!("{name} {window}"),
+        None => name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_ids_read_as_names() {
+        assert_eq!(model_name("claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(model_name("claude-haiku-4-5-20251001"), "Haiku 4.5");
+        assert_eq!(model_name("claude-sonnet-4-5[1m]"), "Sonnet 4.5 1M");
+        assert_eq!(
+            model_name("claude-3-5-sonnet-20241022"),
+            "claude-3-5-sonnet-20241022"
+        );
+        assert_eq!(model_name("gpt-5.2"), "gpt-5.2");
+    }
+
+    #[test]
+    fn token_counts_are_rounded() {
+        assert_eq!(ktok(148_400), "148k");
+        assert_eq!(ktok(200_000), "200k");
+        assert_eq!(ktok(1_000_000), "1M");
+        assert_eq!(ktok(1_250_000), "1.3M");
+        assert_eq!(ktok(999_600), "1M");
+        assert_eq!(ktok(1_040_000), "1M");
+        assert_eq!(ktok(400), "400");
+    }
+}

@@ -3,12 +3,14 @@
 //! steers the running turn; Esc in an empty composer interrupts it.
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
+use chasm_model::LiveState;
 use chasm_protocol::{Action, LiveSnapshot, SendMode};
 use gpui::{
     AnyElement, App, BoxShadow, Context, Div, Entity, Focusable, FontWeight, KeyBinding,
     SharedString, Window, actions, div, font, point, prelude::*, px, relative,
 };
 
+use super::meta;
 use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
 use crate::actions::{Actions, Busy};
@@ -263,7 +265,12 @@ impl ChatView {
                 .child(self.editor.clone())
                 .children(placeholder)
                 .into_any_element(),
-            foot(hint, foot_action),
+            foot(
+                self.live_ref(cx).map(|l| &l.state),
+                false,
+                hint,
+                foot_action,
+            ),
         )
         .when(focused, |b| {
             b.border_color(style::accent()).shadow(vec![ring()])
@@ -355,7 +362,12 @@ impl ChatView {
             .children(strip.map(|s| div().w_full().max_w(style::column::MAX_WIDTH).child(s)))
             .child(composer_box(
                 body.into_any_element(),
-                foot(status, action.into_any_element()),
+                foot(
+                    live.map(|l| &l.state),
+                    true,
+                    status,
+                    action.into_any_element(),
+                ),
             ))
             .into_any_element()
     }
@@ -454,8 +466,14 @@ fn composer_box(body: AnyElement, foot: Div) -> Div {
         .child(foot)
 }
 
-/// The composer's foot (`.cfoot`): a hint, then its button.
-fn foot(hint: Option<AnyElement>, action: AnyElement) -> Div {
+/// The composer's foot (`.cfoot`): the session's model, its context, a
+/// hint, then its button. An `inert` foot opens no tooltips.
+fn foot(
+    state: Option<&LiveState>,
+    inert: bool,
+    hint: Option<AnyElement>,
+    action: AnyElement,
+) -> Div {
     div()
         .h(style::height::H30)
         .pl(style::space::S14)
@@ -467,7 +485,15 @@ fn foot(hint: Option<AnyElement>, action: AnyElement) -> Div {
         .text_size(style::size::S11_5)
         .text_color(style::faint())
         .whitespace_nowrap()
-        .child(div().flex_1())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .children(state.and_then(|s| meta::model_pill(s, inert))),
+        )
+        .children(state.and_then(|s| meta::context_ring(s, inert)))
         .children(hint)
         .child(action)
 }

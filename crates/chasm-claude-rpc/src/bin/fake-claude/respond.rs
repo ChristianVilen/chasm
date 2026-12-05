@@ -21,9 +21,13 @@
 //!   done and the next in progress, then completes; with `run` it keeps
 //!   working until interrupted, and a `tasks N` steer records the list
 //!   again; with `wait` it asks to run a command and waits for the answer.
+//! - `context P`: completes with a reply whose call filled `P` percent of
+//!   the context window.
 //!
 //! Each turn starts with `system/init` and the prompt's replay, as claude's
-//! do. Open turns wait for what ends them: a request for its
+//! do. Each assistant message reports its call's usage, the context
+//! growing with every message, and each result the model's context
+//! window. Open turns wait for what ends them: a request for its
 //! `control_response`, a `work` turn for an `interrupt`. An `interrupt`
 //! control request ends any open turn as interrupted; other control
 //! requests are acknowledged. A prompt during an open turn, a steer, is
@@ -53,7 +57,12 @@ struct Agent<'a, W: Write> {
     prompt: Option<Value>,
     /// Whether the last rate limit status was `rejected`.
     rejected: bool,
+    /// Input tokens of the next model call.
+    context: u64,
 }
+
+/// The fake model's context window.
+const WINDOW: u64 = 200_000;
 
 /// Runs the loop for process `n` of its directory.
 pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
@@ -68,6 +77,7 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         open: None,
         prompt: None,
         rejected: false,
+        context: 18_000,
     };
     let mut line = String::new();
     loop {
@@ -191,6 +201,16 @@ impl<W: Write> Agent<'_, W> {
                     "is_error": true, "terminal_reason": "aborted_streaming"}));
             }
             "long" => self.long(),
+            "context" => {
+                let percent: u64 = text
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(50);
+                self.context = WINDOW * percent.min(100) / 100;
+                self.text("Done. Everything is in place.");
+                self.success();
+            }
             "tasks" => {
                 self.todos(&text);
                 match text.split_whitespace().nth(2) {
@@ -349,19 +369,30 @@ impl<W: Write> Agent<'_, W> {
             std::thread::sleep(pause);
         }
         self.emit(event(json!({"type": "content_block_stop", "index": 0})));
+        let usage = self.usage();
         self.emit(json!({"type": "assistant", "message": {
             "model": "claude-haiku-5-5", "id": id, "type": "message",
-            "role": "assistant", "content": [{"type": "text", "text": text}],
+            "role": "assistant", "content": [{"type": "text", "text": text}], "usage": usage,
         }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("{id}-u")}));
         self.emit(event(json!({"type": "message_stop"})));
     }
 
     fn assistant(&mut self, content: Value) {
         let n = self.next();
+        let usage = self.usage();
         self.emit(json!({"type": "assistant", "message": {
             "model": "claude-haiku-5-5", "id": format!("msg_{n}"), "type": "message",
-            "role": "assistant", "content": content,
+            "role": "assistant", "content": content, "usage": usage,
         }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("msg_{n}-u")}));
+    }
+
+    /// A model call's usage, mostly read from the cache; the next call's
+    /// context holds this one's output too.
+    fn usage(&mut self) -> Value {
+        let context = self.context;
+        self.context = (context + 900).min(WINDOW);
+        json!({"input_tokens": 3, "cache_creation_input_tokens": 900,
+            "cache_read_input_tokens": context.saturating_sub(903), "output_tokens": 60})
     }
 
     fn success(&mut self) {
@@ -372,7 +403,8 @@ impl<W: Write> Agent<'_, W> {
     fn result(&mut self, fields: Value) {
         self.open = None;
         let mut result = json!({"type": "result", "subtype": "success", "stop_reason": "end_turn",
-            "num_turns": 1, "session_id": self.sid});
+            "num_turns": 1, "session_id": self.sid,
+            "modelUsage": {"claude-haiku-5-5": {"contextWindow": WINDOW}}});
         for (key, value) in fields.as_object().unwrap() {
             result[key] = value.clone();
         }
