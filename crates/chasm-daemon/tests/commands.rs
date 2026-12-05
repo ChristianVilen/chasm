@@ -350,6 +350,15 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
         )
         .unwrap();
     assert_eq!(dispatched, 4);
+    // Queued while the run ran: none asks for a resume.
+    let marked: i64 = db
+        .query_row(
+            "SELECT count(*) FROM prompts WHERE session_id = ?1 AND resume_from IS NOT NULL",
+            [&session_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(marked, 0);
     for row in outbox_rows(&live, &session_id) {
         assert_eq!(row.status, outbox::Status::Written);
     }
@@ -458,6 +467,62 @@ fn a_send_to_an_ended_session_resumes_it() {
         Some("again")
     );
     assert_eq!(accepted(&live, &session_id, "2").len(), 1);
+}
+
+/// A prompt sent to an ended session asks for the resume durably: a chasmd
+/// that dies before resuming leaves it to the next, which resumes the
+/// session for it. Here the first resume fails, as chasmd can't find the
+/// shim, and chasmd is killed before trying again.
+#[test]
+fn a_send_to_an_ended_session_resumes_it_after_a_crash() {
+    let first = fs::read_to_string(scenario::dir("resume").join("script-0")).unwrap();
+    let u = "00000000-0000-4000-8000-000000000001";
+    let second = format!(
+        "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n### eof\n",
+        user_line(u, "again"),
+        replay(u, "again"),
+        assistant("msg_r", "back"),
+        result()
+    );
+    let mut live = Live::new(&[&first, &second]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    for line in first.lines().filter_map(|l| l.strip_prefix(">>> ")) {
+        live.sent(&session_id, line);
+    }
+    wait_until("the run to end", || {
+        matches!(
+            live.live_state(&session_id).run,
+            chasm_model::RunState::Ended { .. }
+        )
+    });
+    live.kill9();
+    live.vars.push(("CHASM_SHIM_BIN", "/nonexistent/chasm-shim"));
+    live.start();
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    let marked = |live: &Live| -> Option<String> {
+        live.env
+            .db()
+            .query_row(
+                "SELECT resume_from FROM prompts WHERE session_id = ?1",
+                [&session_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(marked(&live).as_deref(), Some("1"));
+    drop(app);
+    live.kill9();
+    live.vars.pop();
+    live.start();
+
+    wait_until("the resumed turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.run == RunSeq(2))
+    });
+    assert_eq!(accepted(&live, &session_id, "2").len(), 1);
+    assert_eq!(marked(&live), None, "the mark is cleared once tried");
 }
 
 /// A run another controller took over can't take a write: an interrupt

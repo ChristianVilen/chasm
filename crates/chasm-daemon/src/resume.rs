@@ -12,7 +12,7 @@
 //! a `resume_attempts` row.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use chasm_model::RunSeq;
 use rusqlite::{OptionalExtension, params};
@@ -55,11 +55,43 @@ pub enum Resumed {
     },
 }
 
-/// One resume at a time, so two can't both take the same next run.
-static RESUMING: Mutex<()> = Mutex::new(());
+/// A session's resume in progress. One per session, so two can't both
+/// take the same next run; resumes of other sessions go on meanwhile.
+pub(crate) struct Permit {
+    shared: Arc<Shared>,
+    session: String,
+}
+
+impl Permit {
+    /// The session's permit, unless a resume of it holds it.
+    pub(crate) fn try_begin(shared: &Arc<Shared>, session: &str) -> Option<Self> {
+        let mut resuming = shared.resuming.lock().unwrap_or_else(|e| e.into_inner());
+        resuming.insert(session.to_owned()).then(|| Self {
+            shared: shared.clone(),
+            session: session.to_owned(),
+        })
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let mut resuming = self
+            .shared
+            .resuming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        resuming.remove(&self.session);
+    }
+}
 
 pub(crate) fn resume(shared: &Arc<Shared>, session: &str) -> Result<Resumed, String> {
-    resume_from(shared, session, None)
+    let permit = Permit::try_begin(shared, session)
+        .ok_or_else(|| format!("session {session} is being resumed already"))?;
+    let resumed = resume_from(shared, session, None, &permit);
+    drop(permit);
+    // A prompt that asked for a resume meanwhile waited for this one.
+    shared.poke(session);
+    resumed
 }
 
 /// [`resume`] for a prompt sent to an ended session: only from run
@@ -69,16 +101,18 @@ pub(crate) fn resume_for_prompt(
     shared: &Arc<Shared>,
     session: &str,
     from: &str,
+    permit: &Permit,
 ) -> Result<Resumed, String> {
-    resume_from(shared, session, Some(from))
+    resume_from(shared, session, Some(from), permit)
 }
 
 fn resume_from(
     shared: &Arc<Shared>,
     session: &str,
     expected: Option<&str>,
+    permit: &Permit,
 ) -> Result<Resumed, String> {
-    let _one = RESUMING.lock().unwrap_or_else(|e| e.into_inner());
+    debug_assert_eq!(permit.session, session);
     let (cwd, from_run): (String, Option<String>) = shared
         .db()
         .query_row(
@@ -242,5 +276,28 @@ fn check(
             ),
             Some(len),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_core::channel::{Channel, ChannelPaths};
+
+    use super::*;
+    use crate::Daemon;
+
+    #[test]
+    fn one_resume_per_session_and_none_across_sessions() {
+        let home = tempfile::tempdir().unwrap();
+        let channel = Channel::parse(&format!("test-resume-{}", std::process::id())).unwrap();
+        let uid = unsafe { libc::getuid() };
+        let daemon = Daemon::start(ChannelPaths::new(channel, home.path(), uid)).unwrap();
+        let shared = daemon.shared();
+        let a = Permit::try_begin(shared, "a").expect("a is free");
+        assert!(Permit::try_begin(shared, "a").is_none(), "a is held");
+        let b = Permit::try_begin(shared, "b").expect("another session isn't held up");
+        drop(a);
+        assert!(Permit::try_begin(shared, "a").is_some(), "released");
+        drop(b);
     }
 }

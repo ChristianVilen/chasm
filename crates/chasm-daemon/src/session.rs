@@ -235,13 +235,6 @@ impl Engine {
         }
     }
 
-    /// Has the scheduler look at `session`'s prompts after one was sent.
-    pub fn wake(&self, session: &str) {
-        if let Some(scheduler) = self.scheduler.get() {
-            let _ = scheduler.send(Poke::Wake(session.to_owned()));
-        }
-    }
-
     /// Has the scheduler look at every session with queued prompts.
     pub fn poke_all(&self) {
         if let Some(scheduler) = self.scheduler.get() {

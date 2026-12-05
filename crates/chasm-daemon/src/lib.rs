@@ -103,6 +103,8 @@ pub struct Shared {
     publisher: OnceLock<Publisher>,
     /// `CreateWorktree`s whose workmux runs.
     worktree_ops: worktree::Running,
+    /// Sessions being resumed, one resume each ([`resume::Permit`]).
+    resuming: Mutex<HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -208,6 +210,7 @@ impl Daemon {
             feeds: Mutex::default(),
             publisher: OnceLock::new(),
             worktree_ops: worktree::Running::default(),
+            resuming: Mutex::default(),
         });
         let publisher =
             Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;
@@ -327,12 +330,6 @@ impl Shared {
     /// Has the scheduler look at `session`'s prompts.
     pub fn poke(&self, session: &str) {
         self.engine.poke(session);
-    }
-
-    /// Has the scheduler look at `session`'s prompts after one was sent,
-    /// resuming the session if its run has ended.
-    pub fn wake(&self, session: &str) {
-        self.engine.wake(session);
     }
 
     /// Stops taking work, for a `Shutdown` or an upgrade.

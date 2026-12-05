@@ -304,9 +304,8 @@ pub(crate) fn receipt(
 struct Effects {
     /// A run whose outbox got a row.
     kick: Option<(String, String)>,
-    /// A prompt was queued: the scheduler looks at the session, resuming
-    /// it if its run has ended.
-    wake: bool,
+    /// A prompt was queued: the scheduler looks at the session.
+    queued: bool,
     /// A terminal run to start or end.
     terminal: Option<terminal::Effect>,
 }
@@ -615,7 +614,7 @@ fn decide(
                 draft_rev = Some(next);
             }
             queue(tx, action_id, &session, text, *mode, now)?;
-            fx.wake = true;
+            fx.queued = true;
             ActResult::Done {
                 created: None,
                 draft_rev,
@@ -713,7 +712,7 @@ fn decide(
             )?;
             if matches!(action, Action::Resend { .. }) {
                 queue(tx, action_id, &session, &text, SendMode::Queue, now)?;
-                fx.wake = true;
+                fx.queued = true;
             }
             done()
         }
@@ -843,6 +842,8 @@ fn set_draft(tx: &Connection, session: &str, rev: DraftRev, text: &str) -> rusql
     .map(drop)
 }
 
+/// Queues a prompt. Sent while the session's current run has ended, it
+/// marks that run to be resumed from, durably with the prompt.
 pub(crate) fn queue(
     tx: &Connection,
     action_id: ActionId,
@@ -851,10 +852,22 @@ pub(crate) fn queue(
     mode: SendMode,
     now: i64,
 ) -> rusqlite::Result<()> {
+    let current = session_row(tx, session)?.and_then(|(_, run)| run);
+    let resume_from = match current {
+        Some(run) if seal::ended(tx, session, &run)?.is_some() => Some(run),
+        _ => None,
+    };
     tx.execute(
-        "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
-         VALUES (?1, ?2, ?3, ?4, 'queued', ?5)",
-        params![action_id.to_string(), session, text, mode_str(mode), now],
+        "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, resume_from) \
+         VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6)",
+        params![
+            action_id.to_string(),
+            session,
+            text,
+            mode_str(mode),
+            now,
+            resume_from
+        ],
     )
     .map(drop)
 }
@@ -901,10 +914,10 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         crate::live::kick(shared, &(session.clone(), run.clone()));
     }
     let session = target(action).map(|s| s.to_string());
-    if fx.wake
+    if fx.queued
         && let Some(session) = &session
     {
-        shared.wake(session);
+        shared.poke(session);
     }
     // Republished even on a replay; the snapshot is of the latest state.
     if matches!(action, Action::SetUiState { .. }) && matches!(result, ActResult::Done { .. }) {
