@@ -1166,21 +1166,6 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
             (ms > 0).then_some(ms)
         })
         .map(|ms| covered(time_label(ago(ms, cx.now_ms), time_color)));
-    let detail = row.and_then(detail).map(|text| {
-        // Under the title: past the number, the glyph, the mark and
-        // their gaps.
-        div().flex().h(px(16.)).pl(px(62.)).min_w_0().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(style::size::S11_5)
-                .text_color(style::muted())
-                .child(SharedString::from(text)),
-        )
-    });
     let draft = row.is_some_and(|r| r.draft && !selected).then(|| {
         covered(
             div()
@@ -1255,7 +1240,6 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
                 .children(time)
                 .children(actions),
         )
-        .children(detail)
 }
 
 /// A line's title, cut short with an ellipsis.
