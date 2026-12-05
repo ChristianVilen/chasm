@@ -22,7 +22,7 @@ use gpui::{
 
 use crate::actions::Actions;
 use crate::actions::draft::describe;
-use crate::chat::ChatView;
+use crate::chat::{self, ChatView};
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Prefix, SendPrefix, TogglePopup};
 use crate::sidebar::model::ShellRow;
@@ -380,10 +380,6 @@ impl Shell {
             cx.notify();
             return;
         }
-        // The draft left behind is saved now.
-        if let Some(old) = self.selected.and_then(Selection::agent) {
-            Actions::global(cx).update(cx, |a, cx| a.flush(old, cx));
-        }
         self.selected = selection;
         self.mark_seen();
         // A selection made before the stored one arrived wins over it.
@@ -646,6 +642,25 @@ impl Shell {
         }
     }
 
+    /// Mounts the selected agent's chat, active unless a popup or sheet
+    /// owns input. The chat it replaces stops being typed into first, so
+    /// its draft is saved.
+    fn mount_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self.selected.and_then(Selection::agent);
+        let mode = chat::Mode::of(true, self.sheet.is_some() || self.popup.is_some());
+        match &self.chat {
+            Some(chat) if Some(chat.read(cx).session()) == agent => {
+                chat.update(cx, |chat, cx| chat.set_mode(mode, cx));
+            }
+            _ => {
+                if let Some(old) = self.chat.take() {
+                    old.update(cx, |chat, cx| chat.set_mode(chat::Mode::ReadOnly, cx));
+                }
+                self.chat = agent.map(|id| cx.new(|cx| ChatView::new(id, mode, window, cx)));
+            }
+        }
+    }
+
     /// Gives focus to the selection once, when its view exists.
     fn focus_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The popup and the armed prefix keep focus until they're done.
@@ -671,8 +686,11 @@ impl Shell {
                 }
                 None => self.focus.clone(),
             },
-            Some(Selection::Agent(_)) => match &self.chat {
-                Some(chat) => chat.read(cx).composer_focus(cx),
+            Some(Selection::Agent(_)) => match self.chat.as_ref() {
+                Some(chat) => match chat.read(cx).composer_focus(cx) {
+                    Some(handle) => handle,
+                    None => return,
+                },
                 None => return,
             },
             None => self.focus.clone(),
@@ -1362,20 +1380,10 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let agent = self.selected.and_then(Selection::agent);
-        if self.chat.as_ref().map(|c| c.read(cx).session()) != agent {
-            let focused = window.focused(cx);
-            self.chat = agent.map(|id| cx.new(|cx| ChatView::new(id, window, cx)));
-            // A new conversation's composer takes focus, but not from the
-            // popup or the armed prefix over it.
-            if (self.popup.is_some() || self.prefix.is_armed())
-                && let Some(focused) = focused
-            {
-                window.focus(&focused, cx);
-            }
-        }
         self.mount_selected(window, cx);
+        // A popup that ended gives input back to the chat in this frame.
         self.reconcile_popup(window, cx);
+        self.mount_chat(window, cx);
         if self.popup.is_none()
             && self.sheet.is_none()
             && !self.prefix.is_armed()

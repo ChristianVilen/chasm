@@ -86,6 +86,22 @@ impl SyncHub {
         hub
     }
 
+    /// A hub that never connects, as the app global.
+    #[cfg(test)]
+    pub fn init_offline(cx: &mut App) -> Entity<Self> {
+        let config = Config {
+            channel: "test".to_owned(),
+            kind: ClientKind::App,
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+        };
+        let connector = || Err(std::io::Error::other("offline"));
+        let (client, events) = Client::start(config, connector);
+        let hub = cx.new(|cx| Self::new(client, events, cx));
+        cx.set_global(GlobalHub(hub.clone()));
+        hub
+    }
+
     pub fn global(cx: &App) -> Entity<Self> {
         cx.global::<GlobalHub>().0.clone()
     }

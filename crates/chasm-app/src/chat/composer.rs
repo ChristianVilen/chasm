@@ -9,7 +9,7 @@ use gpui::{
     actions, div, font, prelude::*, px,
 };
 
-use super::ChatView;
+use super::{ChatView, Mode};
 use crate::actions::{Actions, Busy};
 use crate::style;
 
@@ -72,9 +72,11 @@ impl Turn {
 }
 
 impl ChatView {
-    /// The composer's editor, holding the session's draft.
+    /// The composer's editor, holding the session's draft. It isn't
+    /// focused: the host focuses an active chat's composer when it means to.
     pub(super) fn new_editor(
         session: chasm_model::SessionId,
+        mode: Mode,
         actions: &Entity<Actions>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -88,6 +90,7 @@ impl ChatView {
             let mut editor = Editor::new(&text, cx);
             editor.set_markdown(false, cx);
             editor.set_style(editor_style(), cx);
+            editor.set_read_only(mode != Mode::Active, cx);
             let end = text.len();
             editor.select_range(end..end, cx);
             editor
@@ -109,7 +112,6 @@ impl ChatView {
             this.actions.update(cx, |a, cx| a.flush(session, cx));
         })
         .detach();
-        window.focus(&handle, cx);
         editor
     }
 
@@ -135,6 +137,9 @@ impl ChatView {
     }
 
     fn send(&mut self, mode: SendMode, cx: &mut Context<Self>) {
+        if self.mode != Mode::Active {
+            return;
+        }
         let turn = Turn::of(self.live_snapshot(cx).as_deref());
         if turn.unsupported {
             return;
@@ -149,6 +154,9 @@ impl ChatView {
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
+        if self.mode != Mode::Active {
+            return;
+        }
         let Some(turn) = Turn::of(self.live_snapshot(cx).as_deref()).running else {
             return;
         };
@@ -252,7 +260,7 @@ impl ChatView {
             );
 
         div()
-            .key_context(CONTEXT)
+            .when(self.mode == Mode::Active, |d| d.key_context(CONTEXT))
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(SendMode::Queue, cx)))
             .on_action(cx.listener(|this, _: &Steer, _, cx| this.send(SendMode::Steer, cx)))
             .on_action(cx.listener(|this, _: &Stop, _, cx| {
@@ -274,6 +282,66 @@ impl ChatView {
             .pb(px(16.))
             .children(self.draft_bar(cx))
             .child(editor_box)
+            .into_any_element()
+    }
+
+    /// A read-only chat's stand-in for the composer: what waits in the
+    /// session, and that a click makes the chat the active one.
+    pub(super) fn focus_bar(&self, cx: &Context<Self>) -> AnyElement {
+        let live = self.live_ref(cx);
+        let waiting = live.map_or(0, |l| l.state.open_requests.len());
+        let status = if waiting > 0 {
+            Some((
+                style::wait(),
+                if waiting == 1 {
+                    "Waiting for you".to_owned()
+                } else {
+                    format!("{waiting} requests waiting")
+                },
+            ))
+        } else if Turn::of(live).running.is_some() {
+            Some((style::text2(), "Working…".to_owned()))
+        } else {
+            None
+        };
+        let has_draft = self
+            .actions
+            .read(cx)
+            .draft(self.session)
+            .is_some_and(|d| !d.text().trim().is_empty());
+        div()
+            .id("focus-bar")
+            .flex_none()
+            .w_full()
+            .flex()
+            .justify_center()
+            .px(px(24.))
+            .pb(px(12.))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(752.))
+                    .h(px(30.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(style::border())
+                    .text_size(px(12.))
+                    .text_color(style::faint())
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(style::edge()).text_color(style::text2()))
+                    .children(
+                        status.map(|(tone, text)| {
+                            div().text_color(tone).child(SharedString::from(text))
+                        }),
+                    )
+                    .when(has_draft, |d| d.child(div().child("Unsent draft")))
+                    .child(div().flex_1())
+                    .child("Click to focus"),
+            )
             .into_any_element()
     }
 

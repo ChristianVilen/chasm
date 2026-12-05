@@ -7,7 +7,12 @@
 //! change between a frame's paint and the scroll events that frame
 //! handles. The list follows the tail while it is scrolled to the bottom;
 //! once the user scrolls up it stays on the row it shows.
+//!
+//! The host sets each chat's [`Mode`]: only the active one has a composer
+//! and request controls, takes focus when asked and marks its session seen.
+//! Constructing a chat never moves focus.
 
+mod activation;
 pub mod composer;
 mod dock;
 mod markdown;
@@ -20,11 +25,12 @@ use std::rc::Rc;
 use chasm_client::{TimelineView, View};
 use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
-use chasm_model::{ItemId, RequestId, ScopeId, SessionId, TurnState};
+use chasm_model::{ItemId, RequestId, ScopeId, SessionId};
 use chasm_protocol::{LiveSnapshot, Topic};
 use gpui::{
-    App, Context, Entity, Focusable, FollowMode, ListAlignment, ListOffset, ListState, Render,
-    Subscription, Window, div, list, prelude::*, px,
+    App, Context, Entity, EventEmitter, Focusable, FollowMode, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, Render, Subscription, Window, div, list, prelude::*,
+    px,
 };
 
 use crate::actions::Actions;
@@ -33,12 +39,15 @@ use crate::sync::{Lease, SyncHub};
 use markdown::MarkdownCache;
 use model::{ChatModel, Row, RowKey, diff};
 
+pub use activation::Mode;
+
 /// Items of a scope subscribed at first; older ones load as the list
 /// scrolls up to them.
 const TAIL: u32 = 150;
 
 pub struct ChatView {
     session: SessionId,
+    mode: Mode,
     hub: Entity<SyncHub>,
     actions: Entity<Actions>,
     /// The composer's text.
@@ -60,6 +69,11 @@ pub struct ChatView {
     markup_plain: Rc<MarkupStyle>,
 }
 
+/// A read-only chat was clicked: its host may make it the active one.
+pub struct FocusRequested;
+
+impl EventEmitter<FocusRequested> for ChatView {}
+
 /// A held topic, and the view's observation of it.
 struct Held {
     lease: Lease,
@@ -67,12 +81,29 @@ struct Held {
 }
 
 impl ChatView {
-    pub fn new(session: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A chat in `mode`. It leaves focus where it is.
+    pub fn new(
+        session: SessionId,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let hub = SyncHub::global(cx);
         let actions = Actions::global(cx);
         cx.observe(&actions, |this, _, cx| {
-            this.sync_editor(cx);
+            // A read-only chat shows no editor; it catches up once shown.
+            if this.mode != Mode::ReadOnly {
+                this.sync_editor(cx);
+            }
             cx.notify();
+        })
+        .detach();
+        // A chat closed while typed into saves its draft now.
+        cx.on_release(|this, cx| {
+            if this.mode == Mode::Active {
+                let session = this.session;
+                this.actions.update(cx, |a, cx| a.flush(session, cx));
+            }
         })
         .detach();
         // Repainted when it can act again.
@@ -85,12 +116,13 @@ impl ChatView {
             _observe: cx.observe(lease.cell(), |this, _, cx| this.live_changed(cx)),
             lease,
         };
-        let editor = Self::new_editor(session, &actions, window, cx);
+        let editor = Self::new_editor(session, mode, &actions, window, cx);
         let main = Self::hold(&hub, timeline(session, ScopeId::Main {}), cx);
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
         list.set_follow_mode(FollowMode::Tail);
         let mut view = Self {
             session,
+            mode,
             hub,
             actions,
             editor,
@@ -123,9 +155,29 @@ impl ChatView {
         }
     }
 
-    /// The composer's focus.
-    pub fn composer_focus(&self, cx: &App) -> gpui::FocusHandle {
-        self.editor.read(cx).focus_handle(cx)
+    /// The composer's focus, while the chat is active.
+    pub fn composer_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        (self.mode == Mode::Active).then(|| self.editor.read(cx).focus_handle(cx))
+    }
+
+    /// Changes what the chat lets the user do. The transcript stays as it
+    /// is; a composer that stops being typed into has its draft saved now.
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        if self.mode.flushes_to(mode) {
+            let session = self.session;
+            self.actions.update(cx, |a, cx| a.flush(session, cx));
+        }
+        if self.mode == Mode::ReadOnly {
+            self.sync_editor(cx);
+        }
+        self.mode = mode;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_read_only(mode != Mode::Active, cx)
+        });
+        cx.notify();
     }
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
@@ -140,7 +192,7 @@ impl ChatView {
 
     /// Drops the pending prompts `Live` and the transcript have taken over,
     /// and marks the session seen once its latest turn is over while the
-    /// window is active.
+    /// chat is active in the key window.
     fn reconcile(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(live) = self.live_snapshot(cx) else {
             return;
@@ -159,10 +211,11 @@ impl ChatView {
         };
         self.prune_picks(&live.state.open_requests);
         let session = self.session;
-        let seen = match (&live.state.turn, live.state.last_turn) {
-            (TurnState::Idle {}, Some(turn)) if window.is_window_active() => Some(turn),
-            _ => None,
-        };
+        let seen = self.mode.seen_turn(
+            window.is_window_active(),
+            &live.state.turn,
+            live.state.last_turn,
+        );
         self.actions.update(cx, |a, cx| {
             a.prompts
                 .reconcile(session, &live, |id| echoed.contains(&id));
@@ -334,13 +387,178 @@ impl Render for ChatView {
         .size_full()
         .pt(px(20.))
         .pb(px(24.));
-        div()
+        let pane = div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().child(transcript))
-            .children(self.dock(cx))
-            .child(self.composer(cx))
+            .child(div().flex_1().min_h_0().child(transcript));
+        match self.mode {
+            Mode::Active => pane.children(self.dock(cx)).child(self.composer(cx)),
+            // Shown as it was, but nothing under the overlay takes a click.
+            Mode::Suspended => pane.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .children(self.dock(cx))
+                    .child(self.composer(cx)),
+            ),
+            // A click anywhere asks for focus and goes on to what it hit.
+            Mode::ReadOnly => pane
+                .capture_any_mouse_down(cx.listener(|_, event: &MouseDownEvent, _, cx| {
+                    if event.button == MouseButton::Left {
+                        cx.emit(FocusRequested);
+                    }
+                }))
+                .child(self.focus_bar(cx)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use gpui::{FocusHandle, TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    /// Two chats side by side under a host holding focus, as a split
+    /// would mount them.
+    struct Host {
+        focus: FocusHandle,
+        left: Entity<ChatView>,
+        right: Entity<ChatView>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .track_focus(&self.focus)
+                .size_full()
+                .flex()
+                .child(self.left.clone())
+                .child(self.right.clone())
+        }
+    }
+
+    fn session(n: u8) -> SessionId {
+        format!("{:026}", n).parse().unwrap()
+    }
+
+    fn mount(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            chasm_editor::init(cx);
+            composer::init(cx);
+            SyncHub::init_offline(cx);
+            Actions::init(cx);
+        });
+        cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            let left = cx.new(|cx| ChatView::new(session(1), Mode::Active, window, cx));
+            let right = cx.new(|cx| ChatView::new(session(2), Mode::ReadOnly, window, cx));
+            assert!(focus.is_focused(window), "a new chat took focus");
+            Host { focus, left, right }
+        })
+    }
+
+    #[gpui::test]
+    fn construction_leaves_focus_where_it_is(cx: &mut TestAppContext) {
+        let (host, cx) = mount(cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let host = host.read(cx);
+            assert!(host.focus.is_focused(window));
+            assert!(host.left.read(cx).composer_focus(cx).is_some());
+            assert!(host.right.read(cx).composer_focus(cx).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn leaving_active_saves_the_draft_now(cx: &mut TestAppContext) {
+        let (host, cx) = mount(cx);
+        let (left, right) = cx.update(|_, cx| {
+            let host = host.read(cx);
+            (host.left.clone(), host.right.clone())
+        });
+        let due = |cx: &mut VisualTestContext, s: SessionId| {
+            cx.update(|_, cx| Actions::global(cx).read(cx).draft(s).and_then(|d| d.due()))
+        };
+        cx.update(|_, cx| {
+            Actions::global(cx).update(cx, |a, cx| {
+                // chasmd's drafts, which edits are saved against.
+                let empty = chasm_protocol::Draft {
+                    rev: chasm_protocol::DraftRev(1),
+                    text: String::new(),
+                };
+                a.live_draft(session(1), &empty, cx);
+                a.live_draft(session(2), &empty, cx);
+                a.edited(session(1), "left draft", cx);
+                a.edited(session(2), "right draft", cx);
+            })
+        });
+        let later = Instant::now();
+        assert!(due(cx, session(1)).is_some_and(|d| d > later));
+
+        // Passive changes save nothing early.
+        right.update(cx, |chat, cx| chat.set_mode(Mode::Suspended, cx));
+        right.update(cx, |chat, cx| chat.set_mode(Mode::ReadOnly, cx));
+        assert!(due(cx, session(2)).is_some_and(|d| d > later));
+
+        // Switching which chat is active saves the one left behind.
+        left.update(cx, |chat, cx| chat.set_mode(Mode::ReadOnly, cx));
+        right.update(cx, |chat, cx| chat.set_mode(Mode::Active, cx));
+        assert!(due(cx, session(1)).is_some_and(|d| d <= Instant::now()));
+        assert!(due(cx, session(2)).is_some_and(|d| d > later));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(
+                host.read(cx).focus.is_focused(window),
+                "a mode change moved focus"
+            );
+            assert!(left.read(cx).composer_focus(cx).is_none());
+            assert!(right.read(cx).composer_focus(cx).is_some());
+            assert!(left.read(cx).editor.read(cx).is_read_only());
+            assert!(!right.read(cx).editor.read(cx).is_read_only());
+            // Both drafts are kept.
+            let actions = Actions::global(cx);
+            let actions = actions.read(cx);
+            assert_eq!(actions.draft(session(1)).unwrap().text(), "left draft");
+            assert_eq!(actions.draft(session(2)).unwrap().text(), "right draft");
+        });
+    }
+
+    #[gpui::test]
+    fn closing_an_active_chat_saves_its_draft_now(cx: &mut TestAppContext) {
+        let (_host, cx) = mount(cx);
+        let chat = cx.update(|window, cx| {
+            Actions::global(cx).update(cx, |a, cx| {
+                let empty = chasm_protocol::Draft {
+                    rev: chasm_protocol::DraftRev(1),
+                    text: String::new(),
+                };
+                a.live_draft(session(3), &empty, cx);
+                a.edited(session(3), "typed then closed", cx);
+            });
+            cx.new(|cx| ChatView::new(session(3), Mode::Active, window, cx))
+        });
+        let later = Instant::now();
+        let due = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                Actions::global(cx)
+                    .read(cx)
+                    .draft(session(3))
+                    .and_then(|d| d.due())
+            })
+        };
+        assert!(due(cx).is_some_and(|d| d > later));
+        // The host lets go of the active chat without changing its mode.
+        drop(chat);
+        // Dropped entities are released once an update ends.
+        cx.update(|_, _| {});
+        assert!(due(cx).is_some_and(|d| d <= Instant::now()));
     }
 }
