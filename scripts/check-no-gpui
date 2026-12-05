@@ -6,7 +6,7 @@
 # (e.g. --locked, --manifest-path).
 set -euo pipefail
 
-gpui_crates=(chasm-app chasm-editor chasm-markup-view chasm-ui)
+gpui_crates=(chasm-app chasm-editor chasm-markup-view chasm-terminal-view chasm-ui)
 
 roots() { cargo tree "$@" --depth 0 --prefix none --format '{p}' --color never | awk 'NF { print $1 }' | sort -u; }
 

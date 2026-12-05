@@ -1,0 +1,165 @@
+//! Terminal colours: the dark theme and how protocol colours resolve to it.
+
+use std::collections::BTreeMap;
+
+use chasm_shim_protocol::{Color, NamedColor, Rgb};
+use gpui::{Hsla, Rgba};
+
+/// How much dim text and the `Dim*` named colours keep of their colour.
+pub(crate) const DIM: f32 = 0.66;
+
+/// The colours a terminal paints with. Programs refer to them symbolically;
+/// palette entries a program changed (`Screen::palette`) take precedence
+/// over `ansi` and the xterm 256-colour cube.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalTheme {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub bright_foreground: Rgb,
+    pub cursor: Rgb,
+    /// Text under a block cursor.
+    pub cursor_text: Rgb,
+    /// Palette entries 0-15: normal then bright.
+    pub ansi: [Rgb; 16],
+}
+
+const fn rgb(hex: u32) -> Rgb {
+    Rgb {
+        r: (hex >> 16) as u8,
+        g: (hex >> 8) as u8,
+        b: hex as u8,
+    }
+}
+
+impl Default for TerminalTheme {
+    /// The dark theme. Foreground, background and cursor match the colours
+    /// the shim reports to programs that query them.
+    fn default() -> Self {
+        Self {
+            foreground: rgb(0xd4d4d4),
+            background: rgb(0x1e1e1e),
+            bright_foreground: rgb(0xffffff),
+            cursor: rgb(0xd4d4d4),
+            cursor_text: rgb(0x1e1e1e),
+            ansi: [
+                rgb(0x000000),
+                rgb(0xcd3131),
+                rgb(0x0dbc79),
+                rgb(0xe5e510),
+                rgb(0x2472c8),
+                rgb(0xbc3fbc),
+                rgb(0x11a8cd),
+                rgb(0xe5e5e5),
+                rgb(0x666666),
+                rgb(0xf14c4c),
+                rgb(0x23d18b),
+                rgb(0xf5f543),
+                rgb(0x3b8eea),
+                rgb(0xd670d6),
+                rgb(0x29b8db),
+                rgb(0xffffff),
+            ],
+        }
+    }
+}
+
+impl TerminalTheme {
+    /// The colour `color` stands for, given the program's palette changes.
+    pub fn resolve(&self, color: Color, palette: &BTreeMap<u8, Rgb>) -> Rgb {
+        match color {
+            Color::Rgb(c) => c,
+            Color::Indexed(i) => self.indexed(i, palette),
+            Color::Named(named) => {
+                let dim = |i: u8| dim_rgb(self.indexed(i, palette));
+                match named {
+                    NamedColor::Foreground => self.foreground,
+                    NamedColor::Background => self.background,
+                    NamedColor::Cursor => self.cursor,
+                    NamedColor::BrightForeground => self.bright_foreground,
+                    NamedColor::DimForeground => dim_rgb(self.foreground),
+                    NamedColor::DimBlack => dim(0),
+                    NamedColor::DimRed => dim(1),
+                    NamedColor::DimGreen => dim(2),
+                    NamedColor::DimYellow => dim(3),
+                    NamedColor::DimBlue => dim(4),
+                    NamedColor::DimMagenta => dim(5),
+                    NamedColor::DimCyan => dim(6),
+                    NamedColor::DimWhite => dim(7),
+                }
+            }
+        }
+    }
+
+    fn indexed(&self, i: u8, palette: &BTreeMap<u8, Rgb>) -> Rgb {
+        if let Some(c) = palette.get(&i) {
+            return *c;
+        }
+        match i {
+            0..=15 => self.ansi[usize::from(i)],
+            16..=231 => {
+                let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
+                let n = i - 16;
+                Rgb {
+                    r: level(n / 36),
+                    g: level(n / 6 % 6),
+                    b: level(n % 6),
+                }
+            }
+            _ => {
+                let v = 8 + (i - 232) * 10;
+                Rgb { r: v, g: v, b: v }
+            }
+        }
+    }
+}
+
+/// `from` moved `amount` (0 to 1) of the way to `to`.
+pub(crate) fn mix(from: Rgb, to: Rgb, amount: f32) -> Rgb {
+    let f = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount).round() as u8;
+    Rgb {
+        r: f(from.r, to.r),
+        g: f(from.g, to.g),
+        b: f(from.b, to.b),
+    }
+}
+
+/// `c` darkened like the `Dim*` named colours.
+fn dim_rgb(c: Rgb) -> Rgb {
+    let f = |v: u8| (f32::from(v) * DIM).round() as u8;
+    Rgb {
+        r: f(c.r),
+        g: f(c.g),
+        b: f(c.b),
+    }
+}
+
+pub fn hsla(c: Rgb) -> Hsla {
+    Rgba {
+        r: f32::from(c.r) / 255.,
+        g: f32::from(c.g) / 255.,
+        b: f32::from(c.b) / 255.,
+        a: 1.,
+    }
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_changes_override_the_theme_and_cube() {
+        let theme = TerminalTheme::default();
+        let mut palette = BTreeMap::new();
+        assert_eq!(theme.resolve(Color::Indexed(1), &palette), theme.ansi[1]);
+        assert_eq!(theme.resolve(Color::Indexed(196), &palette), rgb(0xff0000));
+        assert_eq!(theme.resolve(Color::Indexed(232), &palette), rgb(0x080808));
+        assert_eq!(theme.resolve(Color::Indexed(255), &palette), rgb(0xeeeeee));
+        palette.insert(196, rgb(0x123456));
+        assert_eq!(theme.resolve(Color::Indexed(196), &palette), rgb(0x123456));
+        assert_eq!(
+            theme.resolve(Color::Named(NamedColor::DimRed), &palette),
+            dim_rgb(theme.ansi[1])
+        );
+    }
+}

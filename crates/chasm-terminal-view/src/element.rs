@@ -1,0 +1,316 @@
+//! The element painting a [`TerminalView`]'s screen.
+//!
+//! Modelled on Zed's `terminal_element.rs`, but every grapheme is shaped on
+//! its own and painted at its cell's origin, so fallback fonts, wide cells
+//! and combining marks can't move later columns. Layers, bottom to top:
+//! the theme background, cell backgrounds, a block cursor, glyphs,
+//! underlines and strikethroughs, then the other cursor shapes.
+
+use chasm_shim_protocol::{CursorShape, Width};
+use gpui::{
+    App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, Pixels, StrikethroughStyle, Style, UnderlineStyle,
+    Window, fill, outline, point, px, relative, size,
+};
+
+use crate::geometry::{CellGeometry, FontMetrics};
+use crate::grid::{Span, UnderlineKind, cell_colors};
+use crate::theme::hsla;
+use crate::view::{TerminalFont, TerminalView};
+
+/// Paints `view` into the space it's given. `focused` false draws the
+/// cursor hollow.
+pub struct TerminalElement {
+    view: Entity<TerminalView>,
+    focused: bool,
+}
+
+impl TerminalElement {
+    pub fn new(view: Entity<TerminalView>, focused: bool) -> Self {
+        Self { view, focused }
+    }
+}
+
+impl IntoElement for TerminalElement {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+/// Measures `font` with the window's text system.
+pub fn font_metrics(font: &TerminalFont, window: &Window) -> FontMetrics {
+    let text_system = window.text_system();
+    let id = text_system.resolve_font(&font.font(false, false));
+    let ascent = text_system.ascent(id, font.size);
+    // Platforms report descent below the baseline as negative.
+    let descent = text_system.descent(id, font.size).abs();
+    let line_height = (font.size * font.line_height).max(ascent + descent);
+    FontMetrics {
+        advance: text_system
+            .advance(id, font.size, 'm')
+            .map_or(font.size * 0.6, |a| a.width),
+        line_height,
+        // The font's ascent and descent centred in the line.
+        baseline: (line_height - ascent - descent) / 2. + ascent,
+        descent,
+        cap_height: text_system.cap_height(id, font.size),
+    }
+}
+
+impl Element for TerminalElement {
+    type RequestLayoutState = ();
+    type PrepaintState = CellGeometry;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> CellGeometry {
+        self.view.update(cx, |view, _| view.prepare(bounds, window))
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        g: &mut CellGeometry,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let view = self.view.read(cx);
+        let screen = view.screen();
+        let theme = view.theme();
+        let font_size = view.font().size;
+        let g = *g;
+        // Cells past the bounds are clipped, so they aren't painted.
+        let cols = usize::from(screen.size.0).min(usize::from(g.fit.0) + 1);
+        let rows = usize::from(screen.size.1).min(usize::from(g.fit.1) + 1);
+        let cursor = cursor(view, self.focused);
+
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            window.paint_quad(fill(bounds, hsla(theme.background)));
+            let prepared = view.grid.rows().iter().take(rows).enumerate();
+            for (r, row) in prepared.clone() {
+                for span in &row.backgrounds {
+                    window.paint_quad(fill(g.cells_bounds(span.col, r, span.cols), span.color));
+                }
+            }
+            if let Some(c) = cursor.filter(|c| c.shape == CursorShape::Block) {
+                window.paint_quad(fill(g.cells_bounds(c.col, c.row, c.cols), c.color));
+            }
+            for (r, row) in prepared.clone() {
+                let baseline = g.baseline_y(r);
+                for glyph in row.glyphs.iter().filter(|glyph| glyph.col < cols) {
+                    let color = match cursor {
+                        Some(c)
+                            if c.shape == CursorShape::Block
+                                && (c.row, c.col) == (r, glyph.col) =>
+                        {
+                            c.text
+                        }
+                        _ => glyph.color,
+                    };
+                    let layout = &glyph.shape;
+                    let mut x = g.col_x(glyph.col);
+                    // Centre a narrow wide-cell glyph (CJK at a Latin
+                    // font's cell width, emoji) in its two cells.
+                    let span = g.cell_size().width * glyph.cols as f32;
+                    if glyph.cols == 2 && layout.width < span {
+                        x += (span - layout.width) / 2.;
+                    }
+                    for run in &layout.runs {
+                        for shaped in &run.glyphs {
+                            // Like gpui's own line painting, glyphs sit on
+                            // the baseline; platforms disagree on the sign
+                            // of a vertical offset.
+                            let origin = point(x + shaped.position.x, baseline);
+                            let painted = if shaped.is_emoji {
+                                window.paint_emoji(origin, run.font_id, shaped.id, font_size)
+                            } else {
+                                window.paint_glyph(origin, run.font_id, shaped.id, font_size, color)
+                            };
+                            // A glyph the platform can't rasterize is left out.
+                            painted.ok();
+                        }
+                    }
+                }
+            }
+            for (r, row) in prepared {
+                for (kind, span) in &row.underlines {
+                    paint_underline(window, &g, r, *kind, span);
+                }
+                for span in &row.strikes {
+                    let b = g.cells_bounds(span.col, r, span.cols);
+                    window.paint_strikethrough(
+                        point(b.left(), g.strike_y(r)),
+                        b.size.width,
+                        &StrikethroughStyle {
+                            thickness: g.stroke(),
+                            color: Some(span.color),
+                        },
+                    );
+                }
+            }
+            if let Some(c) = cursor {
+                let b = g.cells_bounds(c.col, c.row, c.cols);
+                let stroke = g.stroke();
+                match c.shape {
+                    CursorShape::Block => {}
+                    CursorShape::Beam => {
+                        let beam = Bounds::new(b.origin, size(stroke.max(px(1.5)), b.size.height));
+                        window.paint_quad(fill(beam, c.color));
+                    }
+                    CursorShape::Underline => {
+                        let h = stroke * 2.;
+                        let under =
+                            Bounds::new(point(b.left(), b.bottom() - h), size(b.size.width, h));
+                        window.paint_quad(fill(under, c.color));
+                    }
+                    CursorShape::HollowBlock => {
+                        window.paint_quad(outline(b, c.color, gpui::BorderStyle::Solid));
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// A cursor to paint.
+#[derive(Clone, Copy)]
+struct PaintedCursor {
+    row: usize,
+    col: usize,
+    /// 2 on a wide grapheme.
+    cols: usize,
+    shape: CursorShape,
+    color: Hsla,
+    /// The glyph's colour under a block cursor.
+    text: Hsla,
+}
+
+/// The cursor, if it's shown. It's the theme's cursor colour, unless the
+/// cell under it already has that background: then the cell's colours
+/// swap.
+fn cursor(view: &TerminalView, focused: bool) -> Option<PaintedCursor> {
+    let screen = view.screen();
+    let cursor = screen.cursor;
+    let (row, mut col) = (usize::from(cursor.row), usize::from(cursor.col));
+    if !cursor.visible || row >= screen.rows.len() || col >= usize::from(screen.size.0) {
+        return None;
+    }
+    let cells = &screen.rows[row].cells;
+    let width = |c: usize| cells.get(c).map(|cell| cell.width);
+    let mut cols = 1;
+    if width(col) == Some(Width::Spacer) && col > 0 && width(col - 1) == Some(Width::Wide) {
+        col -= 1;
+    }
+    if width(col) == Some(Width::Wide) && width(col + 1) == Some(Width::Spacer) {
+        cols = 2;
+    }
+    let shape = if focused {
+        cursor.shape
+    } else {
+        CursorShape::HollowBlock
+    };
+    let theme = view.theme();
+    let (fg, bg) = cells
+        .get(col)
+        .map_or((theme.foreground, theme.background), |cell| {
+            cell_colors(cell, theme, &screen.palette)
+        });
+    let (color, text) = if bg == theme.cursor {
+        (fg, bg)
+    } else {
+        (theme.cursor, theme.cursor_text)
+    };
+    Some(PaintedCursor {
+        row,
+        col,
+        cols,
+        shape,
+        color: hsla(color),
+        text: hsla(text),
+    })
+}
+
+fn paint_underline(
+    window: &mut Window,
+    g: &CellGeometry,
+    row: usize,
+    kind: UnderlineKind,
+    span: &Span,
+) {
+    let b = g.cells_bounds(span.col, row, span.cols);
+    let y = g.underline_y(row);
+    let stroke = g.stroke();
+    let line = |window: &mut Window, y: Pixels, wavy: bool| {
+        window.paint_underline(
+            point(b.left(), y),
+            b.size.width,
+            &UnderlineStyle {
+                thickness: stroke,
+                color: Some(span.color),
+                wavy,
+            },
+        );
+    };
+    match kind {
+        UnderlineKind::Single => line(window, y, false),
+        UnderlineKind::Curl => line(window, y, true),
+        UnderlineKind::Double => {
+            line(window, y, false);
+            line(window, y + stroke * 2., false);
+        }
+        UnderlineKind::Dotted | UnderlineKind::Dashed => {
+            let (on, period) = if kind == UnderlineKind::Dotted {
+                (stroke, stroke * 2.)
+            } else {
+                (stroke * 3., stroke * 5.)
+            };
+            // The pattern's phase is the grid's, so adjacent spans and
+            // repaints line up.
+            let start = g.col_x(0);
+            let mut x = b.left() - ((b.left() - start) % period);
+            while x < b.right() {
+                let left = x.max(b.left());
+                let right = (x + on).min(b.right());
+                if right > left {
+                    window.paint_quad(fill(
+                        Bounds::from_corners(point(left, y), point(right, y + stroke)),
+                        span.color,
+                    ));
+                }
+                x += period;
+            }
+        }
+    }
+}

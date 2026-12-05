@@ -2090,6 +2090,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-terminal-view"
+version = "0.1.0"
+dependencies = [
+ "compact_str",
+ "chasm-editor",
+ "chasm-shim",
+ "chasm-shim-protocol",
+ "gpui",
+ "gpui_platform",
+ "serde_json",
+]
+
+[[package]]
 name = "chasm-ui"
 version = "0.1.0"
 dependencies = [

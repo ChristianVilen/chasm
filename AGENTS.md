@@ -6,7 +6,8 @@ explicitly asked:
 - Never run workspace-wide (`--workspace`) cargo commands, release builds, or
   anything that builds gpui (`just check-app`, `just dev-app`,
   `cargo build -p chasm-app`) unless the change touches a GPUI crate
-  (`chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-ui`).
+  (`chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view`,
+  `chasm-ui`).
 - `just check` is the phase gate: run it before committing and after a
   rebase or merge that changed code. It covers the default members only and
   never builds gpui; it also fails if a default member gains a gpui
