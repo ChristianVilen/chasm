@@ -325,11 +325,18 @@ pub(crate) fn tail(
     from_offset: u64,
 ) -> Result<TailSnapshot, String> {
     let run = match run {
+        Some(run) if crate::source::parse_run(&run).is_none() => {
+            return Err(format!("bad run {run:?}"));
+        }
         Some(run) => run,
         None => current_run(shared, session)?,
     };
     let key = (session.to_owned(), run.clone());
-    let path = chasm_run::run_dir(&shared.paths, session, &run).join(OUT);
+    let dir = chasm_run::run_dir(&shared.paths, session, &run);
+    if !dir.is_dir() {
+        return Err(format!("session {session} has no run {run}"));
+    }
+    let path = dir.join(OUT);
     // Read before the file, so an end recorded after the read is reported
     // with the next request.
     let end = seal::ended(&shared.db(), session, &run).map_err(|e| e.to_string())?;

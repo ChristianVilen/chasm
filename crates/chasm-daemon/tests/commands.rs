@@ -534,6 +534,18 @@ fn a_send_to_an_ended_session_resumes_it_after_a_crash() {
     };
     assert_eq!(first.run_id, "1");
     assert!(first.ended.is_some());
+    // A run the session doesn't have is refused, not tailed as empty.
+    for run in ["3", "../2", "/etc"] {
+        let response = live.ctl(chasm_daemon::ctl::Request::Tail {
+            session_id: session_id.clone(),
+            from_offset: 0,
+            run_id: Some(run.into()),
+        });
+        assert!(
+            matches!(response, chasm_daemon::ctl::Response::Error(_)),
+            "{run}: {response:?}"
+        );
+    }
 }
 
 /// An interrupt names the user message that started its turn, so Claude
