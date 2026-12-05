@@ -327,6 +327,15 @@ impl<W: Write> Agent<'_, W> {
                 self.text(&format!(
                     "Module {i} has a failing test; fixing the assertion."
                 ));
+            } else if i == 10 {
+                // The last run lists every test: output taller than its
+                // well, which scrolls.
+                let mut out = String::from("running 24 tests\n");
+                for t in 1..=24 {
+                    out.push_str(&format!("test module_{i}::case_{t} ... ok\n"));
+                }
+                out.push_str("\ntest result: ok. 24 passed; 0 failed");
+                self.tool_result(&test, &out, false);
             } else {
                 self.tool_result(&test, "test result: ok. 3 passed; 0 failed", false);
             }
