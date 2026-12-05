@@ -9,7 +9,7 @@
 mod keys;
 mod split;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use chasm_client::terminal::Status;
@@ -27,16 +27,19 @@ use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
     KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    Render, SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
+    Pixels, Point, Render, SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 
 use crate::actions::Actions;
 use crate::actions::draft::describe;
+use crate::actions::focus::{FocusOp, Undo};
 use crate::chat::ChatView;
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
+use crate::sidebar::focus::FocusModel;
 use crate::sidebar::folds::Folds;
-use crate::sidebar::model::ShellRow;
+use crate::sidebar::menu::{self, MenuCtx, MenuTarget};
+use crate::sidebar::model::{AgentRow, ShellRow};
 use crate::sidebar::peek::{self, HoverPeek};
 use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::style;
@@ -137,6 +140,19 @@ struct Seen {
     mark: Mark,
 }
 
+/// A session menu open in the window.
+struct OpenMenu {
+    target: MenuTarget,
+    /// Where, in window coordinates.
+    at: Point<Pixels>,
+    /// When it opened: its snooze times are from then.
+    opened: chrono::DateTime<chrono::Local>,
+    /// Which opening it is.
+    key: usize,
+    /// What its items do, as first shown.
+    picks: Option<Vec<Option<menu::Pick>>>,
+}
+
 pub struct Shell {
     hub: Entity<SyncHub>,
     paths: ChannelPaths,
@@ -206,8 +222,12 @@ pub struct Shell {
     ui_state_seen: Option<Option<String>>,
     /// The `SetUiState` storing them, while on its way.
     folds_sent: Option<ActionId>,
-    /// `Wake`s waiting for their result.
-    waking: HashMap<ActionId, SessionId>,
+    /// The session menu open.
+    menu: Option<OpenMenu>,
+    /// How many menus were opened, each one's panel state its own.
+    menus_opened: usize,
+    /// Sessions restored here, shown once the Index has them back.
+    restoring: HashSet<SessionId>,
     /// Focus to give back once rendered.
     refocus: Option<FocusHandle>,
     _intercept: Subscription,
@@ -316,7 +336,9 @@ impl Shell {
             folds_dirty: false,
             ui_state_seen: None,
             folds_sent: None,
-            waking: HashMap::new(),
+            menu: None,
+            menus_opened: 0,
+            restoring: HashSet::new(),
             refocus: None,
             _intercept: intercept,
         };
@@ -367,12 +389,32 @@ impl Shell {
             self.seen.retain(|id, _| runs.contains_key(id));
             self.cwd_gone
                 .retain(|id, gone| runs.get(id) == Some(&gone.run));
-            // A shell outside every worktree that is gone isn't shown.
-            if let Some(Selection::Terminal(id)) = self.loose
-                && self.model.shell(id).is_none()
-            {
+            // A shell outside every worktree that is gone, or an agent
+            // there that is settled, isn't shown.
+            let gone = match self.loose {
+                Some(Selection::Terminal(id)) => self.model.shell(id).is_none(),
+                Some(Selection::Agent(id)) => self.model.agent(id).is_some_and(AgentRow::settled),
+                None => false,
+            };
+            if gone {
                 self.loose = None;
                 self.focus_selected = true;
+            }
+            // A restored session needs no pane to be back, so it is shown;
+            // one still settled once nothing is on its way wasn't restored.
+            let actions = Actions::global(cx).read(cx);
+            let (back, keep): (Vec<_>, Vec<_>) = self
+                .restoring
+                .drain()
+                .filter(|&id| {
+                    self.model
+                        .agent(id)
+                        .is_some_and(|a| !a.settled() || actions.focus().is_pending(id))
+                })
+                .partition(|&id| self.model.agent(id).is_some_and(|a| !a.settled()));
+            self.restoring.extend(keep);
+            for id in back {
+                self.show(Selection::Agent(id), cx);
             }
         }
         // A new run of the selected terminal, reopened here or not, takes
@@ -811,7 +853,18 @@ impl Shell {
                 self.save_folds(cx);
                 cx.notify();
             }
-            SidebarEvent::Wake(session) => self.wake(session, cx),
+            SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
+            SidebarEvent::OpenMenu(target, at) => {
+                self.menus_opened += 1;
+                self.menu = Some(OpenMenu {
+                    target,
+                    at,
+                    opened: chrono::Local::now(),
+                    key: self.menus_opened,
+                    picks: None,
+                });
+                cx.notify();
+            }
         }
     }
 
@@ -874,14 +927,91 @@ impl Shell {
         self.select_worktree(worktree, cx);
     }
 
-    fn wake(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() || self.waking.values().any(|s| *s == session) {
-            return;
+    /// Snoozes, wakes, settles or restores the session.
+    fn focus_act(&mut self, session: SessionId, op: FocusOp, cx: &mut Context<Self>) {
+        let title = self.model.agent(session).map_or_else(
+            || format!("Claude {}", sidebar::model::short_id(session)),
+            |a| a.title.clone(),
+        );
+        if op == FocusOp::Restore {
+            self.restoring.insert(session);
         }
-        let id = self
-            .hub
-            .update(cx, |hub, _| hub.act(Action::Wake { session }));
-        self.waking.insert(id, session);
+        Actions::global(cx).update(cx, |a, cx| a.focus_act(session, title, op, cx));
+    }
+
+    /// The open menu's items, while its target is there to act on.
+    fn menu_items(
+        &self,
+        menu: &OpenMenu,
+        focus: &FocusModel,
+        cx: &Context<Self>,
+    ) -> Option<Vec<chasm_ui::menu::MenuItem<menu::Pick>>> {
+        let actions = Actions::global(cx).read(cx);
+        let can_act = self.hub.read(cx).state().can_act();
+        let ctx = |id: SessionId| MenuCtx {
+            can_act,
+            pending: actions.focus().is_pending(id),
+            sending: actions.draft(id).is_some_and(|d| d.sending()),
+        };
+        match menu.target {
+            MenuTarget::Session(id) => {
+                let row = self.model.agent(id).filter(|r| !r.settled())?;
+                Some(menu::session_menu(row, ctx(id), &menu.opened))
+            }
+            MenuTarget::Settled if focus.settled.is_empty() => None,
+            MenuTarget::Settled => {
+                let now = chrono::Local::now().timestamp_millis();
+                Some(menu::settled_menu(&focus.settled, ctx, now))
+            }
+        }
+    }
+
+    /// The open menu, over everything.
+    fn menu_overlay(
+        &self,
+        menu: &OpenMenu,
+        items: Vec<chasm_ui::menu::MenuItem<menu::Pick>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let pick = cx.entity().downgrade();
+        let dismiss = pick.clone();
+        menu::overlay(
+            menu.key,
+            items,
+            menu.at,
+            move |(session, op), _, cx| {
+                let _ = pick.update(cx, |this, cx| {
+                    this.menu = None;
+                    this.focus_act(session, op, cx);
+                    cx.notify();
+                });
+            },
+            move |_, cx| {
+                let _ = dismiss.update(cx, |this, cx| {
+                    this.menu = None;
+                    cx.notify();
+                });
+            },
+        )
+    }
+
+    /// The toast undoing the last snooze or settle, while it can.
+    fn undo_toast(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let actions = Actions::global(cx);
+        let offer = actions.read(cx).focus().undo_offer()?.clone();
+        let (undo, dismiss) = (actions.clone(), actions);
+        let (session, offered) = (offer.session, offer.undo);
+        let this = cx.entity().downgrade();
+        Some(menu::toast(
+            &offer,
+            move |_, _, cx| {
+                if matches!(offered, Undo::Settle(_)) {
+                    let _ = this.update(cx, |this, _| this.restoring.insert(session));
+                }
+                undo.update(cx, |a, cx| a.undo(offered, cx));
+            },
+            move |_, _, cx| dismiss.update(cx, |a, cx| a.dismiss_undo(offered, cx)),
+        ))
     }
 
     /// Opens a new shell in a new tab of `worktree`, and shows it.
@@ -1040,13 +1170,6 @@ impl Shell {
             self.save_folds(cx);
             return;
         }
-        if self.waking.remove(&acked.id).is_some() {
-            if let ActResult::Rejected { reason } = &acked.result {
-                self.notice = Some(format!("Couldn't wake it: {}", describe(reason)));
-                cx.notify();
-            }
-            return;
-        }
         let ensured = self
             .ensuring
             .iter()
@@ -1178,6 +1301,7 @@ impl Shell {
             || self.popup.is_some()
             || self.renaming.is_some()
             || self.prefix.is_armed()
+            || self.menu.is_some()
         {
             return;
         }
@@ -1234,6 +1358,7 @@ impl Shell {
             || self.chooser.is_some()
             || self.renaming.is_some()
             || self.prefix.is_armed()
+            || self.menu.is_some()
         {
             return;
         }
@@ -1595,15 +1720,19 @@ impl Shell {
     }
 
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let held = Actions::global(cx).read(cx).close_held().map(str::to_owned);
+        let actions = Actions::global(cx).read(cx);
+        let held = actions.close_held().map(str::to_owned);
+        let notice = (self.notice.clone()).or_else(|| actions.focus().notice().map(str::to_owned));
         if held.is_none()
-            && let Some(notice) = &self.notice
+            && let Some(notice) = notice
         {
             return Some(
-                strip(style::fail(), notice.clone(), None)
+                strip(style::fail(), notice, None)
                     .child(button("dismiss-notice", "Dismiss").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
-                            this.notice = None;
+                            if this.notice.take().is_none() {
+                                Actions::global(cx).update(cx, |a, cx| a.dismiss_focus_notice(cx));
+                            }
                             cx.notify();
                         },
                     )))
@@ -1920,7 +2049,8 @@ impl Render for Shell {
             covered: self.sheet.is_some()
                 || self.popup.is_some()
                 || self.prefix.is_armed()
-                || self.renaming.is_some(),
+                || self.renaming.is_some()
+                || self.menu.is_some(),
             active: self.window_active,
         };
         let worktree = self.worktree.as_ref().filter(|_| self.loose.is_none());
@@ -1977,6 +2107,28 @@ impl Render for Shell {
         let sidebar = sidebar::render(&focus, &props, move |event, _, cx| {
             let _ = this.update(cx, |this, cx| this.sidebar_event(event, cx));
         });
+        let items = self
+            .menu
+            .as_ref()
+            .and_then(|m| self.menu_items(m, &focus, cx));
+        // A menu whose target went, or whose choices changed under it,
+        // closes rather than act on what it no longer shows.
+        let still = match (&mut self.menu, &items) {
+            (Some(open), Some(items)) => {
+                let picks: Vec<_> = items.iter().map(|i| i.action).collect();
+                *open.picks.get_or_insert_with(|| picks.clone()) == picks
+            }
+            _ => false,
+        };
+        if self.menu.is_some() && !still {
+            self.menu = None;
+            self.focus_selected = true;
+            cx.notify();
+        }
+        let menu = (self.menu.as_ref())
+            .zip(items.filter(|_| still))
+            .map(|(open, items)| self.menu_overlay(open, items, cx));
+        let toast = self.undo_toast(cx);
         div()
             .key_context("Shell")
             .track_focus(&self.focus)
@@ -2028,7 +2180,17 @@ impl Render for Shell {
             .bg(style::bg())
             .text_color(style::text())
             .children(self.banner(cx))
-            .child(div().flex_1().min_h_0().flex().child(sidebar).child(pane))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(sidebar)
+                    .child(pane)
+                    .children(toast),
+            )
+            .children(menu)
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.popup_overlay(window, cx))
             .children(self.chooser.as_ref().map(|open| open.chooser.clone()))

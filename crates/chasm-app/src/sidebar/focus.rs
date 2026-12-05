@@ -7,7 +7,8 @@
 //! decides its card, whatever its cwd. Order never follows attention, so
 //! lines and their numbers stay put while agents work.
 //!
-//! A snoozed agent leaves its card for the channel's Snoozed group. A
+//! A snoozed agent leaves its card for the channel's Snoozed group, and a
+//! settled one leaves the list, kept apart to be restored. A
 //! project's quiet worktrees, with no tab and no line, come after the
 //! others, past the first [`QUIET_SHOWN`] behind a disclosure. A folded
 //! project keeps its cards, for its summary, but shows none.
@@ -49,6 +50,8 @@ pub struct FocusModel<'a> {
     pub needs_you: usize,
     /// Snoozed sessions, the earliest snoozed first.
     pub snoozed: Vec<&'a AgentRow>,
+    /// Settled sessions, the latest settled first.
+    pub settled: Vec<&'a AgentRow>,
 }
 
 #[derive(Debug)]
@@ -264,10 +267,6 @@ fn retained(a: &AgentRow) -> bool {
     is_live(&a.status) || a.effective.is_some() || a.draft || a.queued > 0
 }
 
-fn snoozed(a: &AgentRow) -> bool {
-    matches!(a.disposition, Some(Disposition::Snoozed { .. }))
-}
-
 /// Where a resource in no listed worktree goes.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Bucket {
@@ -284,7 +283,7 @@ struct Join<'a> {
 
 impl<'a> Join<'a> {
     /// A tab's lines: one per agent pane, else one for its terminals.
-    /// Snoozed agents have none, so a tab of them has none.
+    /// Snoozed and settled agents have none, so a tab of them has none.
     fn window(&self, window: &Window, out: &mut Vec<Line<'a>>) {
         let leaves = window.root.leaves();
         let agents: Vec<SessionId> = leaves
@@ -297,7 +296,7 @@ impl<'a> Join<'a> {
         if !agents.is_empty() {
             let awake = agents
                 .into_iter()
-                .filter(|id| !self.agents.get(id).is_some_and(|a| snoozed(a)));
+                .filter(|id| !self.agents.get(id).is_some_and(|a| a.disposition.is_some()));
             out.extend(awake.map(|id| {
                 line(LineKind::Agent(AgentLine {
                     id,
@@ -418,7 +417,7 @@ impl<'a> FocusModel<'a> {
             .agents
             .values()
             .copied()
-            .filter(|a| !bound_agents.contains(&a.id) && !snoozed(a) && retained(a))
+            .filter(|a| !bound_agents.contains(&a.id) && a.disposition.is_none() && retained(a))
             .collect();
         detached.sort_by_key(|a| (a.created_ms, a.id));
         for a in detached {
@@ -495,7 +494,7 @@ impl<'a> FocusModel<'a> {
             .agents
             .values()
             .copied()
-            .filter(|a| snoozed(a))
+            .filter(|a| a.snoozed())
             .collect();
         snoozed.sort_by_key(|a| {
             let since = match a.disposition {
@@ -504,11 +503,25 @@ impl<'a> FocusModel<'a> {
             };
             (since, a.id)
         });
+        let mut settled: Vec<&AgentRow> = join
+            .agents
+            .values()
+            .copied()
+            .filter(|a| a.settled())
+            .collect();
+        settled.sort_by_key(|a| {
+            let since = match a.disposition {
+                Some(Disposition::Settled { since_ms }) => since_ms,
+                _ => 0,
+            };
+            (std::cmp::Reverse(since), a.id)
+        });
         let mut focus = Self {
             projects,
             other: unbound.remove(&Bucket::Other).unwrap_or_default(),
             needs_you,
             snoozed,
+            settled,
         };
         // Numbers go to the lines on screen.
         for (n, line) in focus.lines_mut().enumerate().take(SHORTCUTS) {
@@ -1137,6 +1150,55 @@ mod tests {
         let snoozed: Vec<_> = f.snoozed.iter().map(|a| a.id).collect();
         assert_eq!(snoozed, [sid(3), sid(4), sid(2)]);
         assert_eq!(f.projects[0].agents().len(), 1);
+    }
+
+    fn settle(n: u16, status: SessionStatus, since_ms: i64) -> Row {
+        Row::Session(SessionSummary {
+            disposition: Some(Disposition::Settled { since_ms }),
+            draft_preview: Some("kept".into()),
+            ..summary(n, "/a", status)
+        })
+    }
+
+    #[test]
+    fn keeps_settled_sessions_apart_until_restored() {
+        let mut rows = project();
+        rows.extend([
+            session(1, "/a", SessionStatus::Idle {}),
+            // Still in its pane while the Workspace catches up, its run
+            // stopping.
+            settle(2, SessionStatus::Idle {}, 10),
+            // Ended, with a draft that would otherwise keep a line.
+            settle(3, SessionStatus::Ended {}, 20),
+            terminal(1, "/a"),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![(
+            "/a",
+            vec![
+                window(1, &[agent(1)]),
+                // Until chasmd's removal of its pane shows, the settled
+                // agent's tab has no line.
+                window(2, &[agent(2), term(1)]),
+            ],
+        )]);
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
+        assert_eq!(ls(&card(&f, "/a").lines), [L::A(1)]);
+        let settled: Vec<_> = f.settled.iter().map(|a| a.id).collect();
+        assert_eq!(settled, [sid(3), sid(2)]);
+        assert!(f.snoozed.is_empty());
+
+        // Restored, an ended session with its draft is back, in no pane.
+        let mut rows = project();
+        rows.push(Row::Session(SessionSummary {
+            draft_preview: Some("kept".into()),
+            ..summary(3, "/a", SessionStatus::Ended {})
+        }));
+        let m = model(&rows);
+        let v = view(vec![]);
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
+        assert_eq!(ls(&card(&f, "/a").lines), [L::D(3)]);
+        assert!(f.settled.is_empty());
     }
 
     #[test]

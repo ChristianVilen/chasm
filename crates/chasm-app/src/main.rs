@@ -38,6 +38,7 @@ fn run_shell() -> Result<()> {
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
             chasm_ui::theme::init(cx);
+            chasm_ui::menu::init(cx);
             chasm_markup_view::init(cx);
             // App bindings after the editor's, so they win in its context.
             chasm_editor::init(cx);

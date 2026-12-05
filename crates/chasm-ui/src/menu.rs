@@ -233,10 +233,13 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 let items = self.items.clone();
                 let pick = pick.clone();
                 move |_: &Confirm, window, cx| {
+                    // The items may have changed under the selection.
                     if let Some(action) = state
                         .read(cx)
                         .selected
-                        .and_then(|ix| items[ix].action.clone())
+                        .and_then(|ix| items.get(ix))
+                        .filter(|item| item.enabled)
+                        .and_then(|item| item.action.clone())
                     {
                         pick(action, window, cx);
                     }

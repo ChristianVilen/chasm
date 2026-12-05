@@ -4,6 +4,7 @@
 
 pub mod focus;
 pub mod folds;
+pub mod menu;
 pub mod model;
 pub mod peek;
 
@@ -14,12 +15,13 @@ use chasm_protocol::{
     TerminalLifecycle, WorktreeRef,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Div, FontWeight, Rgba, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
+    SharedString, Stateful, Window, div, prelude::*, px,
 };
 use model::AgentRow;
 pub use model::SidebarModel;
 
+use crate::actions::focus::FocusOp;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::workspace::Selection;
@@ -27,7 +29,7 @@ use crate::workspace::Selection;
 pub const WIDTH: f32 = 320.;
 
 /// What a click in the sidebar asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SidebarEvent {
     Select(Selection),
     /// A worktree's line: its last tab.
@@ -39,7 +41,10 @@ pub enum SidebarEvent {
     ToggleFold(ProjectId),
     /// Shows or hides a project's quiet worktrees past the first few.
     ToggleQuiet(ProjectId),
-    Wake(SessionId),
+    /// Snoozes, wakes, settles or restores the session.
+    Act(SessionId, FocusOp),
+    /// Opens a session menu at a point in the window.
+    OpenMenu(menu::MenuTarget, Point<Pixels>),
 }
 
 /// What a shell did while it wasn't in view.
@@ -179,6 +184,80 @@ pub fn render(
                 .children(needs_you),
         )
         .child(list)
+        .children((!focus.settled.is_empty()).then(|| settled_footer(&focus.settled, &cx)))
+}
+
+/// The line under the list that opens the settled sessions, to restore
+/// one; it tells of their stops chasmd hasn't seen through.
+fn settled_footer(rows: &[&AgentRow], cx: &Ctx) -> Stateful<Div> {
+    let stop = rows
+        .iter()
+        .filter_map(|r| r.stop.as_ref())
+        .map(menu::stop_tag)
+        // A failed stop before one that is going on.
+        .max_by_key(|(label, _)| *label == "stop failed");
+    let on_open = cx.on_event.clone();
+    div()
+        .id("settled")
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(30.))
+        .px(px(15.))
+        .border_t_1()
+        .border_color(style::border())
+        .text_size(px(11.5))
+        .text_color(style::faint())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .on_click(move |event: &ClickEvent, window, cx| {
+            let at = event.position();
+            on_open(
+                SidebarEvent::OpenMenu(menu::MenuTarget::Settled, at),
+                window,
+                cx,
+            )
+        })
+        .child(icon(Icon::StatusDone, 12.))
+        .child(SharedString::from(format!("Settled · {}", rows.len())))
+        .children(stop.map(|(label, color)| time_label(label.to_owned(), color).ml_auto()))
+}
+
+/// The button over the end of a session's row that opens its menu.
+fn menu_button(id: SessionId, group: &SharedString, cx: &Ctx) -> Stateful<Div> {
+    let on_open = cx.on_event.clone();
+    hover_button(SharedString::from(format!("menu-{id}")), group, 1.)
+        .hover(|s| s.bg(style::sel()))
+        .on_click(move |event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            let at = event.position();
+            on_open(
+                SidebarEvent::OpenMenu(menu::MenuTarget::Session(id), at),
+                window,
+                cx,
+            )
+        })
+        .child(icon(Icon::More, 12.).text_color(style::muted()))
+}
+
+/// A right click on a session's row opens its menu there.
+fn on_right_click(row: Stateful<Div>, id: SessionId, cx: &Ctx) -> Stateful<Div> {
+    if !cx.props.can_act {
+        return row;
+    }
+    let on_open = cx.on_event.clone();
+    row.on_mouse_down(
+        MouseButton::Right,
+        move |event: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            on_open(
+                SidebarEvent::OpenMenu(menu::MenuTarget::Session(id), event.position),
+                window,
+                cx,
+            )
+        },
+    )
 }
 
 fn now_ms() -> i64 {
@@ -415,15 +494,22 @@ fn snoozed(rows: &[&AgentRow], cx: &Ctx) -> Div {
         let group_name = SharedString::from(format!("zz-{id}"));
         let wake = cx.props.can_act.then(|| {
             hover_button(SharedString::from(format!("wake-{id}")), &group_name, 1.)
+                .right(px(20.))
                 .hover(|s| s.bg(style::sel()))
                 .tooltip(|_, cx| cx.new(|_| Tip("Wake".into())).into())
                 .on_click(move |_: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    on_wake(SidebarEvent::Wake(id), window, cx)
+                    on_wake(SidebarEvent::Act(id, FocusOp::Wake), window, cx)
                 })
                 .child(icon(Icon::Undo, 12.).text_color(style::muted()))
         });
-        line_frame(SharedString::from(format!("snoozed-{id}")), selected)
+        let more = cx.props.can_act.then(|| menu_button(id, &group_name, cx));
+        let stop = row.stop.as_ref().map(|s| {
+            let (label, color) = menu::stop_tag(s);
+            time_label(label.to_owned(), color)
+        });
+        let frame = line_frame(SharedString::from(format!("snoozed-{id}")), selected);
+        on_right_click(frame, id, cx)
             .group(group_name.clone())
             .on_click(move |_: &ClickEvent, window, cx| {
                 on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
@@ -446,6 +532,7 @@ fn snoozed(rows: &[&AgentRow], cx: &Ctx) -> Div {
                             })
                             .child(SharedString::from(row.title.clone())),
                     )
+                    .children(stop)
                     .child(
                         time_label(until, style::faint())
                             .id("until")
@@ -453,7 +540,8 @@ fn snoozed(rows: &[&AgentRow], cx: &Ctx) -> Div {
                                 d.group_hover(group_name, |s| s.invisible())
                             }),
                     )
-                    .children(wake),
+                    .children(wake)
+                    .children(more),
             )
     });
     div()
@@ -876,6 +964,25 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
     let draft = row
         .is_some_and(|r| r.draft && !selected)
         .then(|| icon(Icon::Pencil, 11.).text_color(style::wait()));
+    let stop = row.and_then(|r| r.stop.as_ref()).map(|s| {
+        let (label, color) = menu::stop_tag(s);
+        let tag = time_label(label.to_owned(), color).id("stop");
+        match &s.state {
+            chasm_protocol::StopState::Failed { detail } => {
+                let tip = SharedString::from(detail.clone());
+                tag.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            }
+            chasm_protocol::StopState::Stopping {} => tag,
+        }
+    });
+    let group_name = SharedString::from(format!("ag-{}", a.id));
+    // Its menu takes the time's place on hover.
+    let more = (cx.props.can_act && row.is_some()).then(|| menu_button(a.id, &group_name, cx));
+    let time = time.map(|t| {
+        t.id("time").when(more.is_some(), |d| {
+            d.group_hover(group_name.clone(), |s| s.invisible())
+        })
+    });
     let no_window = a.detached.then(|| {
         div()
             .flex_none()
@@ -888,7 +995,12 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
             .child("No window")
     });
     let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected);
+    let frame = match row {
+        Some(_) => on_right_click(frame, a.id, cx),
+        None => frame,
+    };
     peek::hook(frame, a, selected, cx.props.peek, self::detail, cx.now_ms)
+        .group(group_name)
         .child(
             l1().child(shortcut(n, selected))
                 .child(icon(glyph, 14.).text_color(color))
@@ -914,7 +1026,9 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
                 )
                 .children(draft)
                 .children(no_window)
-                .children(time),
+                .children(stop)
+                .children(time)
+                .children(more),
         )
         .children(detail)
 }

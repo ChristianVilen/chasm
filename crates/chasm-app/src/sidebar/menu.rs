@@ -1,0 +1,533 @@
+//! The sidebar's session menus: snooze, wake and settle on an agent's
+//! line, restore in the list of settled sessions, and the toast that
+//! undoes the last snooze or settle.
+//!
+//! Items chasmd would refuse are disabled, with the reason where it fits;
+//! chasmd still decides, and its refusals show as a notice.
+
+use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
+use chasm_model::SessionId;
+use chasm_protocol::{Disposition, RunStop, SessionStatus, SnoozeUntil, StopState};
+use chasm_ui::menu::{MenuItem, menu_panel};
+use gpui::{
+    AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, anchored, deferred,
+    div, prelude::*, px,
+};
+
+use super::model::AgentRow;
+use crate::actions::focus::{FocusOp, UndoOffer};
+use crate::style;
+
+/// What a menu item does, to which session.
+pub type Pick = (SessionId, FocusOp);
+
+/// Where a menu opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuTarget {
+    /// An agent's line or snoozed row.
+    Session(SessionId),
+    /// The settled sessions.
+    Settled,
+}
+
+/// What besides its row decides a session's items.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MenuCtx {
+    /// chasmd takes actions now.
+    pub can_act: bool,
+    /// A snooze, settle or the like is on its way for it.
+    pub pending: bool,
+    /// The composer's prompt is on its way.
+    pub sending: bool,
+}
+
+impl MenuCtx {
+    /// Why nothing can be done to the session now.
+    fn unavailable(self) -> Option<&'static str> {
+        if !self.can_act {
+            Some("chasmd isn't available")
+        } else if self.pending {
+            Some("on its way")
+        } else {
+            None
+        }
+    }
+}
+
+/// A timed snooze the menu offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preset {
+    pub label: &'static str,
+    /// When it ends, briefly.
+    pub when: String,
+    pub at_ms: i64,
+}
+
+/// The prototype's snoozes from `now`, in its time zone: in three hours,
+/// this evening at 19:00 while that is more than an hour away, tomorrow
+/// at 09:00 and, unless that is tomorrow, next Monday at 09:00.
+pub fn presets<Tz: TimeZone>(now: &DateTime<Tz>) -> Vec<Preset> {
+    let at = |days: i64, hour: u32| {
+        let date = now.date_naive() + Duration::days(days);
+        let time = NaiveTime::from_hms_opt(hour, 0, 0).expect("valid hour");
+        // A time skipped by a clock change: now's time of day that many
+        // days on.
+        now.timezone()
+            .from_local_datetime(&date.and_time(time))
+            .earliest()
+            .unwrap_or_else(|| now.clone() + Duration::days(days))
+    };
+    let time = |t: &DateTime<Tz>| t.naive_local().format("%-H:%M").to_string();
+    let day_time = |t: &DateTime<Tz>| t.naive_local().format("%a %-H:%M").to_string();
+    let preset = |label, t: DateTime<Tz>, when: String| Preset {
+        label,
+        when,
+        at_ms: t.timestamp_millis(),
+    };
+    let soon = now.clone() + Duration::hours(3);
+    let mut out = vec![preset("In 3 hours", soon.clone(), time(&soon))];
+    let evening = at(0, 19);
+    if evening.clone() - now.clone() > Duration::hours(1) {
+        out.push(preset("This evening", evening.clone(), time(&evening)));
+    }
+    let tomorrow = at(1, 9);
+    out.push(preset("Tomorrow", tomorrow.clone(), day_time(&tomorrow)));
+    let to_monday = 7 - i64::from(now.weekday().num_days_from_monday());
+    if to_monday > 1 {
+        let monday = at(to_monday, 9);
+        out.push(preset("Next week", monday.clone(), day_time(&monday)));
+    }
+    out
+}
+
+/// Why chasmd would refuse to settle the session now.
+pub fn settle_blocker(row: &AgentRow, sending: bool) -> Option<&'static str> {
+    if row.open_request.is_some() || row.status == (SessionStatus::Blocked {}) {
+        Some("waiting for you")
+    } else if row.status == (SessionStatus::Working {}) {
+        Some("turn running")
+    } else if row.queued > 0 || sending {
+        Some("prompt queued")
+    } else {
+        None
+    }
+}
+
+/// The label and color of a stop chasmd hasn't seen through.
+pub fn stop_tag(stop: &RunStop) -> (&'static str, Rgba) {
+    match stop.state {
+        StopState::Stopping {} => ("stopping…", style::wait()),
+        StopState::Failed { .. } => ("stop failed", style::fail()),
+    }
+}
+
+fn item(
+    label: impl Into<SharedString>,
+    detail: Option<String>,
+    pick: Option<Pick>,
+) -> MenuItem<Pick> {
+    MenuItem {
+        label: label.into(),
+        checked: false,
+        enabled: pick.is_some(),
+        action: pick,
+        detail: detail.map(Into::into),
+        heading: false,
+        icon: None,
+    }
+}
+
+/// An item that can't be picked now: still an action, as one without
+/// draws a separator.
+fn disabled(label: impl Into<SharedString>, detail: Option<String>, op: Pick) -> MenuItem<Pick> {
+    MenuItem {
+        enabled: false,
+        ..item(label, detail, Some(op))
+    }
+}
+
+fn heading(label: impl Into<SharedString>) -> MenuItem<Pick> {
+    MenuItem {
+        heading: true,
+        ..item(label, None, None)
+    }
+}
+
+fn separator() -> MenuItem<Pick> {
+    item("", None, None)
+}
+
+/// An agent's menu: snoozes, wake while snoozed, and settle.
+pub fn session_menu<Tz: TimeZone>(
+    row: &AgentRow,
+    cx: MenuCtx,
+    now: &DateTime<Tz>,
+) -> Vec<MenuItem<Pick>> {
+    let id = row.id;
+    let unavailable = cx.unavailable();
+    let entry = |label: &'static str, detail: Option<String>, op: FocusOp| match unavailable {
+        None => item(label, detail, Some((id, op))),
+        Some(_) => disabled(label, detail, (id, op)),
+    };
+    let mut items = vec![heading(if row.snoozed() {
+        "Snooze again until"
+    } else {
+        "Snooze until"
+    })];
+    items.extend(presets(now).into_iter().map(|p| {
+        let until = SnoozeUntil::Deadline { at_ms: p.at_ms };
+        entry(p.label, Some(p.when), FocusOp::Snooze(until))
+    }));
+    items.push(entry(
+        "Until it needs you",
+        None,
+        FocusOp::Snooze(SnoozeUntil::UntilNeeded {}),
+    ));
+    items.push(separator());
+    if row.snoozed() {
+        items.push(entry("Wake", unavailable.map(Into::into), FocusOp::Wake));
+    }
+    match unavailable.or_else(|| settle_blocker(row, cx.sending)) {
+        None => items.push(item(
+            "Settle",
+            Some("stops it, keeps it".into()),
+            Some((id, FocusOp::Settle)),
+        )),
+        Some(why) => items.push(disabled("Settle", Some(why.into()), (id, FocusOp::Settle))),
+    }
+    items
+}
+
+/// The settled sessions, to restore one, the latest settled first.
+pub fn settled_menu(
+    rows: &[&AgentRow],
+    cx: impl Fn(SessionId) -> MenuCtx,
+    now_ms: i64,
+) -> Vec<MenuItem<Pick>> {
+    let mut items = vec![heading("Restore a settled session")];
+    items.extend(rows.iter().map(|row| {
+        let pick = (row.id, FocusOp::Restore);
+        // Sessions named alike are told apart by their IDs.
+        let label = if rows.iter().filter(|r| r.title == row.title).count() > 1 {
+            format!("{} · {}", row.title, super::model::short_id(row.id))
+        } else {
+            row.title.clone()
+        };
+        let why = cx(row.id)
+            .unavailable()
+            .or_else(|| row.stop.as_ref().map(|s| stop_tag(s).0));
+        let since = match row.disposition {
+            Some(Disposition::Settled { since_ms }) => Some(super::ago(since_ms, now_ms)),
+            _ => None,
+        };
+        match why {
+            None => item(label, since, Some(pick)),
+            Some(why) => disabled(label, Some(why.into()), pick),
+        }
+    }));
+    items
+}
+
+/// A menu over everything at `at`, in window coordinates, the `key`th
+/// opened.
+pub fn overlay(
+    key: usize,
+    items: Vec<MenuItem<Pick>>,
+    at: Point<Pixels>,
+    on_pick: impl Fn(Pick, &mut Window, &mut App) + 'static,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let palette = chasm_ui::theme::Palette::dark();
+    deferred(
+        anchored()
+            .position(at)
+            .snap_to_window_with_margin(px(8.))
+            // Each opening starts with a fresh selection and focus.
+            .child(
+                div()
+                    .id(("focus-menu", key))
+                    .child(menu_panel(&palette, &items, on_pick, on_dismiss)),
+            ),
+    )
+    .with_priority(1)
+    .into_any_element()
+}
+
+/// The toast that undoes the last snooze or settle, over the sidebar's
+/// foot.
+pub fn toast(
+    offer: &UndoOffer,
+    on_undo: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let undo = super::small_button("undo-focus".into(), "Undo", !offer.undoing);
+    let undo = if offer.undoing {
+        undo
+    } else {
+        undo.on_click(on_undo)
+    };
+    div()
+        .id("undo-toast")
+        .occlude()
+        .absolute()
+        .left(px(10.))
+        .bottom(px(10.))
+        .w(px(super::WIDTH - 20.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl(px(12.))
+        .pr(px(6.))
+        .py(px(6.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(style::edge())
+        .bg(style::panel2())
+        .shadow_lg()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.))
+                .text_color(style::text())
+                .child(SharedString::from(offer.text())),
+        )
+        .child(undo)
+        .child(super::small_button("dismiss-undo".into(), "✕", true).on_click(on_dismiss))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{FixedOffset, TimeZone};
+    use chasm_model::RunSeq;
+
+    use super::*;
+
+    fn row(status: SessionStatus) -> AgentRow {
+        AgentRow {
+            id: "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap(),
+            title: "agent".into(),
+            cwd: "/a".into(),
+            status,
+            attention: None,
+            open_request: None,
+            unseen: false,
+            needs_you: false,
+            effective: None,
+            disposition: None,
+            stop: None,
+            draft: false,
+            queued: 0,
+            project: None,
+            worktree: None,
+            created_ms: 0,
+            last_activity_ms: 0,
+        }
+    }
+
+    fn ctx() -> MenuCtx {
+        MenuCtx {
+            can_act: true,
+            pending: false,
+            sending: false,
+        }
+    }
+
+    /// A Thursday afternoon.
+    fn now() -> DateTime<FixedOffset> {
+        FixedOffset::east_opt(2 * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2026, 12, 3, 14, 30, 0)
+            .unwrap()
+    }
+
+    /// Each pickable item's label and detail; disabled ones with `-`.
+    fn shown(items: &[MenuItem<Pick>]) -> Vec<String> {
+        items
+            .iter()
+            .filter(|i| i.action.is_some())
+            .map(|i| {
+                let detail = i
+                    .detail
+                    .as_ref()
+                    .map_or(String::new(), |d| format!(" ({d})"));
+                let mark = if i.enabled { "" } else { "-" };
+                format!("{mark}{}{detail}", i.label)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn offers_the_prototypes_snoozes() {
+        let p = presets(&now());
+        let labels: Vec<_> = p.iter().map(|p| (p.label, p.when.as_str())).collect();
+        assert_eq!(
+            labels,
+            [
+                ("In 3 hours", "17:30"),
+                ("This evening", "19:00"),
+                ("Tomorrow", "Fri 9:00"),
+                ("Next week", "Mon 9:00"),
+            ]
+        );
+        assert_eq!(p[0].at_ms, (now() + Duration::hours(3)).timestamp_millis());
+        // Less than an hour before 19:00, no evening.
+        let late = now() + Duration::hours(4);
+        assert!(presets(&late).iter().all(|p| p.label != "This evening"));
+        // On a Monday, the next one.
+        let monday = now() + Duration::days(4);
+        assert_eq!(presets(&monday).last().unwrap().when, "Mon 9:00");
+        assert_eq!(
+            presets(&monday).last().unwrap().at_ms - monday.timestamp_millis(),
+            (Duration::days(7) - Duration::minutes(5 * 60 + 30)).num_milliseconds()
+        );
+        // On a Sunday, tomorrow is next week.
+        let sunday = now() + Duration::days(3);
+        let labels: Vec<_> = presets(&sunday).iter().map(|p| p.label).collect();
+        assert_eq!(labels, ["In 3 hours", "This evening", "Tomorrow"]);
+    }
+
+    #[test]
+    fn settle_is_disabled_while_chasmd_would_refuse_it() {
+        let settle = |row: &AgentRow, cx: MenuCtx| {
+            shown(&session_menu(row, cx, &now()))
+                .last()
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            settle(&row(SessionStatus::Idle {}), ctx()),
+            "Settle (stops it, keeps it)"
+        );
+        assert_eq!(
+            settle(&row(SessionStatus::Ended {}), ctx()),
+            "Settle (stops it, keeps it)"
+        );
+        assert_eq!(
+            settle(&row(SessionStatus::Working {}), ctx()),
+            "-Settle (turn running)"
+        );
+        assert_eq!(
+            settle(&row(SessionStatus::Blocked {}), ctx()),
+            "-Settle (waiting for you)"
+        );
+        let asks = AgentRow {
+            open_request: Some("Run ls?".into()),
+            ..row(SessionStatus::Idle {})
+        };
+        assert_eq!(settle(&asks, ctx()), "-Settle (waiting for you)");
+        let queued = AgentRow {
+            queued: 1,
+            ..row(SessionStatus::Idle {})
+        };
+        assert_eq!(settle(&queued, ctx()), "-Settle (prompt queued)");
+        let sending = MenuCtx {
+            sending: true,
+            ..ctx()
+        };
+        assert_eq!(
+            settle(&row(SessionStatus::Idle {}), sending),
+            "-Settle (prompt queued)"
+        );
+        // A saved draft doesn't keep it.
+        let draft = AgentRow {
+            draft: true,
+            ..row(SessionStatus::Idle {})
+        };
+        assert_eq!(settle(&draft, ctx()), "Settle (stops it, keeps it)");
+    }
+
+    #[test]
+    fn snoozes_stay_while_settle_is_busy_and_wake_shows_when_snoozed() {
+        let working = row(SessionStatus::Working {});
+        let items = shown(&session_menu(&working, ctx(), &now()));
+        assert_eq!(
+            items,
+            [
+                "In 3 hours (17:30)",
+                "This evening (19:00)",
+                "Tomorrow (Fri 9:00)",
+                "Next week (Mon 9:00)",
+                "Until it needs you",
+                "-Settle (turn running)",
+            ]
+        );
+        let snoozed = AgentRow {
+            disposition: Some(Disposition::Snoozed {
+                until: SnoozeUntil::UntilNeeded {},
+                since_ms: 0,
+            }),
+            ..row(SessionStatus::Idle {})
+        };
+        let items = session_menu(&snoozed, ctx(), &now());
+        assert_eq!(items[0].label.as_ref(), "Snooze again until");
+        assert!(shown(&items).contains(&"Wake".to_owned()));
+        let wake = items.iter().find(|i| i.label.as_ref() == "Wake").unwrap();
+        assert_eq!(wake.action, Some((snoozed.id, FocusOp::Wake)));
+    }
+
+    #[test]
+    fn nothing_can_be_picked_while_chasmd_is_away_or_one_is_on_its_way() {
+        let idle = row(SessionStatus::Idle {});
+        for cx in [
+            MenuCtx {
+                can_act: false,
+                ..ctx()
+            },
+            MenuCtx {
+                pending: true,
+                ..ctx()
+            },
+        ] {
+            let items = session_menu(&idle, cx, &now());
+            assert!(items.iter().all(|i| !i.enabled));
+            // Disabled items stay items, not separators.
+            assert_eq!(shown(&items).len(), 6);
+        }
+    }
+
+    #[test]
+    fn restore_waits_for_the_stop() {
+        let settled = |title: &str, stop| AgentRow {
+            title: title.into(),
+            disposition: Some(Disposition::Settled { since_ms: 0 }),
+            stop,
+            ..row(SessionStatus::Ended {})
+        };
+        let stop = |state| {
+            Some(RunStop {
+                run: RunSeq(1),
+                since_ms: 0,
+                state,
+            })
+        };
+        let rows = [
+            settled("a", None),
+            settled("b", stop(StopState::Stopping {})),
+            settled(
+                "c",
+                stop(StopState::Failed {
+                    detail: "still running".into(),
+                }),
+            ),
+        ];
+        let refs: Vec<_> = rows.iter().collect();
+        let items = settled_menu(&refs, |_| ctx(), 5 * 60_000);
+        assert_eq!(
+            shown(&items),
+            ["a (5m)", "-b (stopping…)", "-c (stop failed)"]
+        );
+        assert_eq!(items[1].action, Some((rows[0].id, FocusOp::Restore)));
+        // Sessions named alike show their IDs.
+        let twin = AgentRow {
+            id: "01JEB6Q8Z3M4N5P6Q7R8S9T002".parse().unwrap(),
+            ..settled("a", None)
+        };
+        let items = settled_menu(&[&rows[0], &twin], |_| ctx(), 5 * 60_000);
+        assert_eq!(shown(&items), ["a · s9t001 (5m)", "a · s9t002 (5m)"]);
+    }
+}

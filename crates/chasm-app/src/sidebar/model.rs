@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     Attention, AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, ProjectId,
-    Row, SessionStatus, SessionSummary, TerminalKind, TerminalLifecycle, TerminalRow, WorktreeRef,
-    WorktreeRow,
+    Row, RunStop, SessionStatus, SessionSummary, TerminalKind, TerminalLifecycle, TerminalRow,
+    WorktreeRef, WorktreeRow,
 };
 
 use crate::workspace::Selection;
@@ -125,6 +125,8 @@ pub struct AgentRow {
     /// What it needs from the user, if anything; `None` while snoozed.
     pub effective: Option<EffectiveAttention>,
     pub disposition: Option<Disposition>,
+    /// A stop of its run chasmd hasn't seen through yet.
+    pub stop: Option<RunStop>,
     /// It holds an unsent draft.
     pub draft: bool,
     pub queued: u32,
@@ -163,6 +165,7 @@ impl AgentRow {
                 .is_some_and(|a| a.rank == AttentionRank::NeedsYou),
             effective: s.effective_attention.clone(),
             disposition: s.disposition.clone(),
+            stop: s.stop.clone(),
             draft: s
                 .draft_preview
                 .as_deref()
@@ -179,6 +182,14 @@ impl AgentRow {
     /// isn't set aside.
     pub fn needs_attention(&self) -> bool {
         self.disposition.is_none() && self.effective.is_some()
+    }
+
+    pub fn snoozed(&self) -> bool {
+        matches!(self.disposition, Some(Disposition::Snoozed { .. }))
+    }
+
+    pub fn settled(&self) -> bool {
+        matches!(self.disposition, Some(Disposition::Settled { .. }))
     }
 }
 

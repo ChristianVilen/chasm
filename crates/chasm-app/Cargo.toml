@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 anyhow = "1"
 async-channel = "2.5.0"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures-lite = "2.6.1"
 chasm-build = { path = "../chasm-build" }
 chasm-client = { path = "../chasm-client" }

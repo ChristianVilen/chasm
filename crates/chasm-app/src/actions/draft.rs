@@ -60,6 +60,16 @@ pub struct Captured {
     pub mode: SendMode,
 }
 
+/// Whether chasmd has the composer's text: see [`DraftMachine::readiness`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    /// A save or send is on its way, or edits wait to be saved.
+    Waiting,
+    /// It won't be saved without the user: why.
+    Blocked(&'static str),
+}
+
 /// What the machine asks of its owner.
 #[derive(Debug, PartialEq)]
 pub enum Effect {
@@ -119,6 +129,26 @@ impl DraftMachine {
                 || self.conflict.is_some()
                 || self.error.is_some()
                 || self.server.is_none())
+    }
+
+    /// Whether chasmd has the composer's text, for an action that must not
+    /// overtake it: once a save or send in flight settles and the edits
+    /// are saved. A conflict or failed save waits on the user, and edits
+    /// made before chasmd's draft is known have no revision to save on.
+    pub fn readiness(&self) -> Readiness {
+        if self.conflict.is_some() {
+            Readiness::Blocked("its draft changed elsewhere; pick a version first")
+        } else if self.error.is_some() {
+            Readiness::Blocked("its draft couldn't be saved")
+        } else if self.flight.is_some() || self.deferred.is_some() {
+            Readiness::Waiting
+        } else if self.dirty && self.server.is_none() {
+            Readiness::Blocked("its draft isn't loaded from chasmd yet")
+        } else if self.dirty {
+            Readiness::Waiting
+        } else {
+            Readiness::Ready
+        }
     }
 
     /// When [`Self::poll`] has a save to make.
@@ -561,6 +591,43 @@ mod tests {
         assert_eq!(action, set_draft("hi", 0));
         m.acked(id, &done(1), t0);
         assert!(m.settled());
+    }
+
+    #[test]
+    fn readiness_waits_for_every_save_and_stops_at_what_needs_the_user() {
+        let (mut m, mut ids) = machine();
+        let t0 = Instant::now();
+        // Typed before chasmd's draft is known: no revision to save on.
+        m.edited("early", t0);
+        assert!(matches!(m.readiness(), Readiness::Blocked(_)));
+        m.live(&draft(1, "early"));
+        assert_eq!(m.readiness(), Readiness::Ready);
+        m.edited("a", t0);
+        assert_eq!(m.readiness(), Readiness::Waiting);
+        m.flush(t0);
+        let (id, action) = poll(&mut m, &mut ids, t0).unwrap();
+        assert_eq!(action, set_draft("a", 1));
+        // Typed again while it saves: that save too.
+        m.edited("ab", t0);
+        m.acked(id, &done(2), t0);
+        assert_eq!(m.readiness(), Readiness::Waiting);
+        m.flush(t0);
+        let (id, action) = poll(&mut m, &mut ids, t0).unwrap();
+        assert_eq!(action, set_draft("ab", 2));
+        assert_eq!(m.readiness(), Readiness::Waiting);
+        m.acked(id, &done(3), t0);
+        assert_eq!(m.readiness(), Readiness::Ready);
+        // A conflict waits on the user.
+        m.edited("mine", t0);
+        m.flush(t0);
+        let (id, _) = poll(&mut m, &mut ids, t0).unwrap();
+        let theirs = ActResult::Rejected {
+            reason: Rejection::DraftConflict {
+                current: draft(4, "theirs"),
+            },
+        };
+        m.acked(id, &theirs, t0);
+        assert!(matches!(m.readiness(), Readiness::Blocked(_)));
     }
 
     /// Switching away, blurring the composer and quitting all flush;

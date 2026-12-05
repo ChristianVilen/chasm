@@ -5,9 +5,12 @@
 //! is switched away from. It holds each session's [`DraftMachine`], the
 //! [`Prompts`] sent but not yet in the transcript, and the actions in
 //! flight with what they are about, so views can disable what is already
-//! being done. Results come from the hub's [`Acked`] events.
+//! being done. Results come from the hub's [`Acked`] events. It also
+//! holds the sidebar's [`FocusActions`]: snoozes and settles, which wait
+//! for a session's draft to be saved, and their undo.
 
 pub mod draft;
+pub mod focus;
 pub mod prompts;
 
 use std::collections::HashMap;
@@ -18,7 +21,8 @@ use chasm_protocol::{ActResult, Action, Draft, SendMode};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
 
 use crate::sync::{Acked, SyncHub};
-use draft::{DraftMachine, Effect, describe};
+use draft::{DraftMachine, Effect, Readiness, describe};
+use focus::{FocusActions, FocusOp, Undo};
 use prompts::Prompts;
 
 /// How long closing the window waits for drafts to be saved.
@@ -66,6 +70,9 @@ pub struct Actions {
     /// Why closing was held for drafts chasmd may not have; closing again
     /// discards them.
     close_held: Option<String>,
+    focus: FocusActions,
+    /// Ends the undo offer when its time is up.
+    undo_timer: Option<Task<()>>,
 }
 
 struct GlobalActions(Entity<Actions>);
@@ -92,6 +99,8 @@ impl Actions {
                 timer: None,
                 closing: false,
                 close_held: None,
+                focus: FocusActions::default(),
+                undo_timer: None,
             }
         });
         cx.set_global(GlobalActions(actions));
@@ -214,6 +223,82 @@ impl Actions {
         true
     }
 
+    pub fn focus(&self) -> &FocusActions {
+        &self.focus
+    }
+
+    /// Snoozes, wakes, settles or restores the session, `title` naming it
+    /// in a notice. A snooze or settle saves its draft first.
+    pub fn focus_act(
+        &mut self,
+        session: SessionId,
+        title: String,
+        op: FocusOp,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_act(cx) && self.focus.start(session, title, op) {
+            self.poll(cx);
+        }
+        cx.notify();
+    }
+
+    /// Undoes the snooze or settle the toast offers, while it offers
+    /// `undo`.
+    pub fn undo(&mut self, undo: Undo, cx: &mut Context<Self>) {
+        if self.can_act(cx) && self.focus.undo(undo, Instant::now()) {
+            self.poll(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn dismiss_undo(&mut self, undo: Undo, cx: &mut Context<Self>) {
+        self.focus.dismiss_undo(undo);
+        cx.notify();
+    }
+
+    pub fn dismiss_focus_notice(&mut self, cx: &mut Context<Self>) {
+        self.focus.dismiss_notice();
+        cx.notify();
+    }
+
+    /// Sends the focus actions that are ready, cancelling those that can't
+    /// go.
+    fn advance_focus(&mut self, cx: &mut Context<Self>) {
+        let (connected, can_act) = (self.connected(cx), self.can_act(cx));
+        let drafts = &self.drafts;
+        let hub = self.hub.clone();
+        let changed = self.focus.advance(
+            connected,
+            can_act,
+            |s| {
+                drafts
+                    .get(&s)
+                    .map_or(Readiness::Ready, DraftMachine::readiness)
+            },
+            &mut |action| hub.update(cx, |hub, _| hub.act(action)),
+        );
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Ends the undo offer once its time is up.
+    fn arm_undo(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.focus.undo_offer().map(|o| o.expires) else {
+            self.undo_timer = None;
+            return;
+        };
+        self.undo_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(at.saturating_duration_since(Instant::now()))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.focus.expire(Instant::now());
+                cx.notify();
+            });
+        }));
+    }
+
     /// Submits an action about `what`, unless one about it is in flight or
     /// chasmd can't take actions now.
     pub fn act(&mut self, what: Busy, action: Action, cx: &mut Context<Self>) -> Option<ActionId> {
@@ -276,6 +361,15 @@ impl Actions {
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
         let now = Instant::now();
+        let offer = self.focus.undo_offer().map(|o| (o.undo, o.expires));
+        if self.focus.acked(acked.id, &acked.result, now) {
+            if self.focus.undo_offer().map(|o| (o.undo, o.expires)) != offer {
+                self.arm_undo(cx);
+            }
+            self.poll(cx);
+            cx.notify();
+            return;
+        }
         let owner = self
             .drafts
             .iter_mut()
@@ -318,6 +412,12 @@ impl Actions {
     fn poll(&mut self, cx: &mut Context<Self>) {
         let ready = self.connected(cx);
         let now = Instant::now();
+        // A snooze or settle doesn't wait out the save delay.
+        for session in self.focus.waiting().collect::<Vec<_>>() {
+            if let Some(m) = self.drafts.get_mut(&session) {
+                m.flush(now);
+            }
+        }
         let mut effects = Vec::new();
         for (session, m) in &mut self.drafts {
             if let Some(effect) = m.poll(now, ready, &mut chasm_client::new_action_id) {
@@ -327,6 +427,7 @@ impl Actions {
         for (session, effect) in effects {
             self.apply(session, effect, cx);
         }
+        self.advance_focus(cx);
         let next = self.drafts.values().filter_map(DraftMachine::due).min();
         self.timer = next.filter(|_| ready).map(|at| {
             cx.spawn(async move |this, cx| {

@@ -37,6 +37,7 @@ icons! {
     ChevronRight => "chevron-right.svg",
     Claude => "claude.svg",
     Home => "home.svg",
+    More => "more.svg",
     Pencil => "pencil.svg",
     Plus => "plus.svg",
     StatusApproval => "status-approval.svg",
