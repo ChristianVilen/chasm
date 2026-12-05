@@ -1,0 +1,24 @@
+{
+  "FetchResult": {
+    "req": 11,
+    "body": {
+      "Ok": {
+        "Peek": {
+          "rows": [],
+          "preview": {
+            "prompt": {
+              "text": "Run the tests",
+              "at_ms": 1764850040000
+            },
+            "assistant": {
+              "text": "Three tests fail in the parser:\nempty input panics",
+              "truncated": true,
+              "at_ms": 1764850050000
+            },
+            "reason": "approve Bash"
+          }
+        }
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ use chasm_run::session_dir;
 
 mod act;
 mod layout;
+mod peek;
 mod watch;
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -65,6 +66,9 @@ enum Ctl {
     Timeline { session: String },
     /// Print a session's live state as JSON
     Live { session: String },
+    /// Print a session's hover preview as JSON: its latest prompt and
+    /// assistant text, and what blocks it, without marking it seen
+    Peek { session: String },
     /// Continue a session whose current run has ended in a new run
     Resume { session: String },
     /// Manage the projects shown in the sidebar
@@ -190,6 +194,11 @@ fn main() -> Result<ExitCode> {
             )? {
                 Response::Live(live) => println!("{}", serde_json::to_string_pretty(&live)?),
                 other => bail!("unexpected response {other:?}"),
+            }
+        }
+        Ctl::Peek { session } => {
+            if !peek::run(&paths, &session)? {
+                return Ok(ExitCode::FAILURE);
             }
         }
         Ctl::Resume { session } => {

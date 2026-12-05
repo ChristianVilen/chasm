@@ -17,10 +17,11 @@ use chasm_client::{
 use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_daemon::singleton::SOCKET;
-use chasm_model::{Item, ItemStatus, ScopeId, SessionId};
+use chasm_model::{Item, ItemStatus, RunState, ScopeId, SessionId, TurnState};
 use chasm_protocol::{
-    ActResult, Action, ClientKind, ClientMsg, ItemRev, Key, LiveSnapshot, Op, PROTOCOL, Refusal,
-    Rejection, Row, ServerMsg, SessionStatus, Topic, TopicSnapshot, wire,
+    ActResult, Action, ClientKind, ClientMsg, FetchBody, FetchError, FetchId, FetchReq, ItemRev,
+    Key, LiveSnapshot, Op, PROTOCOL, Refusal, Rejection, Row, ServerMsg, SessionStatus, Topic,
+    TopicSnapshot, wire,
 };
 use support::live::Live;
 use support::{TIMEOUT, wait_until};
@@ -899,4 +900,120 @@ fn the_workspace_topic_starts_empty() {
             ..
         })
     ));
+}
+
+/// One welcomed connection's peeks at `sessions`, each answered under its
+/// own request ID.
+fn peeks(live: &Live, sessions: &[SessionId]) -> Vec<Result<FetchBody, FetchError>> {
+    let (client, events) = client(live, ClientKind::Ctl);
+    let deadline = Instant::now() + TIMEOUT;
+    let next = || {
+        events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("a peek")
+    };
+    while !matches!(next(), Event::Welcome { .. }) {}
+    let reqs: Vec<FetchId> = sessions
+        .iter()
+        .map(|&session| {
+            client.fetch(FetchReq::Peek {
+                session,
+                tail: 0,
+                preview: true,
+            })
+        })
+        .collect();
+    let mut got = std::collections::HashMap::new();
+    while got.len() < reqs.len() {
+        if let Event::Fetched { req, body } = next() {
+            assert!(reqs.contains(&req), "a reply to {req:?}");
+            got.insert(req, body);
+        }
+    }
+    reqs.iter().map(|req| got.remove(req).unwrap()).collect()
+}
+
+/// Whether a fresh Index shows the session unseen, once it shows the
+/// session with its finished turn.
+fn unseen(live: &Live, session: SessionId) -> bool {
+    let (client, events) = client(live, ClientKind::Ctl);
+    let index = client.subscribe(Topic::Index {});
+    let mut store = Store::new();
+    store.track(index, Topic::Index {});
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let event = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("the index");
+        apply(&mut store, &event, "index");
+        if let Some(View::Index(rows)) = store.get(index).map(|s| &s.view)
+            && let Some(Row::Session(row)) = rows.get(&Key::Session { id: session })
+            && row.attention.is_some()
+        {
+            return row.unseen;
+        }
+    }
+}
+
+fn preview_of(body: &Result<FetchBody, FetchError>) -> (Option<&str>, Option<&str>) {
+    match body {
+        Ok(FetchBody::Peek {
+            rows,
+            preview: Some(p),
+        }) => {
+            assert!(rows.is_empty());
+            (
+                p.prompt.as_ref().map(|e| e.text.as_str()),
+                p.assistant.as_ref().map(|e| e.text.as_str()),
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A peek shows a session's latest prompt and reply past its tool calls,
+/// while the run is live, after it ended and after chasmd restarted; it
+/// marks nothing seen, and a missing session is not found.
+#[test]
+fn peeks_preview_sessions_without_marking_them_seen() {
+    // Claude echoes each prompt, which makes its item.
+    let mut echoed = script(2, 3, 0);
+    for t in 0..2 {
+        let line = format!(">>> {}\n", user(t));
+        let echo = user(t).replacen('{', r#"{"isReplay":true,"#, 1);
+        echoed = echoed.replace(&line, &format!("{line}{echo}\n"));
+    }
+    let echoed = echoed.replace("### eof\n", "### exit 0\n");
+    let mut live = Live::new(&[&echoed]);
+    let (session, _) = live.new_session();
+    let sid = sid_of(&session);
+    let missing = sid_of("01M91M5TCT9HJRT52DHQ2HS1QE");
+    let seen_marks = |live: &Live| -> i64 {
+        live.env
+            .db()
+            .query_row("SELECT COUNT(*) FROM seen_marks", [], |r| r.get(0))
+            .unwrap()
+    };
+    live.sent(&session, INIT);
+    live.sent(&session, &user(0));
+    wait_until("the first turn ends", || {
+        let state = live.live_state(&session);
+        state.last_turn.is_some() && state.turn == TurnState::Idle {}
+    });
+    assert!(unseen(&live, sid));
+    let got = peeks(&live, &[sid, missing]);
+    assert_eq!(preview_of(&got[0]), (Some("turn 0"), Some("done 0")));
+    assert!(unseen(&live, sid), "a peek marked the session seen");
+    assert_eq!(got[1], Err(FetchError::NotFound {}));
+
+    live.sent(&session, &user(1));
+    wait_until("the run ends", || {
+        matches!(live.live_state(&session).run, RunState::Ended { .. })
+    });
+    let ended = (Some("turn 1"), Some("done 1"));
+    assert_eq!(preview_of(&peeks(&live, &[sid])[0]), ended);
+    live.kill9();
+    live.start();
+    assert_eq!(preview_of(&peeks(&live, &[sid])[0]), ended);
+    assert_eq!(seen_marks(&live), 0);
 }

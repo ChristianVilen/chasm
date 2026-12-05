@@ -735,8 +735,11 @@ impl Actor {
                     eprintln!("chasmd: session {}: {e}", self.session);
                 }
                 let source = self.engine.source.clone();
+                // Only a preview reads the live state.
+                let live = matches!(what, FetchReq::Peek { preview: true, .. })
+                    .then(|| self.projector().live().clone());
                 let (publish, items) = self.split();
-                publish.fetch(&conn, req, what, &items, &*source);
+                publish.fetch(&conn, req, what, &items, live.as_ref(), &*source);
             }
             Msg::ControlChanged => {
                 self.publish.control_changed();

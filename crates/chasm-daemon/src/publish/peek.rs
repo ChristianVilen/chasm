@@ -1,0 +1,614 @@
+//! A session's hover preview: its latest prompt and assistant text, found
+//! by a bounded backwards search of its main scope, and what blocks it.
+//!
+//! The search reads the projection only, so it holds no subscription and
+//! marks nothing seen. It visits at most [`SEARCH_ROWS`] main-scope items,
+//! newest first, and stops once it has both excerpts. SQLite reads the
+//! cached items, so only the start of a message is decoded here, and only
+//! prompt and message items are parsed at all.
+
+use std::collections::BTreeMap;
+use std::iter::Peekable;
+
+use chasm_model::reducer::ItemSeq;
+use chasm_model::{
+    InterruptReason, Item, ItemBody, LiveState, RunOutcome, RunState, ScopeId, TurnState,
+};
+use chasm_protocol::{Excerpt, PeekPreview};
+use rusqlite::params;
+
+use super::request_line;
+use super::session::Items;
+use crate::cache;
+
+/// Main-scope items the search visits at most.
+const SEARCH_ROWS: usize = 128;
+/// UTF-8 bytes of an excerpt at most.
+const EXCERPT_BYTES: usize = 512;
+/// Lines of an excerpt at most, blank ones left out.
+const EXCERPT_LINES: usize = 4;
+/// UTF-8 bytes of the reason at most.
+const REASON_BYTES: usize = 256;
+/// Characters of a message read for its excerpt, leaving room for markup
+/// and blank lines the excerpt drops.
+const READ_CHARS: usize = 4 * EXCERPT_BYTES;
+/// The whitespace a message's leading run of is skipped; SQLite's `ltrim`
+/// below skips the same.
+const LEADING_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+
+/// What the search found at one position.
+enum Found {
+    Prompt(Prefix),
+    Assistant(Prefix),
+    Other,
+}
+
+/// The start of a message, leading whitespace skipped: at most one
+/// character more than [`READ_CHARS`], which tells that it goes on.
+struct Prefix {
+    text: String,
+    at_ms: i64,
+}
+
+impl Prefix {
+    fn of(text: &str, at_ms: i64) -> Self {
+        let text = text.trim_start_matches(LEADING_SPACE);
+        let end = text
+            .char_indices()
+            .nth(READ_CHARS + 1)
+            .map_or(text.len(), |(i, _)| i);
+        Self {
+            text: text[..end].to_owned(),
+            at_ms,
+        }
+    }
+
+    /// `text` is all of the message.
+    fn whole(&self) -> bool {
+        self.text.chars().count() <= READ_CHARS
+    }
+}
+
+impl Found {
+    fn of(item: &Item) -> Self {
+        match &item.body {
+            ItemBody::UserMessage { text, .. } => Found::Prompt(Prefix::of(text, item.at_ms)),
+            ItemBody::AssistantText { text } => Found::Assistant(Prefix::of(text, item.at_ms)),
+            _ => Found::Other,
+        }
+    }
+}
+
+/// The preview of the session `items` holds, whose live state is `live`.
+pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
+    let mut preview = PeekPreview {
+        reason: reason(live),
+        ..PeekPreview::default()
+    };
+    // A later entry of a seq replaces an earlier one.
+    let newer: BTreeMap<ItemSeq, &Item> = items
+        .newer
+        .iter()
+        .filter(|(_, item)| item.scope == ScopeId::Main {})
+        .map(|(seq, item)| (*seq, *item))
+        .collect();
+    let mut newer = newer.into_iter().rev().peekable();
+    // Prompts are `user:` items and assistant text `msg:` ones
+    // (`ItemId::user`, `ItemId::message_block`); no other item is parsed,
+    // as a tool call or request may carry a large input. The scope index
+    // keeps the scan off other scopes' items.
+    let mut stmt = items
+        .cache
+        .prepare_cached(
+            "SELECT seq, \
+               CASE WHEN item_id GLOB 'user:*' OR item_id GLOB 'msg:*' \
+                 THEN json_extract(item, '$.at_ms') END, \
+               CASE WHEN item_id GLOB 'user:*' \
+                 THEN substr(ltrim(json_extract(item, '$.body.UserMessage.text'), \
+                   ' ' || char(9, 10, 13)), 1, ?4) END, \
+               CASE WHEN item_id GLOB 'msg:*' \
+                 THEN substr(ltrim(json_extract(item, '$.body.AssistantText.text'), \
+                   ' ' || char(9, 10, 13)), 1, ?4) END \
+             FROM (SELECT seq, item_id, item \
+               FROM timeline_items INDEXED BY timeline_items_scope \
+               WHERE session_id = ?1 AND scope = ?2 ORDER BY seq DESC LIMIT ?3)",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut cached = stmt
+        .query_map(
+            params![
+                items.session,
+                cache::scope_key(&ScopeId::Main {}),
+                SEARCH_ROWS as i64,
+                READ_CHARS as i64 + 1
+            ],
+            |r| {
+                let at_ms = r.get::<_, Option<i64>>(1)?.unwrap_or_default();
+                let prefix = |text| Prefix { text, at_ms };
+                let found = match (r.get::<_, Option<String>>(2)?, r.get(3)?) {
+                    (Some(text), _) => Found::Prompt(prefix(text)),
+                    (None, Some(text)) => Found::Assistant(prefix(text)),
+                    (None, None) => Found::Other,
+                };
+                Ok((ItemSeq(r.get::<_, i64>(0)? as u64), found))
+            },
+        )
+        .map_err(|e| e.to_string())?
+        .peekable();
+    for _ in 0..SEARCH_ROWS {
+        let Some(found) = next(&mut newer, &mut cached)? else {
+            break;
+        };
+        match found {
+            Found::Prompt(p) if preview.prompt.is_none() => preview.prompt = excerpt(&p, false),
+            Found::Assistant(p) if preview.assistant.is_none() => {
+                preview.assistant = excerpt(&p, true);
+            }
+            _ => {}
+        }
+        if preview.prompt.is_some() && preview.assistant.is_some() {
+            break;
+        }
+    }
+    Ok(preview)
+}
+
+/// The newest item not visited yet: from `newer` if it holds that seq,
+/// else from the cache.
+fn next<'a>(
+    newer: &mut Peekable<impl Iterator<Item = (ItemSeq, &'a Item)>>,
+    cached: &mut Peekable<impl Iterator<Item = rusqlite::Result<(ItemSeq, Found)>>>,
+) -> Result<Option<Found>, String> {
+    let cached_seq = match cached.peek() {
+        Some(Ok((seq, _))) => Some(*seq),
+        Some(Err(_)) => {
+            let e = cached.next().and_then(Result::err);
+            return Err(e.map(|e| e.to_string()).unwrap_or_default());
+        }
+        None => None,
+    };
+    let newer_seq = newer.peek().map(|(seq, _)| *seq);
+    if newer_seq.is_some_and(|n| cached_seq.is_none_or(|c| n >= c)) {
+        if cached_seq == newer_seq {
+            cached.next();
+        }
+        return Ok(newer.next().map(|(_, item)| Found::of(item)));
+    }
+    Ok(cached.next().and_then(Result::ok).map(|(_, found)| found))
+}
+
+/// The excerpt of a message, if it shows anything: its first few nonblank
+/// lines, and for Markdown their plain text.
+fn excerpt(prefix: &Prefix, markdown: bool) -> Option<Excerpt> {
+    let mut fenced = false;
+    let mut lines = prefix.text.lines().filter_map(|line| {
+        if markdown {
+            plain_line(line, &mut fenced)
+        } else {
+            let line = line.trim();
+            (!line.is_empty()).then(|| line.to_owned())
+        }
+    });
+    let mut text = String::new();
+    let mut truncated = !prefix.whole();
+    for (n, line) in lines.by_ref().enumerate() {
+        if n == EXCERPT_LINES {
+            truncated = true;
+            break;
+        }
+        if n > 0 {
+            text.push('\n');
+        }
+        text.push_str(&line);
+        if text.len() > EXCERPT_BYTES {
+            text.truncate(text.floor_char_boundary(EXCERPT_BYTES));
+            truncated = true;
+            break;
+        }
+    }
+    let text = text.trim_end().to_owned();
+    (!text.is_empty()).then_some(Excerpt {
+        text,
+        truncated,
+        at_ms: prefix.at_ms,
+    })
+}
+
+/// A Markdown line as plain text, or `None` if it shows nothing. Fences
+/// are dropped and code kept as written; outside code, heading and quote
+/// markers and bold markers go.
+fn plain_line(line: &str, fenced: &mut bool) -> Option<String> {
+    let mut line = line.trim();
+    if line.starts_with("```") || line.starts_with("~~~") {
+        *fenced = !*fenced;
+        return None;
+    }
+    if !*fenced {
+        let hashes = line.len() - line.trim_start_matches('#').len();
+        if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+            line = line[hashes..].trim_start();
+        }
+        if let Some(quoted) = line.strip_prefix('>') {
+            line = quoted.trim_start();
+        }
+    }
+    let plain = if *fenced {
+        line.to_owned()
+    } else {
+        // Odd pieces are code spans.
+        line.split('`')
+            .enumerate()
+            .map(|(n, piece)| {
+                if n % 2 == 0 {
+                    piece.replace("**", "")
+                } else {
+                    piece.to_owned()
+                }
+            })
+            .collect()
+    };
+    let plain = plain.trim();
+    (!plain.is_empty()).then(|| plain.to_owned())
+}
+
+/// One line on what blocks the session or why it failed: its oldest open
+/// request, a run that failed to start, the error its latest turn ended
+/// with, or a run that ended badly.
+fn reason(live: &LiveState) -> Option<String> {
+    let ended = match &live.run {
+        RunState::Ended { outcome, .. } => Some(outcome),
+        _ => None,
+    };
+    let reason = if let Some(request) = live.open_requests.first() {
+        request_line(&request.req)
+    } else if let Some(RunOutcome::SpawnFailed { message }) = ended {
+        format!("failed to start: {message}")
+    } else if let (TurnState::Idle {}, Some(error)) = (&live.turn, &live.last_turn_error) {
+        error.clone()
+    } else {
+        match ended? {
+            RunOutcome::Exited {
+                status: Some(status),
+                ..
+            } if *status != 0 => format!("exited with status {status}"),
+            RunOutcome::Interrupted {
+                reason: InterruptReason::HostRestart,
+            } => "run lost when the machine restarted".to_owned(),
+            RunOutcome::Interrupted {
+                reason: InterruptReason::ShimCrash,
+            } => "run lost: its chasm-shim crashed".to_owned(),
+            _ => return None,
+        }
+    };
+    let mut line = reason
+        .lines()
+        .find(|l| !l.trim().is_empty())?
+        .trim()
+        .to_owned();
+    line.truncate(line.floor_char_boundary(REASON_BYTES));
+    Some(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use chasm_model::{ItemId, ItemStatus, OpenRequest, RequestId, RunSeq, TaskId, TurnId};
+    use rusqlite::Connection;
+
+    use super::*;
+
+    const SESSION: &str = "S";
+
+    fn item(id: ItemId, scope: ScopeId, at_ms: i64, body: ItemBody) -> Item {
+        Item {
+            id,
+            scope,
+            parent: None,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms,
+            body,
+        }
+    }
+
+    fn prompt(n: u64, text: &str) -> Item {
+        let body = ItemBody::UserMessage {
+            text: text.into(),
+            action: None,
+        };
+        item(
+            ItemId::user(&format!("u{n}")),
+            ScopeId::Main {},
+            n as i64,
+            body,
+        )
+    }
+
+    fn said(n: u64, scope: ScopeId, text: &str) -> Item {
+        let body = ItemBody::AssistantText { text: text.into() };
+        item(
+            ItemId::message_block(&format!("m{n}"), 0),
+            scope,
+            n as i64,
+            body,
+        )
+    }
+
+    fn tool(n: u64, input: &str) -> Item {
+        let body = ItemBody::ToolCall {
+            tool: chasm_model::ToolKind::Bash,
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": input }),
+            result: None,
+        };
+        item(
+            ItemId::tool(&format!("t{n}")),
+            ScopeId::Main {},
+            n as i64,
+            body,
+        )
+    }
+
+    fn thought(n: u64, text: &str) -> Item {
+        let body = ItemBody::Reasoning { text: text.into() };
+        item(
+            ItemId::message_block(&format!("r{n}"), 0),
+            ScopeId::Main {},
+            n as i64,
+            body,
+        )
+    }
+
+    fn approval(n: u64, input: &str) -> Item {
+        let id = RequestId {
+            run: RunSeq(1),
+            provider: format!("p{n}"),
+        };
+        let body = ItemBody::Request {
+            id: id.clone(),
+            req: chasm_model::Request::Approval {
+                tool: "Write".into(),
+                input: serde_json::json!({ "content": input }),
+                item: None,
+            },
+            resolution: None,
+        };
+        item(ItemId::request(&id), ScopeId::Main {}, n as i64, body)
+    }
+
+    fn agent() -> ScopeId {
+        ScopeId::Agent {
+            task: TaskId("task".into()),
+        }
+    }
+
+    /// A cache holding `items`, numbered in order.
+    fn cache(items: Vec<Item>) -> (tempfile::TempDir, Connection) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(cache::CACHE_FILE);
+        let writer = cache::Writer::spawn(cache::open(&path, "1").unwrap());
+        let rows = items
+            .into_iter()
+            .enumerate()
+            .map(|(n, item)| (ItemSeq(n as u64), item))
+            .collect();
+        let at = cache::Checkpoint {
+            run: RunSeq(1),
+            offset: 0,
+            ended: true,
+            state: "{}".into(),
+        };
+        writer
+            .commit(SESSION, rows, at, true)
+            .recv()
+            .unwrap()
+            .unwrap();
+        let reader = cache::open_reader(&path).unwrap();
+        (tmp, reader)
+    }
+
+    fn peek(cache: &Connection, newer: &[(ItemSeq, &Item)]) -> PeekPreview {
+        let items = Items {
+            cache,
+            session: SESSION,
+            newer: newer.to_vec(),
+        };
+        preview(&items, &LiveState::default()).unwrap()
+    }
+
+    fn text(e: &Option<Excerpt>) -> Option<&str> {
+        e.as_ref().map(|e| e.text.as_str())
+    }
+
+    /// A long, tool-heavy transcript: the excerpts come from the main
+    /// scope's messages, within their limits, past tools, reasoning and
+    /// subagent text, without decoding the big tool inputs.
+    #[test]
+    fn a_tool_heavy_transcript_previews_its_messages_within_limits() {
+        let big = "x".repeat(1 << 20);
+        let long_reply = format!(
+            "# Findings\n\n**Three** tests fail:\n```rust\nlet x = 1;\n```\n\n- `parse` panics\n- {}\n- more\n",
+            "é✓😀".repeat(200)
+        );
+        let mut items = vec![prompt(0, "first prompt")];
+        for n in 1..60 {
+            items.push(said(n, ScopeId::Main {}, "old reply"));
+        }
+        items.push(prompt(60, "\n\n  Run the 😀 tests\r\nand report"));
+        items.push(said(61, ScopeId::Main {}, &long_reply));
+        for n in 62..122 {
+            items.push(match n % 4 {
+                0 => tool(n, &big),
+                1 => thought(n, "SECRET reasoning"),
+                2 => approval(n, &big),
+                _ => said(n, agent(), "SECRET subagent"),
+            });
+        }
+        let (_tmp, cache) = cache(items);
+        let started = Instant::now();
+        let got = peek(&cache, &[]);
+        let took = started.elapsed();
+
+        let prompt = got.prompt.unwrap();
+        assert_eq!(prompt.text, "Run the 😀 tests\nand report");
+        assert!(!prompt.truncated);
+        assert_eq!(prompt.at_ms, 60);
+        let reply = got.assistant.unwrap();
+        assert!(reply.truncated);
+        assert!(reply.text.len() <= EXCERPT_BYTES);
+        assert_eq!(reply.text.lines().count(), EXCERPT_LINES);
+        assert!(
+            reply
+                .text
+                .starts_with("Findings\nThree tests fail:\nlet x = 1;\n- parse panics")
+        );
+        assert!(!reply.text.contains("SECRET"));
+        assert_eq!(got.reason, None);
+        assert!(took < Duration::from_secs(1), "took {took:?}");
+    }
+
+    /// The search visits [`SEARCH_ROWS`] main-scope items: a message
+    /// further back is left out. Subagent items don't count.
+    #[test]
+    fn a_message_beyond_the_search_is_left_out() {
+        let fixture = |tools: u64| {
+            let mut items = vec![prompt(0, "the prompt")];
+            for n in 1..=tools {
+                items.push(tool(n, "ls"));
+                items.push(said(n, agent(), "subagent text"));
+            }
+            cache(items)
+        };
+        let (_tmp, inside) = fixture(SEARCH_ROWS as u64 - 1);
+        assert_eq!(text(&peek(&inside, &[]).prompt), Some("the prompt"));
+        let (_tmp, beyond) = fixture(SEARCH_ROWS as u64);
+        assert_eq!(peek(&beyond, &[]), PeekPreview::default());
+    }
+
+    /// Uncommitted items replace the cached ones of their seq, and a blank
+    /// message, such as a reply just starting to stream, shows nothing.
+    #[test]
+    fn newer_items_replace_cached_ones() {
+        let (_tmp, cache) = cache(vec![
+            prompt(0, "old prompt"),
+            said(1, ScopeId::Main {}, "committed reply"),
+            prompt(2, "cached version"),
+        ]);
+        let edited = prompt(2, "newer version");
+        let streaming = said(3, ScopeId::Main {}, "  ");
+        let newer = [(ItemSeq(2), &edited), (ItemSeq(3), &streaming)];
+        let got = peek(&cache, &newer);
+        assert_eq!(text(&got.prompt), Some("newer version"));
+        assert_eq!(text(&got.assistant), Some("committed reply"));
+    }
+
+    #[test]
+    fn excerpts_cut_at_character_boundaries() {
+        for pad in 0..4 {
+            let text = format!("{}{}", "a".repeat(pad), "é✓😀".repeat(100));
+            let got = excerpt(&Prefix::of(&text, 0), true).unwrap();
+            assert!(got.truncated);
+            assert!(got.text.len() <= EXCERPT_BYTES);
+            assert!(got.text.len() > EXCERPT_BYTES - 4);
+            assert!(text.starts_with(&got.text));
+        }
+        let whole = excerpt(&Prefix::of(&"é".repeat(256), 0), true).unwrap();
+        assert_eq!((whole.text.len(), whole.truncated), (512, false));
+        assert_eq!(excerpt(&Prefix::of("```\n```\n\n> \n", 0), true), None);
+    }
+
+    /// An item shows the same excerpt before and after it is committed.
+    #[test]
+    fn excerpts_match_across_the_cache() {
+        let long = "a".repeat(EXCERPT_BYTES + 1);
+        let exact = "b".repeat(READ_CHARS);
+        let over = "c".repeat(READ_CHARS + 1);
+        let texts = ["\u{2003}x", " \n\tshort", long.as_str(), &exact, &over];
+        for text in texts {
+            let items = vec![prompt(0, text), said(1, ScopeId::Main {}, text)];
+            let (_tmp, empty) = cache(Vec::new());
+            let newer: Vec<_> = items
+                .iter()
+                .enumerate()
+                .map(|(n, i)| (ItemSeq(n as u64), i))
+                .collect();
+            let live = peek(&empty, &newer);
+            let (_tmp, committed) = cache(items.clone());
+            assert_eq!(peek(&committed, &[]), live, "{text:?}");
+        }
+        let (_tmp, cache) = cache(vec![said(0, ScopeId::Main {}, &long)]);
+        let got = peek(&cache, &[]).assistant.unwrap();
+        assert_eq!((got.text.len(), got.truncated), (EXCERPT_BYTES, true));
+    }
+
+    /// Markup goes from assistant text, while code and prompts stay as
+    /// written.
+    #[test]
+    fn only_markup_is_stripped() {
+        let reply = "## Plan\n> **Fix** `src/**/*.rs` and __init__.py\n```c\n#include <stdio.h>\n```\n#hashtag";
+        let got = excerpt(&Prefix::of(reply, 0), true).unwrap();
+        assert_eq!(
+            got.text,
+            "Plan\nFix src/**/*.rs and __init__.py\n#include <stdio.h>\n#hashtag"
+        );
+        let prompt = "# **literal** `x`";
+        assert_eq!(excerpt(&Prefix::of(prompt, 0), false).unwrap().text, prompt);
+    }
+
+    #[test]
+    fn the_reason_is_a_request_a_failed_start_or_a_turn_error() {
+        let approval = OpenRequest {
+            id: RequestId {
+                run: RunSeq(1),
+                provider: "r".into(),
+            },
+            req: chasm_model::Request::Approval {
+                tool: "Bash".into(),
+                input: serde_json::json!({}),
+                item: None,
+            },
+            opened_ms: 0,
+        };
+        let failed = LiveState {
+            run: RunState::Ended {
+                run: RunSeq(1),
+                outcome: RunOutcome::SpawnFailed {
+                    message: "no claude\nat all".into(),
+                },
+            },
+            ..LiveState::default()
+        };
+        let errored = LiveState {
+            last_turn: Some(TurnId {
+                run: RunSeq(1),
+                n: 1,
+            }),
+            last_turn_error: Some("x".repeat(1000)),
+            ..LiveState::default()
+        };
+        let blocked = LiveState {
+            open_requests: vec![approval],
+            ..errored.clone()
+        };
+        assert_eq!(reason(&blocked).as_deref(), Some("approve Bash"));
+        assert_eq!(
+            reason(&failed).as_deref(),
+            Some("failed to start: no claude")
+        );
+        assert_eq!(reason(&errored).map(|r| r.len()), Some(REASON_BYTES));
+        assert_eq!(reason(&LiveState::default()), None);
+        let exited = |status| LiveState {
+            run: RunState::Ended {
+                run: RunSeq(1),
+                outcome: RunOutcome::Exited {
+                    status: Some(status),
+                    signal: None,
+                },
+            },
+            ..LiveState::default()
+        };
+        assert_eq!(reason(&exited(1)).as_deref(), Some("exited with status 1"));
+        assert_eq!(reason(&exited(0)), None);
+    }
+}

@@ -23,6 +23,7 @@ pub mod catalog;
 pub mod ctl;
 pub mod global;
 pub mod out;
+mod peek;
 pub mod session;
 
 use std::collections::HashMap;

@@ -645,28 +645,44 @@ impl SessionPub {
         req: FetchId,
         what: FetchReq,
         items: &Items,
+        live: Option<&LiveState>,
         source: &dyn RunSource,
     ) {
         let body = match what {
-            FetchReq::Peek { tail, .. } => items
-                .window(
-                    &ScopeId::Main {},
-                    None,
-                    tail.min(MAX_TAIL) as usize,
-                    SNAPSHOT_BYTES,
-                )
-                .map(|(rows, _)| FetchBody::Peek {
-                    rows: rows
-                        .into_iter()
-                        .map(|(seq, item)| self.row(seq, item))
-                        .collect(),
-                })
+            FetchReq::Peek { tail, .. } => self
+                .peek(items, live, tail)
                 .map_err(|message| FetchError::Internal { message }),
             FetchReq::ItemContent {
                 item, offset, max, ..
             } => item_content(items, source, items.session, &item, offset, max),
         };
         conn.push_global(ServerMsg::FetchResult { req, body });
+    }
+}
+
+impl SessionPub {
+    /// The last `tail` main-scope rows, and with `live` the preview.
+    fn peek(
+        &self,
+        items: &Items,
+        live: Option<&LiveState>,
+        tail: u32,
+    ) -> Result<FetchBody, String> {
+        let rows = if tail == 0 {
+            Vec::new()
+        } else {
+            let limit = tail.min(MAX_TAIL) as usize;
+            let (rows, _) = items.window(&ScopeId::Main {}, None, limit, SNAPSHOT_BYTES)?;
+            rows.into_iter()
+                .map(|(seq, item)| self.row(seq, item))
+                .collect()
+        };
+        Ok(FetchBody::Peek {
+            rows,
+            preview: live
+                .map(|live| super::peek::preview(items, live))
+                .transpose()?,
+        })
     }
 }
 
