@@ -18,6 +18,8 @@ pub struct Folds {
     pub folded: BTreeSet<ProjectId>,
     /// Projects that show every quiet worktree.
     pub quiet_open: BTreeSet<ProjectId>,
+    /// The Snoozed group shows its sessions.
+    pub snoozed_open: bool,
 }
 
 impl Folds {
@@ -40,6 +42,10 @@ impl Folds {
         Self {
             folded: set("folded"),
             quiet_open: set("quiet_open"),
+            snoozed_open: focus
+                .get("snoozed_open")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 
@@ -66,6 +72,7 @@ impl Folds {
         };
         focus.insert("folded".into(), ids(&self.folded));
         focus.insert("quiet_open".into(), ids(&self.quiet_open));
+        focus.insert("snoozed_open".into(), self.snoozed_open.into());
         root.insert(KEY.into(), Value::Object(focus));
         Some(Value::Object(root).to_string())
     }
@@ -76,6 +83,10 @@ impl Folds {
 
     pub fn toggle_quiet(&mut self, project: &ProjectId) {
         toggle(&mut self.quiet_open, project);
+    }
+
+    pub fn toggle_snoozed(&mut self) {
+        self.snoozed_open = !self.snoozed_open;
     }
 
     /// Unfolds `project`; whether it was folded.
@@ -103,6 +114,7 @@ mod tests {
         let mut folds = Folds::default();
         folds.toggle_fold(&p("a"));
         folds.toggle_quiet(&p("b"));
+        folds.toggle_snoozed();
         let blob = folds.patch(None).unwrap();
         assert_eq!(Folds::parse(Some(&blob)), folds);
         assert!(blob.contains(r#""v":3"#));

@@ -6,8 +6,8 @@ use chasm_model::{
 };
 use chasm_protocol::TimelineRow;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Rgba, SharedString, Stateful,
-    Window, div, prelude::*, px, relative,
+    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Rgba, ScrollEvent, ScrollHandle,
+    SharedString, Stateful, Window, div, point, prelude::*, px, relative,
 };
 
 use std::hash::{Hash, Hasher};
@@ -18,8 +18,10 @@ use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
 
-/// Lines of tool output shown: its end, or the start of a cut preview.
-const OUTPUT_LINES: usize = 40;
+/// Lines of an Edit's or Write's input shown, each side.
+const DIFF_LINES: usize = 400;
+/// The tallest a tool's well grows before it scrolls (`.tool pre`).
+const WELL_MAX: f32 = 280.;
 /// Lines of a user message shown before it folds.
 const USER_LINES: usize = 12;
 
@@ -431,7 +433,7 @@ impl ChatView {
             .overflow_hidden()
             .child(header);
         if open {
-            card = card.children(tool_details(*tool, input, result.as_ref(), state));
+            card = card.children(self.tool_details(key, *tool, input, result.as_ref(), state, cx));
         }
         card.into_any_element()
     }
@@ -605,12 +607,6 @@ fn pre(text: impl Into<SharedString>) -> Div {
 }
 
 /// The last `n` lines of `text`, and how many came before them.
-fn first_lines(text: &str, n: usize) -> (usize, String) {
-    let lines: Vec<&str> = text.trim_end_matches('\n').lines().collect();
-    let cut = lines.len().saturating_sub(n);
-    (cut, lines[..lines.len() - cut].join("\n"))
-}
-
 fn last_lines(text: &str, n: usize) -> (usize, String) {
     let lines: Vec<&str> = text.trim_end_matches('\n').lines().collect();
     let cut = lines.len().saturating_sub(n);
@@ -662,114 +658,153 @@ fn tool_arg(tool: ToolKind, input: &serde_json::Value) -> String {
     arg.lines().next().unwrap_or("").to_owned()
 }
 
-/// What an open tool card shows below its header.
-fn tool_details(
-    tool: ToolKind,
-    input: &serde_json::Value,
-    result: Option<&ToolResult>,
-    state: ToolState,
-) -> Vec<AnyElement> {
-    let mut out = Vec::new();
-    // Output is cut by lines rather than scrolled, so the transcript is
-    // the only thing the wheel moves.
-    let bare = || {
-        div()
-            .border_t_1()
-            .border_color(style::border())
-            .bg(style::well())
-    };
-    let well = || {
-        bare()
-            .pt(style::space::S8)
-            .pb(style::space::S9)
-            .pl(style::space::S10)
-            .pr(style::space::S12)
-    };
-    let field = |k: &str| input.get(k).and_then(|v| v.as_str()).unwrap_or("");
-    match tool {
-        // Diff lines run edge to edge, so the well has no side padding.
-        ToolKind::Edit => {
-            let lines = diff_lines(field("old_string"), field("new_string"));
-            let body = bare()
+impl ChatView {
+    /// What an open tool card shows below its header: its input where it
+    /// tells more than the header, then its output, each in a well that
+    /// scrolls past [`WELL_MAX`].
+    fn tool_details(
+        &mut self,
+        key: &RowKey,
+        tool: ToolKind,
+        input: &serde_json::Value,
+        result: Option<&ToolResult>,
+        state: ToolState,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let bare = || {
+            div()
+                .border_t_1()
+                .border_color(style::border())
+                .bg(style::well())
+        };
+        let well = || {
+            bare()
+                .pt(style::space::S8)
+                .pb(style::space::S9)
+                .pl(style::space::S10)
+                .pr(style::space::S12)
+        };
+        let field = |k: &str| input.get(k).and_then(|v| v.as_str()).unwrap_or("");
+        let diff = |old: &str, new: &str| {
+            // Diff lines run edge to edge, so the well has no side padding.
+            bare()
                 .pt(style::space::S8)
                 .pb(style::space::S9)
                 .flex()
-                .flex_col();
-            out.push(body.children(lines).into_any_element());
+                .flex_col()
+                .children(diff_lines(old, new))
+        };
+        let input_well = match tool {
+            ToolKind::Edit => Some(diff(field("old_string"), field("new_string"))),
+            ToolKind::Write => Some(diff("", field("content"))),
+            ToolKind::Bash
+            | ToolKind::Read
+            | ToolKind::Glob
+            | ToolKind::Grep
+            | ToolKind::WebFetch
+            | ToolKind::WebSearch => None,
+            ToolKind::Mcp | ToolKind::Other => {
+                let json = serde_json::to_string_pretty(input).unwrap_or_default();
+                Some(well().child(pre(json).text_color(style::muted())))
+            }
+        };
+        if let Some(input_well) = input_well {
+            out.push(self.capped(key, Well::Input, input_well, false, cx));
         }
-        ToolKind::Write => {
-            let lines = diff_lines("", field("content"));
-            let body = bare()
-                .pt(style::space::S8)
-                .pb(style::space::S9)
-                .flex()
-                .flex_col();
-            out.push(body.children(lines).into_any_element());
+        // A preview cut short is the start of the output; a whole one opens
+        // at its end, as a terminal would show it.
+        let partial = result.is_some_and(|r| r.full.is_some());
+        let text = result.map_or("", |r| r.preview.trim_end_matches('\n'));
+        let note = |text: &'static str, color| {
+            well()
+                .text_size(style::size::S11_5)
+                .text_color(color)
+                .child(text)
+                .into_any_element()
+        };
+        match state {
+            _ if !text.is_empty() => {
+                let color = if state == ToolState::Failed {
+                    style::fail()
+                } else {
+                    style::muted()
+                };
+                let output = well().child(pre(text.to_owned()).text_color(color));
+                out.push(self.capped(key, Well::Output, output, !partial, cx));
+            }
+            ToolState::Interrupted => out.push(note(
+                "No result: the run ended or was stopped first. The tool may have finished outside Chasm's view.",
+                style::wait(),
+            )),
+            ToolState::Running => out.push(note("No output yet.", style::faint())),
+            ToolState::Done | ToolState::Failed => {
+                out.push(note("No output.", style::faint()))
+            }
         }
-        ToolKind::Bash
-        | ToolKind::Read
-        | ToolKind::Glob
-        | ToolKind::Grep
-        | ToolKind::WebFetch
-        | ToolKind::WebSearch => {}
-        ToolKind::Mcp | ToolKind::Other => {
-            let json = serde_json::to_string_pretty(input).unwrap_or_default();
+        if partial {
             out.push(
-                well()
-                    .child(pre(json).text_color(style::muted()))
+                bare()
+                    .px(style::space::S10)
+                    .py(style::space::S5)
+                    .text_size(style::size::S11_5)
+                    .text_color(style::faint())
+                    .child("Later output not shown · chasmd keeps the full output")
                     .into_any_element(),
             );
         }
+        out
     }
-    // A preview cut short is the start of the output; a whole one shows
-    // its end.
-    let partial = result.is_some_and(|r| r.full.is_some());
-    let (cut, text) = match result {
-        None => (0, String::new()),
-        Some(r) if partial => first_lines(&r.preview, OUTPUT_LINES),
-        Some(r) => last_lines(&r.preview, OUTPUT_LINES),
-    };
-    let mut cut_note = (partial || cut > 0).then(|| {
-        bare()
-            .px(style::space::S10)
-            .py(style::space::S5)
-            .text_size(style::size::S11_5)
-            .text_color(style::faint())
-            .child(if partial {
-                "Later output not shown · chasmd keeps the full output".to_owned()
-            } else {
-                format!("Earlier output not shown · last {OUTPUT_LINES} lines")
+
+    /// `well` at most [`WELL_MAX`] tall, scrolled by the wheel over it, at
+    /// its end first if `bottom`. The transcript takes the wheel once the
+    /// well can't move further that way.
+    fn capped(
+        &mut self,
+        key: &RowKey,
+        which: Well,
+        well: Div,
+        bottom: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let handle = self
+            .wells
+            .entry((key.clone(), which))
+            .or_insert_with(|| {
+                let handle = ScrollHandle::new();
+                if bottom {
+                    handle.scroll_to_bottom();
+                }
+                handle
             })
+            .clone();
+        let wheel = handle.clone();
+        well.id(ElementId::Name(format!("well-{which:?}").into()))
+            .max_h(px(WELL_MAX))
+            // Hidden, not scrolled: the wheel is handled here, so it
+            // reaches the transcript only at an end.
+            .overflow_hidden()
+            .track_scroll(&handle)
+            .on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
+                let old = wheel.offset();
+                let max = wheel.max_offset();
+                let delta = event.delta.pixel_delta(window.line_height());
+                let y = (old.y + delta.y).clamp(-max.y, px(0.));
+                if y != old.y {
+                    wheel.set_offset(point(old.x, y));
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .into_any_element()
-    });
-    if !partial {
-        out.extend(cut_note.take());
     }
-    let note = |text: &'static str, color| {
-        well()
-            .text_size(style::size::S11_5)
-            .text_color(color)
-            .child(text)
-            .into_any_element()
-    };
-    match state {
-        _ if !text.is_empty() => {
-            let color = if state == ToolState::Failed {
-                style::fail()
-            } else {
-                style::muted()
-            };
-            out.push(well().child(pre(text).text_color(color)).into_any_element());
-        }
-        ToolState::Interrupted => out.push(note(
-            "No result: the run ended or was stopped first. The tool may have finished outside Chasm's view.",
-            style::wait(),
-        )),
-        ToolState::Running => out.push(note("No output yet.", style::faint())),
-        ToolState::Done | ToolState::Failed => out.push(note("No output.", style::faint())),
-    }
-    out.extend(cut_note);
-    out
+}
+
+/// A tool card's wells, each scrolled on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Well {
+    Input,
+    Output,
 }
 
 /// Removed lines, then added ones.
@@ -795,7 +830,7 @@ fn diff_lines(old: &str, new: &str) -> Vec<AnyElement> {
     let mut out = Vec::new();
     let take = |s: &str| {
         s.lines()
-            .take(OUTPUT_LINES)
+            .take(DIFF_LINES)
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };

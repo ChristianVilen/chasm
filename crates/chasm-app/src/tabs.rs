@@ -1,6 +1,7 @@
 //! The tab strip over the main area: the selected worktree's tabs in
-//! order, numbered as ⌃F 1–9 will pick them, with `+` buttons for a new
-//! shell or agent tab and a chip for the worktree's popup shell.
+//! order, numbered as ⌃F 1–9 will pick them, with a `+` for a new shell
+//! tab and a chip for the worktree's popup shell. A new agent tab is the
+//! sidebar header's `+`.
 
 use chasm_model::{PaneId, WindowId};
 use chasm_protocol::AttentionRank;
@@ -9,7 +10,7 @@ use gpui::{
     SharedString, Stateful, Window, actions, div, prelude::*, px,
 };
 
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar::{self, Mark};
 use crate::style;
 use crate::workspace::Tab;
@@ -37,7 +38,6 @@ pub enum TabEvent {
     Close(WindowId, Vec<PaneId>),
     Rename(WindowId),
     NewShell,
-    NewAgent,
     TogglePopup,
 }
 
@@ -115,12 +115,6 @@ pub fn render(
             "New window with a shell (⌃F c)",
             TabEvent::NewShell,
         ))
-        .child(plus(
-            "tab-new-agent",
-            Icon::Claude,
-            "New agent in a window (⌃F t)",
-            TabEvent::NewAgent,
-        ))
         .child(div().flex_1());
     if let Some((name, live)) = &props.popup {
         let on_event = on_event.clone();
@@ -184,9 +178,7 @@ fn tab_element(
     let mark = match &tab.agent {
         Some(agent) => {
             let (glyph, color) = sidebar::agent_glyph(Some(agent));
-            icon(glyph, style::icon::I13)
-                .text_color(color)
-                .into_any_element()
+            status_icon(glyph, style::icon::I13, color)
         }
         None => icon(Icon::Terminal, style::icon::I13)
             .text_color(fg)

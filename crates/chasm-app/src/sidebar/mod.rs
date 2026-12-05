@@ -43,6 +43,10 @@ pub enum SidebarEvent {
     ToggleFold(ProjectId),
     /// Shows or hides a project's quiet worktrees past the first few.
     ToggleQuiet(ProjectId),
+    /// Shows or hides the snoozed sessions.
+    ToggleSnoozed,
+    /// A new agent in a new tab, as ⌃F t.
+    NewAgent,
     /// Snoozes, wakes, settles or restores the session.
     Act(SessionId, FocusOp),
     /// Opens a session menu at a point in the window.
@@ -158,7 +162,7 @@ pub fn render(
     let needs_you = (focus.needs_you > 0).then(|| {
         let n = focus.needs_you;
         div()
-            .ml_auto()
+            .mr(px(8.))
             .flex_none()
             .text_size(style::size::S11_5)
             .font_weight(FontWeight::NORMAL)
@@ -182,18 +186,49 @@ pub fn render(
             div()
                 .flex_none()
                 .h(px(40.))
-                .px_3()
+                .pl_3()
+                .pr(px(9.))
                 .flex()
                 .items_center()
                 .text_size(style::size::S12)
                 .text_color(style::muted())
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Agents")
-                .children(needs_you),
+                .child(div().flex_1())
+                .children(needs_you)
+                .child(new_agent_button(&cx)),
         )
         .child(list)
         .children(undo)
         .children((!focus.settled.is_empty()).then(|| settled_footer(&focus.settled, &cx)))
+}
+
+/// The header's `+`, a new agent in a tab of the worktree in view.
+fn new_agent_button(cx: &Ctx) -> Stateful<Div> {
+    let can_act = cx.props.can_act;
+    let on_new = cx.on_event.clone();
+    div()
+        .id("new-agent")
+        .group("new-agent")
+        .flex_none()
+        .size(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R6)
+        .tooltip(|_, cx| cx.new(|_| Tip("New agent (⌘T)".into())).into())
+        .when(can_act, |d| {
+            d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
+                move |_: &ClickEvent, window, cx| on_new(SidebarEvent::NewAgent, window, cx),
+            )
+        })
+        .child(
+            icon(Icon::Plus, style::icon::I14)
+                .text_color(style::muted())
+                .when(can_act, |i| {
+                    i.group_hover("new-agent", |s| s.text_color(style::text()))
+                }),
+        )
 }
 
 /// The line under the list that opens the settled sessions, to restore
@@ -345,25 +380,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
     let n = project.attention.needs_you;
     let summary = folded.then(|| {
         if n > 0 {
-            return div()
-                .ml_auto()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .h(px(20.))
-                .pl(px(7.))
-                .pr(px(8.))
-                .rounded(style::radius::R10)
-                .bg(style::alpha(style::wait(), 0.14))
-                .text_size(style::size::S11_5)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(style::wait())
-                .child(icon(Icon::StatusApproval, style::icon::I11).text_color(style::wait()))
-                .child(SharedString::from(format!(
-                    "{n} need{} you",
-                    if n == 1 { "s" } else { "" }
-                )));
+            return needs_pill(project, n, cx).into_any_element();
         }
         let (text, color) = if project.attention.unread > 0 {
             (
@@ -375,10 +392,12 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
                 .iter()
                 .filter(|a| a.status == SessionStatus::Working {})
                 .count();
-            match (working, agents.len()) {
-                (0, 0) => ("no agents".to_owned(), style::faint()),
-                (0, idle) => (format!("{idle} idle"), style::faint()),
-                (working, _) => (format!("{working} working"), style::run()),
+            match (working, agents.len(), project.terminals()) {
+                (0, 0, 0) => ("no agents".to_owned(), style::faint()),
+                (0, 0, 1) => ("1 terminal".to_owned(), style::faint()),
+                (0, 0, terminals) => (format!("{terminals} terminals"), style::faint()),
+                (0, idle, _) => (format!("{idle} idle"), style::faint()),
+                (working, _, _) => (format!("{working} working"), style::run()),
             }
         };
         div()
@@ -387,6 +406,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
             .text_size(style::size::S11_5)
             .text_color(color)
             .child(SharedString::from(text))
+            .into_any_element()
     });
     let pips = folded.then(|| {
         div()
@@ -397,6 +417,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
             .items_center()
             .gap(px(3.))
             .children(agents.iter().map(|a| pip(a, cx)))
+            .children(project.terminal_lines().filter_map(|l| terminal_pip(l, cx)))
     });
     let current = cx
         .props
@@ -459,12 +480,84 @@ fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
             cx.stop_propagation();
             on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
         })
-        .child(status_icon(
-            SharedString::from(format!("pip-spin-{id}")),
-            glyph,
-            style::icon::I14,
-            color,
-        ))
+        .child(status_icon(glyph, style::icon::I14, color))
+}
+
+/// A line of terminals of a folded project, which opens it.
+fn terminal_pip(line: &Line, cx: &Ctx) -> Option<Stateful<Div>> {
+    let selection = line.selection();
+    let selected = cx.props.selected.is_some_and(|s| line.shows(s));
+    let on_select = cx.on_event.clone();
+    let (key, name) = match &line.kind {
+        LineKind::Window(w) => (format!("w{}", w.id), w.name.clone()),
+        LineKind::Shell(s) => (format!("t{}", s.id), s.name().to_owned()),
+        LineKind::Agent(_) => return None,
+    };
+    let tip = SharedString::from(name);
+    let pip = div()
+        .id(SharedString::from(format!("tpip-{key}")))
+        .flex_none()
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R5)
+        .when(selected, |d| d.bg(style::sel()))
+        .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_select(SidebarEvent::Select(selection), window, cx)
+        })
+        .child(icon(Icon::Terminal, style::icon::I12).text_color(style::muted()));
+    Some(pip)
+}
+
+/// A folded project's "needs you" count, a button: it opens the one
+/// agent waiting, or lists those waiting when there are several.
+fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful<Div> {
+    let waiting: Vec<SessionId> = project.waiting().iter().map(|a| a.id).collect();
+    let target = project.group.id.clone();
+    let on_open = cx.on_event.clone();
+    div()
+        .id(SharedString::from(format!("needs-{}", project.group.id.0)))
+        .ml_auto()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .h(px(20.))
+        .pl(px(7.))
+        .pr(px(8.))
+        .rounded(style::radius::R10)
+        .bg(style::alpha(style::wait(), 0.14))
+        .hover(|s| s.bg(style::alpha(style::wait(), 0.24)))
+        .cursor_pointer()
+        .text_size(style::size::S11_5)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::wait())
+        .tooltip(|_, cx| {
+            cx.new(|_| Tip("Show the agents waiting on you".into()))
+                .into()
+        })
+        .on_click(move |event: &ClickEvent, window, cx| {
+            // The heading under it folds and unfolds.
+            cx.stop_propagation();
+            let event = match waiting.as_slice() {
+                [] => return,
+                [one] => SidebarEvent::Select(Selection::Agent(*one)),
+                _ => SidebarEvent::OpenMenu(
+                    menu::MenuTarget::NeedsYou(target.clone()),
+                    event.position(),
+                ),
+            };
+            on_open(event, window, cx)
+        })
+        .child(icon(Icon::StatusApproval, style::icon::I11).text_color(style::wait()))
+        .child(SharedString::from(format!(
+            "{n} need{} you",
+            if n == 1 { "s" } else { "" }
+        )))
 }
 
 /// The line under a project's cards that shows or hides its quiet
@@ -525,35 +618,46 @@ fn fold_line(id: SharedString, chevron: Icon) -> Stateful<Div> {
 /// its buttons wake it or open its menu.
 fn snoozed(focus: &FocusModel, cx: &Ctx) -> Div {
     let rows = &focus.snoozed;
-    let header = div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .h(px(24.))
-        .mt(px(6.))
-        .px(px(8.))
-        .text_size(style::size::S11_5)
-        .text_color(style::faint())
-        .child("Snoozed")
-        .child(
-            div()
-                .text_size(style::size::S11)
-                .font_family(style::mono())
-                .child(SharedString::from(rows.len().to_string())),
-        );
+    let open = focus.snoozed_open;
+    let on_toggle = cx.on_event.clone();
+    let header = fold_line(
+        "snoozed".into(),
+        if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        },
+    )
+    .mt(px(6.))
+    .on_click(move |_: &ClickEvent, window, cx| on_toggle(SidebarEvent::ToggleSnoozed, window, cx))
+    .child("Snoozed")
+    .child(
+        div()
+            .text_size(style::size::S11)
+            .font_family(style::mono())
+            .child(SharedString::from(rows.len().to_string())),
+    );
+    // The clock the short wake times read, so the two agree.
+    let now = chrono::TimeZone::timestamp_millis_opt(&chrono::Local, cx.now_ms)
+        .single()
+        .unwrap_or_else(chrono::Local::now);
+    let rows = if open { rows.as_slice() } else { &[] };
     let lines = rows.iter().map(|row| {
         let selected = cx.props.selected == Some(Selection::Agent(row.id));
         let id = row.id;
         let on_select = cx.on_event.clone();
         let on_wake = cx.on_event.clone();
-        let until = match &row.disposition {
-            Some(Disposition::Snoozed {
-                until: SnoozeUntil::Deadline { at_ms },
-                ..
-            }) => wakes_in(*at_ms, cx.now_ms),
-            _ => "until needed".to_owned(),
+        let (until, tip) = match &row.disposition {
+            Some(Disposition::Snoozed { until, .. }) => (
+                match until {
+                    SnoozeUntil::Deadline { at_ms } => wakes_in(*at_ms, cx.now_ms),
+                    SnoozeUntil::UntilNeeded {} => "until needed".to_owned(),
+                },
+                menu::snoozed_until(until, &now),
+            ),
+            _ => ("until needed".to_owned(), "Snoozed".to_owned()),
         };
+        let tip = SharedString::from(tip);
         let group_name = SharedString::from(format!("zz-{id}"));
         let actions = cx.props.can_act.then(|| {
             let wake = row_button(SharedString::from(format!("wake-{id}")), Icon::Undo, "Wake")
@@ -614,7 +718,9 @@ fn snoozed(focus: &FocusModel, cx: &Ctx) -> Div {
             .rounded(style::radius::R6)
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.hover(|s| s.bg(style::hover())));
+            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            // On the row, as its buttons cover the time on hover.
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into());
         on_right_click(frame, id, cx)
             .group(group_name.clone())
             .on_click(move |_: &ClickEvent, window, cx| {
@@ -640,7 +746,7 @@ fn snoozed(focus: &FocusModel, cx: &Ctx) -> Div {
         .flex()
         .flex_col()
         .child(header)
-        .child(project_body().children(lines))
+        .when(open, |d| d.child(project_body().children(lines)))
 }
 
 /// The branch of `worktree`, listed or not.
@@ -1126,12 +1232,7 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
         .group(group_name.clone())
         .child(
             l1().child(shortcut(n, selected))
-                .child(tic(status_icon(
-                    SharedString::from(format!("line-spin-{}", a.id)),
-                    glyph,
-                    style::icon::I14,
-                    color,
-                )))
+                .child(tic(status_icon(glyph, style::icon::I14, color)))
                 .child(claude_mark(selected))
                 .child(
                     title(title_text)

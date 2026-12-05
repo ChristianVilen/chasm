@@ -7,7 +7,9 @@
 
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use chasm_model::SessionId;
-use chasm_protocol::{Disposition, RunStop, SessionStatus, SnoozeUntil, StopState};
+use chasm_protocol::{
+    AttentionReason, Disposition, ProjectId, RunStop, SessionStatus, SnoozeUntil, StopState,
+};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
     AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, anchored, deferred,
@@ -20,15 +22,22 @@ use crate::icons::{Icon, icon};
 use crate::style;
 
 /// What a menu item does, to which session.
-pub type Pick = (SessionId, FocusOp);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Act(SessionId, FocusOp),
+    /// Opens the session.
+    Show(SessionId),
+}
 
 /// Where a menu opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuTarget {
     /// An agent's line or snoozed row.
     Session(SessionId),
     /// The settled sessions.
     Settled,
+    /// The agents of a folded project that need the user.
+    NeedsYou(ProjectId),
 }
 
 /// What besides its row decides a session's items.
@@ -174,8 +183,8 @@ pub fn session_menu<Tz: TimeZone>(
     let id = row.id;
     let unavailable = cx.unavailable();
     let entry = |label: &'static str, detail: Option<String>, op: FocusOp| match unavailable {
-        None => item(label, detail, Some((id, op))),
-        Some(_) => disabled(label, detail, (id, op)),
+        None => item(label, detail, Some(Pick::Act(id, op))),
+        Some(_) => disabled(label, detail, Pick::Act(id, op)),
     };
     let mut items = vec![heading(if row.snoozed() {
         "Snooze again until"
@@ -199,9 +208,13 @@ pub fn session_menu<Tz: TimeZone>(
         None => items.push(item(
             "Settle",
             Some("stops it, keeps it".into()),
-            Some((id, FocusOp::Settle)),
+            Some(Pick::Act(id, FocusOp::Settle)),
         )),
-        Some(why) => items.push(disabled("Settle", Some(why.into()), (id, FocusOp::Settle))),
+        Some(why) => items.push(disabled(
+            "Settle",
+            Some(why.into()),
+            Pick::Act(id, FocusOp::Settle),
+        )),
     }
     items
 }
@@ -214,7 +227,7 @@ pub fn settled_menu(
 ) -> Vec<MenuItem<Pick>> {
     let mut items = vec![heading("Restore a settled session")];
     items.extend(rows.iter().map(|row| {
-        let pick = (row.id, FocusOp::Restore);
+        let pick = Pick::Act(row.id, FocusOp::Restore);
         // Sessions named alike are told apart by their IDs.
         let label = if rows.iter().filter(|r| r.title == row.title).count() > 1 {
             format!("{} · {}", row.title, super::model::short_id(row.id))
@@ -234,6 +247,57 @@ pub fn settled_menu(
         }
     }));
     items
+}
+
+/// The agents waiting on the user, to open one: `rows` the most pressing
+/// first, each with what it waits on.
+pub fn needs_menu(project: &str, rows: &[&AgentRow]) -> Vec<MenuItem<Pick>> {
+    let mut items = vec![heading(format!("Waiting on you in {project}"))];
+    items.extend(rows.iter().map(|row| {
+        let label = if rows.iter().filter(|r| r.title == row.title).count() > 1 {
+            format!("{} · {}", row.title, super::model::short_id(row.id))
+        } else {
+            row.title.clone()
+        };
+        item(label, waits_on(row), Some(Pick::Show(row.id)))
+    }));
+    items
+}
+
+/// What `row` waits on, in a word or two.
+fn waits_on(row: &AgentRow) -> Option<String> {
+    let word = match &row.effective.as_ref()?.reason {
+        AttentionReason::Approval { .. } => "approval",
+        AttentionReason::Question {} => "question",
+        AttentionReason::UnsupportedRequest { .. } => "request",
+        AttentionReason::RateLimited { .. } => "rate limited",
+        AttentionReason::TurnFailed { .. } | AttentionReason::SpawnFailed { .. } => "failed",
+        AttentionReason::RunLost { .. } => "stopped",
+        AttentionReason::TurnCompleted {} => return None,
+    };
+    Some(word.to_owned())
+}
+
+/// What a snoozed session's time stands for: when it wakes, the day
+/// too unless that is today, and the date past the coming week.
+pub fn snoozed_until<Tz: TimeZone>(until: &SnoozeUntil, now: &DateTime<Tz>) -> String {
+    let at_ms = match until {
+        SnoozeUntil::UntilNeeded {} => return "Snoozed until it needs you".to_owned(),
+        SnoozeUntil::Deadline { at_ms } => *at_ms,
+    };
+    if at_ms <= now.timestamp_millis() {
+        return "Waking now".to_owned();
+    }
+    let Some(at) = now.timezone().timestamp_millis_opt(at_ms).single() else {
+        return "Snoozed".to_owned();
+    };
+    let days = (at.date_naive() - now.date_naive()).num_days();
+    let format = match days {
+        0 => "%-H:%M",
+        1..=6 => "%a %-H:%M",
+        _ => "%b %-d %-H:%M",
+    };
+    format!("Snoozed until {}", at.naive_local().format(format))
 }
 
 /// A menu over everything at `at`, in window coordinates, the `key`th
@@ -345,7 +409,7 @@ pub fn toast(
 
 #[cfg(test)]
 mod tests {
-    use chrono::{FixedOffset, TimeZone};
+    use chrono::{FixedOffset, TimeZone, Timelike};
     use chasm_model::RunSeq;
 
     use super::*;
@@ -402,6 +466,72 @@ mod tests {
                 format!("{mark}{}{detail}", i.label)
             })
             .collect()
+    }
+
+    #[test]
+    fn tells_when_a_snooze_ends() {
+        let at = |d: i64, h: u32, m: u32| SnoozeUntil::Deadline {
+            at_ms: now()
+                .with_day(3 + d as u32)
+                .unwrap()
+                .with_hour(h)
+                .unwrap()
+                .with_minute(m)
+                .unwrap()
+                .timestamp_millis(),
+        };
+        let until = |u| snoozed_until(&u, &now());
+        assert_eq!(until(at(0, 19, 0)), "Snoozed until 19:00");
+        assert_eq!(until(at(0, 14, 0)), "Waking now");
+        assert_eq!(until(at(4, 9, 5)), "Snoozed until Mon 9:05");
+        assert_eq!(until(at(10, 9, 0)), "Snoozed until Dec 13 9:00");
+        assert_eq!(
+            until(SnoozeUntil::UntilNeeded {}),
+            "Snoozed until it needs you"
+        );
+    }
+
+    #[test]
+    fn lists_the_agents_waiting_to_open_one() {
+        let waiting = |title: &str, n: u8, reason: AttentionReason| AgentRow {
+            id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T00{n}").parse().unwrap(),
+            title: title.into(),
+            effective: Some(chasm_protocol::EffectiveAttention {
+                rank: reason.rank(),
+                reason,
+                cause_id: format!("c{n}"),
+                cause_ms: 0,
+            }),
+            ..row(SessionStatus::Blocked {})
+        };
+        let rows = [
+            waiting("a", 1, AttentionReason::Question {}),
+            waiting(
+                "a",
+                2,
+                AttentionReason::Approval {
+                    tool: "Bash".into(),
+                },
+            ),
+            waiting(
+                "b",
+                3,
+                AttentionReason::TurnFailed {
+                    message: "x".into(),
+                },
+            ),
+        ];
+        let refs: Vec<_> = rows.iter().collect();
+        let items = needs_menu("acme", &refs);
+        assert_eq!(
+            shown(&items),
+            [
+                "a · s9t001 (question)",
+                "a · s9t002 (approval)",
+                "b (failed)"
+            ]
+        );
+        assert_eq!(items[3].action, Some(Pick::Show(rows[2].id)));
     }
 
     #[test]
@@ -510,7 +640,7 @@ mod tests {
         assert_eq!(items[0].label.as_ref(), "Snooze again until");
         assert!(shown(&items).contains(&"Wake".to_owned()));
         let wake = items.iter().find(|i| i.label.as_ref() == "Wake").unwrap();
-        assert_eq!(wake.action, Some((snoozed.id, FocusOp::Wake)));
+        assert_eq!(wake.action, Some(Pick::Act(snoozed.id, FocusOp::Wake)));
     }
 
     #[test]
@@ -564,7 +694,10 @@ mod tests {
             shown(&items),
             ["a (5m)", "-b (stopping…)", "-c (stop failed)"]
         );
-        assert_eq!(items[1].action, Some((rows[0].id, FocusOp::Restore)));
+        assert_eq!(
+            items[1].action,
+            Some(Pick::Act(rows[0].id, FocusOp::Restore))
+        );
         // Sessions named alike show their IDs.
         let twin = AgentRow {
             id: "01JEB6Q8Z3M4N5P6Q7R8S9T002".parse().unwrap(),

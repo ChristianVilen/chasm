@@ -3,11 +3,10 @@
 
 use gpui::{
     Animation, AnimationExt, AnyElement, BoxShadow, Div, ElementId, FontWeight, HighlightStyle,
-    Rgba, SharedString, Stateful, StyledText, Transformation, div, percentage, point, prelude::*,
-    px,
+    Rgba, SharedString, Stateful, StyledText, div, point, prelude::*, px,
 };
 
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, icon, status_icon};
 use crate::style;
 
 /// How a key cap sits on what holds it.
@@ -158,17 +157,8 @@ pub fn halo_dot(color: Rgba) -> Div {
 }
 
 /// A turning ring (`.st.running`), `size` px square.
-pub fn spinner(id: impl Into<ElementId>, size: f32, color: Rgba) -> AnyElement {
-    icon(Icon::StatusRunning, size)
-        .text_color(color)
-        .with_animation(
-            id,
-            Animation::new(style::motion::SPIN)
-                .repeat()
-                .with_max_fps(30.),
-            |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
-        )
-        .into_any_element()
+pub fn spinner(size: f32, color: Rgba) -> AnyElement {
+    status_icon(Icon::StatusRunning, size, color)
 }
 
 /// `text` with a highlight sweeping across it (`.shimmer`): a repeating

@@ -51,6 +51,8 @@ pub struct FocusModel<'a> {
     pub needs_you: usize,
     /// Snoozed sessions, the earliest snoozed first.
     pub snoozed: Vec<&'a AgentRow>,
+    /// The Snoozed group shows its sessions, not only their count.
+    pub snoozed_open: bool,
     /// Settled sessions, the latest settled first.
     pub settled: Vec<&'a AgentRow>,
 }
@@ -82,6 +84,40 @@ impl<'a> FocusProject<'a> {
             .filter_map(Line::agent)
             .filter(|a| seen.insert(a.id))
             .collect()
+    }
+
+    /// Its agents that need the user, as its summary counts them, the
+    /// most pressing first.
+    pub fn waiting(&self) -> Vec<&'a AgentRow> {
+        let mut waiting: Vec<_> = self
+            .agents()
+            .into_iter()
+            .filter(|a| {
+                a.needs_attention()
+                    && a.effective.as_ref().map(|e| e.rank) == Some(AttentionRank::NeedsYou)
+            })
+            .collect();
+        waiting.sort_by_key(|a| Key::of(a));
+        waiting
+    }
+
+    /// Its lines of terminals only: tabs of them and shells in no tab.
+    pub fn terminal_lines(&self) -> impl Iterator<Item = &Line<'a>> {
+        self.cards
+            .iter()
+            .flat_map(|c| &c.lines)
+            .chain(&self.elsewhere)
+            .filter(|l| !matches!(l.kind, LineKind::Agent(_)))
+    }
+
+    /// How many terminals its lines of terminals hold.
+    pub fn terminals(&self) -> usize {
+        self.terminal_lines()
+            .map(|l| match &l.kind {
+                LineKind::Window(w) => w.terminals.len(),
+                _ => 1,
+            })
+            .sum()
     }
 }
 
@@ -513,6 +549,7 @@ impl<'a> FocusModel<'a> {
             other: unbound.remove(&Bucket::Other).unwrap_or_default(),
             needs_you,
             snoozed,
+            snoozed_open: shown.folds.is_some_and(|f| f.snoozed_open),
             settled,
         };
         // Numbers go to the lines on screen.
@@ -867,6 +904,9 @@ mod tests {
         // Numbers follow the lines.
         let numbers: Vec<_> = f.lines().map(|l| l.shortcut).collect();
         assert_eq!(numbers, (1..=7).map(Some).collect::<Vec<_>>());
+        // The terminals of the lines of terminals only: a tab's two and an
+        // unplaced shell, not the one in an agent's tab.
+        assert_eq!(f.projects[0].terminals(), 3);
     }
 
     #[test]
@@ -1246,6 +1286,8 @@ mod tests {
         assert_eq!(agents, [sid(1), sid(2)]);
         assert_eq!(p.attention.needs_you, 1);
         assert_eq!(f.needs_you, 1);
+        let waiting: Vec<_> = p.waiting().iter().map(|a| a.id).collect();
+        assert_eq!(waiting, [sid(2)]);
         // The folded project's lines go without numbers.
         let numbers: Vec<_> = f.lines().map(|l| l.shortcut).collect();
         assert_eq!(numbers, [None, None, Some(1)]);
@@ -1262,5 +1304,6 @@ mod tests {
         };
         assert_eq!(order(&unfolded), order(&calm));
         assert_eq!(calm.projects[0].attention.needs_you, 0);
+        assert!(calm.projects[0].waiting().is_empty());
     }
 }

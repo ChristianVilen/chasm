@@ -23,7 +23,7 @@ use gpui::{
 
 use super::{Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar;
 use crate::sidebar::model::AgentRow;
 use crate::style;
@@ -225,8 +225,8 @@ impl Shell {
             TerminalLifecycle::Starting {} | TerminalLifecycle::Running {} => return None,
             TerminalLifecycle::Exited { status, signal } => match (status, signal) {
                 (_, Some(signal)) => format!("The shell was killed by signal {signal}."),
+                (Some(0) | None, None) => "The shell exited.".to_owned(),
                 (Some(status), None) => format!("The shell exited with status {status}."),
-                (None, None) => "The shell exited.".to_owned(),
             },
             TerminalLifecycle::Failed { message } => format!("The shell failed: {message}"),
         })
@@ -702,11 +702,7 @@ impl Shell {
             .items_center()
             .gap_2()
             .overflow_hidden()
-            .child(
-                icon(glyph, style::icon::I13)
-                    .text_color(glyph_color)
-                    .flex_none(),
-            )
+            .child(status_icon(glyph, style::icon::I13, glyph_color))
             .child(
                 div()
                     .min_w_0()
@@ -836,7 +832,16 @@ impl Shell {
                     sidebar::tilde(&g.path),
                     sidebar::tilde(&g.worktree)
                 ),
-                None => "↵ opens a new one".to_owned(),
+                // Where chasmd starts it: the run's last reported directory.
+                // Without one it starts where the run did, which the row
+                // doesn't carry, so the hint names no directory.
+                None => match row
+                    .and_then(|r| r.cwd.as_deref())
+                    .and_then(|p| std::path::Path::new(p).file_name())
+                {
+                    Some(dir) => format!("↵ opens a new one in {}", dir.to_string_lossy()),
+                    None => "↵ opens a new one".to_owned(),
+                },
             };
             (reason, next)
         });

@@ -756,7 +756,6 @@ impl Shell {
             }
             TabEvent::Rename(_) => {}
             TabEvent::NewShell => self.new_shell(worktree, cx),
-            TabEvent::NewAgent => self.new_agent(cx),
             TabEvent::TogglePopup => self.toggle_popup(window, cx),
         }
     }
@@ -867,6 +866,13 @@ impl Shell {
                 self.save_folds(cx);
                 cx.notify();
             }
+            SidebarEvent::ToggleSnoozed => {
+                self.folds.toggle_snoozed();
+                self.folds_dirty = true;
+                self.save_folds(cx);
+                cx.notify();
+            }
+            SidebarEvent::NewAgent => self.new_agent(cx),
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             SidebarEvent::OpenMenu(target, at) => {
                 self.menus_opened += 1;
@@ -967,10 +973,20 @@ impl Shell {
             pending: actions.focus().is_pending(id),
             sending: actions.draft(id).is_some_and(|d| d.sending()),
         };
-        match menu.target {
+        match &menu.target {
             MenuTarget::Session(id) => {
-                let row = self.model.agent(id).filter(|r| !r.settled())?;
-                Some(menu::session_menu(row, ctx(id), &menu.opened))
+                let row = self.model.agent(*id).filter(|r| !r.settled())?;
+                Some(menu::session_menu(row, ctx(*id), &menu.opened))
+            }
+            MenuTarget::NeedsYou(project) => {
+                // The list belongs to the folded project's pill, and goes
+                // when the pill does.
+                let project = focus
+                    .projects
+                    .iter()
+                    .find(|p| p.group.id == *project && p.folded)?;
+                let waiting = project.waiting();
+                (!waiting.is_empty()).then(|| menu::needs_menu(&project.group.name, &waiting))
             }
             MenuTarget::Settled if focus.settled.is_empty() => None,
             MenuTarget::Settled => {
@@ -993,10 +1009,13 @@ impl Shell {
             menu.key,
             items,
             menu.at,
-            move |(session, op), _, cx| {
+            move |pick_, _, cx| {
                 let _ = pick.update(cx, |this, cx| {
                     this.menu = None;
-                    this.focus_act(session, op, cx);
+                    match pick_ {
+                        menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
+                        menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
+                    }
                     cx.notify();
                 });
             },

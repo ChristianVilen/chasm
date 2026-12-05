@@ -20,7 +20,7 @@ pub mod model;
 mod rows;
 mod ui;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chasm_client::{TimelineView, View};
@@ -30,8 +30,8 @@ use chasm_model::{ItemId, RequestId, ScopeId, SessionId};
 use chasm_protocol::{LiveSnapshot, Topic};
 use gpui::{
     App, Context, Entity, EventEmitter, Focusable, FollowMode, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, Render, Subscription, Window, div, list, prelude::*,
-    px,
+    ListState, MouseButton, MouseDownEvent, Render, ScrollHandle, Subscription, Window, div, list,
+    prelude::*, px,
 };
 
 use crate::actions::Actions;
@@ -70,6 +70,8 @@ pub struct ChatView {
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
     markup_plain: Rc<MarkupStyle>,
+    /// Where each open tool card's wells are scrolled to.
+    wells: HashMap<(RowKey, rows::Well), ScrollHandle>,
 }
 
 /// A read-only chat was clicked: its host may make it the active one.
@@ -142,6 +144,7 @@ impl ChatView {
             markdown: MarkdownCache::default(),
             markup: Rc::new(style::chat_markup(true)),
             markup_plain: Rc::new(style::chat_markup(false)),
+            wells: HashMap::new(),
         };
         // A topic another view holds or that lingers already has its view.
         view.live_changed(cx);
@@ -251,6 +254,8 @@ impl ChatView {
 
     /// Opens or closes a row's details.
     fn toggle(&mut self, key: RowKey, cx: &mut Context<Self>) {
+        // A card opened again starts where a new one does.
+        self.wells.retain(|(k, _), _| *k != key);
         self.model.toggle(key);
         self.invalidate(cx);
     }
@@ -309,6 +314,15 @@ impl ChatView {
             }
         }
         self.rows = rows;
+        // Wells go with their cards: a collapsed run or subagent takes its
+        // calls' cards, and their scroll positions, with it.
+        let open: HashSet<&RowKey> = self
+            .rows
+            .iter()
+            .map(|r| &r.key)
+            .filter(|k| self.model.is_open(k))
+            .collect();
+        self.wells.retain(|(k, _), _| open.contains(k));
     }
 
     /// The rows to show, holding the scope of every open subagent and
