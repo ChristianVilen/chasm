@@ -633,6 +633,18 @@ fn skew_ui_lock_and_actions() {
             ..
         })
     ));
+    // So is a fetch chasmd can't decode, which leaves the connection open.
+    let future = r#"{"Fetch":{"req":77,"what":{"Teleport":{}}}}"#;
+    let mut frame = Vec::new();
+    chasm_shim_protocol::framing::write_frame(&mut frame, future.as_bytes()).unwrap();
+    std::io::Write::write_all(&mut app.write, &frame).unwrap();
+    assert!(matches!(
+        app.recv(),
+        Some(ServerMsg::FetchResult {
+            body: Err(chasm_protocol::FetchError::Internal { .. }),
+            ..
+        })
+    ));
 
     // Terminal actions on an unknown project or terminal are rejected.
     let worktree = chasm_protocol::WorktreeRef {

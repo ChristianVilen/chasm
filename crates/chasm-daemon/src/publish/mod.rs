@@ -262,15 +262,28 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
         let msg = match wire::decode::<ClientMsg>(&payload) {
             Ok(msg) => msg,
             Err(e) => {
-                // An action this chasmd doesn't know is still answered.
-                if let Some(wire::Routing::Act { action_id }) = wire::routing(&payload) {
-                    conn.push_global(ServerMsg::Ack {
-                        action_id,
-                        result: ActResult::Rejected {
-                            reason: Rejection::Unsupported {},
-                        },
-                    });
-                    continue;
+                // An action or fetch this chasmd doesn't know is still
+                // answered.
+                match wire::routing(&payload) {
+                    Some(wire::Routing::Act { action_id }) => {
+                        conn.push_global(ServerMsg::Ack {
+                            action_id,
+                            result: ActResult::Rejected {
+                                reason: Rejection::Unsupported {},
+                            },
+                        });
+                        continue;
+                    }
+                    Some(wire::Routing::Fetch { req }) => {
+                        conn.push_global(ServerMsg::FetchResult {
+                            req,
+                            body: Err(FetchError::Internal {
+                                message: format!("this chasmd doesn't support it: {e}"),
+                            }),
+                        });
+                        continue;
+                    }
+                    _ => {}
                 }
                 eprintln!("chasmd: closing a connection that sent {e}");
                 break;
