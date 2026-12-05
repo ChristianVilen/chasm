@@ -21,7 +21,7 @@ use std::time::Duration;
 use chasm_client::terminal::{Status, Viewer};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
-use chasm_shim_protocol::{Effect, InputEvent};
+use chasm_shim_protocol::{Effect, InputEvent, MAX_CELLS, MAX_COLS, MAX_ROWS};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, KeyUpEvent, ParentElement, Render, SharedString, Styled, Task,
@@ -38,11 +38,6 @@ use crate::view::{TerminalView, ViewRequest};
 
 /// How long a refusal or unsent input stays on screen.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
-
-// The largest terminal a shim accepts.
-const MAX_COLS: u16 = 1000;
-const MAX_ROWS: u16 = 1000;
-const MAX_CELLS: usize = 100_000;
 
 /// Something the program did that isn't on its screen.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -19,17 +19,14 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell as TermCell, Flags, Hyperlink as TermHyperlink};
 use alacritty_terminal::vte::ansi::{self, CursorShape as TermCursorShape};
 use chasm_shim_protocol::{
-    Cell, Color, Cursor, CursorShape, DefaultColors, Event, Features, Frame, Hyperlink, Modes,
-    NamedColor, Rgb, Row, Width,
+    Cell, Color, Cursor, CursorShape, DefaultColors, Event, Features, Frame, Hyperlink, MAX_CELLS,
+    Modes, NamedColor, Rgb, Row, Width,
 };
 
 use crate::vt::Core;
 
 /// Most rows one `GetRows` answer carries.
 pub const MAX_GET_ROWS: u32 = 1000;
-/// Most cells one frame or `GetRows` answer carries: the screen size limit.
-/// Every message within it fits `MAX_FRAME_LEN`.
-pub const MAX_CELLS: usize = 100_000;
 /// Most combining characters a cell carries; more are dropped.
 const MAX_COMBINING: usize = 10;
 /// Longest URI, or OSC 8 ID, a link may have; cells with a longer one

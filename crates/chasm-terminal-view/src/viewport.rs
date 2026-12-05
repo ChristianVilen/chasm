@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use chasm_client::terminal::{HistoryPage, SendError};
-use chasm_shim_protocol::{Row, Screen};
+use chasm_shim_protocol::{MAX_CELLS, Row, Screen};
 
 /// A hyperlink table: URIs by the IDs cells carry.
 pub type Links = BTreeMap<u32, String>;
@@ -68,8 +68,6 @@ pub enum Position {
 
 /// Rows asked for at once, within what the shim sends in one page.
 const PAGE: u64 = 200;
-/// Cells the shim puts in one page at most.
-const SHIM_PAGE_CELLS: u64 = 100_000;
 /// Cells of history kept; rows furthest from the view go first.
 const MAX_CACHED_CELLS: usize = 500_000;
 
@@ -129,7 +127,7 @@ fn live_top(screen: &Screen) -> u64 {
 
 /// Rows asked for at once on a screen `cols` wide.
 fn page_rows(cols: u16) -> u64 {
-    PAGE.min(SHIM_PAGE_CELLS / u64::from(cols.max(1))).max(1)
+    PAGE.min(MAX_CELLS as u64 / u64::from(cols.max(1))).max(1)
 }
 
 /// How far from `top..bottom` line `l` is.

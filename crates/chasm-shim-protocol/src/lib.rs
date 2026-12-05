@@ -43,5 +43,14 @@ pub use screen::{OutOfSync, Screen};
 /// `in.log` frame for the record's other fields.
 pub const MAX_WRITE: usize = MAX_FRAME_LEN as usize - 4096;
 
+/// Widest terminal, in columns, a shim accepts.
+pub const MAX_COLS: u16 = 1000;
+/// Tallest terminal, in rows, a shim accepts.
+pub const MAX_ROWS: u16 = 1000;
+/// Most cells a terminal, a frame or a `Rows` page has: the bound that
+/// keeps those messages, at ordinary cell sizes, well within
+/// [`MAX_FRAME_LEN`].
+pub const MAX_CELLS: usize = 100_000;
+
 /// Version of this protocol, exchanged in `Hello` and `HelloAck`.
 pub const PROTOCOL: u16 = 1;

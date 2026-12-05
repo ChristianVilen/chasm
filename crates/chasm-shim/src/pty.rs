@@ -55,8 +55,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_shim_protocol::{
-    Effect, Event, Features, Gated, InputEvent, Key, Meta, PROTOCOL, Refusal, Request, Role,
-    ShimKind, write_gated,
+    Effect, Event, Features, Gated, InputEvent, Key, MAX_CELLS, MAX_COLS, MAX_ROWS, Meta, PROTOCOL,
+    Refusal, Request, Role, ShimKind, write_gated,
 };
 
 use crate::common::{
@@ -64,7 +64,7 @@ use crate::common::{
     Service, Startup, refused, wait_exited,
 };
 use crate::encode::encode;
-use crate::frames::{ClientFrames, MAX_CELLS, Snapshot, get_rows};
+use crate::frames::{ClientFrames, Snapshot, get_rows};
 use crate::pty_writer::{Class, Rejected, WriteQueue};
 use crate::vt::{Core, Output, Theme};
 use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_TOKEN_ENV};
@@ -74,8 +74,6 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(4);
 /// How often `Meta::Activity` and `Meta::Fg` are checked.
 const META_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_SIZE: (u16, u16) = (80, 24);
-const MAX_COLS: u16 = 1000;
-const MAX_ROWS: u16 = 1000;
 /// Most bytes waiting for the PTY, those being written included.
 const WRITE_BUDGET: usize = 1024 * 1024;
 /// Of [`WRITE_BUDGET`], what only answers to the program's queries may use.
