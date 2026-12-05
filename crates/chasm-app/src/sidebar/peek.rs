@@ -363,15 +363,15 @@ pub fn eligible(row: Option<&AgentRow>, selected: bool) -> bool {
     row.is_some_and(|r| !selected && r.status != chasm_protocol::SessionStatus::New {})
 }
 
-/// The `Index` row of `session`'s line, when the sidebar lists one.
-pub fn listed<'a>(focus: &FocusModel<'a>, session: SessionId) -> Option<&'a AgentRow> {
+/// The sessions the sidebar lists a line for, with their `Index` rows.
+pub fn listed<'a>(focus: &FocusModel<'a>) -> impl Iterator<Item = (SessionId, &'a AgentRow)> {
     let projects = focus
         .projects
         .iter()
         .filter(|p| !p.folded)
         .flat_map(|p| p.cards.iter().flat_map(|c| &c.lines).chain(&p.elsewhere));
-    projects.chain(&focus.other).find_map(|l| match &l.kind {
-        LineKind::Agent(a) if a.id == session => a.row,
+    projects.chain(&focus.other).filter_map(|l| match &l.kind {
+        LineKind::Agent(a) => a.row.map(|row| (a.id, row)),
         _ => None,
     })
 }

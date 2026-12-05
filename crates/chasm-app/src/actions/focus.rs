@@ -107,6 +107,11 @@ impl FocusActions {
         self.pending.contains_key(&session)
     }
 
+    /// The sessions one is on its way for, or waits for the draft of.
+    pub fn pending(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.pending.keys().copied()
+    }
+
     pub fn undo_offer(&self) -> Option<&UndoOffer> {
         self.undo.as_ref()
     }

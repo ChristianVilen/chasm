@@ -9,6 +9,7 @@
 mod banners;
 mod keys;
 mod marks;
+mod sidebar_view;
 mod split;
 
 use std::collections::{HashMap, HashSet};
@@ -29,14 +30,15 @@ use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
     KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    Pixels, Point, Render, SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
+    Pixels, Point, Render, SharedString, Subscription, Task, WeakEntity, Window, actions, div,
+    prelude::*, px,
 };
 
 use crate::actions::Actions;
 use crate::actions::draft::describe;
 use crate::actions::focus::{FocusOp, Undo};
 use crate::chat::ChatView;
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, Spinners, icon};
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
 use crate::sidebar::focus::FocusModel;
@@ -52,6 +54,7 @@ use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::titlebar;
 use crate::workspace::{self, LayoutOps, Outcome, Overlay, Place, Selection};
 use marks::Seen;
+use sidebar_view::{ActionsShown, Peekable, SidebarView};
 
 actions!(shell, [NewAgent, NewWorktreeAgent, Quit]);
 
@@ -235,6 +238,16 @@ pub struct Shell {
     restoring: HashSet<SessionId>,
     /// Focus to give back once rendered.
     refocus: Option<FocusHandle>,
+    /// The sidebar and the layer turning its spinners, created by the
+    /// first render, which has the shell's entity.
+    sidebar: Option<(Entity<SidebarView>, Entity<Spinners>)>,
+    peekable: Peekable,
+    /// Whether the window was fullscreen when last drawn.
+    fullscreen: bool,
+    /// Counts the `Index` and `Workspace` views taken in.
+    sidebar_rev: u64,
+    /// What it showed of `Actions` when last notified by them.
+    actions_shown: ActionsShown,
     _intercept: Subscription,
 }
 
@@ -261,8 +274,15 @@ impl Shell {
         .detach();
         let peek = cx.new(|cx| HoverPeek::new(hub.clone(), cx));
         cx.observe(&peek, |_, _, cx| cx.notify()).detach();
-        cx.observe(&Actions::global(cx), |_, _, cx| cx.notify())
-            .detach();
+        // Typing changes a draft, which only its chat shows.
+        cx.observe(&Actions::global(cx), |this, actions, cx| {
+            let shown = ActionsShown::of(actions.read(cx));
+            if shown != this.actions_shown {
+                this.actions_shown = shown;
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(index.cell(), |this, _, cx| this.index_changed(cx))
             .detach();
         cx.observe(workspace.cell(), |this, _, cx| this.workspace_changed(cx))
@@ -353,6 +373,11 @@ impl Shell {
             menus_opened: 0,
             restoring: HashSet::new(),
             refocus: None,
+            sidebar: None,
+            peekable: Peekable::default(),
+            fullscreen: false,
+            sidebar_rev: 0,
+            actions_shown: ActionsShown::of(Actions::global(cx).read(cx)),
             _intercept: intercept,
         };
         // A topic another view holds or that lingers already has its view.
@@ -362,6 +387,7 @@ impl Shell {
     }
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_rev += 1;
         let hub = self.hub.read(cx);
         let Some((View::Index(rows), current)) = hub.view(&self.index) else {
             cx.notify();
@@ -527,6 +553,7 @@ impl Shell {
     }
 
     fn workspace_changed(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_rev += 1;
         let hub = self.hub.read(cx);
         let Some((View::Workspace(view), _)) = hub.view(&self.workspace) else {
             cx.notify();
@@ -1033,12 +1060,12 @@ impl Shell {
     }
 
     /// The toast undoing the last snooze or settle, while it can.
-    fn undo_toast(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn undo_toast(this: &WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
         let actions = Actions::global(cx);
         let offer = actions.read(cx).focus().undo_offer()?.clone();
         let (undo, dismiss) = (actions.clone(), actions);
         let (session, offered) = (offer.session, offer.undo);
-        let this = cx.entity().downgrade();
+        let this = this.clone();
         Some(menu::toast(
             &offer,
             move |_, _, cx| {
@@ -1766,6 +1793,15 @@ impl Shell {
         )
     }
 
+    /// Whether an overlay covers the window and takes the pointer.
+    fn covered(&self) -> bool {
+        self.sheet.is_some()
+            || self.popup.is_some()
+            || self.prefix.is_armed()
+            || self.renaming.is_some()
+            || self.menu.is_some()
+    }
+
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let actions = Actions::global(cx).read(cx);
         let held = actions.close_held().map(str::to_owned);
@@ -2100,91 +2136,28 @@ impl Render for Shell {
         }
         self.focus_selection(window, cx);
         let pane = self.pane(window, cx);
-        let this = cx.entity().downgrade();
         let selected = self.selected();
         let state = self.hub.read(cx).state();
         let connection = state.connected().then(|| state.connection());
+        self.fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
         let now = peek::Surroundings {
             selected,
             connection,
-            covered: self.sheet.is_some()
-                || self.popup.is_some()
-                || self.prefix.is_armed()
-                || self.renaming.is_some()
-                || self.menu.is_some(),
+            covered: self.covered(),
             active: self.window_active,
-        };
-        let worktree = self.worktree.as_ref().filter(|_| self.loose.is_none());
-        let shown = sidebar::focus::Presentation {
-            folds: Some(&self.folds),
-            selected: worktree,
         };
         // Only lines the sidebar lists can report the pointer leaving.
         let (target, suppressed) = self.peek.read(cx).hovered();
-        let peekable = if target.or(suppressed).is_some() {
-            let view = match self.hub.read(cx).view(&self.workspace) {
-                Some((View::Workspace(view), _)) => Some(view),
-                _ => None,
-            };
-            let focus = sidebar::focus::FocusModel::build(&self.model, view, shown);
-            let peekable = |id: SessionId| {
-                peek::eligible(
-                    peek::listed(&focus, id),
-                    selected == Some(Selection::Agent(id)),
-                )
-            };
-            [target, suppressed].map(|id| id.filter(|&id| peekable(id)))
-        } else {
-            [None, None]
-        };
+        let peekable = [target, suppressed].map(|id| {
+            id.filter(|&id| selected != Some(Selection::Agent(id)) && self.peekable(id, cx))
+        });
         self.peek.update(cx, |peek, _| {
             peek.reconcile(now, |id| peekable.contains(&Some(id)))
         });
-        let view = match self.hub.read(cx).view(&self.workspace) {
-            Some((View::Workspace(view), _)) => Some(view),
-            _ => None,
-        };
-        let focus = sidebar::focus::FocusModel::build(&self.model, view, shown);
-        let hooks = peek::Hooks {
-            peek: self.peek.downgrade(),
-            shown: self
-                .peek
-                .read(cx)
-                .shown()
-                .map(|(session, preview)| peek::Shown {
-                    session,
-                    preview: preview.clone(),
-                    branch: peek::branch(&focus, session),
-                }),
-        };
-        let actions = Actions::global(cx).read(cx);
-        let can_act = self.hub.read(cx).state().can_act();
-        let props = sidebar::Props {
-            loaded: self.loaded,
-            selected,
-            worktree,
-            can_act,
-            mark: &|id| self.mark(id),
-            menu_ctx: &|id| MenuCtx {
-                can_act,
-                pending: actions.focus().is_pending(id),
-                sending: actions.draft(id).is_some_and(|d| d.sending()),
-            },
-            peek: &hooks,
-            top: sidebar::TopRow {
-                fullscreen: window.is_fullscreen() || window.is_simple_fullscreen(),
-                channel: cfg!(debug_assertions).then_some(self.paths.channel.as_str()),
-                drag: &self.drag,
-            },
-        };
-        let toast = self.undo_toast(cx);
-        let sidebar = sidebar::render(&focus, &props, toast, move |event, _, cx| {
-            let _ = this.update(cx, |this, cx| this.sidebar_event(event, cx));
+        let items = self.menu.as_ref().and_then(|m| {
+            let focus = self.focus_model(cx);
+            self.menu_items(m, &focus, cx)
         });
-        let items = self
-            .menu
-            .as_ref()
-            .and_then(|m| self.menu_items(m, &focus, cx));
         // A menu whose target went, or whose choices changed under it,
         // closes rather than act on what it no longer shows.
         let still = match (&mut self.menu, &items) {
@@ -2202,6 +2175,7 @@ impl Render for Shell {
         let menu = (self.menu.as_ref())
             .zip(items.filter(|_| still))
             .map(|(open, items)| self.menu_overlay(open, items, cx));
+        let (sidebar, spinners) = self.sidebar_child(window, cx);
         self.drag
             .follow(div())
             .key_context("Shell")
@@ -2262,6 +2236,7 @@ impl Render for Shell {
                     .child(sidebar)
                     .child(pane),
             )
+            .child(spinners)
             .children(menu)
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.popup_overlay(window, cx))

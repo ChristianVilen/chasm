@@ -122,6 +122,14 @@ impl Actions {
         self.drafts.get(&session)
     }
 
+    /// The sessions whose draft is being sent.
+    pub fn sending(&self) -> impl Iterator<Item = SessionId> + '_ {
+        self.drafts
+            .iter()
+            .filter(|(_, d)| d.sending())
+            .map(|(s, _)| *s)
+    }
+
     fn machine(&mut self, session: SessionId) -> &mut DraftMachine {
         self.drafts
             .entry(session)
