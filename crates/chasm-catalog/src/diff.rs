@@ -11,6 +11,8 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::proc::Run;
@@ -20,6 +22,8 @@ use crate::{Catalog, Tools, Worktree};
 const STDOUT_CAP: usize = 16 * 1024 * 1024;
 /// Larger indexes are not copied; their worktrees have no stat.
 const INDEX_CAP: u64 = 256 * 1024 * 1024;
+/// Worktrees whose diff stats are read at once.
+const DIFF_WORKERS: usize = 4;
 
 /// Changes of a worktree against its base, untracked files included.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,15 +41,33 @@ impl Catalog {
     /// gets `None` when it is bare, prunable, or unborn, when its base can't
     /// be found, when git fails, or when its `timeout` runs out, after which
     /// its git processes are killed.
+    ///
+    /// Four worktrees at most are read at once; each one's
+    /// `timeout` starts when its reading does.
     pub fn diff_stats(&self, tools: &Tools, timeout: Duration) -> Vec<Option<DiffStat>> {
         let main = self.worktrees.first();
-        self.worktrees
-            .iter()
-            .enumerate()
-            .map(|(i, worktree)| {
-                let deadline = Instant::now().checked_add(timeout)?;
-                diff_stat(tools, worktree, main.filter(|_| i > 0), deadline).ok()
-            })
+        let next = AtomicUsize::new(0);
+        let stats: Vec<_> = self.worktrees.iter().map(|_| OnceLock::new()).collect();
+        let workers = self.worktrees.len().min(DIFF_WORKERS);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(worktree) = self.worktrees.get(i) else {
+                            return;
+                        };
+                        let stat = Instant::now().checked_add(timeout).and_then(|deadline| {
+                            diff_stat(tools, worktree, main.filter(|_| i > 0), deadline).ok()
+                        });
+                        let _ = stats[i].set(stat);
+                    }
+                });
+            }
+        });
+        stats
+            .into_iter()
+            .map(|stat| stat.into_inner().flatten())
             .collect()
     }
 }
