@@ -39,9 +39,15 @@ test:
     @checkle run test
 
 # Build and run chasm-app on this checkout's dev-<worktree> channel, ignoring
-# CHASM_CHANNEL
+# CHASM_CHANNEL. chasmd, chasm-shim and chasm are built next to it, where the app
+# finds them.
 dev-app:
+    cargo build -j 2 -p chasm -p chasm-daemon -p chasm-shim
     env -u CHASM_CHANNEL cargo run -j 2 -p chasm-app
+
+# Run chasm-app on a throwaway channel with a fixture project and fake agents
+demo-app:
+    scripts/demo-app
 
 # Lint the shell scripts and hooks
 shellcheck:

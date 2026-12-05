@@ -78,6 +78,11 @@ pub struct ItemSeq(pub u64);
 
 /// A change to the transcript.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Item outgrows the lint's limit only where serde_json's preserve_order \
+              feature is on, as in the GPUI graph; most changes are upserts anyway"
+)]
 pub enum ItemChange {
     /// The whole item, new or changed. An item keeps its `seq` for good. One
     /// whose status isn't [`ItemStatus::Streaming`] is in a form that may be

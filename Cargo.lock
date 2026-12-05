@@ -1904,12 +1904,20 @@ name = "chasm-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
+ "futures-lite",
+ "chasm-build",
+ "chasm-client",
  "chasm-core",
  "chasm-markup",
  "chasm-markup-view",
+ "chasm-model",
+ "chasm-protocol",
  "chasm-ui",
  "gpui",
  "gpui_platform",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

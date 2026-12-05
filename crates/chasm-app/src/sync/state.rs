@@ -1,0 +1,403 @@
+//! What the app knows of chasmd, kept from the client's events without
+//! GPUI: the connection's status, the topic views, and which of them
+//! changed since the UI last looked.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use chasm_client::{Applied, ConnState, Desync, Event, Store, TopicHandle, View};
+use chasm_protocol::DaemonPhase;
+
+#[derive(Debug)]
+pub struct SyncState {
+    store: Store,
+    conn: ConnState,
+    /// chasmd finished recovering and takes actions.
+    daemon_ready: bool,
+    /// Some connection was welcomed, so the views hold chasmd's state.
+    welcomed: bool,
+    /// Why connecting fails, until a connection is welcomed.
+    error: Option<String>,
+    dirty: BTreeSet<TopicHandle>,
+    status_changed: bool,
+}
+
+/// What changed since the last [`SyncState::take_changes`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Topics whose view or currency changed, each once.
+    pub topics: Vec<TopicHandle>,
+    /// The connection status changed.
+    pub status: bool,
+}
+
+/// How much one pump turn may do before it lets the UI run.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    pub events: usize,
+    pub time: Duration,
+}
+
+impl Budget {
+    pub const DEFAULT: Self = Self {
+        events: 256,
+        time: Duration::from_millis(4),
+    };
+}
+
+impl Default for SyncState {
+    fn default() -> Self {
+        Self {
+            store: Store::new(),
+            conn: ConnState::Disconnected,
+            daemon_ready: false,
+            welcomed: false,
+            error: None,
+            dirty: BTreeSet::new(),
+            status_changed: false,
+        }
+    }
+}
+
+impl SyncState {
+    pub fn conn(&self) -> &ConnState {
+        &self.conn
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn welcomed(&self) -> bool {
+        self.welcomed
+    }
+
+    pub fn daemon_ready(&self) -> bool {
+        self.daemon_ready
+    }
+
+    /// Whether actions may be sent: connected, every view current, and
+    /// chasmd done recovering. Otherwise the UI is read-only.
+    pub fn can_act(&self) -> bool {
+        self.conn == ConnState::Ready
+            && self.daemon_ready
+            && self
+                .store
+                .handles()
+                .all(|h| self.store.get(h).is_some_and(|t| t.is_current()))
+    }
+
+    /// Forgets the last connect failure, as when the user retries.
+    pub fn clear_error(&mut self) {
+        self.error = None;
+    }
+
+    pub fn store_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
+    /// The handle's view, and whether it follows a live subscription.
+    pub fn view(&self, handle: TopicHandle) -> Option<(&View, bool)> {
+        let state = self.store.get(handle)?;
+        Some((&state.view, state.is_current()))
+    }
+
+    /// Applies one event. A [`Desync`] asks for the handle to be
+    /// resubscribed; its last view stays meanwhile.
+    pub fn apply(&mut self, event: &Event) -> Option<Desync> {
+        match event {
+            Event::State(state) if *state != self.conn => {
+                self.conn = state.clone();
+                // Reaching chasmd ends the failure, whatever it answers.
+                if matches!(state, ConnState::Negotiating) {
+                    self.error = None;
+                }
+                if !matches!(state, ConnState::Synchronizing | ConnState::Ready) {
+                    self.daemon_ready = false;
+                }
+                self.status_changed = true;
+                // Views turn stale or current with the connection.
+                self.dirty.extend(self.store.handles());
+            }
+            Event::Welcome { phase, .. } => {
+                self.welcomed = true;
+                self.error = None;
+                self.daemon_ready = matches!(phase, DaemonPhase::Ready {});
+                self.status_changed = true;
+            }
+            Event::DaemonReady => {
+                self.daemon_ready = true;
+                self.status_changed = true;
+            }
+            Event::ConnectFailed(error) => {
+                self.error = Some(error.clone());
+                self.status_changed = true;
+            }
+            _ => {}
+        }
+        match self.store.apply(event) {
+            Ok(Applied::Ignored) => None,
+            Ok(Applied::Changed(handle)) => {
+                self.dirty.insert(handle);
+                None
+            }
+            Ok(Applied::EpochChanged) => {
+                self.dirty.extend(self.store.handles());
+                None
+            }
+            Err(desync) => {
+                self.dirty.insert(desync.handle);
+                Some(desync)
+            }
+        }
+    }
+
+    /// Applies `first`, then events from `next` until it has none or
+    /// `budget` is spent, handing each desync to `resync`. Returns whether
+    /// the budget ran out, so more events may be waiting.
+    pub fn drain(
+        &mut self,
+        first: Event,
+        mut next: impl FnMut() -> Option<Event>,
+        budget: Budget,
+        now: impl Fn() -> Instant,
+        mut resync: impl FnMut(Desync),
+    ) -> bool {
+        let start = now();
+        let mut event = first;
+        let mut applied = 0;
+        loop {
+            if let Some(desync) = self.apply(&event) {
+                resync(desync);
+            }
+            applied += 1;
+            if applied >= budget.events || now().duration_since(start) >= budget.time {
+                return true;
+            }
+            match next() {
+                Some(e) => event = e,
+                None => return false,
+            }
+        }
+    }
+
+    /// The topics and status that changed since the last call.
+    pub fn take_changes(&mut self) -> Changes {
+        Changes {
+            topics: std::mem::take(&mut self.dirty).into_iter().collect(),
+            status: std::mem::take(&mut self.status_changed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+
+    use chasm_protocol::{DaemonRow, Op, Row, ServerMsg, SubId, Topic, TopicSnapshot};
+
+    use super::*;
+
+    fn welcome(phase: DaemonPhase) -> Event {
+        Event::Welcome {
+            instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+            build_id: "b".into(),
+            build_seq: 1,
+            projection_epoch: 1,
+            phase,
+        }
+    }
+
+    fn daemon_row(phase: DaemonPhase) -> Row {
+        Row::Daemon(DaemonRow { phase })
+    }
+
+    fn snapshot(handle: TopicHandle, sub: u32) -> Event {
+        Event::Topic {
+            handle,
+            msg: ServerMsg::Snapshot {
+                sub: SubId(sub),
+                seq: 0,
+                body: TopicSnapshot::Index {
+                    rows: vec![daemon_row(DaemonPhase::Ready {})],
+                },
+            },
+        }
+    }
+
+    fn delta(handle: TopicHandle, sub: u32, seq: u64) -> Event {
+        Event::Topic {
+            handle,
+            msg: ServerMsg::Delta {
+                sub: SubId(sub),
+                seq,
+                ops: vec![Op::Upsert(Box::new(daemon_row(DaemonPhase::Ready {})))],
+            },
+        }
+    }
+
+    /// A state tracking the Index under handle 1, subscribed as sub 1.
+    fn connected() -> SyncState {
+        let mut state = SyncState::default();
+        state.store_mut().track(TopicHandle(1), Topic::Index {});
+        for event in [
+            Event::State(ConnState::Connecting),
+            Event::State(ConnState::Negotiating),
+            welcome(DaemonPhase::Ready {}),
+            Event::State(ConnState::Synchronizing),
+            Event::Resubscribed {
+                handle: TopicHandle(1),
+                sub: SubId(1),
+            },
+            snapshot(TopicHandle(1), 1),
+            Event::State(ConnState::Ready),
+        ] {
+            assert_eq!(state.apply(&event), None);
+        }
+        state
+    }
+
+    #[test]
+    fn status_follows_the_connection() {
+        let mut state = SyncState::default();
+        assert!(!state.can_act());
+        state.apply(&Event::ConnectFailed("refused".into()));
+        assert_eq!(state.error(), Some("refused"));
+        assert!(state.take_changes().status);
+
+        let mut state = connected();
+        assert!(state.welcomed() && state.can_act());
+        assert_eq!(state.error(), None);
+        state.take_changes();
+
+        // A lost connection leaves the view, read-only and stale.
+        state.apply(&Event::State(ConnState::Disconnected));
+        assert!(!state.can_act());
+        let (view, current) = state.view(TopicHandle(1)).unwrap();
+        assert!(matches!(view, View::Index(rows) if rows.len() == 1));
+        assert!(!current);
+        assert_eq!(
+            state.take_changes(),
+            Changes {
+                topics: vec![TopicHandle(1)],
+                status: true
+            }
+        );
+    }
+
+    #[test]
+    fn reaching_chasmd_clears_the_failure() {
+        let mut state = SyncState::default();
+        state.apply(&Event::ConnectFailed("refused".into()));
+        state.apply(&Event::State(ConnState::Connecting));
+        assert_eq!(state.error(), Some("refused"));
+        state.apply(&Event::State(ConnState::Negotiating));
+        assert_eq!(state.error(), None);
+    }
+
+    #[test]
+    fn a_view_awaiting_its_snapshot_is_read_only() {
+        let mut state = connected();
+        assert!(state.can_act());
+        state.store_mut().track(TopicHandle(2), Topic::Workspace {});
+        assert!(!state.can_act());
+    }
+
+    #[test]
+    fn recovering_chasmd_is_read_only_until_ready() {
+        let mut state = SyncState::default();
+        state.apply(&welcome(DaemonPhase::Recovering { done: 0, total: 3 }));
+        state.apply(&Event::State(ConnState::Ready));
+        assert!(!state.can_act());
+        state.apply(&Event::DaemonReady);
+        assert!(state.can_act());
+    }
+
+    #[test]
+    fn a_batch_reports_each_changed_topic_once() {
+        let mut state = connected();
+        state.take_changes();
+        let mut queue: VecDeque<Event> = (1..=5).map(|seq| delta(TopicHandle(1), 1, seq)).collect();
+        let first = queue.pop_front().unwrap();
+        let more = state.drain(
+            first,
+            || queue.pop_front(),
+            Budget::DEFAULT,
+            Instant::now,
+            |d| panic!("{d}"),
+        );
+        assert!(!more);
+        assert_eq!(
+            state.take_changes(),
+            Changes {
+                topics: vec![TopicHandle(1)],
+                status: false
+            }
+        );
+        assert_eq!(state.take_changes(), Changes::default());
+    }
+
+    #[test]
+    fn a_batch_stops_at_its_budget() {
+        let mut state = connected();
+        let mut queue: VecDeque<Event> =
+            (1..=10).map(|seq| delta(TopicHandle(1), 1, seq)).collect();
+        let budget = Budget {
+            events: 4,
+            time: Duration::from_secs(60),
+        };
+        let first = queue.pop_front().unwrap();
+        assert!(state.drain(first, || queue.pop_front(), budget, Instant::now, |_| {}));
+        assert_eq!(queue.len(), 6);
+
+        // Time counts too: a clock that jumps ends the batch after one.
+        let t0 = Instant::now();
+        let clock = Cell::new(t0);
+        let budget = Budget {
+            events: 100,
+            time: Duration::from_millis(4),
+        };
+        let first = queue.pop_front().unwrap();
+        let more = state.drain(
+            first,
+            || queue.pop_front(),
+            budget,
+            || {
+                let t = clock.get();
+                clock.set(t + Duration::from_millis(5));
+                t
+            },
+            |_| {},
+        );
+        assert!(more);
+        assert_eq!(queue.len(), 5);
+    }
+
+    #[test]
+    fn a_desync_is_handed_back_and_the_view_kept() {
+        let mut state = connected();
+        let mut resyncs = Vec::new();
+        let mut queue = VecDeque::from([delta(TopicHandle(1), 1, 7)]);
+        state.drain(
+            delta(TopicHandle(1), 1, 1),
+            || queue.pop_front(),
+            Budget::DEFAULT,
+            Instant::now,
+            |d| resyncs.push(d),
+        );
+        assert_eq!(resyncs.len(), 1);
+        assert_eq!(resyncs[0].handle, TopicHandle(1));
+        let (view, current) = state.view(TopicHandle(1)).unwrap();
+        assert!(matches!(view, View::Index(_)));
+        assert!(!current);
+
+        // The fresh subscription's snapshot makes it current again.
+        state.apply(&Event::Resubscribed {
+            handle: TopicHandle(1),
+            sub: SubId(2),
+        });
+        assert_eq!(state.apply(&snapshot(TopicHandle(1), 2)), None);
+        assert!(state.view(TopicHandle(1)).unwrap().1);
+    }
+}

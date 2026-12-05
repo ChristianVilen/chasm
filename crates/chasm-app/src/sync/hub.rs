@@ -1,0 +1,238 @@
+//! [`SyncHub`]: the GPUI side of the connection to chasmd.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use chasm_client::{ChannelConnector, Client, Config, Event, Events, TopicHandle, View};
+use chasm_core::channel::ChannelPaths;
+use chasm_model::ActionId;
+use chasm_protocol::{Action, ClientKind, Topic};
+use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+
+use super::leases::Leases;
+use super::state::{Budget, SyncState};
+
+/// Events in flight between the event thread and the foreground pump.
+/// When it is full the thread waits, and so in turn does the socket.
+const PUMP_CAPACITY: usize = 256;
+
+pub struct SyncHub {
+    client: Client,
+    state: SyncState,
+    leases: Leases,
+    /// The cell of every live or lingering subscription.
+    cells: HashMap<TopicHandle, Entity<TopicCell>>,
+    releases: async_channel::Sender<Topic>,
+    /// Ends the subscriptions whose linger is over.
+    linger: Option<Task<()>>,
+    /// The pending action storing the UI state, replaced by a newer one.
+    ui_state_action: Option<ActionId>,
+    _pump: Task<()>,
+    _release: Task<()>,
+}
+
+/// Notified once per pump batch in which its topic's view changed or
+/// turned stale or current. Observe it through a [`Lease`] and read the
+/// view from the hub.
+pub struct TopicCell;
+
+/// A hold on a topic's subscription; dropping it lets go.
+pub struct Lease {
+    topic: Topic,
+    handle: TopicHandle,
+    cell: Entity<TopicCell>,
+    releases: async_channel::Sender<Topic>,
+}
+
+impl Lease {
+    pub fn cell(&self) -> &Entity<TopicCell> {
+        &self.cell
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Unbounded: never fails while the hub lives.
+        let _ = self.releases.try_send(self.topic.clone());
+    }
+}
+
+struct GlobalHub(Entity<SyncHub>);
+
+impl Global for GlobalHub {}
+
+impl SyncHub {
+    /// Starts connecting to the channel's chasmd, starting it when its lock
+    /// is free, and makes the hub the app global.
+    pub fn init(paths: ChannelPaths, cx: &mut App) -> Entity<Self> {
+        let config = Config {
+            channel: paths.channel.to_string(),
+            kind: ClientKind::App,
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+        };
+        let (client, events) = Client::start(config, ChannelConnector::new(paths, true));
+        let hub = cx.new(|cx| Self::new(client, events, cx));
+        cx.set_global(GlobalHub(hub.clone()));
+        hub
+    }
+
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalHub>().0.clone()
+    }
+
+    fn new(client: Client, events: Events, cx: &mut Context<Self>) -> Self {
+        let (tx, rx) = async_channel::bounded::<Event>(PUMP_CAPACITY);
+        // Ends once the client stops or the pump is gone.
+        std::thread::Builder::new()
+            .name("chasm-sync-events".into())
+            .spawn(move || {
+                while let Some(event) = events.recv() {
+                    if tx.send_blocking(event).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("spawn the sync event thread");
+        let pump = cx.spawn(async move |this, cx| {
+            while let Ok(first) = rx.recv().await {
+                let Ok(more) = this.update(cx, |hub, cx| hub.pump(first, &rx, cx)) else {
+                    return;
+                };
+                if more {
+                    // Let input and drawing in before the next batch.
+                    futures_lite::future::yield_now().await;
+                }
+            }
+        });
+        let (releases, released) = async_channel::unbounded::<Topic>();
+        let release = cx.spawn(async move |this, cx| {
+            while let Ok(topic) = released.recv().await {
+                if this.update(cx, |hub, cx| hub.release(&topic, cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            client,
+            state: SyncState::default(),
+            leases: Leases::default(),
+            cells: HashMap::new(),
+            releases,
+            linger: None,
+            ui_state_action: None,
+            _pump: pump,
+            _release: release,
+        }
+    }
+
+    /// Applies a batch of events starting with `first`. Returns whether
+    /// more may be waiting.
+    fn pump(
+        &mut self,
+        first: Event,
+        rx: &async_channel::Receiver<Event>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let client = &self.client;
+        let more = self.state.drain(
+            first,
+            || rx.try_recv().ok(),
+            Budget::DEFAULT,
+            Instant::now,
+            |desync| {
+                eprintln!("chasm-app: {desync}; subscribing again");
+                client.resync(desync.handle, desync.sub);
+            },
+        );
+        let changes = self.state.take_changes();
+        for handle in changes.topics {
+            if let Some(cell) = self.cells.get(&handle) {
+                cell.update(cx, |_, cx| cx.notify());
+            }
+        }
+        if changes.status {
+            cx.notify();
+        }
+        more
+    }
+
+    /// Holds `topic`, subscribing it unless a subscription is live or
+    /// lingering.
+    pub fn acquire(&mut self, topic: Topic, cx: &mut Context<Self>) -> Lease {
+        let client = &self.client;
+        let mut subscribed = false;
+        let handle = self.leases.acquire(&topic, || {
+            subscribed = true;
+            client.subscribe(topic.clone())
+        });
+        if subscribed {
+            // Tracked before the pump runs again, so no event is missed.
+            self.state.store_mut().track(handle, topic.clone());
+            self.cells.insert(handle, cx.new(|_| TopicCell));
+        }
+        self.schedule_linger(cx);
+        Lease {
+            topic,
+            handle,
+            cell: self.cells[&handle].clone(),
+            releases: self.releases.clone(),
+        }
+    }
+
+    fn release(&mut self, topic: &Topic, cx: &mut Context<Self>) {
+        if self.leases.release(topic, Instant::now()).is_some() {
+            self.schedule_linger(cx);
+        }
+    }
+
+    /// Arms the timer for the next subscription whose linger ends.
+    fn schedule_linger(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.leases.next_expiry() else {
+            self.linger = None;
+            return;
+        };
+        self.linger = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(at.saturating_duration_since(Instant::now()))
+                .await;
+            let _ = this.update(cx, |hub, cx| hub.expire(cx));
+        }));
+    }
+
+    fn expire(&mut self, cx: &mut Context<Self>) {
+        for handle in self.leases.expire(Instant::now()) {
+            self.client.unsubscribe(handle);
+            self.state.store_mut().untrack(handle);
+            self.cells.remove(&handle);
+        }
+        self.schedule_linger(cx);
+    }
+
+    pub fn state(&self) -> &SyncState {
+        &self.state
+    }
+
+    /// A held topic's view, and whether it follows a live subscription.
+    pub fn view(&self, lease: &Lease) -> Option<(&View, bool)> {
+        self.state.view(lease.handle)
+    }
+
+    /// Connects again now, clearing the cutoff after chasmd crashed
+    /// repeatedly.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        self.state.clear_error();
+        self.client.retry();
+        cx.notify();
+    }
+
+    /// Stores the UI state blob. Only the newest one is kept pending:
+    /// while chasmd is away, older ones are dropped rather than resent.
+    pub fn store_ui_state(&mut self, blob: String) {
+        if let Some(old) = self.ui_state_action.take() {
+            self.client.discard(old);
+        }
+        let id = self.client.act(Action::SetUiState { ui_state: blob });
+        self.ui_state_action = Some(id);
+    }
+}
