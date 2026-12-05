@@ -110,8 +110,16 @@ pub enum InputEvent {
     /// The client's terminal view gained or lost focus. With
     /// [`Features::OWNERSHIP`], gaining it makes a viewer the owner.
     Focus(bool),
-    /// Colors the shim reports in OSC 10/11/12 replies.
-    Theme { fg: Rgb, bg: Rgb, cursor: Rgb },
+    /// Colors the shim reports in OSC 10/11/12 replies and, with `ansi`,
+    /// OSC 4 replies for palette entries 0-15 the program hasn't set.
+    Theme {
+        fg: Rgb,
+        bg: Rgb,
+        cursor: Rgb,
+        /// Palette entries 0-15, normal then bright; `None` for xterm's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ansi: Option<[Rgb; 16]>,
+    },
     /// Text an input method committed, typed as is and never bracketed.
     /// Needs [`Features::IME_COMMIT`].
     ImeCommit { text: String },

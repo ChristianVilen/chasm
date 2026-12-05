@@ -713,8 +713,19 @@ impl Shim {
             return;
         }
         match event {
-            InputEvent::Theme { fg, bg, cursor } => {
-                self.set_display(id, None, Some(Theme { fg, bg, cursor }));
+            InputEvent::Theme {
+                fg,
+                bg,
+                cursor,
+                ansi,
+            } => {
+                let theme = Theme {
+                    fg,
+                    bg,
+                    cursor,
+                    ansi,
+                };
+                self.set_display(id, None, Some(theme));
             }
             InputEvent::Focus(focused) => self.focus(id, focused),
             event => {

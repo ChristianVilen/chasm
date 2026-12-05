@@ -124,6 +124,13 @@ pub fn requests() -> Vec<Request> {
             fg: rgb(255, 255, 255),
             bg: rgb(0, 0, 0),
             cursor: rgb(10, 20, 30),
+            ansi: None,
+        }),
+        Request::Input(InputEvent::Theme {
+            fg: rgb(255, 255, 255),
+            bg: rgb(0, 0, 0),
+            cursor: rgb(10, 20, 30),
+            ansi: Some(std::array::from_fn(|i| rgb(i as u8, 0, 0))),
         }),
         Request::Input(InputEvent::ImeCommit {
             text: "日本語".into(),

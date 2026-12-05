@@ -404,6 +404,17 @@ fn legacy_messages_decode_with_new_fields_at_their_defaults() {
         }
     );
 
+    let rgb = |v| legacy::Rgb { r: v, g: v, b: v };
+    let theme: Request = check_legacy(&legacy::Request::Input(legacy::InputEvent::Theme {
+        fg: rgb(1),
+        bg: rgb(2),
+        cursor: rgb(3),
+    }));
+    assert!(matches!(
+        theme,
+        Request::Input(InputEvent::Theme { ansi: None, .. })
+    ));
+
     let key: Request = check_legacy(&legacy::Request::Input(legacy::InputEvent::Key {
         key: legacy::Key::Char("a".into()),
         mods: legacy::Mods(legacy::Mods::CTRL),

@@ -43,6 +43,8 @@ pub struct Theme {
     pub fg: Rgb,
     pub bg: Rgb,
     pub cursor: Rgb,
+    /// Palette entries 0-15; `None` for xterm's.
+    pub ansi: Option<[Rgb; 16]>,
 }
 
 impl Default for Theme {
@@ -52,6 +54,7 @@ impl Default for Theme {
             fg: rgb(0xd4, 0xd4, 0xd4),
             bg: rgb(0x1e, 0x1e, 0x1e),
             cursor: rgb(0xd4, 0xd4, 0xd4),
+            ansi: None,
         }
     }
 }
@@ -412,7 +415,11 @@ impl Core {
     /// hasn't set: the theme's, or xterm's default palette.
     fn default_color(&self, index: usize) -> ansi::Rgb {
         let rgb = match index {
-            0..=255 => xterm_color(index as u8),
+            0..=15 => self
+                .theme
+                .ansi
+                .map_or_else(|| xterm_color(index as u8), |ansi| ansi[index]),
+            16..=255 => xterm_color(index as u8),
             i if i == ansi::NamedColor::Background as usize => self.theme.bg,
             i if i == ansi::NamedColor::Cursor as usize => self.theme.cursor,
             _ => self.theme.fg,
@@ -618,6 +625,7 @@ mod tests {
                 b: 0x56,
             },
             cursor: Rgb { r: 7, g: 8, b: 9 },
+            ansi: None,
         });
         let out = feed(
             &mut core,
@@ -639,6 +647,36 @@ mod tests {
         core.set_cell_size(9, 17);
         let out = feed(&mut core, b"\x1b[16t\x1b[14t\x1b[16t");
         assert_eq!(replies(&out), "\x1b[6;17;9t\x1b[4;85;180t\x1b[6;17;9t");
+    }
+
+    #[test]
+    fn palette_queries_answer_the_theme_ansi_colors() {
+        let mut core = Core::new(20, 5);
+        let query = b"\x1b]4;1;?\x07\x1b]4;196;?\x07";
+        // xterm's without a theme palette.
+        let out = feed(&mut core, query);
+        assert_eq!(
+            replies(&out),
+            "\x1b]4;1;rgb:cdcd/0000/0000\x07\x1b]4;196;rgb:ffff/0000/0000\x07"
+        );
+        let mut ansi = [Rgb::default(); 16];
+        ansi[1] = Rgb {
+            r: 0xcd,
+            g: 0x31,
+            b: 0x31,
+        };
+        core.set_theme(Theme {
+            ansi: Some(ansi),
+            ..Theme::default()
+        });
+        let out = feed(&mut core, query);
+        assert_eq!(
+            replies(&out),
+            "\x1b]4;1;rgb:cdcd/3131/3131\x07\x1b]4;196;rgb:ffff/0000/0000\x07"
+        );
+        // A program's own setting still wins.
+        let out = feed(&mut core, b"\x1b]4;1;#010203\x07\x1b]4;1;?\x07");
+        assert_eq!(replies(&out), "\x1b]4;1;rgb:0101/0202/0303\x07");
     }
 
     #[test]

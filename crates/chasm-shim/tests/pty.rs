@@ -487,6 +487,7 @@ fn shim_answers_queries_and_effects_reach_only_attached_clients() {
         fg: Rgb::default(),
         bg,
         cursor: Rgb::default(),
+        ansi: None,
     }));
     // The theme applies, and clipboard writes come, once it owns.
     first.send(&Request::Input(InputEvent::Focus(true)));
@@ -714,6 +715,7 @@ fn the_focused_viewer_owns_size_theme_and_clipboard() {
         fg: Rgb::default(),
         bg: Rgb { r: v, g: v, b: v },
         cursor: Rgb::default(),
+        ansi: None,
     };
     // Numbers the program's reports.
     let n = std::cell::Cell::new(0);
