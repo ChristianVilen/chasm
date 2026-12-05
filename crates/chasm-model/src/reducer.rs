@@ -58,6 +58,8 @@ use crate::live::{
 };
 use crate::spool::{SpoolFile, SpoolPos};
 
+mod todos;
+
 /// Bound on a raw item's preview, in UTF-8 bytes.
 pub const RAW_PREVIEW_BYTES: usize = 2048;
 
@@ -299,11 +301,22 @@ impl State {
             }
             CanonicalEvent::TaskUpdated { task } => self.task_updated(task, &mut out),
             CanonicalEvent::Usage { usage } => self.live.usage = Some(usage),
+            CanonicalEvent::Todos { op } => todos::apply(&mut self.live.todos, op, ev.at_ms),
+            CanonicalEvent::Context {
+                model,
+                tokens,
+                window,
+            } => self.context(model, tokens, window),
             CanonicalEvent::RateLimit { limit } => self.rate_limit(ev, run, limit),
             CanonicalEvent::Compacted {
                 pre_tokens,
                 post_tokens,
             } => {
+                // What a compaction left is the context until the next call
+                // measures it; without a figure it's unknown.
+                if let Some(context) = &mut self.live.context {
+                    context.tokens = post_tokens;
+                }
                 let notice = Notice::Compacted {
                     pre_tokens,
                     post_tokens,
@@ -494,6 +507,29 @@ impl State {
             _ => {}
         }
         self.live.rate_limit = Some(limit);
+    }
+
+    fn context(&mut self, model: Option<String>, tokens: Option<u64>, window: Option<u64>) {
+        if let Some(model) = model
+            && self.live.model.as_ref() != Some(&model)
+        {
+            // Another model's window doesn't apply; the context it holds
+            // still does.
+            self.live.model = Some(model);
+            if let Some(context) = &mut self.live.context {
+                context.window = None;
+            }
+        }
+        if tokens.is_none() && window.is_none() {
+            return;
+        }
+        let context = self.live.context.get_or_insert_default();
+        if tokens.is_some() {
+            context.tokens = tokens;
+        }
+        if window.is_some() {
+            context.window = window;
+        }
     }
 
     fn item_completed(&mut self, mut item: Item, out: &mut Vec<ItemChange>) {

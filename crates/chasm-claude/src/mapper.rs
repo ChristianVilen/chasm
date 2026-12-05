@@ -76,6 +76,22 @@ pub struct Mapper {
     tasks: BTreeMap<TaskId, Task>,
     /// Open blocking requests by provider ID.
     requests: HashMap<String, Asked>,
+    /// Main-scope calls of the tools that change the task list, by
+    /// `tool_use_id`, until both the call and its result are known: either
+    /// can come first.
+    todo_calls: HashMap<String, TodoCall>,
+    /// The main-scope message whose usage was last reported as the
+    /// context's size: Claude repeats it on every block's frame.
+    measured: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct TodoCall {
+    /// The tool's name and input.
+    call: Option<(String, Value)>,
+    /// A successful result's `tool_use_result` and text; `None` inside for
+    /// a failed one.
+    result: Option<Option<(Value, String)>>,
 }
 
 #[derive(Debug)]
@@ -119,6 +135,8 @@ impl Mapper {
             tool_tasks: HashMap::new(),
             tasks: BTreeMap::new(),
             requests: HashMap::new(),
+            todo_calls: HashMap::new(),
+            measured: None,
         }
     }
 
@@ -239,8 +257,15 @@ impl Mapper {
         match subtype {
             // Sent again at the start of every turn, with the model in use.
             "init" => {
-                if let Some(model) = frame["model"].as_str() {
+                if let Some(model) = frame["model"].as_str()
+                    && self.model.as_deref() != Some(model)
+                {
                     self.model = Some(model.to_owned());
+                    out.push(CanonicalEvent::Context {
+                        model: self.model.clone(),
+                        tokens: None,
+                        window: None,
+                    });
                 }
             }
             "compact_boundary" => {
@@ -369,6 +394,7 @@ impl Mapper {
         let (scope, parent) = self.scope(frame);
         if parent.is_none() {
             self.ensure_turn(out);
+            self.measure(message, message_id, out);
         }
         // An interrupt cut the message short; this is what it got to.
         let status = if frame["aborted"] == true {
@@ -403,6 +429,11 @@ impl Mapper {
                     let name = block["name"].as_str().unwrap_or_default();
                     let body = tools::body(name, &block["input"]);
                     self.tools.insert(tool_id.to_owned(), accepts_result(&body));
+                    if parent.is_none() && tools::changes_todos(name) {
+                        let call = self.todo_calls.entry(tool_id.to_owned()).or_default();
+                        call.call = Some((name.to_owned(), block["input"].clone()));
+                        self.apply_todo_call(tool_id, out);
+                    }
                     (ItemId::tool(tool_id), body)
                 }
                 // Kept raw with the whole frame.
@@ -445,7 +476,11 @@ impl Mapper {
                         ItemKind::Reasoning {},
                     ),
                     Some("tool_use") if let Some(tool_id) = block["id"].as_str() => {
-                        let kind = tools::kind(block["name"].as_str().unwrap_or_default());
+                        let name = block["name"].as_str().unwrap_or_default();
+                        if key.is_none() && tools::changes_todos(name) {
+                            self.todo_calls.entry(tool_id.to_owned()).or_default();
+                        }
+                        let kind = tools::kind(name);
                         // Its result can come before its final frame.
                         let takes_result =
                             matches!(kind, ItemKind::ToolCall { .. } | ItemKind::Subagent {});
@@ -546,11 +581,18 @@ impl Mapper {
             tokens("cache_read_input_tokens"),
             tokens("cache_creation_input_tokens"),
         ];
+        let models = &frame["modelUsage"];
+        let model = self.model.as_deref().and_then(|model| models.get(model));
+        if let Some(window) = model.and_then(|m| m["contextWindow"].as_u64()) {
+            out.push(CanonicalEvent::Context {
+                model: None,
+                tokens: None,
+                window: Some(window),
+            });
+        }
         // A turn that made no model call, such as `/compact`, reports none:
         // the last turn's usage still describes the context.
         if counts.iter().any(|&n| n > 0) {
-            let models = &frame["modelUsage"];
-            let model = self.model.as_deref().and_then(|model| models.get(model));
             out.push(CanonicalEvent::Usage {
                 usage: UsageSnapshot {
                     input_tokens: counts[0],
@@ -669,6 +711,23 @@ impl Mapper {
         let Some(tool_id) = block["tool_use_id"].as_str() else {
             return;
         };
+        if frame["parent_tool_use_id"].is_null()
+            && let Some(call) = self.todo_calls.get_mut(tool_id)
+        {
+            let (result, _) = tools::result(block);
+            // The frame's `tool_use_result` is its one result's.
+            let single = frame["message"]["content"]
+                .as_array()
+                .is_some_and(|blocks| blocks.len() == 1);
+            let applied = if single {
+                frame["tool_use_result"].clone()
+            } else {
+                Value::Null
+            };
+            call.result =
+                Some((result.outcome == ToolOutcome::Success).then_some((applied, result.preview)));
+            self.apply_todo_call(tool_id, out);
+        }
         // Todo lists and plans have no result to show, and a call from
         // before this run, such as one a crash cut off, has no item here.
         if self.tools.get(tool_id) != Some(&true) {
@@ -715,6 +774,54 @@ impl Mapper {
             id: ItemId::tool(tool_id),
             result,
         });
+    }
+
+    /// Reports a main-scope message's input as the context's size: what
+    /// the model was given, cached or not, which is where the next call
+    /// starts.
+    fn measure(&mut self, message: &Value, id: &str, out: &mut Vec<CanonicalEvent>) {
+        if self.measured.as_deref() == Some(id) {
+            return;
+        }
+        let usage = &message["usage"];
+        let tokens: u64 = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ]
+        .iter()
+        .filter_map(|key| usage[key].as_u64())
+        .sum();
+        // A synthetic message, such as the reply to an interrupt, made no
+        // call.
+        if tokens == 0 {
+            return;
+        }
+        self.measured = Some(id.to_owned());
+        out.push(CanonicalEvent::Context {
+            model: None,
+            tokens: Some(tokens),
+            window: None,
+        });
+    }
+
+    /// Reports what a task list call did once its call and result are both
+    /// known.
+    fn apply_todo_call(&mut self, tool_id: &str, out: &mut Vec<CanonicalEvent>) {
+        let Some(TodoCall {
+            call: Some(_),
+            result: Some(_),
+        }) = self.todo_calls.get(tool_id)
+        else {
+            return;
+        };
+        let TodoCall { call, result } = self.todo_calls.remove(tool_id).unwrap();
+        let ((name, input), Some((applied, text))) = (call.unwrap(), result.unwrap()) else {
+            return;
+        };
+        if let Some(op) = tools::todo_op(&name, &input, &applied, &text) {
+            out.push(CanonicalEvent::Todos { op });
+        }
     }
 
     fn task_started(&mut self, frame: &Value, out: &mut Vec<CanonicalEvent>) {

@@ -30,6 +30,27 @@
               }
             },
             "provider_session": "891de892-ff69-4ae5-b30f-ce26e342ad11",
+            "todos": [
+              {
+                "id": "1",
+                "content": "write tests",
+                "status": "Completed",
+                "active_form": "Writing tests",
+                "started_ms": 1764850040000,
+                "ended_ms": 1764850070000
+              },
+              {
+                "id": "2",
+                "content": "ship it",
+                "status": "InProgress",
+                "started_ms": 1764850070000
+              }
+            ],
+            "model": "claude-opus-5-5",
+            "context": {
+              "tokens": 148000,
+              "window": 200000
+            },
             "open_requests": [
               {
                 "id": {

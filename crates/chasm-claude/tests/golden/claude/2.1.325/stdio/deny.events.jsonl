@@ -1,6 +1,7 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5426","event":{"RunStarted":{"provider_session":"a749d76f-1e62-41cc-b4a4-8b78c80fc520","run":1}}}
 {"at":"out:5624","event":{"TurnStarted":{"cause":{"Prompt":{"message":"aae95e73-eb92-4269-8f89-dc96f68d8376"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5823","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:8068","event":{"ItemCompleted":{"item":{"at_ms":8068,"body":{"UserMessage":{"text":"Use the Bash tool to run exactly: touch denied.txt. Then reply in one short sentence."}},"id":"user:aae95e73-eb92-4269-8f89-dc96f68d8376","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:9333","event":{"ItemStarted":{"id":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:10003","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"touch denied.tx"}},"id":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k"}}}
@@ -9,6 +10,7 @@
 {"at":"out:10965","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"ty file"}},"id":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k"}}}
 {"at":"out:11271","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" denied.txt"}},"id":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k"}}}
 {"at":"out:11581","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k"}}}
+{"at":"out:11883","event":{"Context":{"tokens":20343}}}
 {"at":"out:11883","event":{"ItemCompleted":{"item":{"at_ms":9333,"body":{"ToolCall":{"input":{"command":"touch denied.txt","description":"Create empty file denied.txt"},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:13326","event":{"RequestOpened":{"id":{"provider":"b0694fe9-eece-43d9-83b8-e94b87d50106","run":1},"req":{"Approval":{"input":{"command":"touch denied.txt","description":"Create empty file denied.txt"},"item":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k","tool":"Bash"}}}}}
 {"at":"out:15092","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
@@ -21,7 +23,9 @@
 {"at":"out:18537","event":{"ItemDelta":{"delta":{"Text":{"text":" was declined, so I didn"}},"id":"msg:msg_011ChhNSsesJy6JR7RatMeya:0"}}}
 {"at":"out:18846","event":{"ItemDelta":{"delta":{"Text":{"text":"'t run"}},"id":"msg:msg_011ChhNSsesJy6JR7RatMeya:0"}}}
 {"at":"out:19137","event":{"ItemDelta":{"delta":{"Text":{"text":" it and no file was created."}},"id":"msg:msg_011ChhNSsesJy6JR7RatMeya:0"}}}
+{"at":"out:19450","event":{"Context":{"tokens":20472}}}
 {"at":"out:19450","event":{"ItemCompleted":{"item":{"at_ms":17365,"body":{"AssistantText":{"text":"The command `touch denied.txt` was declined, so I didn't run it and no file was created."}},"id":"msg:msg_011ChhNSsesJy6JR7RatMeya:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:21537","event":{"Context":{"window":1000000}}}
 {"at":"out:21537","event":{"Usage":{"usage":{"cache_creation_tokens":7548,"cache_read_tokens":33263,"context_window":1000000,"cost_usd":0.0018991300000000002,"input_tokens":4,"output_tokens":113}}}}
 {"at":"out:21537","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

@@ -1,0 +1,19 @@
+{
+  "Todos": {
+    "op": {
+      "Replace": {
+        "todos": [
+          {
+            "content": "write tests",
+            "status": "InProgress",
+            "active_form": "Writing tests"
+          },
+          {
+            "content": "ship it",
+            "status": "Pending"
+          }
+        ]
+      }
+    }
+  }
+}

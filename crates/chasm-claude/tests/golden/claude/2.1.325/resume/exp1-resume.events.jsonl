@@ -1,7 +1,9 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"50a3a8af-ac3c-446a-9f0f-59629ee58c4d","run":1}}}
+{"at":"out:0","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:1890","event":{"TurnStarted":{"cause":{"Prompt":{"message":"25bd78e6-0bfa-4eb3-9754-3fe5e497101b"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:1890","event":{"ItemCompleted":{"item":{"at_ms":1890,"body":{"UserMessage":{"text":"what happened to the command you were running? answer briefly"}},"id":"user:25bd78e6-0bfa-4eb3-9754-3fe5e497101b","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:2992","event":{"ItemStarted":{"id":"msg:msg_011Chgz5eibwgubDuze8tmWQ:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:6138","event":{"Context":{"tokens":17818}}}
 {"at":"out:6138","event":{"ItemCompleted":{"item":{"at_ms":2992,"body":{"Reasoning":{"text":""}},"id":"msg:msg_011Chgz5eibwgubDuze8tmWQ:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:8681","event":{"ItemStarted":{"id":"msg:msg_011Chgz5eibwgubDuze8tmWQ:1","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:8968","event":{"ItemDelta":{"delta":{"Text":{"text":"The"}},"id":"msg:msg_011Chgz5eibwgubDuze8tmWQ:1"}}}
@@ -37,7 +39,9 @@
 {"at":"out:23380","event":{"ItemDelta":{"delta":{"Text":{"text":"ran it,"}},"id":"msg:msg_011ChgzAFLZRG5JWcRJKMDxy:0"}}}
 {"at":"out:23672","event":{"ItemDelta":{"delta":{"Text":{"text":" and it print"}},"id":"msg:msg_011ChgzAFLZRG5JWcRJKMDxy:0"}}}
 {"at":"out:23970","event":{"ItemDelta":{"delta":{"Text":{"text":"ed `done`."}},"id":"msg:msg_011ChgzAFLZRG5JWcRJKMDxy:0"}}}
+{"at":"out:24265","event":{"Context":{"tokens":18140}}}
 {"at":"out:24265","event":{"ItemCompleted":{"item":{"at_ms":21291,"body":{"AssistantText":{"text":"The first attempt was cut off when the session ended, so its result was never recorded. I reran it, and it printed `done`."}},"id":"msg:msg_011ChgzAFLZRG5JWcRJKMDxy:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:26386","event":{"Context":{"window":1000000}}}
 {"at":"out:26386","event":{"Usage":{"usage":{"cache_creation_tokens":524,"cache_read_tokens":35430,"context_window":1000000,"cost_usd":0.000625,"input_tokens":4,"output_tokens":331}}}}
 {"at":"out:26386","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

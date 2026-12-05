@@ -414,6 +414,46 @@ fn compaction_adds_a_notice_and_keeps_earlier_items() {
 }
 
 #[test]
+fn context_follows_calls_compactions_and_the_model() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    let context = |model: Option<&str>, tokens, window| CanonicalEvent::Context {
+        model: model.map(str::to_owned),
+        tokens,
+        window,
+    };
+    let seen = |f: &Fold| {
+        let live = f.live();
+        let c = live.context.clone().unwrap_or_default();
+        (live.model.clone(), c.tokens, c.window)
+    };
+    f.ev(context(Some("opus"), None, None));
+    f.ev(context(None, Some(30_000), None));
+    f.ev(context(None, None, Some(200_000)));
+    assert_eq!(seen(&f), (Some("opus".into()), Some(30_000), Some(200_000)));
+    // The same model again keeps its window.
+    f.ev(context(Some("opus"), None, None));
+    assert_eq!(seen(&f).2, Some(200_000));
+    f.ev(CanonicalEvent::Compacted {
+        pre_tokens: Some(30_000),
+        post_tokens: Some(4_000),
+    });
+    assert_eq!(seen(&f).1, Some(4_000));
+    f.ev(CanonicalEvent::Compacted {
+        pre_tokens: None,
+        post_tokens: None,
+    });
+    assert_eq!(seen(&f).1, None);
+    // Another model's window is unknown until it's reported; a new run
+    // keeps what the last one left.
+    f.ev(context(None, Some(5_000), None));
+    f.ev(run_ended());
+    f.ev_in(2, run_started(2));
+    f.ev_in(2, context(Some("sonnet"), None, None));
+    assert_eq!(seen(&f), (Some("sonnet".into()), Some(5_000), None));
+}
+
+#[test]
 fn tool_call_is_upserted_by_its_result() {
     let mut f = Fold::new();
     f.ev(run_started(1));

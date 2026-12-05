@@ -1,5 +1,7 @@
 use serde_json::json;
 
+use chasm_model::{Todo, TodoOp, TodoStatus};
+
 use super::*;
 
 const SESSION: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
@@ -47,6 +49,14 @@ fn result(cost: f64, input_tokens: u64) -> Value {
             "claude-opus-5-5": {"contextWindow": 1000000}}})
 }
 
+fn model(model: &str) -> CanonicalEvent {
+    CanonicalEvent::Context {
+        model: Some(model.into()),
+        tokens: None,
+        window: None,
+    }
+}
+
 #[test]
 fn unknown_frames_are_kept_raw_and_a_late_session_is_reported() {
     let future = json!({"type": "future_frame", "x": [1, 2]});
@@ -74,6 +84,7 @@ fn unknown_frames_are_kept_raw_and_a_late_session_is_reported() {
                 provider_session: Some(SESSION.into()),
                 resumed_from: None,
             },
+            model("claude-haiku-5-5"),
         ]
     );
 }
@@ -108,7 +119,7 @@ fn requests_open_and_resolve() {
         provider: provider.into(),
     };
     assert_eq!(
-        &events[1..],
+        &events[2..],
         [
             CanonicalEvent::RequestOpened {
                 id: id("e1"),
@@ -361,4 +372,182 @@ fn command_prompts_are_shown_as_typed() {
     assert_eq!(command_prompt("hello"), None);
     let quoted = "explain <command-name>/compact</command-name> markup";
     assert_eq!(command_prompt(quoted), None);
+}
+
+fn context_events(events: &[CanonicalEvent]) -> Vec<(Option<&str>, Option<u64>, Option<u64>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::Context {
+                model,
+                tokens,
+                window,
+            } => Some((model.as_deref(), *tokens, *window)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn context_is_the_latest_main_call_input() {
+    let message = |id: &str, parent: Option<&str>, usage: Value| {
+        json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": id,
+            "usage": usage, "content": [{"type": "text", "text": "x"}]}})
+    };
+    let usage = json!({"input_tokens": 2, "cache_creation_input_tokens": 100,
+        "cache_read_input_tokens": 1000, "output_tokens": 7});
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        prompt("u1", "hi"),
+        message("m1", None, usage.clone()),
+        // Claude repeats the message's usage on each block's frame.
+        message("m1", None, usage),
+        // A subagent's calls fill its own context.
+        message("m2", Some("toolu_agent"), json!({"input_tokens": 9999})),
+        // A synthetic reply made no call.
+        message("m3", None, json!({})),
+        result(0.1, 0),
+        init("claude-haiku-5-5"),
+        init("claude-opus-5-5"),
+    ]);
+    assert_eq!(
+        context_events(&events),
+        [
+            (Some("claude-haiku-5-5"), None, None),
+            (None, Some(1102), None),
+            // Even a turn without usage reports the window.
+            (None, None, Some(200000)),
+            (Some("claude-opus-5-5"), None, None),
+        ]
+    );
+}
+
+#[test]
+fn task_list_changes_once_the_result_confirms_them() {
+    let call = |message: &str, tool: &str, name: &str, input: Value, parent: Option<&str>| {
+        json!({"type": "assistant", "uuid": format!("{message}-{tool}"),
+            "parent_tool_use_id": parent, "message": {"id": message, "content": [
+                {"type": "tool_use", "id": tool, "name": name, "input": input}]}})
+    };
+    let applied = |tool: &str, text: &str, applied: Value| {
+        json!({"type": "user", "parent_tool_use_id": null, "tool_use_result": applied,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tool, "content": text}]}})
+    };
+    let failed = |tool: &str| {
+        json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": tool, "is_error": true,
+                "content": "no such task"}]}})
+    };
+    let start = |tool: &str, name: &str| {
+        json!({"type": "stream_event", "parent_tool_use_id": null, "event": {
+            "type": "content_block_start", "index": 0,
+            "content_block": {"type": "tool_use", "id": tool, "name": name}}})
+    };
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        prompt("u1", "go"),
+        call(
+            "m1",
+            "t1",
+            "TaskCreate",
+            json!({"subject": "write tests", "activeForm": "Writing tests"}),
+            None,
+        ),
+        applied(
+            "t1",
+            "Task #1 created successfully: write tests",
+            json!({"task": {"id": "1", "subject": "write tests"}}),
+        ),
+        // The result can come before the call's final frame.
+        json!({"type": "stream_event", "parent_tool_use_id": null,
+            "event": {"type": "message_start", "message": {"id": "m2"}}}),
+        start("t2", "TaskUpdate"),
+        applied(
+            "t2",
+            "Updated task #1 status",
+            json!({"success": true, "taskId": "1",
+            "statusChange": {"from": "pending", "to": "in_progress"}}),
+        ),
+        call(
+            "m2",
+            "t2",
+            "TaskUpdate",
+            json!({"taskId": "1", "status": "in_progress"}),
+            None,
+        ),
+        // A failed call changes nothing.
+        call(
+            "m3",
+            "t3",
+            "TaskUpdate",
+            json!({"taskId": "7", "status": "deleted"}),
+            None,
+        ),
+        failed("t3"),
+        // A subagent's list is its own.
+        call(
+            "m4",
+            "t4",
+            "TodoWrite",
+            json!({"todos": [{"content": "sub", "status": "pending"}]}),
+            Some("toolu_agent"),
+        ),
+        tool_result("t4", json!("ok"), Some("toolu_agent")),
+        call(
+            "m5",
+            "t5",
+            "TaskUpdate",
+            json!({"taskId": "1", "status": "deleted"}),
+            None,
+        ),
+        applied("t5", "Updated task #1 deleted", Value::Null),
+        call(
+            "m6",
+            "t6",
+            "TodoWrite",
+            json!({"todos": [{"content": "asked", "status": "pending"}]}),
+            None,
+        ),
+        applied(
+            "t6",
+            "Todos have been modified successfully.",
+            json!({"newTodos": [
+            {"content": "stored", "status": "in_progress", "activeForm": "Storing"}]}),
+        ),
+    ]);
+    let ops: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::Todos { op } => Some(op.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            TodoOp::Create {
+                id: "1".into(),
+                todo: Todo {
+                    content: "write tests".into(),
+                    status: TodoStatus::Pending,
+                    active_form: Some("Writing tests".into()),
+                },
+            },
+            TodoOp::Update {
+                id: "1".into(),
+                content: None,
+                status: Some(TodoStatus::InProgress),
+                active_form: None,
+            },
+            TodoOp::Delete { id: "1".into() },
+            TodoOp::Replace {
+                todos: vec![Todo {
+                    content: "stored".into(),
+                    status: TodoStatus::InProgress,
+                    active_form: Some("Storing".into()),
+                }],
+            },
+        ]
+    );
 }

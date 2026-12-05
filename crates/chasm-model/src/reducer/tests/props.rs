@@ -7,6 +7,8 @@ use proptest::test_runner::TestRunner;
 
 use super::*;
 use crate::event::RawJson;
+use crate::event::TodoOp;
+use crate::item::{Todo, TodoStatus};
 use crate::live::{RateLimitInfo, UsageSnapshot};
 
 /// One step of a script. The interpreter turns it into events that mostly
@@ -26,6 +28,8 @@ enum Op {
     ResolveRequest(u8, u8),
     Task(u8, u8, Option<u8>),
     Usage,
+    Todos(u8, u8),
+    Context(u8),
     RateLimit(u8),
     Compacted,
     Raw,
@@ -48,6 +52,8 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (b(), b()).prop_map(|(a, c)| Op::ResolveRequest(a, c)),
         2 => (b(), b(), proptest::option::of(b())).prop_map(|(a, c, d)| Op::Task(a, c, d)),
         1 => Just(Op::Usage),
+        2 => (b(), b()).prop_map(|(a, c)| Op::Todos(a, c)),
+        1 => b().prop_map(Op::Context),
         2 => b().prop_map(Op::RateLimit),
         1 => Just(Op::Compacted),
         1 => Just(Op::Raw),
@@ -360,6 +366,38 @@ impl Interp {
                     cost_usd: Some(0.25),
                     ..UsageSnapshot::default()
                 },
+            }),
+            Op::Todos(i, s) => {
+                let id = format!("{}", i % 4);
+                let status = [
+                    TodoStatus::Pending,
+                    TodoStatus::InProgress,
+                    TodoStatus::Completed,
+                ][s as usize % 3];
+                let todo = |n: u8| Todo {
+                    content: format!("step {n}"),
+                    status,
+                    active_form: None,
+                };
+                let op = match s % 4 {
+                    0 => TodoOp::Replace {
+                        todos: (0..i % 3).map(todo).collect(),
+                    },
+                    1 => TodoOp::Create { id, todo: todo(i) },
+                    2 => TodoOp::Update {
+                        id,
+                        content: None,
+                        status: Some(status),
+                        active_form: None,
+                    },
+                    _ => TodoOp::Delete { id },
+                };
+                self.push(CanonicalEvent::Todos { op });
+            }
+            Op::Context(i) => self.push(CanonicalEvent::Context {
+                model: (i % 3 == 0).then(|| format!("model-{}", i % 2)),
+                tokens: (i % 2 == 0).then_some(u64::from(i) * 100),
+                window: (i % 5 == 0).then_some(200_000),
             }),
             Op::RateLimit(i) => {
                 let status = [

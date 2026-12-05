@@ -246,6 +246,8 @@ mod tests {
         include_str!("../../chasm-claude-rpc/scenarios/approval-pending/script-0");
     const RESUME_1: &str = include_str!("../../chasm-claude-rpc/scenarios/resume/script-0");
     const RESUME_2: &str = include_str!("../../chasm-claude-rpc/scenarios/resume/script-1");
+    const TASKS_1: &str = include_str!("../../chasm-claude-rpc/scenarios/task-list/script-0");
+    const TASKS_2: &str = include_str!("../../chasm-claude-rpc/scenarios/task-list/script-1");
 
     type Items = BTreeMap<ItemSeq, Item>;
 
@@ -319,6 +321,70 @@ mod tests {
             assert_eq!(restored.live(), whole.live(), "cut at line {cut}");
         }
         assert!(checked > 3, "{checked}");
+    }
+
+    /// The task list, model and context carry across runs and through a
+    /// checkpoint at any watermark of either run.
+    #[test]
+    fn live_facts_survive_checkpoints_and_runs() {
+        let runs = [script_lines(TASKS_1), script_lines(TASKS_2)];
+        let feed_all = |p: &mut Projector, items: &mut Items, from: usize| {
+            for (n, lines) in runs.iter().enumerate().skip(from) {
+                feed(p, items, RunSeq(n as u32 + 1), lines, true);
+            }
+        };
+        let mut whole = Projector::default();
+        let mut want = Items::new();
+        feed_all(&mut whole, &mut want, 0);
+        let live = whole.live();
+        let steps: Vec<_> = live
+            .todos
+            .iter()
+            .map(|t| (t.id.as_deref(), t.content.as_str(), t.status))
+            .collect();
+        use chasm_model::TodoStatus::{Completed, InProgress};
+        assert_eq!(
+            steps,
+            [
+                (Some("1"), "write tests", Completed),
+                (Some("2"), "ship it", InProgress)
+            ]
+        );
+        assert!(live.todos[0].started_ms.is_some() && live.todos[0].ended_ms.is_some());
+        assert_eq!(live.model.as_deref(), Some("claude-opus-5-5"));
+        let context = live.context.as_ref().unwrap();
+        assert_eq!(
+            (context.tokens, context.window),
+            (Some(26453), Some(200000))
+        );
+
+        let mut checked = 0;
+        for (n, lines) in runs.iter().enumerate() {
+            let run = RunSeq(n as u32 + 1);
+            for cut in 0..=lines.len() {
+                let mut first = Projector::default();
+                let mut got = Items::new();
+                for (m, earlier) in runs[..n].iter().enumerate() {
+                    feed(&mut first, &mut got, RunSeq(m as u32 + 1), earlier, true);
+                }
+                feed(&mut first, &mut got, run, &lines[..cut], false);
+                if !first.at_watermark() {
+                    continue;
+                }
+                checked += 1;
+                let mut restored = Projector::restore(&first.checkpoint()).unwrap();
+                let mut offset = 0;
+                for (i, line) in lines[..cut].iter().enumerate() {
+                    restored.warm(offset, line, i as i64);
+                    offset += line.len() as u64;
+                }
+                restored.warmed();
+                feed_all(&mut restored, &mut got, n);
+                assert_eq!(got, want, "run {run} cut at line {cut}");
+                assert_eq!(restored.live(), whole.live(), "run {run} cut at line {cut}");
+            }
+        }
+        assert!(checked > 10, "{checked}");
     }
 
     #[test]

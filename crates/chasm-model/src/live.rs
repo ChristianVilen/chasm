@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{Request, RunOutcome, TurnCause, TurnOutcome};
 use crate::id::{ItemId, RequestId, RunSeq, TaskId, TurnId};
+use crate::item::TodoStatus;
 
 /// What the reducer knows about a session apart from its items: what gates
 /// scheduling and what the session pane shows beside the transcript.
@@ -39,6 +40,16 @@ pub struct LiveState {
     /// Background tasks and subagents, in start order.
     #[serde(default)]
     pub tasks: Vec<TaskState>,
+    /// The agent's latest task list in the main scope, kept across runs:
+    /// empty until it writes one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<LiveTodo>,
+    /// The model the agent last reported starting a turn with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// How full the main context is, as of the agent's latest model call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<UsageSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,7 +154,42 @@ pub enum TaskStatus {
     Stopped,
 }
 
-/// Token usage of the latest turn, as the provider reported it.
+/// One step of the agent's task list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveTodo {
+    /// The provider's ID for a step its task tools keep by ID; `None` for
+    /// one from a list written whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub content: String,
+    pub status: TodoStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_form: Option<String>,
+    /// When the step last went in progress, in evidence time; `None` if it
+    /// never did, or was put back to pending since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<i64>,
+    /// When the step went from in progress to completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<i64>,
+}
+
+/// The main context's size at the agent's latest model call.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    /// Input tokens of the latest main model call, cached or not; `None`
+    /// after a compaction that didn't say how much it left, until the next
+    /// call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// The context window of [`LiveState::model`], once the provider has
+    /// reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
+}
+
+/// Token usage of the latest turn, as the provider reported it: summed over
+/// the turn's model calls, so not the context's size.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageSnapshot {
     #[serde(default)]

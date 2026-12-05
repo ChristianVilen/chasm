@@ -1,7 +1,7 @@
 //! What Claude Code's tools mean to the transcript.
 
 use chasm_model::{
-    ItemBody, ItemKind, Question, QuestionOption, Todo, TodoStatus, ToolKind, ToolOutcome,
+    ItemBody, ItemKind, Question, QuestionOption, Todo, TodoOp, TodoStatus, ToolKind, ToolOutcome,
     ToolResult,
 };
 use serde_json::Value;
@@ -22,7 +22,7 @@ pub fn body(name: &str, input: &Value) -> ItemBody {
             prompt: text("prompt").unwrap_or_default(),
             result: None,
         },
-        "TodoWrite" if let Some(todos) = todos(input) => ItemBody::TodoList { todos },
+        "TodoWrite" if let Some(todos) = todos(&input["todos"]) => ItemBody::TodoList { todos },
         "ExitPlanMode" if let Some(markdown) = text("plan") => ItemBody::Plan { markdown },
         _ => ItemBody::ToolCall {
             tool: tool_kind(name),
@@ -62,17 +62,11 @@ fn tool_kind(name: &str) -> ToolKind {
 }
 
 /// `TodoWrite`'s `todos`, or `None` if they aren't the shape it takes.
-fn todos(input: &Value) -> Option<Vec<Todo>> {
-    input["todos"]
-        .as_array()?
+fn todos(list: &Value) -> Option<Vec<Todo>> {
+    list.as_array()?
         .iter()
         .map(|todo| {
-            let status = match todo["status"].as_str()? {
-                "pending" => TodoStatus::Pending,
-                "in_progress" => TodoStatus::InProgress,
-                "completed" => TodoStatus::Completed,
-                _ => return None,
-            };
+            let status = todo_status(&todo["status"])?;
             Some(Todo {
                 content: todo["content"].as_str()?.to_owned(),
                 status,
@@ -80,6 +74,76 @@ fn todos(input: &Value) -> Option<Vec<Todo>> {
             })
         })
         .collect()
+}
+
+fn todo_status(status: &Value) -> Option<TodoStatus> {
+    match status.as_str()? {
+        "pending" => Some(TodoStatus::Pending),
+        "in_progress" => Some(TodoStatus::InProgress),
+        "completed" => Some(TodoStatus::Completed),
+        _ => None,
+    }
+}
+
+/// Whether tool `name` changes the agent's task list: `TodoWrite` writes
+/// it whole, `TaskCreate` and `TaskUpdate` a step at a time.
+pub fn changes_todos(name: &str) -> bool {
+    matches!(name, "TodoWrite" | "TaskCreate" | "TaskUpdate")
+}
+
+/// What a successful call of a [`changes_todos`] tool did to the list:
+/// `input` is the call's, `applied` the `tool_use_result` Claude reported
+/// with its result (`Null` if none), `text` the result's text.
+pub fn todo_op(name: &str, input: &Value, applied: &Value, text: &str) -> Option<TodoOp> {
+    let str_of = |v: &Value| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let field = |key: &str| input[key].as_str().map(str::to_owned);
+    match name {
+        "TodoWrite" => {
+            // What Claude stored, else what the agent asked for.
+            let todos = todos(&applied["newTodos"]).or_else(|| todos(&input["todos"]))?;
+            Some(TodoOp::Replace { todos })
+        }
+        "TaskCreate" => {
+            let id = str_of(&applied["task"]["id"]).or_else(|| {
+                // `Task #3 created successfully: ...`
+                let rest = text.strip_prefix("Task #")?;
+                let end = rest.find(|c: char| !c.is_ascii_digit())?;
+                (end > 0).then(|| rest[..end].to_owned())
+            })?;
+            let content = applied["task"]["subject"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| field("subject"))?;
+            Some(TodoOp::Create {
+                id,
+                todo: Todo {
+                    content,
+                    status: TodoStatus::Pending,
+                    active_form: field("activeForm"),
+                },
+            })
+        }
+        "TaskUpdate" => {
+            let id = str_of(&applied["taskId"]).or_else(|| str_of(&input["taskId"]))?;
+            let status = applied["statusChange"]["to"]
+                .as_str()
+                .or(input["status"].as_str());
+            if status == Some("deleted") {
+                return Some(TodoOp::Delete { id });
+            }
+            Some(TodoOp::Update {
+                id,
+                content: field("subject"),
+                status: status.and_then(|s| todo_status(&Value::from(s))),
+                active_form: field("activeForm"),
+            })
+        }
+        _ => None,
+    }
 }
 
 /// `AskUserQuestion`'s questions, or `None` if there are none it can ask.

@@ -550,3 +550,83 @@ fn a_session_resumes_in_a_new_run_unless_its_transcript_diverged() {
         Some("3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915")
     );
 }
+
+/// The agent's task list, model and context are live state: a restart
+/// restores them from the cache, a lost cache rebuilds them from the runs,
+/// and a resumed run goes on with the list by its IDs.
+#[test]
+fn the_task_list_and_context_survive_restarts_and_resumes() {
+    let script = |n: usize| {
+        fs::read_to_string(scenario::dir("task-list").join(format!("script-{n}")))
+            .unwrap()
+            .replace("### eof", "### exit 0")
+    };
+    let (first, second) = (script(0), script(1));
+    let mut live = Live::new(&[&first, &second]);
+    let (session, _) = live.new_session();
+    for line in inputs(&first) {
+        live.sent(&session, line);
+    }
+    wait_ended(&live, &session);
+    let facts = |live: &Live| {
+        let state = live.live_state(&session);
+        let steps: Vec<_> = state
+            .todos
+            .iter()
+            .map(|t| {
+                let timed = (t.started_ms.is_some(), t.ended_ms.is_some());
+                (t.id.clone(), t.content.clone(), t.status, timed)
+            })
+            .collect();
+        let context = state.context.map(|c| (c.tokens, c.window));
+        (steps, state.model, context)
+    };
+    use chasm_model::TodoStatus::{Completed, InProgress, Pending};
+    let step = |id: &str, content: &str, status, timed| {
+        (Some(id.to_owned()), content.to_owned(), status, timed)
+    };
+    let planned = (
+        vec![
+            step("1", "write tests", InProgress, (true, false)),
+            step("2", "ship it", Pending, (false, false)),
+        ],
+        Some("claude-opus-5-5".to_owned()),
+        Some((Some(24903), Some(200000))),
+    );
+    assert_eq!(facts(&live), planned);
+
+    live.kill9();
+    live.start();
+    assert_eq!(facts(&live), planned, "after a restart");
+    live.kill9();
+    let dir = &live.env.paths.data_dir;
+    fs::remove_file(dir.join("cache.sqlite")).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(dir.join(format!("cache.sqlite{suffix}")));
+    }
+    live.start();
+    assert_eq!(facts(&live), planned, "rebuilt without a cache");
+
+    match live.ctl(Ctl::Resume {
+        session_id: session.clone(),
+    }) {
+        Response::Resumed { .. } => {}
+        other => panic!("{other:?}\n{}", live.log()),
+    }
+    for line in inputs(&second) {
+        live.sent(&session, line);
+    }
+    let tail = wait_ended(&live, &session);
+    assert_eq!(tail.run_id, "2");
+    assert_eq!(
+        facts(&live),
+        (
+            vec![
+                step("1", "write tests", Completed, (true, true)),
+                step("2", "ship it", InProgress, (true, false)),
+            ],
+            Some("claude-opus-5-5".to_owned()),
+            Some((Some(26453), Some(200000))),
+        )
+    );
+}

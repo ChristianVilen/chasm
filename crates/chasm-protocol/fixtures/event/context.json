@@ -1,0 +1,7 @@
+{
+  "Context": {
+    "model": "claude-opus-5-5",
+    "tokens": 23554,
+    "window": 1000000
+  }
+}

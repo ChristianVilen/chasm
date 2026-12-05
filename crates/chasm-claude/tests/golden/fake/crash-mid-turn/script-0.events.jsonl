@@ -1,5 +1,6 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:223","event":{"RunStarted":{"provider_session":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","run":1}}}
+{"at":"out:223","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:462","event":{"TurnStarted":{"cause":{"Prompt":{"message":"e1f0a3c6-2b8d-4c57-8a9e-4d6b2f1c0a73"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:462","event":{"ItemCompleted":{"item":{"at_ms":462,"body":{"UserMessage":{"text":"run the tests"}},"id":"user:e1f0a3c6-2b8d-4c57-8a9e-4d6b2f1c0a73","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:670","event":{"ItemCompleted":{"item":{"at_ms":670,"body":{"ToolCall":{"input":{"command":"cargo test"},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_c1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

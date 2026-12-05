@@ -48,7 +48,8 @@
 //!
 //! [`LiveState`] holds the latest run and its state, the turn state and the
 //! latest turn, the provider session the next resume continues, open requests, background
-//! tasks, usage and rate limit. Written request IDs and partial-line tails are
+//! tasks, the agent's task list, its model and context size, usage and rate
+//! limit. The task list, model and context carry across runs. Written request IDs and partial-line tails are
 //! the daemon's own bookkeeping and are not part of it.
 //!
 //! # Compatibility

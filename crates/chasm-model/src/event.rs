@@ -5,7 +5,7 @@ use serde_json::value::RawValue;
 
 use crate::Anchor;
 use crate::id::{ActionId, ItemId, RequestId, RunSeq, ScopeId, TaskId, TurnId};
-use crate::item::{Item, ItemKind, ToolResult};
+use crate::item::{Item, ItemKind, Todo, TodoStatus, ToolResult};
 use crate::live::{RateLimitInfo, TaskState, UsageSnapshot};
 use crate::spool::SpoolPos;
 
@@ -61,6 +61,24 @@ pub enum CanonicalEvent {
     },
     Usage {
         usage: UsageSnapshot,
+    },
+    /// A change the agent made to its main-scope task list, once the
+    /// provider confirmed it.
+    Todos {
+        op: TodoOp,
+    },
+    /// What the provider said about the model and the main context; a
+    /// field left out keeps its value.
+    Context {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Input tokens of a main-scope model call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tokens: Option<u64>,
+        /// The context window of `model`, or of the current model if
+        /// `model` is left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<u64>,
     },
     RateLimit {
         limit: RateLimitInfo,
@@ -120,6 +138,34 @@ pub enum TurnCause {
     Resume {},
     /// A background task finished and woke the agent.
     Task { task: TaskId },
+}
+
+/// A change to the agent's task list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TodoOp {
+    /// The whole list, written at once.
+    Replace {
+        todos: Vec<Todo>,
+    },
+    /// A step added under the provider's ID, at the end.
+    Create {
+        id: String,
+        todo: Todo,
+    },
+    /// Fields of the step with the provider's ID; one left out keeps its
+    /// value.
+    Update {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<TodoStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_form: Option<String>,
+    },
+    Delete {
+        id: String,
+    },
 }
 
 /// Text that extends a streaming item.

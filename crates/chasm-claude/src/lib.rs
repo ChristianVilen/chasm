@@ -10,8 +10,8 @@
 //!
 //! - The first line starts the run (`RunStarted`). A frame naming a provider
 //!   session the run hasn't reported (`system/init`'s) starts it again with
-//!   that session. `system/init` repeats at every turn; the mapper only
-//!   notes its model.
+//!   that session. `system/init` repeats at every turn; a model it names
+//!   that the run hasn't reported is `Context` with that model.
 //! - `command_lifecycle` `started` starts a prompt's turn, and the prompt's
 //!   echo (a user frame with `isReplay`) becomes a `UserMessage` item keyed
 //!   by its `uuid`. An echo with no lifecycle frame starts the turn itself;
@@ -29,12 +29,18 @@
 //!   turn.
 //! - `tool_result` blocks become `ItemResult`s, interrupted when
 //!   `tool_result_meta` says the user stopped the call.
+//! - A main-scope `TodoWrite`, `TaskCreate` or `TaskUpdate` call is also
+//!   `Todos` once its result succeeds, whichever of the two comes first:
+//!   the list Claude stored (`tool_use_result`), a step under the ID its
+//!   result gives, or a change to the step its input names.
+//! - The first final frame of each main-scope message is `Context` with its
+//!   input tokens, cached or not: how full the context was at that call.
 //! - `task_started`, `task_updated` and `task_notification` track
 //!   background and subagent tasks. Main output after a task completes,
 //!   with no turn open, starts a turn caused by that task; other main
 //!   output with no turn open starts a `Resume` turn.
-//! - `result` reports the turn's usage, unless it made no model call, and
-//!   ends the turn: completed, interrupted (`terminal_reason` `aborted_*`)
+//! - `result` reports the current model's context window as `Context` and
+//!   the turn's usage, unless it made no model call, and ends the turn: completed, interrupted (`terminal_reason` `aborted_*`)
 //!   or failed.
 //! - `compact_boundary` is `Compacted`; `rate_limit_event` is `RateLimit`.
 //! - Transient frames (`status`, hooks, progress, responses to chasm's own

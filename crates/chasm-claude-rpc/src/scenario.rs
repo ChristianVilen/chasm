@@ -21,6 +21,7 @@ pub const NAMES: &[&str] = &[
     "background-task",
     "crash-mid-turn",
     "resume",
+    "task-list",
 ];
 
 /// The directory holding scenario `name`.
