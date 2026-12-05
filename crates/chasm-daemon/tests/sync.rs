@@ -827,6 +827,28 @@ fn the_index_follows_sessions_and_projects() {
             .any(|r| matches!(r, Row::Project(p) if p.id.0 == project_id))
     );
 
+    // Diff stats follow the worktrees, and change on refresh after an edit.
+    let clean = Some(chasm_protocol::DiffStat::default());
+    wait(&mut store, "clean diff stats", &|rows| {
+        rows.values()
+            .filter(|r| matches!(r, Row::Worktree(w) if w.diff == clean))
+            .count()
+            == 2
+    });
+    let linked = live.env.home.path().join("repo-wt");
+    fs::write(linked.join("new.txt"), "one\ntwo\n").unwrap();
+    git(&linked, &["add", "new.txt"]);
+    assert_eq!(live.ctl(Ctl::ProjectRefresh), Response::Done);
+    let edited = Some(chasm_protocol::DiffStat {
+        files: 1,
+        added: 2,
+        deleted: 0,
+    });
+    wait(&mut store, "the edited worktree's diff stat", &|rows| {
+        rows.values()
+            .any(|r| matches!(r, Row::Worktree(w) if !w.main && w.diff == edited))
+    });
+
     // A session in the linked worktree belongs to the project.
     let cwd = live.env.home.path().join("repo-wt").canonicalize().unwrap();
     let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew { cwd }) else {

@@ -5,16 +5,24 @@
 //! working directory, registers the git project containing it in the
 //! `projects` table, and its row and worktrees go to the global actor. A
 //! path in no repository is left alone.
+//!
+//! Worktree diff stats are read on a thread of their own after each load,
+//! so a caller waiting on a load never waits on them. A project loaded again
+//! before its stats are read has them read once, from the newer load.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::thread;
+use std::time::Duration;
 
 use chasm_catalog::{Catalog, Tools};
-use chasm_protocol::{ProjectId, ProjectRow, WorktreeRow};
+use chasm_protocol::{DiffStat, ProjectId, ProjectRow, WorktreeRow};
 use rusqlite::{Connection, params};
 
 use super::global::GlobalMsg;
+
+/// Time for reading one worktree's diff stat.
+const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What a load came to: the project's row and worktrees, queued for the
 /// global actor.
@@ -51,8 +59,12 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
             }
         };
         let tools = Tools::inherit();
+        let diffs = spawn_diffs(tools.clone(), global.clone());
         while let Ok(Load { path, done }) = rx.recv() {
-            let loaded = register(&db, &tools, &path);
+            let loaded = register(&db, &tools, &path).map(|(row, worktrees, catalog)| {
+                let _ = diffs.send((row.id.clone(), catalog));
+                (row, worktrees)
+            });
             if let Ok((row, worktrees)) = &loaded {
                 let msg = GlobalMsg::Project {
                     row: row.clone(),
@@ -70,13 +82,61 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
     tx
 }
 
+/// Starts the diff thread, which reads the diff stats of each loaded
+/// project's worktrees. Projects are read in the order they were first
+/// queued, each from its latest queued load.
+fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, Catalog)> {
+    let (tx, rx) = mpsc::channel::<(ProjectId, Catalog)>();
+    thread::spawn(move || {
+        let mut unread: Vec<(ProjectId, Catalog)> = Vec::new();
+        loop {
+            if unread.is_empty() {
+                let Ok(first) = rx.recv() else { return };
+                unread.push(first);
+            }
+            loop {
+                match rx.try_recv() {
+                    Ok((project, catalog)) => {
+                        match unread.iter_mut().find(|(id, _)| *id == project) {
+                            Some(entry) => entry.1 = catalog,
+                            None => unread.push((project, catalog)),
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            let (project, catalog) = unread.remove(0);
+            let stats = catalog.diff_stats(&tools, DIFF_TIMEOUT);
+            let diffs = catalog
+                .worktrees
+                .iter()
+                .zip(stats)
+                .filter(|(w, _)| !w.bare)
+                .map(|(w, stat)| {
+                    let stat = stat.map(|s| DiffStat {
+                        files: s.files,
+                        added: s.added,
+                        deleted: s.deleted,
+                    });
+                    (w.path.to_string_lossy().into_owned(), stat)
+                })
+                .collect();
+            if global.send(GlobalMsg::Diffs { project, diffs }).is_err() {
+                return;
+            }
+        }
+    });
+    tx
+}
+
 /// Registers the project containing `path`, if not yet registered, and
-/// reads its worktrees.
-pub fn register(
+/// reads its worktrees. Their rows have no diff stats yet.
+fn register(
     db: &Connection,
     tools: &Tools,
     path: &Path,
-) -> Result<(ProjectRow, Vec<WorktreeRow>), String> {
+) -> Result<(ProjectRow, Vec<WorktreeRow>, Catalog), String> {
     let catalog = Catalog::load(tools, path).map_err(|e| e.to_string())?;
     let git_dir = catalog.project.git_dir.to_string_lossy().into_owned();
     let root = catalog.project.root.to_string_lossy().into_owned();
@@ -121,7 +181,8 @@ pub fn register(
             main: i == 0,
             locked: w.locked.is_some(),
             prunable: w.prunable.is_some(),
+            diff: None,
         })
         .collect();
-    Ok((row, worktrees))
+    Ok((row, worktrees, catalog))
 }

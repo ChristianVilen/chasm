@@ -1,0 +1,322 @@
+//! Local diff stats of worktrees: changes against a base commit.
+//!
+//! The base of the main checkout is its HEAD. The base of a linked worktree
+//! is its merge base with the main checkout's HEAD. Untracked files that
+//! aren't ignored are added as intent-to-add to a private copy of the
+//! worktree's index, and one `git diff <base>` compares that commit with the
+//! worktree. Commits since the base, staged and unstaged edits, and
+//! untracked files count together, and an edit that undoes an earlier one
+//! cancels it. Untracked nested repositories don't count.
+
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use crate::proc::Run;
+use crate::{Catalog, Tools, Worktree};
+
+/// Larger diffs have no stat rather than a partial one.
+const STDOUT_CAP: usize = 16 * 1024 * 1024;
+/// Larger indexes are not copied; their worktrees have no stat.
+const INDEX_CAP: u64 = 256 * 1024 * 1024;
+
+/// Changes of a worktree against its base, untracked files included.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiffStat {
+    /// Changed paths; a rename counts once.
+    pub files: u64,
+    /// Added lines; binary files add none.
+    pub added: u64,
+    /// Deleted lines; binary files delete none.
+    pub deleted: u64,
+}
+
+impl Catalog {
+    /// The diff stat of each worktree, aligned with `worktrees`. A worktree
+    /// gets `None` when it is bare, prunable, or unborn, when its base can't
+    /// be found, when git fails, or when its `timeout` runs out, after which
+    /// its git processes are killed.
+    pub fn diff_stats(&self, tools: &Tools, timeout: Duration) -> Vec<Option<DiffStat>> {
+        let main = self.worktrees.first();
+        self.worktrees
+            .iter()
+            .enumerate()
+            .map(|(i, worktree)| {
+                let deadline = Instant::now().checked_add(timeout)?;
+                diff_stat(tools, worktree, main.filter(|_| i > 0), deadline).ok()
+            })
+            .collect()
+    }
+}
+
+/// `main` is the main checkout when `worktree` is a linked worktree.
+fn diff_stat(
+    tools: &Tools,
+    worktree: &Worktree,
+    main: Option<&Worktree>,
+    deadline: Instant,
+) -> Result<DiffStat, String> {
+    if worktree.bare || worktree.prunable.is_some() {
+        return Err("no checkout".into());
+    }
+    let head = commit(worktree).ok_or("unborn HEAD")?;
+    let base = match main {
+        None => head.to_owned(),
+        Some(main) => {
+            let main_head = commit(main).ok_or("unborn main HEAD")?;
+            if main_head == head {
+                head.to_owned()
+            } else {
+                let out = git(
+                    tools,
+                    &worktree.path,
+                    &["merge-base", main_head, head],
+                    &[],
+                    deadline,
+                )?;
+                let base = String::from_utf8_lossy(trim_newline(&out)).into_owned();
+                if !is_oid(&base) {
+                    return Err(format!("merge-base printed {base:?}"));
+                }
+                base
+            }
+        }
+    };
+    let index = git(
+        tools,
+        &worktree.path,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        &[],
+        deadline,
+    )?;
+    let scratch = tempfile::Builder::new()
+        .prefix("chasm-diff-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let private = scratch.path().join("index");
+    copy_index(Path::new(OsStr::from_bytes(trim_newline(&index))), &private)?;
+    // `git diff` and `git add` take the index lock, `git diff` to refresh
+    // stat-only changes even with optional locks off. On a private copy, a
+    // killed git can't leave the worktree's index locked. A full index, so
+    // writes go nowhere beside the copy.
+    let env = [("GIT_INDEX_FILE", private.as_os_str())];
+    let untracked = git(
+        tools,
+        &worktree.path,
+        &["ls-files", "-z", "--others", "--exclude-standard"],
+        &env,
+        deadline,
+    )?;
+    // A nested repository is listed as a directory; adding it would make a
+    // gitlink that `git diff` can't hash without a commit.
+    let files: Vec<&[u8]> = untracked
+        .split(|&b| b == 0)
+        .filter(|path| !path.is_empty() && !path.ends_with(b"/"))
+        .collect();
+    if !files.is_empty() {
+        let list = scratch.path().join("untracked");
+        let mut bytes = files.join(&0u8);
+        bytes.push(0);
+        std::fs::write(&list, bytes).map_err(|e| e.to_string())?;
+        let from_file = format!("--pathspec-from-file={}", list.display());
+        git(
+            tools,
+            &worktree.path,
+            &[
+                "--literal-pathspecs",
+                "-c",
+                "core.splitIndex=false",
+                "add",
+                "--intent-to-add",
+                "--pathspec-file-nul",
+                &from_file,
+            ],
+            &env,
+            deadline,
+        )?;
+    }
+    let numstat = git(
+        tools,
+        &worktree.path,
+        &[
+            "-c",
+            "core.splitIndex=false",
+            "diff",
+            "--numstat",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-relative",
+            "--find-renames",
+            "--ignore-submodules=dirty",
+            &base,
+            "--",
+        ],
+        &env,
+        deadline,
+    )?;
+    parse_numstat(&numstat)
+}
+
+/// HEAD's commit id, or `None` when unborn or unknown.
+fn commit(worktree: &Worktree) -> Option<&str> {
+    worktree
+        .head
+        .as_deref()
+        .filter(|head| is_oid(head) && head.bytes().any(|b| b != b'0'))
+}
+
+fn is_oid(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Copies the index with its modification time, which git compares with
+/// file times to tell whether a file changed within the index's own
+/// timestamp granularity.
+fn copy_index(from: &Path, to: &Path) -> Result<(), String> {
+    let copy = || -> std::io::Result<Result<(), String>> {
+        // git replaces the index by renaming, so the open file's time is
+        // its contents' time.
+        let mut source = std::fs::File::open(from)?;
+        let meta = source.metadata()?;
+        if meta.len() > INDEX_CAP {
+            return Ok(Err("the index is too large to copy".into()));
+        }
+        let mut target = std::fs::File::create_new(to)?;
+        std::io::copy(&mut source, &mut target)?;
+        target.set_modified(meta.modified()?)?;
+        Ok(Ok(()))
+    };
+    copy().map_err(|e| format!("copy {}: {e}", from.display()))?
+}
+
+fn trim_newline(bytes: &[u8]) -> &[u8] {
+    bytes.strip_suffix(b"\n").unwrap_or(bytes)
+}
+
+/// Runs git in `dir` until `deadline` and returns all of its stdout.
+fn git(
+    tools: &Tools,
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &OsStr)],
+    deadline: Instant,
+) -> Result<Vec<u8>, String> {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    if timeout.is_zero() {
+        return Err("out of time".into());
+    }
+    let mut cmd = tools.command(&tools.git);
+    cmd.arg("--no-pager")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("LC_ALL", "C")
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut run = Run::new(child, STDOUT_CAP);
+    let status = run.wait(timeout).map_err(|e| e.to_string())?;
+    let Some(status) = status else {
+        return Err(format!("git {} timed out", args.join(" ")));
+    };
+    if !status.success() {
+        return Err(format!(
+            "git {} failed ({status}): {}",
+            args.join(" "),
+            run.log().text
+        ));
+    }
+    if run.stdout_truncated || !run.stdout_eof {
+        return Err(format!("git {} output is incomplete", args.join(" ")));
+    }
+    Ok(std::mem::take(&mut run.stdout))
+}
+
+/// Sums `git diff --numstat -z`: records of `added\tdeleted\tpath\0`, or
+/// `added\tdeleted\t\0old\0new\0` for a rename or copy. Binary files have
+/// `-` counts.
+fn parse_numstat(bytes: &[u8]) -> Result<DiffStat, String> {
+    let mut stat = DiffStat::default();
+    if bytes.is_empty() {
+        return Ok(stat);
+    }
+    let body = bytes
+        .strip_suffix(b"\0")
+        .ok_or("numstat output is not NUL-terminated")?;
+    let mut fields = body.split(|&b| b == 0);
+    while let Some(record) = fields.next() {
+        let mut columns = record.splitn(3, |&b| b == b'\t');
+        let (Some(added), Some(deleted), Some(path)) =
+            (columns.next(), columns.next(), columns.next())
+        else {
+            return Err(format!(
+                "malformed numstat record {:?}",
+                String::from_utf8_lossy(record)
+            ));
+        };
+        if path.is_empty() && (fields.next().is_none() || fields.next().is_none()) {
+            return Err("numstat output ends inside a rename".into());
+        }
+        let count = |field: &[u8]| -> Result<u64, String> {
+            if field == b"-" {
+                return Ok(0);
+            }
+            std::str::from_utf8(field)
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .ok_or_else(|| format!("bad numstat count {:?}", String::from_utf8_lossy(field)))
+        };
+        stat.files += 1;
+        stat.added = stat.added.saturating_add(count(added)?);
+        stat.deleted = stat.deleted.saturating_add(count(deleted)?);
+    }
+    Ok(stat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stat(files: u64, added: u64, deleted: u64) -> DiffStat {
+        DiffStat {
+            files,
+            added,
+            deleted,
+        }
+    }
+
+    #[test]
+    fn sums_text_binary_mode_and_rename_records() {
+        let parsed = parse_numstat(
+            b"3\t1\tsrc/a b.rs\x00-\t-\timg.png\x000\t0\tscript.sh\x002\t2\t\x00old\nname\x00new\x00-\t-\t\x00x.bin\x00y.bin\x00",
+        );
+        assert_eq!(parsed, Ok(stat(5, 5, 3)));
+    }
+
+    #[test]
+    fn empty_output_is_a_clean_stat() {
+        assert_eq!(parse_numstat(b""), Ok(DiffStat::default()));
+    }
+
+    #[test]
+    fn rejects_truncated_or_malformed_output() {
+        for bytes in [
+            &b"1\t2\tpath"[..],
+            b"1\t2\0",
+            b"x\t2\tpath\0",
+            b"1\t2\t\0old\0",
+            b"-1\t2\tpath\0",
+        ] {
+            assert!(parse_numstat(bytes).is_err(), "{bytes:?}");
+        }
+    }
+}

@@ -167,6 +167,20 @@ pub struct WorktreeRow {
     pub locked: bool,
     #[serde(default)]
     pub prunable: bool,
+    /// Changes against the worktree's base; absent until read or when git
+    /// couldn't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<DiffStat>,
+}
+
+/// A worktree's changes, committed, staged, unstaged, and untracked files
+/// that aren't ignored, against its base: HEAD for the main checkout, and
+/// the merge base with the main checkout's HEAD for a linked worktree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffStat {
+    pub files: u64,
+    pub added: u64,
+    pub deleted: u64,
 }
 
 /// The `Index` topic's daemon row.

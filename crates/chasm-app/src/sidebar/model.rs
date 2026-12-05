@@ -431,6 +431,7 @@ mod tests {
             main,
             locked: false,
             prunable: false,
+            diff: None,
         })
     }
 

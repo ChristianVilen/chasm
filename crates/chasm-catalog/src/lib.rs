@@ -4,9 +4,12 @@
 //! so every path inside it, including paths in linked worktrees, resolves to
 //! the same project. Worktrees are read from `git worktree list --porcelain
 //! -z` on each call, and new ones are created with `workmux add --headless
-//! --json`. Nothing is cached or persisted here.
+//! --json`. Worktrees' diff stats are read on request. Nothing is cached or
+//! persisted here.
 
+mod diff;
 mod git;
+mod proc;
 mod workmux;
 
 use std::ffi::OsString;
@@ -14,6 +17,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub use diff::DiffStat;
 pub use git::{Catalog, CatalogError, Project, Worktree, list_worktrees, parse_worktree_list};
 pub use workmux::{CreateFailure, CreateRequest, Created, FailureKind, Log, create_worktree};
 

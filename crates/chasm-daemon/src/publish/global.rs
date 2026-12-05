@@ -37,9 +37,9 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{InstanceId, LiveState, SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionLevel, CommandEnd, DaemonPhase, DaemonRow, Key, Op, ProjectId, ProjectRow, Row,
-    ServerMsg, SessionStatus, SessionSummary, SubId, TerminalKind, TerminalLifecycle, TerminalRow,
-    Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
+    AttentionLevel, CommandEnd, DaemonPhase, DaemonRow, DiffStat, Key, Op, ProjectId, ProjectRow,
+    Row, ServerMsg, SessionStatus, SessionSummary, SubId, TerminalKind, TerminalLifecycle,
+    TerminalRow, Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -90,6 +90,11 @@ pub enum GlobalMsg {
     Project {
         row: ProjectRow,
         worktrees: Vec<WorktreeRow>,
+    },
+    /// A project's worktree diff stats, by worktree path.
+    Diffs {
+        project: ProjectId,
+        diffs: Vec<(String, Option<DiffStat>)>,
     },
     /// Reload every project's worktrees.
     Refresh,
@@ -486,6 +491,7 @@ impl Actor {
                 }
             }
             GlobalMsg::Project { row, worktrees } => self.project(row, worktrees),
+            GlobalMsg::Diffs { project, diffs } => self.diffs(project, diffs),
             GlobalMsg::Refresh => {
                 let roots: Vec<String> = self
                     .index
@@ -765,8 +771,22 @@ impl Actor {
                 path: key.1,
             }));
         }
-        for (key, worktree) in fresh {
-            if self.index.worktrees.get(&key) != Some(&worktree) {
+        // A reload reads no diff stats. The last one stands until the
+        // catalog reads the next, unless its worktree or base moved.
+        let main_head = |w: &WorktreeRow| (w.main && w.project == row.id).then(|| w.head.clone());
+        let same_main =
+            fresh.values().find_map(main_head) == self.index.worktrees.values().find_map(main_head);
+        for (key, mut worktree) in fresh {
+            let old = self.index.worktrees.get(&key);
+            if worktree.diff.is_none()
+                && let Some(old) = old
+                && old.head == worktree.head
+                && old.prunable == worktree.prunable
+                && (worktree.main || same_main)
+            {
+                worktree.diff = old.diff;
+            }
+            if old != Some(&worktree) {
                 self.index.worktrees.insert(key, worktree.clone());
                 ops.push(Op::Upsert(Box::new(Row::Worktree(worktree))));
             }
@@ -774,6 +794,19 @@ impl Actor {
         // Sessions in its worktrees now belong to it, in the same delta.
         let ids: Vec<SessionId> = self.sessions.keys().copied().collect();
         ops.extend(ids.into_iter().filter_map(|id| self.summarize(id)));
+        self.push(ops);
+    }
+
+    fn diffs(&mut self, project: ProjectId, diffs: Vec<(String, Option<DiffStat>)>) {
+        let mut ops = Vec::new();
+        for (path, diff) in diffs {
+            if let Some(worktree) = self.index.worktrees.get_mut(&(project.clone(), path))
+                && worktree.diff != diff
+            {
+                worktree.diff = diff;
+                ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
+            }
+        }
         self.push(ops);
     }
 
