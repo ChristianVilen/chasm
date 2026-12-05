@@ -36,7 +36,8 @@ use std::sync::{Arc, Weak};
 use std::thread;
 
 use chasm_model::{
-    ActionId, LiveState, Request, RequestId, RunState, SessionId, TaskStatus, TurnId, TurnState,
+    ActionId, LiveState, Request, RequestId, RunState, SessionId, TaskStatus, TerminalId, TurnId,
+    TurnState,
 };
 use chasm_protocol::{
     ActResult, Action, Created, Draft, DraftRev, QuestionAnswer, QueuedPrompt, Rejection, SendMode,
@@ -887,7 +888,11 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         return crate::worktree::act(shared, conn, action_id, action);
     }
     let (result, mut fx) = execute(shared, action_id, action);
-    // Before the `Ack`, so a terminal it created has its run's state.
+    // The terminal's row goes out before the states its effect gives its
+    // run, and both before the `Ack`. A replay reads the row again too.
+    if let Some(terminal) = terminal_changed(action, &result) {
+        shared.publish(GlobalMsg::Terminal(terminal));
+    }
     if let Some(effect) = fx.terminal.take() {
         terminal::apply(shared, effect);
     }
@@ -928,6 +933,21 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     shared.publish(GlobalMsg::Ack(ack));
     wait(&queued);
+}
+
+/// The terminal whose row a terminal action's result may have changed.
+fn terminal_changed(action: &Action, result: &ActResult) -> Option<TerminalId> {
+    match (action, result) {
+        (
+            Action::CreateShell { .. } | Action::EnsurePopup { .. },
+            ActResult::Done {
+                created: Some(Created::Terminal { terminal }),
+                ..
+            },
+        )
+        | (Action::CloseTerminal { terminal }, ActResult::Done { .. }) => Some(*terminal),
+        _ => None,
+    }
 }
 
 /// Waits for an `Ack` to be queued, so the next action's goes after it.

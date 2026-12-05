@@ -162,6 +162,7 @@ fn request_line(req: &chasm_model::Request) -> String {
 pub struct Publisher {
     pub global: Sender<GlobalMsg>,
     pub catalog: Sender<catalog::Load>,
+    pub meta: Arc<global::MetaInbox>,
 }
 
 impl Publisher {
@@ -171,6 +172,7 @@ impl Publisher {
         let db = crate::db::open(&db_path).map_err(|e| e.to_string())?;
         let (tx, rx) = mpsc::channel();
         let catalog = catalog::spawn(db_path, tx.clone());
+        let meta = Arc::new(global::MetaInbox::default());
         let setup = global::Setup {
             shared: Arc::downgrade(shared),
             db,
@@ -178,6 +180,7 @@ impl Publisher {
             instance: InstanceId(ulid::Ulid::generate()),
             projection_epoch: shared.engine().projection_epoch(),
             catalog: catalog.clone(),
+            meta: meta.clone(),
         };
         thread::Builder::new()
             .name("chasmd-global".into())
@@ -187,6 +190,7 @@ impl Publisher {
         Ok(Self {
             global: tx,
             catalog,
+            meta,
         })
     }
 }

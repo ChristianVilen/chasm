@@ -421,6 +421,18 @@ pub(crate) fn current_runs(db: &Connection) -> rusqlite::Result<Vec<(String, Str
         .collect()
 }
 
+/// The runs of terminals that failed to start and aren't their current
+/// run: they have no directory for recovery to find.
+pub(crate) fn earlier_failed_runs(db: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = db.prepare(
+        "SELECT r.session_id, r.run_id FROM runs r \
+         JOIN terminals t ON t.terminal_id = r.session_id \
+         WHERE r.run_id != t.current_run AND r.end_reason = 'spawn_failed'",
+    )?;
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect()
+}
+
 /// Whether `id` is a terminal's.
 pub(crate) fn is_terminal(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     db.query_row(

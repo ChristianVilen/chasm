@@ -539,7 +539,7 @@ fn defaulted_fields_may_be_absent() {
             continue;
         };
         let t = t.as_object_mut().unwrap();
-        for field in ["title", "cwd", "foreground", "bell_seq"] {
+        for field in ["title", "cwd", "foreground", "bell_seq", "last_command"] {
             t.remove(field);
         }
         if let Some(exited) = t["lifecycle"].get_mut("Exited") {
@@ -557,6 +557,7 @@ fn defaulted_fields_may_be_absent() {
         if let Row::Terminal(t) = row {
             assert!(t.title.is_none() && t.cwd.is_none() && t.foreground.is_none());
             assert_eq!(t.bell_seq, 0);
+            assert!(t.last_command.is_none());
             if let TerminalLifecycle::Exited { status, signal } = &t.lifecycle {
                 assert!(status.is_none() && signal.is_none());
             }

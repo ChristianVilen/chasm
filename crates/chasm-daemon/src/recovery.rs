@@ -51,6 +51,7 @@ use crate::fold::ControlState;
 use crate::launch::Launched;
 use crate::live::{self, Link};
 use crate::outbox::{self, Action, Run};
+use crate::publish::global::GlobalMsg;
 use crate::seal::{self, End};
 use crate::{Shared, now_ms, spool};
 
@@ -237,13 +238,19 @@ pub(crate) fn recover_all(shared: &Arc<Shared>) -> Vec<String> {
 
 /// Settles terminal runs that were reserved and have no directory: their
 /// end is recorded already, or chasmd stopped before starting them, which
-/// is recorded as a failed start. Returns why terminals couldn't be listed.
+/// is recorded as a failed start. Earlier runs that failed to start are
+/// shown as recorded. Returns why terminals couldn't be listed.
 fn recover_reserved(
     shared: &Shared,
     scan: &Scan,
     seen: &HashSet<(String, String)>,
 ) -> Option<String> {
-    let reserved = match shared.with_db(crate::terminal::current_runs) {
+    let reserved = shared.with_db(|db| {
+        let mut runs = crate::terminal::earlier_failed_runs(db)?;
+        runs.extend(crate::terminal::current_runs(db)?);
+        Ok::<_, rusqlite::Error>(runs)
+    });
+    let reserved = match reserved {
         Ok(reserved) => reserved,
         Err(e) => return Some(format!("cannot list terminals: {e}")),
     };
@@ -473,7 +480,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         }
         st.unaccepted.remove(&key);
         st.conns.insert(key.clone(), link.clone());
-        st.runs.insert(key.clone(), attached);
+        st.runs.insert(key.clone(), attached.clone());
     } else {
         // A terminal has no spool or outbox; chasmd follows its metadata and
         // its exit.
@@ -482,8 +489,10 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             return Ok(());
         }
         st.conns.insert(key.clone(), link.clone());
-        st.runs.insert(key.clone(), attached);
+        st.runs.insert(key.clone(), attached.clone());
     }
+    // Before `follow` reports the run's metadata and exit.
+    shared.publish_run(&attached);
 
     thread::spawn({
         let (shared, session, run, dir) = (
@@ -629,8 +638,12 @@ fn follow(
                 // lock, records it again and tells the sink; until then
                 // nothing is scheduled.
                 let recorded = recorded.inspect_err(|e| shared.error(e.clone())).is_ok();
-                if let Some(run) = shared.state().runs.get_mut(&key) {
+                let exited = shared.state().runs.get_mut(&key).map(|run| {
                     run.state = RunState::Exited { status, signal };
+                    run.clone()
+                });
+                if let Some(exited) = exited {
+                    shared.publish_run(&exited);
                 }
                 // Every `Data` up to `final_offset` came first, so the sink
                 // is told after the end is recorded and has every line.
@@ -641,15 +654,16 @@ fn follow(
                     eprintln!("chasmd: run {run} of session {session}: {e}");
                 }
             }
-            Ok(Some(Event::Meta(meta))) => {
+            Ok(Some(Event::Meta(meta))) if kind == ShimKind::Pty => {
                 if let Some(status) = shared.state().runs.get_mut(&key) {
-                    match meta {
-                        Meta::Title(title) => status.title = Some(title),
-                        Meta::Cwd(cwd) => status.cwd = Some(cwd),
-                        Meta::Fg { name } => status.fg = Some(name),
+                    match &meta {
+                        Meta::Title(title) => status.title = Some(title.clone()),
+                        Meta::Cwd(cwd) => status.cwd = Some(cwd.clone()),
+                        Meta::Fg { name } => status.fg = Some(name.clone()),
                         _ => {}
                     }
                 }
+                shared.publish_meta(session, run, meta);
             }
             Ok(Some(_)) => {}
             Ok(None) => break None,
@@ -1001,7 +1015,33 @@ pub(crate) fn attach_launched(
 impl Shared {
     pub(crate) fn set_run(&self, status: RunStatus) {
         let key = (status.session_id.clone(), status.run_id.clone());
-        self.state().runs.insert(key, status);
+        self.state().runs.insert(key, status.clone());
+        self.publish_run(&status);
+    }
+
+    /// Hands the global actor metadata of a PTY run.
+    fn publish_meta(&self, terminal: &str, run: &str, meta: Meta) {
+        if let Some(publisher) = self.publisher.get()
+            && publisher.meta.push(terminal, run, meta)
+        {
+            let _ = publisher.global.send(GlobalMsg::TerminalMeta {
+                terminal: terminal.to_owned(),
+                run: run.to_owned(),
+            });
+        }
+    }
+
+    /// Tells the global actor a run's state, which shows in its terminal's
+    /// row if it is a terminal's current run.
+    fn publish_run(&self, status: &RunStatus) {
+        if status.kind != Some(ShimKind::Agent) {
+            self.publish(GlobalMsg::RunState {
+                session: status.session_id.clone(),
+                run: status.run_id.clone(),
+                state: status.state.clone(),
+                detail: status.detail.clone(),
+            });
+        }
     }
 
     /// Records a `WriteAck`'s outcome for a pending row. If it can't be

@@ -25,8 +25,8 @@ use std::time::Instant;
 use chasm_model::{ActionId, Item, ItemBody, ItemId, ItemStatus, LiveState, ScopeId, SessionId};
 use chasm_protocol::queue::{Limits, OutQueue, Overflow, Pushed};
 use chasm_protocol::{
-    ActResult, Action, ClientMsg, DaemonPhase, DaemonRow, Draft, DraftRev, ItemRev, Key,
-    LiveSnapshot, Op, OutboxRow, OutboxStatus, PROTOCOL, PageCursor, ProjectId, Rejection,
+    ActResult, Action, ClientMsg, CommandEnd, DaemonPhase, DaemonRow, Draft, DraftRev, ItemRev,
+    Key, LiveSnapshot, Op, OutboxRow, OutboxStatus, PROTOCOL, PageCursor, ProjectId, Rejection,
     ResetReason, Row, RunSeq, ServerMsg, SessionStatus, SessionSummary, SubId, TerminalId,
     TerminalKind, TerminalLifecycle, TerminalRow, TimelinePos, TimelineRow, Topic, TopicSnapshot,
     WorktreeRef,
@@ -551,6 +551,10 @@ impl Publisher {
             created_ms: 0,
             last_activity_ms: i64::from(state),
             bell_seq,
+            last_command: (state % 4 == 2).then_some(CommandEnd {
+                seq: u64::from(state),
+                status: Some(0),
+            }),
         });
         self.index.insert(key.clone(), row);
         vec![Change::Index(key)]

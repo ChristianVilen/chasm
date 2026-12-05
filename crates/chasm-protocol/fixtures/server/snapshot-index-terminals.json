@@ -36,7 +36,11 @@
               "foreground": "nvim",
               "created_ms": 1764840000000,
               "last_activity_ms": 1764850100000,
-              "bell_seq": 3
+              "bell_seq": 3,
+              "last_command": {
+                "seq": 2,
+                "status": 1
+              }
             }
           },
           {

@@ -97,6 +97,22 @@ pub struct TerminalRow {
     /// it within one run: a snapshot's value is a baseline, not a bell.
     #[serde(default)]
     pub bell_seq: u64,
+    /// The last command the shell reported finished (OSC 133 `D`). Like
+    /// [`Self::bell_seq`], a rise of its `seq` within one run is a
+    /// completion, and a snapshot's value is a baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_command: Option<CommandEnd>,
+}
+
+/// A command the shell reported finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandEnd {
+    /// Counts the completions chasmd has seen of the run, from 1. Starts
+    /// again when a chasmd starts.
+    pub seq: u64,
+    /// The command's exit status, when the shell reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

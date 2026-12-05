@@ -3,20 +3,22 @@
 
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use chasm_client::{Event as ClientEvent, TopicHandle, View as TopicView};
 use chasm_daemon::ctl::{Request as Ctl, Response, RunState, RunStatus};
 use chasm_daemon::terminal::SHELL_BIN_ENV;
-use chasm_model::{ActionId, TerminalId};
+use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::{
-    ActResult, Action, ClientKind, ClientMsg, Created, ProjectId, Rejection, WorktreeRef, wire,
+    ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, Key, Op, ProjectId, Rejection,
+    Row, ServerMsg, TerminalKind, TerminalLifecycle, TerminalRow, Topic, WorktreeRef, wire,
 };
 use chasm_run::session_dir::{self, ABANDONED, INTENT, Intent};
 use chasm_shim_protocol::{
@@ -502,8 +504,27 @@ fn failed_starts_are_visible_and_survive_restarts() {
     fx.live.kill9();
     fx.live.start();
     let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
     assert_eq!(terminal(&app.act(popup)), failed_popup);
     fx.child_pid(failed_popup, "2");
+    // The Index shows the popup's current run, and a failed start's reason.
+    let popup_row = wait_row(
+        &mut app,
+        handle,
+        failed_popup,
+        "the popup's next run",
+        |t| t.lifecycle == TerminalLifecycle::Running {},
+    );
+    assert_eq!(
+        (popup_row.kind, popup_row.run),
+        (TerminalKind::Popup, RunSeq(2))
+    );
+    let failed = terminal_row(&app, handle, no_shell).unwrap();
+    assert!(
+        matches!(&failed.lifecycle, TerminalLifecycle::Failed { message }
+            if message.contains("/nonexistent/shell is not an executable")),
+        "{failed:?}"
+    );
     match fx.live.ctl(Ctl::Live {
         session_id: failed_popup.to_string(),
     }) {
@@ -567,6 +588,8 @@ fn failed_starts_are_visible_and_survive_restarts() {
     for _ in 0..2 {
         for (id, detail) in [
             (no_shell, "/nonexistent/shell is not an executable"),
+            // An earlier run of the popup, which has a current run.
+            (failed_popup, "/nonexistent/shell is not an executable"),
             (no_dir, "is not a directory"),
             (unwritten, "chasmd stopped before starting the shell"),
             (unspawned, "the shim never started the child"),
@@ -581,4 +604,213 @@ fn failed_starts_are_visible_and_survive_restarts() {
         fx.live.kill9();
         fx.live.start();
     }
+}
+
+/// The `Index` rows of `handle`, once its snapshot is in.
+fn index(app: &App, handle: TopicHandle) -> Option<HashMap<Key, Row>> {
+    let topic = app.store.get(handle).filter(|t| t.is_current())?;
+    match &topic.view {
+        TopicView::Index(rows) => Some(rows.clone()),
+        _ => None,
+    }
+}
+
+fn terminal_rows(app: &App, handle: TopicHandle) -> Vec<TerminalRow> {
+    index(app, handle)
+        .into_iter()
+        .flat_map(HashMap::into_values)
+        .filter_map(|row| match row {
+            Row::Terminal(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+fn terminal_row(app: &App, handle: TopicHandle, id: TerminalId) -> Option<TerminalRow> {
+    terminal_rows(app, handle).into_iter().find(|t| t.id == id)
+}
+
+/// Waits for terminal `id`'s row to satisfy `cond`, and returns it.
+fn wait_row(
+    app: &mut App,
+    handle: TopicHandle,
+    id: TerminalId,
+    what: &str,
+    cond: impl Fn(&TerminalRow) -> bool,
+) -> TerminalRow {
+    app.wait(what, |app| {
+        terminal_row(app, handle, id).is_some_and(|t| cond(&t))
+    });
+    terminal_row(app, handle, id).unwrap()
+}
+
+/// Waits for `app`'s `Index` to equal what a fresh subscription shows.
+fn matches_fresh(fx: &Fixture, app: &mut App, handle: TopicHandle) {
+    let mut fresh = fx.app();
+    let fresh_handle = fresh.subscribe(Topic::Index {});
+    fresh.wait("a fresh Index snapshot", |f| {
+        index(f, fresh_handle).is_some()
+    });
+    let want = index(&fresh, fresh_handle).unwrap();
+    app.wait("the Index to equal a fresh subscription", |app| {
+        index(app, handle).as_ref() == Some(&want)
+    });
+}
+
+#[test]
+fn the_index_follows_a_shell_across_restarts() {
+    let mut fx = Fixture::new();
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, handle).is_some());
+    let owner = fx.worktree_ref();
+
+    // The row is in before the Ack.
+    let shell = terminal(&app.act(Action::CreateShell {
+        worktree: owner.clone(),
+    }));
+    let row = terminal_row(&app, handle, shell).expect("the row before the Ack");
+    assert_eq!(
+        (row.worktree.clone(), row.kind, row.run),
+        (owner.clone(), TerminalKind::Shell, RunSeq(1))
+    );
+    wait_row(&mut app, handle, shell, "Running", |t| {
+        t.lifecycle == TerminalLifecycle::Running {}
+    });
+
+    // Title, OSC 7 directory, a bell and a command end; the terminal stays
+    // in its worktree.
+    let mut viewer = fx.viewer(shell, "1");
+    viewer.type_line(
+        r"cd /tmp; printf '\033]2;my title\007\033]7;file://h/tmp\007\007\033]133;D;3\007'",
+    );
+    let row = wait_row(&mut app, handle, shell, "the shell's metadata", |t| {
+        t.title.as_deref() == Some("my title")
+            && t.cwd.as_deref() == Some("/tmp")
+            && t.bell_seq == 1
+            && t.last_command.is_some()
+    });
+    assert_eq!(
+        row.last_command,
+        Some(CommandEnd {
+            seq: 1,
+            status: Some(3)
+        })
+    );
+    assert_eq!(row.worktree, owner);
+    viewer.type_line("sleep 3");
+    wait_row(&mut app, handle, shell, "the foreground process", |t| {
+        t.foreground.as_deref() == Some("sleep")
+    });
+    matches_fresh(&fx, &mut app, handle);
+
+    // After a restart: one row, the same terminal and owner, its title and
+    // directory again, and neither its bell nor its command end again.
+    fx.live.kill9();
+    fx.live.start();
+    let mut after = fx.app();
+    let after_handle = after.subscribe(Topic::Index {});
+    let row = wait_row(
+        &mut after,
+        after_handle,
+        shell,
+        "the row after a restart",
+        |t| {
+            t.title.as_deref() == Some("my title")
+                && t.cwd.as_deref() == Some("/tmp")
+                && t.lifecycle == TerminalLifecycle::Running {}
+        },
+    );
+    assert_eq!(terminal_rows(&after, after_handle).len(), 1);
+    assert_eq!((row.worktree, row.run), (owner.clone(), RunSeq(1)));
+    assert_eq!((row.bell_seq, row.last_command), (0, None));
+    // The connected store takes the new snapshot as its baseline.
+    matches_fresh(&fx, &mut app, handle);
+    // The next bell is the shim's second.
+    viewer.type_line(r"printf '\007'");
+    wait_row(&mut app, handle, shell, "the second bell", |t| {
+        t.bell_seq == 2
+    });
+
+    viewer.type_line("exit 7");
+    wait_row(&mut app, handle, shell, "the exit", |t| {
+        t.lifecycle
+            == TerminalLifecycle::Exited {
+                status: Some(7),
+                signal: None,
+            }
+    });
+    matches_fresh(&fx, &mut app, handle);
+
+    // An exited shell stays exited across a restart.
+    fx.live.kill9();
+    fx.live.start();
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    let row = wait_row(&mut app, handle, shell, "the row after a restart", |_| true);
+    assert_eq!(
+        row.lifecycle,
+        TerminalLifecycle::Exited {
+            status: Some(7),
+            signal: None
+        }
+    );
+    assert_eq!(row.worktree, owner);
+    matches_fresh(&fx, &mut app, handle);
+
+    // Closing removes it before the Ack.
+    app.act(Action::CloseTerminal { terminal: shell });
+    assert!(terminal_row(&app, handle, shell).is_none());
+}
+
+#[test]
+fn a_metadata_flood_publishes_few_rows() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, handle).is_some());
+    let shell = terminal(&app.act(Action::CreateShell {
+        worktree: fx.worktree_ref(),
+    }));
+    wait_row(&mut app, handle, shell, "Running", |t| {
+        t.lifecycle == TerminalLifecycle::Running {}
+    });
+    let mut viewer = fx.viewer(shell, "1");
+    const N: u32 = 200_000;
+    let start = Instant::now();
+    viewer.type_line(&format!(
+        r"i=1; while [ $i -le {N} ]; do printf '\033]2;t%d\007\007' $i; i=$((i+1)); done"
+    ));
+    let mut upserts = 0;
+    let want = format!("t{N}");
+    loop {
+        if terminal_row(&app, handle, shell)
+            .is_some_and(|t| t.title.as_deref() == Some(&want) && t.bell_seq == u64::from(N))
+        {
+            break;
+        }
+        assert!(start.elapsed() < TIMEOUT, "timed out waiting for the flood");
+        let Ok(event) = app.events.recv_timeout(Duration::from_millis(100)) else {
+            continue;
+        };
+        if let ClientEvent::Topic {
+            msg: ServerMsg::Delta { ops, .. },
+            ..
+        } = &event
+        {
+            upserts += ops
+                .iter()
+                .filter(|op| matches!(op, Op::Upsert(row) if matches!(**row, Row::Terminal(_))))
+                .count();
+        }
+        let _ = app.store.apply(&event);
+    }
+    // At most one per quarter second, and the first at once.
+    let bound = start.elapsed().as_millis() / 250 + 2;
+    assert!(
+        (upserts as u128) <= bound,
+        "{upserts} upserts in {:?}",
+        start.elapsed()
+    );
+    matches_fresh(&fx, &mut app, handle);
 }

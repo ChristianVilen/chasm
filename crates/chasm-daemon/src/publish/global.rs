@@ -7,28 +7,51 @@
 //! don't while text streams; sessions without a running actor start from
 //! their cache checkpoint. Project rows come from the `projects` table and
 //! their worktrees from git, read on the catalog thread, never here.
+//!
+//! Terminal rows come from the `terminals` table, whose open terminals
+//! they are: reread on [`GlobalMsg::Terminal`], which an action that
+//! creates, advances or closes one sends before its `Ack`. Their
+//! lifecycle follows the states recovery and the launch path give their
+//! current run, and their display metadata the `Meta` chasmd's controller
+//! connection reports, both keyed by terminal and run, so what an earlier
+//! run reports late changes nothing. Metadata waits in a [`MetaInbox`],
+//! folded per run, so a flood of it queues one message per run here, and
+//! it reaches subscribers at most
+//! once per [`META_INTERVAL`] per terminal, activity alone once per
+//! [`ACTIVITY_STEP_MS`]. Bells and command ends are counts within the run,
+//! never replayed: a chasmd that starts again starts from what the shim
+//! reports, and a snapshot is a baseline.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
-use chasm_model::{InstanceId, LiveState, SessionId};
+use chasm_model::{InstanceId, LiveState, SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionLevel, DaemonPhase, DaemonRow, Key, Op, ProjectId, ProjectRow, Row, ServerMsg,
-    SessionStatus, SessionSummary, SubId, Topic, TopicSnapshot, WorktreeRow,
+    AttentionLevel, CommandEnd, DaemonPhase, DaemonRow, Key, Op, ProjectId, ProjectRow, Row,
+    ServerMsg, SessionStatus, SessionSummary, SubId, TerminalKind, TerminalLifecycle, TerminalRow,
+    Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
 };
+use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
 
 use super::SessionFacts;
 use super::out::{Conn, ConnId};
-use crate::Shared;
-use crate::cache;
+use crate::ctl::RunState;
 use crate::projector::Projector;
+use crate::recovery::InterruptReason;
+use crate::source::parse_run;
+use crate::{Shared, cache, now_ms, seal};
 
 /// How often the daemon phase is looked at between nudges.
 const PHASE_POLL: Duration = Duration::from_millis(250);
+/// The least time between two metadata changes of one terminal reaching
+/// subscribers; lifecycle changes go at once.
+const META_INTERVAL: Duration = Duration::from_millis(250);
+/// The least rise of a terminal's activity time worth publishing alone.
+const ACTIVITY_STEP_MS: i64 = 5_000;
 
 pub enum GlobalMsg {
     /// Queues `Welcome` with the current phase and starts broadcasting to
@@ -72,6 +95,67 @@ pub enum GlobalMsg {
     UiState,
     /// Queues an action's `Ack` behind every row update sent before it.
     Ack(Ack),
+    /// A terminal was created, given a new run or closed: its row is read
+    /// again from the `terminals` table.
+    Terminal(TerminalId),
+    /// A run's state changed. Only a terminal's current run matters.
+    RunState {
+        session: String,
+        run: String,
+        state: RunState,
+        detail: String,
+    },
+    /// The [`MetaInbox`] has metadata of a PTY run.
+    TerminalMeta {
+        terminal: String,
+        run: String,
+    },
+}
+
+/// The metadata chasmd's controller connections to PTY runs reported that
+/// the actor hasn't taken yet, folded per run.
+#[derive(Default)]
+pub struct MetaInbox(Mutex<HashMap<(String, String), PendingMeta>>);
+
+#[derive(Default)]
+struct PendingMeta {
+    title: Option<String>,
+    cwd: Option<String>,
+    foreground: Option<String>,
+    activity: bool,
+    bell_seq: u64,
+    /// How many commands ended, and the last one's status.
+    commands: u64,
+    status: Option<i32>,
+}
+
+impl MetaInbox {
+    /// Folds in `meta` of run `run` of `terminal`. Returns whether the run
+    /// had nothing waiting, so the actor is to be sent
+    /// [`GlobalMsg::TerminalMeta`].
+    pub fn push(&self, terminal: &str, run: &str, meta: Meta) -> bool {
+        let mut inbox = self.0.lock().unwrap();
+        let key = (terminal.to_owned(), run.to_owned());
+        let first = !inbox.contains_key(&key);
+        let pending = inbox.entry(key).or_default();
+        match meta {
+            Meta::Title(title) => pending.title = Some(title),
+            Meta::Cwd(cwd) => pending.cwd = Some(cwd),
+            Meta::Fg { name } => pending.foreground = Some(name),
+            Meta::Activity { .. } => pending.activity = true,
+            Meta::Bell { seq } => pending.bell_seq = pending.bell_seq.max(seq),
+            Meta::CommandFinished { status } => {
+                pending.commands += 1;
+                pending.status = status;
+            }
+        }
+        first
+    }
+
+    fn take(&self, terminal: &str, run: &str) -> Option<PendingMeta> {
+        let key = (terminal.to_owned(), run.to_owned());
+        self.0.lock().unwrap().remove(&key)
+    }
 }
 
 /// An action's `Ack`, for the actors that publish what the action changed
@@ -90,6 +174,7 @@ pub struct Setup {
     pub instance: InstanceId,
     pub projection_epoch: u64,
     pub catalog: Sender<super::catalog::Load>,
+    pub meta: Arc<MetaInbox>,
 }
 
 struct SessionEntry {
@@ -119,6 +204,7 @@ struct Index {
     sessions: BTreeMap<SessionId, SessionSummary>,
     projects: BTreeMap<ProjectId, ProjectRow>,
     worktrees: BTreeMap<(ProjectId, String), WorktreeRow>,
+    terminals: BTreeMap<TerminalId, TerminalRow>,
 }
 
 impl Index {
@@ -132,6 +218,7 @@ impl Index {
         rows.extend(self.projects.values().cloned().map(Row::Project));
         rows.extend(self.worktrees.values().cloned().map(Row::Worktree));
         rows.extend(self.sessions.values().cloned().map(Row::Session));
+        rows.extend(self.terminals.values().cloned().map(Row::Terminal));
         TopicSnapshot::Index { rows }
     }
 }
@@ -145,7 +232,16 @@ struct Actor {
     sessions: BTreeMap<SessionId, SessionEntry>,
     /// Working directories handed to the catalog.
     cataloged: HashSet<String>,
+    /// Open terminals, as folded; their rows in `index` are as published.
+    terminals: BTreeMap<TerminalId, TerminalEntry>,
     index: Index,
+}
+
+struct TerminalEntry {
+    row: TerminalRow,
+    /// `row` has changes waiting for [`META_INTERVAL`] to pass.
+    dirty: bool,
+    published: Option<Instant>,
 }
 
 pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
@@ -156,12 +252,16 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         workspace: Vec::new(),
         sessions: BTreeMap::new(),
         cataloged: HashSet::new(),
+        terminals: BTreeMap::new(),
         index: Index::default(),
     };
     actor.index.phase = Some(actor.phase());
     actor.load();
     loop {
-        match rx.recv_timeout(PHASE_POLL) {
+        let wait = actor.next_flush().map_or(PHASE_POLL, |at| {
+            at.saturating_duration_since(Instant::now()).min(PHASE_POLL)
+        });
+        match rx.recv_timeout(wait) {
             Ok(msg) => actor.handle(msg),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -169,6 +269,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         if actor.setup.shared.strong_count() == 0 {
             return;
         }
+        actor.flush_terminals();
         actor.update_phase();
     }
 }
@@ -204,6 +305,15 @@ impl Actor {
                 }
             }
             Err(e) => eprintln!("chasmd: cannot list projects: {e}"),
+        }
+        match open_terminals(&self.setup.db) {
+            Ok(rows) => {
+                for row in rows {
+                    self.index.terminals.insert(row.id, row.clone());
+                    self.terminals.insert(row.id, TerminalEntry::new(row));
+                }
+            }
+            Err(e) => eprintln!("chasmd: cannot list terminals: {e}"),
         }
         let cwds: Vec<String> = self.sessions.values().map(|s| s.cwd.clone()).collect();
         for cwd in cwds {
@@ -379,7 +489,159 @@ impl Actor {
                 ack.conn.push_global(ack.msg);
                 let _ = ack.done.send(());
             }
+            GlobalMsg::Terminal(id) => self.reload_terminal(id),
+            GlobalMsg::RunState {
+                session,
+                run,
+                state,
+                detail,
+            } => self.terminal_state(&session, &run, &state, &detail),
+            GlobalMsg::TerminalMeta { terminal, run } => self.terminal_meta(&terminal, &run),
         }
+    }
+
+    /// Reads terminal `id` again: drops its row if it is closed, and starts
+    /// it afresh if it is new or has a new run.
+    fn reload_terminal(&mut self, id: TerminalId) {
+        let row = match terminal_row(&self.setup.db, &id.to_string()) {
+            Ok(row) => row,
+            Err(e) => return eprintln!("chasmd: cannot read terminal {id}: {e}"),
+        };
+        let Some(mut row) = row else {
+            self.terminals.remove(&id);
+            if self.index.terminals.remove(&id).is_some() {
+                self.push(vec![Op::Remove(Key::Terminal { id })]);
+            }
+            return;
+        };
+        if let Some(entry) = self.terminals.get(&id) {
+            if entry.row.run == row.run {
+                return;
+            }
+            // A new run starts now.
+            row.last_activity_ms = row.last_activity_ms.max(now_ms());
+        }
+        self.terminals.insert(id, TerminalEntry::new(row));
+        self.publish_terminal(id);
+    }
+
+    /// The open terminal `session` is, if `run` is its current run.
+    fn current(&self, session: &str, run: &str) -> Option<TerminalId> {
+        let id = session.parse::<TerminalId>().ok()?;
+        let run = parse_run(run)?;
+        (self.terminals.get(&id)?.row.run == run).then_some(id)
+    }
+
+    fn terminal_state(&mut self, session: &str, run: &str, state: &RunState, detail: &str) {
+        let Some(id) = self.current(session, run) else {
+            return;
+        };
+        let entry = self.terminals.get_mut(&id).expect("current");
+        let Some(lifecycle) = lifecycle(state, detail) else {
+            return;
+        };
+        let ended = |l: &TerminalLifecycle| {
+            matches!(
+                l,
+                TerminalLifecycle::Exited { .. } | TerminalLifecycle::Failed { .. }
+            )
+        };
+        // How a run ended is decided once.
+        if entry.row.lifecycle == lifecycle || ended(&entry.row.lifecycle) {
+            return;
+        }
+        if ended(&lifecycle) {
+            entry.row.last_activity_ms = entry.row.last_activity_ms.max(now_ms());
+        }
+        entry.row.lifecycle = lifecycle;
+        self.publish_terminal(id);
+    }
+
+    fn terminal_meta(&mut self, terminal: &str, run: &str) {
+        let Some(meta) = self.setup.meta.take(terminal, run) else {
+            return;
+        };
+        let Some(id) = self.current(terminal, run) else {
+            return;
+        };
+        let entry = self.terminals.get_mut(&id).expect("current");
+        let row = &mut entry.row;
+        let set = |field: &mut Option<String>, value: Option<String>| {
+            if let Some(value) = value {
+                *field = Some(value).filter(|v| !v.is_empty());
+            }
+        };
+        set(&mut row.title, meta.title);
+        set(&mut row.cwd, meta.cwd);
+        set(&mut row.foreground, meta.foreground);
+        if meta.activity {
+            row.last_activity_ms = row.last_activity_ms.max(now_ms());
+        }
+        row.bell_seq = row.bell_seq.max(meta.bell_seq);
+        if meta.commands > 0 {
+            let seq = row.last_command.map_or(0, |c| c.seq) + meta.commands;
+            row.last_command = Some(CommandEnd {
+                seq,
+                status: meta.status,
+            });
+        }
+        let Some(published) = self.index.terminals.get(&id) else {
+            return self.publish_terminal(id);
+        };
+        let activity_only = TerminalRow {
+            last_activity_ms: published.last_activity_ms,
+            ..row.clone()
+        } == *published;
+        // Activity alone waits for a step, even if other changes waited
+        // and were undone.
+        entry.dirty =
+            !activity_only || row.last_activity_ms >= published.last_activity_ms + ACTIVITY_STEP_MS;
+        if !entry.dirty {
+            return;
+        }
+        if entry
+            .published
+            .is_none_or(|at| at.elapsed() >= META_INTERVAL)
+        {
+            self.publish_terminal(id);
+        }
+    }
+
+    /// When the next waiting terminal change is due.
+    fn next_flush(&self) -> Option<Instant> {
+        self.terminals
+            .values()
+            .filter(|e| e.dirty)
+            .filter_map(|e| e.published.map(|at| at + META_INTERVAL))
+            .min()
+    }
+
+    /// Publishes the terminal changes whose wait is over.
+    fn flush_terminals(&mut self) {
+        let due: Vec<TerminalId> = self
+            .terminals
+            .iter()
+            .filter(|(_, e)| e.dirty && e.published.is_none_or(|at| at.elapsed() >= META_INTERVAL))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            self.publish_terminal(id);
+        }
+    }
+
+    /// Publishes terminal `id`'s row as folded, if it changed.
+    fn publish_terminal(&mut self, id: TerminalId) {
+        let Some(entry) = self.terminals.get_mut(&id) else {
+            return;
+        };
+        entry.dirty = false;
+        if self.index.terminals.get(&id) == Some(&entry.row) {
+            return;
+        }
+        entry.published = Some(Instant::now());
+        let row = entry.row.clone();
+        self.index.terminals.insert(id, row.clone());
+        self.push(vec![Op::Upsert(Box::new(Row::Terminal(row)))]);
     }
 
     /// Starts tracking a session created since the actor started, from its
@@ -572,6 +834,122 @@ fn cold_facts(
     (live, facts)
 }
 
+impl TerminalEntry {
+    fn new(row: TerminalRow) -> Self {
+        Self {
+            row,
+            dirty: false,
+            published: None,
+        }
+    }
+}
+
+/// The lifecycle a run state shows; `None` for a state that says nothing
+/// about the shell.
+fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecycle> {
+    let failed = |fallback: &str| TerminalLifecycle::Failed {
+        message: if detail.is_empty() {
+            fallback.to_owned()
+        } else {
+            detail.to_owned()
+        },
+    };
+    Some(match state {
+        RunState::Starting => TerminalLifecycle::Starting {},
+        RunState::Attached { .. } => TerminalLifecycle::Running {},
+        RunState::Exited { status, signal } => TerminalLifecycle::Exited {
+            status: *status,
+            signal: *signal,
+        },
+        RunState::SpawnFailed => failed("the shell never started"),
+        RunState::Interrupted {
+            reason: InterruptReason::ShimCrash,
+        } => failed("the terminal's PTY shim died"),
+        RunState::Interrupted {
+            reason: InterruptReason::HostRestart,
+        } => failed("the host restarted"),
+        RunState::Blocked | RunState::Missing => return None,
+    })
+}
+
+const TERMINAL_COLUMNS: &str = "terminal_id, project_id, worktree, kind, current_run, created_at FROM terminals \
+     WHERE closed_at IS NULL";
+
+/// Every open terminal's row as its registry and its current run's
+/// recorded end show it.
+fn open_terminals(db: &Connection) -> rusqlite::Result<Vec<TerminalRow>> {
+    let mut stmt = db.prepare(&format!("SELECT {TERMINAL_COLUMNS} ORDER BY created_at"))?;
+    let rows = stmt
+        .query_map([], read_terminal)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .flatten()
+        .map(|row| with_end(db, row))
+        .collect()
+}
+
+/// Open terminal `id`'s row, as [`open_terminals`] reads it.
+fn terminal_row(db: &Connection, id: &str) -> rusqlite::Result<Option<TerminalRow>> {
+    db.query_row(
+        &format!("SELECT {TERMINAL_COLUMNS} AND terminal_id = ?1"),
+        [id],
+        read_terminal,
+    )
+    .optional()
+    .map(Option::flatten)?
+    .map(|row| with_end(db, row))
+    .transpose()
+}
+
+/// A `terminals` row's terminal row, starting; `None` for a row chasmd
+/// didn't write.
+fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>> {
+    let id: String = r.get(0)?;
+    let kind: String = r.get(3)?;
+    let run: String = r.get(4)?;
+    let created_ms: i64 = r.get(5)?;
+    let (Ok(id), Some(run)) = (id.parse::<TerminalId>(), parse_run(&run)) else {
+        return Ok(None);
+    };
+    Ok(Some(TerminalRow {
+        id,
+        worktree: WorktreeRef {
+            project: ProjectId(r.get(1)?),
+            path: r.get(2)?,
+        },
+        kind: if kind == "popup" {
+            TerminalKind::Popup
+        } else {
+            TerminalKind::Shell
+        },
+        run,
+        lifecycle: TerminalLifecycle::Starting {},
+        title: None,
+        cwd: None,
+        foreground: None,
+        created_ms,
+        last_activity_ms: created_ms,
+        bell_seq: 0,
+        last_command: None,
+    }))
+}
+
+/// `row` with its current run's recorded end, if it has one.
+fn with_end(db: &Connection, mut row: TerminalRow) -> rusqlite::Result<TerminalRow> {
+    let (id, run) = (row.id.to_string(), row.run.to_string());
+    if let Some(end) = seal::ended(db, &id, &run)? {
+        let detail = seal::detail(db, &id, &run)?.unwrap_or_default();
+        row.lifecycle = lifecycle(&end.into(), &detail).unwrap_or(row.lifecycle);
+        let ended_ms: i64 = db.query_row(
+            "SELECT ended_at FROM runs WHERE session_id = ?1 AND run_id = ?2",
+            [&id, &run],
+            |r| r.get(0),
+        )?;
+        row.last_activity_ms = row.last_activity_ms.max(ended_ms);
+    }
+    Ok(row)
+}
+
 /// Every registered project.
 pub fn projects(db: &Connection) -> rusqlite::Result<Vec<ProjectRow>> {
     let mut stmt = db.prepare(
@@ -591,4 +969,29 @@ pub fn projects(db: &Connection) -> rusqlite::Result<Vec<ProjectRow>> {
 fn ui_state(db: &Connection) -> rusqlite::Result<Option<String>> {
     db.query_row("SELECT blob FROM ui_state WHERE id = 1", [], |r| r.get(0))
         .optional()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_inbox_folds_a_runs_metadata_behind_one_message() {
+        let inbox = MetaInbox::default();
+        assert!(inbox.push("t", "1", Meta::Title("a".into())));
+        assert!(!inbox.push("t", "1", Meta::Title("b".into())));
+        assert!(!inbox.push("t", "1", Meta::Bell { seq: 3 }));
+        assert!(!inbox.push("t", "1", Meta::Bell { seq: 2 }));
+        assert!(!inbox.push("t", "1", Meta::CommandFinished { status: Some(1) }));
+        assert!(!inbox.push("t", "1", Meta::CommandFinished { status: None }));
+        assert!(inbox.push("t", "2", Meta::Activity { out_offset: 9 }));
+        let one = inbox.take("t", "1").unwrap();
+        assert_eq!(one.title.as_deref(), Some("b"));
+        assert_eq!((one.bell_seq, one.commands, one.status), (3, 2, None));
+        assert!(!one.activity);
+        assert!(inbox.take("t", "1").is_none());
+        assert!(inbox.take("t", "2").unwrap().activity);
+        // Taken, the run's next metadata needs a message again.
+        assert!(inbox.push("t", "1", Meta::Bell { seq: 4 }));
+    }
 }
