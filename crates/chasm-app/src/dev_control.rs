@@ -29,8 +29,10 @@
 //!   hover follows the pointer, so `move` there first.
 //! - `type INTERVAL_MS KEY...` types the keys as `keys` does, but
 //!   INTERVAL_MS apart without waiting for frames between them.
-//!   `scroll` and `type` force no frames, so the window draws only what
-//!   the input changes; they answer `sent=<count>
+//! - `moves INTERVAL_MS X Y [X Y]...` moves the pointer through the points
+//!   as `move` does, INTERVAL_MS apart, without waiting for frames.
+//!   `scroll`, `type` and `moves` force no frames, so the window draws
+//!   only what the input changes; they answer `sent=<count>
 //!   max_late_ms=<latest an event went out after its time>`.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
@@ -263,6 +265,29 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             })
             .await
         }
+        (Some("moves"), [interval, coords @ ..])
+            if !coords.is_empty() && coords.len().is_multiple_of(2) =>
+        {
+            let points = coords
+                .chunks(2)
+                .map(|p| parse_point(p[0], p[1]))
+                .collect::<Result<Vec<_>>>()?;
+            for &at in &points {
+                visible_at(window, at, cx)?;
+            }
+            let count = points.len().to_string();
+            paced(window, &count, interval, cx, |i, _, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: points[i],
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+            })
+            .await
+        }
         (Some("mark"), text) if !text.is_empty() => {
             eprintln!("chasm-app: mark {}", text.join(" "));
             Ok(String::new())
@@ -271,7 +296,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         _ => bail!(
             "unknown request {line:?}; one of: front [WxH] [passthrough] [corner], back, \
              keys KEY..., move X Y, click X Y [right|double], \
-             scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., mark TEXT, info"
+             scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
+             moves INTERVAL_MS X Y [X Y]..., mark TEXT, info"
         ),
     }
 }

@@ -908,6 +908,15 @@ class Bench:
         self.scenario("scroll", at({"Agent": {"session": big["session"]}}, PANE_X, 3),
                       lambda: self.scroll_both(PANE_X, h // 2, 60, 200))
 
+        # The pointer wandering over the transcript, then down the sidebar's
+        # rows, 20 moves a second.
+        self.scenario("pointer-pane", at({"Agent": {"session": big["session"]}}, PANE_X, 3),
+                      lambda: self.moves([(PANE_X + 100 + (i % 20) * 3, h // 2)
+                                          for i in range(200)]))
+        self.scenario("pointer-sidebar", at(quiet, SIDEBAR_X, 3),
+                      lambda: self.moves([(SIDEBAR_X, 60 + (i * 3) % (h - 120))
+                                          for i in range(200)]))
+
         # Typing in an empty composer.
         def composer():
             self.show_session(live[1]["session"])
@@ -966,6 +975,13 @@ class Bench:
         there = self.app.control(f"scroll {x} {y} 0 {step} {count} 16")
         back = self.app.control(f"scroll {x} {y} 0 {-step} {count} 16")
         return {"input": {"there": there, "back": back}}
+
+    def moves(self, points: list[tuple[int, int]]) -> dict:
+        """Moves the pointer through POINTS, 50 ms apart, forcing no
+        frames: the window draws only what hover changes."""
+        assert self.app
+        coords = " ".join(f"{x} {y}" for x, y in points)
+        return {"input": self.app.control(f"moves 50 {coords}")}
 
     def type_keys(self, keys: list[str], interval: int) -> dict:
         assert self.app
