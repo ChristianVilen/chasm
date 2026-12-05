@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use chasm_client::{Event as ClientEvent, TopicHandle, View as TopicView};
 use chasm_daemon::ctl::{Request as Ctl, Response, RunState, RunStatus};
-use chasm_daemon::terminal::SHELL_BIN_ENV;
+use chasm_daemon::terminal::{ReopenCwd, SHELL_BIN_ENV, reopen_cwd};
 use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::{
     ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, Key, Op, ProjectId, Rejection,
@@ -682,7 +682,7 @@ fn the_index_follows_a_shell_across_restarts() {
     // in its worktree.
     let mut viewer = fx.viewer(shell, "1");
     viewer.type_line(
-        r"cd /tmp; printf '\033]2;my title\007\033]7;file://h/tmp\007\007\033]133;D;3\007'",
+        r"cd /tmp; printf '\033]2;my title\007\033]7;file:///tmp\007\007\033]133;D;3\007'",
     );
     let row = wait_row(&mut app, handle, shell, "the shell's metadata", |t| {
         t.title.as_deref() == Some("my title")
@@ -813,4 +813,158 @@ fn a_metadata_flood_publishes_few_rows() {
         start.elapsed()
     );
     matches_fresh(&fx, &mut app, handle);
+}
+
+/// Counts the directories chasmd records, in a table of the test's.
+fn count_cwd_writes(fx: &Fixture) -> impl Fn() -> i64 + use<> {
+    fx.live
+        .env
+        .db()
+        .execute_batch(
+            "CREATE TABLE cwd_writes (n INTEGER); \
+             CREATE TRIGGER cwd_written AFTER UPDATE OF reported_cwd ON terminal_runs \
+             BEGIN INSERT INTO cwd_writes VALUES (1); END;",
+        )
+        .unwrap();
+    let db = fx.live.env.db();
+    move || {
+        db.query_row("SELECT count(*) FROM cwd_writes", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+/// The OSC 7 sequence reporting `dir`, for `printf`.
+fn osc7(dir: &Path) -> String {
+    let url = dir.to_str().unwrap().replace(' ', "%%20");
+    format!(r"\033]7;file://localhost{url}\007")
+}
+
+#[test]
+fn a_reported_directory_outlives_its_shell_and_chasmd() {
+    let mut fx = Fixture::new();
+    let writes = count_cwd_writes(&fx);
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, handle).is_some());
+    let owner = fx.worktree_ref();
+    let shell = terminal(&app.act(Action::CreateShell {
+        worktree: owner.clone(),
+    }));
+    wait_row(&mut app, handle, shell, "Running", |t| {
+        t.lifecycle == TerminalLifecycle::Running {}
+    });
+    let sub = fx.worktree.join("sub dir");
+    fs::create_dir(&sub).unwrap();
+    let mut viewer = fx.viewer(shell, "1");
+    viewer.type_line(&format!("cd 'sub dir'; printf '{}'", osc7(&sub)));
+    wait_row(&mut app, handle, shell, "the reported directory", |t| {
+        t.cwd.as_deref() == sub.to_str()
+    });
+    assert_eq!(writes(), 1);
+
+    // A flood of changing directories, then the worktree's: a few writes.
+    let start = Instant::now();
+    viewer.type_line(&format!(
+        r"i=0; while [ $i -lt 20000 ]; do printf '{}{}'; i=$((i+1)); done; printf '{}'",
+        osc7(Path::new("/a")),
+        osc7(Path::new("/b")),
+        osc7(&fx.worktree),
+    ));
+    wait_row(&mut app, handle, shell, "the flood's last directory", |t| {
+        t.cwd.as_deref() == fx.worktree.to_str()
+    });
+    let bound = i64::try_from(start.elapsed().as_millis() / 250).unwrap() + 3;
+    let flooded = writes();
+    assert!(
+        flooded - 1 <= bound,
+        "{flooded} writes in {:?}",
+        start.elapsed()
+    );
+    // Another host's directory, and a repeat of the recorded one, record
+    // nothing.
+    viewer.type_line(&format!(
+        r"printf '\033]7;file://elsewhere.invalid/x\007{}\033]2;done\007'",
+        osc7(&fx.worktree)
+    ));
+    wait_row(&mut app, handle, shell, "the title", |t| {
+        t.title.as_deref() == Some("done")
+    });
+    assert_eq!(writes(), flooded);
+    assert_eq!(
+        terminal_row(&app, handle, shell).unwrap().cwd.as_deref(),
+        fx.worktree.to_str()
+    );
+
+    // The last directory reported just before the shell exits.
+    viewer.type_line(&format!("printf '{}'; exit 0", osc7(&sub)));
+    wait_row(&mut app, handle, shell, "the exit", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+
+    // With no shim to replay it, the row has it after a restart.
+    fx.live.kill9();
+    fx.live.start();
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    let row = wait_row(&mut app, handle, shell, "the row after a restart", |_| true);
+    assert_eq!(row.cwd.as_deref(), sub.to_str(), "{row:?}");
+    assert_eq!(row.worktree, owner);
+    let db = fx.live.env.db();
+    assert_eq!(
+        reopen_cwd(&db, shell, RunSeq(1)).unwrap(),
+        Some(ReopenCwd {
+            path: sub.clone(),
+            gone: None
+        })
+    );
+    fs::remove_dir(&sub).unwrap();
+    assert_eq!(
+        reopen_cwd(&db, shell, RunSeq(1)).unwrap(),
+        Some(ReopenCwd {
+            path: fx.worktree.clone(),
+            gone: Some(sub.clone())
+        })
+    );
+    assert_eq!(reopen_cwd(&db, shell, RunSeq(2)).unwrap(), None);
+}
+
+#[test]
+fn a_new_run_reports_its_own_directory() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, handle).is_some());
+    let popup = terminal(&app.act(Action::EnsurePopup {
+        worktree: fx.worktree_ref(),
+    }));
+    wait_row(&mut app, handle, popup, "Running", |t| {
+        t.lifecycle == TerminalLifecycle::Running {}
+    });
+    let mut viewer = fx.viewer(popup, "1");
+    viewer.type_line(&format!(
+        "cd /tmp; printf '{}'; exit 0",
+        osc7(Path::new("/tmp"))
+    ));
+    wait_row(&mut app, handle, popup, "the exit", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    app.act(Action::EnsurePopup {
+        worktree: fx.worktree_ref(),
+    });
+    let row = wait_row(&mut app, handle, popup, "run 2", |t| {
+        t.run == RunSeq(2) && t.lifecycle == TerminalLifecycle::Running {}
+    });
+    assert_eq!(row.cwd, None);
+    let db = fx.live.env.db();
+    assert_eq!(
+        reopen_cwd(&db, popup, RunSeq(1)).unwrap().unwrap().path,
+        Path::new("/tmp")
+    );
+    assert_eq!(
+        reopen_cwd(&db, popup, RunSeq(2)).unwrap(),
+        Some(ReopenCwd {
+            path: fx.worktree.clone(),
+            gone: None
+        })
+    );
 }

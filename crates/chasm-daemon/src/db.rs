@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_worktree_ops.sql"),
     include_str!("../migrations/0009_terminals.sql"),
     include_str!("../migrations/0010_resume_marker.sql"),
+    include_str!("../migrations/0011_terminal_runs.sql"),
 ];
 
 #[derive(Debug)]
@@ -139,6 +140,37 @@ mod tests {
             .map(|r| r.intent_id)
             .collect();
         assert_eq!(order, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn terminal_runs_so_far_started_in_their_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(tmp.path().join(DB_FILE)).unwrap();
+        for (i, sql) in MIGRATIONS[..10].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i + 1).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO terminals (terminal_id, project_id, worktree, kind, current_run, \
+             created_at) VALUES ('t', 'p', '/w', 'popup', '2', 0); \
+             INSERT INTO runs (session_id, run_id, end_reason, ended_at) VALUES \
+             ('t', '1', 'exited', 0), ('t', '2', 'exited', 0), ('agent', '1', 'exited', 0);",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT terminal_id, run_id, launch_cwd, reported_cwd FROM terminal_runs \
+                 ORDER BY run_id",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let row = |run: &str| ("t".to_owned(), run.to_owned(), "/w".to_owned(), None);
+        assert_eq!(rows, [row("1"), row("2")]);
     }
 
     #[test]

@@ -179,6 +179,7 @@ pub(crate) fn decide(
                 "UPDATE terminals SET current_run = ?2 WHERE terminal_id = ?1",
                 params![terminal, next.to_string()],
             )?;
+            reserve(tx, &terminal, next, &path)?;
             *effect = Some(Effect::Launch {
                 terminal: terminal.clone(),
                 run: next,
@@ -232,12 +233,88 @@ fn insert(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![terminal, project, worktree, kind, run.to_string(), now],
     )?;
+    reserve(tx, &terminal, run, worktree)?;
     *effect = Some(Effect::Launch {
         terminal: terminal.clone(),
         run,
         cwd: worktree.into(),
     });
     created(&terminal)
+}
+
+/// Records reserved run `run` of `terminal`, which starts in `cwd`.
+fn reserve(tx: &Connection, terminal: &str, run: RunSeq, cwd: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO terminal_runs (terminal_id, run_id, launch_cwd) VALUES (?1, ?2, ?3)",
+        params![terminal, run.to_string(), cwd],
+    )
+    .map(drop)
+}
+
+/// Whether `cwd`, as a shell reported it, can be a directory of this host
+/// to start a shell in: an absolute path without a NUL. The shim passes on
+/// only directories of this host.
+pub fn valid_cwd(cwd: &str) -> bool {
+    Path::new(cwd).is_absolute() && !cwd.contains('\0')
+}
+
+/// Records `cwd` as the directory run `run` of open `terminal` last
+/// reported. Returns whether it changed what was recorded; a run with no
+/// `terminal_runs` row, or of a closed terminal, records nothing.
+pub(crate) fn record_cwd(
+    db: &Connection,
+    terminal: &str,
+    run: &str,
+    cwd: &str,
+) -> rusqlite::Result<bool> {
+    db.execute(
+        "UPDATE terminal_runs SET reported_cwd = ?3 \
+         WHERE terminal_id = ?1 AND run_id = ?2 AND reported_cwd IS NOT ?3 \
+         AND EXISTS (SELECT 1 FROM terminals \
+                     WHERE terminal_id = ?1 AND closed_at IS NULL)",
+        params![terminal, run, cwd],
+    )
+    .map(|n| n > 0)
+}
+
+/// Where a run after a terminal's run `run` would start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReopenCwd {
+    /// The directory `run` last reported if it still is one, else the one
+    /// `run` started in, which may be gone too.
+    pub path: PathBuf,
+    /// The directory `run` last reported, if it reported one that no
+    /// longer is a directory.
+    pub gone: Option<PathBuf>,
+}
+
+/// Where a run after run `run` of `terminal` would start; `None` if
+/// chasmd reserved no such run.
+pub fn reopen_cwd(
+    db: &Connection,
+    terminal: TerminalId,
+    run: RunSeq,
+) -> rusqlite::Result<Option<ReopenCwd>> {
+    let row: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT launch_cwd, reported_cwd FROM terminal_runs \
+             WHERE terminal_id = ?1 AND run_id = ?2",
+            params![terminal.to_string(), run.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(
+        row.map(|(launch, reported)| match reported.map(PathBuf::from) {
+            Some(dir) if dir.is_dir() => ReopenCwd {
+                path: dir,
+                gone: None,
+            },
+            gone => ReopenCwd {
+                path: launch.into(),
+                gone,
+            },
+        }),
+    )
 }
 
 /// Carries out a committed decision's effect.

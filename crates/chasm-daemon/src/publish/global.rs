@@ -21,6 +21,13 @@
 //! [`ACTIVITY_STEP_MS`]. Bells and command ends are counts within the run,
 //! never replayed: a chasmd that starts again starts from what the shim
 //! reports, and a snapshot is a baseline.
+//!
+//! A terminal row's directory is the last its current run reported, as
+//! recorded in `terminal_runs`, so it outlives the run and chasmd. A
+//! reported directory reaches the row once recorded, which happens at most
+//! once per [`META_INTERVAL`] per terminal and only when it changed, and
+//! at once when the run ends or is superseded. A closed terminal's
+//! directories aren't recorded.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -140,7 +147,8 @@ impl MetaInbox {
         let pending = inbox.entry(key).or_default();
         match meta {
             Meta::Title(title) => pending.title = Some(title),
-            Meta::Cwd(cwd) => pending.cwd = Some(cwd),
+            Meta::Cwd(cwd) if crate::terminal::valid_cwd(&cwd) => pending.cwd = Some(cwd),
+            Meta::Cwd(_) => {}
             Meta::Fg { name } => pending.foreground = Some(name),
             Meta::Activity { .. } => pending.activity = true,
             Meta::Bell { seq } => pending.bell_seq = pending.bell_seq.max(seq),
@@ -242,6 +250,11 @@ struct TerminalEntry {
     /// `row` has changes waiting for [`META_INTERVAL`] to pass.
     dirty: bool,
     published: Option<Instant>,
+    /// A directory the run reported that differs from `row.cwd` and isn't
+    /// recorded yet: `row.cwd` is always recorded.
+    pending_cwd: Option<String>,
+    /// When the run's directory was last recorded, or recording it failed.
+    cwd_written: Option<Instant>,
 }
 
 pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
@@ -518,6 +531,8 @@ impl Actor {
             if entry.row.run == row.run {
                 return;
             }
+            // What the run it had last reported is recorded before it goes.
+            self.record_cwd(id, true);
             // A new run starts now.
             row.last_activity_ms = row.last_activity_ms.max(now_ms());
         }
@@ -554,6 +569,9 @@ impl Actor {
             entry.row.last_activity_ms = entry.row.last_activity_ms.max(now_ms());
         }
         entry.row.lifecycle = lifecycle;
+        if ended(&entry.row.lifecycle) {
+            self.record_cwd(id, true);
+        }
         self.publish_terminal(id);
     }
 
@@ -562,8 +580,19 @@ impl Actor {
             return;
         };
         let Some(id) = self.current(terminal, run) else {
+            // A run that ended or was superseded still reported it.
+            if let Some(cwd) = meta.cwd
+                && let Err(e) = crate::terminal::record_cwd(&self.setup.db, terminal, run, &cwd)
+            {
+                eprintln!("chasmd: cannot record the directory of terminal {terminal}: {e}");
+            }
             return;
         };
+        let entry = self.terminals.get_mut(&id).expect("current");
+        if let Some(cwd) = meta.cwd {
+            entry.pending_cwd = (entry.row.cwd.as_ref() != Some(&cwd)).then_some(cwd);
+        }
+        self.record_cwd(id, false);
         let entry = self.terminals.get_mut(&id).expect("current");
         let row = &mut entry.row;
         let set = |field: &mut Option<String>, value: Option<String>| {
@@ -572,7 +601,6 @@ impl Actor {
             }
         };
         set(&mut row.title, meta.title);
-        set(&mut row.cwd, meta.cwd);
         set(&mut row.foreground, meta.foreground);
         if meta.activity {
             row.last_activity_ms = row.last_activity_ms.max(now_ms());
@@ -609,15 +637,25 @@ impl Actor {
 
     /// When the next waiting terminal change is due.
     fn next_flush(&self) -> Option<Instant> {
-        self.terminals
+        let publish = self
+            .terminals
             .values()
             .filter(|e| e.dirty)
-            .filter_map(|e| e.published.map(|at| at + META_INTERVAL))
-            .min()
+            .filter_map(|e| e.published.map(|at| at + META_INTERVAL));
+        let record = self
+            .terminals
+            .values()
+            .filter(|e| e.pending_cwd.is_some())
+            .filter_map(|e| e.cwd_written.map(|at| at + META_INTERVAL));
+        publish.chain(record).min()
     }
 
     /// Publishes the terminal changes whose wait is over.
     fn flush_terminals(&mut self) {
+        let ids: Vec<TerminalId> = self.terminals.keys().copied().collect();
+        for id in ids {
+            self.record_cwd(id, false);
+        }
         let due: Vec<TerminalId> = self
             .terminals
             .iter()
@@ -627,6 +665,33 @@ impl Actor {
         for id in due {
             self.publish_terminal(id);
         }
+    }
+
+    /// Records the directory terminal `id`'s run reported last and hasn't
+    /// recorded, if [`META_INTERVAL`] passed since it last recorded one or
+    /// `now`, and puts it in the row, to be published.
+    fn record_cwd(&mut self, id: TerminalId, now: bool) {
+        let Some(entry) = self.terminals.get_mut(&id) else {
+            return;
+        };
+        let Some(cwd) = entry.pending_cwd.as_deref() else {
+            return;
+        };
+        if !now
+            && entry
+                .cwd_written
+                .is_some_and(|at| at.elapsed() < META_INTERVAL)
+        {
+            return;
+        }
+        entry.cwd_written = Some(Instant::now());
+        let (terminal, run) = (id.to_string(), entry.row.run.to_string());
+        if let Err(e) = crate::terminal::record_cwd(&self.setup.db, &terminal, &run, cwd) {
+            // Kept, to be tried again.
+            return eprintln!("chasmd: cannot record the directory of terminal {id}: {e}");
+        }
+        entry.row.cwd = entry.pending_cwd.take();
+        entry.dirty = true;
     }
 
     /// Publishes terminal `id`'s row as folded, if it changed.
@@ -840,6 +905,8 @@ impl TerminalEntry {
             row,
             dirty: false,
             published: None,
+            pending_cwd: None,
+            cwd_written: None,
         }
     }
 }
@@ -872,13 +939,14 @@ fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecycle> {
     })
 }
 
-const TERMINAL_COLUMNS: &str = "terminal_id, project_id, worktree, kind, current_run, created_at FROM terminals \
-     WHERE closed_at IS NULL";
+const TERMINAL_COLUMNS: &str = "t.terminal_id, t.project_id, t.worktree, t.kind, t.current_run, \
+     t.created_at, r.reported_cwd FROM terminals t LEFT JOIN terminal_runs r \
+     ON r.terminal_id = t.terminal_id AND r.run_id = t.current_run WHERE t.closed_at IS NULL";
 
 /// Every open terminal's row as its registry and its current run's
 /// recorded end show it.
 fn open_terminals(db: &Connection) -> rusqlite::Result<Vec<TerminalRow>> {
-    let mut stmt = db.prepare(&format!("SELECT {TERMINAL_COLUMNS} ORDER BY created_at"))?;
+    let mut stmt = db.prepare(&format!("SELECT {TERMINAL_COLUMNS} ORDER BY t.created_at"))?;
     let rows = stmt
         .query_map([], read_terminal)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -891,7 +959,7 @@ fn open_terminals(db: &Connection) -> rusqlite::Result<Vec<TerminalRow>> {
 /// Open terminal `id`'s row, as [`open_terminals`] reads it.
 fn terminal_row(db: &Connection, id: &str) -> rusqlite::Result<Option<TerminalRow>> {
     db.query_row(
-        &format!("SELECT {TERMINAL_COLUMNS} AND terminal_id = ?1"),
+        &format!("SELECT {TERMINAL_COLUMNS} AND t.terminal_id = ?1"),
         [id],
         read_terminal,
     )
@@ -901,8 +969,8 @@ fn terminal_row(db: &Connection, id: &str) -> rusqlite::Result<Option<TerminalRo
     .transpose()
 }
 
-/// A `terminals` row's terminal row, starting; `None` for a row chasmd
-/// didn't write.
+/// A `terminals` row's terminal row, starting, with the directory its
+/// current run last reported; `None` for a row chasmd didn't write.
 fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>> {
     let id: String = r.get(0)?;
     let kind: String = r.get(3)?;
@@ -925,7 +993,7 @@ fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>>
         run,
         lifecycle: TerminalLifecycle::Starting {},
         title: None,
-        cwd: None,
+        cwd: r.get(6)?,
         foreground: None,
         created_ms,
         last_activity_ms: created_ms,

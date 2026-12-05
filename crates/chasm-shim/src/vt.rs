@@ -508,8 +508,8 @@ impl Perform for SideScan {
             parts.join(";")
         };
         match params {
-            [b"7", ..] => {
-                if let Some(path) = file_url_path(&rest(1)) {
+            [b"7", url @ ..] => {
+                if let Some(path) = file_url_path(&url.join(&b';')) {
                     self.out.push(Output::Meta(Meta::Cwd(path)));
                 }
             }
@@ -570,11 +570,16 @@ impl Perform for SideScan {
     }
 }
 
-/// The path of a `file://host/path` URL, percent-decoded.
-fn file_url_path(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("file://")?;
-    let path = &rest[rest.find('/')?..];
-    let bytes = path.as_bytes();
+/// The path of a `file://host/path` URL naming a local directory,
+/// percent-decoded: its host is empty, `localhost` or this host's name.
+/// `None` for another host's path, or one that isn't UTF-8 or holds a NUL.
+fn file_url_path(url: &[u8]) -> Option<String> {
+    let rest = url.strip_prefix(b"file://")?;
+    let slash = rest.iter().position(|&b| b == b'/')?;
+    if !is_local_host(std::str::from_utf8(&rest[..slash]).ok()?) {
+        return None;
+    }
+    let bytes = &rest[slash..];
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -592,7 +597,38 @@ fn file_url_path(url: &str) -> Option<String> {
             i += 1;
         }
     }
-    Some(String::from_utf8_lossy(&decoded).into_owned())
+    if decoded.contains(&0) {
+        return None;
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// Whether a `file://` URL's `host` is this host: empty, `localhost`, or
+/// this host's name, whole or up to its first dot, ignoring case.
+fn is_local_host(host: &str) -> bool {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let Some(name) = NAME.get_or_init(host_name) else {
+        return false;
+    };
+    let short = |n: &str| n.split('.').next().unwrap_or(n).to_owned();
+    host.eq_ignore_ascii_case(name) || host.eq_ignore_ascii_case(&short(name))
+}
+
+/// This host's name, as `gethostname` reports it.
+fn host_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8(buf[..end].to_vec())
+        .ok()
+        .filter(|n| !n.is_empty())
 }
 
 #[cfg(test)]
@@ -694,7 +730,7 @@ mod tests {
         let mut core = Core::new(20, 5);
         let out = feed(
             &mut core,
-            b"\x07\x1b]52;c;aGk=\x07\x1b]0;hello\x07\x1b]7;file://host/tmp/a%20b\x07\
+            b"\x07\x1b]52;c;aGk=\x07\x1b]0;hello\x07\x1b]7;file:///tmp/a%20b\x07\
               \x1b]9;done\x07\x1b]9;4;1;50\x07\x1b]777;notify;T;B;C\x07\x1b]133;D;2\x07",
         );
         assert_eq!(
@@ -811,5 +847,25 @@ mod tests {
         let start = core.history_start();
         core.resize(10, 3);
         assert_eq!((core.history_start(), core.rev()), (start, rev + 2));
+    }
+
+    #[test]
+    fn only_a_local_file_url_is_a_directory() {
+        let host = host_name().unwrap();
+        let short = host.split('.').next().unwrap().to_uppercase();
+        for (url, want) in [
+            ("file:///a%20b/c", Some("/a b/c")),
+            ("file://localhost/a", Some("/a")),
+            (&format!("file://{host}/a"), Some("/a")),
+            (&format!("file://{short}/a"), Some("/a")),
+            ("file://elsewhere.invalid/a", None),
+            ("file:///a%00b", None),
+            ("file:///a%ff", None),
+            ("file://", None),
+            ("http:///a", None),
+        ] {
+            assert_eq!(file_url_path(url.as_bytes()).as_deref(), want, "{url}");
+        }
+        assert_eq!(file_url_path(b"file:///a\xff"), None);
     }
 }
