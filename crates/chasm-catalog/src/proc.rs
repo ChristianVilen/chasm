@@ -2,7 +2,8 @@
 
 use std::io;
 use std::os::fd::OwnedFd;
-use std::process::{Child, ExitStatus};
+use std::os::unix::process::CommandExt as _;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -18,6 +19,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// exited. A grandchild can hold the pipes open, so completion never waits
 /// for end of file.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(100);
+/// Reads made while output is ready after the child has exited, however
+/// late this thread runs, so buffered output and its end of file are seen.
+const DRAIN_MIN_READS: usize = 64;
 
 /// A running child in its own process group and its captured output.
 /// Output is read on the calling thread with poll, so a grandchild that
@@ -38,9 +42,18 @@ pub struct Run {
 }
 
 impl Run {
-    /// Takes the child's piped stdout and stderr, keeping at most
-    /// `stdout_cap` bytes of stdout.
-    pub fn new(mut child: Child, stdout_cap: usize) -> Self {
+    /// Starts `cmd` in a process group of its own with stdout and stderr
+    /// piped, keeping at most `stdout_cap` bytes of stdout.
+    pub fn spawn(cmd: &mut Command, stdout_cap: usize) -> io::Result<Self> {
+        let child = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        Ok(Self::new(child, stdout_cap))
+    }
+
+    fn new(mut child: Child, stdout_cap: usize) -> Self {
         let stdout = child.stdout.take().map(OwnedFd::from);
         let stderr = child.stderr.take().map(OwnedFd::from);
         Self {
@@ -74,7 +87,12 @@ impl Run {
             self.pump(remaining.map_or(POLL_INTERVAL, |remaining| remaining.min(POLL_INTERVAL)))?;
         };
         let drain_until = Instant::now() + DRAIN_AFTER_EXIT;
-        while Instant::now() < drain_until && self.pump(Duration::ZERO)? {}
+        let mut reads = 0;
+        while self.pump(Duration::ZERO)?
+            && (Instant::now() < drain_until || reads < DRAIN_MIN_READS)
+        {
+            reads += 1;
+        }
         self.pipes = [None, None];
         Ok(status)
     }
@@ -178,6 +196,47 @@ impl Drop for Run {
     fn drop(&mut self) {
         if !self.reaped {
             let _ = self.kill();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn timeout_kills_the_process_group_and_keeps_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let descendant = dir.path().join("descendant");
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            r#"sleep 120 & echo $! > "$0"; echo 'provisioning...' >&2; : > "$1"; exec sleep 120"#,
+        ])
+        .args([&descendant, &ready]);
+        let mut run = Run::spawn(&mut cmd, 1024).unwrap();
+        // The timeout runs out only once the group has its descendant and
+        // has written to stderr.
+        wait_until("the fixture to be ready", || ready.exists());
+
+        assert_eq!(run.wait(Duration::ZERO).unwrap(), None);
+        assert_eq!(run.log().text, "provisioning...\n");
+        let pid = std::fs::read_to_string(&descendant).unwrap();
+        let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+        // Gone once init reaps it.
+        wait_until("the descendant to die", || {
+            rustix::process::test_kill_process(pid).is_err()
+        });
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }

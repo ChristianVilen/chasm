@@ -1,8 +1,7 @@
 use std::fmt;
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -128,16 +127,11 @@ pub fn create_worktree(
     if let Some(name) = request.name {
         cmd.arg("--name").arg(name);
     }
-    cmd.arg("--")
-        .arg(request.branch)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let child = cmd.spawn().map_err(|error| CreateFailure {
+    cmd.arg("--").arg(request.branch);
+    let mut run = Run::spawn(&mut cmd, STDOUT_CAP).map_err(|error| CreateFailure {
         kind: FailureKind::Spawn(error),
         log: Log::default(),
     })?;
-    let mut run = Run::new(child, STDOUT_CAP);
     let status = run.wait(request.timeout);
     let log = run.log();
     let fail = |kind, log| Err(CreateFailure { kind, log });

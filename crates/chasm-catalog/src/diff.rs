@@ -10,9 +10,7 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::proc::Run;
@@ -218,12 +216,8 @@ fn git(
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("LC_ALL", "C")
-        .envs(env.iter().copied())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    let child = cmd.spawn().map_err(|e| e.to_string())?;
-    let mut run = Run::new(child, STDOUT_CAP);
+        .envs(env.iter().copied());
+    let mut run = Run::spawn(&mut cmd, STDOUT_CAP).map_err(|e| e.to_string())?;
     let status = run.wait(timeout).map_err(|e| e.to_string())?;
     let Some(status) = status else {
         return Err(format!("git {} timed out", args.join(" ")));
