@@ -1,6 +1,10 @@
 //! Peers from different builds must decode each other's messages when the
 //! newer one has added optional fields.
 
+#[allow(dead_code)]
+mod legacy;
+mod samples;
+
 use ciborium::Value;
 use chasm_shim_protocol::*;
 use serde::{Deserialize, Serialize};
@@ -48,6 +52,7 @@ fn older_peer_ignores_added_field() {
             frames: true,
             session_id: Some("s1".into()),
             run_id: Some("r1".into()),
+            features: Features::EMPTY,
         }
     );
 }
@@ -63,6 +68,7 @@ fn newer_peer_defaults_missing_field() {
         frames: true,
         session_id: None,
         run_id: None,
+        features: Features::EMPTY,
     };
     write_msg(&mut stream, &older).unwrap();
     let decoded: NewerRequest = read_msg(&mut stream.as_slice()).unwrap().unwrap();
@@ -134,6 +140,11 @@ fn older_peer_ignores_added_field_nested_in_frame() {
         )],
         palette: None,
         title: None,
+        history_gen: None,
+        modes: None,
+        palette_resets: Vec::new(),
+        default_colors: None,
+        links: Vec::new(),
     }));
 
     let mut value = Value::serialized(&frame).unwrap();
@@ -214,9 +225,362 @@ fn session_and_run_ids_are_optional_in_both_directions() {
         out_end: 7,
         session_id: Some("s1".into()),
         run_id: Some("r1".into()),
+        features: Features::EMPTY,
     };
     write_msg(&mut stream, &ack).unwrap();
     let OlderEvent::HelloAck { child_pid, out_end } =
         read_msg(&mut stream.as_slice()).unwrap().unwrap();
     assert_eq!((child_pid, out_end), (42, 7));
+}
+
+fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
+    let mut stream = Vec::new();
+    write_msg(&mut stream, msg).unwrap();
+    stream
+}
+
+fn decode<T: serde::de::DeserializeOwned>(stream: &[u8]) -> Result<T, Error> {
+    read_msg(&mut &*stream).map(|m| m.expect("a message"))
+}
+
+/// `msg` as the other definition of it decodes it.
+fn convert<T: Serialize, U: serde::de::DeserializeOwned>(msg: &T) -> U {
+    decode(&encode(msg)).unwrap()
+}
+
+/// A message as a legacy peer sends it decodes with every new field at its
+/// default, and encodes back to the same bytes, so defaults cost nothing on
+/// the wire.
+fn check_legacy<Old, New>(old: &Old) -> New
+where
+    Old: Serialize,
+    New: Serialize + serde::de::DeserializeOwned,
+{
+    let new: New = convert(old);
+    assert_eq!(encode(&new), encode(old));
+    new
+}
+
+/// Sends `msg` through the gate with no features negotiated and with the
+/// ones it needs. Without them nothing is written; with them, or if it
+/// needs none, a legacy peer decodes it only if it needs none.
+fn check_gate<New, Old>(msg: &New)
+where
+    New: Gated + Serialize + std::fmt::Debug,
+    Old: serde::de::DeserializeOwned + std::fmt::Debug,
+{
+    let required = msg.required_features();
+    let mut out = Vec::new();
+    let sent = write_gated(&mut out, Features::EMPTY, msg);
+    if required.is_empty() {
+        sent.unwrap();
+        decode::<Old>(&out).unwrap_or_else(|e| panic!("legacy peer can't decode {msg:?}: {e}"));
+    } else {
+        let err = sent.unwrap_err();
+        assert!(
+            matches!(err, Error::NotNegotiated(f) if f == required) && !err.is_fatal(),
+            "{msg:?}: {err}"
+        );
+        assert!(out.is_empty(), "{msg:?} was written");
+        // The other features don't let it through either.
+        let others = Features(Features::ALL.0 & !required.0);
+        assert!(write_gated(&mut out, others, msg).is_err() && out.is_empty());
+    }
+    out.clear();
+    write_gated(&mut out, required, msg).unwrap();
+    assert_eq!(out, encode(msg));
+}
+
+#[test]
+fn gate_never_sends_a_legacy_peer_what_it_cannot_read() {
+    let mut gated = Features::EMPTY;
+    for request in samples::requests() {
+        check_gate::<_, legacy::Request>(&request);
+        gated.0 |= request.required_features().0;
+    }
+    for event in samples::events() {
+        check_gate::<_, legacy::Event>(&event);
+        gated.0 |= event.required_features().0;
+    }
+    // Every feature gates at least one sample, so the sweep covers each.
+    assert_eq!(gated, Features::ALL);
+}
+
+/// Which feature each gated message needs, stated independently of
+/// `required_features`.
+#[test]
+fn each_gated_message_needs_its_own_feature() {
+    let key = |kind| InputEvent::Key {
+        key: Key::Char("a".into()),
+        mods: Mods::default(),
+        text: None,
+        kind,
+        shifted_key: None,
+        base_layout_key: None,
+    };
+    let frame = |full| {
+        let Some(Event::Frame(frame)) = samples::events()
+            .into_iter()
+            .find(|e| matches!(e, Event::Frame(_)))
+        else {
+            unreachable!()
+        };
+        Event::Frame(Box::new(Frame {
+            full,
+            palette_resets: vec![3],
+            ..*frame
+        }))
+    };
+    let requests = [
+        (Request::Input(key(KeyKind::Press)), Features::EMPTY),
+        (Request::Input(key(KeyKind::Repeat)), Features::KEY_EVENTS),
+        (Request::Input(key(KeyKind::Release)), Features::KEY_EVENTS),
+        (
+            Request::Input(InputEvent::ImeCommit { text: "x".into() }),
+            Features::IME_COMMIT,
+        ),
+    ];
+    let events = [
+        (Event::Ownership { owned: true }, Features::OWNERSHIP),
+        (frame(false), Features::PALETTE_RESETS),
+        // A full frame replaces the palette; its resets mean nothing.
+        (frame(true), Features::EMPTY),
+    ];
+    for (msg, feature) in &requests {
+        assert_eq!(msg.required_features(), *feature, "{msg:?}");
+    }
+    for (msg, feature) in &events {
+        assert_eq!(msg.required_features(), *feature, "{msg:?}");
+    }
+}
+
+#[test]
+fn legacy_messages_decode_with_new_fields_at_their_defaults() {
+    let hello: Request = check_legacy(&legacy::Request::Hello {
+        protocol: 1,
+        channel: "stable".into(),
+        epoch: 2,
+        role: legacy::Role::Controller,
+        frames: false,
+        session_id: Some("s1".into()),
+        run_id: None,
+    });
+    assert!(matches!(
+        hello,
+        Request::Hello {
+            features: Features::EMPTY,
+            frames: false,
+            ..
+        }
+    ));
+
+    let ack: Event = check_legacy(&legacy::Event::HelloAck {
+        protocol: 1,
+        kind: legacy::ShimKind::Pty,
+        build_id: "old".into(),
+        child_pid: 7,
+        pgid: 7,
+        out_start: 0,
+        out_end: 9,
+        session_id: None,
+        run_id: None,
+    });
+    assert!(matches!(
+        ack,
+        Event::HelloAck {
+            features: Features::EMPTY,
+            ..
+        }
+    ));
+
+    let resize: Request = check_legacy(&legacy::Request::Resize { cols: 80, rows: 24 });
+    assert_eq!(
+        resize,
+        Request::Resize {
+            cols: 80,
+            rows: 24,
+            cell_width: 0,
+            cell_height: 0,
+        }
+    );
+
+    let key: Request = check_legacy(&legacy::Request::Input(legacy::InputEvent::Key {
+        key: legacy::Key::Char("a".into()),
+        mods: legacy::Mods(legacy::Mods::CTRL),
+        text: Some("a".into()),
+    }));
+    assert_eq!(
+        key,
+        Request::Input(InputEvent::key(
+            Key::Char("a".into()),
+            Mods(Mods::CTRL),
+            Some("a".into())
+        ))
+    );
+
+    let rows: Vec<legacy::Row> = convert(&samples::rows());
+    let frame: Event = check_legacy(&legacy::Event::Frame(Box::new(legacy::Frame {
+        stream_gen: 1,
+        rev: 1,
+        full: true,
+        size: (4, 3),
+        cursor: legacy::Cursor {
+            col: 0,
+            row: 0,
+            shape: legacy::CursorShape::Block,
+            visible: true,
+        },
+        alt_screen: false,
+        history_len: 0,
+        rows: (0..).zip(rows.clone()).collect(),
+        palette: Some(vec![(1, legacy::Rgb { r: 1, g: 2, b: 3 })]),
+        title: None,
+        history_start: 0,
+    })));
+    let Event::Frame(frame) = frame else {
+        panic!("{frame:?}");
+    };
+    assert_eq!(
+        (
+            frame.history_gen,
+            frame.modes,
+            frame.default_colors,
+            frame.palette_resets.len(),
+            frame.links.len()
+        ),
+        (None, None, None, 0, 0)
+    );
+    let screen = Screen::from_full(&frame).unwrap();
+    assert_eq!(screen.modes, None);
+    assert_eq!(screen.history_gen, None);
+    assert_eq!(screen.default_colors, DefaultColors::default());
+    assert!(screen.links.is_empty());
+
+    let page: Event = check_legacy(&legacy::Event::Rows {
+        from_abs_line: 5,
+        evicted_before: 2,
+        rows,
+    });
+    assert!(matches!(
+        page,
+        Event::Rows {
+            history_gen: None,
+            ref links,
+            ..
+        } if links.is_empty()
+    ));
+}
+
+/// A new viewer and a shim from before negotiation, exchanging messages
+/// as each side encodes them.
+#[test]
+fn new_viewer_keeps_to_the_legacy_subset_with_an_old_shim() {
+    let offer = Features::ALL;
+    let hello = Request::Hello {
+        protocol: PROTOCOL,
+        channel: "stable".into(),
+        epoch: 0,
+        role: Role::Viewer,
+        frames: true,
+        session_id: Some("s1".into()),
+        run_id: Some("r1".into()),
+        features: offer,
+    };
+    let seen: legacy::Request = decode(&encode(&hello)).unwrap();
+    assert!(matches!(seen, legacy::Request::Hello { frames: true, .. }));
+
+    let ack: Event = convert(&legacy::Event::HelloAck {
+        protocol: 1,
+        kind: legacy::ShimKind::Pty,
+        build_id: "old".into(),
+        child_pid: 7,
+        pgid: 7,
+        out_start: 0,
+        out_end: 0,
+        session_id: Some("s1".into()),
+        run_id: Some("r1".into()),
+    });
+    let Event::HelloAck { features, .. } = ack else {
+        panic!("{ack:?}");
+    };
+    let negotiated = offer.intersection(features);
+    assert_eq!(negotiated, Features::EMPTY);
+
+    let key = |kind| InputEvent::Key {
+        key: Key::Char("a".into()),
+        mods: Mods(Mods::SHIFT),
+        text: Some("A".into()),
+        kind,
+        shifted_key: Some('A'),
+        base_layout_key: Some('a'),
+    };
+    let mut out = Vec::new();
+    for refused in [
+        key(KeyKind::Release),
+        key(KeyKind::Repeat),
+        InputEvent::ImeCommit { text: "é".into() },
+    ] {
+        let err = write_gated(&mut out, negotiated, &Request::Input(refused)).unwrap_err();
+        assert!(matches!(err, Error::NotNegotiated(_)), "{err}");
+    }
+    assert!(out.is_empty());
+    // A press, alternates and all, reaches the old shim as the press it was.
+    write_gated(&mut out, negotiated, &Request::Input(key(KeyKind::Press))).unwrap();
+    assert_eq!(
+        decode::<legacy::Request>(&out).unwrap(),
+        legacy::Request::Input(legacy::InputEvent::Key {
+            key: legacy::Key::Char("a".into()),
+            mods: legacy::Mods(legacy::Mods::SHIFT),
+            text: Some("A".into()),
+        })
+    );
+}
+
+/// An old controller's `Hello` reaches a new shim without features, and
+/// what the shim then sends it decodes on the old controller.
+#[test]
+fn old_controller_attaches_to_a_new_shim() {
+    let hello: Request = convert(&legacy::Request::Hello {
+        protocol: 1,
+        channel: "stable".into(),
+        epoch: 4,
+        role: legacy::Role::Controller,
+        frames: false,
+        session_id: Some("s1".into()),
+        run_id: Some("r1".into()),
+    });
+    let Request::Hello { features, .. } = hello else {
+        panic!("{hello:?}");
+    };
+    let negotiated = features.intersection(Features::ALL);
+    let ack = Event::HelloAck {
+        protocol: PROTOCOL,
+        kind: ShimKind::Pty,
+        build_id: "new".into(),
+        child_pid: 7,
+        pgid: 7,
+        out_start: 0,
+        out_end: 0,
+        session_id: Some("s1".into()),
+        run_id: Some("r1".into()),
+        features: negotiated,
+    };
+    let mut out = Vec::new();
+    write_gated(&mut out, negotiated, &ack).unwrap();
+    for event in [
+        Event::Ownership { owned: false },
+        Event::Meta(Meta::Title("zsh".into())),
+    ] {
+        let _ = write_gated(&mut out, negotiated, &event);
+    }
+    let mut r = out.as_slice();
+    assert!(matches!(
+        read_msg::<legacy::Event>(&mut r).unwrap(),
+        Some(legacy::Event::HelloAck { child_pid: 7, .. })
+    ));
+    assert_eq!(
+        read_msg::<legacy::Event>(&mut r).unwrap(),
+        Some(legacy::Event::Meta(legacy::Meta::Title("zsh".into())))
+    );
+    assert!(read_msg::<legacy::Event>(&mut r).unwrap().is_none());
 }

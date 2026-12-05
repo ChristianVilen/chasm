@@ -19,7 +19,8 @@ use chasm_run::session_dir::{
     SHIM_LOG, SPOOL_BROKEN, SessionLock, SpoolBroken,
 };
 use chasm_shim_protocol::{
-    Event, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, read_msg, write_msg,
+    Event, Features, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, read_msg,
+    write_msg,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -171,6 +172,7 @@ impl Session {
             frames: false,
             session_id: Some(SESSION_ID.into()),
             run_id: None,
+            features: Features::EMPTY,
         }
     }
 
@@ -539,6 +541,7 @@ fn higher_epoch_fences_and_others_are_refused_with_a_reason() {
         frames: false,
         session_id: None,
         run_id: None,
+        features: Features::EMPTY,
     };
     assert_eq!(reason(s.refused(other_channel)), Refusal::WrongChannel);
     let other_session = Request::Hello {
@@ -549,6 +552,7 @@ fn higher_epoch_fences_and_others_are_refused_with_a_reason() {
         frames: false,
         session_id: Some("another".into()),
         run_id: None,
+        features: Features::EMPTY,
     };
     assert_eq!(reason(s.refused(other_session)), Refusal::WrongSession);
     // Another run of the same session is refused before it can fence the
@@ -561,6 +565,7 @@ fn higher_epoch_fences_and_others_are_refused_with_a_reason() {
         frames: false,
         session_id: Some(SESSION_ID.into()),
         run_id: Some("another-run".into()),
+        features: Features::EMPTY,
     };
     assert_eq!(reason(s.refused(other_run)), Refusal::WrongSession);
 

@@ -41,8 +41,8 @@ use chasm_run::session_dir::{
 };
 use chasm_run::{RUNS_DIR, SESSIONS_DIR, procs};
 use chasm_shim_protocol::{
-    Event, Meta, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, read_msg,
-    write_msg,
+    Event, Features, Meta, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg,
+    read_msg, write_msg,
 };
 use serde::{Deserialize, Serialize};
 
@@ -352,6 +352,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         frames: false,
         session_id: Some(session.to_owned()),
         run_id: Some(run.to_owned()),
+        features: Features::EMPTY,
     };
     write_msg(&mut writer, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
     let (kind, build_id, child_pid, ack_run, out_end) = match read_msg::<Event>(&mut reader) {

@@ -147,6 +147,11 @@ impl ClientFrames {
                 palette: Some(snap.palette.iter().map(|(&i, &c)| (i, c)).collect()),
                 title: Some(snap.title.clone()),
                 history_start: snap.history_start,
+                history_gen: None,
+                modes: None,
+                palette_resets: Vec::new(),
+                default_colors: None,
+                links: Vec::new(),
             }
         } else {
             let sent = self.sent.as_ref().expect("checked above");
@@ -185,6 +190,11 @@ impl ClientFrames {
                 palette: (!palette.is_empty()).then_some(palette),
                 title,
                 history_start: snap.history_start,
+                history_gen: None,
+                modes: None,
+                palette_resets: Vec::new(),
+                default_colors: None,
+                links: Vec::new(),
             }
         };
         self.rev = frame.rev;
@@ -230,6 +240,8 @@ pub fn get_rows(core: &Core, from_abs_line: u64, count: u32) -> Event {
         from_abs_line: from,
         evicted_before: start,
         rows,
+        history_gen: None,
+        links: Vec::new(),
     }
 }
 
@@ -317,7 +329,7 @@ fn color(color: ansi::Color) -> Color {
 
 #[cfg(test)]
 mod tests {
-    use chasm_shim_protocol::{InputEvent, Key, Mods, Screen};
+    use chasm_shim_protocol::{InputEvent, Key, Modes, Mods, Screen};
 
     use super::*;
     use crate::encode::encode;
@@ -521,11 +533,8 @@ mod tests {
 
     /// Keys whose bytes depend on the cursor and kitty keyboard modes.
     fn probe(core: &Core) -> Vec<Vec<u8>> {
-        let key = |key, mods, text: Option<&str>| InputEvent::Key {
-            key,
-            mods: Mods(mods),
-            text: text.map(Into::into),
-        };
+        let key =
+            |key, mods, text: Option<&str>| InputEvent::key(key, Mods(mods), text.map(Into::into));
         [
             key(Key::Escape, 0, None),
             key(Key::Char("a".into()), 0, Some("a")),
@@ -692,6 +701,11 @@ mod tests {
             palette: Some((0..=255).map(|i| (i, Rgb { r: i, g: i, b: i })).collect()),
             title: Some("t".repeat(4096)),
             history_start: u64::MAX,
+            history_gen: Some(u64::MAX),
+            modes: Some(Modes(u16::MAX)),
+            palette_resets: Vec::new(),
+            default_colors: None,
+            links: Vec::new(),
         };
         let len = chasm_shim_protocol::encode_msg(&Event::Frame(Box::new(frame)))
             .unwrap()

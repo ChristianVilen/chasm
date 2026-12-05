@@ -1,6 +1,8 @@
 use compact_str::CompactString;
 use serde::{Deserialize, Serialize};
 
+use crate::Features;
+
 /// What a shim runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShimKind {
@@ -31,11 +33,12 @@ pub enum Request {
         /// `session_id` before the connection can fence a controller.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<String>,
+        /// Features the client offers. See [`Features`].
+        #[serde(default, skip_serializing_if = "Features::is_empty")]
+        features: Features,
     },
     /// Agent: stream `out.bin` from this byte offset.
-    Attach {
-        from_offset: u64,
-    },
+    Attach { from_offset: u64 },
     /// Agent: write to the child's stdin. The shim logs the write before
     /// performing it and writes each `req_id` at most once.
     Write {
@@ -48,24 +51,23 @@ pub enum Request {
     Resize {
         cols: u16,
         rows: u16,
+        /// Width of one cell in physical pixels; 0 when unknown.
+        #[serde(default, skip_serializing_if = "is_default")]
+        cell_width: u16,
+        /// Height of one cell in physical pixels; 0 when unknown.
+        #[serde(default, skip_serializing_if = "is_default")]
+        cell_height: u16,
     },
     /// PTY: scrollback rows by absolute line number.
-    GetRows {
-        from_abs_line: u64,
-        count: u32,
-    },
+    GetRows { from_abs_line: u64, count: u32 },
     /// Send a signal to the child's process group.
-    Signal {
-        sig: i32,
-    },
+    Signal { sig: i32 },
     /// The client has durably consumed output up to this offset. It may
     /// gate exit finalization and nothing else: a shim never reclaims
     /// spooled output, so `out.bin` stays whole for the run's life. A shim
     /// may ignore it and finalize the exit once output is drained and
     /// synced.
-    Ack {
-        out_offset: u64,
-    },
+    Ack { out_offset: u64 },
 }
 
 /// A connection's role. Only a controller may `Write` or `Signal`.
@@ -82,6 +84,18 @@ pub enum InputEvent {
         mods: Mods,
         /// Text the keystroke produces, if any.
         text: Option<String>,
+        /// Anything but [`KeyKind::Press`] needs [`Features::KEY_EVENTS`]:
+        /// a shim without it reads every key event as a press.
+        #[serde(default, skip_serializing_if = "is_default")]
+        kind: KeyKind,
+        /// The key with Shift on the current layout, when it differs from
+        /// `key` (kitty alternate keys).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shifted_key: Option<char>,
+        /// The key at the same physical position on the standard US
+        /// layout, when it differs from `key` (kitty alternate keys).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_layout_key: Option<char>,
     },
     /// `col` and `row` are zero-based viewport coordinates.
     Mouse {
@@ -91,14 +105,40 @@ pub enum InputEvent {
         kind: MouseKind,
         mods: Mods,
     },
+    /// Clipboard text, bracketed when the program enabled bracketed paste.
     Paste(String),
+    /// The client's terminal view gained or lost focus. With
+    /// [`Features::OWNERSHIP`], gaining it makes a viewer the owner.
     Focus(bool),
     /// Colors the shim reports in OSC 10/11/12 replies.
-    Theme {
-        fg: Rgb,
-        bg: Rgb,
-        cursor: Rgb,
-    },
+    Theme { fg: Rgb, bg: Rgb, cursor: Rgb },
+    /// Text an input method committed, typed as is and never bracketed.
+    /// Needs [`Features::IME_COMMIT`].
+    ImeCommit { text: String },
+}
+
+impl InputEvent {
+    /// A key press with no alternate keys.
+    pub fn key(key: Key, mods: Mods, text: Option<String>) -> Self {
+        InputEvent::Key {
+            key,
+            mods,
+            text,
+            kind: KeyKind::Press,
+            shifted_key: None,
+            base_layout_key: None,
+        }
+    }
+}
+
+/// What happened to a key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KeyKind {
+    #[default]
+    Press,
+    /// Auto-repeat while held.
+    Repeat,
+    Release,
 }
 
 /// A logical key, independent of keyboard layout.
@@ -182,6 +222,10 @@ pub enum Event {
         /// The run of that session this shim runs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<String>,
+        /// The features this connection uses: a subset of those the
+        /// client offered.
+        #[serde(default, skip_serializing_if = "Features::is_empty")]
+        features: Features,
     },
     /// Agent: stdout bytes at this `out.bin` offset.
     Data {
@@ -201,6 +245,15 @@ pub enum Event {
         from_abs_line: u64,
         evicted_before: u64,
         rows: Vec<Row>,
+        /// The [`Frame::history_gen`] the rows were read in. A client keeps
+        /// the rows only if its screen had this generation when it asked
+        /// and still has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history_gen: Option<u64>,
+        /// The URI of every [`Cell::link`] in `rows`. The IDs are this
+        /// page's own, not those of the frame stream.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        links: Vec<Hyperlink>,
     },
     /// Sent to clients attached now; never replayed.
     Effect(Effect),
@@ -221,6 +274,14 @@ pub enum Event {
         /// Human-readable context, such as the shim's current epoch.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         detail: String,
+    },
+    /// PTY: whether this connection now owns the terminal's size, theme and
+    /// clipboard writes (OSC 52). Needs [`Features::OWNERSHIP`]. Sent after
+    /// `HelloAck` and on every change. One viewer owns at a time: the last
+    /// to report `Focus(true)`, until it disconnects. A controller never
+    /// owns.
+    Ownership {
+        owned: bool,
     },
 }
 
@@ -246,7 +307,8 @@ pub enum Refusal {
     /// The shim couldn't record the request durably; it had no effect and
     /// may be retried.
     Unavailable,
-    /// The request doesn't apply to this kind of shim.
+    /// The request doesn't apply to this kind of shim, or needs features
+    /// the connection didn't negotiate.
     Unsupported,
     /// The request is malformed or out of range, such as a first message
     /// other than `Hello`, an `Attach` past the end of the spool, or a
@@ -277,12 +339,15 @@ pub struct Frame {
     pub cursor: Cursor,
     pub alt_screen: bool,
     /// Scrollback rows above the viewport, available through `GetRows`.
+    /// While `alt_screen` is set, the history fields and `GetRows` cover
+    /// the primary screen's scrollback, and viewport rows have no line
+    /// numbers.
     pub history_len: u64,
     /// Changed viewport rows, by zero-based row index.
     pub rows: Vec<(u16, Row)>,
     /// Palette entries the program changed from the theme: on a full frame
     /// all of them, on a delta those changed since. An entry going back to
-    /// the theme's color comes as a full frame.
+    /// the theme's color is in `palette_resets`.
     pub palette: Option<Vec<(u8, Rgb)>>,
     pub title: Option<String>,
     /// Absolute line number of the oldest scrollback row, so viewport row
@@ -290,6 +355,90 @@ pub struct Frame {
     /// it are gone.
     #[serde(default)]
     pub history_start: u64,
+    /// Changes when absolute line numbers stop naming the rows they named,
+    /// as on reflow or a cleared scrollback, so `Rows` read under another
+    /// generation are stale. `None` from a shim that doesn't track it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_gen: Option<u64>,
+    /// Input modes the program set. A full frame without them comes from a
+    /// shim that doesn't report modes; a delta without them leaves them
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<Modes>,
+    /// Palette entries going back to the theme's color since the last
+    /// frame. A delta carrying any needs [`Features::PALETTE_RESETS`];
+    /// without it, a reset comes as a full frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette_resets: Vec<u8>,
+    /// Default colors the program changed from the theme (OSC 10/11/12).
+    /// When present it replaces all three, so a color absent from it is
+    /// the theme's. A full frame without it has none; a delta without it
+    /// leaves them unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_colors: Option<DefaultColors>,
+    /// The URI of every [`Cell::link`] in `rows`. An ID names one URI for
+    /// the life of the stream (`stream_gen`). A shim may leave a cell's
+    /// link out, clearing its `link`, to keep a message within
+    /// [`MAX_FRAME_LEN`](crate::MAX_FRAME_LEN).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Hyperlink>,
+}
+
+/// Terminal modes that change what a client sends. Unknown bits are
+/// preserved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Modes(pub u16);
+
+impl Modes {
+    /// Report button presses and releases (DECSET 1000).
+    pub const MOUSE_CLICK: u16 = 1 << 0;
+    /// Also report motion with a button held (DECSET 1002).
+    pub const MOUSE_DRAG: u16 = 1 << 1;
+    /// Also report motion with no button held (DECSET 1003).
+    pub const MOUSE_MOTION: u16 = 1 << 2;
+    /// SGR mouse encoding (DECSET 1006).
+    pub const MOUSE_SGR: u16 = 1 << 3;
+    /// UTF-8 mouse encoding (DECSET 1005).
+    pub const MOUSE_UTF8: u16 = 1 << 4;
+    /// Bracketed paste (DECSET 2004).
+    pub const BRACKETED_PASTE: u16 = 1 << 5;
+    /// Focus in and out reports (DECSET 1004).
+    pub const FOCUS_REPORTING: u16 = 1 << 6;
+    /// Application cursor keys (DECCKM).
+    pub const APP_CURSOR: u16 = 1 << 7;
+    /// Application keypad (DECKPAM).
+    pub const APP_KEYPAD: u16 = 1 << 8;
+    /// Wheel scrolls as arrow keys on the alternate screen (DECSET 1007).
+    pub const ALTERNATE_SCROLL: u16 = 1 << 9;
+    /// Any mouse reporting.
+    pub const MOUSE_ANY: u16 = Self::MOUSE_CLICK | Self::MOUSE_DRAG | Self::MOUSE_MOTION;
+
+    pub const fn contains(self, bits: u16) -> bool {
+        self.0 & bits == bits
+    }
+
+    pub const fn intersects(self, bits: u16) -> bool {
+        self.0 & bits != 0
+    }
+}
+
+/// Default colors a program overrides; `None` keeps the theme's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DefaultColors {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg: Option<Rgb>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<Rgb>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Rgb>,
+}
+
+/// An OSC 8 hyperlink target, by the ID cells refer to it with.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Hyperlink {
+    pub id: u32,
+    pub uri: String,
 }
 
 /// Zero-based viewport cursor position and appearance.
@@ -333,7 +482,8 @@ pub struct Cell {
     /// Attribute bits, see the `FLAG_*` constants.
     #[serde(default, skip_serializing_if = "is_default")]
     pub flags: u16,
-    /// Hyperlink id.
+    /// Hyperlink ID, resolved by the `links` table of the message carrying
+    /// the cell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<u32>,
 }

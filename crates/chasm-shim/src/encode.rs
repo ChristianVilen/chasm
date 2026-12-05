@@ -2,7 +2,8 @@
 //! expects, according to the modes it has set: cursor key mode, bracketed
 //! paste, focus and mouse reporting, and kitty keyboard flags.
 //!
-//! Keys are always presses: the protocol carries no release or repeat, so
+//! Keys are always presses: the shim doesn't acknowledge
+//! `Features::KEY_EVENTS`, so clients send no release or repeat, and
 //! kitty's event-type and alternate-key flags add nothing.
 
 use alacritty_terminal::term::TermMode;
@@ -11,10 +12,13 @@ use chasm_shim_protocol::{Button, InputEvent, Key, Mods, MouseKind};
 const CSI: &str = "\x1b[";
 
 /// The bytes for `event`, empty when the program asked for none of it.
-/// `Theme` is not input and encodes to nothing.
+/// `Theme` is not input and encodes to nothing, nor does `ImeCommit`, which
+/// the shim refuses unless it acknowledged `Features::IME_COMMIT`.
 pub fn encode(event: &InputEvent, mode: TermMode) -> Vec<u8> {
     match event {
-        InputEvent::Key { key, mods, text } => key_bytes(key, *mods, text.as_deref(), mode),
+        InputEvent::Key {
+            key, mods, text, ..
+        } => key_bytes(key, *mods, text.as_deref(), mode),
         InputEvent::Mouse {
             col,
             row,
@@ -26,7 +30,9 @@ pub fn encode(event: &InputEvent, mode: TermMode) -> Vec<u8> {
         InputEvent::Focus(focused) if mode.contains(TermMode::FOCUS_IN_OUT) => {
             if *focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec()
         }
-        InputEvent::Focus(_) | InputEvent::Theme { .. } => Vec::new(),
+        InputEvent::Focus(_) | InputEvent::Theme { .. } | InputEvent::ImeCommit { .. } => {
+            Vec::new()
+        }
     }
 }
 
@@ -297,11 +303,7 @@ mod tests {
     use super::*;
 
     fn key(key: Key, mods: u8, text: Option<&str>, mode: TermMode) -> String {
-        let event = InputEvent::Key {
-            key,
-            mods: Mods(mods),
-            text: text.map(Into::into),
-        };
+        let event = InputEvent::key(key, Mods(mods), text.map(Into::into));
         String::from_utf8(encode(&event, mode)).unwrap()
     }
 

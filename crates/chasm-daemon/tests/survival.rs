@@ -53,7 +53,8 @@ use chasm_daemon::outbox::{self, IntentId};
 use chasm_run::procs;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent, OUT};
 use chasm_shim_protocol::{
-    Event, InputEvent, Key, Mods, PROTOCOL, Request, Role, Screen, ShimKind, read_msg, write_msg,
+    Event, Features, InputEvent, Key, Mods, PROTOCOL, Request, Role, Screen, ShimKind, read_msg,
+    write_msg,
 };
 use support::*;
 
@@ -427,6 +428,7 @@ impl Viewer {
             frames: true,
             session_id: Some(session.into()),
             run_id: Some(run.into()),
+            features: Features::EMPTY,
         };
         write_msg(&mut stream, &hello).unwrap();
         let view = Arc::new((Mutex::new(View::default()), Condvar::new()));
@@ -549,18 +551,23 @@ impl Terminals {
             Op::Key(key) => key,
             Op::Resize(cols, rows) => {
                 for view in [&mut self.subject_view, &mut self.reference_view] {
-                    view.send(&Request::Resize { cols, rows });
+                    view.send(&Request::Resize {
+                        cols,
+                        rows,
+                        cell_width: 0,
+                        cell_height: 0,
+                    });
                 }
                 self.size = (cols, rows);
                 b'r'
             }
         };
         for view in [&mut self.subject_view, &mut self.reference_view] {
-            view.send(&Request::Input(InputEvent::Key {
-                key: Key::Char((key as char).to_string()),
-                mods: Mods::default(),
-                text: None,
-            }));
+            view.send(&Request::Input(InputEvent::key(
+                Key::Char((key as char).to_string()),
+                Mods::default(),
+                None,
+            )));
         }
         self.keys += 1;
         let screen = self.settle();

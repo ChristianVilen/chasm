@@ -21,14 +21,20 @@
 //!   message from a newer one. Never use `#[serde(deny_unknown_fields)]`.
 //! - Tuple variants and tuples cannot gain fields. Put new data in a struct.
 //! - A new enum variant fails to decode on an older peer (a non-fatal
-//!   [`Error::Decode`]), so a peer sends it only when the `protocol` its
-//!   peer reported in `Hello` or `HelloAck` includes it.
+//!   [`Error::Decode`]), so it is sent only on connections that negotiated
+//!   a [`Features`] bit for it. The same goes for a new field an older peer
+//!   would decode but misread, such as a key release it would take for a
+//!   press. [`Gated::required_features`] states each message's needs, and
+//!   [`write_gated`] refuses to send what the connection didn't negotiate.
+//!   A peer acknowledges a feature only once it implements it.
 //! - The frame layout in [`framing`] never changes.
 
+mod features;
 pub mod framing;
 mod messages;
 mod screen;
 
+pub use features::{Features, Gated, write_gated};
 pub use framing::{Error, MAX_FRAME_LEN, decode_msg, encode_msg, read_msg, write_msg};
 pub use messages::*;
 pub use screen::{OutOfSync, Screen};

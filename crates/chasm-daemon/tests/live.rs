@@ -17,7 +17,7 @@ use chasm_model::{Item, ItemBody, SessionId};
 use chasm_run::procs;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, IN_LOG, INTENT, InRecord, Intent};
 use chasm_shim_protocol::{
-    Event, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, read_msg, write_msg,
+    Event, Features, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, read_msg, write_msg,
 };
 use support::live::{API_KEY, Live, SENTINEL};
 use support::{Env, TIMEOUT, accepted_counts, run_state, user_line, wait_until};
@@ -234,6 +234,7 @@ fn a_blocked_run_holds_up_only_its_own_session() {
         frames: false,
         session_id: Some(blocked.clone()),
         run_id: Some(blocked_run.clone()),
+        features: Features::EMPTY,
     };
     write_msg(&mut other, &hello).unwrap();
     let mut reader = BufReader::new(other.try_clone().unwrap());
@@ -311,6 +312,7 @@ fn unavailable_writes_are_retried_with_the_same_req_id_in_order() {
                 out_end: 0,
                 session_id: Some("s1".into()),
                 run_id: Some(run),
+                features: Features::EMPTY,
             };
             write_msg(&mut conn, &ack).unwrap();
             let attach: Request = read_msg(&mut reader).unwrap().unwrap();

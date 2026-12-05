@@ -2073,6 +2073,7 @@ dependencies = [
  "chasm-run",
  "chasm-shim-protocol",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
 ]

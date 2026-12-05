@@ -19,7 +19,9 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chasm_core::channel::{Channel, ChannelPaths};
-use chasm_shim_protocol::{Event, PROTOCOL, Refusal, Request, Role, ShimKind, read_msg, write_msg};
+use chasm_shim_protocol::{
+    Event, Features, Gated, PROTOCOL, Refusal, Request, Role, ShimKind, read_msg, write_msg,
+};
 
 use chasm_run::procs;
 use chasm_run::session_dir::{
@@ -432,6 +434,9 @@ pub(crate) struct Hello {
     pub epoch: u64,
     pub role: Role,
     pub frames: bool,
+    /// The features the connection uses: those the client offered that
+    /// the shim supports.
+    pub features: Features,
 }
 
 /// Checks a connection's first message against the run: protocol, channel
@@ -450,6 +455,7 @@ fn check_hello(
         frames,
         session_id,
         run_id,
+        features,
     })) = first
     else {
         return Err(refused(Refusal::BadRequest, None, "expected Hello"));
@@ -491,6 +497,7 @@ fn check_hello(
         epoch,
         role,
         frames,
+        features,
     })
 }
 
@@ -547,6 +554,9 @@ pub(crate) fn fenced(epoch: u64) -> Event {
 
 /// One shim mode's side of its connections.
 pub(crate) trait Service: Send + Sync + 'static {
+    /// The features this shim supports for a connection with `hello`; it
+    /// acknowledges those of them the client offered.
+    fn features(&self, hello: &Hello) -> Features;
     fn intent(&self) -> &Intent;
     /// Registers a connection whose `Hello` passed [`check_hello`] and
     /// queues its `HelloAck`, or refuses it.
@@ -585,9 +595,11 @@ fn serve<S: Service>(service: Arc<S>, stream: UnixStream) {
     let mut reader = BufReader::new(stream);
     let first = read_msg(&mut reader);
     let _ = reader.get_ref().set_read_timeout(None);
-    let admitted = check_hello(service.intent(), first)
-        .and_then(|hello| Ok((service.admit(hello)?, hello.role)));
-    let (id, role) = match admitted {
+    let admitted = check_hello(service.intent(), first).and_then(|mut hello| {
+        hello.features = hello.features.intersection(service.features(&hello));
+        Ok((service.admit(hello)?, hello.role, hello.features))
+    });
+    let (id, role, features) = match admitted {
         Ok(admitted) => admitted,
         Err(refusal) => {
             let mut stream = write_half;
@@ -611,8 +623,12 @@ fn serve<S: Service>(service: Arc<S>, stream: UnixStream) {
             }
             Err(_) => break,
         };
+        let required = request.required_features();
         if let Request::Hello { .. } = request {
             service.reply(id, refused(Refusal::BadRequest, None, "already said Hello"));
+        } else if !features.contains(required) {
+            let detail = format!("needs features {:#x}, not negotiated", required.0);
+            service.reply(id, refused(Refusal::Unsupported, None, detail));
         } else {
             service.handle(id, role, request);
         }

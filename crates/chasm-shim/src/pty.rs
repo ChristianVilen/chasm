@@ -35,7 +35,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_shim_protocol::{
-    Effect, Event, InputEvent, Meta, PROTOCOL, Refusal, Request, Role, ShimKind, write_msg,
+    Effect, Event, Features, Gated, InputEvent, Meta, PROTOCOL, Refusal, Request, Role, ShimKind,
+    write_gated,
 };
 
 use crate::common::{
@@ -252,6 +253,9 @@ struct State {
 
 struct Conn {
     events: VecDeque<Event>,
+    /// What the connection negotiated; nothing needing more is queued or
+    /// sent.
+    features: Features,
     /// The client takes frames.
     frames: bool,
     /// Send a full frame next.
@@ -272,6 +276,9 @@ fn queue(st: &mut State, id: u64, event: Event) {
     if let Some(conn) = st.conns.get_mut(&id)
         && !conn.closing
     {
+        if !conn.features.contains(event.required_features()) {
+            return;
+        }
         if let Some(kind) = latest_only(&event)
             && let Some(waiting) = conn
                 .events
@@ -286,6 +293,21 @@ fn queue(st: &mut State, id: u64, event: Event) {
         } else {
             conn.events.push_back(event);
         }
+    }
+}
+
+/// Writes `event` to connection `id`, which negotiated `features`. An event
+/// needing more is a shim bug: it is logged, and the connection closes
+/// rather than skip the event.
+fn send(stream: &mut UnixStream, id: u64, features: Features, event: &Event) -> bool {
+    match write_gated(stream, features, event) {
+        Ok(()) => true,
+        Err(e @ chasm_shim_protocol::Error::NotNegotiated(_)) => {
+            log!("connection {id}: {e}; closing it");
+            debug_assert!(false, "connection {id}: {e}");
+            false
+        }
+        Err(_) => false,
     }
 }
 
@@ -478,6 +500,9 @@ impl Shim {
             Close,
         }
         let _ = stream.set_write_timeout(Some(SOCKET_WRITE_TIMEOUT));
+        let Some(features) = self.state().conns.get(&id).map(|c| c.features) else {
+            return;
+        };
         let mut frames = ClientFrames::default();
         loop {
             let next = {
@@ -520,7 +545,7 @@ impl Shim {
             };
             let sent = match next {
                 Next::Close => break,
-                Next::Event(event) => write_msg(&mut stream, &event).is_ok(),
+                Next::Event(event) => send(&mut stream, id, features, &event),
                 Next::Frame { resync } => {
                     if resync {
                         frames.resync();
@@ -529,8 +554,8 @@ impl Shim {
                     let next_gen = || self.next_gen.fetch_add(1, Ordering::Relaxed) + 1;
                     match frames.frame(&snap, next_gen) {
                         Some(frame) => {
-                            let sent =
-                                write_msg(&mut stream, &Event::Frame(Box::new(frame))).is_ok();
+                            let frame = Event::Frame(Box::new(frame));
+                            let sent = send(&mut stream, id, features, &frame);
                             if let Some(conn) = self.state().conns.get_mut(&id) {
                                 conn.last_frame = Some(Instant::now());
                             }
@@ -540,7 +565,7 @@ impl Shim {
                     }
                 }
                 Next::Exited(event) => {
-                    let sent = write_msg(&mut stream, &event).is_ok();
+                    let sent = send(&mut stream, id, features, &event);
                     if sent && let Some(conn) = self.state().conns.get_mut(&id) {
                         conn.exit_sent = true;
                     }
@@ -661,6 +686,10 @@ impl State {
 }
 
 impl Service for Shim {
+    fn features(&self, _: &Hello) -> Features {
+        Features::EMPTY
+    }
+
     fn intent(&self) -> &Intent {
         &self.intent
     }
@@ -688,12 +717,14 @@ impl Service for Shim {
             out_end: st.out_end,
             session_id: Some(self.intent.session_id.clone()),
             run_id: Some(self.intent.run_id.clone()),
+            features: hello.features,
         }]);
         events.extend(st.current_meta());
         st.conns.insert(
             id,
             Conn {
                 events,
+                features: hello.features,
                 frames: hello.frames,
                 resync: true,
                 seen_rev: None,
@@ -719,7 +750,7 @@ impl Service for Shim {
                 self.changed.notify_all();
             }
             Request::Input(event) => self.input(id, event),
-            Request::Resize { cols, rows } => self.resize(id, cols, rows),
+            Request::Resize { cols, rows, .. } => self.resize(id, cols, rows),
             Request::GetRows {
                 from_abs_line,
                 count,

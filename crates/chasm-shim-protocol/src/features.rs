@@ -1,0 +1,195 @@
+//! Per-connection feature negotiation and the send gate that enforces it.
+
+use std::io::Write;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Button, CursorShape, Effect, Error, Event, InputEvent, Key, KeyKind, Meta, MouseKind, Refusal,
+    Request, Role, ShimKind, WriteState, write_msg,
+};
+
+/// Optional protocol features, as a bit set. A client offers features in
+/// `Hello`; the shim answers in `HelloAck` with the subset it uses on that
+/// connection, which both sides then hold to. A peer that predates a
+/// feature neither offers nor acknowledges it, so the connection runs
+/// without it. Unknown bits are preserved and never acknowledged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Features(pub u64);
+
+impl Features {
+    pub const EMPTY: Self = Self(0);
+    /// `InputEvent::Key` with a `kind` other than `Press`.
+    pub const KEY_EVENTS: Self = Self(1 << 0);
+    /// `InputEvent::ImeCommit`.
+    pub const IME_COMMIT: Self = Self(1 << 1);
+    /// `Event::Ownership`, and ownership of size, theme and clipboard
+    /// writes by one viewer at a time.
+    pub const OWNERSHIP: Self = Self(1 << 2);
+    /// `Frame::palette_resets` on a delta.
+    pub const PALETTE_RESETS: Self = Self(1 << 3);
+    /// Every feature this build defines.
+    pub const ALL: Self =
+        Self(Self::KEY_EVENTS.0 | Self::IME_COMMIT.0 | Self::OWNERSHIP.0 | Self::PALETTE_RESETS.0);
+
+    pub const fn is_empty(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The features both sets have: what a shim acknowledges given an
+    /// offer and what it supports, and what a client uses given its offer
+    /// and the acknowledgement.
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
+/// A message whose sending may depend on negotiated features.
+pub trait Gated {
+    /// The features a connection must have negotiated to carry this
+    /// message. Matches are exhaustive, nested enums included, so that a
+    /// new variant has to state what it needs. The enums inside frame and
+    /// page rows (`Width`, `Color`, `NamedColor`) are not matched per cell;
+    /// a variant added to them needs a feature checked on `Frame` and
+    /// `Rows` here.
+    fn required_features(&self) -> Features;
+}
+
+impl Gated for Request {
+    fn required_features(&self) -> Features {
+        match self {
+            Request::Input(input) => input.required_features(),
+            Request::Hello { role, .. } => match role {
+                Role::Controller | Role::Viewer => Features::EMPTY,
+            },
+            Request::Attach { .. }
+            | Request::Write { .. }
+            | Request::Resize { .. }
+            | Request::GetRows { .. }
+            | Request::Signal { .. }
+            | Request::Ack { .. } => Features::EMPTY,
+        }
+    }
+}
+
+impl Gated for InputEvent {
+    fn required_features(&self) -> Features {
+        match self {
+            InputEvent::Key { key, kind, .. } => {
+                match key {
+                    Key::Char(_)
+                    | Key::Enter
+                    | Key::Tab
+                    | Key::Backspace
+                    | Key::Escape
+                    | Key::Insert
+                    | Key::Delete
+                    | Key::Home
+                    | Key::End
+                    | Key::PageUp
+                    | Key::PageDown
+                    | Key::Up
+                    | Key::Down
+                    | Key::Left
+                    | Key::Right
+                    | Key::F(_) => {}
+                }
+                match kind {
+                    KeyKind::Press => Features::EMPTY,
+                    KeyKind::Repeat | KeyKind::Release => Features::KEY_EVENTS,
+                }
+            }
+            InputEvent::ImeCommit { .. } => Features::IME_COMMIT,
+            InputEvent::Mouse { button, kind, .. } => {
+                match button {
+                    Button::None
+                    | Button::Left
+                    | Button::Middle
+                    | Button::Right
+                    | Button::WheelUp
+                    | Button::WheelDown
+                    | Button::WheelLeft
+                    | Button::WheelRight => {}
+                }
+                match kind {
+                    MouseKind::Press | MouseKind::Release | MouseKind::Motion => Features::EMPTY,
+                }
+            }
+            InputEvent::Paste(_) | InputEvent::Focus(_) | InputEvent::Theme { .. } => {
+                Features::EMPTY
+            }
+        }
+    }
+}
+
+impl Gated for Event {
+    fn required_features(&self) -> Features {
+        match self {
+            Event::Frame(frame) => {
+                match frame.cursor.shape {
+                    CursorShape::Block
+                    | CursorShape::Underline
+                    | CursorShape::Beam
+                    | CursorShape::HollowBlock => {}
+                }
+                if !frame.full && !frame.palette_resets.is_empty() {
+                    Features::PALETTE_RESETS
+                } else {
+                    Features::EMPTY
+                }
+            }
+            Event::Ownership { .. } => Features::OWNERSHIP,
+            Event::Effect(effect) => match effect {
+                Effect::Bell | Effect::Clipboard(_) | Effect::Notify { .. } => Features::EMPTY,
+            },
+            Event::Meta(meta) => match meta {
+                Meta::Title(_)
+                | Meta::Cwd(_)
+                | Meta::Fg { .. }
+                | Meta::Activity { .. }
+                | Meta::Bell { .. }
+                | Meta::CommandFinished { .. } => Features::EMPTY,
+            },
+            Event::Refused { reason, .. } => match reason {
+                Refusal::UnsupportedProtocol
+                | Refusal::WrongChannel
+                | Refusal::WrongSession
+                | Refusal::StaleEpoch
+                | Refusal::Fenced
+                | Refusal::NotController
+                | Refusal::ChildExited
+                | Refusal::Unavailable
+                | Refusal::Unsupported
+                | Refusal::BadRequest => Features::EMPTY,
+            },
+            Event::HelloAck { kind, .. } => match kind {
+                ShimKind::Agent | ShimKind::Pty => Features::EMPTY,
+            },
+            Event::WriteAck { state, .. } => match state {
+                WriteState::Accepted | WriteState::Written | WriteState::Failed => Features::EMPTY,
+            },
+            Event::Data { .. } | Event::Rows { .. } | Event::Exited { .. } => Features::EMPTY,
+        }
+    }
+}
+
+/// [`write_msg`] for a connection that negotiated `features`. A message
+/// needing more is refused with [`Error::NotNegotiated`] and nothing is
+/// written. Before the handshake completes, pass [`Features::EMPTY`].
+pub fn write_gated<T: Gated + Serialize>(
+    w: &mut impl Write,
+    features: Features,
+    msg: &T,
+) -> Result<(), Error> {
+    let required = msg.required_features();
+    if !features.contains(required) {
+        return Err(Error::NotNegotiated(required));
+    }
+    write_msg(w, msg)
+}

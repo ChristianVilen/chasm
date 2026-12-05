@@ -1,8 +1,8 @@
 //! A client's copy of a PTY shim's terminal, built from [`Frame`]s.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Cursor, Frame, Rgb, Row};
+use crate::{Cursor, DefaultColors, Frame, Modes, Rgb, Row};
 
 /// The terminal as the frames received so far describe it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,12 +13,19 @@ pub struct Screen {
     pub size: (u16, u16),
     pub cursor: Cursor,
     pub alt_screen: bool,
+    /// `None` when the shim doesn't report modes.
+    pub modes: Option<Modes>,
     pub history_len: u64,
     pub history_start: u64,
+    /// `None` when the shim doesn't track history generations.
+    pub history_gen: Option<u64>,
     /// One entry per viewport row.
     pub rows: Vec<Row>,
     /// Palette entries the program changed from the theme.
     pub palette: BTreeMap<u8, Rgb>,
+    pub default_colors: DefaultColors,
+    /// URIs of the hyperlinks viewport cells refer to.
+    pub links: BTreeMap<u32, String>,
     pub title: String,
 }
 
@@ -51,10 +58,14 @@ impl Screen {
             size: frame.size,
             cursor: frame.cursor,
             alt_screen: frame.alt_screen,
+            modes: frame.modes,
             history_len: frame.history_len,
             history_start: frame.history_start,
+            history_gen: frame.history_gen,
             rows,
             palette: frame.palette.iter().flatten().copied().collect(),
+            default_colors: frame.default_colors.unwrap_or_default(),
+            links: frame.links.iter().map(|l| (l.id, l.uri.clone())).collect(),
             title: frame.title.clone().unwrap_or_default(),
         })
     }
@@ -81,10 +92,39 @@ impl Screen {
         self.alt_screen = frame.alt_screen;
         self.history_len = frame.history_len;
         self.history_start = frame.history_start;
+        if frame.modes.is_some() {
+            self.modes = frame.modes;
+        }
+        if frame.history_gen.is_some() {
+            self.history_gen = frame.history_gen;
+        }
+        if let Some(colors) = frame.default_colors {
+            self.default_colors = colors;
+        }
+        let mut dropped_link = false;
         for (i, row) in &frame.rows {
-            self.rows[usize::from(*i)] = row.clone();
+            let slot = &mut self.rows[usize::from(*i)];
+            dropped_link = dropped_link || slot.cells.iter().any(|c| c.link.is_some());
+            *slot = row.clone();
+        }
+        for index in &frame.palette_resets {
+            self.palette.remove(index);
         }
         self.palette.extend(frame.palette.iter().flatten().copied());
+        self.links
+            .extend(frame.links.iter().map(|l| (l.id, l.uri.clone())));
+        // Forget links no viewport cell refers to any more, as a full
+        // frame of the same state wouldn't carry them. Only a replaced row
+        // can have held a link's last reference.
+        if dropped_link {
+            let used: BTreeSet<u32> = self
+                .rows
+                .iter()
+                .flat_map(|r| &r.cells)
+                .filter_map(|c| c.link)
+                .collect();
+            self.links.retain(|id, _| used.contains(id));
+        }
         if let Some(title) = &frame.title {
             self.title.clone_from(title);
         }
@@ -103,5 +143,173 @@ impl Screen {
     /// The text of every viewport row.
     pub fn text(&self) -> Vec<String> {
         (0..self.rows.len()).map(|i| self.row_text(i)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cell, CursorShape, Hyperlink, Width};
+
+    fn rgb(v: u8) -> Rgb {
+        Rgb { r: v, g: v, b: v }
+    }
+
+    fn row(text: &str, link: Option<u32>) -> Row {
+        Row {
+            wrapped: false,
+            cells: text
+                .chars()
+                .map(|c| Cell {
+                    text: c.to_string().into(),
+                    width: Width::Single,
+                    fg: crate::Color::fg(),
+                    bg: crate::Color::bg(),
+                    underline: None,
+                    flags: 0,
+                    link,
+                })
+                .collect(),
+        }
+    }
+
+    fn link(id: u32) -> Hyperlink {
+        Hyperlink {
+            id,
+            uri: format!("https://example.com/{id}"),
+        }
+    }
+
+    fn full(rows: Vec<Row>) -> Frame {
+        Frame {
+            stream_gen: 1,
+            rev: 1,
+            full: true,
+            size: (2, rows.len() as u16),
+            cursor: Cursor {
+                col: 0,
+                row: 0,
+                shape: CursorShape::Block,
+                visible: true,
+            },
+            alt_screen: false,
+            history_len: 0,
+            rows: (0..).zip(rows).collect(),
+            palette: None,
+            title: None,
+            history_start: 0,
+            history_gen: Some(1),
+            modes: None,
+            palette_resets: Vec::new(),
+            default_colors: None,
+            links: Vec::new(),
+        }
+    }
+
+    fn delta(prev: &Frame) -> Frame {
+        Frame {
+            full: false,
+            rev: prev.rev + 1,
+            rows: Vec::new(),
+            palette: None,
+            title: None,
+            history_gen: None,
+            modes: None,
+            palette_resets: Vec::new(),
+            default_colors: None,
+            links: Vec::new(),
+            ..prev.clone()
+        }
+    }
+
+    /// Applying deltas reaches the state a full frame of the end result
+    /// describes: modes, colors, links and history generation included.
+    #[test]
+    fn deltas_converge_with_a_fresh_full_frame() {
+        let mut first = full(vec![
+            row("ab", Some(1)),
+            row("cd", Some(1)),
+            row("ef", Some(2)),
+        ]);
+        first.modes = Some(Modes(Modes::MOUSE_CLICK | Modes::BRACKETED_PASTE));
+        first.palette = Some(vec![(1, rgb(1)), (2, rgb(2))]);
+        first.default_colors = Some(DefaultColors {
+            fg: Some(rgb(9)),
+            bg: Some(rgb(8)),
+            cursor: None,
+        });
+        first.links = vec![link(1), link(2)];
+        let mut screen = Screen::from_full(&first).unwrap();
+
+        // State only: modes off, a palette entry and a default color reset,
+        // a new history generation.
+        let mut d1 = delta(&first);
+        d1.modes = Some(Modes::default());
+        d1.palette_resets = vec![1];
+        d1.default_colors = Some(DefaultColors {
+            fg: Some(rgb(9)),
+            ..DefaultColors::default()
+        });
+        d1.history_gen = Some(2);
+        screen.apply(&d1).unwrap();
+
+        // Row 0 loses link 1, which row 1 still uses; row 2 drops link 2
+        // for a new link 3.
+        let mut d2 = delta(&d1);
+        d2.rows = vec![(0, row("xy", None)), (2, row("zz", Some(3)))];
+        d2.links = vec![link(3)];
+        screen.apply(&d2).unwrap();
+
+        let mut fresh = full(vec![
+            row("xy", None),
+            row("cd", Some(1)),
+            row("zz", Some(3)),
+        ]);
+        fresh.stream_gen = first.stream_gen;
+        fresh.rev = d2.rev;
+        fresh.modes = Some(Modes::default());
+        fresh.palette = Some(vec![(2, rgb(2))]);
+        fresh.default_colors = Some(DefaultColors {
+            fg: Some(rgb(9)),
+            ..DefaultColors::default()
+        });
+        fresh.history_gen = Some(2);
+        fresh.links = vec![link(1), link(3)];
+        assert_eq!(screen, Screen::from_full(&fresh).unwrap());
+    }
+
+    #[test]
+    fn delta_without_state_fields_keeps_them() {
+        let mut first = full(vec![row("ab", None)]);
+        first.modes = Some(Modes(Modes::FOCUS_REPORTING));
+        first.default_colors = Some(DefaultColors {
+            bg: Some(rgb(3)),
+            ..DefaultColors::default()
+        });
+        let mut screen = Screen::from_full(&first).unwrap();
+        let before = screen.clone();
+        let d = delta(&first);
+        screen.apply(&d).unwrap();
+        assert_eq!(
+            screen,
+            Screen {
+                rev: d.rev,
+                ..before
+            }
+        );
+    }
+
+    #[test]
+    fn rejected_delta_changes_nothing() {
+        let first = full(vec![row("ab", None)]);
+        let mut screen = Screen::from_full(&first).unwrap();
+        let before = screen.clone();
+        let mut d = delta(&first);
+        d.rev += 1;
+        d.modes = Some(Modes(Modes::APP_CURSOR));
+        d.palette_resets = vec![0];
+        d.links = vec![link(5)];
+        assert_eq!(screen.apply(&d), Err(OutOfSync));
+        assert_eq!(screen, before);
     }
 }

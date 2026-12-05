@@ -44,6 +44,9 @@ pub enum Error {
     Encode(String),
     /// The frame is intact but its payload is not a message this peer knows.
     Decode(String),
+    /// The message needs features the connection didn't negotiate. Nothing
+    /// was written.
+    NotNegotiated(crate::Features),
 }
 
 impl Error {
@@ -52,7 +55,7 @@ impl Error {
     pub fn is_fatal(&self) -> bool {
         !matches!(
             self,
-            Error::BadPayloadLen(_) | Error::Encode(_) | Error::Decode(_)
+            Error::BadPayloadLen(_) | Error::Encode(_) | Error::Decode(_) | Error::NotNegotiated(_)
         )
     }
 }
@@ -70,6 +73,9 @@ impl fmt::Display for Error {
             ),
             Error::Encode(e) => write!(f, "cannot encode message: {e}"),
             Error::Decode(e) => write!(f, "cannot decode message: {e}"),
+            Error::NotNegotiated(features) => {
+                write!(f, "message needs unnegotiated features {:#x}", features.0)
+            }
         }
     }
 }

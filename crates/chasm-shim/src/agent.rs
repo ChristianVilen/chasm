@@ -42,7 +42,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_shim_protocol::{
-    Event, MAX_WRITE, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg, write_msg,
+    Event, Features, MAX_WRITE, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg,
+    write_msg,
 };
 
 use crate::common::{
@@ -841,6 +842,10 @@ impl Shim {
 }
 
 impl Service for Shim {
+    fn features(&self, _: &Hello) -> Features {
+        Features::EMPTY
+    }
+
     fn intent(&self) -> &Intent {
         &self.intent
     }
@@ -870,6 +875,7 @@ impl Service for Shim {
             out_end: st.out_end,
             session_id: Some(self.intent.session_id.clone()),
             run_id: Some(self.intent.run_id.clone()),
+            features: hello.features,
         };
         st.conns.insert(
             id,

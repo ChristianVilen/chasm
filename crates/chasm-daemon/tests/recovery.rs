@@ -22,7 +22,7 @@ use chasm_run::procs;
 use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, InRecord,
 };
-use chasm_shim_protocol::{Event, Request, WriteState, encode_msg, read_msg, write_msg};
+use chasm_shim_protocol::{Event, Features, Request, WriteState, encode_msg, read_msg, write_msg};
 use support::*;
 
 fn write(conn: &mut (UnixStream, BufReader<UnixStream>), row: &outbox::Row) {
@@ -769,6 +769,7 @@ fn delayed_shim_keeps_its_session_closed_until_attached() {
         out_end: 0,
         session_id: Some("s1".into()),
         run_id: Some(run.clone()),
+        features: Features::EMPTY,
     };
     write_msg(&mut conn, &ack).unwrap();
     wait_until("the session to open", || {

@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, ExitInfo, INTENT, Intent, SHIM_LOG};
 use chasm_shim_protocol::{
-    Effect, Event, InputEvent, Key, Meta, Mods, PROTOCOL, Request, Rgb, Role, Screen, ShimKind,
-    read_msg, write_msg,
+    Effect, Event, Features, InputEvent, Key, KeyKind, Meta, Mods, PROTOCOL, Refusal, Request, Rgb,
+    Role, Screen, ShimKind, read_msg, write_msg,
 };
+use serde::{Deserialize, Serialize};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const SESSION_ID: &str = "01JF0TESTPTYSESSION00000A";
@@ -167,6 +168,7 @@ fn hello(channel: &str, role: Role, frames: bool) -> Request {
         frames,
         session_id: Some(SESSION_ID.into()),
         run_id: None,
+        features: Features::ALL,
     }
 }
 
@@ -177,6 +179,8 @@ struct Client {
     /// Every event other than frames, in order.
     events: Vec<Event>,
     frames: usize,
+    /// What the shim acknowledged.
+    features: Features,
 }
 
 impl Client {
@@ -189,19 +193,19 @@ impl Client {
             screen: None,
             events: Vec::new(),
             frames: 0,
+            features: Features::EMPTY,
         };
         client.send(hello);
         let ack = client.next().expect("HelloAck");
-        assert!(
-            matches!(
-                ack,
-                Event::HelloAck {
-                    kind: ShimKind::Pty,
-                    ..
-                }
-            ),
-            "{ack:?}"
-        );
+        let Event::HelloAck {
+            kind: ShimKind::Pty,
+            features,
+            ..
+        } = ack
+        else {
+            panic!("{ack:?}");
+        };
+        client.features = features;
         client
     }
 
@@ -210,11 +214,7 @@ impl Client {
     }
 
     fn key(&mut self, key: Key) {
-        self.send(&Request::Input(InputEvent::Key {
-            key,
-            mods: Mods::default(),
-            text: None,
-        }));
+        self.send(&Request::Input(InputEvent::key(key, Mods::default(), None)));
     }
 
     fn type_line(&mut self, line: &str) {
@@ -312,6 +312,8 @@ fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
     viewer.send(&Request::Resize {
         cols: 100,
         rows: 30,
+        cell_width: 0,
+        cell_height: 0,
     });
     viewer.type_line("stty size");
     viewer.until_row("the new size", |r| r == "30 100");
@@ -331,6 +333,7 @@ fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
                 from_abs_line,
                 evicted_before,
                 rows,
+                ..
             } => break (from_abs_line, evicted_before, rows),
             _ => continue,
         }
@@ -516,4 +519,81 @@ fn vt_script() {
     out.flush().unwrap();
     key();
     std::process::exit(0);
+}
+
+/// `Hello` and `HelloAck` as a client from before feature negotiation
+/// encodes and decodes them.
+#[derive(Serialize)]
+enum LegacyRequest {
+    Hello {
+        protocol: u16,
+        channel: String,
+        epoch: u64,
+        role: Role,
+        frames: bool,
+        session_id: Option<String>,
+        run_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+enum LegacyEvent {
+    HelloAck { kind: ShimKind, child_pid: i32 },
+}
+
+#[test]
+fn shim_negotiates_only_features_it_implements() {
+    let session = Session::shell();
+
+    // A controller from before negotiation attaches as before.
+    let mut stream = UnixStream::connect(&session.socket).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let legacy = LegacyRequest::Hello {
+        protocol: PROTOCOL,
+        channel: session.channel.clone(),
+        epoch: 1,
+        role: Role::Controller,
+        frames: false,
+        session_id: Some(SESSION_ID.into()),
+        run_id: None,
+    };
+    write_msg(&mut stream, &legacy).unwrap();
+    let ack: LegacyEvent = read_msg(&mut BufReader::new(&stream)).unwrap().unwrap();
+    let LegacyEvent::HelloAck { kind, child_pid } = ack;
+    assert_eq!((kind, child_pid), (ShimKind::Pty, session.child().pid));
+
+    // A viewer offering every feature gets none this shim lacks, and input
+    // needing one is refused without reaching the shell.
+    let mut viewer = session.connect(Role::Viewer, true);
+    assert_eq!(viewer.features, Features::EMPTY);
+    viewer.until_row("the prompt", |r| r.starts_with("chasm$"));
+    viewer.send(&Request::Input(InputEvent::ImeCommit {
+        text: "echo ime".into(),
+    }));
+    viewer.send(&Request::Input(InputEvent::Key {
+        key: Key::Char("x".into()),
+        mods: Mods::default(),
+        text: Some("x".into()),
+        kind: KeyKind::Release,
+        shifted_key: None,
+        base_layout_key: None,
+    }));
+    for _ in 0..2 {
+        let refusal = loop {
+            match viewer.next().expect("Refused") {
+                Event::Refused { reason, .. } => break reason,
+                _ => continue,
+            }
+        };
+        assert_eq!(refusal, Refusal::Unsupported);
+    }
+    viewer.type_line("echo after-$((1+1))");
+    viewer.until_row("the echo", |r| r == "after-2");
+    let typed = viewer.screen.as_ref().unwrap().text();
+    assert!(
+        typed
+            .iter()
+            .all(|r| !r.contains("xecho") && !r.contains("ime")),
+        "refused input reached the shell: {typed:#?}"
+    );
 }

@@ -23,7 +23,7 @@ use chasm_daemon::db;
 use chasm_daemon::outbox::{self, IntentId};
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent};
 use chasm_run::{procs, run_dir};
-use chasm_shim_protocol::{Event, PROTOCOL, Request, Role, ShimKind, read_msg, write_msg};
+use chasm_shim_protocol::{Event, Features, PROTOCOL, Request, Role, ShimKind, read_msg, write_msg};
 use rusqlite::Connection;
 
 pub mod app;
@@ -69,6 +69,7 @@ pub fn serving(socket: &Path, channel: &str, session: &str, run: &str) -> bool {
         frames: false,
         session_id: Some(session.into()),
         run_id: Some(run.into()),
+        features: Features::EMPTY,
     };
     write_msg(&mut stream, &hello).is_ok()
         && matches!(
@@ -361,6 +362,7 @@ impl Shim {
             frames: false,
             session_id: Some(self.session.clone()),
             run_id: Some(self.run.clone()),
+            features: Features::EMPTY,
         };
         write_msg(&mut stream, &hello).unwrap();
         let mut conn = (stream, reader);
