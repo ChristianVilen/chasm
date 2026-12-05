@@ -1,0 +1,35 @@
+# Vendored code
+
+This is the published `alacritty_terminal` crate with one patch. The
+workspace uses it in place of the crates.io release through
+`[patch.crates-io]` in the root `Cargo.toml`, and `chasm-shim` requires
+exactly `=0.26.0`, so a newer release can't bypass the patch. Upstream fixes
+have to be ported by hand.
+
+## Source
+
+- Repository: alacritty (`https://github.com/alacritty/alacritty`),
+  Apache-2.0 license
+- Crate: `alacritty_terminal` 0.26.0 from crates.io, published from commit
+  `94e7c8874e526b1e67b349d9ba30ddf81669119e` (path `alacritty_terminal`)
+
+## Files
+
+`src/`, `Cargo.toml`, `LICENSE-APACHE` and `README.md` are the published
+crate's. Not copied: `tests/` (the ref tests and their fixtures),
+`CHANGELOG.md`, `Cargo.toml.orig` and the published `Cargo.lock`; the
+workspace's `Cargo.lock` pins the dependencies.
+
+## Local changes
+
+- `src/term/mod.rs`: `Term::primary_grid` and `Term::primary_grid_mut`
+  return the primary screen's grid whichever screen is active. `Term` keeps
+  the inactive grid private, so without them nothing outside it can read
+  primary scrollback while the alternate screen is up; the PTY shim serves
+  history pages from it.
+- `Cargo.toml` drops the `ref` test target, whose fixtures aren't copied,
+  and adds a `cargo-machete` ignore for `rustix`, a dependency listed only to
+  set its features.
+
+Files here are committed without the pre-commit hook (`--no-verify`) so
+they keep upstream formatting.
