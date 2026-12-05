@@ -1359,6 +1359,11 @@ impl Shell {
                     .map_or_else(|| self.focus.clone(), |s| s.focus.clone()),
             },
             Some(Selection::Agent(_)) => match self.selected_chat() {
+                // A press in the transcript keeps focus there, for copying.
+                Some(chat) if chat.read(cx).transcript_focused(window, cx) => {
+                    self.focus_selected = false;
+                    return;
+                }
                 Some(chat) => match chat.read(cx).composer_focus(cx) {
                     Some(handle) => handle,
                     None => return,

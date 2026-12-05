@@ -17,6 +17,9 @@ use super::model::{Gap, Row, RowKey};
 use super::{tasks, ui};
 use crate::icons::{Icon, icon};
 use crate::style;
+use chasm_markup_view::SelectBody;
+use chasm_ui::inline_text::{InlineText, Segment};
+use chasm_ui::selectable::Select;
 
 /// Lines of an Edit's or Write's input shown, each side.
 const DIFF_LINES: usize = 400;
@@ -79,18 +82,19 @@ impl ChatView {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
                         self.run(&row.key, &refs, cx)
                     }
-                    (_, [one, ..]) => self.item(&row.key, &one.item, cx),
+                    (_, [one, ..]) => self.item(&row.key, &one.item, ix, cx),
                 }
             }
         };
         frame(&row, content)
     }
 
-    fn item(&mut self, key: &RowKey, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+    /// Item `item` of row `ix`, its text selectable as that row's.
+    fn item(&mut self, key: &RowKey, item: &Item, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let open = self.model.is_open(key);
         match &item.body {
-            ItemBody::UserMessage { text, .. } => self.user(key, text, open, cx),
-            ItemBody::AssistantText { text } => self.markdown(item, text),
+            ItemBody::UserMessage { text, .. } => self.user(key, text, open, ix, cx),
+            ItemBody::AssistantText { text } => self.markdown(item, text, ix),
             ItemBody::Reasoning { text } => {
                 let streaming = item.status == ItemStatus::Streaming;
                 // A thought still being had shows a shimmering label by its
@@ -237,7 +241,7 @@ impl ChatView {
                         .text_color(style::faint())
                         .child("Plan"),
                 )
-                .child(self.markdown(item, markdown))
+                .child(self.markdown(item, markdown, ix))
                 .into_any_element(),
             ItemBody::Request {
                 req, resolution, ..
@@ -271,7 +275,14 @@ impl ChatView {
         }
     }
 
-    fn user(&mut self, key: &RowKey, text: &str, open: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn user(
+        &mut self,
+        key: &RowKey,
+        text: &str,
+        open: bool,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let lines = text.lines().count();
         let long = lines > USER_LINES;
         let shown: String = if long && !open {
@@ -292,7 +303,21 @@ impl ChatView {
             .rounded_br(px(4.))
             .text_size(style::size::S13_5)
             .line_height(relative(1.55))
-            .child(SharedString::from(shown))
+            .child(
+                InlineText::new(vec![Segment {
+                    text: SharedString::from(shown),
+                    ..Segment::default()
+                }])
+                .selectable({
+                    let body = self.select_body(ix, 0);
+                    Some(Select {
+                        state: body.state,
+                        key: (body.body, 0),
+                        color: body.color,
+                        registry: None,
+                    })
+                }),
+            )
             .children(long.then(|| {
                 div()
                     .id("more")
@@ -310,7 +335,18 @@ impl ChatView {
         div().flex().justify_end().child(bubble).into_any_element()
     }
 
-    fn markdown(&mut self, item: &Item, text: &str) -> AnyElement {
+    /// Body `part` of row `ix` of the transcript's selection, numbered so
+    /// bodies key in reading order.
+    fn select_body(&self, ix: usize, part: usize) -> SelectBody {
+        SelectBody {
+            state: self.selection.clone(),
+            body: ix * 2 + part,
+            color: chasm_ui::theme::Palette::dark().selection,
+            registry: None,
+        }
+    }
+
+    fn markdown(&mut self, item: &Item, text: &str, ix: usize) -> AnyElement {
         let streaming = item.status == ItemStatus::Streaming;
         let parsed = self.markdown.get(&item.id, text, streaming);
         let mut body = div().flex().flex_col().w_full();
@@ -319,7 +355,7 @@ impl ChatView {
                 &parsed.settled,
                 &self.markup,
                 ElementId::Name("md".into()),
-                None,
+                Some(self.select_body(ix, 0)),
             ));
         }
         if let Some(tail) = &parsed.tail {
@@ -348,7 +384,7 @@ impl ChatView {
                 tail,
                 &self.markup_plain,
                 ElementId::Name("md-tail".into()),
-                None,
+                Some(self.select_body(ix, 1)),
             )));
         }
         if streaming {

@@ -53,6 +53,7 @@ fn run_shell() -> Result<()> {
             // too.
             cx.set_window_appearance(Some(gpui::WindowAppearance::Dark));
             chasm_ui::menu::init(cx);
+            chasm_ui::selectable::init(cx);
             chasm_markup_view::init(cx);
             // App bindings after the editor's, so they win in its context.
             chasm_editor::init(cx);

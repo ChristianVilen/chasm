@@ -29,6 +29,7 @@ use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
 use chasm_model::{ItemId, RequestId, ScopeId, SessionId};
 use chasm_protocol::{LiveSnapshot, Topic};
+use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
     App, Context, Entity, EventEmitter, Focusable, FollowMode, ListAlignment, ListOffset,
     ListState, MouseButton, MouseDownEvent, Render, ScrollHandle, Subscription, Window, div, list,
@@ -73,6 +74,9 @@ pub struct ChatView {
     markup_plain: Rc<MarkupStyle>,
     /// Where each open tool card's wells are scrolled to.
     wells: HashMap<(RowKey, rows::Well), ScrollHandle>,
+    /// The transcript's selected text. Its paragraphs are keyed by row,
+    /// so rows moving forget it.
+    selection: Entity<TextSelection>,
 }
 
 /// A read-only chat was clicked: its host may make it the active one.
@@ -128,6 +132,11 @@ impl ChatView {
         let main = Self::hold(&hub, timeline(session, ScopeId::Main {}), cx);
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
         list.set_follow_mode(FollowMode::Tail);
+        let selection = cx.new(|cx| {
+            let mut selection = TextSelection::new(cx);
+            selection.set_scroller(Some(Scroller::List(list.clone())));
+            selection
+        });
         let mut view = Self {
             session,
             mode,
@@ -146,6 +155,7 @@ impl ChatView {
             markup: Rc::new(style::chat_markup(true)),
             markup_plain: Rc::new(style::chat_markup(false)),
             wells: HashMap::new(),
+            selection,
         };
         // A topic another view holds or that lingers already has its view.
         view.live_changed(cx);
@@ -168,6 +178,11 @@ impl ChatView {
     /// The composer's focus, while the chat is active.
     pub fn composer_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
         (self.mode == Mode::Active).then(|| self.editor.read(cx).focus_handle(cx))
+    }
+
+    /// The transcript has focus, for its selected text's keys.
+    pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
+        self.selection.focus_handle(cx).is_focused(window)
     }
 
     /// Changes what the chat lets the user do. The transcript stays as it
@@ -289,6 +304,14 @@ impl ChatView {
             _ => None,
         };
         let patch = diff(&self.rows, &rows);
+        let old_len = self.rows.len();
+        if patch
+            .splices
+            .iter()
+            .any(|s| s.count != s.old.len() && s.old.end < old_len)
+        {
+            self.selection.update(cx, |s, cx| s.reset(cx));
+        }
         for splice in &patch.splices {
             self.list.splice(splice.old.clone(), splice.count);
         }
@@ -434,7 +457,11 @@ impl Render for ChatView {
                         .size_full()
                         // An inactive chat recedes (`.apv .conv`).
                         .when(self.mode == Mode::ReadOnly, |d| d.opacity(0.7))
-                        .child(transcript),
+                        .child(
+                            selectable::area(&self.selection, cx)
+                                .size_full()
+                                .child(transcript),
+                        ),
                 )
                 .child(fade),
         );
