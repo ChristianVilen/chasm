@@ -254,10 +254,10 @@ impl Shell {
     }
 
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if let Some(held) = Actions::global(cx).read(cx).close_held() {
-            return Some(strip(style::wait(), held.to_owned(), None).into_any_element());
-        }
-        if let Some(notice) = &self.notice {
+        let held = Actions::global(cx).read(cx).close_held().map(str::to_owned);
+        if held.is_none()
+            && let Some(notice) = &self.notice
+        {
             return Some(
                 strip(style::fail(), notice.clone(), None)
                     .child(button("dismiss-notice", "Dismiss").on_click(cx.listener(
@@ -271,7 +271,9 @@ impl Shell {
         }
         let state = self.hub.read(cx).state();
         let (tone, message, retry) = match state.conn() {
-            ConnState::Ready if state.daemon_ready() => return None,
+            ConnState::Ready if state.daemon_ready() => {
+                return held.map(|held| strip(style::wait(), held, None).into_any_element());
+            }
             ConnState::Ready => {
                 let progress = match &self.model.daemon {
                     Some(DaemonPhase::Recovering { done, total }) if *total > 0 => {
@@ -311,6 +313,12 @@ impl Shell {
             ),
         };
         let detail = state.error().map(|e| SharedString::from(e.to_owned()));
+        // The held close's notice keeps the connection's Retry, which a
+        // save may need first.
+        let (tone, message) = match held {
+            Some(held) => (style::wait(), held),
+            None => (tone, message),
+        };
         Some(
             strip(tone, message, detail)
                 .children(retry.then(|| {

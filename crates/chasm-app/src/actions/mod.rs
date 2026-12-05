@@ -146,6 +146,8 @@ impl Actions {
 
     pub fn edited(&mut self, session: SessionId, text: &str, cx: &mut Context<Self>) {
         self.machine(session).edited(text, Instant::now());
+        // A changed draft wasn't the one closing was confirmed for.
+        self.close_held = None;
         self.poll(cx);
         cx.notify();
     }
@@ -178,12 +180,16 @@ impl Actions {
 
     pub fn keep_mine(&mut self, session: SessionId, cx: &mut Context<Self>) {
         self.machine(session).keep_mine(Instant::now());
+        // A changed draft wasn't the one closing was confirmed for.
+        self.close_held = None;
         self.poll(cx);
         cx.notify();
     }
 
     pub fn take_theirs(&mut self, session: SessionId, cx: &mut Context<Self>) {
         self.machine(session).take_theirs();
+        // A changed draft wasn't the one closing was confirmed for.
+        self.close_held = None;
         cx.notify();
     }
 
