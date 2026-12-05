@@ -30,6 +30,7 @@ pub mod launch;
 pub mod layout;
 mod live;
 pub mod outbox;
+pub mod plugin;
 pub mod projector;
 pub mod publish;
 pub mod recovery;

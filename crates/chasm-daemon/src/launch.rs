@@ -224,6 +224,25 @@ pub fn claude_argv(
     .to_vec())
 }
 
+/// `--plugin-dir` and chasm's Claude [`plugin`](crate::plugin), written to
+/// `data_dir` first. A run whose plugin can't be written starts without it.
+fn plugin_args(data_dir: &Path) -> Vec<String> {
+    let dir = match crate::plugin::ensure(data_dir) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("chasmd: cannot write the claude plugin: {e}");
+            return Vec::new();
+        }
+    };
+    match dir.into_os_string().into_string() {
+        Ok(dir) => vec!["--plugin-dir".to_owned(), dir],
+        Err(dir) => {
+            eprintln!("chasmd: the claude plugin's path {dir:?} is not UTF-8");
+            Vec::new()
+        }
+    }
+}
+
 pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -361,6 +380,7 @@ pub(crate) fn launch_run(
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
     let mut env = child_env(DEFAULT_PROFILE, Some(&run_token), std::env::vars_os())?;
     let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), &env)?;
+    argv.extend(plugin_args(&shared.paths.data_dir));
     argv.extend(args.iter().cloned());
     // A session in no registered worktree runs without one.
     let owner = crate::layout::owner_of_dir(shared, &cwd).unwrap_or_else(|e| {

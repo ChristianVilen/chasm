@@ -132,6 +132,21 @@ fn session_new_send_raw_streams_to_the_sink_and_records_the_exit() {
     assert_eq!(env[API_KEY.0], API_KEY.1);
     assert!(env.get(SENTINEL).is_none(), "{env}");
     assert_eq!(env["CHASM_CHANNEL"], live.env.paths.channel.as_str());
+    // It loads chasm's plugin, which chasmd wrote, and ran what the intent says.
+    let plugin = live.env.paths.data_dir.join(chasm_daemon::plugin::DIR);
+    let args: Vec<&str> = record["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--plugin-dir", plugin.to_str().unwrap()]),
+        "{args:?}"
+    );
+    assert!(plugin.join("skills/terminal/SKILL.md").is_file());
+    assert_eq!(args, intent.argv[1..]);
     assert_eq!(
         Path::new(record["cwd"].as_str().unwrap()),
         intent.cwd.as_deref().unwrap()

@@ -237,12 +237,21 @@ pub fn read_json<T: DeserializeOwned>(dir: &Path, name: &str) -> io::Result<Opti
 /// the old content or the new, never a mix. Each call has a temporary file
 /// of its own, so concurrent writers of one name don't share one.
 pub fn write_json_atomic<T: Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
+    write_atomic(
+        dir,
+        name,
+        &serde_json::to_vec(value).map_err(io::Error::other)?,
+    )
+}
+
+/// [`write_json_atomic`] for bytes already encoded.
+pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let result = (|| {
         let mut file = create_private(&tmp)?;
-        file.write_all(&serde_json::to_vec(value).map_err(io::Error::other)?)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(&tmp, dir.join(name))?;
         File::open(dir)?.sync_all()

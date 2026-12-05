@@ -467,6 +467,16 @@ fn a_send_to_an_ended_session_resumes_it() {
         Some("again")
     );
     assert_eq!(accepted(&live, &session_id, "2").len(), 1);
+    // The resumed run loads chasm's plugin too.
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(live.fake.path().join("record-1")).unwrap()).unwrap();
+    let plugin = live.env.paths.data_dir.join(chasm_daemon::plugin::DIR);
+    let args = record["args"].as_array().unwrap();
+    assert!(
+        args.windows(2)
+            .any(|w| w[0] == "--plugin-dir" && w[1] == plugin.to_str().unwrap()),
+        "{args:?}"
+    );
 }
 
 /// A prompt sent to an ended session asks for the resume durably: a chasmd
