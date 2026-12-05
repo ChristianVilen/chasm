@@ -9,6 +9,8 @@ Usage:
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
   scripts/demo-app front --state DIR [--size WxH]
   scripts/demo-app keys --state DIR KEY...
+  scripts/demo-app move --state DIR X Y
+  scripts/demo-app click --state DIR X Y [right]
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
   scripts/demo-app back --state DIR
   scripts/demo-app down --state DIR
@@ -44,9 +46,9 @@ Options:
                with the same DIR reattaches: it starts chasmd again if it
                is stopped and skips the setup. Remove it all with `down`.
   --no-build   Use the binaries already built in target/debug.
-  --control    Let front, keys, shot and back drive the app. Its window
-               then opens without taking the keyboard from the app in
-               front.
+  --control    Let front, keys, move, click, shot and back drive the
+               app. Its window then opens without taking the keyboard
+               from the app in front.
 
 Commands:
   trigger      Send CAUSE as a prompt to SESSION, or to the agent in
@@ -65,6 +67,9 @@ or the mouse from the app in front:
                `shift-c` (GPUI keystroke syntax), as a press and a release.
                It must be in front. Put `--` before a KEY that starts
                with -.
+  move         Move the pointer to X, Y points from the top left of the
+               window's content, so hover follows it. It must be in front.
+  click        Move there, then click the left button, or the right one.
   shot         Do what front does, then save a PNG of just the window,
                title bar included, to PATH, at N pixels per point if given
                (no more than the display's own).
@@ -91,7 +96,7 @@ unset CHASM_DEV_CONTROL
 
 command=run
 case "${1:-}" in
-  trigger | down | front | keys | shot | back)
+  trigger | down | front | keys | move | click | shot | back)
     command=$1
     shift
     ;;
@@ -194,6 +199,15 @@ teardown() {
       runtime_dir) runtime_dir="$value" ;;
     esac
   done <<<"$lines"
+  # Then the terminals' shims, which hold the shells opened in the demo.
+  # Their run directories are in the channel's data directory, so this
+  # matches no other channel's.
+  if [[ -n "$data_dir" ]]; then
+    for pid in $(ps -axo pid=,command= | awk -v runs=" $data_dir/sessions/" \
+      'index($0, "/chasm-shim --pty ") && index($0, runs) { print $1 }'); do
+      kill "$pid" 2>/dev/null
+    done
+  fi
   [[ -n "$data_dir" ]] && rm -rf "$data_dir"
   [[ -n "$runtime_dir" ]] && rm -rf "$runtime_dir"
   rm -rf "$fixture"
@@ -216,9 +230,9 @@ control() {
 }
 
 case "$command" in
-  front | keys | shot | back)
+  front | keys | move | click | shot | back)
     case "$command:${#args[@]}" in
-      front:0 | back:0 | keys:[1-9]* | shot:1) ;;
+      front:0 | back:0 | keys:[1-9]* | shot:1 | move:2 | click:2 | click:3) ;;
       *) state="" ;;
     esac
     [[ -n "$state" ]] || {
@@ -229,6 +243,15 @@ case "$command" in
     case "$command" in
       front) control "front${size:+ $size}" ;;
       keys) control "keys ${args[*]}" >/dev/null ;;
+      move | click)
+        point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
+        [[ ${args[0]} =~ $point && ${args[1]} =~ $point &&
+          (${#args[@]} -eq 2 || "${args[2]}" == right) ]] || {
+          usage >&2
+          exit 2
+        }
+        control "$command ${args[*]}" >/dev/null
+        ;;
       back) control back >/dev/null ;;
       shot)
         if [[ -n "$scale" ]]; then

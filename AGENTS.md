@@ -45,7 +45,9 @@ explicitly asked:
   `scripts/demo-app --control --state DIR` (debug builds only). Then
   `scripts/demo-app front --state DIR [--size WxH]` floats it above other
   apps' windows and waits for a current frame, `keys --state DIR ctrl-f w`
-  types keys into it through GPUI, `shot --state DIR [--size WxH]
+  types keys into it through GPUI, `move --state DIR X Y` and
+  `click --state DIR X Y [right]` hover and click at points of the
+  window's content (below the title bar), `shot --state DIR [--size WxH]
   [--scale N] PATH` saves a PNG of just the window, and `back` puts it
   behind the others again; run `back` when done, since a floating window
   covers the user's work. None of these take the keyboard or mouse from

@@ -14,6 +14,10 @@
 //! - `back` returns the window to the normal level, behind the others.
 //! - `keys KEY...` types each key ([`Keystroke::parse`]'s syntax, e.g.
 //!   `ctrl-f w`) as a press and a release, a frame apart.
+//! - `move X Y` moves the pointer to (X, Y) points in the window's
+//!   content, as a mouse move would, so hover state follows it.
+//! - `click X Y [right]` moves there, waits for a frame, then presses and
+//!   releases the left (or right) button. Points are inside the content.
 //! - `info` answers `window=<number> width=<points> height=<points>
 //!   scale=<backing scale> visible=<bool> active=<bool>`; active is
 //!   whether the window has the keyboard, which the requests leave alone.
@@ -25,8 +29,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use chasm_core::channel::ChannelPaths;
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, KeyUpEvent, Keystroke, OperatingSystem, PlatformInput, Window,
-    px, size,
+    AnyWindowHandle, App, AsyncApp, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Point, Window, point, px, size,
 };
 use objc2::msg_send;
 use objc2::runtime::{AnyObject, Bool};
@@ -149,8 +153,75 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             }
             Ok(String::new())
         }
+        (Some(verb @ ("move" | "click")), rest) => {
+            let (at, button) = match (verb, rest) {
+                ("move", [x, y]) => (parse_point(x, y)?, None),
+                ("click", [x, y]) => (parse_point(x, y)?, Some(MouseButton::Left)),
+                ("click", [x, y, "right"]) => (parse_point(x, y)?, Some(MouseButton::Right)),
+                _ => bail!("usage: move X Y, or click X Y [right]"),
+            };
+            window.update(cx, |_, window, _| -> Result<()> {
+                if !window.is_visible() {
+                    bail!("the window is covered; run front first");
+                }
+                let viewport = window.viewport_size();
+                if at.x >= viewport.width || at.y >= viewport.height {
+                    bail!(
+                        "({}, {}) is outside the {}x{} content",
+                        f32::from(at.x),
+                        f32::from(at.y),
+                        f32::from(viewport.width),
+                        f32::from(viewport.height),
+                    );
+                }
+                Ok(())
+            })??;
+            let modifiers = Modifiers::default();
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: at,
+                        pressed_button: None,
+                        modifiers,
+                    }),
+                    cx,
+                );
+            })?;
+            // What the pointer reveals is drawn, and can take the press.
+            drawn(window, cx).await?;
+            if let Some(button) = button {
+                // One turn, as a click is: nothing redraws or moves between
+                // the press and the release, and no button stays held.
+                window.update(cx, |_, window, cx| {
+                    window.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button,
+                            position: at,
+                            modifiers,
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button,
+                            position: at,
+                            modifiers,
+                            click_count: 1,
+                        }),
+                        cx,
+                    );
+                })?;
+                drawn(window, cx).await?;
+            }
+            Ok(String::new())
+        }
         (Some("info"), []) => info(window, cx),
-        _ => bail!("unknown request {line:?}; one of: front [WxH], back, keys KEY..., info"),
+        _ => bail!(
+            "unknown request {line:?}; one of: front [WxH], back, keys KEY..., move X Y, \
+             click X Y [right], info"
+        ),
     }
 }
 
@@ -239,6 +310,15 @@ fn parse_size(dims: &str) -> Result<(f32, f32)> {
         bail!("a size is at least 1x1");
     }
     Ok((w, h))
+}
+
+fn parse_point(x: &str, y: &str) -> Result<Point<gpui::Pixels>> {
+    match (x.parse::<f32>(), y.parse::<f32>()) {
+        (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() && x >= 0. && y >= 0. => {
+            Ok(point(px(x), px(y)))
+        }
+        _ => bail!("a point is two non-negative numbers of points, e.g. 40 120"),
+    }
 }
 
 const NS_NORMAL_WINDOW_LEVEL: isize = 0;
