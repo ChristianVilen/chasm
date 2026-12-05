@@ -139,8 +139,6 @@ pub struct Core {
 #[derive(Debug, Default)]
 pub struct SyncTimer {
     deadline: Option<Instant>,
-    /// Updates ended, by their end, a timeout or a full buffer.
-    ends: u64,
 }
 
 impl ansi::Timeout for SyncTimer {
@@ -150,7 +148,6 @@ impl ansi::Timeout for SyncTimer {
 
     fn clear_timeout(&mut self) {
         self.deadline = None;
-        self.ends += 1;
     }
 
     fn pending_timeout(&self) -> bool {
@@ -255,14 +252,12 @@ impl Core {
         if bytes.is_empty() {
             return;
         }
-        let held = self.parser.sync_timeout().pending_timeout();
-        let ends = self.parser.sync_timeout().ends;
+        let dispatched = self.parser.dispatched();
         self.parse(bytes);
         self.settle(out);
-        // Output held back from its first byte to its last changed
-        // nothing yet.
-        let timer = self.parser.sync_timeout();
-        if !(held && timer.pending_timeout() && timer.ends == ends) {
+        // Output a synchronized update holds back, or that only begins
+        // one, changed nothing yet.
+        if self.parser.dispatched() != dispatched {
             self.rev += 1;
         }
     }
@@ -847,36 +842,59 @@ mod tests {
         // screen's three lines into history, and 3J cleared all five.
         assert_eq!(core.term().grid().history_size(), 2);
         assert_eq!(core.history_start(), start + 5);
-        // An update that never ends is shown once it times out.
+        // An update that never ends is shown once it times out. Beginning
+        // it changed nothing.
         let rev = core.rev();
         feed(&mut core, b"\x1b[?2026hf");
-        assert_eq!(core.rev(), rev + 1, "bytes before it were applied");
+        assert_eq!(core.rev(), rev);
         let mut out = Vec::new();
         core.stop_sync(&mut out);
-        assert_eq!(core.rev(), rev + 2);
+        assert_eq!(core.rev(), rev + 1);
         assert_eq!(texts(&Snapshot::of(&mut core))[2], "ef");
         // Resizing to the same size changes nothing.
         let start = core.history_start();
         core.resize(10, 3, &mut out);
-        assert_eq!((core.history_start(), core.rev()), (start, rev + 2));
+        assert_eq!((core.history_start(), core.rev()), (start, rev + 1));
     }
 
     #[test]
     fn back_to_back_synchronized_updates_each_show_whole() {
         // However the output is split into reads, while the second update
-        // is drawn the first is what clients get.
+        // is drawn the first is what clients get, and the revision changes
+        // exactly when the screen does: the shim renders a revision once.
         let stream = b"\x1b[?2026hA\x1b[?2026l\x1b[?2026hB";
         for split in 0..=stream.len() {
             let mut core = Core::new(10, 3);
-            feed(&mut core, &stream[..split]);
-            feed(&mut core, &stream[split..]);
-            assert_eq!(
-                texts(&Snapshot::of(&mut core)),
-                ["A", "", ""],
-                "split at {split}"
-            );
+            let mut shown = (core.rev(), texts(&Snapshot::of(&mut core)));
+            for part in [&stream[..split], &stream[split..]] {
+                feed(&mut core, part);
+                let now = (core.rev(), texts(&Snapshot::of(&mut core)));
+                assert_eq!(now.0 == shown.0, now.1 == shown.1, "split at {split}");
+                shown = now;
+            }
+            assert_eq!(shown.1, ["A", "", ""], "split at {split}");
             assert!(core.sync_deadline().is_some());
         }
+    }
+
+    #[test]
+    fn output_that_reaches_the_screen_takes_a_revision() {
+        let mut core = Core::new(10, 3);
+        let mut rev = core.rev();
+        let mut fed = |core: &mut Core, bytes: &[u8]| {
+            feed(core, bytes);
+            std::mem::replace(&mut rev, core.rev()) != core.rev()
+        };
+        assert!(!fed(&mut core, b"\x1b[?2026h"), "only begins an update");
+        assert!(!fed(&mut core, b"held"));
+        assert!(fed(&mut core, b"\x1b[?2026l"));
+        assert!(
+            !fed(&mut core, "\u{4e2d}".as_bytes().split_at(1).0),
+            "half a character"
+        );
+        assert!(fed(&mut core, "\u{4e2d}".as_bytes().split_at(1).1));
+        assert!(fed(&mut core, b"\x1b[?25;2026h"), "also hides the cursor");
+        assert!(fed(&mut core, b"\x1b[?2026l"));
     }
 
     #[test]
