@@ -38,6 +38,10 @@ composer, or send it with `trigger`.
   long        completes after a long, tool-heavy transcript
   work        runs a tool until interrupted
 
+Any of them also answers `tasks N [run|wait]`, which records a list of
+ten tasks with N done; `run` keeps the turn working, and a `tasks N`
+sent to it then records the list again; `wait` asks for an approval.
+
 Options:
   --headless   Don't build or run chasm-app. Without --state, waits until
                interrupted, then cleans up as the app run does.

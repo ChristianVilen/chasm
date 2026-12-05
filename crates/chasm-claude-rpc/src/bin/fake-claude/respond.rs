@@ -13,6 +13,10 @@
 //! - `interrupt`: ends interrupted, as when the user stops it elsewhere.
 //! - `long`: completes after a long, tool-heavy transcript.
 //! - `work`: runs a tool until interrupted.
+//! - `tasks N [run|wait]`: records a list of ten tasks, the first `N`
+//!   done and the next in progress, then completes; with `run` it keeps
+//!   working until interrupted, and a `tasks N` steer records the list
+//!   again; with `wait` it asks to run a command and waits for the answer.
 //!
 //! Each turn starts with `system/init` and the prompt's replay, as claude's
 //! do. Open turns wait for what ends them: a request for its
@@ -112,8 +116,12 @@ impl<W: Write> Agent<'_, W> {
             replay["uuid"] = uuid.clone();
         }
         // A steer joins the open turn.
-        if self.open.is_some() {
+        if let Some(open) = &self.open {
+            let working = matches!(open, Open::Work { .. });
             self.emit(replay);
+            if working && text.split_whitespace().next() == Some("tasks") {
+                self.todos(&text);
+            }
             return;
         }
         self.emit(json!({
@@ -179,6 +187,21 @@ impl<W: Write> Agent<'_, W> {
                     "is_error": true, "terminal_reason": "aborted_streaming"}));
             }
             "long" => self.long(),
+            "tasks" => {
+                self.todos(&text);
+                match text.split_whitespace().nth(2) {
+                    Some("run") => {
+                        let tool = self.tool_use("Bash", json!({"command": "cargo test"}));
+                        self.open = Some(Open::Work { tool });
+                    }
+                    Some("wait") => {
+                        let input = json!({"command": "cargo test --workspace"});
+                        let tool = self.tool_use("Bash", input.clone());
+                        self.request(tool, "Bash", input);
+                    }
+                    _ => self.success(),
+                }
+            }
             "work" => {
                 let tool = self.tool_use("Bash", json!({"command": "cargo build --release"}));
                 self.open = Some(Open::Work { tool });
@@ -306,6 +329,42 @@ impl<W: Write> Agent<'_, W> {
             result[key] = value.clone();
         }
         self.emit(result);
+    }
+
+    /// A `TodoWrite` call of ten tasks, as many done as the second word of
+    /// `prompt` says and the next in progress.
+    fn todos(&mut self, prompt: &str) {
+        const TASKS: [&str; 10] = [
+            "Read the existing worktree listing code",
+            "Add the PR lookup to the list command",
+            "Cache PR results per branch",
+            "Show checks in the JSON output",
+            "Handle repositories without a remote",
+            "Write tests for the PR column, covering forks, drafts, closed PRs and branches whose upstream was deleted since the last fetch",
+            "Update the README's list section",
+            "Run the whole test suite",
+            "Fix clippy warnings",
+            "Write the changelog entry",
+        ];
+        let done: usize = prompt
+            .split_whitespace()
+            .nth(1)
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        let todos: Vec<Value> = TASKS
+            .iter()
+            .enumerate()
+            .map(|(i, task)| {
+                let status = match i.cmp(&done) {
+                    std::cmp::Ordering::Less => "completed",
+                    std::cmp::Ordering::Equal => "in_progress",
+                    std::cmp::Ordering::Greater => "pending",
+                };
+                json!({"content": task, "status": status, "activeForm": task})
+            })
+            .collect();
+        let tool = self.tool_use("TodoWrite", json!({"todos": todos}));
+        self.tool_result(&tool, "Todos have been modified successfully.", false);
     }
 
     /// Thirty tool calls across a dozen files, with notes between them.
