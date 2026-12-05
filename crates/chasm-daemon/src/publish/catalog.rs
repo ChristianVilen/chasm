@@ -16,9 +16,28 @@ use rusqlite::{Connection, params};
 
 use super::global::GlobalMsg;
 
+/// A path for the catalog thread to load.
+pub struct Load {
+    pub path: PathBuf,
+    /// Told once the project's rows are queued for the global actor, or
+    /// dropped if the path is in no project.
+    pub done: Option<Sender<()>>,
+}
+
+impl Load {
+    pub fn path(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            done: None,
+        }
+    }
+}
+
 /// Starts the catalog thread, which reads `chasm.sqlite` at `db_path`.
-pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<PathBuf> {
-    let (tx, rx) = mpsc::channel::<PathBuf>();
+/// Paths are loaded in order, so a later load's rows are never overtaken
+/// by an earlier one's.
+pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
+    let (tx, rx) = mpsc::channel::<Load>();
     thread::spawn(move || {
         let db = match crate::db::open(&db_path) {
             Ok(db) => db,
@@ -28,11 +47,14 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<PathBuf> {
             }
         };
         let tools = Tools::inherit();
-        while let Ok(path) = rx.recv() {
-            if let Ok((row, worktrees)) = register(&db, &tools, &path)
-                && global.send(GlobalMsg::Project { row, worktrees }).is_err()
-            {
-                return;
+        while let Ok(Load { path, done }) = rx.recv() {
+            if let Ok((row, worktrees)) = register(&db, &tools, &path) {
+                if global.send(GlobalMsg::Project { row, worktrees }).is_err() {
+                    return;
+                }
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
             }
         }
     });

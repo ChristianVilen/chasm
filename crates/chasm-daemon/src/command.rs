@@ -20,7 +20,9 @@
 //! the global actor queue the `Ack` behind them; a new session's row is
 //! published by the global actor before its `Ack`. A client sees an
 //! action's effect no later than its result, and a connection's results in
-//! the order it sent the actions.
+//! the order it sent the actions, except a `CreateWorktree`'s: it runs on a
+//! thread of its own ([`crate::worktree`]) and is answered when its hooks
+//! finish.
 //!
 //! Prompts aren't written by `Send`: they are durable `prompts` rows that
 //! the [`scheduler`](crate::scheduler) moves to the outbox.
@@ -244,12 +246,12 @@ fn needs_live(action: &Action) -> bool {
     )
 }
 
-fn hash(action: &Action) -> Vec<u8> {
+pub(crate) fn hash(action: &Action) -> Vec<u8> {
     let encoded = serde_json::to_vec(action).expect("an action encodes");
     Sha256::digest(&encoded).to_vec()
 }
 
-fn rejected(reason: Rejection) -> ActResult {
+pub(crate) fn rejected(reason: Rejection) -> ActResult {
     ActResult::Rejected { reason }
 }
 
@@ -260,7 +262,7 @@ fn done() -> ActResult {
     }
 }
 
-fn internal(message: impl ToString) -> ActResult {
+pub(crate) fn internal(message: impl ToString) -> ActResult {
     rejected(Rejection::Internal {
         message: message.to_string(),
     })
@@ -268,7 +270,7 @@ fn internal(message: impl ToString) -> ActResult {
 
 /// The stored result of `action_id`, or `PayloadMismatch` if it was stored
 /// for another payload.
-fn receipt(
+pub(crate) fn receipt(
     db: &Connection,
     action_id: ActionId,
     hash: &[u8],
@@ -336,6 +338,12 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
         Ok(None) => {}
         Err(e) => return (internal(e), fx),
     }
+    // A worktree operation without a receipt yet holds the ID.
+    match crate::worktree::pending(&tx, action_id) {
+        Ok(Some(_)) => return (rejected(Rejection::PayloadMismatch {}), fx),
+        Ok(None) => {}
+        Err(e) => return (internal(e), fx),
+    }
     let st = shared.state();
     let result = if !st.global_blockers().is_empty() {
         Ok(rejected(Rejection::NotReady {}))
@@ -358,16 +366,7 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
         // Nothing of it is committed.
         return (result, Effects::default());
     }
-    if let Err(e) = tx.execute(
-        "INSERT INTO receipts (action_id, payload_hash, result, created_at) \
-         VALUES (?1, ?2, ?3, ?4)",
-        params![
-            action_id.to_string(),
-            hash,
-            serde_json::to_string(&result).expect("a result encodes"),
-            now_ms()
-        ],
-    ) {
+    if let Err(e) = store_receipt(&tx, action_id, &hash, &result) {
         return (internal(e), Effects::default());
     }
     // Committed with the state lock held, so a run checked writable is
@@ -377,6 +376,41 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
     }
     drop(st);
     (result, fx)
+}
+
+/// Stores `result` as the receipt of `action_id`.
+pub(crate) fn store_receipt(
+    tx: &Connection,
+    action_id: ActionId,
+    hash: &[u8],
+    result: &ActResult,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO receipts (action_id, payload_hash, result, created_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            action_id.to_string(),
+            hash,
+            serde_json::to_string(result).expect("a result encodes"),
+            now_ms()
+        ],
+    )
+    .map(drop)
+}
+
+/// A new session's row; its first run launches on its first prompt.
+pub(crate) fn insert_session(
+    tx: &Connection,
+    session: SessionId,
+    cwd: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+         VALUES (?1, ?2, ?3, NULL, ?4)",
+        params![session.to_string(), DEFAULT_PROFILE, cwd, now],
+    )
+    .map(drop)
 }
 
 /// The session's `(cwd, current_run)`.
@@ -395,7 +429,7 @@ fn session_row(
 /// A new session's ID and canonical working directory, with its runs
 /// directory made so its actor can start. A crash before the commit leaves
 /// an empty directory no row names.
-fn allocate(shared: &Shared, cwd: &str) -> Result<(SessionId, String), Rejection> {
+pub(crate) fn allocate(shared: &Shared, cwd: &str) -> Result<(SessionId, String), Rejection> {
     let path = Path::new(cwd);
     if !path.is_absolute() {
         return Err(Rejection::NotFound {});
@@ -479,11 +513,7 @@ fn decide(
     Ok(match action {
         Action::NewSession { cwd, .. } => match allocate(shared, cwd) {
             Ok((session, cwd)) => {
-                tx.execute(
-                    "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
-                     VALUES (?1, ?2, ?3, NULL, ?4)",
-                    params![session.to_string(), DEFAULT_PROFILE, cwd, now],
-                )?;
+                insert_session(tx, session, &cwd, now)?;
                 ActResult::Done {
                     created: Some(Created::Session { session }),
                     draft_rev: None,
@@ -491,7 +521,7 @@ fn decide(
             }
             Err(reason) => rejected(reason),
         },
-        Action::CreateWorktree { .. } => rejected(Rejection::Unsupported {}),
+        Action::CreateWorktree { .. } => unreachable!("decided by crate::worktree"),
         Action::SetUiState { ui_state } => {
             tx.execute(
                 "INSERT INTO ui_state (id, blob) VALUES (1, ?1) \
@@ -777,7 +807,7 @@ fn set_draft(tx: &Connection, session: &str, rev: DraftRev, text: &str) -> rusql
     .map(drop)
 }
 
-fn queue(
+pub(crate) fn queue(
     tx: &Connection,
     action_id: ActionId,
     session: &str,
@@ -817,7 +847,10 @@ impl Worker {
     }
 }
 
-fn act(shared: &Shared, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
+fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
+    if matches!(action, Action::CreateWorktree { .. }) {
+        return crate::worktree::act(shared, conn, action_id, action);
+    }
     let (result, fx) = execute(shared, action_id, action);
     if let Some((session, run)) = &fx.kick {
         shared.engine().control_changed(session);

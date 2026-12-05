@@ -83,14 +83,20 @@ pub enum Action {
         session: SessionId,
         intent_id: String,
     },
-    /// Creates a worktree with workmux, optionally starting an agent in it.
+    /// Creates a worktree on branch `name` with workmux, optionally
+    /// starting an agent in it. Its `Ack` comes once workmux and its hooks
+    /// finish, which may be after the `Ack`s of actions sent after it.
     CreateWorktree {
         project: ProjectId,
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
+        /// Queued as the new session's first prompt; implies `agent`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
+        /// Allocates a session in the new worktree, as `NewSession` does.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        agent: bool,
     },
     /// Replaces the app's stored UI state, the [`Topic::Workspace`] blob.
     ///

@@ -90,15 +90,15 @@ const RETRY: Duration = Duration::from_millis(20);
 const MAX_RETRY: Duration = Duration::from_millis(500);
 
 /// The environment of a child of `profile_id`, built from `parent`, chasmd's
-/// own: the [`INHERITED`] variables, then the run's token as
-/// [`RUN_TOKEN_ENV`] and `WORKMUX_DISABLE_SET_WINDOW_STATUS=1`, since the
+/// own: the [`INHERITED`] variables, then a run's token, if it is for one,
+/// as [`RUN_TOKEN_ENV`], and `WORKMUX_DISABLE_SET_WINDOW_STATUS=1`, since the
 /// agent runs in no terminal multiplexer pane whose status workmux hooks
 /// could set.
 /// Variables chasmd doesn't take are skipped whatever their encoding; one
 /// it takes that isn't UTF-8 is an error.
 pub fn child_env(
     profile_id: &str,
-    run_token: &str,
+    run_token: Option<&str>,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Result<BTreeMap<String, String>, String> {
     if profile_id != DEFAULT_PROFILE {
@@ -115,7 +115,9 @@ pub fn child_env(
             .map_err(|_| format!("${key} is not UTF-8"))?;
         env.insert(key.to_owned(), value);
     }
-    env.insert(RUN_TOKEN_ENV.to_owned(), run_token.to_owned());
+    if let Some(token) = run_token {
+        env.insert(RUN_TOKEN_ENV.to_owned(), token.to_owned());
+    }
     env.insert(
         "WORKMUX_DISABLE_SET_WINDOW_STATUS".to_owned(),
         "1".to_owned(),
@@ -291,7 +293,7 @@ pub(crate) fn launch_run(
     gate()?;
     let shim = shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
-    let env = child_env(DEFAULT_PROFILE, &run_token, std::env::vars_os())?;
+    let env = child_env(DEFAULT_PROFILE, Some(&run_token), std::env::vars_os())?;
     let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), &env)?;
     argv.extend(args.iter().cloned());
     let run = run.to_string();
@@ -440,7 +442,10 @@ mod tests {
         let parent = parent
             .into_iter()
             .chain([(OsString::from("OTHER"), latin1()), (latin1(), latin1())]);
-        let env = child_env(DEFAULT_PROFILE, "tok", parent).unwrap();
+        let parent: Vec<_> = parent.collect();
+        let untokened = child_env(DEFAULT_PROFILE, None, parent.clone()).unwrap();
+        assert!(!untokened.contains_key("CHASM_RUN_ID"), "{untokened:?}");
+        let env = child_env(DEFAULT_PROFILE, Some("tok"), parent).unwrap();
         let keys: Vec<&str> = env.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
@@ -455,9 +460,9 @@ mod tests {
         );
         assert_eq!(env["CHASM_RUN_ID"], "tok");
         assert_eq!(env["WORKMUX_DISABLE_SET_WINDOW_STATUS"], "1");
-        assert!(child_env("other", "tok", []).is_err());
+        assert!(child_env("other", Some("tok"), []).is_err());
         let path = [(OsString::from("PATH"), latin1())];
-        assert!(child_env(DEFAULT_PROFILE, "tok", path).is_err());
+        assert!(child_env(DEFAULT_PROFILE, Some("tok"), path).is_err());
     }
 
     #[test]

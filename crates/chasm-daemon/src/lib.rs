@@ -10,7 +10,9 @@
 //!    including `chasm ctl`'s requests ([`ctl`]);
 //! 4. scan every run, attach to live shims with the new epoch, fold and
 //!    reconcile the outbox ([`recovery`]);
-//! 5. enable the scheduler once the scan has finished with no scan or
+//! 5. conclude the worktree creations a previous chasmd stopped during
+//!    ([`worktree`]);
+//! 6. enable the scheduler once the scan has finished with no scan or
 //!    database error. A blocked run keeps only its own session from taking
 //!    new work ([`live`]).
 //!
@@ -37,6 +39,7 @@ pub mod singleton;
 pub mod sink;
 pub mod source;
 pub mod spool;
+pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -97,6 +100,8 @@ pub struct Shared {
     /// Each agent run's position in its output.
     feeds: Mutex<HashMap<RunKey, Arc<Mutex<LineFeed>>>>,
     publisher: OnceLock<Publisher>,
+    /// `CreateWorktree`s whose workmux runs.
+    worktree_ops: worktree::Running,
 }
 
 #[derive(Default)]
@@ -201,6 +206,7 @@ impl Daemon {
             engine,
             feeds: Mutex::default(),
             publisher: OnceLock::new(),
+            worktree_ops: worktree::Running::default(),
         });
         let publisher =
             Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;
@@ -223,11 +229,12 @@ impl Daemon {
         &self.shared
     }
 
-    /// Steps 4 and 5: recovers every run. Returns what keeps the scheduler
-    /// off; it is enabled once that is empty, which may be later, when a
-    /// background attach succeeds.
+    /// Steps 4 to 6: recovers every run and worktree creation. Returns what
+    /// keeps the scheduler off; it is enabled once that is empty, which may
+    /// be later, when a background attach succeeds.
     pub fn recover(&self) -> Vec<String> {
-        let errors = recovery::recover_all(&self.shared);
+        let mut errors = recovery::recover_all(&self.shared);
+        errors.extend(worktree::reconcile(&self.shared));
         let mut st = self.shared.state();
         st.errors.extend(errors);
         st.recovered = true;
@@ -306,6 +313,13 @@ impl Shared {
     pub fn publish(&self, msg: GlobalMsg) {
         if let Some(publisher) = self.publisher.get() {
             let _ = publisher.global.send(msg);
+        }
+    }
+
+    /// Has the catalog thread load a project's rows.
+    fn load(&self, load: publish::catalog::Load) {
+        if let Some(publisher) = self.publisher.get() {
+            let _ = publisher.catalog.send(load);
         }
     }
 

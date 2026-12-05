@@ -161,6 +161,7 @@ fn request_line(req: &chasm_model::Request) -> String {
 /// The global actor and catalog, started with chasmd.
 pub struct Publisher {
     pub global: Sender<GlobalMsg>,
+    pub catalog: Sender<catalog::Load>,
 }
 
 impl Publisher {
@@ -169,20 +170,24 @@ impl Publisher {
         let db_path = shared.paths.data_dir.join(crate::db::DB_FILE);
         let db = crate::db::open(&db_path).map_err(|e| e.to_string())?;
         let (tx, rx) = mpsc::channel();
+        let catalog = catalog::spawn(db_path, tx.clone());
         let setup = global::Setup {
             shared: Arc::downgrade(shared),
             db,
             cache_path: shared.paths.data_dir.join(crate::cache::CACHE_FILE),
             instance: InstanceId(ulid::Ulid::generate()),
             projection_epoch: shared.engine().projection_epoch(),
-            catalog: catalog::spawn(db_path, tx.clone()),
+            catalog: catalog.clone(),
         };
         thread::Builder::new()
             .name("chasmd-global".into())
             .spawn(move || global::run(setup, rx))
             .map_err(|e| e.to_string())?;
         shared.engine().set_global(tx.clone());
-        Ok(Self { global: tx })
+        Ok(Self {
+            global: tx,
+            catalog,
+        })
     }
 }
 

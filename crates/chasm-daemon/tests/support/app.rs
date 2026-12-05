@@ -1,0 +1,107 @@
+//! A client acting on a chasmd as the app does.
+
+use std::time::{Duration, Instant};
+
+use chasm_client::{ChannelConnector, Client, Config, Event, Events, Store, TopicHandle, View};
+use chasm_model::{ActionId, SessionId};
+use chasm_protocol::{ActResult, Action, ClientKind, LiveSnapshot, Row, SessionSummary, Topic};
+
+use super::TIMEOUT;
+use super::live::Live;
+
+/// A client acting on a chasmd, keeping the topics it subscribed to.
+pub struct App {
+    pub client: Client,
+    pub events: Events,
+    pub store: Store,
+}
+
+impl App {
+    pub fn new(live: &Live) -> Self {
+        Self::with_kind(live, ClientKind::App)
+    }
+
+    /// A client of `kind`; chasmd takes one `App` at a time and any number
+    /// of `Ctl`s.
+    pub fn with_kind(live: &Live, kind: ClientKind) -> Self {
+        let paths = &live.env.paths;
+        let (client, events) = Client::start(
+            Config {
+                channel: paths.channel.to_string(),
+                kind,
+                build_id: chasm_build::BUILD_ID.to_owned(),
+                build_seq: chasm_build::BUILD_SEQ,
+            },
+            ChannelConnector::new(paths.clone(), false),
+        );
+        Self {
+            client,
+            events,
+            store: Store::new(),
+        }
+    }
+
+    pub fn subscribe(&mut self, topic: Topic) -> TopicHandle {
+        let handle = self.client.subscribe(topic.clone());
+        self.store.track(handle, topic);
+        handle
+    }
+
+    pub fn summary(&self, handle: TopicHandle, session: SessionId) -> Option<SessionSummary> {
+        match &self.store.get(handle)?.view {
+            View::Index(rows) => rows.values().find_map(|row| match row {
+                Row::Session(s) if s.id == session => Some(s.clone()),
+                _ => None,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn live(&self, handle: TopicHandle) -> Option<LiveSnapshot> {
+        match &self.store.get(handle)?.view {
+            View::Live(live) => live.as_deref().cloned(),
+            _ => None,
+        }
+    }
+
+    /// Acts under `id` and returns its result, applying every event
+    /// before it.
+    pub fn act_as(&mut self, id: ActionId, action: Action) -> ActResult {
+        self.client.act_with_id(id, action);
+        self.ack(id)
+    }
+
+    /// Applies events until `id`'s `Ack` and returns its result.
+    pub fn ack(&mut self, id: ActionId) -> ActResult {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left).expect("an ack");
+            let _ = self.store.apply(&event);
+            if let Event::Ack { action_id, result } = event
+                && action_id == id
+            {
+                return result;
+            }
+        }
+    }
+
+    pub fn act(&mut self, action: Action) -> ActResult {
+        self.act_as(chasm_client::new_action_id(), action)
+    }
+
+    /// Applies events until `cond` holds of the store.
+    pub fn wait(&mut self, what: &str, mut cond: impl FnMut(&Self) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !cond(self) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for {what}");
+            if let Ok(event) = self
+                .events
+                .recv_timeout(left.min(Duration::from_millis(100)))
+            {
+                let _ = self.store.apply(&event);
+            }
+        }
+    }
+}

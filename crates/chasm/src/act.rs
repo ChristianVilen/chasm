@@ -9,11 +9,15 @@ use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use chasm_client::{ChannelConnector, Client, Config, Event};
 use chasm_core::channel::ChannelPaths;
+use chasm_daemon::ctl::{self, Response};
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TurnId};
-use chasm_protocol::{ActResult, Action, ClientKind, DraftRev, QuestionAnswer, SendMode};
+use chasm_protocol::{ActResult, Action, ClientKind, DraftRev, ProjectId, QuestionAnswer, SendMode};
 
 /// How long to wait for the action's result.
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait for a worktree's: workmux and its hooks may take
+/// minutes, and chasmd stops them after ten.
+const WORKTREE_TIMEOUT: Duration = Duration::from_secs(11 * 60);
 
 #[derive(Args)]
 pub struct Act {
@@ -97,6 +101,23 @@ enum Command {
     Discard { session: SessionId, intent: String },
     /// Replace the app's stored UI state
     SetUiState { ui_state: String },
+    /// Create a worktree on branch `name` with workmux, registering the
+    /// project if needed
+    NewWorktree {
+        /// Any path in the project's repository
+        #[arg(long)]
+        project: std::path::PathBuf,
+        name: String,
+        /// Base for a new branch
+        #[arg(long)]
+        base: Option<String>,
+        /// Start a session in the new worktree
+        #[arg(long)]
+        agent: bool,
+        /// Queue this as the new session's first prompt; implies --agent
+        #[arg(long)]
+        prompt: Option<String>,
+    },
 }
 
 fn request(run: u32, provider: String) -> RequestId {
@@ -106,7 +127,7 @@ fn request(run: u32, provider: String) -> RequestId {
     }
 }
 
-fn action(command: Command) -> Result<Action> {
+fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
     Ok(match command {
         Command::NewSession { cwd } => Action::NewSession {
             cwd: std::path::absolute(&cwd)?
@@ -207,12 +228,37 @@ fn action(command: Command) -> Result<Action> {
             intent_id: intent,
         },
         Command::SetUiState { ui_state } => Action::SetUiState { ui_state },
+        Command::NewWorktree {
+            project,
+            name,
+            base,
+            agent,
+            prompt,
+        } => {
+            let path = std::path::absolute(&project)?;
+            let project = match ctl::request(paths, &ctl::Request::ProjectAdd { path })? {
+                Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
+                Response::Error(e) => bail!("{e}"),
+                other => bail!("unexpected response {other:?}"),
+            };
+            Action::CreateWorktree {
+                project,
+                name,
+                base,
+                prompt,
+                agent,
+            }
+        }
     })
 }
 
 /// Sends the action and prints its result; `false` if it was rejected.
 pub fn run(paths: &ChannelPaths, act: Act) -> Result<bool> {
-    let action = action(act.action)?;
+    let action = action(paths, act.action)?;
+    let timeout = match action {
+        Action::CreateWorktree { .. } => WORKTREE_TIMEOUT,
+        _ => ACK_TIMEOUT,
+    };
     let id = act.action_id.unwrap_or_else(chasm_client::new_action_id);
     let config = Config {
         channel: paths.channel.to_string(),
@@ -222,7 +268,7 @@ pub fn run(paths: &ChannelPaths, act: Act) -> Result<bool> {
     };
     let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
     client.act_with_id(id, action);
-    let deadline = Instant::now() + ACK_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let Ok(event) = events.recv_timeout(left) else {

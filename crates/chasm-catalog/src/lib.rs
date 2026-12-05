@@ -10,6 +10,7 @@ mod git;
 mod workmux;
 
 use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -34,7 +35,8 @@ const REPOSITORY_ENV: &[&str] = &[
 ///
 /// `env` is the complete child environment: children start from an empty
 /// environment, so it must carry `PATH` and anything else the tools and
-/// workmux hooks need.
+/// workmux hooks need. Children also start with no signal blocked, whatever
+/// the calling thread blocks, so hooks can be stopped as usual.
 #[derive(Clone, Debug)]
 pub struct Tools {
     pub git: PathBuf,
@@ -62,6 +64,15 @@ impl Tools {
                     .map(|(key, value)| (key, value)),
             )
             .stdin(Stdio::null());
+        // SAFETY: sigemptyset and sigprocmask are async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                let mut none = std::mem::zeroed::<libc::sigset_t>();
+                libc::sigemptyset(&mut none);
+                libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+                Ok(())
+            });
+        }
         cmd
     }
 }

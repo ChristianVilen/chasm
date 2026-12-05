@@ -89,7 +89,7 @@ pub struct Setup {
     pub cache_path: PathBuf,
     pub instance: InstanceId,
     pub projection_epoch: u64,
-    pub catalog: Sender<PathBuf>,
+    pub catalog: Sender<super::catalog::Load>,
 }
 
 struct SessionEntry {
@@ -311,7 +311,13 @@ impl Actor {
             }
             GlobalMsg::Session(session) => {
                 if !self.sessions.contains_key(&session) {
-                    let facts = SessionFacts::from_live(&session, &LiveState::default(), 0);
+                    // A session can be created with a queued prompt.
+                    let live = LiveState::default();
+                    let mut facts = SessionFacts::from_live(&session, &live, 0);
+                    match crate::command::control(&self.setup.db, &session.to_string()) {
+                        Ok(control) => facts = facts.with_control(&live, &control),
+                        Err(e) => eprintln!("chasmd: session {session}: {e}"),
+                    }
                     if self.adopt(session, facts) {
                         self.publish_session(session);
                     }
@@ -362,7 +368,7 @@ impl Actor {
                     .map(|p| p.root.clone())
                     .collect();
                 for root in roots {
-                    let _ = self.setup.catalog.send(PathBuf::from(root));
+                    let _ = self.setup.catalog.send(super::catalog::Load::path(root));
                 }
             }
             GlobalMsg::Phase => {}
@@ -400,7 +406,7 @@ impl Actor {
 
     fn catalog(&mut self, path: &str) {
         if self.cataloged.insert(path.to_owned()) {
-            let _ = self.setup.catalog.send(PathBuf::from(path));
+            let _ = self.setup.catalog.send(super::catalog::Load::path(path));
         }
     }
 

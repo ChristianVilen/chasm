@@ -579,8 +579,8 @@ fn skew_ui_lock_and_actions() {
     assert_eq!(second.recv(), None);
     assert!(live.env.status().is_some(), "chasmd still serves");
 
-    // Actions chasmd doesn't implement are rejected, also ones it can't
-    // decode.
+    // An action on an unknown target is rejected, and one chasmd can't
+    // decode is unsupported.
     let action_id = chasm_client::new_action_id();
     app.send(&ClientMsg::Act {
         action_id,
@@ -589,6 +589,7 @@ fn skew_ui_lock_and_actions() {
             name: "w".into(),
             base: None,
             prompt: None,
+            agent: false,
         },
     });
     assert_eq!(
@@ -596,7 +597,7 @@ fn skew_ui_lock_and_actions() {
         Some(ServerMsg::Ack {
             action_id,
             result: ActResult::Rejected {
-                reason: Rejection::Unsupported {}
+                reason: Rejection::NotFound {}
             }
         })
     );

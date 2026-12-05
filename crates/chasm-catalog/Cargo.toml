@@ -8,6 +8,7 @@ license.workspace = true
 # Projects, their git worktrees, and worktree creation through workmux. Reads
 # git and runs workmux; owns no state.
 [dependencies]
+libc = "0.2"
 rustix = { version = "1", features = ["event", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

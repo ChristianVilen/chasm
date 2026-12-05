@@ -5,109 +5,21 @@ mod support;
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chasm_claude_rpc::scenario;
-use chasm_client::{ChannelConnector, Client, Config, Event, Events, Store, TopicHandle, View};
+use chasm_client::View;
 use chasm_daemon::outbox;
-use chasm_model::{ActionId, Item, ItemBody, RequestId, RunSeq, SessionId, TurnState};
-use chasm_protocol::{
-    ActResult, Action, ClientKind, Created, Draft, DraftRev, LiveSnapshot, Rejection, Row,
-    SendMode, SessionSummary, Topic,
-};
+use chasm_model::{Item, ItemBody, RequestId, RunSeq, SessionId, TurnState};
+use chasm_protocol::{ActResult, Action, Created, Draft, DraftRev, Rejection, SendMode, Topic};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
+use support::app::App;
 use support::live::{Live, now_ns};
-use support::{TIMEOUT, wait_until};
+use support::wait_until;
 
 const INIT: &str =
     r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
 const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
-
-/// A client acting on a chasmd, keeping the topics it subscribed to.
-struct App {
-    client: Client,
-    events: Events,
-    store: Store,
-}
-
-impl App {
-    fn new(live: &Live) -> Self {
-        let paths = &live.env.paths;
-        let (client, events) = Client::start(
-            Config {
-                channel: paths.channel.to_string(),
-                kind: ClientKind::App,
-                build_id: chasm_build::BUILD_ID.to_owned(),
-                build_seq: chasm_build::BUILD_SEQ,
-            },
-            ChannelConnector::new(paths.clone(), false),
-        );
-        Self {
-            client,
-            events,
-            store: Store::new(),
-        }
-    }
-
-    fn subscribe(&mut self, topic: Topic) -> TopicHandle {
-        let handle = self.client.subscribe(topic.clone());
-        self.store.track(handle, topic);
-        handle
-    }
-
-    fn summary(&self, handle: TopicHandle, session: SessionId) -> Option<SessionSummary> {
-        match &self.store.get(handle)?.view {
-            View::Index(rows) => rows.values().find_map(|row| match row {
-                Row::Session(s) if s.id == session => Some(s.clone()),
-                _ => None,
-            }),
-            _ => None,
-        }
-    }
-
-    fn live(&self, handle: TopicHandle) -> Option<LiveSnapshot> {
-        match &self.store.get(handle)?.view {
-            View::Live(live) => live.as_deref().cloned(),
-            _ => None,
-        }
-    }
-
-    /// Acts under `id` and returns its result, applying every event
-    /// before it.
-    fn act_as(&mut self, id: ActionId, action: Action) -> ActResult {
-        self.client.act_with_id(id, action);
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let event = self.events.recv_timeout(left).expect("an ack");
-            let _ = self.store.apply(&event);
-            if let Event::Ack { action_id, result } = event
-                && action_id == id
-            {
-                return result;
-            }
-        }
-    }
-
-    fn act(&mut self, action: Action) -> ActResult {
-        self.act_as(chasm_client::new_action_id(), action)
-    }
-
-    /// Applies events until `cond` holds of the store.
-    fn wait(&mut self, what: &str, mut cond: impl FnMut(&Self) -> bool) {
-        let deadline = Instant::now() + TIMEOUT;
-        while !cond(self) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "timed out waiting for {what}");
-            if let Ok(event) = self
-                .events
-                .recv_timeout(left.min(Duration::from_millis(100)))
-            {
-                let _ = self.store.apply(&event);
-            }
-        }
-    }
-}
 
 fn new_session(live: &Live, app: &mut App) -> SessionId {
     let cwd = project(live);
