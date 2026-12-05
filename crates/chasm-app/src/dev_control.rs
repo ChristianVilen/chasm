@@ -1,0 +1,283 @@
+//! A control socket for agents checking a debug build, started only when
+//! [`ENV`] is `1` (`scripts/demo-app --control`); never in a release build. It raises the window
+//! above other apps' windows without activating the app, so the user keeps
+//! the keyboard, types keys into the window through GPUI's own dispatch,
+//! and reports the window's WindowServer number for `screencapture -l`.
+//!
+//! A client connects to [`SOCKET`] in the channel's runtime directory,
+//! sends one line and reads one line back: `ok <fields>` or
+//! `error <message>`. The lines:
+//!
+//! - `front [WxH]` floats the window above normal windows, optionally
+//!   resizes its content to W×H points, and answers once a frame was drawn
+//!   while visible, with what `info` answers.
+//! - `back` returns the window to the normal level, behind the others.
+//! - `keys KEY...` types each key ([`Keystroke::parse`]'s syntax, e.g.
+//!   `ctrl-f w`) as a press and a release, a frame apart.
+//! - `info` answers `window=<number> width=<points> height=<points>
+//!   scale=<backing scale> visible=<bool> active=<bool>`; active is
+//!   whether the window has the keyboard, which the requests leave alone.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use chasm_core::channel::ChannelPaths;
+use gpui::{
+    AnyWindowHandle, App, AsyncApp, KeyUpEvent, Keystroke, OperatingSystem, PlatformInput, Window,
+    px, size,
+};
+use objc2::msg_send;
+use objc2::runtime::{AnyObject, Bool};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+/// Starts the control socket when set to `1`.
+pub const ENV: &str = "CHASM_DEV_CONTROL";
+/// The socket's name in the channel's runtime directory.
+pub const SOCKET: &str = "dev-control.sock";
+
+/// How long `front` and `keys` wait for the window to show and draw.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a client may take to send its request or read the answer.
+const IO_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub fn enabled() -> bool {
+    cfg!(debug_assertions) && std::env::var_os(ENV).is_some_and(|v| v == "1")
+}
+
+/// Serves the socket for `window` until the app quits.
+pub fn start(paths: &ChannelPaths, window: AnyWindowHandle, cx: &mut App) -> Result<()> {
+    let path = paths.socket_path(SOCKET)?;
+    if UnixStream::connect(&path).is_ok() {
+        bail!("another app serves {}", path.display());
+    }
+    // One left by a run that ended.
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).with_context(|| format!("bind {}", path.display()))?;
+    let (requests, incoming) =
+        async_channel::unbounded::<(String, async_channel::Sender<String>)>();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            // A client that stalls doesn't hold up the next.
+            let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+            let mut line = String::new();
+            if BufReader::new(&stream)
+                .take(4096)
+                .read_line(&mut line)
+                .is_err()
+            {
+                continue;
+            }
+            let (reply, answer) = async_channel::bounded(1);
+            if requests
+                .send_blocking((line.trim().to_owned(), reply))
+                .is_err()
+            {
+                return;
+            }
+            let answer = answer
+                .recv_blocking()
+                .unwrap_or_else(|_| "error the app is closing".into());
+            let _ = (&stream).write_all(format!("{answer}\n").as_bytes());
+        }
+    });
+    // One request at a time, in order.
+    cx.spawn(async move |cx| {
+        while let Ok((line, reply)) = incoming.recv().await {
+            let answer = match run(&line, window, cx).await {
+                Ok(fields) => format!("ok {fields}"),
+                Err(err) => format!("error {err:#}").replace('\n', " "),
+            };
+            let _ = reply.send(answer).await;
+        }
+    })
+    .detach();
+    eprintln!("chasm-app: dev control on {}", path.display());
+    Ok(())
+}
+
+async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
+    let mut words = line.split_whitespace();
+    match (words.next(), words.collect::<Vec<_>>().as_slice()) {
+        (Some("front"), rest) => {
+            let content = match rest {
+                [] => None,
+                [dims] => Some(parse_size(dims)?),
+                _ => bail!("usage: front [WxH]"),
+            };
+            window.update(cx, |_, window, _| -> Result<()> {
+                float(window, true)?;
+                if let Some((w, h)) = content {
+                    window.resize(size(px(w), px(h)));
+                }
+                Ok(())
+            })??;
+            if let Err(err) = shown(window, content, cx).await {
+                // Not left over the user's work.
+                let _ = window.update(cx, |_, window, _| float(window, false));
+                return Err(err);
+            }
+            info(window, cx)
+        }
+        (Some("back"), []) => {
+            window.update(cx, |_, window, _| float(window, false))??;
+            Ok(String::new())
+        }
+        (Some("keys"), keys) if !keys.is_empty() => {
+            let keys = keys
+                .iter()
+                .map(|k| {
+                    Keystroke::parse_with_os(k, OperatingSystem::Mac).map_err(|e| anyhow!("{e}"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // Covered, it would take the first key and time out drawing.
+            if !window.update(cx, |_, window, _| window.is_visible())? {
+                bail!("the window is covered; run front first");
+            }
+            for key in keys {
+                window.update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(key.clone(), cx);
+                    // The prefix ignores another press of a key it took
+                    // until that key is released.
+                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
+                })?;
+                // What the key opened is focused once it's drawn.
+                drawn(window, cx).await?;
+            }
+            Ok(String::new())
+        }
+        (Some("info"), []) => info(window, cx),
+        _ => bail!("unknown request {line:?}; one of: front [WxH], back, keys KEY..., info"),
+    }
+}
+
+/// Waits until the window is visible, at content size `content` if given,
+/// and has drawn a frame since.
+async fn shown(
+    window: AnyWindowHandle,
+    content: Option<(f32, f32)>,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    // AppKit reports the new occlusion and size on later turns.
+    let mut waited = Duration::ZERO;
+    loop {
+        let settled = window.update(cx, |_, window, _| {
+            let viewport = window.viewport_size();
+            window.is_visible()
+                && content.is_none_or(|(w, h)| {
+                    (f32::from(viewport.width) - w).abs() < 0.5
+                        && (f32::from(viewport.height) - h).abs() < 0.5
+                })
+        })?;
+        if settled {
+            return drawn(window, cx).await;
+        }
+        if waited >= FRAME_TIMEOUT {
+            bail!("the window did not become visible at the size asked for");
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+        waited += Duration::from_millis(50);
+    }
+}
+
+/// Waits until a frame drawn after this call, which needs the window to be
+/// visible: GPUI draws nothing while it's covered.
+async fn drawn(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    // Next-frame callbacks run before that frame draws, so the second one
+    // runs after the first's frame was drawn.
+    for _ in 0..2 {
+        let (done, frame) = async_channel::bounded(1);
+        window.update(cx, |_, window, _| {
+            window.refresh();
+            window.on_next_frame(move |_, _| {
+                let _ = done.try_send(());
+            });
+        })?;
+        let timeout = cx.background_executor().timer(FRAME_TIMEOUT);
+        futures_lite::future::or(
+            async { frame.recv().await.map_err(|_| anyhow!("the window closed")) },
+            async {
+                timeout.await;
+                Err(anyhow!(
+                    "no frame drawn; is the window covered or minimized?"
+                ))
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
+    window.update(cx, |_, window, _| {
+        let ns_window = ns_window(window)?;
+        // SAFETY: a live NSWindow, on the main thread.
+        let number: isize = unsafe { msg_send![ns_window, windowNumber] };
+        let viewport = window.viewport_size();
+        Ok(format!(
+            "window={number} width={} height={} scale={} visible={} active={}",
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+            window.scale_factor(),
+            window.is_visible(),
+            window.is_window_active(),
+        ))
+    })?
+}
+
+fn parse_size(dims: &str) -> Result<(f32, f32)> {
+    let (w, h) = dims
+        .split_once('x')
+        .context("a size is WxH, e.g. 1100x720")?;
+    let (w, h): (f32, f32) = (w.parse()?, h.parse()?);
+    if !(w.is_finite() && h.is_finite() && w >= 1. && h >= 1.) {
+        bail!("a size is at least 1x1");
+    }
+    Ok((w, h))
+}
+
+const NS_NORMAL_WINDOW_LEVEL: isize = 0;
+const NS_FLOATING_WINDOW_LEVEL: isize = 3;
+
+/// Floats `window` above normal windows and orders it to the front, or
+/// returns it to the normal level behind the others.
+fn float(window: &Window, floating: bool) -> Result<()> {
+    let ns_window = ns_window(window)?;
+    // SAFETY: a live NSWindow, on the main thread.
+    unsafe {
+        if floating {
+            let minimized: Bool = msg_send![ns_window, isMiniaturized];
+            if minimized.as_bool() {
+                let _: () = msg_send![ns_window, deminiaturize: std::ptr::null::<AnyObject>()];
+            }
+            let _: () = msg_send![ns_window, setLevel: NS_FLOATING_WINDOW_LEVEL];
+            // Unlike orderFront:, this works for an inactive app, and
+            // leaves the key window where it is.
+            let _: () = msg_send![ns_window, orderFrontRegardless];
+        } else {
+            let _: () = msg_send![ns_window, setLevel: NS_NORMAL_WINDOW_LEVEL];
+            let _: () = msg_send![ns_window, orderBack: std::ptr::null::<AnyObject>()];
+        }
+    }
+    Ok(())
+}
+
+/// The NSWindow holding `window`'s view.
+fn ns_window(window: &Window) -> Result<&AnyObject> {
+    let handle = HasWindowHandle::window_handle(window).map_err(|e| anyhow!("{e}"))?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        bail!("not an AppKit window");
+    };
+    // SAFETY: GPUI's view, alive as long as `window`, on the main thread.
+    let ns_window: *mut AnyObject = unsafe {
+        let view = handle.ns_view.cast::<AnyObject>().as_ref();
+        msg_send![view, window]
+    };
+    // SAFETY: the view's window outlives the view.
+    unsafe { ns_window.as_ref() }.context("the view has no window")
+}

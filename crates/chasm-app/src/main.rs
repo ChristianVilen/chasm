@@ -1,6 +1,7 @@
 mod actions;
 mod chat;
 mod chooser;
+mod dev_control;
 mod icons;
 mod markdown_demo;
 mod new_worktree;
@@ -60,23 +61,31 @@ fn run_shell() -> Result<()> {
             })
             .detach();
             let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+            let controlled = dev_control::enabled();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some(title),
                     ..Default::default()
                 }),
+                // Under control, the window opens without taking the
+                // keyboard from the app the user is in.
+                focus: !controlled,
                 ..Default::default()
             };
             let window = cx
                 .open_window(options, |window, cx| {
                     // Drafts are saved before the window goes.
                     window.on_window_should_close(cx, actions::Actions::window_should_close);
-                    cx.new(|cx| shell::Shell::new(paths, window, cx))
+                    cx.new(|cx| shell::Shell::new(paths.clone(), window, cx))
                 })
                 .expect("open window");
             notifications::Notifier::attach(window, cx);
-            cx.activate(true);
+            if !controlled {
+                cx.activate(true);
+            } else if let Err(err) = dev_control::start(&paths, window.into(), cx) {
+                eprintln!("chasm-app: no dev control: {err:#}");
+            }
         });
     Ok(())
 }

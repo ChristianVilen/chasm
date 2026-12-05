@@ -5,8 +5,12 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/demo-app [--headless] [--state DIR] [--no-build]
+  scripts/demo-app [--headless] [--state DIR] [--no-build] [--control]
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
+  scripts/demo-app front --state DIR [--size WxH]
+  scripts/demo-app keys --state DIR KEY...
+  scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
+  scripts/demo-app back --state DIR
   scripts/demo-app down --state DIR
 
 Starts chasmd on a demo channel with two fixture projects and fake claude
@@ -40,6 +44,9 @@ Options:
                with the same DIR reattaches: it starts chasmd again if it
                is stopped and skips the setup. Remove it all with `down`.
   --no-build   Use the binaries already built in target/debug.
+  --control    Let front, keys, shot and back drive the app. Its window
+               then opens without taking the keyboard from the app in
+               front.
 
 Commands:
   trigger      Send CAUSE as a prompt to SESSION, or to the agent in
@@ -47,6 +54,21 @@ Commands:
                queues it.
   down         Stop the agents and chasmd, then delete the channel's
                directories and DIR.
+
+These drive an app started with --control, and never take the keyboard
+or the mouse from the app in front:
+
+  front        Float the window above other apps' windows, resized to
+               WxH points of content if given, and wait until it has drawn
+               a current frame. Prints the window's number, size and scale.
+  keys         Type each KEY into the window, e.g. `ctrl-f w`, `escape`,
+               `shift-c` (GPUI keystroke syntax), as a press and a release.
+               It must be in front. Put `--` before a KEY that starts
+               with -.
+  shot         Do what front does, then save a PNG of just the window,
+               title bar included, to PATH, at N pixels per point if given
+               (no more than the display's own).
+  back         Return the window to the normal level, behind the others.
 
 Without --state, closing the app (or Ctrl-C) does the same as `down` for
 a temporary directory. Each run prints its channel and fixture directory,
@@ -64,20 +86,31 @@ bin="$CARGO_TARGET_DIR/debug"
 causes=(approval question rate-limit fail 'done' interrupt long work)
 # Set by `setup` or `load`; an inherited one is never the demo's.
 unset CHASM_CHANNEL
+# Only --control lets the app be driven.
+unset CHASM_DEV_CONTROL
 
 command=run
 case "${1:-}" in
-  trigger | down)
+  trigger | down | front | keys | shot | back)
     command=$1
     shift
     ;;
 esac
-headless=false build=true state=""
+headless=false build=true control=false state="" size="" scale=""
 args=()
 while (($#)); do
   case "$1" in
     --headless) headless=true ;;
     --no-build) build=false ;;
+    --control) control=true ;;
+    --size | --scale)
+      [[ $# -ge 2 ]] || {
+        usage >&2
+        exit 2
+      }
+      printf -v "${1#--}" '%s' "$2"
+      shift
+      ;;
     --state)
       [[ $# -ge 2 ]] || {
         usage >&2
@@ -90,6 +123,11 @@ while (($#)); do
       usage
       exit 0
       ;;
+    --)
+      shift
+      args+=("$@")
+      break
+      ;;
     -*)
       usage >&2
       exit 2
@@ -98,6 +136,12 @@ while (($#)); do
   esac
   shift
 done
+# --size for front and shot, --scale for shot, a positive number.
+[[ (-z "$size" || "$command" == front || "$command" == shot) &&
+  (-z "$scale" || ("$command" == shot && "$scale" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$)) ]] || {
+  usage >&2
+  exit 2
+}
 
 die() {
   echo "demo-app: $*" >&2
@@ -155,7 +199,71 @@ teardown() {
   rm -rf "$fixture"
 }
 
+# Sends request $1 to the app's control socket and prints the fields of
+# its answer.
+control() {
+  local runtime_dir socket answer
+  runtime_dir="$("$bin/chasm" ctl channel | sed -n 's/^runtime_dir=//p')"
+  socket="$runtime_dir/dev-control.sock"
+  [[ -S "$socket" ]] || die "no app listens on $socket; start it with --control"
+  answer="$(printf '%s\n' "$1" | nc -U "$socket")" ||
+    die "cannot reach $socket; is the app running with --control?"
+  case "$answer" in
+    ok*) printf '%s\n' "${answer#ok }" ;;
+    error*) die "${answer#error }" ;;
+    *) die "no answer from $socket; is the app still running?" ;;
+  esac
+}
+
 case "$command" in
+  front | keys | shot | back)
+    case "$command:${#args[@]}" in
+      front:0 | back:0 | keys:[1-9]* | shot:1) ;;
+      *) state="" ;;
+    esac
+    [[ -n "$state" ]] || {
+      usage >&2
+      exit 2
+    }
+    load "$state"
+    case "$command" in
+      front) control "front${size:+ $size}" ;;
+      keys) control "keys ${args[*]}" >/dev/null ;;
+      back) control back >/dev/null ;;
+      shot)
+        if [[ -n "$scale" ]]; then
+          native="$(control info | sed -n 's/.*scale=\([^ ]*\).*/\1/p')"
+          awk -v s="$scale" -v n="$native" 'BEGIN { exit !(s > 0 && s <= n) }' ||
+            die "--scale $scale: more than 0, at most the display's $native"
+        fi
+        fields="$(control "front${size:+ $size}")"
+        window="" native=""
+        for field in $fields; do
+          case "$field" in
+            window=*) window=${field#window=} ;;
+            scale=*) native=${field#scale=} ;;
+          esac
+        done
+        [[ -n "$window" && -n "$native" ]] || die "unexpected answer: $fields"
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        screencapture -x -o -l"$window" "$tmp/shot.png" ||
+          die "screencapture failed; does this terminal have Screen Recording permission?"
+        if [[ -n "$scale" ]] && awk -v s="$scale" -v n="$native" 'BEGIN { exit s == n }'; then
+          read -r width height < <(sips -g pixelWidth -g pixelHeight "$tmp/shot.png" |
+            awk '/pixelWidth/ { w = $2 } /pixelHeight/ { h = $2 } END { print w, h }')
+          read -r width height < <(awk -v w="$width" -v h="$height" -v s="$scale" -v n="$native" \
+            'BEGIN { printf "%d %d\n", w * s / n + 0.5, h * s / n + 0.5 }')
+          sips --resampleHeightWidth "$height" "$width" "$tmp/shot.png" >/dev/null ||
+            die "cannot scale the screenshot"
+        fi
+        mv "$tmp/shot.png" "${args[0]}"
+        printf '%s %s\n' "${args[0]}" "$(sips -g pixelWidth -g pixelHeight "${args[0]}" |
+          awk '/pixelWidth/ { w = $2 } /pixelHeight/ { h = $2 } END { print w "x" h }')"
+        ;;
+    esac
+    exit
+    ;;
   trigger)
     [[ -n "$state" && ${#args[@]} -ge 1 && ${#args[@]} -le 2 ]] || {
       usage >&2
@@ -463,7 +571,11 @@ fi
 echo "demo channel $CHASM_CHANNEL, fixture in $fixture"
 printf 'trigger a cause: scripts/demo-app trigger --state %q approval\n' "$fixture"
 if ! $headless; then
-  "$bin/chasm-app"
+  if $control; then
+    CHASM_DEV_CONTROL=1 "$bin/chasm-app"
+  else
+    "$bin/chasm-app"
+  fi
 elif [[ -z "$state" ]]; then
   echo "ready; Ctrl-C stops it"
   # Its own output, so it holds no pipe of the caller's if left behind.

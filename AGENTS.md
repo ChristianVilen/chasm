@@ -40,5 +40,16 @@ explicitly asked:
   a covered window, so captures show its first frame ("Connecting to
   chasmd…") however far it got. Check the app's stderr instead: it prints
   `chasm-app: welcomed by chasmd on channel <channel>` and then
-  `chasm-app: ready on channel <channel>`. To capture the real window, force
-  a repaint first, e.g. resize it.
+  `chasm-app: ready on channel <channel>`.
+- To look at the demo window or type into it, start it with
+  `scripts/demo-app --control --state DIR` (debug builds only). Then
+  `scripts/demo-app front --state DIR [--size WxH]` floats it above other
+  apps' windows and waits for a current frame, `keys --state DIR ctrl-f w`
+  types keys into it through GPUI, `shot --state DIR [--size WxH]
+  [--scale N] PATH` saves a PNG of just the window, and `back` puts it
+  behind the others again; run `back` when done, since a floating window
+  covers the user's work. None of these take the keyboard or mouse from
+  the user's app, and the window stays inactive (traffic lights grey).
+  Prefer them over clicks and OS-level keys. If you must send foreground
+  input anyway, first verify the Chasm window is the frontmost window under
+  the target point; input has landed in the user's Slack.
