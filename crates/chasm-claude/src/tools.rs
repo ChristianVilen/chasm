@@ -111,7 +111,9 @@ pub fn todo_op(name: &str, input: &Value, applied: &Value, text: &str) -> Option
             let id = str_of(&applied["task"]["id"]).or_else(|| {
                 // `Task #3 created successfully: ...`
                 let rest = text.strip_prefix("Task #")?;
-                let end = rest.find(|c: char| !c.is_ascii_digit())?;
+                let end = rest
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(rest.len());
                 (end > 0).then(|| rest[..end].to_owned())
             })?;
             let content = applied["task"]["subject"]
@@ -128,6 +130,10 @@ pub fn todo_op(name: &str, input: &Value, applied: &Value, text: &str) -> Option
             })
         }
         "TaskUpdate" => {
+            // Refused, such as for a task that doesn't exist or by a hook.
+            if applied["success"] == false {
+                return None;
+            }
             let id = str_of(&applied["taskId"]).or_else(|| str_of(&input["taskId"]))?;
             let status = applied["statusChange"]["to"]
                 .as_str()
@@ -135,11 +141,17 @@ pub fn todo_op(name: &str, input: &Value, applied: &Value, text: &str) -> Option
             if status == Some("deleted") {
                 return Some(TodoOp::Delete { id });
             }
+            let (content, active_form) = (field("subject"), field("activeForm"));
+            let status = status.and_then(|s| todo_status(&Value::from(s)));
+            // Changes the list doesn't show, such as the owner or blockers.
+            if content.is_none() && status.is_none() && active_form.is_none() {
+                return None;
+            }
             Some(TodoOp::Update {
                 id,
-                content: field("subject"),
-                status: status.and_then(|s| todo_status(&Value::from(s))),
-                active_form: field("activeForm"),
+                content,
+                status,
+                active_form,
             })
         }
         _ => None,

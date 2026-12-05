@@ -417,7 +417,48 @@ fn context_is_the_latest_main_call_input() {
             (None, Some(1102), None),
             // Even a turn without usage reports the window.
             (None, None, Some(200000)),
+            // A result reported each model's window.
+            (Some("claude-opus-5-5"), None, Some(1000000)),
+        ]
+    );
+}
+
+#[test]
+fn context_follows_the_model_each_call_uses() {
+    let start = |id: &str, model: &str, input: u64| {
+        json!({"type": "stream_event", "parent_tool_use_id": null, "event": {
+            "type": "message_start", "message": {"id": id, "model": model,
+                "usage": {"input_tokens": input, "output_tokens": 1}}}})
+    };
+    let message = |id: &str, model: &str, input: u64| {
+        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": id,
+            "model": model, "usage": {"input_tokens": input},
+            "content": [{"type": "text", "text": "x"}]}})
+    };
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        prompt("u1", "plan"),
+        // Plan mode plans with another model than the configured one.
+        start("m1", "claude-opus-5-5", 1000),
+        message("m1", "claude-opus-5-5", 1000),
+        result(0.1, 0),
+        init("claude-haiku-5-5"),
+        prompt("u2", "go"),
+        start("m2", "claude-opus-5-5", 2000),
+        init("claude-opus-5-5[1m]"),
+    ]);
+    assert_eq!(
+        context_events(&events),
+        [
+            (Some("claude-haiku-5-5"), None, None),
+            // Measured from the call's start, its window not known yet.
             (Some("claude-opus-5-5"), None, None),
+            (None, Some(1000), None),
+            (None, None, Some(1_000_000)),
+            (Some("claude-haiku-5-5"), None, Some(200_000)),
+            (Some("claude-opus-5-5"), None, Some(1_000_000)),
+            (None, Some(2000), None),
+            (Some("claude-opus-5-5[1m]"), None, Some(1_000_000)),
         ]
     );
 }
@@ -485,6 +526,19 @@ fn task_list_changes_once_the_result_confirms_them() {
             None,
         ),
         failed("t3"),
+        // So does one Claude refused.
+        call(
+            "m3b",
+            "t3b",
+            "TaskUpdate",
+            json!({"taskId": "8", "status": "completed"}),
+            None,
+        ),
+        applied(
+            "t3b",
+            "Task not found",
+            json!({"success": false, "taskId": "8", "error": "Task not found"}),
+        ),
         // A subagent's list is its own.
         call(
             "m4",

@@ -2,6 +2,7 @@
 {"at":"out:198","event":{"TurnStarted":{"cause":{"Prompt":{"message":"8c858aea-239f-4705-bc54-077837f66082"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:397","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:2109","event":{"ItemCompleted":{"item":{"at_ms":2109,"body":{"UserMessage":{"text":"say hi"}},"id":"user:8c858aea-239f-4705-bc54-077837f66082","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:2349","event":{"Context":{"tokens":3021}}}
 {"at":"out:3292","event":{"ItemStarted":{"id":"msg:msg_011ChgzPwXt3uo49myQBQjWn:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:3579","event":{"ItemDelta":{"delta":{"Text":{"text":"Hi! What"}},"id":"msg:msg_011ChgzPwXt3uo49myQBQjWn:0"}}}
 {"at":"out:3872","event":{"ItemDelta":{"delta":{"Text":{"text":" can I help you with today?"}},"id":"msg:msg_011ChgzPwXt3uo49myQBQjWn:0"}}}
@@ -14,7 +15,6 @@
 {"at":"out:5937","event":{"ItemDelta":{"delta":{"Text":{"text":"er questions, or help"}},"id":"msg:msg_011ChgzPwXt3uo49myQBQjWn:0"}}}
 {"at":"out:6243","event":{"ItemDelta":{"delta":{"Text":{"text":" with whatever you have"}},"id":"msg:msg_011ChgzPwXt3uo49myQBQjWn:0"}}}
 {"at":"out:6551","event":{"ItemDelta":{"delta":{"Text":{"text":" in mind."}},"id":"msg:msg_011ChgzPwXt3uo49myQBQjWn:0"}}}
-{"at":"out:6845","event":{"Context":{"tokens":3021}}}
 {"at":"out:6845","event":{"ItemCompleted":{"item":{"at_ms":3292,"body":{"AssistantText":{"text":"Hi! What can I help you with today? I can work on code in this directory, answer questions, or help with whatever you have in mind."}},"id":"msg:msg_011ChgzPwXt3uo49myQBQjWn:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:9095","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning"}}}}
 {"at":"out:9682","event":{"Context":{"window":1000000}}}

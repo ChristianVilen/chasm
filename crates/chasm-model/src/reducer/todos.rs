@@ -35,12 +35,20 @@ pub(super) fn apply(list: &mut Vec<LiveTodo>, op: TodoOp, at_ms: i64) {
                 status,
                 active_form,
             } = todo;
-            // Seen again, such as a create a later run reports once more.
-            if list.iter().any(|s| s.id.as_ref() == Some(&id)) {
-                return;
-            }
-            list.push(fresh(Some(id), content, active_form));
-            set_status(list.last_mut().unwrap(), status, at_ms);
+            let step = match list.iter().position(|s| s.id.as_ref() == Some(&id)) {
+                // Seen again, such as a create a later run reports once more.
+                Some(ix) if list[ix].content == content => return,
+                // A new list that numbers its tasks from the start again.
+                Some(ix) => {
+                    list[ix] = fresh(Some(id), content, active_form);
+                    &mut list[ix]
+                }
+                None => {
+                    list.push(fresh(Some(id), content, active_form));
+                    list.last_mut().unwrap()
+                }
+            };
+            set_status(step, status, at_ms);
         }
         TodoOp::Update {
             id,
@@ -163,6 +171,8 @@ mod tests {
         apply(&mut list, create("1", "write tests"), 1);
         apply(&mut list, create("2", "ship it"), 2);
         apply(&mut list, create("1", "write tests"), 3);
+        apply(&mut list, create("3", "tidy"), 3);
+        apply(&mut list, create("3", "tidy up"), 3);
         let update = |id: &str, status| TodoOp::Update {
             id: id.into(),
             content: None,
@@ -174,10 +184,17 @@ mod tests {
         apply(&mut list, update("9", InProgress), 7);
         assert_eq!(
             times(&list),
-            [("write tests", Some(4), Some(6)), ("ship it", None, None)]
+            [
+                ("write tests", Some(4), Some(6)),
+                ("ship it", None, None),
+                ("tidy up", None, None)
+            ]
         );
         assert_eq!(list[0].active_form.as_deref(), Some("Writing"));
         apply(&mut list, TodoOp::Delete { id: "1".into() }, 8);
-        assert_eq!(times(&list), [("ship it", None, None)]);
+        assert_eq!(
+            times(&list),
+            [("ship it", None, None), ("tidy up", None, None)]
+        );
     }
 }

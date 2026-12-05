@@ -2,10 +2,10 @@
 {"at":"out:198","event":{"TurnStarted":{"cause":{"Prompt":{"message":"2af52881-6c98-4e65-a110-881264774f2d"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:397","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:2109","event":{"ItemCompleted":{"item":{"at_ms":2109,"body":{"UserMessage":{"text":"say hi"}},"id":"user:2af52881-6c98-4e65-a110-881264774f2d","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:2349","event":{"Context":{"tokens":3020}}}
 {"at":"out:3291","event":{"ItemStarted":{"id":"msg:msg_011ChgzS3rwtRHHaQ8a3jHs3:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:3578","event":{"ItemDelta":{"delta":{"Text":{"text":"Hi! What can I help"}},"id":"msg:msg_011ChgzS3rwtRHHaQ8a3jHs3:0"}}}
 {"at":"out:3882","event":{"ItemDelta":{"delta":{"Text":{"text":" you with today?"}},"id":"msg:msg_011ChgzS3rwtRHHaQ8a3jHs3:0"}}}
-{"at":"out:4183","event":{"Context":{"tokens":3020}}}
 {"at":"out:4183","event":{"ItemCompleted":{"item":{"at_ms":3291,"body":{"AssistantText":{"text":"Hi! What can I help you with today?"}},"id":"msg:msg_011ChgzS3rwtRHHaQ8a3jHs3:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:6335","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning"}}}}
 {"at":"out:6922","event":{"Context":{"window":1000000}}}

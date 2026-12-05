@@ -3,6 +3,7 @@
 {"at":"out:5623","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3bfa07a0-d657-49a9-b67f-8b3567130a68"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:5822","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:8066","event":{"ItemCompleted":{"item":{"at_ms":8066,"body":{"UserMessage":{"text":"Use the Bash tool to run exactly: sleep 30; echo done. Do not run it in the background. Then say done."}},"id":"user:3bfa07a0-d657-49a9-b67f-8b3567130a68","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:8402","event":{"Context":{"tokens":20350}}}
 {"at":"out:9346","event":{"ItemStarted":{"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:10016","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"sleep 30;"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
 {"at":"out:10340","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" echo done"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
@@ -10,12 +11,11 @@
 {"at":"out:10972","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"leep 30 seconds"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
 {"at":"out:11286","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" then echo done"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
 {"at":"out:11600","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
-{"at":"out:11902","event":{"Context":{"tokens":20350}}}
 {"at":"out:11902","event":{"ItemCompleted":{"item":{"at_ms":9346,"body":{"ToolCall":{"input":{"command":"sleep 30; echo done","description":"Sleep 30 seconds then echo done"},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:13355","event":{"ItemResult":{"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS","result":{"outcome":"Error","preview":"<tool_use_error>Blocked: sleep 30 followed by: echo done. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>"}}}}
 {"at":"out:15213","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:15908","event":{"Context":{"tokens":20583}}}
 {"at":"out:16715","event":{"ItemStarted":{"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
-{"at":"out:20199","event":{"Context":{"tokens":20583}}}
 {"at":"out:20199","event":{"ItemCompleted":{"item":{"at_ms":16715,"body":{"Reasoning":{"text":""}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:22962","event":{"ItemStarted":{"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:23249","event":{"ItemDelta":{"delta":{"Text":{"text":"I couldn't run"}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
@@ -65,15 +65,16 @@
 {"at":"out:37977","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"out:41654","event":{"TurnStarted":{"cause":{"Prompt":{"message":"5da8abbb-85c9-4ef3-a3b8-85a37018a30e"}},"turn":{"n":2,"run":1}}}}
 {"at":"out:44097","event":{"ItemCompleted":{"item":{"at_ms":44097,"body":{"UserMessage":{"text":"Reply with only the word hi."}},"id":"user:5da8abbb-85c9-4ef3-a3b8-85a37018a30e","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:44359","event":{"Context":{"tokens":21015}}}
 {"at":"out:45303","event":{"ItemStarted":{"id":"msg:msg_011ChhNLZmfSNcSV34k6iJCs:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:45590","event":{"ItemDelta":{"delta":{"Text":{"text":"hi"}},"id":"msg:msg_011ChhNLZmfSNcSV34k6iJCs:0"}}}
-{"at":"out:45877","event":{"Context":{"tokens":21015}}}
 {"at":"out:45877","event":{"ItemCompleted":{"item":{"at_ms":45303,"body":{"AssistantText":{"text":"hi"}},"id":"msg:msg_011ChhNLZmfSNcSV34k6iJCs:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:47997","event":{"Context":{"window":1000000}}}
 {"at":"out:47997","event":{"Usage":{"usage":{"cache_creation_tokens":432,"cache_read_tokens":20581,"context_window":1000000,"cost_usd":0.00029441000000000016,"input_tokens":2,"output_tokens":4}}}}
 {"at":"out:47997","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
 {"at":"out:51015","event":{"TurnStarted":{"cause":{"Prompt":{"message":"79fc19ac-be93-4932-b49e-e26107773097"}},"turn":{"n":3,"run":1}}}}
 {"at":"out:53458","event":{"ItemCompleted":{"item":{"at_ms":53458,"body":{"UserMessage":{"text":"Write a 300 word story about a lighthouse."}},"id":"user:79fc19ac-be93-4932-b49e-e26107773097","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:53734","event":{"Context":{"tokens":21062}}}
 {"at":"out:54675","event":{"ItemStarted":{"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:54962","event":{"ItemDelta":{"delta":{"Text":{"text":"The lighthouse at"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
 {"at":"out:55264","event":{"ItemDelta":{"delta":{"Text":{"text":" G"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
@@ -126,7 +127,6 @@
 {"at":"out:69062","event":{"ItemDelta":{"delta":{"Text":{"text":"itting on the r"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
 {"at":"out:69362","event":{"ItemDelta":{"delta":{"Text":{"text":"ocks below"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
 {"at":"out:69657","event":{"ItemDelta":{"delta":{"Text":{"text":" the t"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
-{"at":"out:70061","event":{"Context":{"tokens":21062}}}
 {"at":"out:70061","event":{"ItemCompleted":{"item":{"at_ms":54675,"body":{"AssistantText":{"text":"The lighthouse at Gull's Point had stood for ninety-two years, and for ninety-two years Amos Reilly had climbed its spiral stairs every evening to light the lamp. When the town installed an automatic system, the council called it progress. Amos called it a shame, and he was not alone in that.\n\nHe was given a pension, a small brass plaque, and a month to clear out his keeper's quarters. He spent most of that month sitting on the rocks below the t"}},"id":"msg:msg_011ChhNLe6cZdGAo7tB9otd3:0","scope":{"Main":{}},"status":"Interrupted","turn":{"n":3,"run":1}}}}}
 {"at":"out:72872","event":{"Context":{"window":1000000}}}
 {"at":"out:72872","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":3,"run":1}}}}

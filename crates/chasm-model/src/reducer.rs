@@ -314,8 +314,10 @@ impl State {
             } => {
                 // What a compaction left is the context until the next call
                 // measures it; without a figure it's unknown.
-                if let Some(context) = &mut self.live.context {
-                    context.tokens = post_tokens;
+                if post_tokens.is_some() {
+                    self.live.context.get_or_insert_default().tokens = post_tokens;
+                } else if let Some(context) = &mut self.live.context {
+                    context.tokens = None;
                 }
                 let notice = Notice::Compacted {
                     pre_tokens,

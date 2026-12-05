@@ -83,6 +83,8 @@ pub struct Mapper {
     /// The main-scope message whose usage was last reported as the
     /// context's size: Claude repeats it on every block's frame.
     measured: Option<String>,
+    /// Each model's context window, as results report them.
+    windows: HashMap<String, u64>,
 }
 
 #[derive(Debug, Default)]
@@ -137,6 +139,7 @@ impl Mapper {
             requests: HashMap::new(),
             todo_calls: HashMap::new(),
             measured: None,
+            windows: HashMap::new(),
         }
     }
 
@@ -257,15 +260,8 @@ impl Mapper {
         match subtype {
             // Sent again at the start of every turn, with the model in use.
             "init" => {
-                if let Some(model) = frame["model"].as_str()
-                    && self.model.as_deref() != Some(model)
-                {
-                    self.model = Some(model.to_owned());
-                    out.push(CanonicalEvent::Context {
-                        model: self.model.clone(),
-                        tokens: None,
-                        window: None,
-                    });
+                if let Some(model) = frame["model"].as_str() {
+                    self.set_model(model, out);
                 }
             }
             "compact_boundary" => {
@@ -456,6 +452,10 @@ impl Mapper {
                 let Some(id) = event["message"]["id"].as_str() else {
                     return false;
                 };
+                // The call's input is known from its start.
+                if key.is_none() {
+                    self.measure(&event["message"], id, out);
+                }
                 self.streaming.insert(key, id.to_owned());
                 true
             }
@@ -581,9 +581,15 @@ impl Mapper {
             tokens("cache_read_input_tokens"),
             tokens("cache_creation_input_tokens"),
         ];
-        let models = &frame["modelUsage"];
-        let model = self.model.as_deref().and_then(|model| models.get(model));
-        if let Some(window) = model.and_then(|m| m["contextWindow"].as_u64()) {
+        if let Some(models) = frame["modelUsage"].as_object() {
+            for (model, usage) in models {
+                if let Some(window) = usage["contextWindow"].as_u64().filter(|w| *w > 0) {
+                    self.windows.insert(model.clone(), window);
+                }
+            }
+        }
+        let window = self.model.as_deref().and_then(|m| self.window(m));
+        if let Some(window) = window {
             out.push(CanonicalEvent::Context {
                 model: None,
                 tokens: None,
@@ -599,7 +605,7 @@ impl Mapper {
                     output_tokens: counts[1],
                     cache_read_tokens: counts[2],
                     cache_creation_tokens: counts[3],
-                    context_window: model.and_then(|m| m["contextWindow"].as_u64()),
+                    context_window: window,
                     cost_usd: cost,
                 },
             });
@@ -783,6 +789,9 @@ impl Mapper {
         if self.measured.as_deref() == Some(id) {
             return;
         }
+        if let Some(model) = message["model"].as_str() {
+            self.set_model(model, out);
+        }
         let usage = &message["usage"];
         let tokens: u64 = [
             "input_tokens",
@@ -803,6 +812,31 @@ impl Mapper {
             tokens: Some(tokens),
             window: None,
         });
+    }
+
+    /// Reports a change of the model that makes the main agent's calls,
+    /// with its window if a result has reported it. `system/init` names
+    /// the configured model; a call can use another, as plan mode does.
+    fn set_model(&mut self, model: &str, out: &mut Vec<CanonicalEvent>) {
+        if self.model.as_deref() == Some(model) {
+            return;
+        }
+        self.model = Some(model.to_owned());
+        out.push(CanonicalEvent::Context {
+            model: Some(model.to_owned()),
+            tokens: None,
+            window: self.window(model),
+        });
+    }
+
+    /// `model`'s context window, also known by its ID without a window
+    /// tag such as `[1m]`.
+    fn window(&self, model: &str) -> Option<u64> {
+        let base = model.split_once('[').map_or(model, |(base, _)| base);
+        self.windows
+            .get(model)
+            .or_else(|| self.windows.get(base))
+            .copied()
     }
 
     /// Reports what a task list call did once its call and result are both
