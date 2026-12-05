@@ -615,14 +615,19 @@ impl Shim {
             }
         }
         let mut st = self.state();
+        // Writers that already have a frame to send wait for its time and
+        // need no wake-up for a newer revision, which that frame will
+        // show; under a flood that is every batch.
+        let mut wake = !events.is_empty();
         if let Some(term) = term
             && st.rev != term.core.rev()
         {
+            let shown = Some(st.rev);
             st.rev = term.core.rev();
-            if std::mem::take(&mut st.input_unanswered) {
-                for conn in st.conns.values_mut() {
-                    conn.urgent = conn.frames;
-                }
+            let urgent = std::mem::take(&mut st.input_unanswered);
+            for conn in st.conns.values_mut() {
+                conn.urgent |= urgent && conn.frames;
+                wake |= conn.frames && (urgent || conn.seen_rev == shown);
             }
         }
         st.out_end += read;
@@ -650,7 +655,9 @@ impl Shim {
             }
         }
         drop(st);
-        self.changed.notify_all();
+        if wake {
+            self.changed.notify_all();
+        }
     }
 
     /// Sends `Meta::Activity` if output arrived since the last report, and
