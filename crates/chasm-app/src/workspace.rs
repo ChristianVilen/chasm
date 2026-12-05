@@ -271,6 +271,8 @@ struct Queued {
     /// The revision the user saw when asking: it goes against that one
     /// only, and not at all once its record moved on.
     pinned: Option<LayoutRev>,
+    /// It goes only while its worktree has no tab.
+    when_empty: bool,
 }
 
 impl Queued {
@@ -280,7 +282,21 @@ impl Queued {
             retried: false,
             panes,
             pinned: None,
+            when_empty: false,
         }
+    }
+
+    /// Whether its worktree has a tab now, though it goes only while it
+    /// has none.
+    fn filled(&self, view: &WorkspaceView) -> bool {
+        let Record::Worktree(worktree) = record(&self.action) else {
+            return false;
+        };
+        self.when_empty
+            && view
+                .layouts
+                .get(&worktree)
+                .is_some_and(|l| !l.windows.is_empty())
     }
 
     /// Whether its tab changed since the user asked.
@@ -376,6 +392,33 @@ impl LayoutOps {
         queue.push_back(queued);
     }
 
+    /// Asks for an edit of a worktree that goes only while it has no tab:
+    /// one added meanwhile, here or elsewhere, drops it, even when it is
+    /// sent again after a conflict.
+    pub fn push_when_empty(&mut self, action: LayoutAction) {
+        self.enqueue(Queued {
+            when_empty: true,
+            ..Queued::new(action, None)
+        });
+    }
+
+    /// Whether an edit that adds a tab to `worktree` waits or is on its
+    /// way.
+    pub fn creating_in(&self, worktree: &WorktreeRef) -> bool {
+        let creates = |q: &Queued| {
+            matches!(
+                q.action,
+                LayoutAction::Place { .. } | LayoutAction::OpenAgent { .. }
+            )
+        };
+        let record = Record::Worktree(worktree.clone());
+        self.sent.values().any(|(r, q)| *r == record && creates(q))
+            || self
+                .queued
+                .get(&record)
+                .is_some_and(|q| q.iter().any(creates))
+    }
+
     /// How many closes were dropped since last asked, their tab having
     /// changed.
     pub fn take_outdated(&mut self) -> usize {
@@ -404,6 +447,7 @@ impl LayoutOps {
                     Some(q) if q.outdated(view) => self.outdated += 1,
                     // What the user saw moved on: they can do it again.
                     Some(q) if q.pinned.is_some_and(|pinned| rev != Some(pinned)) => {}
+                    Some(q) if q.filled(view) => {}
                     next => break next,
                 }
             };
@@ -455,7 +499,7 @@ impl LayoutOps {
 #[cfg(test)]
 mod tests {
     use chasm_protocol::ProjectId;
-    use chasm_protocol::layout::{Node, WorkspaceSelection};
+    use chasm_protocol::layout::{Node, PlaceResource, Placement, WorkspaceSelection};
 
     use super::*;
 
@@ -658,6 +702,74 @@ mod tests {
         );
         // Not one of these.
         assert_eq!(ops.acked(chasm_client::new_action_id(), &done), None);
+    }
+
+    #[test]
+    fn knows_a_new_tab_is_on_its_way() {
+        let mut ops = LayoutOps::default();
+        let v = view(vec![], None);
+        ops.push(select_tab("/a", 1));
+        assert!(!ops.creating_in(&wt("/a")));
+        ops.push(LayoutAction::Place {
+            target: target(&wt("/a")),
+            resource: PlaceResource::Shell { cwd: None },
+            at: Placement::NewTab {
+                name: None,
+                activate: true,
+            },
+        });
+        // Queued, then sent, until its result is in.
+        assert!(ops.creating_in(&wt("/a")) && !ops.creating_in(&wt("/b")));
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        for _ in 0..2 {
+            let sent = ops.ready(&v);
+            assert!(ops.creating_in(&wt("/a")));
+            for (id, _) in sent {
+                ops.acked(id, &done);
+            }
+        }
+        assert!(!ops.creating_in(&wt("/a")));
+    }
+
+    #[test]
+    fn drops_an_edit_for_an_empty_worktree_once_it_has_a_tab() {
+        let shell = || LayoutAction::Place {
+            target: target(&wt("/a")),
+            resource: PlaceResource::Shell { cwd: None },
+            at: Placement::NewTab {
+                name: None,
+                activate: true,
+            },
+        };
+        let empty = view(vec![], None);
+        let filled = view(vec![layout("/a", 1, &[(1, &[(1, agent(1))])], 1)], None);
+
+        // A tab arrives before it's sent.
+        let mut ops = LayoutOps::default();
+        ops.push_when_empty(shell());
+        assert!(ops.ready(&filled).is_empty());
+        assert!(!ops.creating_in(&wt("/a")));
+
+        // A tab arrives while it's on its way, so it conflicts: it isn't
+        // sent again.
+        ops.push_when_empty(shell());
+        let sent = ops.ready(&empty);
+        assert_eq!(sent.len(), 1);
+        let conflict = ActResult::Rejected {
+            reason: Rejection::LayoutConflict { current: None },
+        };
+        assert!(ops.acked(sent[0].0, &conflict).is_none());
+        assert!(ops.ready(&filled).is_empty());
+        assert!(!ops.creating_in(&wt("/a")));
+
+        // Still empty after the conflict, it goes again.
+        ops.push_when_empty(shell());
+        let sent = ops.ready(&empty);
+        ops.acked(sent[0].0, &conflict);
+        assert_eq!(ops.ready(&empty).len(), 1);
     }
 
     #[test]

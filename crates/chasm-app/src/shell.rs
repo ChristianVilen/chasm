@@ -15,11 +15,11 @@ use chasm_client::terminal::Status;
 use chasm_client::{ConnState, Incompatible, View};
 use chasm_core::channel::ChannelPaths;
 use chasm_editor::Editor;
-use chasm_model::{ActionId, PaneId, RunSeq, TerminalId, WindowId};
+use chasm_model::{ActionId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{LayoutAction, PlaceResource, Placement};
 use chasm_protocol::{
-    ActResult, Action, Created, DaemonPhase, Refusal, Rejection, TerminalLifecycle, Topic,
-    WorktreeRef,
+    ActResult, Action, Created, DaemonPhase, ProjectId, Refusal, Rejection, TerminalLifecycle,
+    Topic, WorktreeRef,
 };
 use chasm_shim_protocol::{InputEvent, Key as TermKey, KeyKind, Mods, Rgb};
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
@@ -34,6 +34,7 @@ use crate::actions::draft::describe;
 use crate::chat::ChatView;
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, SendPrefix, TogglePopup};
+use crate::sidebar::folds::Folds;
 use crate::sidebar::model::ShellRow;
 use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::style;
@@ -178,6 +179,17 @@ pub struct Shell {
     prefix: Prefix,
     popup: Option<Popup>,
     ensuring: HashMap<WorktreeRef, Ensuring>,
+    /// The sidebar's folds, kept in the `Workspace`'s `ui_state`.
+    folds: Folds,
+    /// Folds changed since last stored.
+    folds_dirty: bool,
+    /// The `ui_state` the folds were last read from; `None` before the
+    /// first `Workspace`.
+    ui_state_seen: Option<Option<String>>,
+    /// The `SetUiState` storing them, while on its way.
+    folds_sent: Option<ActionId>,
+    /// `Wake`s waiting for their result.
+    waking: HashMap<ActionId, SessionId>,
     /// Focus to give back once rendered.
     refocus: Option<FocusHandle>,
     _intercept: Subscription,
@@ -198,7 +210,12 @@ impl Shell {
                 hub.acquire(Topic::Workspace {}, cx),
             )
         });
-        cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        // Folds changed while chasmd was away are stored once it's back.
+        cx.observe(&hub, |this, _, cx| {
+            this.save_folds(cx);
+            cx.notify()
+        })
+        .detach();
         cx.observe(&Actions::global(cx), |_, _, cx| cx.notify())
             .detach();
         cx.observe(index.cell(), |this, _, cx| this.index_changed(cx))
@@ -271,6 +288,11 @@ impl Shell {
             prefix: Prefix::new(prefix_focus),
             popup: None,
             ensuring: HashMap::new(),
+            folds: Folds::default(),
+            folds_dirty: false,
+            ui_state_seen: None,
+            folds_sent: None,
+            waking: HashMap::new(),
             refocus: None,
             _intercept: intercept,
         };
@@ -434,6 +456,17 @@ impl Shell {
                 window: layout.window(layout.active?)?.clone(),
             })
         });
+        // The stored folds, first; then another's, unless the app's own
+        // are on their way. An unchanged `ui_state` leaves those the app
+        // couldn't store in it.
+        if self.ui_state_seen.as_ref() != Some(&view.ui_state) {
+            let first = self.ui_state_seen.is_none();
+            self.ui_state_seen = Some(view.ui_state.clone());
+            if first || (self.folds_sent.is_none() && !self.folds_dirty) {
+                self.folds = Folds::parse(view.ui_state.as_deref());
+                self.folds_dirty = false;
+            }
+        }
         // A renamed tab that went away takes its editor with it.
         let renamed_gone = self.renaming.as_ref().is_some_and(|r| {
             view.layouts
@@ -462,11 +495,19 @@ impl Shell {
                 self.hide_popup(cx);
             }
         }
+        // chasmd moved, the app's doing or not: its project opens.
+        if moved
+            && self.workspace_loaded
+            && let Some(w) = &worktree
+        {
+            self.unfold(&w.project);
+        }
         self.worktree = worktree;
         self.place = place;
         self.tab = tab;
         self.settle_preview(true);
         self.workspace_loaded = true;
+        self.save_folds(cx);
         if renamed_gone {
             self.renaming = None;
             self.focus_selected = true;
@@ -501,10 +542,13 @@ impl Shell {
         });
     }
 
-    /// Selects `worktree`; it shows its active tab.
+    /// Selects `worktree`; it shows its active tab, and its project
+    /// opens.
     fn select_worktree(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
         self.commit_rename(cx);
         self.leave_loose(cx);
+        self.unfold(&worktree.project);
+        self.save_folds(cx);
         self.layout(
             LayoutAction::SelectWorktree {
                 worktree,
@@ -554,6 +598,14 @@ impl Shell {
         }
         let Some(worktree) = self.model.selected_worktree(Some(selection)) else {
             // No tab can show it.
+            let project = match selection {
+                Selection::Agent(id) => self.model.agent(id).and_then(|a| a.project.clone()),
+                Selection::Terminal(id) => self.model.shell(id).map(|s| s.worktree.project.clone()),
+            };
+            if let Some(project) = project {
+                self.unfold(&project);
+                self.save_folds(cx);
+            }
             self.loose = Some(selection);
             self.focus_selected = true;
             self.mark_seen();
@@ -712,9 +764,92 @@ impl Shell {
         match event {
             SidebarEvent::Select(selection) => self.show(selection, cx),
             SidebarEvent::SelectWorktree(worktree) => self.select_worktree(worktree, cx),
+            SidebarEvent::OpenQuiet(worktree) => self.open_quiet(worktree, cx),
             SidebarEvent::NewShell(worktree) => self.new_shell(worktree, cx),
             SidebarEvent::CloseShell(id) => self.close_shell(id, cx),
+            SidebarEvent::ToggleFold(project) => {
+                self.folds.toggle_fold(&project);
+                self.folds_dirty = true;
+                self.save_folds(cx);
+                cx.notify();
+            }
+            SidebarEvent::ToggleQuiet(project) => {
+                self.folds.toggle_quiet(&project);
+                self.folds_dirty = true;
+                self.save_folds(cx);
+                cx.notify();
+            }
+            SidebarEvent::Wake(session) => self.wake(session, cx),
         }
+    }
+
+    /// Unfolds `project`, to be stored.
+    fn unfold(&mut self, project: &ProjectId) {
+        if self.folds.unfold(project) {
+            self.folds_dirty = true;
+        }
+    }
+
+    /// Stores the folds if they changed, one `SetUiState` at a time, into
+    /// the `ui_state` as last seen so the rest of it stays. A `ui_state`
+    /// the app can't read keeps them in the app alone.
+    fn save_folds(&mut self, cx: &mut Context<Self>) {
+        if !self.folds_dirty || self.folds_sent.is_some() || !self.workspace_loaded {
+            return;
+        }
+        let hub = self.hub.read(cx);
+        if !hub.state().connected() {
+            return;
+        }
+        let Some((View::Workspace(view), true)) = hub.view(&self.workspace) else {
+            return;
+        };
+        let current = view.ui_state.as_deref();
+        self.folds_dirty = false;
+        let Some(blob) = self.folds.patch(current) else {
+            return;
+        };
+        if Some(blob.as_str()) == current {
+            return;
+        }
+        let action = Action::SetUiState { ui_state: blob };
+        self.folds_sent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+    }
+
+    /// A quiet worktree's line: selects it, with a shell in a new tab
+    /// while it has none and none is on its way.
+    fn open_quiet(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let empty = match hub.view(&self.workspace) {
+            Some((View::Workspace(view), _)) => view
+                .layouts
+                .get(&worktree)
+                .is_none_or(|l| l.windows.is_empty()),
+            _ => false,
+        };
+        if empty && hub.state().can_act() && !self.ops.creating_in(&worktree) {
+            self.commit_rename(cx);
+            self.ops.push_when_empty(LayoutAction::Place {
+                target: workspace::target(&worktree),
+                resource: PlaceResource::Shell { cwd: None },
+                at: Placement::NewTab {
+                    name: None,
+                    activate: true,
+                },
+            });
+            self.send_layout(cx);
+        }
+        self.select_worktree(worktree, cx);
+    }
+
+    fn wake(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() || self.waking.values().any(|s| *s == session) {
+            return;
+        }
+        let id = self
+            .hub
+            .update(cx, |hub, _| hub.act(Action::Wake { session }));
+        self.waking.insert(id, session);
     }
 
     /// Opens a new shell in a new tab of `worktree`, and shows it.
@@ -858,6 +993,23 @@ impl Shell {
         }
         // A conflict it sends again.
         self.send_layout(cx);
+        if self.folds_sent == Some(acked.id) {
+            self.folds_sent = None;
+            if let ActResult::Rejected { reason } = &acked.result {
+                self.notice = Some(format!("Couldn't keep the folds: {}", describe(reason)));
+                cx.notify();
+            }
+            // What changed meanwhile.
+            self.save_folds(cx);
+            return;
+        }
+        if self.waking.remove(&acked.id).is_some() {
+            if let ActResult::Rejected { reason } = &acked.result {
+                self.notice = Some(format!("Couldn't wake it: {}", describe(reason)));
+                cx.notify();
+            }
+            return;
+        }
         let ensured = self
             .ensuring
             .iter()
@@ -1716,7 +1868,11 @@ impl Render for Shell {
             Some((View::Workspace(view), _)) => Some(view),
             _ => None,
         };
-        let focus = sidebar::focus::FocusModel::build(&self.model, view);
+        let shown = sidebar::focus::Presentation {
+            folds: Some(&self.folds),
+            selected: props.worktree,
+        };
+        let focus = sidebar::focus::FocusModel::build(&self.model, view, shown);
         let sidebar = sidebar::render(&focus, &props, move |event, _, cx| {
             let _ = this.update(cx, |this, cx| this.sidebar_event(event, cx));
         });

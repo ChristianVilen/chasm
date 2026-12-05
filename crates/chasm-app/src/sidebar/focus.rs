@@ -6,19 +6,38 @@
 //! pane come last, oldest first. Where chasmd shows a session, its tab
 //! decides its card, whatever its cwd. Order never follows attention, so
 //! lines and their numbers stay put while agents work.
+//!
+//! A snoozed agent leaves its card for the channel's Snoozed group. A
+//! project's quiet worktrees, with no tab and no line, come after the
+//! others, past the first [`QUIET_SHOWN`] behind a disclosure. A folded
+//! project keeps its cards, for its summary, but shows none.
 
 use std::collections::{HashMap, HashSet};
 
 use chasm_client::WorkspaceView;
 use chasm_model::{SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{Binding, Window, WorktreeLayout};
-use chasm_protocol::{AttentionRank, ProjectId, SessionStatus, TerminalLifecycle, WorktreeRef};
+use chasm_protocol::{
+    AttentionRank, Disposition, ProjectId, SessionStatus, TerminalLifecycle, WorktreeRef,
+};
 
+use super::folds::Folds;
 use super::model::{AgentRow, ProjectGroup, ShellRow, SidebarModel, WorktreeGroup, is_live};
 use crate::workspace::{self, Selection};
 
 /// The lines with a shortcut number, from 1.
 pub const SHORTCUTS: usize = 9;
+
+/// The quiet worktrees a project shows until asked for all of them.
+pub const QUIET_SHOWN: usize = 3;
+
+/// How the sidebar is presented besides its topics.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Presentation<'a> {
+    pub folds: Option<&'a Folds>,
+    /// The worktree in view: shown even when quiet past the first few.
+    pub selected: Option<&'a WorktreeRef>,
+}
 
 #[derive(Debug, Default)]
 pub struct FocusModel<'a> {
@@ -28,15 +47,38 @@ pub struct FocusModel<'a> {
     /// The channel's sessions that can't go on without the user, each
     /// once, wherever they are listed; snoozed ones don't count.
     pub needs_you: usize,
+    /// Snoozed sessions, the earliest snoozed first.
+    pub snoozed: Vec<&'a AgentRow>,
 }
 
 #[derive(Debug)]
 pub struct FocusProject<'a> {
     pub group: &'a ProjectGroup,
+    /// Shown as one line: its cards are kept but not shown.
+    pub folded: bool,
+    /// Its worktrees with tabs or lines, then the quiet ones it shows.
     pub cards: Vec<Card<'a>>,
+    /// Quiet worktrees past those shown.
+    pub quiet_hidden: usize,
+    /// It shows every quiet worktree, more than [`QUIET_SHOWN`].
+    pub quiet_open: bool,
     /// Lines of the project outside its listed worktrees.
     pub elsewhere: Vec<Line<'a>>,
     pub attention: Summary,
+}
+
+impl<'a> FocusProject<'a> {
+    /// Its agents, each once, in line order.
+    pub fn agents(&self) -> Vec<&'a AgentRow> {
+        let mut seen = HashSet::new();
+        self.cards
+            .iter()
+            .flat_map(|c| &c.lines)
+            .chain(&self.elsewhere)
+            .filter_map(Line::agent)
+            .filter(|a| seen.insert(a.id))
+            .collect()
+    }
 }
 
 /// A listed worktree and its lines.
@@ -45,8 +87,17 @@ pub struct Card<'a> {
     pub worktree: WorktreeRef,
     pub group: &'a WorktreeGroup,
     pub lines: Vec<Line<'a>>,
+    /// It has a tab, even one whose agents are all snoozed.
+    pub tabs: bool,
     /// When its most pressing cause arose, else its latest activity.
     pub time: Option<CardTime>,
+}
+
+impl Card<'_> {
+    /// Nothing to show: no tab and no line.
+    pub fn quiet(&self) -> bool {
+        !self.tabs && self.lines.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +181,7 @@ impl WindowLine<'_> {
     }
 }
 
-impl Line<'_> {
+impl<'a> Line<'a> {
     /// What a click on it selects.
     pub fn selection(&self) -> Selection {
         match &self.kind {
@@ -151,7 +202,7 @@ impl Line<'_> {
         }
     }
 
-    fn agent(&self) -> Option<&AgentRow> {
+    fn agent(&self) -> Option<&'a AgentRow> {
         match &self.kind {
             LineKind::Agent(a) => a.row,
             _ => None,
@@ -213,6 +264,10 @@ fn retained(a: &AgentRow) -> bool {
     is_live(&a.status) || a.effective.is_some() || a.draft || a.queued > 0
 }
 
+fn snoozed(a: &AgentRow) -> bool {
+    matches!(a.disposition, Some(Disposition::Snoozed { .. }))
+}
+
 /// Where a resource in no listed worktree goes.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Bucket {
@@ -229,6 +284,7 @@ struct Join<'a> {
 
 impl<'a> Join<'a> {
     /// A tab's lines: one per agent pane, else one for its terminals.
+    /// Snoozed agents have none, so a tab of them has none.
     fn window(&self, window: &Window, out: &mut Vec<Line<'a>>) {
         let leaves = window.root.leaves();
         let agents: Vec<SessionId> = leaves
@@ -239,7 +295,10 @@ impl<'a> Join<'a> {
             })
             .collect();
         if !agents.is_empty() {
-            out.extend(agents.into_iter().map(|id| {
+            let awake = agents
+                .into_iter()
+                .filter(|id| !self.agents.get(id).is_some_and(|a| snoozed(a)));
+            out.extend(awake.map(|id| {
                 line(LineKind::Agent(AgentLine {
                     id,
                     row: self.agents.get(&id).copied(),
@@ -289,7 +348,11 @@ impl<'a> FocusModel<'a> {
     /// Joins the `Index`'s model with the `Workspace`, if it is in yet:
     /// without it, every resource is listed where the `Index` puts it,
     /// none marked as in no tab.
-    pub fn build(model: &'a SidebarModel, view: Option<&'a WorkspaceView>) -> Self {
+    pub fn build(
+        model: &'a SidebarModel,
+        view: Option<&'a WorkspaceView>,
+        shown: Presentation,
+    ) -> Self {
         let join = Join {
             agents: model
                 .agents()
@@ -355,7 +418,7 @@ impl<'a> FocusModel<'a> {
             .agents
             .values()
             .copied()
-            .filter(|a| !bound_agents.contains(&a.id) && retained(a))
+            .filter(|a| !bound_agents.contains(&a.id) && !snoozed(a) && retained(a))
             .collect();
         detached.sort_by_key(|a| (a.created_ms, a.id));
         for a in detached {
@@ -374,7 +437,7 @@ impl<'a> FocusModel<'a> {
             .projects
             .iter()
             .map(|group| {
-                let cards: Vec<Card> = group
+                let (mut cards, quiet): (Vec<Card>, Vec<Card>) = group
                     .worktrees
                     .iter()
                     .map(|w| {
@@ -382,8 +445,9 @@ impl<'a> FocusModel<'a> {
                             project: group.id.clone(),
                             path: w.path.clone(),
                         };
+                        let layout = layouts.and_then(|l| l.get(&worktree));
                         let mut lines = Vec::new();
-                        join.layout(layouts.and_then(|l| l.get(&worktree)), &mut lines);
+                        join.layout(layout, &mut lines);
                         lines.extend(
                             unbound
                                 .remove(&Bucket::Worktree(worktree.clone()))
@@ -391,12 +455,20 @@ impl<'a> FocusModel<'a> {
                         );
                         Card {
                             time: card_time(&lines),
+                            tabs: layout.is_some_and(|l| !l.windows.is_empty()),
                             worktree,
                             group: w,
                             lines,
                         }
                     })
-                    .collect();
+                    .partition(|c| !c.quiet());
+                let quiet_open = shown
+                    .folds
+                    .is_some_and(|f| f.quiet_open.contains(&group.id));
+                let quiet_total = quiet.len();
+                let quiet = shown_quiet(quiet, quiet_open, shown.selected);
+                let quiet_hidden = quiet_total - quiet.len();
+                cards.extend(quiet);
                 let elsewhere = unbound
                     .remove(&Bucket::Elsewhere(group.id.clone()))
                     .unwrap_or_default();
@@ -409,27 +481,47 @@ impl<'a> FocusModel<'a> {
                 );
                 FocusProject {
                     group,
+                    folded: shown.folds.is_some_and(|f| f.folded.contains(&group.id)),
                     cards,
+                    quiet_hidden,
+                    quiet_open: quiet_open && quiet_total > QUIET_SHOWN,
                     elsewhere,
                     attention,
                 }
             })
             .collect();
         let needs_you = summary(join.agents.values().copied()).needs_you;
+        let mut snoozed: Vec<&AgentRow> = join
+            .agents
+            .values()
+            .copied()
+            .filter(|a| snoozed(a))
+            .collect();
+        snoozed.sort_by_key(|a| {
+            let since = match a.disposition {
+                Some(Disposition::Snoozed { since_ms, .. }) => since_ms,
+                _ => 0,
+            };
+            (since, a.id)
+        });
         let mut focus = Self {
             projects,
             other: unbound.remove(&Bucket::Other).unwrap_or_default(),
             needs_you,
+            snoozed,
         };
+        // Numbers go to the lines on screen.
         for (n, line) in focus.lines_mut().enumerate().take(SHORTCUTS) {
             line.shortcut = Some(n + 1);
         }
         focus
     }
 
+    /// The lines shown, in order: not those of folded projects.
     fn lines_mut(&mut self) -> impl Iterator<Item = &mut Line<'a>> {
         self.projects
             .iter_mut()
+            .filter(|p| !p.folded)
             .flat_map(|p| {
                 p.cards
                     .iter_mut()
@@ -447,6 +539,32 @@ impl<'a> FocusModel<'a> {
             .flat_map(|p| p.cards.iter().flat_map(|c| &c.lines).chain(&p.elsewhere))
             .chain(&self.other)
     }
+}
+
+/// The quiet worktrees shown: every one when `open` or few, else the
+/// first [`QUIET_SHOWN`], the last of them giving way to the `selected`
+/// one when it is further down.
+fn shown_quiet<'a>(
+    mut quiet: Vec<Card<'a>>,
+    open: bool,
+    selected: Option<&WorktreeRef>,
+) -> Vec<Card<'a>> {
+    if open || quiet.len() <= QUIET_SHOWN {
+        return quiet;
+    }
+    let pinned = quiet
+        .iter()
+        .position(|c| Some(&c.worktree) == selected)
+        .filter(|i| *i >= QUIET_SHOWN);
+    match pinned {
+        Some(i) => {
+            let card = quiet.swap_remove(i);
+            quiet.truncate(QUIET_SHOWN - 1);
+            quiet.push(card);
+        }
+        None => quiet.truncate(QUIET_SHOWN),
+    }
+    quiet
 }
 
 /// A card's time: when the cause of its lead agent arose, else when one
@@ -490,6 +608,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::sidebar::folds::Folds;
 
     fn ulid<T: std::str::FromStr>(n: u16) -> T
     where
@@ -708,7 +827,7 @@ mod tests {
                 window(3, &[agent(5)]),
             ],
         )]);
-        let f = FocusModel::build(&m, Some(&v));
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
         let cards = &f.projects[0].cards;
         assert_eq!(
             ls(&cards[0].lines),
@@ -741,14 +860,14 @@ mod tests {
         let mut rows = project();
         rows.extend([session(1, "/b", SessionStatus::Idle {}), terminal(1, "/b")]);
         let m = model(&rows);
-        let f = FocusModel::build(&m, None);
+        let f = FocusModel::build(&m, None, Presentation::default());
         // Not "no window": the Workspace may yet show it.
-        assert_eq!(ls(&f.projects[0].cards[1].lines), [L::S(1), L::A(1)]);
+        assert_eq!(ls(&card(&f, "/b").lines), [L::S(1), L::A(1)]);
         // A tab whose rows aren't in yet keeps its shape.
         let m = model(&project());
         let v = view(vec![("/b", vec![window(1, &[term(1), agent(1)])])]);
-        let f = FocusModel::build(&m, Some(&v));
-        let lines = &f.projects[0].cards[1].lines;
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
+        let lines = &card(&f, "/b").lines;
         assert_eq!(ls(lines), [L::A(1)]);
         let LineKind::Agent(a) = &lines[0].kind else {
             panic!()
@@ -780,7 +899,7 @@ mod tests {
         ]);
         let m = model(&rows);
         let v = view(vec![("/a", vec![window(1, &[agent(1)])])]);
-        let f = FocusModel::build(&m, Some(&v));
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
         let cards = &f.projects[0].cards;
         // Shown in a tab, it stays wherever its cwd is.
         assert_eq!(ls(&cards[0].lines), [L::A(1)]);
@@ -805,7 +924,7 @@ mod tests {
         ]);
         let m = model(&rows);
         let v = view(vec![("/gone", vec![window(1, &[agent(3)])])]);
-        let f = FocusModel::build(&m, Some(&v));
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
         assert_eq!(ls(&f.projects[0].elsewhere), [L::A(3), L::S(1), L::D(1)]);
         assert_eq!(ls(&f.other), [L::D(2)]);
     }
@@ -845,7 +964,7 @@ mod tests {
             "/a",
             vec![window(1, &[agent(1), agent(2), agent(3), agent(4)])],
         )]);
-        let f = FocusModel::build(&m, Some(&v));
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
         let p = &f.projects[0];
         assert_eq!(ls(&p.cards[0].lines), [L::A(1), L::A(2), L::A(3), L::A(4)]);
         // The longest waiting leads, and its cause dates the card.
@@ -877,15 +996,15 @@ mod tests {
             ])
             .collect();
         let m = model(&rows);
-        let f = FocusModel::build(&m, None);
+        let f = FocusModel::build(&m, None, Presentation::default());
         assert_eq!(
-            f.projects[0].cards[1].time,
+            card(&f, "/b").time,
             Some(CardTime {
                 ms: 5001,
                 tone: Tone::Working
             })
         );
-        assert_eq!(f.projects[0].cards[0].time, None);
+        assert_eq!(card(&f, "/a").time, None);
     }
 
     #[test]
@@ -894,12 +1013,191 @@ mod tests {
         rows.extend((1..=11).map(|n| session(n, "/b", SessionStatus::Idle {})));
         let m = model(&rows);
         let v = view(vec![]);
-        let f = FocusModel::build(&m, Some(&v));
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
         let numbers: Vec<_> = f.lines().map(|l| l.shortcut).collect();
         assert_eq!(numbers.len(), 11);
         assert_eq!(numbers[8], Some(9));
         assert_eq!(numbers[9..], [None, None]);
         // Oldest first, IDs breaking ties.
-        assert_eq!(ls(&f.projects[0].cards[1].lines)[0], L::D(11));
+        assert_eq!(ls(&card(&f, "/b").lines)[0], L::D(11));
+    }
+
+    fn snooze(n: u16, cwd: &str, since_ms: i64) -> Row {
+        Row::Session(SessionSummary {
+            disposition: Some(Disposition::Snoozed {
+                until: SnoozeUntil::UntilNeeded {},
+                since_ms,
+            }),
+            ..summary(n, cwd, SessionStatus::Idle {})
+        })
+    }
+
+    fn card<'f, 'a>(f: &'f FocusModel<'a>, path: &str) -> &'f Card<'a> {
+        f.projects[0]
+            .cards
+            .iter()
+            .find(|c| c.worktree.path == path)
+            .unwrap()
+    }
+
+    /// The paths of a project's cards, in order.
+    fn paths(p: &FocusProject) -> Vec<String> {
+        p.cards.iter().map(|c| c.worktree.path.clone()).collect()
+    }
+
+    #[test]
+    fn shows_three_quiet_worktrees_pinning_the_selected_one() {
+        let mut rows = project();
+        rows.extend(
+            ["c", "d", "e", "f", "g", "h"].map(|b| worktree(&format!("/{b}"), Some(b), false)),
+        );
+        rows.extend([
+            // Not quiet: an agent in no tab, a tab of snoozed agents only.
+            session(1, "/c", SessionStatus::Idle {}),
+            snooze(2, "/e", 1),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![
+            ("/a", vec![window(1, &[term(1)])]),
+            ("/e", vec![window(2, &[agent(2)])]),
+        ]);
+        let build = |folds: &Folds, selected: Option<&str>| {
+            let selected = selected.map(wt);
+            let p = FocusModel::build(
+                &m,
+                Some(&v),
+                Presentation {
+                    folds: Some(folds),
+                    selected: selected.as_ref(),
+                },
+            )
+            .projects
+            .remove(0);
+            (paths(&p), p.quiet_hidden, p.quiet_open)
+        };
+        let folds = Folds::default();
+        // Cards with tabs or lines first, then quiet ones in their order
+        // (/b is on "feat").
+        let (cards, hidden, open) = build(&folds, None);
+        assert_eq!(cards, ["/a", "/c", "/e", "/d", "/f", "/b"]);
+        assert_eq!((hidden, open), (2, false));
+        // A selected one further down takes the third place.
+        let (cards, hidden, _) = build(&folds, Some("/h"));
+        assert_eq!(cards, ["/a", "/c", "/e", "/d", "/f", "/h"]);
+        assert_eq!(hidden, 2);
+        // One of the first three keeps its place.
+        assert_eq!(build(&folds, Some("/b")).0, build(&folds, None).0);
+        // Opened, the project shows them all.
+        let mut folds = Folds::default();
+        folds.toggle_quiet(&ProjectId("p".into()));
+        let (cards, hidden, open) = build(&folds, None);
+        assert_eq!(cards, ["/a", "/c", "/e", "/d", "/f", "/b", "/g", "/h"]);
+        assert_eq!((hidden, open), (0, true));
+    }
+
+    #[test]
+    fn groups_snoozed_sessions_apart() {
+        let mut rows = project();
+        rows.extend([
+            session(1, "/a", SessionStatus::Idle {}),
+            snooze(2, "/a", 30),
+            snooze(3, "/a", 10),
+            // In no tab, ended, and with nothing else to keep it.
+            Row::Session(SessionSummary {
+                status: SessionStatus::Ended {},
+                ..match snooze(4, "/b", 20) {
+                    Row::Session(s) => s,
+                    _ => unreachable!(),
+                }
+            }),
+            terminal(1, "/a"),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![(
+            "/a",
+            vec![
+                window(1, &[agent(1), agent(2)]),
+                // Its agent snoozed, its terminal has no line of its own.
+                window(2, &[agent(3), term(1)]),
+            ],
+        )]);
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
+        let cards = &f.projects[0].cards;
+        assert_eq!(ls(&cards[0].lines), [L::A(1)]);
+        assert!(cards[1].lines.is_empty());
+        let snoozed: Vec<_> = f.snoozed.iter().map(|a| a.id).collect();
+        assert_eq!(snoozed, [sid(3), sid(4), sid(2)]);
+        assert_eq!(f.projects[0].agents().len(), 1);
+    }
+
+    #[test]
+    fn folds_keep_cards_and_attention_but_not_numbers() {
+        let mut rows: Vec<Row> = project();
+        rows.extend([
+            Row::Project(ProjectRow {
+                id: ProjectId("q".into()),
+                name: "zeta".into(),
+                root: "/z".into(),
+                common_git_dir: "/z/.git".into(),
+            }),
+            Row::Worktree(WorktreeRow {
+                project: ProjectId("q".into()),
+                path: "/z".into(),
+                branch: Some("main".into()),
+                head: None,
+                main: true,
+                locked: false,
+                prunable: false,
+                diff: None,
+            }),
+            session(1, "/a", SessionStatus::Idle {}),
+            session(2, "/b", SessionStatus::Blocked {}),
+            Row::Session(SessionSummary {
+                project: Some(ProjectId("q".into())),
+                ..summary(3, "/z", SessionStatus::Idle {})
+            }),
+        ]);
+        let with_attention = |rows: &[Row], e: Option<EffectiveAttention>| -> Vec<Row> {
+            rows.iter()
+                .cloned()
+                .map(|r| match r {
+                    Row::Session(s) if s.id == sid(2) => Row::Session(SessionSummary {
+                        effective_attention: e.clone(),
+                        ..s
+                    }),
+                    r => r,
+                })
+                .collect()
+        };
+        let mut folds = Folds::default();
+        folds.toggle_fold(&ProjectId("p".into()));
+        let shown = Presentation {
+            folds: Some(&folds),
+            selected: None,
+        };
+        let m = model(&with_attention(&rows, approval(5)));
+        let f = FocusModel::build(&m, None, shown);
+        let p = &f.projects[0];
+        assert!(p.folded && !f.projects[1].folded);
+        let agents: Vec<_> = p.agents().iter().map(|a| a.id).collect();
+        assert_eq!(agents, [sid(1), sid(2)]);
+        assert_eq!(p.attention.needs_you, 1);
+        assert_eq!(f.needs_you, 1);
+        // The folded project's lines go without numbers.
+        let numbers: Vec<_> = f.lines().map(|l| l.shortcut).collect();
+        assert_eq!(numbers, [None, None, Some(1)]);
+        // Attention moves no line and no number.
+        let m2 = model(&with_attention(&rows, None));
+        let unfolded = FocusModel::build(&m, None, Presentation::default());
+        let calm = FocusModel::build(&m2, None, Presentation::default());
+        let order = |f: &FocusModel| -> Vec<(Vec<L>, Vec<Option<usize>>)> {
+            f.projects
+                .iter()
+                .flat_map(|p| &p.cards)
+                .map(|c| (ls(&c.lines), c.lines.iter().map(|l| l.shortcut).collect()))
+                .collect()
+        };
+        assert_eq!(order(&unfolded), order(&calm));
+        assert_eq!(calm.projects[0].attention.needs_you, 0);
     }
 }

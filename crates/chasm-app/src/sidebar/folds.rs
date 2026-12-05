@@ -1,0 +1,133 @@
+//! Which projects the Focus sidebar folds and which show all their quiet
+//! worktrees: the app's own presentation, kept under the `focus` key of
+//! the `Workspace` topic's `ui_state` blob, beside whatever else is in it.
+
+use std::collections::BTreeSet;
+
+use chasm_protocol::ProjectId;
+use serde_json::{Map, Value};
+
+/// The blob's version when the app starts one; an existing blob keeps
+/// its own, as chasmd reads its older versions' other keys.
+const VERSION: u32 = 3;
+const KEY: &str = "focus";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Folds {
+    /// Projects shown as one line.
+    pub folded: BTreeSet<ProjectId>,
+    /// Projects that show every quiet worktree.
+    pub quiet_open: BTreeSet<ProjectId>,
+}
+
+impl Folds {
+    /// Reads them from a blob; anything else in it, or a blob that
+    /// doesn't parse, reads as none folded.
+    pub fn parse(blob: Option<&str>) -> Self {
+        let focus = blob
+            .and_then(|b| serde_json::from_str::<Value>(b).ok())
+            .and_then(|mut v| v.get_mut(KEY).map(Value::take))
+            .unwrap_or_default();
+        let set = |key: &str| -> BTreeSet<ProjectId> {
+            focus
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(|s| ProjectId(s.to_owned())))
+                .collect()
+        };
+        Self {
+            folded: set("folded"),
+            quiet_open: set("quiet_open"),
+        }
+    }
+
+    /// `blob` with these in it and the rest kept; `None` if `blob` isn't
+    /// a JSON object, which it would lose.
+    pub fn patch(&self, blob: Option<&str>) -> Option<String> {
+        let mut root = match blob {
+            None => {
+                let mut root = Map::new();
+                root.insert("v".into(), VERSION.into());
+                root
+            }
+            Some(b) => match serde_json::from_str::<Value>(b).ok()? {
+                Value::Object(root) => root,
+                _ => return None,
+            },
+        };
+        let ids = |set: &BTreeSet<ProjectId>| -> Value {
+            set.iter().map(|p| Value::String(p.0.clone())).collect()
+        };
+        let mut focus = match root.remove(KEY) {
+            Some(Value::Object(focus)) => focus,
+            _ => Map::new(),
+        };
+        focus.insert("folded".into(), ids(&self.folded));
+        focus.insert("quiet_open".into(), ids(&self.quiet_open));
+        root.insert(KEY.into(), Value::Object(focus));
+        Some(Value::Object(root).to_string())
+    }
+
+    pub fn toggle_fold(&mut self, project: &ProjectId) {
+        toggle(&mut self.folded, project);
+    }
+
+    pub fn toggle_quiet(&mut self, project: &ProjectId) {
+        toggle(&mut self.quiet_open, project);
+    }
+
+    /// Unfolds `project`; whether it was folded.
+    pub fn unfold(&mut self, project: &ProjectId) -> bool {
+        self.folded.remove(project)
+    }
+}
+
+fn toggle(set: &mut BTreeSet<ProjectId>, project: &ProjectId) {
+    if !set.remove(project) {
+        set.insert(project.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(id: &str) -> ProjectId {
+        ProjectId(id.into())
+    }
+
+    #[test]
+    fn round_trips_and_keeps_the_rest() {
+        let mut folds = Folds::default();
+        folds.toggle_fold(&p("a"));
+        folds.toggle_quiet(&p("b"));
+        let blob = folds.patch(None).unwrap();
+        assert_eq!(Folds::parse(Some(&blob)), folds);
+        assert!(blob.contains(r#""v":3"#));
+
+        // An older blob keeps its version and selection, and other keys.
+        let old = r#"{"v":2,"selected":{"agent":"x"},"focus":{"other":1},"notify":true}"#;
+        let blob = folds.patch(Some(old)).unwrap();
+        let v: Value = serde_json::from_str(&blob).unwrap();
+        assert_eq!(v["v"], 2);
+        assert_eq!(v["selected"]["agent"], "x");
+        assert_eq!(v["notify"], true);
+        assert_eq!(v["focus"]["other"], 1);
+        assert_eq!(v["focus"]["folded"], serde_json::json!(["a"]));
+        assert_eq!(Folds::parse(Some(&blob)), folds);
+
+        folds.toggle_fold(&p("a"));
+        assert!(folds.folded.is_empty());
+        assert!(!folds.unfold(&p("a")));
+    }
+
+    #[test]
+    fn leaves_what_it_cant_read() {
+        assert_eq!(Folds::parse(Some("not json")), Folds::default());
+        assert_eq!(Folds::parse(Some("[1]")), Folds::default());
+        assert_eq!(Folds::default().patch(Some("not json")), None);
+        assert_eq!(Folds::default().patch(Some("[1]")), None);
+    }
+}

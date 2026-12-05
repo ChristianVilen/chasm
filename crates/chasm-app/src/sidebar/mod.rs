@@ -1,13 +1,16 @@
 //! The Focus sidebar: a card per worktree of each project, with a line
-//! per agent and per tab of terminals, in the order of its tab strip.
+//! per agent and per tab of terminals, in the order of its tab strip;
+//! folded projects in one line, and snoozed sessions apart.
 
 pub mod focus;
+pub mod folds;
 pub mod model;
 
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind, Tone};
-use chasm_model::TerminalId;
+use chasm_model::{SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionRank, AttentionReason, SessionStatus, TerminalLifecycle, WorktreeRef,
+    AttentionRank, AttentionReason, Disposition, ProjectId, SessionStatus, SnoozeUntil,
+    TerminalLifecycle, WorktreeRef,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, Rgba, SharedString, Stateful, Window, div,
@@ -28,8 +31,14 @@ pub enum SidebarEvent {
     Select(Selection),
     /// A worktree's line: its last tab.
     SelectWorktree(WorktreeRef),
+    /// A quiet worktree's line: a shell in it, as it has no tab.
+    OpenQuiet(WorktreeRef),
     NewShell(WorktreeRef),
     CloseShell(TerminalId),
+    ToggleFold(ProjectId),
+    /// Shows or hides a project's quiet worktrees past the first few.
+    ToggleQuiet(ProjectId),
+    Wake(SessionId),
 }
 
 /// What a shell did while it wasn't in view.
@@ -95,9 +104,14 @@ pub fn render(
         .px(px(8.))
         .pb(px(10.));
     for project in &focus.projects {
-        list = list.child(project_heading(project)).child(
+        list = list.child(project_heading(project, &cx));
+        if project.folded {
+            continue;
+        }
+        list = list.child(
             project_body()
                 .children(project.cards.iter().map(|c| card(c, &cx)))
+                .children(quiet_toggle(project, &cx))
                 .when(!project.elsewhere.is_empty(), |b| {
                     b.child(loose_card("elsewhere", &project.elsewhere, &cx))
                 }),
@@ -108,7 +122,10 @@ pub fn render(
             .child(heading("Other", None))
             .child(project_body().child(loose_card("outside projects", &focus.other, &cx)));
     }
-    if focus.projects.is_empty() && focus.other.is_empty() {
+    if !focus.snoozed.is_empty() {
+        list = list.child(snoozed(&focus.snoozed, &cx));
+    }
+    if focus.projects.is_empty() && focus.other.is_empty() && focus.snoozed.is_empty() {
         let text = if props.loaded {
             "No projects yet. Add one with `chasm ctl project add <path>`."
         } else {
@@ -179,6 +196,12 @@ pub fn ago(ms: i64, now_ms: i64) -> String {
 }
 
 fn heading(name: &str, path: Option<&str>) -> Div {
+    heading_frame()
+        .child(heading_name(name))
+        .children(path.map(heading_path))
+}
+
+fn heading_frame() -> Div {
     div()
         .flex_none()
         .flex()
@@ -187,48 +210,269 @@ fn heading(name: &str, path: Option<&str>) -> Div {
         .h(px(32.))
         .mt(px(4.))
         .px(px(6.))
-        .child(
-            div()
-                .flex_none()
-                .max_w(px(160.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(style::text())
-                .child(SharedString::from(name.to_owned())),
-        )
-        .children(path.map(|p| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(px(11.))
-                .font_family(style::MONO)
-                .text_color(style::faint())
-                .child(SharedString::from(tilde(p)))
-        }))
 }
 
-fn project_heading(project: &FocusProject) -> Div {
+fn heading_name(name: &str) -> Div {
+    div()
+        .flex_none()
+        .max_w(px(160.))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::text())
+        .child(SharedString::from(name.to_owned()))
+}
+
+fn heading_path(path: &str) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .text_size(px(11.))
+        .font_family(style::MONO)
+        .text_color(style::faint())
+        .child(SharedString::from(tilde(path)))
+}
+
+/// A project's line, which folds it: folded, a pip per agent and what
+/// they come to.
+fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
+    let folded = project.folded;
+    // Only a folded heading lists its agents.
+    let agents = if folded { project.agents() } else { Vec::new() };
     let n = project.attention.needs_you;
-    heading(&project.group.name, Some(&project.group.root)).children((n > 0).then(|| {
+    let summary = if n > 0 {
+        Some((
+            format!("{n} need{} you", if n == 1 { "s" } else { "" }),
+            style::wait(),
+        ))
+    } else if !folded {
+        None
+    } else if project.attention.unread > 0 {
+        Some((
+            format!("{} finished", project.attention.unread),
+            style::text(),
+        ))
+    } else {
+        let working = agents
+            .iter()
+            .filter(|a| a.status == SessionStatus::Working {})
+            .count();
+        Some(match (working, agents.len()) {
+            (0, 0) => ("no agents".to_owned(), style::faint()),
+            (0, idle) => (format!("{idle} idle"), style::faint()),
+            (working, _) => (format!("{working} working"), style::run()),
+        })
+    };
+    let summary = summary.map(|(text, color)| {
         div()
+            .ml_auto()
             .flex_none()
             .flex()
             .items_center()
             .gap(px(4.))
             .text_size(px(11.5))
-            .text_color(style::wait())
-            .child(icon(Icon::StatusApproval, 11.).text_color(style::wait()))
-            .child(SharedString::from(format!(
-                "{n} need{} you",
-                if n == 1 { "s" } else { "" }
-            )))
-    }))
+            .text_color(color)
+            .when(n > 0, |d| {
+                d.child(icon(Icon::StatusApproval, 11.).text_color(style::wait()))
+            })
+            .child(SharedString::from(text))
+    });
+    let pips = folded.then(|| {
+        div()
+            .flex_initial()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .children(agents.iter().map(|a| pip(a, cx)))
+    });
+    let on_toggle = cx.on_event.clone();
+    let toggle = project.group.id.clone();
+    let chevron = if folded {
+        Icon::ChevronRight
+    } else {
+        Icon::ChevronDown
+    };
+    heading_frame()
+        .id(SharedString::from(format!(
+            "project-{}",
+            project.group.id.0
+        )))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
+        })
+        .child(icon(chevron, 10.).text_color(style::faint()))
+        .child(heading_name(&project.group.name))
+        .when(!folded, |d| d.child(heading_path(&project.group.root)))
+        .children(pips)
+        .children(summary)
+}
+
+/// An agent of a folded project, which opens it.
+fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
+    let (glyph, color) = agent_glyph(Some(agent));
+    let selected = cx.props.selected == Some(Selection::Agent(agent.id));
+    let on_select = cx.on_event.clone();
+    let id = agent.id;
+    let tip = SharedString::from(agent.title.clone());
+    div()
+        .id(SharedString::from(format!("pip-{id}")))
+        .flex_none()
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .when(selected, |d| d.bg(style::sel()))
+        .hover(|s| s.bg(style::hover()))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
+        })
+        .child(icon(glyph, 13.).text_color(color))
+}
+
+/// The line under a project's cards that shows or hides its quiet
+/// worktrees past the first few.
+fn quiet_toggle(project: &FocusProject, cx: &Ctx) -> Option<Stateful<Div>> {
+    let label = match (project.quiet_open, project.quiet_hidden) {
+        (true, _) => "Fewer".to_owned(),
+        (false, 0) => return None,
+        (false, 1) => "1 more quiet worktree".to_owned(),
+        (false, n) => format!("{n} more quiet worktrees"),
+    };
+    let on_toggle = cx.on_event.clone();
+    let toggle = project.group.id.clone();
+    let chevron = if project.quiet_open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    Some(
+        fold_line(SharedString::from(format!("quiet-{}", project.group.id.0)))
+            .on_click(move |_: &ClickEvent, window, cx| {
+                on_toggle(SidebarEvent::ToggleQuiet(toggle.clone()), window, cx)
+            })
+            .child(icon(chevron, 10.))
+            .child(SharedString::from(label)),
+    )
+}
+
+fn fold_line(id: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(24.))
+        .px(px(7.))
+        .rounded(px(6.))
+        .text_size(px(11.5))
+        .text_color(style::faint())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()).text_color(style::text()))
+}
+
+/// The channel's snoozed sessions: a click opens one, its button wakes
+/// it.
+fn snoozed(rows: &[&AgentRow], cx: &Ctx) -> Div {
+    let header = heading_frame()
+        .child(icon(Icon::Alarm, 12.).text_color(style::faint()))
+        .child(heading_name("Snoozed"))
+        .child(
+            div()
+                .text_size(px(11.))
+                .font_family(style::MONO)
+                .text_color(style::faint())
+                .child(SharedString::from(rows.len().to_string())),
+        );
+    let lines = rows.iter().map(|row| {
+        let selected = cx.props.selected == Some(Selection::Agent(row.id));
+        let id = row.id;
+        let on_select = cx.on_event.clone();
+        let on_wake = cx.on_event.clone();
+        let until = match &row.disposition {
+            Some(Disposition::Snoozed {
+                until: SnoozeUntil::Deadline { at_ms },
+                ..
+            }) => wakes_in(*at_ms, cx.now_ms),
+            _ => "until needed".to_owned(),
+        };
+        let group_name = SharedString::from(format!("zz-{id}"));
+        let wake = cx.props.can_act.then(|| {
+            hover_button(SharedString::from(format!("wake-{id}")), &group_name, 1.)
+                .hover(|s| s.bg(style::sel()))
+                .tooltip(|_, cx| cx.new(|_| Tip("Wake".into())).into())
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_wake(SidebarEvent::Wake(id), window, cx)
+                })
+                .child(icon(Icon::Undo, 12.).text_color(style::muted()))
+        });
+        line_frame(SharedString::from(format!("snoozed-{id}")), selected)
+            .group(group_name.clone())
+            .on_click(move |_: &ClickEvent, window, cx| {
+                on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
+            })
+            .child(
+                l1().child(shortcut(None, selected))
+                    .child(icon(Icon::Alarm, 13.).text_color(style::accent()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(13.))
+                            .text_color(if selected {
+                                style::text()
+                            } else {
+                                style::muted()
+                            })
+                            .child(SharedString::from(row.title.clone())),
+                    )
+                    .child(
+                        time_label(until, style::faint())
+                            .id("until")
+                            .when(wake.is_some(), |d| {
+                                d.group_hover(group_name, |s| s.invisible())
+                            }),
+                    )
+                    .children(wake),
+            )
+    });
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(project_body().children(lines))
+}
+
+/// When a snooze ends, briefly: in 5m, in 3h, in 2d.
+pub fn wakes_in(at_ms: i64, now_ms: i64) -> String {
+    if at_ms <= now_ms {
+        return "waking".to_owned();
+    }
+    // Rounded up: "in 1m" until it ends, never "now".
+    let minutes = (at_ms - now_ms + 59_999) / 60_000;
+    match minutes {
+        m if m < 60 => format!("in {m}m"),
+        m if m < 1440 => format!("in {}h", m / 60),
+        m => format!("in {}d", m / 1440),
+    }
 }
 
 fn project_body() -> Div {
@@ -285,6 +529,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let group = card.group;
     let on = cx.props.worktree == Some(worktree);
     let quiet = card.lines.is_empty();
+    let open_quiet = card.quiet();
     let can_act = cx.props.can_act;
     let name_color = match () {
         _ if on => style::text(),
@@ -320,7 +565,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             .id("time")
             .flex_none()
             .when(can_act, |d| {
-                d.group_hover(group_name.clone(), |s| s.hidden())
+                d.group_hover(group_name.clone(), |s| s.invisible())
             })
             .text_size(px(11.5))
             .text_color(match t.tone {
@@ -336,29 +581,25 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let on_new = cx.on_event.clone();
     let select = worktree.clone();
     let new_shell = worktree.clone();
-    let add = div()
-        .id(SharedString::from(format!("new-shell-{}", group.path)))
-        .flex_none()
-        .size(px(18.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.))
-        .text_color(style::muted())
-        .hidden()
-        .when(can_act, |b| {
-            b.group_hover(group_name.clone(), |s| s.flex())
-                .cursor_pointer()
-                .hover(|s| s.bg(style::sel()).text_color(style::text()))
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    on_new(SidebarEvent::NewShell(new_shell.clone()), window, cx)
-                })
+    let add = can_act.then(|| {
+        hover_button(
+            SharedString::from(format!("new-shell-{}", group.path)),
+            &group_name,
+            3.,
+        )
+        .right(px(4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(style::sel()).text_color(style::text()))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_new(SidebarEvent::NewShell(new_shell.clone()), window, cx)
         })
-        .child(icon(Icon::Plus, 12.).text_color(style::muted()));
+        .child(icon(Icon::Plus, 12.).text_color(style::muted()))
+    });
     let header = div()
         .id(header_id)
         .group(group_name)
+        .relative()
         .flex()
         .items_center()
         .gap(px(7.))
@@ -369,7 +610,12 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .cursor_pointer()
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         .on_click(move |_: &ClickEvent, window, cx| {
-            on_select(SidebarEvent::SelectWorktree(select.clone()), window, cx)
+            let event = if open_quiet {
+                SidebarEvent::OpenQuiet(select.clone())
+            } else {
+                SidebarEvent::SelectWorktree(select.clone())
+            };
+            on_select(event, window, cx)
         })
         .child(
             icon(Icon::Branch, 13.)
@@ -400,7 +646,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .children(diff)
         .child(div().flex_1())
         .children(time)
-        .child(add);
+        .children(add);
     card_frame(on, quiet)
         .child(header)
         .children(card.lines.iter().map(|l| line(l, cx)))
@@ -498,7 +744,12 @@ fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
 }
 
 fn l1() -> Div {
-    div().flex().items_center().gap(px(8.)).h(px(20.))
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(20.))
 }
 
 fn shortcut(n: Option<usize>, selected: bool) -> Div {
@@ -703,22 +954,17 @@ fn terminal_line(
     let on_close = cx.on_event.clone();
     let group_name = SharedString::from(format!("ln-{id}"));
     let close = close.filter(|_| can_act).map(|terminal| {
-        div()
-            .id(SharedString::from(format!("close-{terminal}")))
-            .flex_none()
-            .size(px(18.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.))
-            .hidden()
-            .group_hover(group_name.clone(), |s| s.flex())
-            .hover(|s| s.bg(style::sel()))
-            .on_click(move |_: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                on_close(SidebarEvent::CloseShell(terminal), window, cx)
-            })
-            .child(icon(Icon::X, 11.).text_color(style::muted()))
+        hover_button(
+            SharedString::from(format!("close-{terminal}")),
+            &group_name,
+            1.,
+        )
+        .hover(|s| s.bg(style::sel()))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_close(SidebarEvent::CloseShell(terminal), window, cx)
+        })
+        .child(icon(Icon::X, 11.).text_color(style::muted()))
     });
     line_frame(id, selected).group(group_name.clone()).child(
         l1().child(shortcut(n, selected))
@@ -747,12 +993,34 @@ fn terminal_line(
             .children(tag.map(|(tag, color)| {
                 // The close button takes the tag's place on hover.
                 time_label(tag, color).id("tag").when(close.is_some(), |d| {
-                    d.group_hover(group_name.clone(), |s| s.hidden())
+                    d.group_hover(group_name.clone(), |s| s.invisible())
                 })
             }))
             .children((panes > 1).then(|| time_label(format!("{panes} panes"), style::faint())))
             .children(close),
     )
+}
+
+/// A button over the end of its row, at `top` in it, shown while the
+/// row's `group` is hovered; what it covers hides by `invisible`.
+///
+/// Hidden by visibility, never by display: GPUI hit-tests again between
+/// prepaint and paint, so when the rows move under the pointer an
+/// element can have no display in one and some in the other, and one
+/// painted without being prepainted panics.
+fn hover_button(id: SharedString, group: &SharedString, top: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top(px(top))
+        .right_0()
+        .size(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .invisible()
+        .group_hover(group.clone(), |s| s.visible())
 }
 
 /// A compact text button, dimmed and inert while `enabled` is false.
@@ -822,6 +1090,17 @@ pub fn tilde(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wakes_in_is_brief() {
+        let now = 10 * 86_400_000;
+        let until = |ms: i64| super::wakes_in(now + ms, now);
+        assert_eq!(until(0), "waking");
+        assert_eq!(until(1), "in 1m");
+        assert_eq!(until(5 * 60_000), "in 5m");
+        assert_eq!(until(3 * 3_600_000), "in 3h");
+        assert_eq!(until(2 * 86_400_000), "in 2d");
+    }
+
     #[test]
     fn ago_is_brief() {
         let now = 10 * 86_400_000;

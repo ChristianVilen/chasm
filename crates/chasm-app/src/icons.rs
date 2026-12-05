@@ -30,8 +30,11 @@ macro_rules! icons {
 }
 
 icons! {
+    Alarm => "alarm.svg",
     Bell => "bell.svg",
     Branch => "branch.svg",
+    ChevronDown => "chevron-down.svg",
+    ChevronRight => "chevron-right.svg",
     Claude => "claude.svg",
     Home => "home.svg",
     Pencil => "pencil.svg",
@@ -45,6 +48,7 @@ icons! {
     StatusRunning => "status-running.svg",
     StatusStopped => "status-stopped.svg",
     Terminal => "terminal.svg",
+    Undo => "undo.svg",
     X => "x.svg",
 }
 
