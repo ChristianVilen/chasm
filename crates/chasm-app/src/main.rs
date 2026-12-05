@@ -2,6 +2,7 @@ mod actions;
 mod chat;
 mod markdown_demo;
 mod new_worktree;
+mod prefix;
 mod shell;
 mod sidebar;
 mod style;

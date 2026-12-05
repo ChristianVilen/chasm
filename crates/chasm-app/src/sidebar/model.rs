@@ -20,6 +20,9 @@ pub struct SidebarModel {
     pub other: Vec<AgentRow>,
     /// Shells of projects no longer registered.
     pub other_shells: Vec<ShellRow>,
+    /// Popup shells, which the sidebar doesn't list: at most one row per
+    /// worktree, its live one, else its last.
+    pub popups: Vec<ShellRow>,
     pub daemon: Option<DaemonPhase>,
 }
 
@@ -48,7 +51,8 @@ pub struct WorktreeGroup {
     pub shells: Vec<ShellRow>,
 }
 
-/// A shell the user created; popup shells aren't listed.
+/// A shell's row: one the user created, listed in the sidebar, or a
+/// worktree's popup shell, which isn't.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShellRow {
     pub id: TerminalId,
@@ -163,6 +167,7 @@ impl SidebarModel {
         let mut worktrees: Vec<&WorktreeRow> = Vec::new();
         let mut sessions: Vec<&SessionSummary> = Vec::new();
         let mut terminals: Vec<&TerminalRow> = Vec::new();
+        let mut popups: Vec<&TerminalRow> = Vec::new();
         let mut daemon = None;
         for row in rows {
             match row {
@@ -182,6 +187,7 @@ impl SidebarModel {
                 Row::Worktree(w) => worktrees.push(w),
                 Row::Session(s) if is_live(&s.status) => sessions.push(s),
                 Row::Terminal(t) if t.kind == TerminalKind::Shell => terminals.push(t),
+                Row::Terminal(t) if t.kind == TerminalKind::Popup => popups.push(t),
                 Row::Daemon(d) => daemon = Some(d.phase.clone()),
                 _ => {}
             }
@@ -236,6 +242,19 @@ impl SidebarModel {
                 None => project.loose_shells.push(row),
             }
         }
+        // A worktree's live popup wins over its ended ones, then the newest.
+        popups.sort_by_key(|t| {
+            let live = matches!(
+                t.lifecycle,
+                TerminalLifecycle::Starting {} | TerminalLifecycle::Running {}
+            );
+            (live, t.created_ms, t.id)
+        });
+        let mut by_worktree = BTreeMap::new();
+        for t in popups {
+            by_worktree.insert((&t.worktree.project, &t.worktree.path), ShellRow::new(t));
+        }
+        let popups = by_worktree.into_values().collect();
         let mut projects: Vec<_> = projects.into_values().collect();
         for p in &mut projects {
             p.worktrees.sort_by(|a, b| {
@@ -252,6 +271,7 @@ impl SidebarModel {
             projects,
             other,
             other_shells,
+            popups,
             daemon,
         }
     }
@@ -283,6 +303,31 @@ impl SidebarModel {
 
     pub fn shell(&self, id: TerminalId) -> Option<&ShellRow> {
         self.shells().find(|s| s.id == id)
+    }
+
+    /// The popup shell of `worktree`, live or the last one that ended.
+    pub fn popup(&self, worktree: &WorktreeRef) -> Option<&ShellRow> {
+        self.popups.iter().find(|p| p.worktree == *worktree)
+    }
+
+    /// The worktree the selection works in, as a popup shell needs one: a
+    /// shell's own, fixed when it was created, or the listed worktree an
+    /// agent is grouped under. None for an agent outside every listed
+    /// worktree.
+    pub fn selected_worktree(&self, selected: Option<Selection>) -> Option<WorktreeRef> {
+        match selected? {
+            Selection::Terminal(id) => self.shell(id).map(|s| s.worktree.clone()),
+            Selection::Agent(id) => self.projects.iter().find_map(|p| {
+                let w = p
+                    .worktrees
+                    .iter()
+                    .find(|w| w.agents.iter().any(|a| a.id == id))?;
+                Some(WorktreeRef {
+                    project: p.id.clone(),
+                    path: w.path.clone(),
+                })
+            }),
+        }
     }
 
     /// What to select once shell `gone`, listed in this model, is gone
@@ -519,6 +564,47 @@ mod tests {
                 .name,
             "alpha"
         );
+    }
+
+    #[test]
+    fn popups_are_kept_per_worktree_and_found_from_the_selection() {
+        let mut ended = terminal(7, "p1", "/a", TerminalKind::Popup);
+        if let Row::Terminal(t) = &mut ended {
+            t.lifecycle = TerminalLifecycle::Exited {
+                status: Some(0),
+                signal: None,
+            };
+        }
+        let rows = [
+            project("p1", "alpha", "/a"),
+            worktree("p1", "/a", Some("main"), true),
+            worktree("p1", "/a-wt/fix", Some("fix"), false),
+            session(1, "/a-wt/fix", Some("p1"), SessionStatus::Idle {}),
+            session(2, "/elsewhere", Some("p1"), SessionStatus::Idle {}),
+            terminal(1, "p1", "/a", TerminalKind::Shell),
+            terminal(4, "p1", "/a", TerminalKind::Popup),
+            ended,
+        ];
+        let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        let wt = |path: &str| WorktreeRef {
+            project: ProjectId("p1".into()),
+            path: path.into(),
+        };
+        // The live popup wins over a newer ended one.
+        assert_eq!(model.popups.len(), 1);
+        assert_eq!(model.popup(&wt("/a")).unwrap().id, tid(4));
+        assert!(model.popup(&wt("/a-wt/fix")).is_none());
+        assert_eq!(
+            model.selected_worktree(Some(Terminal(tid(1)))),
+            Some(wt("/a"))
+        );
+        assert_eq!(
+            model.selected_worktree(Some(Agent(id(1)))),
+            Some(wt("/a-wt/fix"))
+        );
+        // An agent outside every worktree has none.
+        assert_eq!(model.selected_worktree(Some(Agent(id(2)))), None);
+        assert_eq!(model.selected_worktree(None), None);
     }
 
     #[test]

@@ -12,5 +12,5 @@ pub mod timing;
 
 pub use editor::{
     ContextMenuItem, ContextMenuRenderer, DismissMenu, Editor, EditorEvent, EditorStyle, Ghost,
-    Redo, TrackedId, Undo, flash_alpha, init,
+    Redo, Right, TrackedId, Undo, flash_alpha, init,
 };

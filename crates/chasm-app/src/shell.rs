@@ -5,24 +5,27 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use chasm_client::terminal::Status;
 use chasm_client::{ConnState, Incompatible, View};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, Key, Refusal, TerminalLifecycle, Topic, WorktreeRef,
 };
-use chasm_shim_protocol::Rgb;
+use chasm_shim_protocol::{InputEvent, Key as TermKey, KeyKind, Mods, Rgb};
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    FontWeight, KeyBinding, Render, SharedString, Subscription, Task, Window, actions, div,
-    prelude::*, px,
+    FontWeight, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Render,
+    SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 
 use crate::actions::Actions;
 use crate::actions::draft::describe;
 use crate::chat::ChatView;
 use crate::new_worktree::{NewWorktree, SheetEvent};
+use crate::prefix::{self, ArmPrefix, Prefix, SendPrefix, TogglePopup};
+use crate::sidebar::model::ShellRow;
 use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::style;
 use crate::sync::ui_state::{Selection, UiState};
@@ -32,15 +35,18 @@ actions!(shell, [NewAgent, NewWorktreeAgent, Quit]);
 
 /// Binds the window's keys. ⌃T and ⌃N reach the shell from the composer
 /// too, over the editor's own uses of them, but not from a terminal, whose
-/// program owns every Ctrl chord; ⌘T and ⌘N work everywhere.
+/// program owns every Ctrl chord but the ⌃F prefix; ⌘T and ⌘N work
+/// everywhere. None of them run while the prefix is armed: its next key is
+/// its own.
 pub fn init(cx: &mut App) {
-    for ctx in [Some("Shell"), Some("Composer > Editor")] {
+    let shell = format!("Shell && !{}", prefix::KEY_CONTEXT);
+    for ctx in [Some(shell.as_str()), Some("Composer > Editor")] {
         cx.bind_keys([
             KeyBinding::new("cmd-t", NewAgent, ctx),
             KeyBinding::new("cmd-n", NewWorktreeAgent, ctx),
         ]);
     }
-    let not_terminal = format!("Shell && !{}", chasm_terminal_view::KEY_CONTEXT);
+    let not_terminal = format!("{shell} && !{}", chasm_terminal_view::KEY_CONTEXT);
     for ctx in [Some(not_terminal.as_str()), Some("Composer > Editor")] {
         cx.bind_keys([
             KeyBinding::new("ctrl-t", NewAgent, ctx),
@@ -48,6 +54,7 @@ pub fn init(cx: &mut App) {
         ]);
     }
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    prefix::bind_keys("Shell", &["cmd-q"], cx);
     chasm_terminal_view::bind_keys(cx);
 }
 
@@ -61,6 +68,34 @@ struct Mounted {
     run: RunSeq,
     pane: Entity<TerminalPane>,
     _events: Subscription,
+    /// A popup's: follows its pane so the popup ends when its shell does.
+    _observe: Option<Subscription>,
+}
+
+/// The popup shell over the window, shown or waiting for its shell.
+struct Popup {
+    worktree: WorktreeRef,
+    /// What had focus when it opened, given back when it hides.
+    restore: Option<FocusHandle>,
+    /// The selection it opened over.
+    over: Option<Selection>,
+    /// The shell's run it shows, once it has one.
+    shown: Option<(TerminalId, RunSeq)>,
+    /// Holds the keys while the shell starts.
+    focus: FocusHandle,
+    /// The shown pane takes focus once.
+    focus_pane: bool,
+    /// The run that had ended when it opened: it waits for another.
+    after: Option<(TerminalId, RunSeq)>,
+}
+
+/// An `EnsurePopup` waiting for its result.
+#[derive(Clone, Copy)]
+struct Ensuring {
+    action: ActionId,
+    /// The run that had ended when it was asked: rows of it, or older
+    /// runs of its terminal, aren't the popup it starts.
+    after: Option<(TerminalId, RunSeq)>,
 }
 
 /// What a shell did since it was last in view, judged from its `Index`
@@ -106,6 +141,12 @@ pub struct Shell {
     /// Why the last new agent wasn't created.
     notice: Option<String>,
     sheet: Option<(Entity<NewWorktree>, Subscription)>,
+    prefix: Prefix,
+    popup: Option<Popup>,
+    ensuring: HashMap<WorktreeRef, Ensuring>,
+    /// Focus to give back once rendered.
+    refocus: Option<FocusHandle>,
+    _intercept: Subscription,
 }
 
 impl Shell {
@@ -130,8 +171,32 @@ impl Shell {
             .detach();
         cx.observe(workspace.cell(), |this, _, cx| this.workspace_changed(cx))
             .detach();
+        // A key the prefix took doesn't repeat into what has focus now,
+        // nor run what it's bound to there. Until it's released, its next
+        // press is a repeat.
+        let this = cx.entity().downgrade();
+        let intercept = cx.intercept_keystrokes(move |event, _, cx| {
+            let held = this.upgrade().is_some_and(|this| {
+                this.read(cx).prefix.held.as_ref() == Some(&event.keystroke.key)
+            });
+            if held {
+                cx.stop_propagation();
+            }
+        });
+        let prefix_focus = cx.focus_handle();
+        // Focus went elsewhere: a click, or the window's own doing.
+        cx.on_blur(&prefix_focus, window, |this, _, cx| {
+            if this.prefix.disarm().is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
+            if !this.window_active {
+                this.cancel_prefix(window, cx);
+                this.prefix.held = None;
+            }
             this.mark_seen();
             cx.notify();
         })
@@ -159,6 +224,11 @@ impl Shell {
             creating: None,
             notice: None,
             sheet: None,
+            prefix: Prefix::new(prefix_focus),
+            popup: None,
+            ensuring: HashMap::new(),
+            refocus: None,
+            _intercept: intercept,
         };
         // A topic another view holds or that lingers already has its view.
         shell.index_changed(cx);
@@ -196,8 +266,12 @@ impl Shell {
         if current {
             // Only chasmd's current word removes a shell: a stale view may
             // miss one created since, and its shim still answers.
-            let runs: HashMap<TerminalId, RunSeq> =
-                self.model.shells().map(|s| (s.id, s.run)).collect();
+            let runs: HashMap<TerminalId, RunSeq> = self
+                .model
+                .shells()
+                .chain(self.model.popups.iter().filter(|p| p.is_live()))
+                .map(|s| (s.id, s.run))
+                .collect();
             self.terminals
                 .retain(|id, mounted| runs.get(id) == Some(&mounted.run));
             self.seen.retain(|id, _| runs.contains_key(id));
@@ -262,10 +336,10 @@ impl Shell {
     }
 
     /// The shell on screen: selected in the active window, with no sheet
-    /// over it.
+    /// or popup over it.
     fn in_view(&self) -> Option<TerminalId> {
         let id = self.selected?.terminal()?;
-        (self.window_active && self.sheet.is_none()).then_some(id)
+        (self.window_active && self.sheet.is_none() && self.popup.is_none()).then_some(id)
     }
 
     fn mark_seen(&mut self) {
@@ -357,7 +431,10 @@ impl Shell {
 
     /// Starts an agent where the selected one works.
     fn new_agent(&mut self, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act() || self.new_agent.is_some() || self.sheet.is_some()
+        if !self.hub.read(cx).state().can_act()
+            || self.new_agent.is_some()
+            || self.sheet.is_some()
+            || self.popup.is_some()
         {
             return;
         }
@@ -376,7 +453,7 @@ impl Shell {
     }
 
     fn new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_some() || !self.hub.read(cx).state().can_act() {
+        if self.sheet.is_some() || self.popup.is_some() || !self.hub.read(cx).state().can_act() {
             return;
         }
         let Some(project) = self.model.new_worktree_project(self.selected) else {
@@ -403,6 +480,26 @@ impl Shell {
     }
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        let ensured = self
+            .ensuring
+            .iter()
+            .find(|(_, e)| e.action == acked.id)
+            .map(|(w, _)| w.clone());
+        if let Some(worktree) = ensured {
+            self.ensuring.remove(&worktree);
+            // Its shell shows through the Index; only a refusal is news.
+            if let ActResult::Rejected { reason } = &acked.result
+                && self
+                    .popup
+                    .as_ref()
+                    .is_some_and(|p| p.worktree == worktree && p.shown.is_none())
+            {
+                self.hide_popup(cx);
+                self.notice = Some(format!("No popup shell: {}", describe(reason)));
+            }
+            cx.notify();
+            return;
+        }
         if self.creating == Some(acked.id) {
             self.creating = None;
             if let ActResult::Rejected { reason } = &acked.result {
@@ -484,6 +581,19 @@ impl Shell {
         if self.terminals.contains_key(&id) || row.lifecycle != (TerminalLifecycle::Running {}) {
             return;
         }
+        self.mount(id, run, false, window, cx);
+    }
+
+    /// Opens a view of terminal `id`'s run `run`. A popup's view is
+    /// followed so the popup ends when its shell does.
+    fn mount(
+        &mut self,
+        id: TerminalId,
+        run: RunSeq,
+        popup: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let paths = self.paths.clone();
         let pane = cx.new(|cx| {
             let mut pane = TerminalPane::open(paths, id, run, window, cx);
@@ -492,9 +602,9 @@ impl Shell {
         });
         let events = cx.subscribe(&pane, move |this, _, event, cx| match event {
             // The shim keeps a hidden view the owner until another takes
-            // over, so only the selected shell may set the clipboard.
+            // over, so only the shell on screen may set the clipboard.
             TerminalPaneEvent::Clipboard(text) => {
-                if this.selected == Some(Selection::Terminal(id)) {
+                if this.shown_terminal() == Some(id) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 }
             }
@@ -508,19 +618,42 @@ impl Shell {
             }
             TerminalPaneEvent::Notify { .. } => {}
         });
+        let observe = popup.then(|| {
+            cx.observe(&pane, move |this, pane, cx| {
+                let shown = this.popup.as_ref().and_then(|p| p.shown) == Some((id, run));
+                if shown && matches!(pane.read(cx).status(), Status::Exited { .. }) {
+                    cx.notify();
+                }
+            })
+        });
         self.terminals.insert(
             id,
             Mounted {
                 run,
                 pane,
                 _events: events,
+                _observe: observe,
             },
         );
     }
 
+    /// The terminal on screen, whose clipboard writes are honoured: the
+    /// popup's, else the selected shell's.
+    fn shown_terminal(&self) -> Option<TerminalId> {
+        match &self.popup {
+            Some(popup) => popup.shown.map(|(id, _)| id),
+            None => self.selected.and_then(Selection::terminal),
+        }
+    }
+
     /// Gives focus to the selection once, when its view exists.
     fn focus_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus_selected || self.sheet.is_some() {
+        // The popup and the armed prefix keep focus until they're done.
+        if !self.focus_selected
+            || self.sheet.is_some()
+            || self.popup.is_some()
+            || self.prefix.is_armed()
+        {
             return;
         }
         let handle = match self.selected {
@@ -546,6 +679,348 @@ impl Shell {
         };
         self.focus_selected = false;
         window.focus(&handle, cx);
+    }
+
+    fn arm_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_some() || self.prefix.is_armed() {
+            return;
+        }
+        self.prefix.arm(window.focused(cx));
+        window.focus(&self.prefix.focus, cx);
+        cx.notify();
+    }
+
+    /// Disarms the prefix, giving focus back to where it was armed.
+    fn cancel_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(origin) = self.prefix.disarm() {
+            self.give_focus(origin, window, cx);
+            cx.notify();
+        }
+    }
+
+    fn give_focus(
+        &mut self,
+        origin: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match origin {
+            Some(origin) => window.focus(&origin, cx),
+            None => {
+                self.focus_selected = true;
+                window.focus(&self.focus, cx);
+            }
+        }
+    }
+
+    /// The armed prefix's next key: a command runs from where the prefix
+    /// was armed; any other key only disarms it. Neither is typed.
+    fn prefix_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if event.is_held {
+            return;
+        }
+        let Some(origin) = self.prefix.disarm() else {
+            return;
+        };
+        let command = prefix::command(&event.keystroke);
+        self.prefix.held = Some(event.keystroke.key.clone());
+        self.give_focus(origin, window, cx);
+        if let Some(command) = command {
+            window.dispatch_action((command.action)(), cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows the selected worktree's popup shell, starting one if it has
+    /// none, or hides the popup.
+    fn toggle_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.is_some() {
+            self.hide_popup(cx);
+            return;
+        }
+        if self.sheet.is_some() {
+            return;
+        }
+        let Some(worktree) = self.model.selected_worktree(self.selected) else {
+            self.notice =
+                Some("A popup shell opens in a worktree, and this selection has none.".into());
+            cx.notify();
+            return;
+        };
+        let row = self.model.popup(&worktree);
+        let ensuring = self.ensuring.get(&worktree).copied();
+        let after = match (ensuring, row) {
+            (Some(e), _) => e.after,
+            (None, Some(row)) if self.popup_live(row, cx) => None,
+            (None, row) => {
+                if !self.hub.read(cx).state().can_act() {
+                    self.notice = Some("A new popup shell waits until chasmd is back.".to_owned());
+                    cx.notify();
+                    return;
+                }
+                let after = row.map(|r| (r.id, r.run));
+                let action = Action::EnsurePopup {
+                    worktree: worktree.clone(),
+                };
+                let action = self.hub.update(cx, |hub, _| hub.act(action));
+                self.ensuring
+                    .insert(worktree.clone(), Ensuring { action, after });
+                after
+            }
+        };
+        let restore = window.focused(cx);
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.notice = None;
+        self.popup = Some(Popup {
+            worktree,
+            restore,
+            over: self.selected,
+            shown: None,
+            focus,
+            focus_pane: true,
+            after,
+        });
+        cx.notify();
+    }
+
+    /// Hides the popup; its shell keeps running. Focus goes back to where
+    /// it was, or to the selection if that changed meanwhile.
+    fn hide_popup(&mut self, cx: &mut Context<Self>) {
+        let Some(popup) = self.popup.take() else {
+            return;
+        };
+        self.mark_seen();
+        let restore = popup.restore.filter(|_| popup.over == self.selected);
+        // The armed prefix was armed in the popup: it gives focus back
+        // there instead.
+        if self.prefix.is_armed() {
+            self.prefix.retarget(restore);
+        } else {
+            match restore {
+                Some(handle) => self.refocus = Some(handle),
+                None => self.focus_selected = true,
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether `row`'s run is live, as far as the app knows: its view may
+    /// have seen it exit before the `Index` says so.
+    fn popup_live(&self, row: &ShellRow, cx: &App) -> bool {
+        row.is_live()
+            && !self.terminals.get(&row.id).is_some_and(|m| {
+                m.run == row.run && matches!(m.pane.read(cx).status(), Status::Exited { .. })
+            })
+    }
+
+    /// Shows the popup's shell once it runs, and ends the popup when it
+    /// ends.
+    fn reconcile_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popup) = &self.popup else {
+            return;
+        };
+        let row = self.model.popup(&popup.worktree).filter(|r| {
+            popup
+                .after
+                .is_none_or(|(id, run)| r.id != id || r.run > run)
+        });
+        match popup.shown {
+            Some((id, run)) => {
+                let mounted = self.terminals.get(&id).filter(|m| m.run == run);
+                let exited = mounted
+                    .is_none_or(|m| matches!(m.pane.read(cx).status(), Status::Exited { .. }));
+                let ended = self.index_current(cx)
+                    && !row.is_some_and(|r| r.id == id && r.run == run && r.is_live());
+                // An exited view stays mounted until the Index catches up,
+                // so a stale row isn't shown again.
+                if exited || ended {
+                    self.hide_popup(cx);
+                    return;
+                }
+            }
+            None => match row.map(|r| (r.id, r.run, &r.lifecycle)) {
+                Some((id, run, TerminalLifecycle::Running {})) => {
+                    if !self.terminals.get(&id).is_some_and(|m| m.run == run) {
+                        self.mount(id, run, true, window, cx);
+                    }
+                    if let Some(popup) = &mut self.popup {
+                        popup.shown = Some((id, run));
+                    }
+                }
+                Some((
+                    _,
+                    _,
+                    TerminalLifecycle::Exited { .. } | TerminalLifecycle::Failed { .. },
+                )) => {
+                    self.hide_popup(cx);
+                    self.notice = Some("The popup shell ended as it started.".to_owned());
+                    return;
+                }
+                // chasmd answered, and the current Index has no run for it:
+                // it ended, or was closed, before it ran.
+                None if !self.ensuring.contains_key(&popup.worktree) && self.index_current(cx) => {
+                    self.hide_popup(cx);
+                    self.notice = Some("The popup shell ended as it started.".to_owned());
+                    return;
+                }
+                _ => {}
+            },
+        }
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        if let Some((id, _)) = popup.shown
+            && popup.focus_pane
+            && let Some(mounted) = self.terminals.get(&id)
+        {
+            popup.focus_pane = false;
+            let pane = mounted.pane.focus_handle(cx);
+            if self.prefix.is_armed() {
+                self.prefix.retarget(Some(pane));
+            } else {
+                window.focus(&pane, cx);
+            }
+        }
+    }
+
+    /// Sends a literal ⌃F to what has focus: the terminal's program, or
+    /// the editor, where it moves forward a character.
+    fn send_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.focused(cx);
+        let pane = self
+            .terminals
+            .values()
+            .find(|m| Some(m.pane.focus_handle(cx)) == focused)
+            .map(|m| m.pane.clone());
+        let Some(pane) = pane else {
+            window.dispatch_action(Box::new(chasm_editor::Right), cx);
+            return;
+        };
+        pane.update(cx, |pane, cx| {
+            let key = |kind| InputEvent::Key {
+                key: TermKey::Char("f".into()),
+                mods: Mods(Mods::CTRL),
+                text: None,
+                kind,
+                shifted_key: None,
+                base_layout_key: None,
+            };
+            // The release reaches only programs that asked for releases.
+            pane.send_input(key(KeyKind::Press), cx);
+            pane.send_input(key(KeyKind::Release), cx);
+        });
+    }
+
+    fn popup_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let popup = self.popup.as_ref()?;
+        let row = self.model.popup(&popup.worktree);
+        let mounted = popup
+            .shown
+            .and_then(|(id, run)| self.terminals.get(&id).filter(|m| m.run == run));
+        let name = match (row, mounted) {
+            (Some(row), Some(_)) => row.name().to_owned(),
+            _ => "popup shell".to_owned(),
+        };
+        let path = row
+            .and_then(|r| r.cwd.clone())
+            .unwrap_or_else(|| popup.worktree.path.clone());
+        let viewport = window.viewport_size();
+        let hide = cx.listener(|this, _: &ClickEvent, _, cx| this.hide_popup(cx));
+        let header = div()
+            .flex_none()
+            .h(px(32.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .border_b_1()
+            .border_color(style::border())
+            .bg(style::panel())
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .font_family(style::MONO)
+                    .text_color(style::muted())
+                    .child(">_"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .font_family(style::MONO)
+                    .text_color(style::strong())
+                    .child(SharedString::from(name)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(px(11.))
+                    .font_family(style::MONO)
+                    .text_color(style::faint())
+                    .child(SharedString::from(sidebar::tilde(&path))),
+            )
+            .child(sidebar::small_button("popup-hide".into(), "Hide", true).on_click(hide));
+        let body = match mounted {
+            Some(mounted) => div()
+                .flex_1()
+                .min_h_0()
+                .px(px(12.))
+                .pt(px(8.))
+                .pb(px(10.))
+                .child(mounted.pane.clone()),
+            None => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(placeholder("Starting popup shell…")),
+        };
+        Some(
+            div()
+                .id("popup-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::rgba(0x00000052))
+                // It covers the window's own handler.
+                .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.cancel_prefix(window, cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| this.hide_popup(cx)),
+                )
+                .child(
+                    div()
+                        .id("popup")
+                        .track_focus(&popup.focus)
+                        .w((viewport.width * 0.74).min(px(1000.)))
+                        .h((viewport.height * 0.66).min(px(620.)))
+                        .flex()
+                        .flex_col()
+                        .bg(style::well())
+                        .border_1()
+                        .border_color(style::edge())
+                        .rounded(px(10.))
+                        .overflow_hidden()
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(header)
+                        .child(body),
+                )
+                .into_any_element(),
+        )
     }
 
     fn index_current(&self, cx: &App) -> bool {
@@ -889,9 +1364,25 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let agent = self.selected.and_then(Selection::agent);
         if self.chat.as_ref().map(|c| c.read(cx).session()) != agent {
+            let focused = window.focused(cx);
             self.chat = agent.map(|id| cx.new(|cx| ChatView::new(id, window, cx)));
+            // A new conversation's composer takes focus, but not from the
+            // popup or the armed prefix over it.
+            if (self.popup.is_some() || self.prefix.is_armed())
+                && let Some(focused) = focused
+            {
+                window.focus(&focused, cx);
+            }
         }
         self.mount_selected(window, cx);
+        self.reconcile_popup(window, cx);
+        if self.popup.is_none()
+            && self.sheet.is_none()
+            && !self.prefix.is_armed()
+            && let Some(handle) = self.refocus.take()
+        {
+            window.focus(&handle, cx);
+        }
         self.focus_selection(window, cx);
         let this = cx.entity().downgrade();
         let props = sidebar::Props {
@@ -910,6 +1401,26 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &NewWorktreeAgent, window, cx| this.new_worktree(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ArmPrefix, window, cx| this.arm_prefix(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &TogglePopup, window, cx| this.toggle_popup(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SendPrefix, window, cx| this.send_prefix(window, cx)))
+            // A click disarms the prefix and goes on to what it clicked.
+            .capture_any_mouse_down(
+                cx.listener(|this, _: &MouseDownEvent, window, cx| this.cancel_prefix(window, cx)),
+            )
+            // Repeats of a key the prefix took: see `Self::new`.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.prefix.held.as_ref() == Some(&event.keystroke.key) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                if this.prefix.held.as_ref() == Some(&event.keystroke.key) {
+                    this.prefix.held = None;
+                }
+            }))
             .on_action(|_: &Quit, window, cx| {
                 if Actions::window_should_close(window, cx) {
                     window.remove_window();
@@ -931,5 +1442,20 @@ impl Render for Shell {
                     .child(self.pane(cx)),
             )
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))
+            .children(self.popup_overlay(window, cx))
+            .children(self.prefix.is_armed().then(|| {
+                // It covers what's under it, so it disarms on its own.
+                prefix::bar().occlude().capture_any_mouse_down(cx.listener(
+                    |this, _: &MouseDownEvent, window, cx| this.cancel_prefix(window, cx),
+                ))
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .size_0()
+                    .track_focus(&self.prefix.focus)
+                    .key_context(prefix::KEY_CONTEXT)
+                    .on_key_down(cx.listener(Self::prefix_key)),
+            )
     }
 }

@@ -274,11 +274,13 @@ impl TerminalPane {
         self.keyboard.option_as_meta = on;
     }
 
-    /// Sends `event` to the program, as the shim supports it, showing why
-    /// when it can't be sent. For input the pane doesn't produce itself,
+    /// Sends `event` to the program while it runs, as the shim supports
+    /// it, showing why when it can't be sent. For input the pane doesn't produce itself,
     /// such as a key an app binding took and passes on.
     pub fn send_input(&mut self, event: InputEvent, cx: &mut Context<Self>) {
-        self.deliver(event, cx);
+        if self.takes_input() {
+            self.deliver(event, cx);
+        }
     }
 
     /// Sends `event`, showing the live screen again if it was scrolled
