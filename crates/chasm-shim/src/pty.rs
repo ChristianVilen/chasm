@@ -71,6 +71,17 @@ use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RU
 
 /// Shortest time between two frames to one client.
 const FRAME_INTERVAL: Duration = Duration::from_millis(4);
+/// Shortest time between two frames to one client while the screen keeps
+/// changing: one frame of a 120 Hz display. The last change of a burst is
+/// still sent, at most this long after the frame before it.
+const BUSY_FRAME_INTERVAL: Duration = Duration::from_micros(8333);
+/// Frames this close together count as one stretch of changes...
+const BUSY_GAP: Duration = Duration::from_millis(20);
+/// ...and a stretch this long makes the screen busy.
+const BUSY_AFTER: Duration = Duration::from_millis(32);
+/// For this long after input, frames go at [`FRAME_INTERVAL`] whether or
+/// not the screen is busy, so the program's echo isn't held back.
+const INPUT_WINDOW: Duration = Duration::from_millis(100);
 /// How often `Meta::Activity` and `Meta::Fg` are checked.
 const META_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_SIZE: (u16, u16) = (80, 24);
@@ -323,6 +334,8 @@ struct State {
     rev: u64,
     /// Bytes read from the PTY.
     out_end: u64,
+    /// When input for the program was last queued.
+    last_input: Option<Instant>,
     child_exited: bool,
     exit: Option<ExitInfo>,
     /// The latest of each kind of metadata, for clients that attach later.
@@ -366,7 +379,6 @@ struct Conn {
     resync: bool,
     /// The terminal revision the last frame was rendered from.
     seen_rev: Option<u64>,
-    last_frame: Option<Instant>,
     /// Send what is queued, then close. Nothing more is queued.
     closing: bool,
     exit_sent: bool,
@@ -631,11 +643,18 @@ impl Shim {
             return;
         };
         let mut frames = ClientFrames::new(features);
+        // The last frame sent, its storage kept for the next one.
+        let mut spare = None;
+        // When the last frame was rendered, whether or not it was sent.
+        let mut last_frame: Option<Instant> = None;
+        // Since when frames have followed each other within `BUSY_GAP`.
+        let mut busy_since: Option<Instant> = None;
         loop {
             let next = {
                 let mut st = self.state();
                 loop {
                     let (rev, exit) = (st.rev, st.exit.clone());
+                    let typing = st.last_input.is_some_and(|t| t.elapsed() < INPUT_WINDOW);
                     let Some(conn) = st.conns.get_mut(&id) else {
                         break Next::Close;
                     };
@@ -648,9 +667,21 @@ impl Shim {
                     let dirty = conn.frames && (conn.resync || conn.seen_rev != Some(rev));
                     if dirty {
                         let now = Instant::now();
-                        let due = conn.last_frame.map_or(now, |t| t + FRAME_INTERVAL);
+                        let busy = !typing
+                            && !conn.resync
+                            && busy_since.is_some_and(|t| now.duration_since(t) >= BUSY_AFTER);
+                        let interval = if busy {
+                            BUSY_FRAME_INTERVAL
+                        } else {
+                            FRAME_INTERVAL
+                        };
+                        // Once the program has exited, no more output can
+                        // come to share the frame.
+                        let due = match last_frame {
+                            Some(t) if exit.is_none() => t + interval,
+                            _ => now,
+                        };
                         if now >= due {
-                            conn.seen_rev = Some(rev);
                             break Next::Frame {
                                 resync: std::mem::take(&mut conn.resync),
                             };
@@ -674,17 +705,35 @@ impl Shim {
                 Next::Close => break,
                 Next::Event(event) => send(&mut stream, id, features, &event),
                 Next::Frame { resync } => {
+                    // Frames are paced from when they start, so the
+                    // interval is the period whatever building one takes.
+                    let started = Instant::now();
                     if resync {
                         frames.resync();
                     }
                     let snap = self.snapshot();
+                    // The revision rendered, which may be newer than the
+                    // one that made the connection dirty.
+                    if let Some(conn) = self.state().conns.get_mut(&id) {
+                        conn.seen_rev = Some(snap.rev);
+                    }
                     let next_gen = || self.next_gen.fetch_add(1, Ordering::Relaxed) + 1;
-                    match frames.frame(&snap, next_gen) {
+                    // Paced even when nothing visible changed: rendering
+                    // is the work pacing saves.
+                    busy_since = match last_frame {
+                        Some(t) if started.duration_since(t) <= BUSY_GAP => {
+                            Some(busy_since.unwrap_or(t))
+                        }
+                        _ => None,
+                    };
+                    last_frame = Some(started);
+                    match frames.frame_reusing(&snap, next_gen, spare.take()) {
                         Some(frame) => {
-                            let frame = Event::Frame(Box::new(frame));
+                            drop(snap);
+                            let frame = Event::Frame(frame);
                             let sent = send(&mut stream, id, features, &frame);
-                            if let Some(conn) = self.state().conns.get_mut(&id) {
-                                conn.last_frame = Some(Instant::now());
+                            if let Event::Frame(frame) = frame {
+                                spare = Some(frame);
                             }
                             sent
                         }
@@ -763,7 +812,11 @@ impl Shim {
             return Ok(());
         }
         let len = bytes.len();
-        self.writes.push(bytes, Class::Input).map_err(|e| match e {
+        let pushed = self.writes.push(bytes, Class::Input);
+        if pushed.is_ok() {
+            self.state().last_input = Some(Instant::now());
+        }
+        pushed.map_err(|e| match e {
             Rejected::Full => refused(
                 Refusal::Unavailable,
                 None,
@@ -1068,7 +1121,6 @@ impl Service for Shim {
                 frames: hello.frames,
                 resync: true,
                 seen_rev: None,
-                last_frame: None,
                 closing: false,
                 exit_sent: false,
             },

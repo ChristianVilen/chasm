@@ -25,7 +25,7 @@ use alacritty_terminal::vte::ansi::{self, Processor};
 use alacritty_terminal::vte::{self, Params, Perform};
 use chasm_shim_protocol::{Effect, Meta, Rgb};
 
-use crate::frames::LinkIds;
+use crate::frames::Renderer;
 
 /// Most bytes of title kept; a longer one is cut.
 pub const MAX_TITLE: usize = 4096;
@@ -112,6 +112,10 @@ pub struct Core {
     events: Events,
     parser: Processor<Unbuffered>,
     side: vte::Parser,
+    /// Bytes the side scan takes one at a time: given more than one byte
+    /// while it holds part of a character, `vte` can take the bytes after
+    /// the character as part of it.
+    side_bytewise: u8,
     scan: SideScan,
     theme: Theme,
     title: String,
@@ -133,7 +137,7 @@ pub struct Core {
     hold: Option<Instant>,
     /// Output arrived while `rev` was held.
     held_change: bool,
-    links: LinkIds,
+    renderer: Renderer,
     /// The start of a UTF-8 sequence the last parsed bytes ended inside.
     utf8_tail: Vec<u8>,
 }
@@ -173,6 +177,7 @@ impl Core {
             events,
             parser: Processor::new(),
             side: vte::Parser::new(),
+            side_bytewise: 0,
             scan: SideScan::default(),
             theme: Theme::default(),
             title: String::new(),
@@ -184,7 +189,7 @@ impl Core {
             rev: 0,
             hold: None,
             held_change: false,
-            links: LinkIds::default(),
+            renderer: Renderer::default(),
             utf8_tail: Vec::new(),
         }
     }
@@ -193,9 +198,14 @@ impl Core {
         &self.term
     }
 
-    /// The terminal, with the wire IDs of its hyperlinks.
-    pub fn term_and_links(&mut self) -> (&Term<Events>, &mut LinkIds) {
-        (&self.term, &mut self.links)
+    /// The terminal, with what renders it for clients.
+    pub fn term_and_renderer(&mut self) -> (&mut Term<Events>, &mut Renderer) {
+        (&mut self.term, &mut self.renderer)
+    }
+
+    /// Bumped when link wire IDs start over.
+    pub fn link_epoch(&self) -> u64 {
+        self.renderer.link_epoch()
     }
 
     pub fn mode(&self) -> TermMode {
@@ -239,25 +249,46 @@ impl Core {
         if bytes.is_empty() {
             return;
         }
-        let mut start = 0;
-        for i in 0..bytes.len() {
-            self.side.advance(&mut self.scan, &bytes[i..=i]);
+        // `start` is where the terminal is up to, `end` the side scan; the
+        // scan stops right after a boundary byte, and never runs more than
+        // a slice ahead.
+        let (mut start, mut end) = (0, 0);
+        while end < bytes.len() {
+            let mut limit = bytes.len().min(start + SLICE);
+            if self.side_bytewise == 0 {
+                let whole = end + complete_utf8_len(&bytes[end..limit]);
+                if whole > end {
+                    limit = whole;
+                } else {
+                    // A character's first bytes: these, and the up to
+                    // three that end it.
+                    self.side_bytewise = 4;
+                }
+            }
+            if self.side_bytewise > 0 {
+                self.side_bytewise -= 1;
+                limit = end + 1;
+            }
+            end += self
+                .side
+                .advance_until_terminated(&mut self.scan, &bytes[end..limit]);
             if self.scan.boundary {
                 // Count what came before the sequence, then the sequence
                 // alone: lines added in the same write must not be taken
                 // for kept ones.
                 self.scan.boundary = false;
-                self.advance(&bytes[start..i], out);
+                let last = end - 1;
+                self.advance(&bytes[start..last], out);
                 if std::mem::take(&mut self.scan.reset) {
                     // The reset wipes the primary screen too.
                     self.retire_primary();
                     self.primary_history = 0;
                 }
-                self.advance(&bytes[i..=i], out);
-                start = i + 1;
-            } else if i + 1 - start == SLICE {
-                self.advance(&bytes[start..=i], out);
-                start = i + 1;
+                self.advance(&bytes[last..end], out);
+                start = end;
+            } else if end - start == SLICE {
+                self.advance(&bytes[start..end], out);
+                start = end;
             }
         }
         self.advance(&bytes[start..], out);
@@ -574,6 +605,10 @@ impl Perform for SideScan {
             self.reset = true;
         }
     }
+
+    fn terminated(&self) -> bool {
+        self.boundary
+    }
 }
 
 /// The path of a `file://host/path` URL naming a local directory,
@@ -698,6 +733,15 @@ mod tests {
         core.set_cell_size(9, 17);
         let out = feed(&mut core, b"\x1b[16t\x1b[14t\x1b[16t");
         assert_eq!(replies(&out), "\x1b[6;17;9t\x1b[4;85;180t\x1b[6;17;9t");
+        // A character split across reads, or across slices, doesn't take
+        // the escape after it along.
+        feed(&mut core, b"\xc3");
+        let out = feed(&mut core, b"\xa9\x1b\xff[16t");
+        assert_eq!(replies(&out), "\x1b[6;17;9t");
+        let mut bytes = vec![b'a'; SLICE - 1];
+        bytes.extend_from_slice(b"\xc3\xa9\x1b\xff[16t");
+        let out = feed(&mut core, &bytes);
+        assert_eq!(replies(&out), "\x1b[6;17;9t");
     }
 
     #[test]

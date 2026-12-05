@@ -10,14 +10,16 @@
 //! The budget is spent in screen order on the whole viewport, so every
 //! client sees the same links whenever it attached.
 
-use std::collections::{BTreeMap, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::{BuildHasher, Hasher};
+use std::sync::Arc;
 
 use alacritty_terminal::grid::{Dimensions, Row as GridRow};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell as TermCell, Flags, Hyperlink as TermHyperlink};
 use alacritty_terminal::vte::ansi::{self, CursorShape as TermCursorShape};
+use compact_str::CompactString;
 use chasm_shim_protocol::{
     Cell, Color, Cursor, CursorShape, DefaultColors, Event, Features, Frame, Hyperlink, MAX_CELLS,
     Modes, NamedColor, Rgb, Row, Width,
@@ -133,6 +135,82 @@ impl<F: FnMut(&TermHyperlink) -> u32> Links<F> {
     }
 }
 
+/// What a [`Snapshot`] keeps between revisions: the wire IDs of links and
+/// the rendering of each viewport row, by the content stamp it gave the
+/// grid row. Lives as long as the terminal.
+#[derive(Debug, Default)]
+pub struct Renderer {
+    links: LinkIds,
+    /// The last stamp given out.
+    last_stamp: u64,
+    /// The last snapshot's rows, in screen order.
+    rows: Vec<Rendered>,
+    /// Scratch for the next snapshot's rows.
+    next: Vec<Rendered>,
+    /// Renderings no longer on screen, oldest first, reused once nothing
+    /// else holds them.
+    spare: VecDeque<Arc<Row>>,
+    finder: Finder,
+}
+
+/// One rendered row and what it was rendered from.
+#[derive(Clone, Debug)]
+struct Rendered {
+    stamp: u64,
+    row: Arc<Row>,
+    hash: u64,
+    /// The grid row has a link; its IDs depend on the rest of the screen.
+    linked: bool,
+}
+
+impl Renderer {
+    /// Bumped when link wire IDs start over.
+    pub fn link_epoch(&self) -> u64 {
+        self.links.epoch
+    }
+
+    fn retire(&mut self, row: Arc<Row>, lines: usize) {
+        // Two screens' worth covers rows a writer still holds while the
+        // next snapshot renders.
+        while self.spare.len() >= 2 * lines + 8 {
+            self.spare.pop_front();
+        }
+        self.spare.push_back(row);
+    }
+}
+
+/// Finds rows of the last snapshot by stamp.
+#[derive(Debug, Default)]
+struct Finder {
+    /// Tried first: after a scroll, each row follows the one before it.
+    guess: usize,
+    /// Every row's stamp, built once a stamp isn't found, as after a
+    /// return from the alternate screen, where no row would be.
+    index: HashMap<u64, usize>,
+    indexed: bool,
+}
+
+impl Finder {
+    fn find(&mut self, rows: &[Rendered], stamp: u64) -> Option<usize> {
+        let at = match rows.get(self.guess) {
+            Some(r) if r.stamp == stamp => self.guess,
+            _ if self.indexed => *self.index.get(&stamp)?,
+            _ => match rows.iter().position(|r| r.stamp == stamp) {
+                Some(at) => at,
+                None => {
+                    self.index.clear();
+                    let stamped = rows.iter().enumerate().filter(|(_, r)| r.stamp != 0);
+                    self.index.extend(stamped.map(|(i, r)| (r.stamp, i)));
+                    self.indexed = true;
+                    return None;
+                }
+            },
+        };
+        self.guess = at + 1;
+        Some(at)
+    }
+}
+
 /// The terminal as of one revision, shared by every client's writer.
 #[derive(Debug)]
 pub struct Snapshot {
@@ -145,7 +223,8 @@ pub struct Snapshot {
     pub history_len: u64,
     pub history_start: u64,
     pub history_gen: u64,
-    pub rows: Vec<Row>,
+    pub rows: Vec<Arc<Row>>,
+    /// Equal for rows whose contents, links included, are equal.
     pub hashes: Vec<u64>,
     pub palette: BTreeMap<u8, Rgb>,
     pub default_colors: DefaultColors,
@@ -156,22 +235,97 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Renders the viewport. Only rows changed since the last snapshot,
+    /// and rows with links, are rendered again; a row that only moved
+    /// keeps its rendering.
     pub fn of(core: &mut Core) -> Self {
         let (rev, history_start, history_gen) =
             (core.rev(), core.history_start(), core.history_gen());
         let history_len = core.primary_grid().history_size() as u64;
         let title = core.title().to_owned();
-        let (term, link_ids) = core.term_and_links();
-        link_ids.reserve();
+        let (term, renderer) = core.term_and_renderer();
+        renderer.links.reserve();
+        let (cols, lines) = (term.grid().columns(), term.grid().screen_lines());
+        let mut prev = std::mem::take(&mut renderer.rows);
+        let mut next = std::mem::take(&mut renderer.next);
+        next.clear();
+        let mut table = BTreeMap::new();
+        {
+            let Renderer {
+                links: link_ids,
+                last_stamp,
+                spare,
+                finder,
+                ..
+            } = renderer;
+            let mut links = Links::new(|l: &TermHyperlink| link_ids.id(l));
+            finder.guess = 0;
+            finder.indexed = false;
+            for i in 0..lines {
+                let line = Line(i as i32);
+                let grid_row = &term.grid()[line];
+                let stamp = grid_row.stamp();
+                let hit = (stamp != 0)
+                    .then(|| finder.find(&prev, stamp))
+                    .flatten()
+                    .filter(|&at| !prev[at].linked && prev[at].row.cells.len() == cols);
+                if let Some(at) = hit {
+                    // Taken: it stays on screen, so it isn't retired.
+                    next.push(prev[at].clone());
+                    prev[at].stamp = 0;
+                    continue;
+                }
+                // A row some writer still holds leaves the pool; that
+                // writer's snapshot frees it.
+                let mut row = loop {
+                    match spare.pop_front() {
+                        Some(mut row) => {
+                            if Arc::get_mut(&mut row).is_some() {
+                                break row;
+                            }
+                        }
+                        None => {
+                            break Arc::new(Row {
+                                wrapped: false,
+                                cells: Vec::with_capacity(cols),
+                            });
+                        }
+                    }
+                };
+                let linked = render_row_into(
+                    grid_row,
+                    cols,
+                    &mut links,
+                    Arc::get_mut(&mut row).expect("unshared"),
+                );
+                let stamp = if stamp != 0 {
+                    stamp
+                } else {
+                    *last_stamp += 1;
+                    term.grid_mut()[line].set_stamp(*last_stamp);
+                    *last_stamp
+                };
+                next.push(Rendered {
+                    stamp,
+                    hash: hash(&row),
+                    row,
+                    linked,
+                });
+            }
+            std::mem::swap(&mut table, &mut links.table);
+        }
+        renderer.links.forget_unused(&table);
+        for old in prev.drain(..) {
+            if old.stamp != 0 {
+                renderer.retire(old.row, lines);
+            }
+        }
+        let rows = next.iter().map(|r| r.row.clone()).collect();
+        let hashes = next.iter().map(|r| r.hash).collect();
+        renderer.rows = next;
+        renderer.next = prev;
+        let term = core.term();
         let grid = term.grid();
-        let (cols, lines) = (grid.columns(), grid.screen_lines());
-        let mut links = Links::new(|l: &TermHyperlink| link_ids.id(l));
-        let rows: Vec<Row> = (0..lines)
-            .map(|i| render_row(&grid[Line(i as i32)], cols, &mut links))
-            .collect();
-        let links = links.table;
-        link_ids.forget_unused(&links);
-        let hashes = rows.iter().map(hash).collect();
         let style = term.cursor_style();
         let point = grid.cursor.point;
         let cursor = Cursor {
@@ -213,8 +367,8 @@ impl Snapshot {
             hashes,
             palette,
             default_colors,
-            links,
-            link_epoch: link_ids.epoch,
+            links: table,
+            link_epoch: core.link_epoch(),
             title,
         }
     }
@@ -241,10 +395,43 @@ fn modes(mode: TermMode) -> Modes {
     )
 }
 
+/// A row's hash: equal for equal rows, and different otherwise but for
+/// 64-bit collisions. It never leaves the shim, so it needs speed, not
+/// resistance to chosen collisions. Each cell is fed as a few packed words
+/// that determine it.
 fn hash(row: &Row) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    row.hash(&mut hasher);
-    hasher.finish()
+    fn color(c: Color) -> u64 {
+        match c {
+            Color::Indexed(i) => 1 << 24 | u64::from(i),
+            Color::Rgb(Rgb { r, g, b }) => {
+                2 << 24 | u64::from(r) << 16 | u64::from(g) << 8 | u64::from(b)
+            }
+            Color::Named(n) => 3 << 24 | n as u64,
+        }
+    }
+    let mut h = foldhash::quality::FixedState::with_seed(0x5eed).build_hasher();
+    // Destructured, so a field added to either type doesn't compile until
+    // it is hashed.
+    let Row { wrapped, cells } = row;
+    h.write_usize(cells.len());
+    h.write_u8(u8::from(*wrapped));
+    for cell in cells {
+        let Cell {
+            text,
+            width,
+            fg,
+            bg,
+            underline,
+            flags,
+            link,
+        } = cell;
+        h.write_u64(color(*fg) << 32 | color(*bg));
+        h.write_u64(underline.map_or(0, color) << 32 | u64::from(*flags) << 8 | *width as u64);
+        h.write_u64(link.map_or(0, |l| u64::from(l) + 1));
+        h.write_u32(text.len() as u32);
+        h.write(text.as_bytes());
+    }
+    h.finish()
 }
 
 /// The links `rows` use, from `table`.
@@ -252,6 +439,9 @@ fn links_of<'a>(
     rows: impl Iterator<Item = &'a Row>,
     table: &BTreeMap<u32, String>,
 ) -> Vec<Hyperlink> {
+    if table.is_empty() {
+        return Vec::new();
+    }
     let used: BTreeMap<u32, &String> = rows
         .flat_map(|r| &r.cells)
         .filter_map(|c| c.link)
@@ -273,6 +463,10 @@ pub struct ClientFrames {
     /// Frames sent on the connection, the last one's `rev`.
     rev: u64,
     sent: Option<Sent>,
+    /// Rows of earlier frames, kept for their storage.
+    spare_rows: Vec<Row>,
+    /// A frame given for reuse when nothing needed sending.
+    spare_frame: Option<Box<Frame>>,
 }
 
 struct Sent {
@@ -309,6 +503,17 @@ impl ClientFrames {
     /// there already. A full frame takes its `stream_gen` from `next_gen`.
     /// The caller sends the frame or drops the connection.
     pub fn frame(&mut self, snap: &Snapshot, next_gen: impl FnOnce() -> u64) -> Option<Frame> {
+        self.frame_reusing(snap, next_gen, None).map(|f| *f)
+    }
+
+    /// Like [`ClientFrames::frame`], building the frame in `reuse`, a
+    /// frame sent before, so its storage serves again.
+    pub fn frame_reusing(
+        &mut self,
+        snap: &Snapshot,
+        next_gen: impl FnOnce() -> u64,
+        reuse: Option<Box<Frame>>,
+    ) -> Option<Box<Frame>> {
         let full = match &self.sent {
             None => true,
             Some(sent) => {
@@ -318,7 +523,17 @@ impl ClientFrames {
                         && sent.palette.keys().any(|k| !snap.palette.contains_key(k)))
             }
         };
+        let mut reuse = reuse.or_else(|| self.spare_frame.take());
+        let mut rows = reuse
+            .as_mut()
+            .map(|f| std::mem::take(&mut f.rows))
+            .unwrap_or_default();
         let frame = if full {
+            fill_rows(
+                &mut rows,
+                &mut self.spare_rows,
+                (0..).zip(snap.rows.iter().map(|r| &**r)),
+            );
             Frame {
                 stream_gen: next_gen(),
                 rev: self.rev + 1,
@@ -327,7 +542,7 @@ impl ClientFrames {
                 cursor: snap.cursor,
                 alt_screen: snap.alt_screen,
                 history_len: snap.history_len,
-                rows: (0..).zip(snap.rows.iter().cloned()).collect(),
+                rows,
                 palette: Some(snap.palette.iter().map(|(&i, &c)| (i, c)).collect()),
                 title: Some(snap.title.clone()),
                 history_start: snap.history_start,
@@ -346,12 +561,15 @@ impl ClientFrames {
             }
         } else {
             let sent = self.sent.as_ref().expect("checked above");
-            let rows: Vec<(u16, Row)> = (0..)
-                .zip(&snap.rows)
-                .zip(snap.hashes.iter().zip(&sent.hashes))
-                .filter(|(_, (new, old))| new != old)
-                .map(|((i, row), _)| (i, row.clone()))
-                .collect();
+            fill_rows(
+                &mut rows,
+                &mut self.spare_rows,
+                (0..)
+                    .zip(&snap.rows)
+                    .zip(snap.hashes.iter().zip(&sent.hashes))
+                    .filter(|(_, (new, old))| new != old)
+                    .map(|((i, row), _)| (i, &**row)),
+            );
             let palette: Vec<(u8, Rgb)> = snap
                 .palette
                 .iter()
@@ -381,6 +599,10 @@ impl ClientFrames {
                 && snap.history_len == sent.history_len
                 && snap.history_start == sent.history_start
             {
+                if let Some(mut frame) = reuse {
+                    frame.rows = rows;
+                    self.spare_frame = Some(frame);
+                }
                 return None;
             }
             Frame {
@@ -403,23 +625,73 @@ impl ClientFrames {
             }
         };
         self.rev = frame.rev;
-        self.sent = Some(Sent {
-            stream_gen: frame.stream_gen,
-            size: snap.size,
-            cursor: snap.cursor,
-            alt_screen: snap.alt_screen,
-            modes: snap.modes,
-            history_len: snap.history_len,
-            history_start: snap.history_start,
-            history_gen: snap.history_gen,
-            hashes: snap.hashes.clone(),
-            palette: snap.palette.clone(),
-            default_colors: snap.default_colors,
-            link_epoch: snap.link_epoch,
-            title: snap.title.clone(),
-        });
-        Some(frame)
+        match &mut self.sent {
+            Some(sent) => {
+                sent.stream_gen = frame.stream_gen;
+                sent.size = snap.size;
+                sent.cursor = snap.cursor;
+                sent.alt_screen = snap.alt_screen;
+                sent.modes = snap.modes;
+                sent.history_len = snap.history_len;
+                sent.history_start = snap.history_start;
+                sent.history_gen = snap.history_gen;
+                sent.hashes.clone_from(&snap.hashes);
+                sent.palette.clone_from(&snap.palette);
+                sent.default_colors = snap.default_colors;
+                sent.link_epoch = snap.link_epoch;
+                sent.title.clone_from(&snap.title);
+            }
+            None => {
+                self.sent = Some(Sent {
+                    stream_gen: frame.stream_gen,
+                    size: snap.size,
+                    cursor: snap.cursor,
+                    alt_screen: snap.alt_screen,
+                    modes: snap.modes,
+                    history_len: snap.history_len,
+                    history_start: snap.history_start,
+                    history_gen: snap.history_gen,
+                    hashes: snap.hashes.clone(),
+                    palette: snap.palette.clone(),
+                    default_colors: snap.default_colors,
+                    link_epoch: snap.link_epoch,
+                    title: snap.title.clone(),
+                });
+            }
+        }
+        match reuse {
+            Some(mut boxed) => {
+                *boxed = frame;
+                Some(boxed)
+            }
+            None => Some(Box::new(frame)),
+        }
     }
+}
+
+/// Fills `dst` with copies of `src`'s rows, in the storage of rows it
+/// already has or of `spare` ones; rows left over go to `spare`.
+fn fill_rows<'a>(
+    dst: &mut Vec<(u16, Row)>,
+    spare: &mut Vec<Row>,
+    src: impl Iterator<Item = (u16, &'a Row)>,
+) {
+    let mut n = 0;
+    for (i, row) in src {
+        if n == dst.len() {
+            let slot = spare.pop().unwrap_or(Row {
+                wrapped: false,
+                cells: Vec::new(),
+            });
+            dst.push((i, slot));
+        }
+        let (at, slot) = &mut dst[n];
+        *at = i;
+        slot.wrapped = row.wrapped;
+        slot.cells.clone_from(&row.cells);
+        n += 1;
+    }
+    spare.extend(dst.drain(n..).map(|(_, r)| r));
 }
 
 /// Answers `GetRows`: primary screen lines by absolute number, from the
@@ -466,32 +738,64 @@ fn render_row<F: FnMut(&TermHyperlink) -> u32>(
     cols: usize,
     links: &mut Links<F>,
 ) -> Row {
-    let cells = (0..cols)
-        .map(|c| render_cell(&row[Column(c)], links))
-        .collect();
-    Row {
-        wrapped: cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE),
-        cells,
+    let mut out = Row {
+        wrapped: false,
+        cells: Vec::with_capacity(cols),
+    };
+    render_row_into(row, cols, links, &mut out);
+    out
+}
+
+/// Renders `row` into `out`, reusing its cells' storage. Returns whether
+/// the row has a link, kept or dropped.
+fn render_row_into<F: FnMut(&TermHyperlink) -> u32>(
+    row: &GridRow<TermCell>,
+    cols: usize,
+    links: &mut Links<F>,
+    out: &mut Row,
+) -> bool {
+    out.cells.clear();
+    let mut linked = false;
+    let mut last: Option<&TermCell> = None;
+    for c in 0..cols {
+        let cell = &row[Column(c)];
+        // A run of equal cells, like the blanks after a line's text, renders
+        // as its first. Only cells without extras, so links are still
+        // looked up per cell.
+        if cell.extra.is_none()
+            && let Some(prev) = last
+            && prev == cell
+        {
+            let copy = out.cells.last().expect("rendered").clone();
+            out.cells.push(copy);
+            continue;
+        }
+        linked |= cell.extra.is_some() && cell.hyperlink().is_some();
+        out.cells.push(render_cell(cell, links));
+        last = Some(cell);
     }
+    out.wrapped = cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    linked
 }
 
 fn render_cell<F: FnMut(&TermHyperlink) -> u32>(cell: &TermCell, links: &mut Links<F>) -> Cell {
     let flags = cell.flags;
     // The padding before a wide character that didn't fit is not part of
     // its link; the second column of one is.
-    let link = if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+    let link = if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) || cell.extra.is_none() {
         None
     } else {
         cell.hyperlink().and_then(|l| links.id(l))
     };
     let (width, text) = if flags.contains(Flags::WIDE_CHAR_SPACER) {
-        (Width::Spacer, String::new())
+        (Width::Spacer, CompactString::const_new(""))
     } else if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-        (Width::Single, " ".to_owned())
+        (Width::Single, CompactString::const_new(" "))
     } else {
-        let mut text = String::from(cell.c);
-        let combining = cell.zerowidth().unwrap_or_default();
-        text.extend(combining.iter().take(MAX_COMBINING));
+        let mut text = CompactString::from(&*cell.c.encode_utf8(&mut [0; 4]));
+        if let Some(combining) = cell.zerowidth() {
+            text.extend(combining.iter().take(MAX_COMBINING));
+        }
         let width = if flags.contains(Flags::WIDE_CHAR) {
             Width::Wide
         } else {
@@ -512,12 +816,16 @@ fn render_cell<F: FnMut(&TermHyperlink) -> u32>(cell: &TermCell, links: &mut Lin
         (Flags::HIDDEN, Cell::FLAG_HIDDEN),
         (Flags::STRIKEOUT, Cell::FLAG_STRIKEOUT),
     ];
-    let bits = FLAGS
-        .iter()
-        .filter(|(f, _)| flags.contains(*f))
-        .fold(0, |acc, (_, bit)| acc | bit);
+    let bits = if flags.is_empty() {
+        0
+    } else {
+        FLAGS
+            .iter()
+            .filter(|(f, _)| flags.contains(*f))
+            .fold(0, |acc, (_, bit)| acc | bit)
+    };
     Cell {
-        text: text.into(),
+        text,
         width,
         fg: color(cell.fg),
         bg: color(cell.bg),
@@ -740,6 +1048,7 @@ mod tests {
 
         fn flush(&mut self, core: &mut Core, next_gen: &mut u64) {
             let snap = Snapshot::of(core);
+            check_snapshot(core, &snap);
             let Some(frame) = self.frames.frame(&snap, || {
                 *next_gen += 1;
                 *next_gen
@@ -759,6 +1068,26 @@ mod tests {
             screen.stream_gen = 0;
             screen.rev = 0;
             screen
+        }
+    }
+
+    /// Checks an incremental snapshot against rendering every row afresh,
+    /// so a stale cached row can't hide behind clients that all got it.
+    fn check_snapshot(core: &mut Core, snap: &Snapshot) {
+        let (term, renderer) = core.term_and_renderer();
+        let link_ids = &mut renderer.links;
+        let mut links = Links::new(|l: &TermHyperlink| link_ids.id(l));
+        let grid = term.grid();
+        let fresh: Vec<Row> = (0..grid.screen_lines())
+            .map(|i| render_row(&grid[Line(i as i32)], grid.columns(), &mut links))
+            .collect();
+        for (i, (cached, fresh)) in snap.rows.iter().zip(&fresh).enumerate() {
+            assert_eq!(**cached, *fresh, "row {i} is stale");
+        }
+        assert_eq!(snap.rows.len(), fresh.len());
+        assert_eq!(snap.links, links.table);
+        for (i, row) in snap.rows.iter().enumerate() {
+            assert_eq!(snap.hashes[i], hash(row), "row {i}'s hash");
         }
     }
 
@@ -1344,6 +1673,54 @@ mod tests {
         let admitted = cells[2 + kept].link.expect("admitted");
         assert_eq!(live.state().links[&admitted], uri(kept));
         assert!(cells[2 + kept + 1].link.is_none());
+    }
+
+    /// A scroll keeps the rendering of every row that only moved; a row
+    /// written to, or one with a link, is rendered again.
+    #[test]
+    fn rows_that_only_moved_keep_their_rendering() {
+        let mut core = Core::new(20, 4);
+        let feed = |core: &mut Core, b: &[u8]| core.feed(b, &mut Vec::new());
+        feed(
+            &mut core,
+            b"a\r\n\x1b]8;;https://e.example/\x07b\x1b]8;;\x07\r\nc\r\nd",
+        );
+        let before = Snapshot::of(&mut core);
+        check_snapshot(&mut core, &before);
+        feed(&mut core, b"\r\ne");
+        let after = Snapshot::of(&mut core);
+        check_snapshot(&mut core, &after);
+        let same = |a: &Arc<Row>, b: &Arc<Row>| Arc::ptr_eq(a, b);
+        assert!(
+            !same(&after.rows[0], &before.rows[1]),
+            "linked rows re-render"
+        );
+        assert!(same(&after.rows[1], &before.rows[2]));
+        assert!(same(&after.rows[2], &before.rows[3]));
+        assert_eq!(after.rows[0], before.rows[1]);
+        assert_eq!(after.hashes[1], before.hashes[2]);
+
+        // Writing to a row that is on screen renders it again.
+        feed(&mut core, b"\x1b[2;1Hx");
+        let edited = Snapshot::of(&mut core);
+        check_snapshot(&mut core, &edited);
+        assert!(!same(&edited.rows[1], &after.rows[1]));
+        assert!(same(&edited.rows[2], &after.rows[2]));
+
+        // Back from the alternate screen, none of the rows are in the last
+        // snapshot, and all render as they are.
+        feed(&mut core, b"\x1b[?1049hALT\r\nscreen");
+        let alt = Snapshot::of(&mut core);
+        check_snapshot(&mut core, &alt);
+        feed(&mut core, b"\x1b[?1049l");
+        let back = Snapshot::of(&mut core);
+        check_snapshot(&mut core, &back);
+        assert_eq!(back.rows, edited.rows);
+        // Rows are found by stamp again on the next snapshot.
+        feed(&mut core, b"\x1b[1;1Hy");
+        let next = Snapshot::of(&mut core);
+        check_snapshot(&mut core, &next);
+        assert!(same(&next.rows[2], &back.rows[2]));
     }
 
     #[test]
