@@ -366,8 +366,17 @@ impl SessionPub {
     }
 
     /// Forgets a subscription; its connection has already dropped it.
+    /// Forgets a subscription, and drops it from its connection's queue,
+    /// as the snapshot of a subscription asked for and dropped in one go
+    /// is queued after the connection dropped it.
     pub fn unsubscribe(&mut self, conn: ConnId, sub: SubId) {
-        self.subs.retain(|s| !(s.conn.id == conn && s.sub == sub));
+        self.subs.retain(|s| {
+            let gone = s.conn.id == conn && s.sub == sub;
+            if gone {
+                s.conn.unsubscribe(sub);
+            }
+            !gone
+        });
     }
 
     /// Forgets every subscription of a closed connection.
@@ -874,6 +883,70 @@ mod tests {
                     }
                 }
                 other => panic!("the first subscription never saw the change: {other:?}"),
+            }
+        }
+    }
+
+    /// A subscription dropped while its subscribe waited for the actor
+    /// gets nothing more.
+    #[test]
+    fn an_unsubscribe_behind_its_subscribe_drops_it_from_the_connection() {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        use chasm_protocol::queue::Limits;
+        use chasm_protocol::wire;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(cache::CACHE_FILE);
+        let _cache = cache::open(&path, "1").unwrap();
+        let reader = cache::open_reader(&path).unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let session: SessionId = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
+        let items = Items {
+            cache: &reader,
+            session: "01M91M5TCT9HJRT52DHQ2HS1QE",
+            newer: Vec::new(),
+        };
+        let (stream, peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut peer = BufReader::new(peer);
+        let conn = Arc::new(Conn::new(stream, Limits::default()));
+        let writer = conn.clone();
+        std::thread::spawn(move || writer.run_writer());
+
+        let live = LiveState::default();
+        let mut publish = SessionPub::new(session, 1);
+        // The connection dropped the subscription before the actor got to
+        // the subscribe.
+        conn.unsubscribe(SubId(0));
+        let topic = Topic::Live { session };
+        publish.subscribe(conn.clone(), SubId(0), topic, &items, &live, &db);
+        publish.unsubscribe(conn.id, SubId(0));
+        let row = Row::Live(Box::new(LiveSnapshot {
+            state: live,
+            draft: chasm_protocol::Draft {
+                rev: chasm_protocol::DraftRev(0),
+                text: String::new(),
+            },
+            queued: Vec::new(),
+            outbox: Vec::new(),
+        }));
+        conn.push_ops(SubId(0), vec![Op::Upsert(Box::new(row))], || unreachable!());
+        let action_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        conn.push_global(ServerMsg::Ack {
+            action_id,
+            result: chasm_protocol::ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+        });
+        loop {
+            match wire::read::<ServerMsg>(&mut peer).unwrap() {
+                Some(ServerMsg::Snapshot { .. }) => continue,
+                Some(ServerMsg::Ack { .. }) => break,
+                other => panic!("the dropped subscription got {other:?}"),
             }
         }
     }
