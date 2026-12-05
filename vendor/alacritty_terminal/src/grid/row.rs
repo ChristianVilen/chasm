@@ -22,6 +22,12 @@ pub struct Row<T> {
     /// This is the upper bound on the number of elements in the row, which have been modified
     /// since the last reset. All cells after this point are guaranteed to be equal.
     pub(crate) occ: usize,
+
+    /// Embedder-assigned stamp of the row's contents, `0` for none. Every
+    /// mutable access clears it; moving the row (scrolling, rotation, swaps)
+    /// keeps it. A nonzero stamp therefore names one unchanged content.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    stamp: u64,
 }
 
 impl<T: PartialEq> PartialEq for Row<T> {
@@ -52,12 +58,13 @@ impl<T: Default> Row<T> {
             inner.set_len(columns);
         }
 
-        Row { inner, occ: 0 }
+        Row { inner, occ: 0, stamp: 0 }
     }
 
     /// Increase the number of columns in the row.
     #[inline]
     pub fn grow(&mut self, columns: usize) {
+        self.stamp = 0;
         if self.inner.len() >= columns {
             return;
         }
@@ -72,6 +79,7 @@ impl<T: Default> Row<T> {
     where
         T: GridCell,
     {
+        self.stamp = 0;
         if self.inner.len() <= columns {
             return None;
         }
@@ -93,6 +101,7 @@ impl<T: Default> Row<T> {
         T: ResetDiscriminant<D> + GridCell,
         D: PartialEq,
     {
+        self.stamp = 0;
         debug_assert!(!self.inner.is_empty());
 
         // Mark all cells as dirty if template cell changed.
@@ -114,7 +123,20 @@ impl<T: Default> Row<T> {
 impl<T> Row<T> {
     #[inline]
     pub fn from_vec(vec: Vec<T>, occ: usize) -> Row<T> {
-        Row { inner: vec, occ }
+        Row { inner: vec, occ, stamp: 0 }
+    }
+
+    /// The row's content stamp; see [`Row::set_stamp`].
+    #[inline]
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    /// Stamps the row's current contents. The stamp lasts until the row is
+    /// next mutably accessed, and travels with the row when it moves.
+    #[inline]
+    pub fn set_stamp(&mut self, stamp: u64) {
+        self.stamp = stamp;
     }
 
     #[inline]
@@ -129,6 +151,7 @@ impl<T> Row<T> {
 
     #[inline]
     pub fn last_mut(&mut self) -> Option<&mut T> {
+        self.stamp = 0;
         self.occ = self.inner.len();
         self.inner.last_mut()
     }
@@ -138,12 +161,14 @@ impl<T> Row<T> {
     where
         T: GridCell,
     {
+        self.stamp = 0;
         self.occ += vec.len();
         self.inner.append(vec);
     }
 
     #[inline]
     pub fn append_front(&mut self, mut vec: Vec<T>) {
+        self.stamp = 0;
         self.occ += vec.len();
 
         vec.append(&mut self.inner);
@@ -161,6 +186,7 @@ impl<T> Row<T> {
 
     #[inline]
     pub fn front_split_off(&mut self, at: usize) -> Vec<T> {
+        self.stamp = 0;
         self.occ = self.occ.saturating_sub(at);
 
         let mut split = self.inner.split_off(at);
@@ -185,6 +211,7 @@ impl<'a, T> IntoIterator for &'a mut Row<T> {
 
     #[inline]
     fn into_iter(self) -> slice::IterMut<'a, T> {
+        self.stamp = 0;
         self.occ = self.len();
         self.inner.iter_mut()
     }
@@ -202,6 +229,7 @@ impl<T> Index<Column> for Row<T> {
 impl<T> IndexMut<Column> for Row<T> {
     #[inline]
     fn index_mut(&mut self, index: Column) -> &mut T {
+        self.stamp = 0;
         self.occ = max(self.occ, *index + 1);
         &mut self.inner[index.0]
     }
@@ -219,6 +247,7 @@ impl<T> Index<Range<Column>> for Row<T> {
 impl<T> IndexMut<Range<Column>> for Row<T> {
     #[inline]
     fn index_mut(&mut self, index: Range<Column>) -> &mut [T] {
+        self.stamp = 0;
         self.occ = max(self.occ, *index.end);
         &mut self.inner[(index.start.0)..(index.end.0)]
     }
@@ -236,6 +265,7 @@ impl<T> Index<RangeTo<Column>> for Row<T> {
 impl<T> IndexMut<RangeTo<Column>> for Row<T> {
     #[inline]
     fn index_mut(&mut self, index: RangeTo<Column>) -> &mut [T] {
+        self.stamp = 0;
         self.occ = max(self.occ, *index.end);
         &mut self.inner[..(index.end.0)]
     }
@@ -253,6 +283,7 @@ impl<T> Index<RangeFrom<Column>> for Row<T> {
 impl<T> IndexMut<RangeFrom<Column>> for Row<T> {
     #[inline]
     fn index_mut(&mut self, index: RangeFrom<Column>) -> &mut [T] {
+        self.stamp = 0;
         self.occ = self.len();
         &mut self.inner[(index.start.0)..]
     }
@@ -270,6 +301,7 @@ impl<T> Index<RangeFull> for Row<T> {
 impl<T> IndexMut<RangeFull> for Row<T> {
     #[inline]
     fn index_mut(&mut self, _: RangeFull) -> &mut [T] {
+        self.stamp = 0;
         self.occ = self.len();
         &mut self.inner[..]
     }
@@ -287,6 +319,7 @@ impl<T> Index<RangeToInclusive<Column>> for Row<T> {
 impl<T> IndexMut<RangeToInclusive<Column>> for Row<T> {
     #[inline]
     fn index_mut(&mut self, index: RangeToInclusive<Column>) -> &mut [T] {
+        self.stamp = 0;
         self.occ = max(self.occ, *index.end + 1);
         &mut self.inner[..=(index.end.0)]
     }

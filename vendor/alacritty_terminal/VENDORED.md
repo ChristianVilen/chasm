@@ -1,6 +1,6 @@
 # Vendored code
 
-This is the published `alacritty_terminal` crate with one patch. The
+This is the published `alacritty_terminal` crate with local patches. The
 workspace uses it in place of the crates.io release through
 `[patch.crates-io]` in the root `Cargo.toml`, and `chasm-shim` requires
 exactly `=0.26.0`, so a newer release can't bypass the patch. Upstream fixes
@@ -27,6 +27,15 @@ workspace's `Cargo.lock` pins the dependencies.
   the inactive grid private, so without them nothing outside it can read
   primary scrollback while the alternate screen is up; the PTY shim serves
   history pages from it.
+- `src/grid/row.rs`: `Row` carries a content stamp (`Row::stamp`,
+  `Row::set_stamp`). The embedder sets it; every mutable access to the
+  row (indexing, iteration, reset, resize helpers) clears it, and moving
+  the row keeps it. The PTY shim stamps each row it renders, so after a
+  scroll it re-renders only rows whose contents changed, not every row
+  that moved.
+- `src/grid/storage.rs`: `Storage::swap` uses `Vec::swap`. Upstream's
+  version copies exactly four machine words, which no longer covers a
+  whole `Row` once it has the stamp.
 - `Cargo.toml` drops the `ref` test target, whose fixtures aren't copied,
   and adds a `cargo-machete` ignore for `rustix`, a dependency listed only to
   set its features.
