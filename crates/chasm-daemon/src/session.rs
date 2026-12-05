@@ -83,6 +83,7 @@ use crate::scheduler::Poke;
 use crate::seal::{self, End};
 use crate::sink::{RunKey, RunSink};
 use crate::source::{RunSource, parse_run};
+use crate::spool::Follower;
 
 /// How long an actor with no running run waits for work before exiting.
 const IDLE: Duration = Duration::from_secs(30);
@@ -510,10 +511,12 @@ struct RunIo {
     /// `out.idx` read so far, and its records not yet matched to a line:
     /// (offset just past the line, wall time).
     idx_pos: u64,
+    idx_log: Follower,
     idx: VecDeque<(u64, i64)>,
     /// Time of the latest `out.idx` record matched to a line or passed.
     last_ms: i64,
     in_pos: u64,
+    in_log: Follower,
     /// `req_id` of the `Accepted` write of each user message, by `uuid`,
     /// and of each answer, by the request it answers.
     users: HashMap<String, u128>,
@@ -526,9 +529,11 @@ impl RunIo {
         Self {
             run,
             idx_pos: 0,
+            idx_log: Follower::default(),
             idx: VecDeque::new(),
             last_ms: 0,
             in_pos: 0,
+            in_log: Follower::default(),
             users: HashMap::new(),
             answers: HashMap::new(),
             actions: HashMap::new(),
@@ -676,9 +681,9 @@ impl Actor {
         if self.db().is_err() {
             return;
         }
-        let live = self.projector().live().clone();
+        let live = self.projector.as_ref().unwrap().live();
         let db = self.db.as_ref().unwrap();
-        self.publish.live_changed(&live, db);
+        self.publish.live_changed(live, db);
         let sched = (
             live.run.clone(),
             live.turn.clone(),
@@ -693,7 +698,7 @@ impl Actor {
             self.engine.poke(&self.session);
         }
         let at_ms = self.io.as_ref().map_or(0, |io| io.last_ms);
-        if let Some(facts) = self.publish.facts(&live, at_ms, db)
+        if let Some(facts) = self.publish.facts(live, at_ms, db)
             && let Some(global) = self.engine.global.get()
             && let Ok(session) = self.session.parse()
         {
@@ -1112,9 +1117,15 @@ impl Actor {
         let end = self
             .engine
             .source
-            .visit_idx(&self.session, io.run, io.idx_pos, &mut |r| {
-                records.push_back((r.out_offset, r.wall_ms as i64));
-            })
+            .visit_idx(
+                &self.session,
+                io.run,
+                &mut io.idx_log,
+                io.idx_pos,
+                &mut |r| {
+                    records.push_back((r.out_offset, r.wall_ms as i64));
+                },
+            )
             .map_err(|e| format!("cannot read out.idx of run {}: {e}", io.run))?;
         io.idx_pos = end.valid_len;
         Ok(())
@@ -1133,8 +1144,14 @@ impl Actor {
             }
         }
         if !changes.is_empty() && self.cache.is_some() {
-            let (publish, items) = self.split();
-            publish.changes(&changes, &items);
+            // Gathering the items not committed yet costs a walk of them
+            // all, a line's worth of work each line during a rebuild.
+            if self.publish.follows_timeline() {
+                let (publish, items) = self.split();
+                publish.changes(&changes, &items);
+            } else {
+                self.publish.unfollowed(&changes);
+            }
         }
     }
 
@@ -1307,7 +1324,7 @@ fn attribute(
 /// Reads the run's new `in.log` records into the attribution maps.
 fn read_in_log(io: &mut RunIo, source: &dyn RunSource, session: &str) {
     let (users, answers) = (&mut io.users, &mut io.answers);
-    let read = source.visit_in(session, io.run, io.in_pos, &mut |record| {
+    let read = source.visit_in(session, io.run, &mut io.in_log, io.in_pos, &mut |record| {
         let InRecord::Accepted {
             req_id, payload, ..
         } = record

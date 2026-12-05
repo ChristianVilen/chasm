@@ -464,34 +464,26 @@ impl SessionPub {
         (next.0.saturating_sub(low.0)).clamp(1, u64::from(MAX_TAIL)) as u32
     }
 
+    /// Whether a subscription follows a timeline: only then does
+    /// [`SessionPub::changes`] need the items.
+    pub fn follows_timeline(&mut self) -> bool {
+        self.subs.retain(|s| !s.conn.is_closed());
+        self.subs
+            .iter()
+            .any(|s| matches!(s.kind, SubKind::Timeline { .. }))
+    }
+
+    /// Takes a batch of item changes no subscription follows: their
+    /// revisions and the counts, for a later subscription.
+    pub fn unfollowed(&mut self, changes: &[ItemChange]) {
+        self.note(changes);
+    }
+
     /// Publishes a batch of item changes, which `items` already holds
     /// with the whole batch applied. Each subscription gets the batch in
     /// one push, so a reset the queue chooses shows the state after it.
     pub fn changes(&mut self, changes: &[ItemChange], items: &Items) {
-        let mut revs = Vec::with_capacity(changes.len());
-        let mut grown = Vec::new();
-        for change in changes {
-            self.rev += 1;
-            let id = match change {
-                ItemChange::Upsert { item, .. } => &item.id,
-                ItemChange::Append { id, .. } => id,
-            };
-            self.revs.insert(id.clone(), self.rev);
-            revs.push(ItemRev {
-                epoch: self.epoch,
-                n: self.rev,
-            });
-            if let (ItemChange::Upsert { seq, item }, Some(counts)) = (change, &mut self.counts)
-                && *seq >= counts.next
-            {
-                counts.next = ItemSeq(seq.0 + 1);
-                *counts
-                    .scopes
-                    .entry(cache::scope_key(&item.scope))
-                    .or_default() += 1;
-                grown.push(&item.scope);
-            }
-        }
+        let (revs, grown) = self.note(changes);
         if self.counts.is_none() {
             return;
         }
@@ -538,6 +530,36 @@ impl SessionPub {
             }
         }
         self.subs.retain(|s| !s.conn.is_closed());
+    }
+
+    /// Gives each change a revision and counts the items it adds; returns
+    /// the revisions, in order, and the scopes that grew.
+    fn note<'c>(&mut self, changes: &'c [ItemChange]) -> (Vec<ItemRev>, Vec<&'c ScopeId>) {
+        let mut revs = Vec::with_capacity(changes.len());
+        let mut grown = Vec::new();
+        for change in changes {
+            self.rev += 1;
+            let id = match change {
+                ItemChange::Upsert { item, .. } => &item.id,
+                ItemChange::Append { id, .. } => id,
+            };
+            self.revs.insert(id.clone(), self.rev);
+            revs.push(ItemRev {
+                epoch: self.epoch,
+                n: self.rev,
+            });
+            if let (ItemChange::Upsert { seq, item }, Some(counts)) = (change, &mut self.counts)
+                && *seq >= counts.next
+            {
+                counts.next = ItemSeq(seq.0 + 1);
+                *counts
+                    .scopes
+                    .entry(cache::scope_key(&item.scope))
+                    .or_default() += 1;
+                grown.push(&item.scope);
+            }
+        }
+        (revs, grown)
     }
 
     /// Queues `ops` for subscription `ix`. A reset the queue chose takes

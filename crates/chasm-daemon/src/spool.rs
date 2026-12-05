@@ -11,7 +11,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chasm_run::session_dir::SessionLock;
 use chasm_shim_protocol::framing::{self, HEADER_LEN};
@@ -78,9 +78,36 @@ pub fn visit_log_from<T: DeserializeOwned>(
     let mut start = &file;
     start.seek(SeekFrom::Start(from))?;
     let mut reader = BufReader::with_capacity(CHUNK, start.take(file_len - from));
+    let zeros_from = |pos: u64| {
+        let mut rest = &file;
+        rest.seek(SeekFrom::Start(pos))?;
+        zeros(&mut rest.take(file_len - pos))
+    };
+    let (pos, torn) = frames(&mut reader, from, file_len, zeros_from, &mut visit)?;
+    if torn && lock.is_some() {
+        file.set_len(pos)?;
+        file.sync_all()?;
+    }
+    Ok(LogEnd {
+        valid_len: pos,
+        file_len,
+    })
+}
+
+/// Decodes the frames `reader` yields from offset `from` of a log
+/// `file_len` long, calling `visit` with each record. Returns where the
+/// intact records end and whether a torn one follows them. `zeros_from`
+/// reads whether nothing but zeros follows an offset.
+fn frames<T: DeserializeOwned>(
+    reader: &mut impl Read,
+    from: u64,
+    file_len: u64,
+    zeros_from: impl Fn(u64) -> io::Result<bool>,
+    visit: &mut impl FnMut(T),
+) -> io::Result<(u64, bool)> {
     let mut pos = from;
     let torn = loop {
-        match framing::read_frame(&mut reader) {
+        match framing::read_frame(reader) {
             Ok(None) => break false,
             Ok(Some(payload)) => {
                 let record = decode_msg(&payload)
@@ -92,15 +119,13 @@ pub fn visit_log_from<T: DeserializeOwned>(
             // A complete frame failing its checksum is torn only if nothing
             // but zeros (unwritten blocks after a power loss) follows it.
             Err(Error::Checksum { .. }) => {
-                if zeros(&mut reader)? {
+                if zeros(reader)? {
                     break true;
                 }
                 return Err(damaged(pos, file_len));
             }
             Err(Error::BadLength(_)) => {
-                let mut rest = &file;
-                rest.seek(SeekFrom::Start(pos))?;
-                if zeros(&mut rest.take(file_len - pos))? {
+                if zeros_from(pos)? {
                     break true;
                 }
                 return Err(damaged(pos, file_len));
@@ -109,14 +134,62 @@ pub fn visit_log_from<T: DeserializeOwned>(
             Err(e) => return Err(invalid(format!("record at offset {pos}: {e}"))),
         }
     };
-    if torn && lock.is_some() {
-        file.set_len(pos)?;
-        file.sync_all()?;
+    Ok((pos, torn))
+}
+
+/// A framed log a writer appends to, followed with
+/// [`Follower::visit_from`]: the file is kept open between reads, and the
+/// buffer they read into.
+#[derive(Default)]
+pub struct Follower {
+    file: Option<File>,
+    buf: Vec<u8>,
+}
+
+impl Follower {
+    /// [`visit_log_from`] without a lock, of the log at `path`. The log is
+    /// opened by the first read that finds it, and `path` only called then.
+    pub fn visit_from<T: DeserializeOwned>(
+        &mut self,
+        path: impl FnOnce() -> PathBuf,
+        from: u64,
+        mut visit: impl FnMut(T),
+    ) -> io::Result<LogEnd> {
+        let file = match self.file.take() {
+            Some(file) => file,
+            None => match File::open(path()) {
+                Ok(file) => file,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Ok(LogEnd {
+                        valid_len: 0,
+                        file_len: 0,
+                    });
+                }
+                Err(e) => return Err(e),
+            },
+        };
+        let file = self.file.insert(file);
+        let file_len = file.metadata()?.len();
+        if from > file_len {
+            return Err(invalid(format!(
+                "log is {file_len} bytes, read up to {from}"
+            )));
+        }
+        let buf = &mut self.buf;
+        buf.clear();
+        buf.resize((file_len - from) as usize, 0);
+        file.read_exact_at(buf, from)?;
+        let zeros_from = |pos: u64| Ok(buf[(pos - from) as usize..].iter().all(|&b| b == 0));
+        let (valid_len, _) = frames(&mut &buf[..], from, file_len, zeros_from, &mut visit)?;
+        // A long read, such as a whole run's, isn't kept for the next.
+        if buf.capacity() > CHUNK {
+            *buf = Vec::new();
+        }
+        Ok(LogEnd {
+            valid_len,
+            file_len,
+        })
     }
-    Ok(LogEnd {
-        valid_len: pos,
-        file_len,
-    })
 }
 
 /// Calls `chunk` with the bytes of `out.bin` at `path` from offset `from`,
@@ -216,8 +289,8 @@ mod tests {
             .collect()
     }
 
-    /// The streaming reader and chasm-run's whole-file reader agree on the
-    /// records, the lengths and the errors.
+    /// The streaming reader, the follower and chasm-run's whole-file reader
+    /// agree on the records, the lengths and the errors.
     fn same_as_scan_log(bytes: &[u8]) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(IN_LOG);
@@ -225,16 +298,20 @@ mod tests {
         let expected = session_dir::scan_log::<InRecord>(&path);
         let mut got = Vec::new();
         let end = visit_log::<InRecord>(&path, None, |r| got.push(r));
-        match (expected, end) {
-            (Ok(scan), Ok(end)) => {
-                assert_eq!(got, scan.records);
-                assert_eq!(
-                    (end.valid_len, end.file_len),
-                    (scan.valid_len, scan.file_len)
-                );
+        let mut followed = Vec::new();
+        let follower_end = Follower::default().visit_from(|| path.clone(), 0, |r| followed.push(r));
+        for (got, end) in [(got, end), (followed, follower_end)] {
+            match (&expected, end) {
+                (Ok(scan), Ok(end)) => {
+                    assert_eq!(got, scan.records);
+                    assert_eq!(
+                        (end.valid_len, end.file_len),
+                        (scan.valid_len, scan.file_len)
+                    );
+                }
+                (Err(a), Err(b)) => assert_eq!(a.kind(), b.kind(), "{a} / {b}"),
+                (a, b) => panic!("scan_log {a:?}, visit {b:?}"),
             }
-            (Err(a), Err(b)) => assert_eq!(a.kind(), b.kind(), "{a} / {b}"),
-            (a, b) => panic!("scan_log {a:?}, visit_log {b:?}"),
         }
         assert_eq!(fs::read(&path).unwrap(), bytes, "a scan never truncates");
     }
@@ -288,6 +365,42 @@ mod tests {
         assert_eq!(got, records());
         assert_eq!(end.valid_len, full.len() as u64);
         assert!(visit_log_from::<InRecord>(&path, None, end.file_len + 1, |_| {}).is_err());
+    }
+
+    #[test]
+    fn a_follower_reads_on_as_the_log_is_created_and_grows() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(IN_LOG);
+        let full = log();
+        let first = encode_msg(&records()[0]).unwrap().len();
+        let mut follower = Follower::default();
+        let mut got = Vec::new();
+        let end = follower
+            .visit_from(|| path.clone(), 0, |r: InRecord| got.push(r))
+            .unwrap();
+        assert_eq!((end.valid_len, end.file_len), (0, 0), "not created yet");
+        let mut writer = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writer.write_all(&full[..first + 5]).unwrap();
+        let end = follower
+            .visit_from(|| path.clone(), 0, |r| got.push(r))
+            .unwrap();
+        assert_eq!(end.valid_len, first as u64, "the torn record waits");
+        writer.write_all(&full[first + 5..]).unwrap();
+        let end = follower
+            .visit_from(|| unreachable!("kept open"), end.valid_len, |r| got.push(r))
+            .unwrap();
+        assert_eq!(got, records());
+        assert_eq!(end.valid_len, full.len() as u64);
+        assert!(
+            follower
+                .visit_from(|| unreachable!(), end.file_len + 1, |_: InRecord| {})
+                .is_err()
+        );
     }
 
     #[test]

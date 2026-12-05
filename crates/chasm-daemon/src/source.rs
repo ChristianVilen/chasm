@@ -13,7 +13,7 @@ use chasm_model::RunSeq;
 use chasm_run::session_dir::{self, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT, OUT_IDX};
 use chasm_run::{RUNS_DIR, SESSIONS_DIR, run_dir};
 
-use crate::spool::{self, LogEnd};
+use crate::spool::{self, Follower, LogEnd};
 
 pub trait RunSource: Send + Sync {
     /// The session's runs, in order. Directories whose name isn't a run
@@ -33,20 +33,24 @@ pub trait RunSource: Send + Sync {
     ) -> io::Result<u64>;
 
     /// The run's `out.idx` records from position `from`, a `valid_len` an
-    /// earlier call returned.
+    /// earlier call returned. `log` keeps what one read leaves for the next
+    /// of the same run.
     fn visit_idx(
         &self,
         session: &str,
         run: RunSeq,
+        log: &mut Follower,
         from: u64,
         visit: &mut dyn FnMut(IdxRecord),
     ) -> io::Result<LogEnd>;
 
-    /// The run's `in.log` records from position `from`.
+    /// The run's `in.log` records from position `from`, as
+    /// [`RunSource::visit_idx`] reads `out.idx`.
     fn visit_in(
         &self,
         session: &str,
         run: RunSeq,
+        log: &mut Follower,
         from: u64,
         visit: &mut dyn FnMut(InRecord),
     ) -> io::Result<LogEnd>;
@@ -112,20 +116,22 @@ impl RunSource for LiveDirSource {
         &self,
         session: &str,
         run: RunSeq,
+        log: &mut Follower,
         from: u64,
         visit: &mut dyn FnMut(IdxRecord),
     ) -> io::Result<LogEnd> {
-        spool::visit_log_from(&self.dir(session, run).join(OUT_IDX), None, from, visit)
+        log.visit_from(|| self.dir(session, run).join(OUT_IDX), from, visit)
     }
 
     fn visit_in(
         &self,
         session: &str,
         run: RunSeq,
+        log: &mut Follower,
         from: u64,
         visit: &mut dyn FnMut(InRecord),
     ) -> io::Result<LogEnd> {
-        spool::visit_log_from(&self.dir(session, run).join(IN_LOG), None, from, visit)
+        log.visit_from(|| self.dir(session, run).join(IN_LOG), from, visit)
     }
 
     fn intent(&self, session: &str, run: RunSeq) -> io::Result<Option<Intent>> {
