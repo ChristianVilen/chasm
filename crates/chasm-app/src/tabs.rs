@@ -126,6 +126,9 @@ pub fn render(
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(|s| s.text_color(style::text()))
+                // The window's own focus would otherwise land on the shell
+                // before the popup records what to give focus back to.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_: &ClickEvent, window, cx| {
                     on_event(TabEvent::TogglePopup, window, cx)
                 })
