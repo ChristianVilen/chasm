@@ -438,6 +438,9 @@ impl DraftMachine {
 pub fn describe(reason: &Rejection) -> String {
     match reason {
         Rejection::NotReady {} => "chasmd isn't ready yet".into(),
+        Rejection::RunUnavailable {} => {
+            "the agent can't take this right now; try again once it reconnects".into()
+        }
         Rejection::PayloadMismatch {} => "the action was already used for something else".into(),
         Rejection::NotFound {} => "it no longer exists".into(),
         Rejection::AlreadyResolved {} => "it was already answered".into(),

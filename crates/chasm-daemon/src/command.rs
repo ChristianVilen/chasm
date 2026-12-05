@@ -658,7 +658,7 @@ fn decide(
             let run = match writable(tx, st, &session, turn.run)? {
                 Writable::Yes(run) => run,
                 Writable::Gone => return Ok(rejected(Rejection::NotCurrentTurn {})),
-                Writable::NotNow => return Ok(rejected(Rejection::NotReady {})),
+                Writable::NotNow => return Ok(rejected(Rejection::RunUnavailable {})),
             };
             // One per action: interrupting again after one that went
             // nowhere writes again.
@@ -682,7 +682,7 @@ fn decide(
             let run = match writable(tx, st, &session, *run)? {
                 Writable::Yes(run) => run,
                 Writable::Gone => return Ok(rejected(Rejection::TaskNotRunning {})),
-                Writable::NotNow => return Ok(rejected(Rejection::NotReady {})),
+                Writable::NotNow => return Ok(rejected(Rejection::RunUnavailable {})),
             };
             let intent = format!("stop_task:{session}:{run}:{}:{action_id}", task.0);
             let payload =
@@ -781,7 +781,7 @@ fn answer(
     let run = match writable(tx, st, session, request.run)? {
         Writable::Yes(run) => run,
         Writable::Gone => return Ok(rejected(Rejection::Expired {})),
-        Writable::NotNow => return Ok(rejected(Rejection::NotReady {})),
+        Writable::NotNow => return Ok(rejected(Rejection::RunUnavailable {})),
     };
     // One answer per request: another action may have answered it first.
     match outbox::enqueue_action(

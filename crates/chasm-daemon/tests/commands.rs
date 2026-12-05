@@ -4,6 +4,8 @@
 mod support;
 
 use std::fs;
+use std::io::BufReader;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -13,6 +15,7 @@ use chasm_daemon::outbox;
 use chasm_model::{Item, ItemBody, RequestId, RunSeq, SessionId, TurnState};
 use chasm_protocol::{ActResult, Action, Created, Draft, DraftRev, Rejection, SendMode, Topic};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
+use chasm_shim_protocol as shim;
 use support::app::App;
 use support::live::{Live, now_ns};
 use support::wait_until;
@@ -453,6 +456,64 @@ fn a_send_to_an_ended_session_resumes_it() {
         Some("again")
     );
     assert_eq!(accepted(&live, &session_id, "2").len(), 1);
+}
+
+/// A run another controller took over can't take a write: an interrupt
+/// for it is rejected as that run's, and the connection's other actions go
+/// on without waiting for a daemon readiness that never changes.
+#[test]
+fn an_unavailable_run_holds_up_only_its_own_actions() {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script = format!(
+        ">>> {}\n{}\n{}\n{}\n### hang\n",
+        user_line(u, "first"),
+        system_init(),
+        replay(u, "first"),
+        assistant("msg_1", "working")
+    );
+    let live = Live::new(&[&script]);
+    let mut app = App::new(&live);
+    let other = new_session(&live, &mut app);
+    let (session_id, run) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the turn", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    let TurnState::Running { turn, .. } = live.live_state(&session_id).turn else {
+        unreachable!()
+    };
+
+    let socket = live.env.paths.shim_socket_path(&session_id, &run).unwrap();
+    let mut takeover = UnixStream::connect(socket).unwrap();
+    takeover.set_read_timeout(Some(support::TIMEOUT)).unwrap();
+    let hello = shim::Request::Hello {
+        protocol: shim::PROTOCOL,
+        channel: live.env.paths.channel.to_string(),
+        epoch: u64::MAX,
+        role: shim::Role::Controller,
+        frames: false,
+        session_id: Some(session_id.clone()),
+        run_id: Some(run.clone()),
+        features: shim::Features::EMPTY,
+    };
+    shim::write_msg(&mut takeover, &hello).unwrap();
+    let mut reader = BufReader::new(takeover.try_clone().unwrap());
+    assert!(matches!(
+        shim::read_msg::<shim::Event>(&mut reader).unwrap(),
+        Some(shim::Event::HelloAck { .. })
+    ));
+    wait_until("the run to be blocked", || {
+        support::run_state(&live.env.status().unwrap(), &run).state
+            == chasm_daemon::ctl::RunState::Blocked
+    });
+
+    assert_eq!(
+        app.act(Action::Interrupt { session, turn }),
+        rejected(Rejection::RunUnavailable {})
+    );
+    assert_eq!(app.act(set_draft(other)), done(Some(1)));
+    drop((takeover, reader));
 }
 
 /// The stored UI state reaches `Workspace` subscribers before the ack, and

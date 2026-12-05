@@ -162,6 +162,10 @@ pub enum Rejection {
     /// chasmd is still recovering; retry after `DaemonReady`. Not stored as
     /// the action's receipt.
     NotReady {},
+    /// The run it targets can't take a write now: chasmd isn't attached to
+    /// it, or the session is blocked. Unlike `NotReady`, it concerns that
+    /// run alone and is the action's result; try again with a new action.
+    RunUnavailable {},
     /// The action ID was used before with another payload.
     PayloadMismatch {},
     /// The target doesn't exist.
