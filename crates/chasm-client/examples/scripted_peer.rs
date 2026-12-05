@@ -11,6 +11,9 @@
 //!    second action: the client drops the connection, and with it the
 //!    `Ack`, then resends the action to the new epoch's chasmd, which acks
 //!    it.
+//! 5. The new epoch's index holds an agent and two terminals; a delta
+//!    changes one terminal and removes the other. The store ends equal to a
+//!    fresh snapshot of the final rows.
 //!
 //! `cargo run -p chasm-client --example scripted_peer`; exits non-zero if
 //! the client misbehaves.
@@ -21,12 +24,13 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_client::{Applied, Client, Config, ConnState, Event, Store, View};
+use chasm_client::{Applied, Client, Config, ConnState, Event, Store, TopicHandle, View};
 use chasm_model::{Item, ItemBody, ItemId, ItemStatus, ScopeId, SessionId};
 use chasm_protocol::{
     ActResult, Action, ActionId, ClientKind, ClientMsg, DaemonPhase, DaemonRow, ItemRev, Op,
-    PROTOCOL, PageCursor, Rejection, ResetReason, Row, ServerMsg, SubId, TimelinePos, TimelineRow,
-    Topic, TopicSnapshot, wire,
+    PROTOCOL, PageCursor, ProjectId, Rejection, ResetReason, Row, RunSeq, ServerMsg, SessionStatus,
+    SessionSummary, SubId, TerminalId, TerminalKind, TerminalLifecycle, TerminalRow, TimelinePos,
+    TimelineRow, Topic, TopicSnapshot, WorktreeRef, wire,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -70,6 +74,70 @@ fn cursor(epoch: u64, before: u64) -> PageCursor {
 
 fn daemon(phase: DaemonPhase) -> Row {
     Row::Daemon(DaemonRow { phase })
+}
+
+fn agent() -> Row {
+    Row::Session(SessionSummary {
+        id: session(),
+        cwd: "/w/feature".into(),
+        project: Some(ProjectId("p".into())),
+        title: Some("agent".into()),
+        status: SessionStatus::Working {},
+        attention: None,
+        unseen: false,
+        draft_preview: None,
+        queued: 0,
+        open_request: None,
+        created_ms: 1,
+        last_activity_ms: 2,
+    })
+}
+
+fn terminal(n: u128, kind: TerminalKind, lifecycle: TerminalLifecycle) -> TerminalRow {
+    TerminalRow {
+        id: TerminalId(ulid::Ulid(0x7000 + n)),
+        worktree: WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w/feature".into(),
+        },
+        kind,
+        run: RunSeq(1),
+        lifecycle,
+        title: None,
+        cwd: None,
+        foreground: None,
+        created_ms: 1,
+        last_activity_ms: 1,
+        bell_seq: 0,
+    }
+}
+
+/// The popup shell as it starts, and after its shell printed, moved and
+/// rang the bell.
+fn popup(started: bool) -> Row {
+    let mut t = terminal(1, TerminalKind::Popup, TerminalLifecycle::Starting {});
+    if started {
+        t.lifecycle = TerminalLifecycle::Running {};
+        t.title = Some("make test".into());
+        t.cwd = Some("/w/feature/src".into());
+        t.foreground = Some("make".into());
+        t.last_activity_ms = 5;
+        t.bell_seq = 1;
+    }
+    Row::Terminal(t)
+}
+
+fn shell() -> Row {
+    Row::Terminal(terminal(
+        2,
+        TerminalKind::Shell,
+        TerminalLifecycle::Running {},
+    ))
+}
+
+/// The index after step 5.
+fn final_index() -> Vec<Row> {
+    vec![daemon(DaemonPhase::ShuttingDown {}), agent(), popup(true)]
 }
 
 /// One side of a scripted connection.
@@ -130,7 +198,11 @@ impl Peer {
 
     fn welcome(&mut self, phase: DaemonPhase) -> Result<()> {
         match self.recv()? {
-            ClientMsg::Hello { protocol_max, .. } if protocol_max >= PROTOCOL => {}
+            ClientMsg::Hello {
+                protocol_min,
+                protocol_max,
+                ..
+            } if (protocol_min..=protocol_max).contains(&PROTOCOL) => {}
             other => return Err(format!("expected Hello, got {other:?}")),
         }
         self.send(ServerMsg::Welcome {
@@ -155,13 +227,11 @@ impl Peer {
         Ok((subs[0], subs[1]))
     }
 
-    fn index_snapshot(&mut self, sub: SubId) -> Result<()> {
+    fn index_snapshot(&mut self, sub: SubId, rows: Vec<Row>) -> Result<()> {
         self.send(ServerMsg::Snapshot {
             sub,
             seq: 0,
-            body: TopicSnapshot::Index {
-                rows: vec![daemon(DaemonPhase::Ready {})],
-            },
+            body: TopicSnapshot::Index { rows },
         })
     }
 
@@ -218,7 +288,7 @@ fn script(listener: &UnixListener) -> Result<()> {
     if peer.recv_act()? != (action_id, action) {
         return Err("expected the action resent".into());
     }
-    peer.index_snapshot(index2)?;
+    peer.index_snapshot(index2, vec![daemon(DaemonPhase::Ready {})])?;
     peer.timeline_snapshot(timeline2, "wor")?;
     peer.send(ServerMsg::Delta {
         sub: timeline2,
@@ -239,7 +309,7 @@ fn script(listener: &UnixListener) -> Result<()> {
         ops: vec![],
     })?;
     let index3 = peer.resubscribed(index2)?;
-    peer.index_snapshot(index3)?;
+    peer.index_snapshot(index3, vec![daemon(DaemonPhase::Ready {})])?;
     // A page overlapping the shown rows.
     peer.send(ServerMsg::PageAdded {
         sub: timeline2,
@@ -273,13 +343,27 @@ fn script(listener: &UnixListener) -> Result<()> {
     if peer.recv_act()? != (second, action) {
         return Err("expected the second action resent".into());
     }
-    peer.index_snapshot(index4)?;
+    peer.index_snapshot(
+        index4,
+        vec![
+            daemon(DaemonPhase::Ready {}),
+            agent(),
+            popup(false),
+            shell(),
+        ],
+    )?;
     peer.timeline_snapshot(timeline4, "world")?;
     peer.ack(second)?;
-    // The marker that ends the consumer's loop.
+    // 5: terminals change beside the agent.
     peer.send(ServerMsg::Delta {
         sub: index4,
         seq: 1,
+        ops: vec![Op::Upsert(Box::new(popup(true))), Op::Remove(shell().key())],
+    })?;
+    // The marker that ends the consumer's loop.
+    peer.send(ServerMsg::Delta {
+        sub: index4,
+        seq: 2,
         ops: vec![Op::Upsert(Box::new(daemon(DaemonPhase::ShuttingDown {})))],
     })?;
     // The client hangs up when dropped.
@@ -290,6 +374,26 @@ fn script(listener: &UnixListener) -> Result<()> {
             Err(e) => return Err(format!("expected the client to hang up: {e}")),
         }
     }
+}
+
+/// The view a fresh `Index` subscription with `rows` gives.
+fn fresh_index(rows: Vec<Row>) -> View {
+    let mut store = Store::new();
+    let handle = TopicHandle(0);
+    let sub = SubId(1);
+    store.track(handle, Topic::Index {});
+    store.apply(&Event::Resubscribed { handle, sub }).unwrap();
+    store
+        .apply(&Event::Topic {
+            handle,
+            msg: ServerMsg::Snapshot {
+                sub,
+                seq: 0,
+                body: TopicSnapshot::Index { rows },
+            },
+        })
+        .unwrap();
+    store.get(handle).unwrap().view.clone()
 }
 
 /// Runs the script; `verbose` prints the client's events.
@@ -337,6 +441,7 @@ pub fn run(verbose: bool) -> Result<()> {
     let mut epoch_changed = false;
     let mut desyncs = Vec::new();
     let mut states = Vec::new();
+    let mut saw_shell = false;
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let event = match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -381,6 +486,9 @@ pub fn run(verbose: bool) -> Result<()> {
             desyncs.push(desync.kind.clone());
             client.resync(desync.handle, desync.sub);
         }
+        if let View::Index(rows) = &store.get(handles[0]).unwrap().view {
+            saw_shell |= rows.get(&shell().key()) == Some(&shell());
+        }
         let done = matches!(
             &store.get(handles[0]).unwrap().view,
             View::Index(rows) if rows.values().any(|r| matches!(r, Row::Daemon(d) if d.phase == DaemonPhase::ShuttingDown {}))
@@ -406,6 +514,13 @@ pub fn run(verbose: bool) -> Result<()> {
     }
     if !reconnected(&states) {
         return Err(format!("unexpected states {states:?}"));
+    }
+    let index = &store.get(handles[0]).unwrap().view;
+    if *index != fresh_index(final_index()) {
+        return Err(format!("index {index:?}"));
+    }
+    if !saw_shell {
+        return Err("the snapshot's shell was never shown".into());
     }
     let View::Timeline(view) = &store.get(handles[1]).unwrap().view else {
         return Err("no timeline".into());

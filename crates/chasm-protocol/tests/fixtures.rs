@@ -14,7 +14,8 @@ use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
     ActResult, Action, AttentionLevel, ClientKind, ClientMsg, Created, DaemonPhase, FetchBody,
     FetchError, FetchReq, Key, Op, OutboxStatus, Refusal, Rejection, ResetReason, Row, SendMode,
-    ServerMsg, SessionStatus, Topic, TopicSnapshot, WorktreeStage, model,
+    ServerMsg, SessionStatus, TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeStage,
+    model,
 };
 use chasm_shim_protocol::framing::{read_frame, write_frame};
 use serde::Serialize;
@@ -359,6 +360,8 @@ fn fixtures_cover_every_variant() {
         ("ItemStatus", variants::<model::ItemStatus>()),
         ("ClientKind", variants::<ClientKind>()),
         ("SendMode", variants::<SendMode>()),
+        ("TerminalKind", variants::<TerminalKind>()),
+        ("TerminalLifecycle", variants::<TerminalLifecycle>()),
         ("Result", &["Ok", "Err"][..]),
     ]);
     let unlisted: Vec<_> = seen
@@ -433,6 +436,16 @@ fn unknown_fields_are_ignored() {
             "server",
             "delta-index",
             &["Delta", "ops", "0", "Upsert", "Session"],
+        ),
+        (
+            "server",
+            "delta-terminal",
+            &["Delta", "ops", "0", "Upsert", "Terminal"],
+        ),
+        (
+            "server",
+            "delta-terminal",
+            &["Delta", "ops", "0", "Upsert", "Terminal", "worktree"],
         ),
         (
             "server",
@@ -516,6 +529,39 @@ fn defaulted_fields_may_be_absent() {
         panic!()
     };
     assert!(!s.unseen && s.queued == 0 && s.title.is_none());
+
+    let mut v = value("server", "snapshot-index-terminals");
+    let rows = v["Snapshot"]["body"]["Index"]["rows"]
+        .as_array_mut()
+        .unwrap();
+    for row in rows.iter_mut() {
+        let Some(t) = row.get_mut("Terminal") else {
+            continue;
+        };
+        let t = t.as_object_mut().unwrap();
+        for field in ["title", "cwd", "foreground", "bell_seq"] {
+            t.remove(field);
+        }
+        if let Some(exited) = t["lifecycle"].get_mut("Exited") {
+            *exited = serde_json::json!({});
+        }
+    }
+    let ServerMsg::Snapshot {
+        body: TopicSnapshot::Index { rows },
+        ..
+    } = decode_value::<ServerMsg>(&v).unwrap()
+    else {
+        panic!()
+    };
+    for row in &rows {
+        if let Row::Terminal(t) = row {
+            assert!(t.title.is_none() && t.cwd.is_none() && t.foreground.is_none());
+            assert_eq!(t.bell_seq, 0);
+            if let TerminalLifecycle::Exited { status, signal } = &t.lifecycle {
+                assert!(status.is_none() && signal.is_none());
+            }
+        }
+    }
 
     let mut live = value("server", "snapshot-live-new-session");
     let snap = &mut live["Snapshot"]["body"]["Live"]["live"];

@@ -1,9 +1,9 @@
 //! Commands and their results.
 
-use chasm_model::{RequestId, RunSeq, SessionId, TaskId, TurnId};
+use chasm_model::{RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
 use serde::{Deserialize, Serialize};
 
-use crate::index::ProjectId;
+use crate::index::{ProjectId, WorktreeRef};
 
 /// A draft's revision; compare-and-set on it guards against overwriting a
 /// newer draft.
@@ -102,6 +102,14 @@ pub enum Action {
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
     SetUiState { ui_state: String },
+    /// Starts a new shell in `worktree`; `Done` names it with
+    /// [`Created::Terminal`].
+    CreateShell { worktree: WorktreeRef },
+    /// Names the worktree's live popup shell in [`Created::Terminal`],
+    /// starting one if there is none. Concurrent calls get the same one.
+    EnsurePopup { worktree: WorktreeRef },
+    /// Ends the terminal's shell and removes its row.
+    CloseTerminal { terminal: TerminalId },
 }
 
 /// The answer to one question of a `Question` request.
@@ -141,6 +149,11 @@ pub enum Created {
         /// The session started in it, if one was asked for.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<SessionId>,
+    },
+    /// The terminal a `CreateShell` started or an `EnsurePopup` found or
+    /// started. Its row tells its current run.
+    Terminal {
+        terminal: TerminalId,
     },
 }
 

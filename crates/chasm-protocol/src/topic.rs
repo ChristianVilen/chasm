@@ -1,9 +1,9 @@
 //! Subscriptions, their snapshots and the ops that update them.
 
-use chasm_model::{Item, ItemId, ScopeId, SessionId};
+use chasm_model::{Item, ItemId, ScopeId, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
-use crate::index::{DaemonRow, ProjectId, ProjectRow, SessionSummary, WorktreeRow};
+use crate::index::{DaemonRow, ProjectId, ProjectRow, SessionSummary, TerminalRow, WorktreeRow};
 use crate::live::LiveSnapshot;
 
 /// A subscription, chosen by the client.
@@ -13,8 +13,8 @@ pub struct SubId(pub u32);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Topic {
-    /// Sessions, projects, worktrees and the daemon phase. Rows never change
-    /// while an agent streams.
+    /// Sessions, terminals, projects, worktrees and the daemon phase. Rows
+    /// never change while an agent streams or a terminal prints.
     Index {},
     /// One session's [`LiveSnapshot`].
     Live { session: SessionId },
@@ -90,6 +90,7 @@ pub enum Row {
     Project(ProjectRow),
     Worktree(WorktreeRow),
     Daemon(DaemonRow),
+    Terminal(TerminalRow),
     /// A `Live` topic's single row.
     Live(Box<LiveSnapshot>),
     Item(TimelineRow),
@@ -105,6 +106,7 @@ impl Row {
                 path: w.path.clone(),
             },
             Row::Daemon(_) => Key::Daemon {},
+            Row::Terminal(t) => Key::Terminal { id: t.id },
             Row::Live(_) => Key::Live {},
             Row::Item(i) => Key::Item {
                 id: i.item.id.clone(),
@@ -120,6 +122,7 @@ pub enum Key {
     Project { id: ProjectId },
     Worktree { project: ProjectId, path: String },
     Daemon {},
+    Terminal { id: TerminalId },
     Live {},
     Item { id: ItemId },
 }

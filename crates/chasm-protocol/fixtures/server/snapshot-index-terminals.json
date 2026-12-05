@@ -1,0 +1,120 @@
+{
+  "Snapshot": {
+    "sub": 1,
+    "seq": 0,
+    "body": {
+      "Index": {
+        "rows": [
+          {
+            "Session": {
+              "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+              "cwd": "/Users/me/code/chasm__worktrees/with space",
+              "project": "p-chasm",
+              "status": {
+                "Idle": {}
+              },
+              "unseen": false,
+              "queued": 0,
+              "created_ms": 1764840000000,
+              "last_activity_ms": 1764850100000
+            }
+          },
+          {
+            "Terminal": {
+              "id": "01JEB6T0000000000000000001",
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/with space"
+              },
+              "kind": "Shell",
+              "run": 2,
+              "lifecycle": {
+                "Running": {}
+              },
+              "title": "vim src/main.rs",
+              "cwd": "/Users/me/code/chasm__worktrees/with space/src",
+              "foreground": "nvim",
+              "created_ms": 1764840000000,
+              "last_activity_ms": 1764850100000,
+              "bell_seq": 3
+            }
+          },
+          {
+            "Terminal": {
+              "id": "01JEB6T0000000000000000002",
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/with space"
+              },
+              "kind": "Popup",
+              "run": 1,
+              "lifecycle": {
+                "Starting": {}
+              },
+              "created_ms": 1764850000000,
+              "last_activity_ms": 1764850000000,
+              "bell_seq": 0
+            }
+          },
+          {
+            "Terminal": {
+              "id": "01JEB6T0000000000000000003",
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm"
+              },
+              "kind": "Shell",
+              "run": 1,
+              "lifecycle": {
+                "Exited": {
+                  "status": 0
+                }
+              },
+              "created_ms": 1,
+              "last_activity_ms": 2,
+              "bell_seq": 0
+            }
+          },
+          {
+            "Terminal": {
+              "id": "01JEB6T0000000000000000004",
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm"
+              },
+              "kind": "Shell",
+              "run": 1,
+              "lifecycle": {
+                "Exited": {
+                  "signal": 9
+                }
+              },
+              "created_ms": 1,
+              "last_activity_ms": 2,
+              "bell_seq": 1
+            }
+          },
+          {
+            "Terminal": {
+              "id": "01JEB6T0000000000000000005",
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm"
+              },
+              "kind": "Shell",
+              "run": 1,
+              "lifecycle": {
+                "Failed": {
+                  "message": "no such file or directory: /bin/zsh"
+                }
+              },
+              "created_ms": 1,
+              "last_activity_ms": 1,
+              "bell_seq": 0
+            }
+          }
+        ]
+      }
+    }
+  }
+}

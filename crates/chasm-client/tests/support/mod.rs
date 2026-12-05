@@ -26,9 +26,10 @@ use chasm_model::{ActionId, Item, ItemBody, ItemId, ItemStatus, LiveState, Scope
 use chasm_protocol::queue::{Limits, OutQueue, Overflow, Pushed};
 use chasm_protocol::{
     ActResult, Action, ClientMsg, DaemonPhase, DaemonRow, Draft, DraftRev, ItemRev, Key,
-    LiveSnapshot, Op, OutboxRow, OutboxStatus, PROTOCOL, PageCursor, Rejection, ResetReason, Row,
-    ServerMsg, SessionStatus, SessionSummary, SubId, TimelinePos, TimelineRow, Topic,
-    TopicSnapshot,
+    LiveSnapshot, Op, OutboxRow, OutboxStatus, PROTOCOL, PageCursor, ProjectId, Rejection,
+    ResetReason, Row, RunSeq, ServerMsg, SessionStatus, SessionSummary, SubId, TerminalId,
+    TerminalKind, TerminalLifecycle, TerminalRow, TimelinePos, TimelineRow, Topic, TopicSnapshot,
+    WorktreeRef,
 };
 
 /// Rows a fresh timeline snapshot shows.
@@ -38,6 +39,10 @@ pub const PAGE: usize = 2;
 
 pub fn session(n: u8) -> SessionId {
     SessionId(ulid::Ulid(0x0100 + u128::from(n)))
+}
+
+pub fn terminal(n: u8) -> TerminalId {
+    TerminalId(ulid::Ulid(0x0200 + u128::from(n)))
 }
 
 /// The topics every simulated client subscribes.
@@ -496,6 +501,63 @@ impl Publisher {
 
     pub fn remove_session(&mut self, n: u8) -> Vec<Change> {
         let key = Key::Session { id: session(n) };
+        self.index.remove(&key);
+        vec![Change::Index(key)]
+    }
+
+    /// Creates terminal `n` or changes its lifecycle and metadata.
+    pub fn set_terminal(&mut self, n: u8, state: u8) -> Vec<Change> {
+        let id = terminal(n);
+        let key = Key::Terminal { id };
+        let (run, bell_seq) = match self.index.get(&key) {
+            Some(Row::Terminal(t)) => (t.run, t.bell_seq),
+            _ => (RunSeq(1), 0),
+        };
+        let (run, lifecycle, bell_seq) = match state % 4 {
+            0 => (RunSeq(run.0 + 1), TerminalLifecycle::Starting {}, 0),
+            1 => (run, TerminalLifecycle::Running {}, bell_seq + 1),
+            2 => (
+                run,
+                TerminalLifecycle::Exited {
+                    status: Some(i32::from(n)),
+                    signal: None,
+                },
+                bell_seq,
+            ),
+            _ => (
+                run,
+                TerminalLifecycle::Failed {
+                    message: "spawn failed".into(),
+                },
+                bell_seq,
+            ),
+        };
+        let row = Row::Terminal(TerminalRow {
+            id,
+            worktree: WorktreeRef {
+                project: ProjectId("p".into()),
+                path: format!("/tmp/w{}", n % 2),
+            },
+            kind: if n == 0 {
+                TerminalKind::Popup
+            } else {
+                TerminalKind::Shell
+            },
+            run,
+            lifecycle,
+            title: Some(format!("terminal {n}")),
+            cwd: Some(format!("/tmp/w{}/{state}", n % 2)),
+            foreground: (state % 2 == 1).then(|| "zsh".into()),
+            created_ms: 0,
+            last_activity_ms: i64::from(state),
+            bell_seq,
+        });
+        self.index.insert(key.clone(), row);
+        vec![Change::Index(key)]
+    }
+
+    pub fn remove_terminal(&mut self, n: u8) -> Vec<Change> {
+        let key = Key::Terminal { id: terminal(n) };
         self.index.remove(&key);
         vec![Change::Index(key)]
     }

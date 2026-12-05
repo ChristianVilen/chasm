@@ -499,7 +499,7 @@ impl Raw {
 
 /// chasmd refuses to stop for an older build, welcomes an older client, and
 /// refuses a protocol it doesn't speak; an app is refused while another
-/// holds the UI lock; actions are unsupported.
+/// holds the UI lock; unknown and terminal actions are unsupported.
 #[test]
 fn skew_ui_lock_and_actions() {
     let live = Live::new(&[]);
@@ -541,6 +541,25 @@ fn skew_ui_lock_and_actions() {
         })
     ));
     assert_eq!(other.recv(), None);
+
+    // A client of protocol 1, which can't decode terminal rows, is refused
+    // before it can subscribe the index.
+    let mut v1 = Raw::hello(paths, ClientKind::App, 1, ours);
+    assert!(matches!(
+        v1.recv(),
+        Some(ServerMsg::Refused {
+            reason: Refusal::Protocol {
+                min: PROTOCOL,
+                max: PROTOCOL,
+                ..
+            }
+        })
+    ));
+    v1.try_send(&ClientMsg::Subscribe {
+        sub: chasm_protocol::SubId(1),
+        topic: chasm_protocol::Topic::Index {},
+    });
+    assert_eq!(v1.recv(), None, "closed without a snapshot");
 
     // Another channel's client can't stop this chasmd.
     let mut stranger = Raw::connect(paths);
@@ -614,6 +633,50 @@ fn skew_ui_lock_and_actions() {
             ..
         })
     ));
+
+    // Terminal actions are decoded but not yet carried out, and leave no
+    // receipt: the ID still takes another action.
+    let action_id = chasm_client::new_action_id();
+    let worktree = chasm_protocol::WorktreeRef {
+        project: chasm_protocol::ProjectId("p".into()),
+        path: "/w".into(),
+    };
+    for action in [
+        Action::CreateShell {
+            worktree: worktree.clone(),
+        },
+        Action::EnsurePopup { worktree },
+        Action::CloseTerminal {
+            terminal: chasm_protocol::TerminalId(ulid::Ulid(1)),
+        },
+    ] {
+        app.send(&ClientMsg::Act { action_id, action });
+        assert_eq!(
+            app.recv(),
+            Some(ServerMsg::Ack {
+                action_id,
+                result: ActResult::Rejected {
+                    reason: Rejection::Unsupported {}
+                }
+            })
+        );
+    }
+    app.send(&ClientMsg::Act {
+        action_id,
+        action: Action::SetUiState {
+            ui_state: "{}".into(),
+        },
+    });
+    assert_eq!(
+        app.recv(),
+        Some(ServerMsg::Ack {
+            action_id,
+            result: ActResult::Done {
+                created: None,
+                draft_rev: None,
+            }
+        })
+    );
 
     // The lock goes with the connection.
     drop(app);

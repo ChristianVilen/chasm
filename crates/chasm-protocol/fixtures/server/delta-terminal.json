@@ -1,0 +1,36 @@
+{
+  "Delta": {
+    "sub": 1,
+    "seq": 4,
+    "ops": [
+      {
+        "Upsert": {
+          "Terminal": {
+            "id": "01JEB6T0000000000000000002",
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/with space"
+            },
+            "kind": "Popup",
+            "run": 1,
+            "lifecycle": {
+              "Running": {}
+            },
+            "cwd": "/Users/me/code/chasm__worktrees/with space",
+            "foreground": "zsh",
+            "created_ms": 1764850000000,
+            "last_activity_ms": 1764850200000,
+            "bell_seq": 1
+          }
+        }
+      },
+      {
+        "Remove": {
+          "Terminal": {
+            "id": "01JEB6T0000000000000000003"
+          }
+        }
+      }
+    ]
+  }
+}

@@ -63,6 +63,12 @@ ulid_id! {
 }
 
 ulid_id! {
+    /// A terminal (a shell or a popup shell), stable forever: the PTY shim's
+    /// session ID. Each spawn of its shell is a [`RunSeq`].
+    TerminalId
+}
+
+ulid_id! {
     /// One chasmd process lifetime, announced in its welcome.
     InstanceId
 }

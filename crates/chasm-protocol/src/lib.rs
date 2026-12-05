@@ -68,11 +68,15 @@ pub mod wire;
 
 pub use action::*;
 pub use fetch::*;
-pub use chasm_model::{self as model, ActionId, InstanceId, SessionId};
+pub use chasm_model::{self as model, ActionId, InstanceId, RunSeq, SessionId, TerminalId};
 pub use index::*;
 pub use live::*;
 pub use msg::*;
 pub use topic::*;
 
 /// Version of this protocol, exchanged in `Hello` and `Welcome`.
-pub const PROTOCOL: u16 = 1;
+///
+/// chasmd speaks only this version and refuses a `Hello` whose range lacks
+/// it, so a client built for an older version is stopped at the handshake
+/// instead of failing on rows it can't decode. Version 2 added terminals.
+pub const PROTOCOL: u16 = 2;

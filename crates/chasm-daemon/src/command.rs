@@ -227,9 +227,12 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::MarkSeen { session, .. }
         | Action::Resend { session, .. }
         | Action::Discard { session, .. } => Some(*session),
-        Action::NewSession { .. } | Action::CreateWorktree { .. } | Action::SetUiState { .. } => {
-            None
-        }
+        Action::NewSession { .. }
+        | Action::CreateWorktree { .. }
+        | Action::SetUiState { .. }
+        | Action::CreateShell { .. }
+        | Action::EnsurePopup { .. }
+        | Action::CloseTerminal { .. } => None,
     }
 }
 
@@ -243,6 +246,9 @@ fn needs_live(action: &Action) -> bool {
             | Action::NewSession { .. }
             | Action::CreateWorktree { .. }
             | Action::SetUiState { .. }
+            | Action::CreateShell { .. }
+            | Action::EnsurePopup { .. }
+            | Action::CloseTerminal { .. }
     )
 }
 
@@ -302,6 +308,14 @@ struct Effects {
 /// Decides and commits `action`.
 fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult, Effects) {
     let mut fx = Effects::default();
+    if matches!(
+        action,
+        Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::CloseTerminal { .. }
+    ) {
+        // Not stored, as for an action chasmd can't decode: a chasmd that
+        // implements it answers a retry under the same ID.
+        return (rejected(Rejection::Unsupported {}), fx);
+    }
     let hash = hash(action);
     match receipt(&shared.db(), action_id, &hash) {
         Ok(Some(result)) => return (result, fx),
@@ -522,6 +536,9 @@ fn decide(
             Err(reason) => rejected(reason),
         },
         Action::CreateWorktree { .. } => unreachable!("decided by crate::worktree"),
+        Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::CloseTerminal { .. } => {
+            unreachable!("refused by execute")
+        }
         Action::SetUiState { ui_state } => {
             tx.execute(
                 "INSERT INTO ui_state (id, blob) VALUES (1, ?1) \

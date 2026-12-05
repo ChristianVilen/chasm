@@ -430,10 +430,11 @@ fn run(seed: u64, steps: usize) -> Stats {
             }
             30..=37 => {
                 let n = rng.below(4) as u8;
-                let changes: Vec<Change> = if rng.chance(20) {
-                    publisher.remove_session(n)
-                } else {
-                    publisher.set_session(n, rng.below(4) as u8)
+                let changes: Vec<Change> = match (rng.chance(50), rng.chance(20)) {
+                    (false, true) => publisher.remove_session(n),
+                    (false, false) => publisher.set_session(n, rng.below(4) as u8),
+                    (true, true) => publisher.remove_terminal(n),
+                    (true, false) => publisher.set_terminal(n, rng.below(4) as u8),
                 };
                 publisher.publish(&changes, now);
             }

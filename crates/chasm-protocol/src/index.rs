@@ -1,6 +1,6 @@
 //! `Index` topic rows: the sidebar.
 
-use chasm_model::SessionId;
+use chasm_model::{RunSeq, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::msg::AttentionLevel;
@@ -59,6 +59,70 @@ pub struct Attention {
     pub level: AttentionLevel,
     /// The cause, as in [`ServerMsg::AttentionRaised`](crate::ServerMsg).
     pub cause_id: String,
+}
+
+/// A worktree of a project, as [`WorktreeRow`] and
+/// [`Key::Worktree`](crate::Key::Worktree) name it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WorktreeRef {
+    pub project: ProjectId,
+    pub path: String,
+}
+
+/// One terminal in the sidebar. Changes on lifecycle and metadata changes,
+/// never per byte of output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalRow {
+    pub id: TerminalId,
+    /// The worktree the terminal belongs to, fixed at creation. The shell's
+    /// own directory is [`Self::cwd`].
+    pub worktree: WorktreeRef,
+    pub kind: TerminalKind,
+    /// The current run: with [`Self::id`], the PTY shim to attach to.
+    pub run: RunSeq,
+    pub lifecycle: TerminalLifecycle,
+    /// Set by the shell (OSC 0/2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The shell's working directory as it reports it (OSC 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// The name of the foreground process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<String>,
+    pub created_ms: i64,
+    /// When the terminal last produced output, coarsely.
+    pub last_activity_ms: i64,
+    /// The run's bell count; 0 before its first bell. A bell is a rise of
+    /// it within one run: a snapshot's value is a baseline, not a bell.
+    #[serde(default)]
+    pub bell_seq: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerminalKind {
+    /// A shell the user created; a worktree may have any number.
+    Shell,
+    /// The worktree's popup shell; at most one per worktree is live.
+    Popup,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerminalLifecycle {
+    /// Reserved; the shell isn't running yet.
+    Starting {},
+    Running {},
+    /// The shell exited, with its status or the signal that ended it.
+    Exited {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signal: Option<i32>,
+    },
+    /// The run failed to start or was lost.
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

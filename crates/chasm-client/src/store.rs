@@ -489,7 +489,11 @@ fn apply_op(
         (View::Index(rows), Op::Upsert(row)) => {
             if !matches!(
                 **row,
-                Row::Session(_) | Row::Project(_) | Row::Worktree(_) | Row::Daemon(_)
+                Row::Session(_)
+                    | Row::Terminal(_)
+                    | Row::Project(_)
+                    | Row::Worktree(_)
+                    | Row::Daemon(_)
             ) {
                 return Err(DesyncKind::WrongShape);
             }
