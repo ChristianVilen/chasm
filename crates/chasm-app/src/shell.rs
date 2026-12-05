@@ -83,6 +83,8 @@ impl Shell {
             )
         });
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        cx.observe(&Actions::global(cx), |_, _, cx| cx.notify())
+            .detach();
         cx.observe(index.cell(), |this, _, cx| this.index_changed(cx))
             .detach();
         cx.observe(workspace.cell(), |this, _, cx| this.workspace_changed(cx))
@@ -252,6 +254,9 @@ impl Shell {
     }
 
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if let Some(held) = Actions::global(cx).read(cx).close_held() {
+            return Some(strip(style::wait(), held.to_owned(), None).into_any_element());
+        }
         if let Some(notice) = &self.notice {
             return Some(
                 strip(style::fail(), notice.clone(), None)

@@ -63,8 +63,9 @@ pub struct Actions {
     timer: Option<Task<()>>,
     /// The window is closing once drafts are saved.
     closing: bool,
-    /// Closing was held once for drafts that wait on the user.
-    held: bool,
+    /// Why closing was held for drafts chasmd may not have; closing again
+    /// discards them.
+    close_held: Option<String>,
 }
 
 struct GlobalActions(Entity<Actions>);
@@ -90,7 +91,7 @@ impl Actions {
                 seen: HashMap::new(),
                 timer: None,
                 closing: false,
-                held: false,
+                close_held: None,
             }
         });
         cx.set_global(GlobalActions(actions));
@@ -300,6 +301,9 @@ impl Actions {
                 }
             }
         }
+        if self.unsaved() == 0 {
+            self.close_held = None;
+        }
         self.poll(cx);
         cx.notify();
     }
@@ -332,18 +336,44 @@ impl Actions {
         self.drafts.values().all(DraftMachine::settled)
     }
 
-    /// Whether closing waits once more for drafts the user has to resolve:
-    /// a conflict or a failed save, shown in its session's composer.
-    fn hold_for_user(&mut self) -> bool {
-        let hold = !self.held && self.drafts.values().any(DraftMachine::needs_user);
-        self.held |= hold;
-        hold
+    /// How many sessions have drafts chasmd may not have.
+    fn unsaved(&self) -> usize {
+        self.drafts.values().filter(|m| m.unsaved()).count()
+    }
+
+    /// Why closing the window was held, until the drafts are saved.
+    pub fn close_held(&self) -> Option<&str> {
+        self.close_held.as_deref()
+    }
+
+    /// Whether the window may close now. Drafts chasmd may not have hold it
+    /// once, with a notice; closing again discards them.
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let unsaved = self.unsaved();
+        if unsaved == 0 || self.close_held.is_some() {
+            return true;
+        }
+        let drafts = match unsaved {
+            1 => "A draft isn't".to_owned(),
+            n => format!("{n} drafts aren't"),
+        };
+        let why = if self.connected(cx) {
+            "saved yet"
+        } else {
+            "saved: chasmd is unreachable"
+        };
+        self.close_held = Some(format!(
+            "{drafts} {why}. Close again to discard, or wait for chasmd."
+        ));
+        cx.notify();
+        false
     }
 
     /// Asked before the window closes: saves the drafts first, closing the
-    /// window once they are saved or [`CLOSE_WAIT`] passes. Drafts can't be
-    /// saved while chasmd is away, so the window then closes at once. A
-    /// draft that waits on the user keeps the window open the first time.
+    /// window once they are saved or [`CLOSE_WAIT`] passes. A draft chasmd
+    /// may not have then, whether chasmd is away, the save is slow or a
+    /// conflict or failed save waits on the user, keeps the window open
+    /// the first time, with a notice.
     pub fn window_should_close(window: &mut Window, cx: &mut App) -> bool {
         let actions = Self::global(cx);
         let handle = window.window_handle();
@@ -353,7 +383,7 @@ impl Actions {
             }
             this.flush_all(cx);
             if this.settled() || !this.connected(cx) {
-                return !this.hold_for_user();
+                return this.may_close(cx);
             }
             this.closing = true;
             cx.spawn(async move |this, cx| {
@@ -373,7 +403,7 @@ impl Actions {
                     .update(cx, |this, cx| {
                         this.closing = false;
                         cx.notify();
-                        !this.hold_for_user()
+                        this.may_close(cx)
                     })
                     .unwrap_or(true);
                 if close {

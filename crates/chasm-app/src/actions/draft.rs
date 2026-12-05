@@ -97,9 +97,10 @@ impl DraftMachine {
         self.error.as_deref()
     }
 
-    /// Unsaved text that waits on the user: a conflict or a failed save.
-    pub fn needs_user(&self) -> bool {
-        self.dirty && (self.conflict.is_some() || self.error.is_some())
+    /// Whether chasmd may not have the composer's text: it has edits not
+    /// saved, or an action in flight whose result isn't known.
+    pub fn unsaved(&self) -> bool {
+        self.dirty || self.flight.is_some() || self.deferred.is_some()
     }
 
     /// Whether a send is in flight or waiting for a save.
@@ -568,6 +569,25 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_is_unsaved_until_its_save_is_acknowledged() {
+        let (mut m, mut ids) = machine();
+        let t0 = Instant::now();
+        m.live(&draft(0, ""));
+        assert!(!m.unsaved());
+        // Edits made before chasmd is heard from have nothing to save
+        // against, so they are settled but not saved.
+        let (mut offline, _) = machine();
+        offline.edited("typed offline", t0);
+        assert!(offline.settled() && offline.unsaved());
+        m.edited("hi", t0);
+        assert!(m.unsaved());
+        let (id, _) = poll(&mut m, &mut ids, t0 + SAVE_DELAY).unwrap();
+        assert!(m.unsaved(), "the save is in flight");
+        m.acked(id, &done(1), t0);
+        assert!(!m.unsaved());
+    }
+
+    #[test]
     fn a_clean_composer_follows_live() {
         let (mut m, _) = machine();
         m.live(&draft(1, "one"));
@@ -783,7 +803,7 @@ mod tests {
         assert_eq!(poll(&mut m, &mut ids, t0 + SAVE_DELAY), None);
         // Nor is it sent over theirs until the user picks.
         assert!(m.send(SendMode::Queue, &mut || ids.next()).is_none());
-        assert!(m.needs_user());
+        assert!(m.unsaved() && m.settled());
     }
 
     #[test]
