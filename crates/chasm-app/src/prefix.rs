@@ -9,7 +9,7 @@
 
 use gpui::{
     Action, App, Div, FocusHandle, FontWeight, KeyBinding, KeybindingKeystroke, Keystroke,
-    NoAction, SharedString, actions, div, prelude::*, px,
+    Modifiers, NoAction, SharedString, actions, div, prelude::*, px,
 };
 
 use crate::style;
@@ -92,7 +92,39 @@ pub struct Prefix {
     armed: Option<Option<FocusHandle>>,
     /// A key the prefix took and that is still down: its repeats are
     /// swallowed too, wherever focus went.
-    pub held: Option<String>,
+    pub held: Option<Held>,
+}
+
+/// A key the prefix took, as gpui named it, and the modifiers held with
+/// it.
+pub struct Held {
+    key: String,
+    modifiers: Modifiers,
+}
+
+impl Held {
+    /// `key`, pressed with `modifiers`, as the window has them.
+    pub fn new(key: &str, modifiers: Modifiers) -> Self {
+        Self {
+            key: key.to_owned(),
+            modifiers,
+        }
+    }
+
+    /// Whether `key` is this key.
+    pub fn is(&self, key: &str) -> bool {
+        self.key == key
+    }
+
+    /// Whether the modifiers changing to `modifiers` ends the hold. gpui
+    /// names a key by what it types, so a Shift or Option let go of first
+    /// renames its release (`!` comes up as `1`), and a ⌘ chord's release
+    /// never comes: the key is let go of, as far as can be told.
+    pub fn ended_by(&self, modifiers: Modifiers) -> bool {
+        let m = (modifiers.shift, modifiers.alt, modifiers.platform);
+        let held = &self.modifiers;
+        m != (held.shift, held.alt, held.platform)
+    }
 }
 
 impl Prefix {
@@ -202,6 +234,20 @@ mod tests {
         assert!(command(&ks("shift-p")).is_none());
         assert!(command(&ks("escape")).is_none());
         assert!(command(&ks("x")).is_none());
+    }
+
+    #[test]
+    fn a_held_key_ends_when_its_modifiers_change() {
+        let shift = Modifiers::shift();
+        let none = Modifiers::default();
+        // Shift+1 arrives as `!`; with Shift let go of first, `1` comes up.
+        assert!(Held::new("!", shift).ended_by(none));
+        // ⌘K's release never comes; letting go of ⌘ ends it.
+        assert!(Held::new("k", Modifiers::command()).ended_by(none));
+        assert!(Held::new("π", Modifiers::alt()).ended_by(none));
+        // Control is no part of a key's name.
+        assert!(!Held::new("p", none).ended_by(Modifiers::control()));
+        assert!(!Held::new("!", shift).ended_by(shift));
     }
 
     #[test]

@@ -25,15 +25,15 @@ use chasm_shim_protocol::{InputEvent, Key as TermKey, KeyKind, Mods, Rgb};
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Render, SharedString,
-    Subscription, Window, actions, div, prelude::*, px,
+    KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    Render, SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 
 use crate::actions::Actions;
 use crate::actions::draft::describe;
 use crate::chat::ChatView;
 use crate::new_worktree::{NewWorktree, SheetEvent};
-use crate::prefix::{self, ArmPrefix, Prefix, SendPrefix, TogglePopup};
+use crate::prefix::{self, ArmPrefix, Held, Prefix, SendPrefix, TogglePopup};
 use crate::sidebar::model::ShellRow;
 use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::style;
@@ -211,7 +211,7 @@ impl Shell {
         let this = cx.entity().downgrade();
         let intercept = cx.intercept_keystrokes(move |event, _, cx| {
             let held = this.upgrade().is_some_and(|this| {
-                this.read(cx).prefix.held.as_ref() == Some(&event.keystroke.key)
+                (this.read(cx).prefix.held.as_ref()).is_some_and(|h| h.is(&event.keystroke.key))
             });
             if held {
                 cx.stop_propagation();
@@ -1082,7 +1082,7 @@ impl Shell {
             return;
         };
         let command = prefix::command(&event.keystroke);
-        self.prefix.held = Some(event.keystroke.key.clone());
+        self.prefix.held = Some(Held::new(&event.keystroke.key, window.modifiers()));
         self.give_focus(origin, window, cx);
         if let Some(command) = command {
             window.dispatch_action((command.action)(), cx);
@@ -1747,12 +1747,18 @@ impl Render for Shell {
             )
             // Repeats of a key the prefix took: see `Self::new`.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if this.prefix.held.as_ref() == Some(&event.keystroke.key) {
+                if (this.prefix.held.as_ref()).is_some_and(|h| h.is(&event.keystroke.key)) {
                     cx.stop_propagation();
                 }
             }))
             .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
-                if this.prefix.held.as_ref() == Some(&event.keystroke.key) {
+                if (this.prefix.held.as_ref()).is_some_and(|h| h.is(&event.keystroke.key)) {
+                    this.prefix.held = None;
+                }
+            }))
+            // Nothing under the shell stops modifier changes.
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+                if (this.prefix.held.as_ref()).is_some_and(|h| h.ended_by(event.modifiers)) {
                     this.prefix.held = None;
                 }
             }))
