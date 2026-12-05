@@ -1005,15 +1005,17 @@ fn layouts_are_stored_published_and_survive_restarts() {
     let t1 = terminal(&app.act(Action::CreateShell {
         worktree: owner.clone(),
     }));
-    let t2 = terminal(&app.act(Action::CreateShell {
-        worktree: owner.clone(),
-    }));
     let popup = terminal(&app.act(Action::EnsurePopup {
         worktree: owner.clone(),
     }));
     let layout = |app: &App| workspace(app, handle).and_then(|w| w.layouts.get(&owner).cloned());
 
-    // Placed in a new tab; the row is in before the Ack.
+    // A shell CreateShell made has its own tab, in before the Ack.
+    let l = layout(&app).expect("the layout before the Ack");
+    let (window, p1) = l
+        .find(&Binding::Terminal { terminal: t1 })
+        .expect("the shell's tab");
+    assert_eq!((l.rev, l.active), (LayoutRev(1), Some(window)));
     let place = |rev, terminal, at| L::Place {
         target: target(rev),
         resource: PlaceResource::Existing {
@@ -1025,23 +1027,6 @@ fn layouts_are_stored_published_and_survive_restarts() {
         name: None,
         activate: false,
     };
-    let Ok(Some(Created::Placed {
-        window,
-        pane: p1,
-        resource,
-    })) = layout_action(&mut app, place(None, t1, tab.clone()))
-    else {
-        panic!()
-    };
-    assert_eq!(
-        resource,
-        Placed::Terminal {
-            terminal: t1,
-            run: RunSeq(1)
-        }
-    );
-    let l = layout(&app).expect("the layout before the Ack");
-    assert_eq!((l.rev, l.active), (LayoutRev(1), Some(window)));
     // A popup stays outside, and a binding is shown once.
     assert_eq!(
         layout_action(&mut app, place(Some(1), popup, tab.clone())),
@@ -1058,8 +1043,18 @@ fn layouts_are_stored_published_and_survive_restarts() {
         axis: Axis::LeftRight,
         side: Side::After,
     };
-    let Ok(Some(Created::Placed { pane: p2, .. })) =
-        layout_action(&mut app, place(Some(1), t2, split))
+    let Ok(Some(Created::Placed {
+        pane: p2,
+        resource: Placed::Terminal { terminal: t2, .. },
+        ..
+    })) = layout_action(
+        &mut app,
+        L::Place {
+            target: target(Some(1)),
+            resource: PlaceResource::Shell { cwd: None },
+            at: split,
+        },
+    )
     else {
         panic!()
     };
@@ -1725,13 +1720,13 @@ fn an_ended_pane_reopens_a_shell_where_it_was() {
     assert_eq!(viewer.wait_row("P="), b.to_str().unwrap());
     drop(viewer);
 
-    // An unknown terminal, a shell no pane shows, and a closed one, aren't
-    // reopened.
+    // An unknown terminal, a shell no pane shows (a popup), and a closed
+    // one, aren't reopened.
     assert_eq!(
         rejection(app.act(reopen(TerminalId(ulid::Ulid::generate()), 1, false))),
         Rejection::NotFound {}
     );
-    let loose = terminal(&app.act(Action::CreateShell {
+    let loose = terminal(&app.act(Action::EnsurePopup {
         worktree: owner.clone(),
     }));
     let loose_pid = fx.child_pid(loose, "1");
@@ -1749,4 +1744,121 @@ fn an_ended_pane_reopens_a_shell_where_it_was() {
         rejection(app.act(reopen(shell, 4, false))),
         Rejection::NotFound {}
     );
+}
+
+fn new_session(app: &mut App, cwd: &Path) -> chasm_model::SessionId {
+    match app.act(Action::NewSession {
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_earlier_channels_resources_are_adopted_once() {
+    use chasm_protocol::layout::{Binding, LayoutAction as L, LayoutRev, LayoutTarget};
+    let mut fx = Fixture::new();
+    let owner = fx.worktree_ref();
+    let (mut app, handle) = subscribe_workspace(&fx);
+    let tabs = |app: &App, handle| {
+        let layout = workspace(app, handle).and_then(|w| w.layouts.get(&owner).cloned());
+        let bindings: Vec<Binding> = layout.iter().flat_map(|l| l.bindings()).cloned().collect();
+        (layout, bindings)
+    };
+    // Created outside the layout path, each has a tab by its Ack.
+    let shell = Binding::Terminal {
+        terminal: terminal(&app.act(Action::CreateShell {
+            worktree: owner.clone(),
+        })),
+    };
+    assert_eq!(tabs(&app, handle).1, std::slice::from_ref(&shell));
+    let agent = Binding::Agent {
+        session: new_session(&mut app, &fx.worktree),
+    };
+    assert_eq!(tabs(&app, handle).1, [shell.clone(), agent.clone()]);
+    let loose = Binding::Agent {
+        session: new_session(&mut app, fx.worktree.parent().unwrap()),
+    };
+    let popup = Binding::Terminal {
+        terminal: terminal(&app.act(Action::EnsurePopup {
+            worktree: owner.clone(),
+        })),
+    };
+    let Response::SessionStarted { session_id, .. } = fx.live.ctl(Ctl::SessionNew {
+        cwd: fx.worktree.clone(),
+    }) else {
+        panic!()
+    };
+    let started = Binding::Agent {
+        session: session_id.parse().unwrap(),
+    };
+    let all = [shell.clone(), agent.clone(), started.clone()];
+    app.wait("the started session's tab", |app| {
+        tabs(app, handle).1 == all
+    });
+    // What the deltas built is what a fresh subscription shows.
+    let (fresh, fresh_handle) = subscribe_workspace(&fx);
+    assert_eq!(workspace(&fresh, fresh_handle), workspace(&app, handle));
+    drop((app, fresh));
+
+    // As an earlier chasmd left it: no layouts, and the app's selection.
+    fx.live.kill9();
+    fx.live
+        .env
+        .db()
+        .execute_batch(&format!(
+            "DELETE FROM worktree_layouts; DELETE FROM workspace_selection; \
+             UPDATE daemon SET layouts_adopted_at = NULL, layouts_since = 1 << 62; \
+             INSERT INTO ui_state (id, blob) VALUES \
+             (1, '{{\"v\":2,\"selected\":{{\"terminal\":\"{}\"}}}}') \
+             ON CONFLICT (id) DO UPDATE SET blob = excluded.blob;",
+            match &shell {
+                Binding::Terminal { terminal } => terminal.to_string(),
+                _ => unreachable!(),
+            }
+        ))
+        .unwrap();
+    fx.live.start();
+    let (mut app, handle) = subscribe_workspace(&fx);
+    let (layout, bindings) = tabs(&app, handle);
+    assert_eq!(bindings, all);
+    let layout = layout.unwrap();
+    assert_eq!(layout.rev, LayoutRev(1));
+    let (window, pane) = layout.find(&shell).unwrap();
+    assert_eq!(layout.active, Some(window));
+    assert_eq!(layout.window(window).unwrap().selected, pane);
+    let view = workspace(&app, handle).unwrap();
+    assert_eq!(view.selection.unwrap().worktree, Some(owner.clone()));
+    for b in [&loose, &popup] {
+        assert!(view.layouts.values().all(|l| l.find(b).is_none()));
+    }
+
+    // The agent's tab closed, it stays out across a restart; nothing else
+    // changes.
+    let (agent_window, _) = layout.find(&agent).unwrap();
+    layout_action(
+        &mut app,
+        L::CloseTab {
+            target: LayoutTarget {
+                worktree: owner.clone(),
+                base_rev: Some(LayoutRev(1)),
+            },
+            window: agent_window,
+        },
+    )
+    .unwrap();
+    let before = workspace(&app, handle).unwrap();
+    drop(app);
+    fx.live.kill9();
+    fx.live.start();
+    let (app, handle) = subscribe_workspace(&fx);
+    let after = workspace(&app, handle).unwrap();
+    assert_eq!(after.layouts, before.layouts);
+    assert_eq!(after.selection, before.selection);
+    assert_eq!(after.layouts[&owner].rev, LayoutRev(2));
 }

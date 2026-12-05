@@ -389,7 +389,8 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
 struct Prepared {
     /// The worktree it names, as git lists it.
     worktree: Option<terminal::Target>,
-    /// The worktree of the session a layout action shows.
+    /// The worktree of the session a layout action shows, or of a
+    /// `NewSession`'s directory.
     owner: Option<WorktreeRef>,
     /// A `NewSession`'s session.
     allocated: Option<Result<(SessionId, String), Rejection>>,
@@ -419,7 +420,11 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
     let worktree = worktree.map(|w| terminal::resolve(shared, w)).transpose()?;
     let mut prepared = Prepared::default();
     match action {
-        Action::NewSession { cwd, .. } => prepared.allocated = Some(allocate(shared, cwd)),
+        Action::NewSession { cwd, .. } => {
+            // Before allocating, which leaves a directory to remove.
+            prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
+            prepared.allocated = Some(allocate(shared, cwd));
+        }
         Action::Layout(layout) => {
             prepared.owner = match crate::layout::shows_agent(layout) {
                 Some(session) => crate::layout::owner_of(shared, session)?,
@@ -687,6 +692,9 @@ fn decide(
         Action::NewSession { .. } => match allocated.expect("allocated before deciding") {
             Ok((session, cwd)) => {
                 insert_session(tx, session, &cwd, now)?;
+                if let Some(owner) = &owner {
+                    crate::layout::place_new_session(tx, owner, session)?;
+                }
                 ActResult::Done {
                     created: Some(Created::Session { session }),
                     draft_rev: None,
@@ -1097,7 +1105,11 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     // publishes what is stored now.
     if matches!(
         action,
-        Action::SetUiState { .. } | Action::Layout(_) | Action::CloseTerminal { .. }
+        Action::SetUiState { .. }
+            | Action::Layout(_)
+            | Action::CloseTerminal { .. }
+            | Action::NewSession { .. }
+            | Action::CreateShell { .. }
     ) {
         shared.publish(GlobalMsg::Workspace);
     }

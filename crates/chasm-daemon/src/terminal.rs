@@ -39,6 +39,7 @@ use std::time::Duration;
 use std::{fs, thread};
 
 use chasm_model::{RunSeq, TerminalId};
+use chasm_protocol::layout::Binding;
 use chasm_protocol::{ActResult, Action, Created, Rejection, WorktreeRef};
 use chasm_run::run_dir;
 use chasm_run::session_dir::{self, INTENT, Intent};
@@ -155,6 +156,17 @@ pub(crate) fn decide(
             };
             let (terminal, _, effect) = create(tx, &project, &path, "shell", &path, now)?;
             effects.push(effect);
+            let worktree = WorktreeRef {
+                project: chasm_protocol::ProjectId(project),
+                path,
+            };
+            // A shell is only ever seen in a pane: one with no room for it
+            // isn't made.
+            if let Err(reason) =
+                crate::layout::place_new(tx, &worktree, Binding::Terminal { terminal })?
+            {
+                return Ok(rejected(reason));
+            }
             created(&terminal.to_string())
         }
         Action::EnsurePopup { worktree: w } => {

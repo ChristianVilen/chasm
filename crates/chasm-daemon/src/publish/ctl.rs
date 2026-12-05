@@ -63,6 +63,11 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 if let Ok(id) = session_id.parse::<SessionId>() {
                     shared.publish(GlobalMsg::Session(id));
                 }
+                shared.publish(GlobalMsg::Workspace);
+                // The session's rows and tab go out before the response.
+                let (done, published) = std::sync::mpsc::channel();
+                shared.publish(GlobalMsg::Fence(done));
+                let _ = published.recv();
                 Response::SessionStarted {
                     session_id,
                     run_id,

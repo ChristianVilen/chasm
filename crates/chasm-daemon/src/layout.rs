@@ -18,6 +18,14 @@
 //! transaction commits. A command terminal is left to a later version:
 //! chasmd answers it `Unsupported` without storing a receipt.
 //!
+//! A session or shell made by an action that doesn't place it,
+//! `NewSession`, `chasm ctl session new`, `CreateWorktree` with an agent and
+//! `CreateShell`, gets a tab of its own in the same transaction
+//! ([`place_new`]), after the others and unselected; a popup gets none. A session whose directory no
+//! registered worktree holds belongs to no layout and stays in no pane;
+//! the Index lists it with no project. What chasmd made before layouts gets
+//! its tabs once ([`adopt`]).
+//!
 //! Closing a pane or tab closes the terminals it showed, in the same
 //! transaction, and leaves their runs to end once it commits; a session it
 //! showed keeps running, with its draft, in no pane. `CloseTerminal`
@@ -41,6 +49,9 @@ use serde::{Deserialize, Serialize};
 use crate::command::rejected;
 use crate::terminal::{self, Target};
 use crate::{Shared, now_ms};
+
+mod adopt;
+pub(crate) use adopt::adopt;
 
 /// The most bytes the encoded rows and UI state of a `Workspace` snapshot
 /// may take. The rest of the frame is far more than the snapshot's
@@ -258,7 +269,26 @@ pub(crate) fn owner_of(shared: &Shared, session: SessionId) -> Result<Option<Wor
 
 /// The deepest worktree of any registered project that holds `cwd`. Asks
 /// git.
-fn owner_of_dir(shared: &Shared, cwd: &Path) -> Result<Option<WorktreeRef>, String> {
+pub(crate) fn owner_of_dir(shared: &Shared, cwd: &Path) -> Result<Option<WorktreeRef>, String> {
+    Ok(owner_in(&listed(shared, false)?, cwd))
+}
+
+/// The deepest of `listed` that holds `cwd`, as a worktree's key.
+fn owner_in(listed: &[(ProjectId, PathBuf)], cwd: &Path) -> Option<WorktreeRef> {
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    owner(listed, &cwd).and_then(|(project, path)| {
+        Some(WorktreeRef {
+            project: project.clone(),
+            path: path.to_str()?.to_owned(),
+        })
+    })
+}
+
+/// The non-bare worktrees of every registered project, as git lists them.
+/// A project git can't list has none, as in the Index; if `strict`, only a
+/// project whose git directory is gone has none, and failing to list
+/// another is an error.
+fn listed(shared: &Shared, strict: bool) -> Result<Vec<(ProjectId, PathBuf)>, String> {
     let db = shared.db();
     let projects = db
         .prepare("SELECT project_id, root, common_git_dir FROM projects")
@@ -278,10 +308,18 @@ fn owner_of_dir(shared: &Shared, cwd: &Path) -> Result<Option<WorktreeRef>, Stri
         let worktrees = match chasm_catalog::list_worktrees(&tools, &catalog) {
             Ok(worktrees) => worktrees,
             Err(e) => {
-                eprintln!(
-                    "chasmd: cannot list the worktrees of {}: {e}",
+                let message = format!(
+                    "cannot list the worktrees of {}: {e}",
                     catalog.root.display()
                 );
+                let gone = matches!(
+                    std::fs::metadata(&catalog.git_dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                );
+                if strict && !gone {
+                    return Err(message);
+                }
+                eprintln!("chasmd: {message}");
                 continue;
             }
         };
@@ -292,13 +330,7 @@ fn owner_of_dir(shared: &Shared, cwd: &Path) -> Result<Option<WorktreeRef>, Stri
                 .map(|w| (ProjectId(project.clone()), w.path)),
         );
     }
-    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-    Ok(owner(&listed, &cwd).and_then(|(project, path)| {
-        Some(WorktreeRef {
-            project: project.clone(),
-            path: path.to_str()?.to_owned(),
-        })
-    }))
+    Ok(listed)
 }
 
 /// Whether chasmd leaves the action to a later version: it creates a
@@ -711,6 +743,65 @@ pub(crate) fn unbind(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<
             "cannot remove the pane of {terminal}: {reason:?}"
         ))),
     }
+}
+
+/// Shows `binding`, a resource just made in `worktree` by an action that
+/// doesn't place it, in a new tab after the others, without selecting it
+/// unless it is the worktree's only tab. Returns why it can't, such as
+/// a layout with no room, having written nothing.
+pub(crate) fn place_new(
+    tx: &Connection,
+    worktree: &WorktreeRef,
+    binding: Binding,
+) -> rusqlite::Result<Result<(), Rejection>> {
+    let target = LayoutTarget {
+        worktree: worktree.clone(),
+        base_rev: stored(tx, worktree)?.layout.map(|l| l.rev),
+    };
+    let result = edit(tx, &target, |l| {
+        let (window, pane) = (
+            WindowId(ulid::Ulid::generate()),
+            PaneId(ulid::Ulid::generate()),
+        );
+        Ok(l.open_window(window, pane, binding, None, false)
+            .map(|()| None)
+            .map_err(layout_rejection))
+    })?;
+    Ok(match result {
+        ActResult::Done { .. } => Ok(()),
+        ActResult::Rejected { reason } => Err(reason),
+    })
+}
+
+/// [`place_new`] for a session, which stays usable in no pane: a layout
+/// with no room leaves it there. Any other rejection is an error.
+pub(crate) fn place_new_session(
+    tx: &Connection,
+    worktree: &WorktreeRef,
+    session: SessionId,
+) -> rusqlite::Result<()> {
+    match place_new(tx, worktree, Binding::Agent { session })? {
+        Ok(()) => Ok(()),
+        Err(Rejection::LayoutLimit {}) => {
+            eprintln!(
+                "chasmd: no room for a tab for session {session} in {}",
+                worktree.path
+            );
+            Ok(())
+        }
+        Err(reason) => Err(bad_column(format!(
+            "cannot give session {session} a tab in {}: {reason:?}",
+            worktree.path
+        ))),
+    }
+}
+
+/// The deepest worktree that holds `cwd`, a new session's directory, once
+/// the project holding it is registered, as the Index will register it.
+/// Asks git.
+pub(crate) fn owner_of_new(shared: &Shared, cwd: &Path) -> Result<Option<WorktreeRef>, String> {
+    crate::worktree::refresh(shared, cwd);
+    owner_of_dir(shared, cwd)
 }
 
 /// What an edit of a layout created, or the rejection it decided.

@@ -245,7 +245,9 @@ pub(crate) fn new_session(
         .to_str()
         .ok_or_else(|| format!("{} is not UTF-8", cwd.display()))?
         .to_owned();
-    let session = SessionId(ulid::Ulid::generate()).to_string();
+    let owner = crate::layout::owner_of_new(shared, &cwd)?;
+    let id = SessionId(ulid::Ulid::generate());
+    let session = id.to_string();
     let run = RunSeq(1);
     let state = start_run(shared, &session, run, cwd, &[], |db| {
         db.execute(
@@ -253,8 +255,12 @@ pub(crate) fn new_session(
              VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![session, DEFAULT_PROFILE, cwd_str, run.to_string(), now_ms()],
         )
-        .map(drop)
-        .map_err(|e| format!("cannot record the session: {e}"))
+        .map_err(|e| format!("cannot record the session: {e}"))?;
+        match &owner {
+            Some(owner) => crate::layout::place_new_session(db, owner, id)
+                .map_err(|e| format!("cannot give the session a tab: {e}")),
+            None => Ok(()),
+        }
     })?;
     Ok((session, run.to_string(), state))
 }

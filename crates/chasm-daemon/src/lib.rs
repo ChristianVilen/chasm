@@ -242,6 +242,15 @@ impl Daemon {
     pub fn recover(&self) -> Vec<String> {
         let mut errors = recovery::recover_all(&self.shared);
         errors.extend(worktree::reconcile(&self.shared));
+        // Which runs ended must be known first; a start that can't tell
+        // leaves adoption to the next.
+        if errors.is_empty() {
+            match layout::adopt(&self.shared) {
+                Ok(true) => self.shared.publish(GlobalMsg::Workspace),
+                Ok(false) => {}
+                Err(e) => eprintln!("chasmd: cannot adopt sessions and terminals into layouts: {e}"),
+            }
+        }
         let mut st = self.shared.state();
         st.errors.extend(errors);
         st.recovered = true;

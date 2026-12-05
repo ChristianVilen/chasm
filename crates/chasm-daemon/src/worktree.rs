@@ -30,7 +30,8 @@ use std::time::Duration;
 use chasm_catalog::{Catalog, CreateFailure, CreateRequest, FailureKind, Tools};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    ActResult, Action, Created, Rejection, SendMode, ServerMsg, WorktreeFailure, WorktreeStage,
+    ActResult, Action, Created, Rejection, SendMode, ServerMsg, WorktreeFailure, WorktreeRef,
+    WorktreeStage,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -275,6 +276,7 @@ fn run(shared: &Shared, op: &Op) {
     // receipt and queues its Ack after these.
     if let Some(session) = session {
         shared.publish(GlobalMsg::Session(session));
+        shared.publish(GlobalMsg::Workspace);
         if op.prompt.is_some() {
             shared.poke(&session.to_string());
         }
@@ -348,7 +350,7 @@ fn worktree_failure(e: &CreateFailure) -> WorktreeFailure {
 
 /// Has the catalog read the project's worktrees again and waits until
 /// their rows are queued for the global actor.
-fn refresh(shared: &Shared, root: &Path) {
+pub(crate) fn refresh(shared: &Shared, root: &Path) {
     let (done, loaded) = mpsc::channel();
     shared.load(Load {
         path: root.to_owned(),
@@ -385,7 +387,7 @@ fn conclude(
                         truncated: made.log.truncated,
                     };
                     let result = rejected(Rejection::WorktreeFailed(failure));
-                    return store(shared, op, result, None).map(|r| (r, None));
+                    return store(shared, op, result, None, None).map(|r| (r, None));
                 }
             }
         }
@@ -401,17 +403,27 @@ fn conclude(
         },
         Err(failure) => rejected(Rejection::WorktreeFailed(failure.clone())),
     };
-    let result = store(shared, op, result, allocated.as_ref())?;
+    // The session gets a tab in the worktree that holds its directory, the
+    // new one, as git lists it.
+    let owner = match &allocated {
+        Some((_, cwd)) => crate::layout::owner_of_dir(shared, Path::new(cwd)).unwrap_or_else(|e| {
+            eprintln!("chasmd: no tab for the session in {cwd}: {e}");
+            None
+        }),
+        None => None,
+    };
+    let result = store(shared, op, result, allocated.as_ref(), owner.as_ref())?;
     Ok((result, allocated.map(|(s, _)| s)))
 }
 
-/// In one transaction: the session's rows, if any, the receipt, and the
-/// operation's row gone.
+/// In one transaction: the session's rows, if any, with its tab in `owner`,
+/// the receipt, and the operation's row gone.
 fn store(
     shared: &Shared,
     op: &Op,
     result: ActResult,
     session: Option<&(SessionId, String)>,
+    owner: Option<&WorktreeRef>,
 ) -> Result<ActResult, String> {
     let mut db = shared.db();
     let tx = db
@@ -420,6 +432,9 @@ fn store(
     let now = now_ms();
     if let Some((session, cwd)) = session {
         command::insert_session(&tx, *session, cwd, now).map_err(|e| e.to_string())?;
+        if let Some(owner) = owner {
+            crate::layout::place_new_session(&tx, owner, *session).map_err(|e| e.to_string())?;
+        }
         if let Some(text) = &op.prompt {
             command::queue(
                 &tx,
