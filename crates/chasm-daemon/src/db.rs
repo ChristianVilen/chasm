@@ -106,6 +106,24 @@ pub fn epoch(conn: &Connection) -> rusqlite::Result<u64> {
     .map(|e| e as u64)
 }
 
+/// Commits a write to the database at `path` from a connection of its own,
+/// as chasmd's other threads do, after holding the write lock for `hold`.
+/// Returns once the lock is held, with the thread that commits.
+#[cfg(test)]
+pub(crate) fn commit_after(path: &Path, hold: std::time::Duration) -> std::thread::JoinHandle<()> {
+    let conn = open(path).unwrap();
+    let (held, wait) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        conn.execute_batch("BEGIN IMMEDIATE; UPDATE daemon SET epoch = epoch + 1;")
+            .unwrap();
+        held.send(()).unwrap();
+        std::thread::sleep(hold);
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    wait.recv().unwrap();
+    writer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -34,7 +34,7 @@ use chasm_protocol::{RunStop, StopState};
 use chasm_run::session_dir::{self, CHILD, ChildInfo};
 use chasm_run::{procs, run_dir};
 use chasm_shim_protocol::ShimKind;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::publish::global::GlobalMsg;
@@ -111,6 +111,23 @@ pub fn request(tx: &Connection, session: &str, run: &str, now: i64) -> Result<Re
 
 /// After the stop of run `run` of `session` is committed: its facts and
 /// row follow, and the worker acts on it.
+/// [`request`] in a transaction of its own, committed.
+pub fn commit_request(
+    db: &mut Connection,
+    session: &str,
+    run: &str,
+    now: i64,
+) -> Result<Requested, String> {
+    // Immediate: a deferred transaction that reads before it writes fails
+    // at once, without waiting, when another connection commits meanwhile.
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let requested = request(&tx, session, run, now)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(requested)
+}
+
 pub fn requested(shared: &Shared, session: &str, run: &str) {
     shared.engine().control_changed(session);
     publish(shared, session);
@@ -500,6 +517,21 @@ mod tests {
             Requested::Again { completed: true }
         );
         // Still exempt once complete.
+        assert_eq!(stopped_runs(&db, "s").unwrap(), vec![RunSeq(2)]);
+    }
+
+    #[test]
+    fn a_stop_waits_for_another_connections_write() {
+        let (dir, mut db) = db();
+        // Committed after the request has read the session, a write from
+        // another connection would leave it a stale snapshot to write from.
+        let writer =
+            crate::db::commit_after(&dir.path().join("chasm.sqlite"), Duration::from_millis(300));
+        assert_eq!(
+            commit_request(&mut db, "s", "2", 10),
+            Ok(Requested::Accepted)
+        );
+        writer.join().unwrap();
         assert_eq!(stopped_runs(&db, "s").unwrap(), vec![RunSeq(2)]);
     }
 

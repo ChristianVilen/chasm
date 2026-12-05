@@ -149,13 +149,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             Response::Done
         }
         Request::StopRun { session_id, run_id } => {
-            let requested = (|| {
-                let mut db = shared.db();
-                let tx = db.transaction().map_err(|e| e.to_string())?;
-                let requested = stop::request(&tx, &session_id, &run_id, now_ms())?;
-                tx.commit().map_err(|e| e.to_string())?;
-                Ok::<_, String>(requested)
-            })();
+            let requested = stop::commit_request(&mut shared.db(), &session_id, &run_id, now_ms());
             match requested {
                 Ok(requested) => {
                     if requested == stop::Requested::Accepted {

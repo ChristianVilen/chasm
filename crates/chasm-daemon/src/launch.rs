@@ -413,14 +413,7 @@ pub(crate) fn launch_run(
     let recorded = (|| {
         let mut db = shared.db();
         gate()?;
-        let tx = db.transaction().map_err(|e| e.to_string())?;
-        // Settling it commits first, or sees the run starting and waits.
-        if crate::disposition::is_settled(&tx, session).map_err(|e| e.to_string())? {
-            return Err(format!("session {session} is settled"));
-        }
-        record(&tx)?;
-        tx.commit()
-            .map_err(|e| format!("cannot record run {run}: {e}"))?;
+        commit_run(&mut db, session, &run, record)?;
         shared.set_run(recovery::status(session, &run, RunState::Starting));
         Ok(())
     })();
@@ -432,6 +425,28 @@ pub(crate) fn launch_run(
     }
     spawn(shared, ShimKind::Agent, session, &run, &dir, &shim, &env);
     Ok(run)
+}
+
+/// Records run `run` of `session` with `record` in a transaction of its
+/// own, unless the session is settled.
+fn commit_run(
+    db: &mut rusqlite::Connection,
+    session: &str,
+    run: &str,
+    record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
+) -> Result<(), String> {
+    // Immediate: a deferred transaction that reads before it writes fails
+    // at once, without waiting, when another connection commits meanwhile.
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    // Settling it commits first, or sees the run starting and waits.
+    if crate::disposition::is_settled(&tx, session).map_err(|e| e.to_string())? {
+        return Err(format!("session {session} is settled"));
+    }
+    record(&tx)?;
+    tx.commit()
+        .map_err(|e| format!("cannot record run {run}: {e}"))
 }
 
 /// Spawns the `kind` shim for the run in `dir` and follows it in the
@@ -533,6 +548,35 @@ pub(crate) fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_is_recorded_while_another_connection_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(crate::db::DB_FILE);
+        let mut db = crate::db::open(&path).unwrap();
+        // Committed after the settled check has read, a write from another
+        // connection would leave the run a stale snapshot to write from.
+        let writer = crate::db::commit_after(&path, Duration::from_millis(300));
+        commit_run(&mut db, "s", "1", |tx| {
+            tx.execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+                 VALUES ('s', 'default', '/', '1', 0)",
+                [],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        writer.join().unwrap();
+        let run: String = db
+            .query_row(
+                "SELECT current_run FROM sessions WHERE session_id = 's'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(run, "1");
+    }
 
     #[test]
     fn child_env_is_built_from_an_allowlist() {
