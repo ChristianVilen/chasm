@@ -162,12 +162,22 @@ impl SessionFacts {
             .map(|c| &c.attention)
     }
 
-    /// When the effective attention at `now_ms` lapses, if it is known to.
-    pub fn effective_until(&self, now_ms: i64) -> Option<i64> {
+    /// The causes in force at `now_ms`, most pressing first.
+    pub fn in_force_at(&self, now_ms: i64) -> impl Iterator<Item = &EffectiveAttention> {
         self.causes
             .iter()
-            .find(|c| c.in_force_at(now_ms))
-            .and_then(|c| c.until_ms)
+            .filter(move |c| c.in_force_at(now_ms))
+            .map(|c| &c.attention)
+    }
+
+    /// When the next cause in force at `now_ms` lapses, if one is known
+    /// to, whether or not another masks it.
+    pub fn next_lapse(&self, now_ms: i64) -> Option<i64> {
+        self.causes
+            .iter()
+            .filter(|c| c.in_force_at(now_ms))
+            .filter_map(|c| c.until_ms)
+            .min()
     }
 
     /// Whether `other` shows the same state, whenever observed.
@@ -796,7 +806,7 @@ mod tests {
         let limited = facts.effective_at(999).unwrap();
         assert_eq!(limited.cause_id, format!("limit:{s}:1:640"));
         assert_eq!(limited.cause_ms, 150);
-        assert_eq!(facts.effective_until(999), Some(1_000));
+        assert_eq!(facts.next_lapse(999), Some(1_000));
         // The legacy attention leaves rate limits out.
         assert_eq!(
             facts.attention.as_ref().unwrap().level,
@@ -807,7 +817,7 @@ mod tests {
         let failed = facts.effective_at(1_000).unwrap();
         assert_eq!(failed.cause_id, format!("turn:{s}:1:1"));
         assert_eq!(failed.cause_ms, 100);
-        assert_eq!(facts.effective_until(1_000), None);
+        assert_eq!(facts.next_lapse(1_000), None);
     }
 
     #[test]

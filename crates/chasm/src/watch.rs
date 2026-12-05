@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use chasm_client::{ChannelConnector, Client, ConnState, Event, Store};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{ScopeId, SessionId, TaskId};
-use chasm_protocol::Topic;
+use chasm_protocol::{ServerMsg, Topic};
 
 pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<()> {
     let topic = parse_topic(topic, scope, tail)?;
@@ -44,13 +44,23 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 session,
                 level,
                 at_ms,
-            } => serde_json::json!({ "AttentionRaised": {
-                "cause_id": cause_id,
-                "session": session,
-                "level": level,
-                "at_ms": at_ms,
-            }})
-            .to_string(),
+                reason,
+            } => serde_json::to_string(&ServerMsg::AttentionRaised {
+                cause_id: cause_id.clone(),
+                session: *session,
+                level: *level,
+                at_ms: *at_ms,
+                reason: reason.clone(),
+            })?,
+            Event::AttentionCleared {
+                cause_id,
+                session,
+                at_ms,
+            } => serde_json::to_string(&ServerMsg::AttentionCleared {
+                cause_id: cause_id.clone(),
+                session: *session,
+                at_ms: *at_ms,
+            })?,
             Event::DaemonReady => r#"{"DaemonReady":{}}"#.to_owned(),
             Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(why)),
             Event::State(state) => {

@@ -1,12 +1,16 @@
 //! A session's effective attention in the Index, from real fake-claude
 //! runs: the same after a restart and after the cache is lost, read from
-//! the Index alone.
+//! the Index alone. And its attention edges, each after its row, none for
+//! what a restart or a rebuilt cache finds.
 
 mod support;
 
 use std::fs;
+use std::time::Instant;
 
-use chasm_model::SessionId;
+use chasm_claude_rpc::scenario;
+use chasm_client::{Event, View};
+use chasm_model::{RequestId, RunSeq, SessionId, TurnId};
 use chasm_protocol::{
     Action, AttentionLevel, AttentionRank, AttentionReason, DraftRev, EffectiveAttention,
     SessionStatus, SessionSummary, Topic,
@@ -105,9 +109,16 @@ fn crash_script() -> String {
         + "\n"
 }
 
+/// A client with the Index topic's snapshot, welcomed, so it hears every
+/// edge from then on.
 fn index(live: &Live) -> (App, chasm_client::TopicHandle) {
     let mut app = App::new(live);
     let handle = app.subscribe(Topic::Index {});
+    app.wait("the index snapshot", |app| {
+        app.store
+            .get(handle)
+            .is_some_and(|t| !matches!(t.view, View::Empty))
+    });
     (app, handle)
 }
 
@@ -347,4 +358,168 @@ fn each_parked_cause_is_the_same_after_restart_and_without_a_cache() {
     lose_cache(&live);
     live.start();
     check(&live, "the same causes without a cache");
+}
+
+/// An attention edge as the test compares it.
+#[derive(Clone, Debug, PartialEq)]
+enum Edge {
+    Raised(String),
+    Cleared(String),
+}
+
+/// Acts without waiting, so [`edges`] sees what the action causes.
+fn send(app: &App, action: Action) {
+    app.client.act_with_id(chasm_client::new_action_id(), action);
+}
+
+/// Applies events until `want` edges arrived, checking that each raised
+/// cause's row came first, and returns every edge seen.
+#[track_caller]
+fn edges(app: &mut App, handle: chasm_client::TopicHandle, want: usize) -> Vec<Edge> {
+    let deadline = Instant::now() + support::TIMEOUT;
+    let mut seen = Vec::new();
+    while seen.len() < want {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(event) = app.events.recv_timeout(left) else {
+            panic!("timed out waiting for {want} edges, got {seen:?}");
+        };
+        let _ = app.store.apply(&event);
+        match event {
+            Event::Attention {
+                cause_id,
+                session,
+                reason,
+                ..
+            } => {
+                // Each cause here is its session's most pressing.
+                let row = app.summary(handle, session).expect("the row first");
+                let shown = row.effective_attention.expect("a cause shown");
+                assert_eq!(shown.cause_id, cause_id, "the row shows the cause first");
+                assert_eq!(Some(shown.reason), reason);
+                seen.push(Edge::Raised(cause_id));
+            }
+            Event::AttentionCleared {
+                cause_id, session, ..
+            } => {
+                let row = app.summary(handle, session).expect("the row first");
+                let shown = row.effective_attention.map(|a| a.cause_id);
+                assert_ne!(shown, Some(cause_id.clone()), "the row shows it gone");
+                seen.push(Edge::Cleared(cause_id));
+            }
+            _ => {}
+        }
+    }
+    seen
+}
+
+#[test]
+fn edges_follow_rows_and_stay_silent_for_what_a_restart_finds() {
+    let approval = fs::read_to_string(scenario::dir("approval-pending").join("script-0"))
+        .unwrap()
+        .replace("### eof", "### hang");
+    let tool = r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_a1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_a1","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"msg_a1-u"}"#.to_owned();
+    let request = r#"{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_a1"}}"#.to_owned();
+    let success = result(
+        r#""subtype":"success","is_error":false,"result":"done","terminal_reason":"completed""#,
+    );
+    let hang = "### hang".to_owned();
+    let allow = r#"{"type":"control_response","response":{"subtype":"success","request_id":"perm-1","response":{"behavior":"allow","updatedInput":{"command":"ls"}}}}"#;
+    let blocked = one_turn(&[
+        tool,
+        request,
+        format!(">>> {allow}"),
+        allow.to_owned(),
+        success.clone(),
+        hang.clone(),
+    ]);
+    let completes = one_turn(&[success, hang]);
+    let mut live = Live::new(&[&approval, &blocked, &completes, &completes]);
+    let start = |live: &Live, script: &str| -> SessionId {
+        let (session, _) = live.new_session();
+        for line in script.lines().filter_map(|l| l.strip_prefix(">>> ")) {
+            if !line.contains("control_response") {
+                live.sent(&session, line);
+            }
+        }
+        session.parse().unwrap()
+    };
+    let req = |s: SessionId| format!("req:{s}:1:perm-1");
+    let turn = |s: SessionId| format!("turn:{s}:1:1");
+    let first = TurnId {
+        run: RunSeq(1),
+        n: 1,
+    };
+    let (mut app, handle) = index(&live);
+
+    // A new blocker raises once; approving it clears it, and the turn it
+    // lets complete raises its own.
+    let a = start(&live, &approval);
+    assert_eq!(edges(&mut app, handle, 1), [Edge::Raised(req(a))]);
+    let request = RequestId {
+        run: RunSeq(1),
+        provider: "perm-1".into(),
+    };
+    send(
+        &app,
+        Action::Approve {
+            session: a,
+            request,
+        },
+    );
+    assert_eq!(
+        edges(&mut app, handle, 2),
+        [Edge::Cleared(req(a)), Edge::Raised(turn(a))]
+    );
+
+    // A blocker that stays open; a draft beside it changes no cause.
+    let b = start(&live, &blocked);
+    assert_eq!(edges(&mut app, handle, 1), [Edge::Raised(req(b))]);
+    app.act(Action::SetDraft {
+        session: b,
+        text: "later".into(),
+        base_rev: DraftRev(0),
+    });
+    drop(app);
+
+    // A restart finds both open causes and raises neither: the next edge
+    // is a new session's. Seeing it clears it.
+    live.kill9();
+    live.start();
+    let (mut app, handle) = index(&live);
+    let c = start(&live, &completes);
+    assert_eq!(edges(&mut app, handle, 1), [Edge::Raised(turn(c))]);
+    send(
+        &app,
+        Action::MarkSeen {
+            session: c,
+            turn: first,
+        },
+    );
+    assert_eq!(edges(&mut app, handle, 1), [Edge::Cleared(turn(c))]);
+    drop(app);
+
+    // Nor does a chasmd that rebuilds its cache from the runs.
+    live.kill9();
+    lose_cache(&live);
+    live.start();
+    let (mut app, handle) = index(&live);
+    let d = start(&live, &completes);
+    assert_eq!(edges(&mut app, handle, 1), [Edge::Raised(turn(d))]);
+    // The blocker found open clears when approved, and the turn it lets
+    // complete raises.
+    let request = RequestId {
+        run: RunSeq(1),
+        provider: "perm-1".into(),
+    };
+    send(
+        &app,
+        Action::Approve {
+            session: b,
+            request,
+        },
+    );
+    assert_eq!(
+        edges(&mut app, handle, 2),
+        [Edge::Cleared(req(b)), Edge::Raised(turn(b))]
+    );
 }

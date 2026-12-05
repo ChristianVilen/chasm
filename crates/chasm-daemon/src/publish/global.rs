@@ -5,7 +5,18 @@
 //! was published last. Session rows combine the `sessions` table with the
 //! [`SessionFacts`] each session actor reports when they change, which they
 //! don't while text streams; sessions without a running actor start from
-//! their cache checkpoint. Project rows come from the `projects` table and
+//! their cache checkpoint.
+//!
+//! Attention edges compare each session's causes in force with those last
+//! published, whenever its row is computed, and go out after the row
+//! update: `AttentionCleared` for a cause that went, `AttentionRaised` for
+//! one new since chasmd started that arose, in evidence time, after the
+//! startup scan finished. What the scan, recovery replay, catching up or a
+//! rebuilt cache finds arose before, so it seeds the baseline silently;
+//! snapshots and reconnects carry no edges. The actor wakes when a cause
+//! lapses, so a rate limit clears at its reset time.
+//!
+//! Project rows come from the `projects` table and
 //! their worktrees from git, read on the catalog thread, never here.
 //!
 //! Terminal rows come from the `terminals` table, whose open terminals
@@ -39,9 +50,9 @@ use std::time::{Duration, Instant};
 use chasm_model::{InstanceId, LiveState, SessionId, TerminalId};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    CommandEnd, DaemonPhase, DaemonRow, DiffStat, Key, Op, ProjectId, ProjectRow, Row, ServerMsg,
-    SessionSummary, SubId, TerminalKind, TerminalLifecycle, TerminalRow, Topic, TopicSnapshot,
-    WorktreeRef, WorktreeRow,
+    CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, Key, Op, ProjectId,
+    ProjectRow, Row, ServerMsg, SessionSummary, SubId, TerminalKind, TerminalLifecycle,
+    TerminalRow, Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -207,8 +218,14 @@ struct SessionEntry {
     real_cwd: PathBuf,
     created_ms: i64,
     facts: SessionFacts,
-    /// When the published effective attention lapses, if it is known to.
+    /// When the next cause in force lapses, if one is known to.
     lapses_ms: Option<i64>,
+    /// The IDs of the causes in force as last published, most pressing
+    /// first.
+    active: Vec<String>,
+    /// The IDs of every cause in force since chasmd started, so that none
+    /// is raised twice.
+    known: HashSet<String>,
 }
 
 impl SessionEntry {
@@ -220,6 +237,8 @@ impl SessionEntry {
             created_ms,
             facts,
             lapses_ms: None,
+            active: Vec::new(),
+            known: HashSet::new(),
         }
     }
 }
@@ -268,10 +287,16 @@ struct Actor {
     /// [`GlobalMsg::CatchUp`].
     stale: Vec<SessionId>,
     /// Sessions being caught up: the causes their facts show were there
-    /// before chasmd started, so they raise no attention.
+    /// before chasmd started, so they come and go without attention edges.
     seeding: HashSet<SessionId>,
-    /// No session's effective attention lapses before this.
+    /// No session's cause in force lapses before this.
     next_lapse: Option<i64>,
+    /// When the startup scan finished; `None` until it has. Only a cause
+    /// that arose after it, in evidence time, is raised: what recovery,
+    /// catching up or a rebuilt cache replays arose before.
+    live_since: Option<i64>,
+    /// Attention edges waiting for the row updates before them to go out.
+    edges: Vec<ServerMsg>,
 }
 
 /// The `Workspace` topic's state.
@@ -363,14 +388,20 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         stale: Vec::new(),
         seeding: HashSet::new(),
         next_lapse: None,
+        live_since: None,
+        edges: Vec::new(),
     };
     actor.index.phase = Some(actor.phase());
     actor.load();
     actor.reload_workspace();
     loop {
-        let wait = actor.next_flush().map_or(PHASE_POLL, |at| {
+        let mut wait = actor.next_flush().map_or(PHASE_POLL, |at| {
             at.saturating_duration_since(Instant::now()).min(PHASE_POLL)
         });
+        if let Some(at) = actor.next_lapse {
+            let left = u64::try_from(at.saturating_sub(now_ms())).unwrap_or(0);
+            wait = wait.min(Duration::from_millis(left));
+        }
         match rx.recv_timeout(wait) {
             Ok(msg) => actor.handle(msg),
             Err(RecvTimeoutError::Timeout) => {}
@@ -563,7 +594,7 @@ impl Actor {
                 }
             }
             GlobalMsg::Facts { session, mut facts } => {
-                let raised = match self.sessions.get_mut(&session) {
+                match self.sessions.get_mut(&session) {
                     Some(entry) => {
                         // A session actor loaded without new output reports
                         // no time; activity never goes back.
@@ -572,33 +603,15 @@ impl Actor {
                         if entry.facts == facts {
                             return;
                         }
-                        // What catching up finds was there before.
-                        let raised = facts
-                            .attention
-                            .clone()
-                            .filter(|a| entry.facts.attention.as_ref() != Some(a))
-                            .filter(|_| !self.seeding.contains(&session));
                         entry.facts = facts;
-                        raised
                     }
                     None => {
-                        let raised = facts.attention.clone();
                         if !self.adopt(session, facts) {
                             return;
                         }
-                        raised
                     }
-                };
-                self.publish_session(session);
-                if let Some(attention) = raised {
-                    let at_ms = self.index.sessions[&session].last_activity_ms;
-                    self.broadcast(ServerMsg::AttentionRaised {
-                        cause_id: attention.cause_id,
-                        session,
-                        level: attention.level,
-                        at_ms,
-                    });
                 }
+                self.publish_session(session);
             }
             GlobalMsg::Project { row, worktrees } => self.project(row, worktrees),
             GlobalMsg::Diffs { project, diffs } => self.diffs(project, diffs),
@@ -987,8 +1000,8 @@ impl Actor {
         }
     }
 
-    /// Republishes the sessions whose effective attention lapsed, such as
-    /// a rate limit at its reset time.
+    /// Republishes the sessions with a cause that lapsed, such as a rate
+    /// limit at its reset time.
     fn lapse_attention(&mut self) {
         let now = now_ms();
         if self.next_lapse.is_none_or(|at| now < at) {
@@ -1012,17 +1025,17 @@ impl Actor {
     }
 
     fn publish_session(&mut self, id: SessionId) {
-        if let Some(op) = self.summarize(id) {
-            self.push(vec![op]);
-        }
+        let ops = self.summarize(id).into_iter().collect();
+        self.push(ops);
     }
 
     /// Updates the session's summary row; the op to publish if it changed.
     fn summarize(&mut self, id: SessionId) -> Option<Op> {
         let now = now_ms();
         let project = self.project_of(&self.sessions[&id].real_cwd);
+        self.track(id, now);
         let entry = self.sessions.get_mut(&id).expect("tracked");
-        entry.lapses_ms = entry.facts.effective_until(now);
+        entry.lapses_ms = entry.facts.next_lapse(now);
         if let Some(at) = entry.lapses_ms {
             self.next_lapse = Some(self.next_lapse.map_or(at, |next| next.min(at)));
         }
@@ -1048,6 +1061,44 @@ impl Actor {
         Some(Op::Upsert(Box::new(Row::Session(summary))))
     }
 
+    /// Queues the attention edges of session `id`'s causes in force at
+    /// `now`, against those last published: a cleared edge for each that
+    /// went, and a raised edge for each that is new and arose after the
+    /// startup scan. Before that scan finished, and while the session is
+    /// caught up, causes come and go silently.
+    fn track(&mut self, id: SessionId, now: i64) {
+        if self.live_since.is_none() {
+            self.live_since = self.setup.shared.upgrade().and_then(|s| s.recovered_at());
+        }
+        let live = self.live_since.filter(|_| !self.seeding.contains(&id));
+        let entry = self.sessions.get_mut(&id).expect("tracked");
+        let next: Vec<&EffectiveAttention> = entry.facts.in_force_at(now).collect();
+        if let Some(since) = live {
+            for cause_id in &entry.active {
+                if !next.iter().any(|a| &a.cause_id == cause_id) {
+                    self.edges.push(ServerMsg::AttentionCleared {
+                        cause_id: cause_id.clone(),
+                        session: id,
+                        at_ms: now,
+                    });
+                }
+            }
+            for a in &next {
+                if a.cause_ms > since && !entry.known.contains(&a.cause_id) {
+                    self.edges.push(ServerMsg::AttentionRaised {
+                        cause_id: a.cause_id.clone(),
+                        session: id,
+                        level: super::legacy(a).level,
+                        at_ms: a.cause_ms,
+                        reason: Some(a.reason.clone()),
+                    });
+                }
+            }
+        }
+        entry.active = next.iter().map(|a| a.cause_id.clone()).collect();
+        entry.known.extend(entry.active.iter().cloned());
+    }
+
     fn update_phase(&mut self) {
         let phase = self.phase();
         if self.index.phase.as_ref() == Some(&phase) {
@@ -1061,15 +1112,18 @@ impl Actor {
         }
     }
 
+    /// Publishes `ops`, then the attention edges waiting for them.
     fn push(&mut self, ops: Vec<Op>) {
-        if ops.is_empty() {
-            return;
+        if !ops.is_empty() {
+            let index = &self.index;
+            self.subs.retain(|(conn, sub)| {
+                conn.push_ops(*sub, ops.clone(), || index.snapshot())
+                    .is_some()
+            });
         }
-        let index = &self.index;
-        self.subs.retain(|(conn, sub)| {
-            conn.push_ops(*sub, ops.clone(), || index.snapshot())
-                .is_some()
-        });
+        for edge in std::mem::take(&mut self.edges) {
+            self.broadcast(edge);
+        }
     }
 
     fn broadcast(&mut self, msg: ServerMsg) {

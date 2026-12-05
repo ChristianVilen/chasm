@@ -20,9 +20,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chasm_model::{ActionId, InstanceId, SessionId};
 use chasm_protocol::wire::{self, Routing};
 use chasm_protocol::{
-    ActResult, Action, AttentionLevel, ClientKind, ClientMsg, DaemonPhase, FetchBody, FetchError,
-    FetchId, FetchReq, PROTOCOL, PageCursor, Refusal, Rejection, ResetReason, ServerMsg, SubId,
-    Topic, TopicSnapshot,
+    ActResult, Action, AttentionLevel, AttentionReason, ClientKind, ClientMsg, DaemonPhase,
+    FetchBody, FetchError, FetchId, FetchReq, PROTOCOL, PageCursor, Refusal, Rejection,
+    ResetReason, ServerMsg, SubId, Topic, TopicSnapshot,
 };
 
 /// Who the client is, as told in `Hello`.
@@ -105,10 +105,18 @@ pub enum Event {
         req: FetchId,
         body: Result<FetchBody, FetchError>,
     },
+    /// A new attention cause: [`ServerMsg::AttentionRaised`].
     Attention {
         cause_id: String,
         session: SessionId,
         level: AttentionLevel,
+        at_ms: i64,
+        reason: Option<AttentionReason>,
+    },
+    /// An attention cause went: [`ServerMsg::AttentionCleared`].
+    AttentionCleared {
+        cause_id: String,
+        session: SessionId,
         at_ms: i64,
     },
     DaemonReady,
@@ -337,10 +345,21 @@ impl ClientCore {
                 session,
                 level,
                 at_ms,
+                reason,
             } => fx.events.push(Event::Attention {
                 cause_id,
                 session,
                 level,
+                at_ms,
+                reason,
+            }),
+            ServerMsg::AttentionCleared {
+                cause_id,
+                session,
+                at_ms,
+            } => fx.events.push(Event::AttentionCleared {
+                cause_id,
+                session,
                 at_ms,
             }),
             // Ctl's requests aren't made through the core.

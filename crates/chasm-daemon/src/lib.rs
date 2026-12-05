@@ -112,6 +112,8 @@ pub struct Shared {
 struct State {
     /// The startup scan has finished.
     recovered: bool,
+    /// When it finished.
+    recovered_at: Option<i64>,
     /// What recovery or a shim connection couldn't do, which a restart has
     /// to retry.
     errors: Vec<String>,
@@ -243,6 +245,7 @@ impl Daemon {
         let mut st = self.shared.state();
         st.errors.extend(errors);
         st.recovered = true;
+        st.recovered_at = Some(now_ms());
         let blockers = st.blockers();
         drop(st);
         self.shared.publish(GlobalMsg::Phase);
@@ -337,6 +340,12 @@ impl Shared {
     pub fn stop(&self) {
         self.state().stopping = true;
         self.publish(GlobalMsg::Phase);
+    }
+
+    /// When the startup scan finished, if it has: what it found was there
+    /// before this chasmd.
+    pub fn recovered_at(&self) -> Option<i64> {
+        self.state().recovered_at
     }
 
     /// The phase clients see.

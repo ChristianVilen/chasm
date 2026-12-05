@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{ActResult, Action};
 use crate::fetch::{FetchBody, FetchError, FetchReq};
-use crate::index::DaemonPhase;
+use crate::index::{AttentionReason, DaemonPhase};
 use crate::topic::{Op, PageCursor, SubId, TimelineRow, Topic, TopicSnapshot};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,12 +127,28 @@ pub enum ServerMsg {
         action_id: ActionId,
         result: ActResult,
     },
-    /// An attention cause appeared. An edge event: never in a snapshot.
+    /// A new attention cause arose: an edge event, sent after the `Index`
+    /// row update it brings, if any. The row shows the session's most
+    /// pressing cause, which may be another. Never in a snapshot, and
+    /// never for a cause that was there when chasmd started or that it
+    /// finds catching up.
     AttentionRaised {
         /// Stable for the cause, so the client posts it once.
         cause_id: String,
         session: SessionId,
         level: AttentionLevel,
+        /// When the cause arose, in evidence time.
+        at_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<AttentionReason>,
+    },
+    /// An attention cause went: resolved, superseded, seen or lapsed. An
+    /// edge event like [`Self::AttentionRaised`], sent after the `Index`
+    /// row; a cause there when chasmd started clears too.
+    AttentionCleared {
+        cause_id: String,
+        session: SessionId,
+        /// When chasmd saw it go.
         at_ms: i64,
     },
     /// Recovery finished; chasmd accepts actions.
