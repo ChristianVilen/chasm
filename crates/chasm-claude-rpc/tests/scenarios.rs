@@ -393,3 +393,126 @@ fn resume_requires_the_session_id() {
     assert!(records.is_empty());
     assert_eq!(status.code(), Some(99));
 }
+
+/// The frames up to and including the next one matching `pred`.
+fn until(fake: &Fake, pred: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let mut frames = Vec::new();
+    loop {
+        let frame = fake.next();
+        let done = pred(&frame);
+        frames.push(frame);
+        if done {
+            return frames;
+        }
+    }
+}
+
+fn is_result(frame: &Value) -> bool {
+    frame["type"] == "result"
+}
+
+#[test]
+fn respond_raises_each_cause_on_demand_and_again() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("script-default"), "### respond\n").unwrap();
+    let (mut fake, _) = Fake::initialized(dir.path(), &[]);
+
+    // An approval waits for its answer, then completes; a second one is
+    // a new request.
+    let mut ids = Vec::new();
+    for n in 0..2 {
+        let uuid = format!("0000000{n}-0000-4000-8000-000000000000");
+        fake.send(&prompt("approval please", &uuid));
+        let frames = until(&fake, |f| f["type"] == "control_request");
+        assert_eq!(kind(&frames[0]), ("system", "init"));
+        assert_eq!(frames[1]["uuid"], uuid.as_str());
+        assert_eq!(frames[1]["isReplay"], true);
+        let request = frames.last().unwrap();
+        assert_eq!(request["request"]["tool_name"], "Bash");
+        let id = request["request_id"].as_str().unwrap().to_owned();
+        let input = request["request"]["input"].clone();
+        fake.send(&control_success(&id, permission_allow(input)));
+        let end = until(&fake, is_result);
+        assert_eq!(end[0]["response"]["request_id"], id.as_str());
+        assert_eq!(result_error(end.last().unwrap()), None);
+        ids.push(id);
+    }
+    assert_ne!(ids[0], ids[1]);
+
+    fake.send(&prompt("question", "q"));
+    let request = until(&fake, |f| f["type"] == "control_request")
+        .pop()
+        .unwrap();
+    assert_eq!(request["request"]["tool_name"], "AskUserQuestion");
+    let id = request["request_id"].as_str().unwrap();
+    fake.send(&control_success(
+        id,
+        json!({"behavior": "deny", "message": "no"}),
+    ));
+    assert_eq!(result_error(until(&fake, is_result).last().unwrap()), None);
+
+    fake.send(&prompt("rate-limit", "r"));
+    let frames = until(&fake, is_result);
+    let limit = frames
+        .iter()
+        .find(|f| f["type"] == "rate_limit_event")
+        .unwrap();
+    assert_eq!(limit["rate_limit_info"]["status"], "rejected");
+    assert!(result_error(frames.last().unwrap()).is_some());
+
+    // The next turn reports the limit lifted.
+    fake.send(&prompt("fail", "f"));
+    let frames = until(&fake, is_result);
+    let limit = frames
+        .iter()
+        .find(|f| f["type"] == "rate_limit_event")
+        .unwrap();
+    assert_eq!(limit["rate_limit_info"]["status"], "allowed");
+    assert!(result_error(frames.last().unwrap()).is_some());
+
+    fake.send(&prompt("interrupt", "i"));
+    let end = until(&fake, is_result).pop().unwrap();
+    assert_eq!(end["terminal_reason"], "aborted_streaming");
+
+    // `work` runs until an interrupt ends it.
+    fake.send(&prompt("work", "w"));
+    until(&fake, |f| f["type"] == "assistant");
+    // One aimed at another prompt's turn is only acknowledged.
+    let stale = json!({"subtype": "interrupt", "for_user_message_uuids": ["f"]});
+    fake.send(&control_request("int-0", stale));
+    assert_eq!(fake.next()["response"]["request_id"], "int-0");
+    let mine = json!({"subtype": "interrupt", "for_user_message_uuids": ["w"]});
+    fake.send(&control_request("int-1", mine));
+    let frames = until(&fake, is_result);
+    assert_eq!(frames[0]["response"]["request_id"], "int-1");
+    assert_eq!(
+        frames[1]["tool_result_meta"][0]["non_execution_kind"],
+        "user-rejected"
+    );
+    assert_eq!(frames.last().unwrap()["terminal_reason"], "aborted_tools");
+
+    // An interrupt withdraws an open request.
+    fake.send(&prompt("approval", "a"));
+    let request = until(&fake, |f| f["type"] == "control_request")
+        .pop()
+        .unwrap();
+    fake.send(&control_request("int-2", json!({"subtype": "interrupt"})));
+    let frames = until(&fake, is_result);
+    assert_eq!(frames[1]["type"], "control_cancel_request");
+    assert_eq!(frames[1]["request_id"], request["request_id"]);
+
+    fake.send(&prompt("long", "l"));
+    let frames = until(&fake, is_result);
+    let tools = frames
+        .iter()
+        .filter(|f| f["message"]["content"][0]["type"] == "tool_use")
+        .count();
+    assert!(tools >= 30, "{tools} tool calls");
+
+    fake.send(&prompt("anything else", "d"));
+    assert_eq!(result_error(until(&fake, is_result).last().unwrap()), None);
+
+    let (rest, status) = fake.finish();
+    assert!(rest.is_empty());
+    assert!(status.success());
+}

@@ -1,7 +1,8 @@
 //! A scripted stand-in for `claude` in stream-json mode.
 //!
 //! `FAKE_CLAUDE_DIR` holds `script-<n>` for the n-th process started with
-//! it (see the `scenario` module for the checked-in ones). Blank lines and
+//! it (see the `scenario` module for the checked-in ones), or
+//! `script-default` for every process without its own. Blank lines and
 //! `#` comments are skipped; every other line is one step:
 //!
 //! - `>>> {json}`: read one stdin line and require it to equal `json`,
@@ -33,6 +34,10 @@
 //!   mapped as printed ones are.
 //! - `### write <path> <json string>`: replace a file's content with the
 //!   string, as a tool writes a file.
+//! - `### respond`: answer each prompt by its first word until stdin
+//!   closes, raising the cause it names (`approval`, `question`,
+//!   `rate-limit`, `fail`, `done`, `interrupt`, `long`, `work`); see the
+//!   `respond` module.
 //!
 //! A path starting with `$FAKE_CLAUDE_DIR/` is taken relative to that
 //! directory.
@@ -48,6 +53,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[path = "fake-claude/respond.rs"]
+mod respond;
+
 fn main() {
     let dir = PathBuf::from(std::env::var_os("FAKE_CLAUDE_DIR").unwrap());
     let n = claim(&dir);
@@ -58,7 +66,13 @@ fn main() {
         "env": std::env::vars().collect::<HashMap<_, _>>(),
     });
     std::fs::write(dir.join(format!("record-{n}")), record.to_string()).unwrap();
-    let script = std::fs::read_to_string(dir.join(format!("script-{n}"))).unwrap();
+    let own = dir.join(format!("script-{n}"));
+    let script = std::fs::read_to_string(if own.exists() {
+        own
+    } else {
+        dir.join("script-default")
+    })
+    .unwrap();
     // Unbuffered by std, so `no-input` can poll the descriptor.
     // SAFETY: fd 0 is open and only used through this reader.
     #[cfg(unix)]
@@ -118,6 +132,7 @@ fn main() {
                     }
                     std::process::exit(0);
                 }
+                "respond" => respond::run(n, &mut stdin, &mut stdout),
                 "hang" => loop {
                     std::thread::sleep(Duration::from_secs(60));
                 },

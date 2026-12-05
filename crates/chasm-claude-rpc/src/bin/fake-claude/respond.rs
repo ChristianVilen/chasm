@@ -1,0 +1,337 @@
+//! `### respond`: answers prompts until stdin closes, so a running agent
+//! can be made to raise any Focus cause again and again.
+//!
+//! The first word of each prompt picks the turn; any other prompt
+//! completes like `done`:
+//!
+//! - `approval`: asks to run a Bash command and waits for the answer.
+//! - `question`: asks an `AskUserQuestion` question and waits for the
+//!   answer.
+//! - `rate-limit`: is rejected by the rate limit and fails.
+//! - `fail`: fails with an API error.
+//! - `done`: completes with a short reply.
+//! - `interrupt`: ends interrupted, as when the user stops it elsewhere.
+//! - `long`: completes after a long, tool-heavy transcript.
+//! - `work`: runs a tool until interrupted.
+//!
+//! Each turn starts with `system/init` and the prompt's replay, as claude's
+//! do. Open turns wait for what ends them: a request for its
+//! `control_response`, a `work` turn for an `interrupt`. An `interrupt`
+//! control request ends any open turn as interrupted; other control
+//! requests are acknowledged. A prompt during an open turn, a steer, is
+//! replayed into it.
+
+use std::io::{BufRead, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+/// The turn in progress.
+enum Open {
+    /// A `can_use_tool` request, by its id, for tool call `tool`.
+    Request { id: String, tool: String },
+    /// A `work` turn's tool call.
+    Work { tool: String },
+}
+
+struct Agent<'a, W: Write> {
+    out: &'a mut W,
+    sid: String,
+    cwd: String,
+    /// Numbers ids, so each turn's are new.
+    n: u64,
+    open: Option<Open>,
+    /// The `uuid` of the prompt that started the last turn.
+    prompt: Option<Value>,
+    /// Whether the last rate limit status was `rejected`.
+    rejected: bool,
+}
+
+/// Runs the loop for process `n` of its directory.
+pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
+    let mut agent = Agent {
+        out: stdout,
+        sid: format!("fa4e0000-0000-4000-8000-{:012x}", n),
+        cwd: std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        n: 0,
+        open: None,
+        prompt: None,
+        rejected: false,
+    };
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if stdin.read_line(&mut line).unwrap() == 0 {
+            std::process::exit(0);
+        }
+        let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        match frame["type"].as_str() {
+            Some("user") => agent.prompt(&frame),
+            Some("control_request") => agent.control_request(&frame),
+            Some("control_response") => agent.control_response(&frame),
+            _ => {}
+        }
+    }
+}
+
+impl<W: Write> Agent<'_, W> {
+    fn emit(&mut self, value: Value) {
+        writeln!(self.out, "{value}").unwrap();
+        self.out.flush().unwrap();
+    }
+
+    fn next(&mut self) -> u64 {
+        self.n += 1;
+        self.n
+    }
+
+    fn prompt(&mut self, frame: &Value) {
+        let content = &frame["message"]["content"];
+        let text = match content {
+            Value::String(text) => text.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => String::new(),
+        };
+        let mut replay = json!({
+            "type": "user",
+            "message": {"role": "user", "content": content},
+            "session_id": self.sid,
+            "parent_tool_use_id": null,
+            "isReplay": true,
+        });
+        if let Some(uuid) = frame.get("uuid") {
+            replay["uuid"] = uuid.clone();
+        }
+        // A steer joins the open turn.
+        if self.open.is_some() {
+            self.emit(replay);
+            return;
+        }
+        self.emit(json!({
+            "type": "system", "subtype": "init", "cwd": self.cwd, "session_id": self.sid,
+            "tools": ["Bash", "Read", "Edit", "Grep", "AskUserQuestion"],
+            "model": "claude-haiku-5-5", "permissionMode": "default",
+        }));
+        self.emit(replay);
+        self.prompt = frame.get("uuid").cloned();
+        let word = text.split_whitespace().next().unwrap_or_default();
+        // The limit lifted: claude reports the status again.
+        if self.rejected && word != "rate-limit" {
+            self.rejected = false;
+            self.emit(json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour"},
+                "session_id": self.sid,
+            }));
+        }
+        match word {
+            "approval" => {
+                let tool = self.tool_use("Bash", json!({"command": "cargo test --workspace"}));
+                self.request(tool, "Bash", json!({"command": "cargo test --workspace"}));
+            }
+            "question" => {
+                let input = json!({"questions": [{
+                    "question": "Which database should the cache use?",
+                    "header": "Database",
+                    "options": [
+                        {"label": "SQLite", "description": "A file next to the app"},
+                        {"label": "Postgres", "description": "The shared server"},
+                    ],
+                    "multiSelect": false,
+                }]});
+                let tool = self.tool_use("AskUserQuestion", input.clone());
+                self.request(tool, "AskUserQuestion", input);
+            }
+            "rate-limit" => {
+                let resets = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+                    + 3600;
+                self.emit(json!({
+                    "type": "rate_limit_event",
+                    "rate_limit_info": {"status": "rejected", "resetsAt": resets,
+                        "rateLimitType": "five_hour"},
+                    "session_id": self.sid,
+                }));
+                self.rejected = true;
+                self.text("You've hit your limit.");
+                self.result(json!({"is_error": true, "result": "You've hit your limit.",
+                    "terminal_reason": "completed"}));
+            }
+            "fail" => self.result(json!({
+                "is_error": true,
+                "result": "API Error: 500 {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"}}",
+                "terminal_reason": "completed",
+            })),
+            "interrupt" => {
+                self.text("Starting on that now, first reading");
+                self.result(json!({"subtype": "error_during_execution",
+                    "is_error": true, "terminal_reason": "aborted_streaming"}));
+            }
+            "long" => self.long(),
+            "work" => {
+                let tool = self.tool_use("Bash", json!({"command": "cargo build --release"}));
+                self.open = Some(Open::Work { tool });
+            }
+            _ => {
+                self.text("Done. Everything is in place.");
+                self.success();
+            }
+        }
+    }
+
+    fn control_request(&mut self, frame: &Value) {
+        let id = frame["request_id"].clone();
+        self.emit(json!({"type": "control_response",
+            "response": {"subtype": "success", "request_id": id, "response": {}}}));
+        let request = &frame["request"];
+        if request["subtype"] != "interrupt" {
+            return;
+        }
+        // One aimed at other prompts' turns is stale.
+        if let Some(uuids) = request["for_user_message_uuids"].as_array()
+            && !self
+                .prompt
+                .as_ref()
+                .is_some_and(|uuid| uuids.contains(uuid))
+        {
+            return;
+        }
+        let tool = match self.open.take() {
+            None => return,
+            Some(Open::Request { id, tool }) => {
+                self.emit(json!({"type": "control_cancel_request", "request_id": id}));
+                tool
+            }
+            Some(Open::Work { tool }) => tool,
+        };
+        let n = self.next();
+        self.emit(
+            json!({"type": "user", "message": {"role": "user", "content": [{
+            "tool_use_id": tool, "type": "tool_result", "is_error": true,
+            "content": "The user doesn't want to proceed with this tool use.",
+        }]}, "tool_result_meta": [{"id": tool, "non_execution_kind": "user-rejected"}],
+            "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("r{n}")}),
+        );
+        self.result(
+            json!({"subtype": "error_during_execution", "is_error": true,
+            "terminal_reason": "aborted_tools"}),
+        );
+    }
+
+    fn control_response(&mut self, frame: &Value) {
+        let response = &frame["response"];
+        let Some(Open::Request { tool, .. }) = self.open.take_if(
+            |open| matches!(open, Open::Request { id, .. } if response["request_id"] == *id),
+        ) else {
+            return;
+        };
+        // As claude does, which tells the reader how it was answered.
+        self.emit(frame.clone());
+        let answer = &response["response"];
+        if answer["behavior"] == "allow" {
+            let output = match &answer["updatedInput"]["answers"] {
+                Value::Null => "test result: ok. 42 passed; 0 failed".to_owned(),
+                answers => format!("The user answered: {answers}"),
+            };
+            self.tool_result(&tool, &output, false);
+            self.text("That worked. All set.");
+        } else {
+            let message = answer["message"].as_str().unwrap_or("Denied");
+            self.tool_result(&tool, message, true);
+            self.text("Understood, I won't do that.");
+        }
+        self.success();
+    }
+
+    /// An assistant message with one tool call; returns its id.
+    fn tool_use(&mut self, name: &str, input: Value) -> String {
+        let id = format!("toolu_{}", self.next());
+        let content = json!([{"type": "tool_use", "id": id, "name": name, "input": input}]);
+        self.assistant(content);
+        id
+    }
+
+    fn request(&mut self, tool: String, name: &str, input: Value) {
+        let id = format!("req-{}", self.next());
+        self.emit(
+            json!({"type": "control_request", "request_id": id, "request": {
+                "subtype": "can_use_tool", "tool_name": name, "input": input, "tool_use_id": tool,
+            }}),
+        );
+        self.open = Some(Open::Request { id, tool });
+    }
+
+    fn tool_result(&mut self, tool: &str, output: &str, error: bool) {
+        let n = self.next();
+        self.emit(
+            json!({"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": tool, "type": "tool_result", "content": output, "is_error": error},
+        ]}, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("r{n}")}),
+        );
+    }
+
+    fn text(&mut self, text: &str) {
+        self.assistant(json!([{"type": "text", "text": text}]));
+    }
+
+    fn assistant(&mut self, content: Value) {
+        let n = self.next();
+        self.emit(json!({"type": "assistant", "message": {
+            "model": "claude-haiku-5-5", "id": format!("msg_{n}"), "type": "message",
+            "role": "assistant", "content": content,
+        }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("msg_{n}-u")}));
+    }
+
+    fn success(&mut self) {
+        self.result(json!({"is_error": false, "result": "", "terminal_reason": "completed"}));
+    }
+
+    /// Ends the turn with a `result` carrying `fields`.
+    fn result(&mut self, fields: Value) {
+        self.open = None;
+        let mut result = json!({"type": "result", "subtype": "success", "stop_reason": "end_turn",
+            "num_turns": 1, "session_id": self.sid});
+        for (key, value) in fields.as_object().unwrap() {
+            result[key] = value.clone();
+        }
+        self.emit(result);
+    }
+
+    /// Thirty tool calls across a dozen files, with notes between them.
+    fn long(&mut self) {
+        self.text("I'll go through the modules one by one, testing as I go.");
+        for i in 1..=10 {
+            let file = format!("src/module_{i}.rs");
+            let read = self.tool_use("Read", json!({"file_path": file}));
+            self.tool_result(&read, "pub fn run() {\n    todo!()\n}", false);
+            let edit = self.tool_use(
+                "Edit",
+                json!({"file_path": file, "old_string": "    todo!()",
+                    "new_string": format!("    println!(\"module {i}\");")}),
+            );
+            self.tool_result(&edit, "The file was updated.", false);
+            let test = self.tool_use("Bash", json!({"command": format!("cargo test module_{i}")}));
+            if i % 4 == 0 {
+                self.tool_result(&test, "test result: FAILED. 2 passed; 1 failed", true);
+                self.text(&format!(
+                    "Module {i} has a failing test; fixing the assertion."
+                ));
+            } else {
+                self.tool_result(&test, "test result: ok. 3 passed; 0 failed", false);
+            }
+        }
+        self.text("## Summary\n\nTidied **ten modules**: each `todo!()` now prints its name, and the tests pass.");
+        self.success();
+    }
+}

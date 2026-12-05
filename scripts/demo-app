@@ -1,231 +1,436 @@
 #!/usr/bin/env bash
-# Runs chasm-app on a throwaway channel against a fixture repository: a
-# project with five worktrees and a scripted fake claude in each: one idle
-# after a long conversation, one streaming a reply, one waiting for an
-# approval, one with a command running in the background and one whose
-# claude was killed mid-turn. Closing the app (or
-# Ctrl-C) stops the agents and chasmd and removes the channel and fixture.
+# Runs chasm-app against fixture projects with fake agents; see usage below.
 set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  scripts/demo-app [--headless] [--state DIR] [--no-build]
+  scripts/demo-app trigger --state DIR CAUSE [SESSION]
+  scripts/demo-app down --state DIR
+
+Starts chasmd on a demo channel with two fixture projects and fake claude
+agents, then runs chasm-app.
+
+  acme    main and four linked worktrees with scripted agents: idle after
+          a long conversation, streaming a reply, waiting for an approval,
+          a command left running in the background, and killed mid-turn.
+          Six more linked worktrees have no agents (quiet).
+  beacon  one worktree per cause below, beacon-<cause>, each with an
+          idle agent that answers prompts.
+
+The beacon agents raise a cause whenever a prompt starts with its word,
+over and over, whichever agent gets it. Type the word in an agent's
+composer, or send it with `trigger`.
+
+  approval    asks to run a Bash command and waits for the answer
+  question    asks a question (AskUserQuestion) and waits for the answer
+  rate-limit  is rejected by the rate limit, and the turn fails
+  fail        the turn fails with an API error
+  done        completes with a short reply (so does any other prompt)
+  interrupt   the turn ends interrupted
+  long        completes after a long, tool-heavy transcript
+  work        runs a tool until interrupted
+
+Options:
+  --headless   Don't build or run chasm-app. Without --state, waits until
+               interrupted, then cleans up as the app run does.
+  --state DIR  Keep the fixture, channel and agents in DIR (created if
+               missing) after exiting, for restart testing. A later run
+               with the same DIR reattaches: it starts chasmd again if it
+               is stopped and skips the setup. Remove it all with `down`.
+  --no-build   Use the binaries already built in target/debug.
+
+Commands:
+  trigger      Send CAUSE as a prompt to SESSION, or to the agent in
+               beacon-CAUSE, through `chasm ctl act send`. A busy agent
+               queues it.
+  down         Stop the agents and chasmd, then delete the channel's
+               directories and DIR.
+
+Without --state, closing the app (or Ctrl-C) does the same as `down` for
+a temporary directory. Each run prints its channel and fixture directory,
+and the fixture's demo.env names the channel and the beacon sessions
+(session_<cause>=<id>). To use chasm ctl on it:
+
+  CHASM_CHANNEL=<channel> target/debug/chasm ctl watch index
+USAGE
+}
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The binaries run from here, wherever Cargo is configured to build.
 export CARGO_TARGET_DIR="$root/target"
 bin="$CARGO_TARGET_DIR/debug"
+causes=(approval question rate-limit fail 'done' interrupt long work)
+# Set by `setup` or `load`; an inherited one is never the demo's.
+unset CHASM_CHANNEL
 
-# Two builds: one with chasm-app would unify the GPUI graph's dependency
-# features into chasmd's.
-cargo build -j 2 --manifest-path "$root/Cargo.toml" \
-  -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc
-cargo build -j 2 --manifest-path "$root/Cargo.toml" -p chasm-app
+command=run
+case "${1:-}" in
+  trigger | down)
+    command=$1
+    shift
+    ;;
+esac
+headless=false build=true state=""
+args=()
+while (($#)); do
+  case "$1" in
+    --headless) headless=true ;;
+    --no-build) build=false ;;
+    --state)
+      [[ $# -ge 2 ]] || {
+        usage >&2
+        exit 2
+      }
+      state=$2
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -*)
+      usage >&2
+      exit 2
+      ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
 
-tmp="$(mktemp -d)"
-tmp="$(cd "$tmp" && pwd -P)"
-CHASM_CHANNEL="demo-$(basename "$tmp" | tr '[:upper:]' '[:lower:]' | tr -dc 'a-z0-9')"
-export CHASM_CHANNEL
-fake="$tmp/fake"
-mkdir -p "$fake"
+die() {
+  echo "demo-app: $*" >&2
+  exit 1
+}
 
-data_dir=""
-runtime_dir=""
-cleanup() {
+# Reads demo.env of fixture $1 into channel and session_<cause>.
+load() {
+  [[ -f "$1/demo.env" ]] || die "$1 holds no finished demo fixture"
+  local channel="" cause
+  while IFS='=' read -r key value; do
+    [[ "$key" == channel ]] && channel=$value
+    for cause in "${causes[@]}"; do
+      [[ "$key" == "session_${cause//-/_}" ]] && printf -v "$key" '%s' "$value"
+    done
+  done <"$1/demo.env"
+  [[ "$channel" == demo-* ]] || die "$1/demo.env names no demo channel"
+  export CHASM_CHANNEL="$channel"
+}
+
+# Stops fixture $1's agents and chasmd, and deletes the channel's
+# directories and the fixture. Keeps them all if chasmd doesn't stop.
+teardown() {
   set +e
+  local fixture=$1 record n pid lines key value data_dir="" runtime_dir=""
+  # Setup failed before choosing the channel: nothing runs on it.
+  if [[ "${CHASM_CHANNEL:-}" != demo-* ]]; then
+    rm -rf "$fixture"
+    return
+  fi
   # The agents first: chasmd leaves running shims behind on stop.
-  for record in "$fake"/record-*; do
+  for record in "$fixture"/fake/record-*; do
     [[ -e "$record" ]] || continue
     # One that killed itself is gone, and its pid may be another's now.
-    grep -qx '### kill' "$fake/script-${record##*record-}" 2>/dev/null && continue
+    n=${record##*record-}
+    grep -qx '### kill' "$fixture/fake/script-$n" 2>/dev/null && continue
     pid="$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$record")"
-    [[ -n "$pid" ]] && kill "$pid" 2>/dev/null
+    [[ -n "$pid" && "$(ps -o command= -p "$pid")" == "$bin/fake-claude"* ]] &&
+      kill "$pid" 2>/dev/null
   done
   sleep 0.5
-  "$bin/chasm" ctl stop >/dev/null 2>&1
+  if ! "$bin/chasm" ctl stop >/dev/null; then
+    echo "demo-app: chasmd did not stop; keeping $fixture" >&2
+    return 1
+  fi
+  lines="$("$bin/chasm" ctl channel)" || return 1
+  while IFS='=' read -r key value; do
+    case "$key" in
+      data_dir) data_dir="$value" ;;
+      runtime_dir) runtime_dir="$value" ;;
+    esac
+  done <<<"$lines"
   [[ -n "$data_dir" ]] && rm -rf "$data_dir"
   [[ -n "$runtime_dir" ]] && rm -rf "$runtime_dir"
-  rm -rf "$tmp"
+  rm -rf "$fixture"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
-while IFS='=' read -r key value; do
-  case "$key" in
-    data_dir) data_dir="$value" ;;
-    runtime_dir) runtime_dir="$value" ;;
-  esac
-done < <("$bin/chasm" ctl channel)
-
-# The fixture repository: main plus two linked worktrees.
-repo="$tmp/acme"
-git init -q -b main "$repo"
-printf '# acme\n' >"$repo/README.md"
-git -C "$repo" add README.md
-git -C "$repo" -c user.name=demo -c user.email=demo@example.invalid \
-  commit -q -m "initial commit"
-git -C "$repo" worktree add -q -b feature/login "$tmp/acme-login"
-git -C "$repo" worktree add -q -b fix/sidebar "$tmp/acme-sidebar"
-git -C "$repo" worktree add -q -b chore/jobs "$tmp/acme-jobs"
-git -C "$repo" worktree add -q -b fix/flaky "$tmp/acme-flaky"
-
-# fake-claude's scripts, one per process in start order. chasmd hands the
-# agent a filtered environment, so a wrapper sets FAKE_CLAUDE_DIR. Each
-# agent has its own claude session id, set as $sid before its script.
-user() {
-  printf '{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2","message":{"role":"user","content":"%s"}}' "$1"
-}
-turn_start() {
-  printf '{"type":"system","subtype":"init","cwd":"%s","session_id":"%s","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}\n' "$1" "$sid"
-  printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"%s","parent_tool_use_id":null,"uuid":"c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2","isReplay":true}\n' "$2" "$sid"
-}
-# An assistant message with content blocks $1 (JSON), in the subagent
-# scope of tool call $2 if given.
-assistant() {
-  local parent=null
-  [[ -n "${2:-}" ]] && parent="\"$2\""
-  n=$((n + 1))
-  printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_%s","type":"message","role":"assistant","content":[%s]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"msg_%s-u"}\n' "$n" "$1" "$parent" "$sid" "$n"
-}
-# A tool call: $1 name, $2 input (JSON), $3 output (JSON string body),
-# $4 true for an error, $5 the subagent's tool call.
-tool() {
-  n=$((n + 1))
-  local id="toolu_$n" parent=null
-  [[ -n "${5:-}" ]] && parent="\"$5\""
-  assistant "{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"$1\",\"input\":$2}" "${5:-}"
-  printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"%s","is_error":%s}]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"r%s"}\n' "$id" "$3" "${4:-false}" "$parent" "$sid" "$n"
-}
-turn_end() {
-  printf '{"type":"result","subtype":"success","is_error":false,"result":"","terminal_reason":"completed","stop_reason":"end_turn","num_turns":1,"session_id":"%s"}\n' "$sid"
-}
-# A turn claude reports a prompt for, as it does for one sent by another
-# client.
-replayed_turn() {
-  printf '{"type":"system","subtype":"init","cwd":"%s","session_id":"%s","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"init-%s"}\n' "$1" "$sid" "$n"
-  printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"%s","parent_tool_use_id":null,"uuid":"0000%04d-0000-4000-8000-000000000000","isReplay":true}\n' "$2" "$sid" "$n"
-}
-n=0
-main_prompt='say hello'
-login_prompt='add a login form'
-sidebar_prompt='list the files'
-
-# Idle after a long conversation: more items than the app shows at first,
-# with tool runs, thinking, a compaction, a subagent and a todo list.
-sid='3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915'
-{
-  printf '>>> %s\n' "$(user "$main_prompt")"
-  turn_start "$repo" "$main_prompt"
-  assistant '{"type":"text","text":"Hello! What should we work on?"}'
-  turn_end
-  for i in $(seq 1 18); do
-    replayed_turn "$repo" "Step $i: tidy up module $i and run the tests"
-    assistant "{\"type\":\"thinking\",\"thinking\":\"Module $i first. I should read it, look for callers, then run the tests before and after the change.\"}"
-    assistant "{\"type\":\"text\",\"text\":\"Looking at **module $i** before changing it.\"}"
-    tool Read "{\"file_path\":\"src/module_$i.rs\"}" 'pub fn run() {\n    todo!()\n}'
-    tool Grep "{\"pattern\":\"module_$i::run\"}" "src/main.rs:12: module_$i::run();"
-    if ((i % 4 == 0)); then
-      tool Bash '{"command":"cargo test"}' 'running 3 tests\ntest a ... ok\ntest b ... FAILED\ntest c ... ok\n\nfailures:\n    b: assertion failed\n\ntest result: FAILED. 2 passed; 1 failed' true
-    else
-      tool Bash '{"command":"cargo test"}' 'running 3 tests\ntest a ... ok\ntest b ... ok\ntest c ... ok\n\ntest result: ok. 3 passed; 0 failed'
+case "$command" in
+  trigger)
+    [[ -n "$state" && ${#args[@]} -ge 1 && ${#args[@]} -le 2 ]] || {
+      usage >&2
+      exit 2
+    }
+    load "$state"
+    cause=${args[0]}
+    target=${args[1]:-}
+    if [[ -z "$target" ]]; then
+      for known in "${causes[@]}"; do
+        [[ "$cause" == "$known" ]] && var="session_${cause//-/_}" && target=${!var}
+      done
+      [[ -n "$target" ]] || die "no agent for $cause; one of: ${causes[*]}"
     fi
-    tool Edit "{\"file_path\":\"src/module_$i.rs\",\"old_string\":\"    todo!()\",\"new_string\":\"    println!(\\\"module $i\\\");\"}" 'The file was updated.'
-    assistant "{\"type\":\"text\",\"text\":\"## Module $i\\n\\nDone. The change:\\n\\n- replaced the \`todo!()\` with a print\\n- kept the signature\\n\\n\`\`\`rust\\npub fn run() {\\n    println!(\\\"module $i\\\");\\n}\\n\`\`\`\\n\\nThe tests pass.\"}"
-    turn_end
-    if ((i == 6)); then
-      printf '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":187412,"post_tokens":39120},"session_id":"%s","uuid":"cb1"}\n' "$sid"
-    fi
-    if ((i == 15)); then
-      printf '{"type":"mystery_event","detail":"a frame chasm does not know"}\n'
-    fi
-  done
-  replayed_turn "$repo" "Survey the remaining modules and plan the rest"
-  tool TodoWrite '{"todos":[{"content":"Survey the modules","status":"completed","activeForm":"Surveying the modules"},{"content":"Tidy module 19","status":"in_progress","activeForm":"Tidying module 19"},{"content":"Tidy module 20","status":"pending","activeForm":"Tidying module 20"}]}' 'Todos have been modified successfully.'
-  n=$((n + 1))
-  agent="toolu_$n"
-  assistant "{\"type\":\"tool_use\",\"id\":\"$agent\",\"name\":\"Task\",\"input\":{\"description\":\"Survey the remaining modules\",\"prompt\":\"List the modules not tidied yet.\",\"subagent_type\":\"Explore\"}}"
-  printf '{"type":"system","subtype":"task_started","task_id":"agent-1","tool_use_id":"%s","description":"Survey the remaining modules","task_type":"local_agent","session_id":"%s","uuid":"ts1"}\n' "$agent" "$sid"
-  assistant '{"type":"text","text":"Listing the modules."}' "$agent"
-  tool Glob '{"pattern":"src/module_*.rs"}' 'src/module_19.rs\nsrc/module_20.rs' false "$agent"
-  tool Read '{"file_path":"src/module_19.rs"}' 'pub fn run() {\n    todo!()\n}' false "$agent"
-  assistant '{"type":"text","text":"Two modules remain: 19 and 20."}' "$agent"
-  printf '{"type":"system","subtype":"task_notification","task_id":"agent-1","tool_use_id":"%s","status":"completed","summary":"Survey the remaining modules","session_id":"%s","uuid":"tn1"}\n' "$agent" "$sid"
-  printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"Two modules remain: 19 and 20."}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"ra1"}\n' "$agent" "$sid"
-  assistant '{"type":"text","text":"Two modules are left, **19** and **20**. Shall I go on?"}'
-  turn_end
-  printf '### eof\n'
-} >"$fake/script-0"
-# Working: streams a long reply, a few words at a time.
-sid='9a41d7c2-6e08-4b3f-b215-c7d80e5f1a64'
-{
-  printf '>>> %s\n' "$(user "$login_prompt")"
-  turn_start "$tmp/acme-login" "$login_prompt"
-  tool Read '{"file_path":"src/routes.rs"}' 'pub fn routes() -> Router {\n    Router::new()\n}'
-  printf '{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_w1","type":"message","role":"assistant","content":[]}},"parent_tool_use_id":null,"session_id":"%s","uuid":"e0"}\n' "$sid"
-  printf '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null,"session_id":"%s","uuid":"e1"}\n' "$sid"
-  for i in $(seq 1 400); do
-    case $((i % 40)) in
-      0) chunk="\\n\\n## Part $((i / 40 + 1))\\n\\n" ;;
-      13) chunk=".\\n\\n- the form posts to \`/login\`\\n- errors show inline\\n\\n" ;;
-      26) chunk=".\\n\\n\`\`\`rust\\nlet form = LoginForm::new();\\n\`\`\`\\n\\n" ;;
-      *) chunk="word$i " ;;
-    esac
-    printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}},"parent_tool_use_id":null,"session_id":"%s","uuid":"d%s"}\n' "$chunk" "$sid" "$i"
-    printf '### sleep 150\n'
-  done
-  printf '### eof\n'
-} >"$fake/script-1"
-# Blocked: asks to run a tool and waits for the answer.
-sid='d25b8f13-47ca-49e6-8a0d-3e6f9b17c258'
-{
-  printf '>>> %s\n' "$(user "$sidebar_prompt")"
-  turn_start "$tmp/acme-sidebar" "$sidebar_prompt"
-  printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_a1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_a1","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_a1-u"}\n' "$sid"
-  printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_a1"}}\n'
-  printf '### eof\n'
-} >"$fake/script-2"
+    exec "$bin/chasm" ctl act send "$target" "$cause"
+    ;;
+  down)
+    [[ -n "$state" && ${#args[@]} -eq 0 ]] || {
+      usage >&2
+      exit 2
+    }
+    state="$(cd "$state" && pwd -P)"
+    load "$state"
+    teardown "$state"
+    exit
+    ;;
+esac
+[[ ${#args[@]} -eq 0 ]] || {
+  usage >&2
+  exit 2
+}
 
-# Background: a command left running after the turn.
-sid='5e2b9c41-7a3d-4f68-b0e1-9c4d2a7f3b85'
-jobs_prompt='start the dev server in the background'
-{
-  printf '>>> %s\n' "$(user "$jobs_prompt")"
-  turn_start "$tmp/acme-jobs" "$jobs_prompt"
-  n=$((n + 1))
-  printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_b1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_b1","name":"Bash","input":{"command":"npm run dev","description":"Run the dev server","run_in_background":true}}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_b1-u"}\n' "$sid"
-  printf '{"type":"system","subtype":"task_started","task_id":"bash-1","tool_use_id":"toolu_b1","description":"npm run dev","is_backgrounded":true,"task_type":"local_bash","session_id":"%s","uuid":"tb1"}\n' "$sid"
-  printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_b1","type":"tool_result","content":"Command running in background with ID: bash-1."}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"rb1"}\n' "$sid"
-  assistant '{"type":"text","text":"The dev server is starting in the background."}'
-  turn_end
-  printf '### eof\n'
-} >"$fake/script-3"
-# Crashed: claude is killed partway through a record, a tool call open.
-sid='b7d41e29-3c8a-4f05-9e6b-2a1f8c5d7e43'
-flaky_prompt='run the tests'
-{
-  printf '>>> %s\n' "$(user "$flaky_prompt")"
-  turn_start "$tmp/acme-flaky" "$flaky_prompt"
-  assistant '{"type":"text","text":"Running the test suite."}'
-  printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_c1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_c1","name":"Bash","input":{"command":"cargo test"}}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_c1-u"}\n' "$sid"
-  printf '### raw "{\\"type\\":\\"assistant\\",\\"message\\":{\\"id\\":\\"msg_c2\\",\\"content\\":[{\\"type\\":\\"te"\n'
-  printf '### kill\n'
-} >"$fake/script-4"
+if $build; then
+  # Two builds: one with chasm-app would unify the GPUI graph's dependency
+  # features into chasmd's.
+  cargo build -j 2 --manifest-path "$root/Cargo.toml" \
+    -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc
+  $headless || cargo build -j 2 --manifest-path "$root/Cargo.toml" -p chasm-app
+fi
 
-claude="$tmp/claude"
-printf '#!/usr/bin/env bash\nFAKE_CLAUDE_DIR=%q exec %q "$@"\n' "$fake" "$bin/fake-claude" >"$claude"
-chmod +x "$claude"
-export CHASM_CLAUDE_BIN="$claude"
+# Agents' records hold their environment, which may hold credentials.
+umask 077
+if [[ -n "$state" ]]; then
+  mkdir -p "$state"
+  fixture="$(cd "$state" && pwd -P)"
+else
+  fixture="$(mktemp -d)"
+  fixture="$(cd "$fixture" && pwd -P)"
+  trap 'teardown "$fixture"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+fi
+fake="$fixture/fake"
+export CHASM_CLAUDE_BIN="$fixture/claude"
 # Where fake-claude would keep transcripts, away from the real ones.
 export CLAUDE_CONFIG_DIR="$fake"
 
-"$bin/chasm" ctl start
-"$bin/chasm" ctl project add "$repo" >/dev/null
+# Sets up the fixture in the empty directory $fixture and starts its
+# agents, writing demo.env last.
+setup() {
+  local name sum channel
+  name="$(basename "$fixture" | tr '[:upper:]' '[:lower:]' | tr -dc 'a-z0-9')"
+  # The path's checksum tells apart fixtures with the same name.
+  sum="$(printf '%s' "$fixture" | cksum | cut -d' ' -f1)"
+  channel="demo-${name:0:30}-$sum"
+  # Checked before exporting it, so the cleanup leaves the other alone.
+  CHASM_CHANNEL=$channel "$bin/chasm" ctl status >/dev/null 2>&1 &&
+    die "channel $channel is in use"
+  export CHASM_CHANNEL=$channel
+  mkdir -p "$fake"
+
+  # The fixture repositories, with initial commits.
+  repo="$fixture/acme"
+  beacon="$fixture/beacon"
+  local r
+  for r in "$repo" "$beacon"; do
+    git init -q -b main "$r"
+    printf '# %s\n' "$(basename "$r")" >"$r/README.md"
+    git -C "$r" add README.md
+    git -C "$r" -c user.name=demo -c user.email=demo@example.invalid \
+      commit -q -m "initial commit"
+  done
+  git -C "$repo" worktree add -q -b feature/login "$fixture/acme-login"
+  git -C "$repo" worktree add -q -b fix/sidebar "$fixture/acme-sidebar"
+  git -C "$repo" worktree add -q -b chore/jobs "$fixture/acme-jobs"
+  git -C "$repo" worktree add -q -b fix/flaky "$fixture/acme-flaky"
+  # Quiet: no agents.
+  for name in docs deps ci perf i18n cleanup; do
+    git -C "$repo" worktree add -q -b "quiet/$name" "$fixture/acme-$name"
+  done
+  local cause
+  for cause in "${causes[@]}"; do
+    git -C "$beacon" worktree add -q -b "cause/$cause" "$fixture/beacon-$cause"
+  done
+
+  # fake-claude's scripts, one per process in start order. chasmd hands the
+  # agent a filtered environment, so a wrapper sets FAKE_CLAUDE_DIR. Each
+  # agent has its own claude session id, set as $sid before its script.
+  user() {
+    printf '{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2","message":{"role":"user","content":"%s"}}' "$1"
+  }
+  turn_start() {
+    printf '{"type":"system","subtype":"init","cwd":"%s","session_id":"%s","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}\n' "$1" "$sid"
+    printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"%s","parent_tool_use_id":null,"uuid":"c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2","isReplay":true}\n' "$2" "$sid"
+  }
+  # An assistant message with content blocks $1 (JSON), in the subagent
+  # scope of tool call $2 if given.
+  assistant() {
+    local parent=null
+    [[ -n "${2:-}" ]] && parent="\"$2\""
+    n=$((n + 1))
+    printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_%s","type":"message","role":"assistant","content":[%s]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"msg_%s-u"}\n' "$n" "$1" "$parent" "$sid" "$n"
+  }
+  # A tool call: $1 name, $2 input (JSON), $3 output (JSON string body),
+  # $4 true for an error, $5 the subagent's tool call.
+  tool() {
+    n=$((n + 1))
+    local id="toolu_$n" parent=null
+    [[ -n "${5:-}" ]] && parent="\"$5\""
+    assistant "{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"$1\",\"input\":$2}" "${5:-}"
+    printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"%s","is_error":%s}]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"r%s"}\n' "$id" "$3" "${4:-false}" "$parent" "$sid" "$n"
+  }
+  turn_end() {
+    printf '{"type":"result","subtype":"success","is_error":false,"result":"","terminal_reason":"completed","stop_reason":"end_turn","num_turns":1,"session_id":"%s"}\n' "$sid"
+  }
+  # A turn claude reports a prompt for, as it does for one sent by another
+  # client.
+  replayed_turn() {
+    printf '{"type":"system","subtype":"init","cwd":"%s","session_id":"%s","tools":["Bash","Read","Edit"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"init-%s"}\n' "$1" "$sid" "$n"
+    printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"%s","parent_tool_use_id":null,"uuid":"0000%04d-0000-4000-8000-000000000000","isReplay":true}\n' "$2" "$sid" "$n"
+  }
+  n=0
+  main_prompt='say hello'
+  login_prompt='add a login form'
+  sidebar_prompt='list the files'
+
+  # Idle after a long conversation: more items than the app shows at first,
+  # with tool runs, thinking, a compaction, a subagent and a todo list.
+  sid='3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915'
+  {
+    printf '>>> %s\n' "$(user "$main_prompt")"
+    turn_start "$repo" "$main_prompt"
+    assistant '{"type":"text","text":"Hello! What should we work on?"}'
+    turn_end
+    for i in $(seq 1 18); do
+      replayed_turn "$repo" "Step $i: tidy up module $i and run the tests"
+      assistant "{\"type\":\"thinking\",\"thinking\":\"Module $i first. I should read it, look for callers, then run the tests before and after the change.\"}"
+      assistant "{\"type\":\"text\",\"text\":\"Looking at **module $i** before changing it.\"}"
+      tool Read "{\"file_path\":\"src/module_$i.rs\"}" 'pub fn run() {\n    todo!()\n}'
+      tool Grep "{\"pattern\":\"module_$i::run\"}" "src/main.rs:12: module_$i::run();"
+      if ((i % 4 == 0)); then
+        tool Bash '{"command":"cargo test"}' 'running 3 tests\ntest a ... ok\ntest b ... FAILED\ntest c ... ok\n\nfailures:\n    b: assertion failed\n\ntest result: FAILED. 2 passed; 1 failed' true
+      else
+        tool Bash '{"command":"cargo test"}' 'running 3 tests\ntest a ... ok\ntest b ... ok\ntest c ... ok\n\ntest result: ok. 3 passed; 0 failed'
+      fi
+      tool Edit "{\"file_path\":\"src/module_$i.rs\",\"old_string\":\"    todo!()\",\"new_string\":\"    println!(\\\"module $i\\\");\"}" 'The file was updated.'
+      assistant "{\"type\":\"text\",\"text\":\"## Module $i\\n\\nDone. The change:\\n\\n- replaced the \`todo!()\` with a print\\n- kept the signature\\n\\n\`\`\`rust\\npub fn run() {\\n    println!(\\\"module $i\\\");\\n}\\n\`\`\`\\n\\nThe tests pass.\"}"
+      turn_end
+      if ((i == 6)); then
+        printf '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":187412,"post_tokens":39120},"session_id":"%s","uuid":"cb1"}\n' "$sid"
+      fi
+      if ((i == 15)); then
+        printf '{"type":"mystery_event","detail":"a frame chasm does not know"}\n'
+      fi
+    done
+    replayed_turn "$repo" "Survey the remaining modules and plan the rest"
+    tool TodoWrite '{"todos":[{"content":"Survey the modules","status":"completed","activeForm":"Surveying the modules"},{"content":"Tidy module 19","status":"in_progress","activeForm":"Tidying module 19"},{"content":"Tidy module 20","status":"pending","activeForm":"Tidying module 20"}]}' 'Todos have been modified successfully.'
+    n=$((n + 1))
+    agent="toolu_$n"
+    assistant "{\"type\":\"tool_use\",\"id\":\"$agent\",\"name\":\"Task\",\"input\":{\"description\":\"Survey the remaining modules\",\"prompt\":\"List the modules not tidied yet.\",\"subagent_type\":\"Explore\"}}"
+    printf '{"type":"system","subtype":"task_started","task_id":"agent-1","tool_use_id":"%s","description":"Survey the remaining modules","task_type":"local_agent","session_id":"%s","uuid":"ts1"}\n' "$agent" "$sid"
+    assistant '{"type":"text","text":"Listing the modules."}' "$agent"
+    tool Glob '{"pattern":"src/module_*.rs"}' 'src/module_19.rs\nsrc/module_20.rs' false "$agent"
+    tool Read '{"file_path":"src/module_19.rs"}' 'pub fn run() {\n    todo!()\n}' false "$agent"
+    assistant '{"type":"text","text":"Two modules remain: 19 and 20."}' "$agent"
+    printf '{"type":"system","subtype":"task_notification","task_id":"agent-1","tool_use_id":"%s","status":"completed","summary":"Survey the remaining modules","session_id":"%s","uuid":"tn1"}\n' "$agent" "$sid"
+    printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"Two modules remain: 19 and 20."}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"ra1"}\n' "$agent" "$sid"
+    assistant '{"type":"text","text":"Two modules are left, **19** and **20**. Shall I go on?"}'
+    turn_end
+    printf '### eof\n'
+  } >"$fake/script-0"
+  # Working: streams a long reply, a few words at a time.
+  sid='9a41d7c2-6e08-4b3f-b215-c7d80e5f1a64'
+  {
+    printf '>>> %s\n' "$(user "$login_prompt")"
+    turn_start "$fixture/acme-login" "$login_prompt"
+    tool Read '{"file_path":"src/routes.rs"}' 'pub fn routes() -> Router {\n    Router::new()\n}'
+    printf '{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_w1","type":"message","role":"assistant","content":[]}},"parent_tool_use_id":null,"session_id":"%s","uuid":"e0"}\n' "$sid"
+    printf '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null,"session_id":"%s","uuid":"e1"}\n' "$sid"
+    for i in $(seq 1 400); do
+      case $((i % 40)) in
+        0) chunk="\\n\\n## Part $((i / 40 + 1))\\n\\n" ;;
+        13) chunk=".\\n\\n- the form posts to \`/login\`\\n- errors show inline\\n\\n" ;;
+        26) chunk=".\\n\\n\`\`\`rust\\nlet form = LoginForm::new();\\n\`\`\`\\n\\n" ;;
+        *) chunk="word$i " ;;
+      esac
+      printf '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}},"parent_tool_use_id":null,"session_id":"%s","uuid":"d%s"}\n' "$chunk" "$sid" "$i"
+      printf '### sleep 150\n'
+    done
+    printf '### eof\n'
+  } >"$fake/script-1"
+  # Blocked: asks to run a tool and waits for the answer.
+  sid='d25b8f13-47ca-49e6-8a0d-3e6f9b17c258'
+  {
+    printf '>>> %s\n' "$(user "$sidebar_prompt")"
+    turn_start "$fixture/acme-sidebar" "$sidebar_prompt"
+    printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_a1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_a1","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_a1-u"}\n' "$sid"
+    printf '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_a1"}}\n'
+    printf '### eof\n'
+  } >"$fake/script-2"
+
+  # Background: a command left running after the turn.
+  sid='5e2b9c41-7a3d-4f68-b0e1-9c4d2a7f3b85'
+  jobs_prompt='start the dev server in the background'
+  {
+    printf '>>> %s\n' "$(user "$jobs_prompt")"
+    turn_start "$fixture/acme-jobs" "$jobs_prompt"
+    n=$((n + 1))
+    printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_b1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_b1","name":"Bash","input":{"command":"npm run dev","description":"Run the dev server","run_in_background":true}}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_b1-u"}\n' "$sid"
+    printf '{"type":"system","subtype":"task_started","task_id":"bash-1","tool_use_id":"toolu_b1","description":"npm run dev","is_backgrounded":true,"task_type":"local_bash","session_id":"%s","uuid":"tb1"}\n' "$sid"
+    printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_b1","type":"tool_result","content":"Command running in background with ID: bash-1."}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"rb1"}\n' "$sid"
+    assistant '{"type":"text","text":"The dev server is starting in the background."}'
+    turn_end
+    printf '### eof\n'
+  } >"$fake/script-3"
+  # Crashed: claude is killed partway through a record, a tool call open.
+  sid='b7d41e29-3c8a-4f05-9e6b-2a1f8c5d7e43'
+  flaky_prompt='run the tests'
+  {
+    printf '>>> %s\n' "$(user "$flaky_prompt")"
+    turn_start "$fixture/acme-flaky" "$flaky_prompt"
+    assistant '{"type":"text","text":"Running the test suite."}'
+    printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_c1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_c1","name":"Bash","input":{"command":"cargo test"}}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_c1-u"}\n' "$sid"
+    printf '### raw "{\\"type\\":\\"assistant\\",\\"message\\":{\\"id\\":\\"msg_c2\\",\\"content\\":[{\\"type\\":\\"te"\n'
+    printf '### kill\n'
+  } >"$fake/script-4"
+
+  # Every later process, the beacon agents', answers prompts.
+  printf '### respond\n' >"$fake/script-default"
+
+  printf '#!/usr/bin/env bash\nFAKE_CLAUDE_DIR=%q exec %q "$@"\n' "$fake" "$bin/fake-claude" >"$CHASM_CLAUDE_BIN"
+  chmod +x "$CHASM_CLAUDE_BIN"
+
+  "$bin/chasm" ctl start
+  "$bin/chasm" ctl project add "$repo" >/dev/null
+  "$bin/chasm" ctl project add "$beacon" >/dev/null
+
+  local main login sidebar jobs flaky
+  main="$(start_agent "$repo" 0)"
+  "$bin/chasm" ctl send-raw "$main" "$(user "$main_prompt")" >/dev/null
+  login="$(start_agent "$fixture/acme-login" 1)"
+  "$bin/chasm" ctl send-raw "$login" "$(user "$login_prompt")" >/dev/null
+  sidebar="$(start_agent "$fixture/acme-sidebar" 2)"
+  "$bin/chasm" ctl send-raw "$sidebar" "$(user "$sidebar_prompt")" >/dev/null
+  jobs="$(start_agent "$fixture/acme-jobs" 3)"
+  "$bin/chasm" ctl send-raw "$jobs" "$(user "$jobs_prompt")" >/dev/null
+  flaky="$(start_agent "$fixture/acme-flaky" 4)"
+  "$bin/chasm" ctl send-raw "$flaky" "$(user "$flaky_prompt")" >/dev/null
+
+  local env session n=5
+  env="channel=$CHASM_CHANNEL"
+  for cause in "${causes[@]}"; do
+    session="$(start_agent "$fixture/beacon-$cause" "$n")"
+    env+=$'\n'"session_${cause//-/_}=$session"
+    n=$((n + 1))
+  done
+  printf '%s\n' "$env" >"$fixture/demo.env.tmp"
+  mv "$fixture/demo.env.tmp" "$fixture/demo.env"
+}
 
 # Starts an agent in $1 and waits for its fake-claude, the $2-th started.
 start_agent() {
   local session
   session="$("$bin/chasm" ctl session new --cwd "$1" | sed -n 's/^session=//p')"
-  if [[ -z "$session" ]]; then
-    echo "demo-app: no session started in $1" >&2
-    exit 1
-  fi
+  [[ -n "$session" ]] || die "no session started in $1"
   for _ in $(seq 100); do
     if [[ -e "$fake/record-$2" ]]; then
       printf '%s' "$session"
@@ -233,19 +438,37 @@ start_agent() {
     fi
     sleep 0.05
   done
-  echo "demo-app: the agent in $1 did not start" >&2
-  exit 1
+  die "the agent in $1 did not start"
 }
-main="$(start_agent "$repo" 0)"
-"$bin/chasm" ctl send-raw "$main" "$(user "$main_prompt")" >/dev/null
-login="$(start_agent "$tmp/acme-login" 1)"
-"$bin/chasm" ctl send-raw "$login" "$(user "$login_prompt")" >/dev/null
-sidebar="$(start_agent "$tmp/acme-sidebar" 2)"
-"$bin/chasm" ctl send-raw "$sidebar" "$(user "$sidebar_prompt")" >/dev/null
-jobs="$(start_agent "$tmp/acme-jobs" 3)"
-"$bin/chasm" ctl send-raw "$jobs" "$(user "$jobs_prompt")" >/dev/null
-flaky="$(start_agent "$tmp/acme-flaky" 4)"
-"$bin/chasm" ctl send-raw "$flaky" "$(user "$flaky_prompt")" >/dev/null
 
-echo "demo channel $CHASM_CHANNEL, fixture in $tmp"
-"$bin/chasm-app"
+if [[ -f "$fixture/demo.env" ]]; then
+  load "$fixture"
+  "$bin/chasm" ctl start
+elif [[ -z "$(ls -A "$fixture")" ]]; then
+  if [[ -n "$state" ]]; then
+    # Undone if it fails: a partial fixture can't be reattached.
+    trap 'teardown "$fixture"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    setup
+    trap - EXIT INT TERM
+  else
+    setup
+  fi
+  load "$fixture"
+else
+  die "$fixture is neither empty nor a finished demo fixture"
+fi
+
+echo "demo channel $CHASM_CHANNEL, fixture in $fixture"
+printf 'trigger a cause: scripts/demo-app trigger --state %q approval\n' "$fixture"
+if ! $headless; then
+  "$bin/chasm-app"
+elif [[ -z "$state" ]]; then
+  echo "ready; Ctrl-C stops it"
+  # Its own output, so it holds no pipe of the caller's if left behind.
+  while :; do
+    sleep 3600 >/dev/null 2>&1 &
+    wait $!
+  done
+fi
