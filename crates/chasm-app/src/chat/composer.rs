@@ -111,8 +111,12 @@ impl ChatView {
         cx.on_blur(&handle, window, |this, _, cx| {
             let session = this.session;
             this.actions.update(cx, |a, cx| a.flush(session, cx));
+            // The composer's ring follows its focus.
+            cx.notify();
         })
         .detach();
+        cx.on_focus(&handle, window, |_, _, cx| cx.notify())
+            .detach();
         editor
     }
 

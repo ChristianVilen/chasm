@@ -2300,15 +2300,16 @@ impl Shell {
             .zip(items.filter(|_| still))
             .map(|(open, items)| self.menu_overlay(open, items, cx));
         let (sidebar, spinners) = self.sidebar_child(window, cx);
+        let chats = self.visible_chats();
+        self.show_chat_ink(&chats, cx);
         let stamp = self.pane_stamp(window, cx);
-        // A pane showing more than one terminal isn't cached itself: a
-        // cached view that renders again renders every cached view inside
-        // it again, so one busy terminal would repaint the others. They
-        // keep their own caches. A pane not yet rendered has no cache to
-        // replay.
-        let terminals = self.visible_terminals().len();
-        let pane = if terminals < 2 && self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp)
-        {
+        // A pane showing more than one chat or terminal isn't cached
+        // itself: a cached view that renders again renders every cached
+        // view inside it again, so typing in one chat, or one busy
+        // terminal, would draw the others again. They keep their own
+        // caches. A pane not yet rendered has no cache to replay.
+        let leaves = self.visible_terminals().len() + chats.len();
+        let pane = if leaves < 2 && self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp) {
             let mut style = div().flex_1().min_w_0().h_full();
             cx.entity().cached(style.style().clone()).into_any_element()
         } else {
@@ -2405,6 +2406,27 @@ impl Shell {
                     .key_context(prefix::KEY_CONTEXT)
                     .on_key_down(cx.listener(Self::prefix_key)),
             )
+    }
+}
+
+impl Shell {
+    /// Has the spinners' layer draw the ink of `shown`, the chats on
+    /// screen, each painted in its own scope, and forgets what hidden
+    /// chats last painted.
+    fn show_chat_ink(&mut self, shown: &[EntityId], cx: &mut Context<Self>) {
+        let mounted = (self.slots.values().filter_map(|slot| slot.chat.as_ref()))
+            .chain(self.loose_chat.as_ref())
+            .map(Entity::entity_id);
+        for hidden in mounted.filter(|id| !shown.contains(id)) {
+            forget_spin_scope(hidden, cx);
+        }
+        if let Some((sidebar, spinners)) = &self.sidebar {
+            let scopes = [sidebar.entity_id(), cx.entity_id()]
+                .into_iter()
+                .chain(shown.iter().copied())
+                .collect();
+            spinners.update(cx, |spinners, _| spinners.set_scopes(scopes));
+        }
     }
 }
 

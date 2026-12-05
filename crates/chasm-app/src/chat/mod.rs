@@ -36,7 +36,8 @@ use gpui::{
     prelude::*, px,
 };
 
-use crate::actions::Actions;
+use crate::actions::{Actions, ChatShown};
+use crate::icons::{forget_spin_scope, spin_scope};
 use crate::style;
 use crate::sync::{Lease, SyncHub};
 use markdown::MarkdownCache;
@@ -53,6 +54,12 @@ pub struct ChatView {
     mode: Mode,
     hub: Entity<SyncHub>,
     actions: Entity<Actions>,
+    /// What the chat last showed of its session's actions; other changes
+    /// to them leave it as it is.
+    actions_shown: ChatShown,
+    /// `Live` as the chat last showed it, without the draft, which reaches
+    /// the chat through [`Actions`].
+    live_shown: Option<LiveSnapshot>,
     /// The composer's text.
     editor: Entity<Editor>,
     /// Options picked on open questions, until answered.
@@ -103,7 +110,12 @@ impl ChatView {
     ) -> Self {
         let hub = SyncHub::global(cx);
         let actions = Actions::global(cx);
-        cx.observe(&actions, |this, _, cx| {
+        cx.observe(&actions, |this, actions, cx| {
+            let shown = actions.read(cx).chat_shown(this.session);
+            if shown == this.actions_shown {
+                return;
+            }
+            this.actions_shown = shown;
             // A read-only chat shows no editor; it catches up once shown.
             if this.mode != Mode::ReadOnly {
                 this.sync_editor(cx);
@@ -111,6 +123,10 @@ impl ChatView {
             cx.notify();
         })
         .detach();
+        // Its spinners, shimmers and carets turn in the shell's layer.
+        let scope = cx.entity_id();
+        cx.on_release(move |_, cx| forget_spin_scope(scope, cx))
+            .detach();
         // A chat closed while typed into saves its draft now.
         cx.on_release(|this, cx| {
             if this.mode == Mode::Active {
@@ -147,7 +163,9 @@ impl ChatView {
             session,
             mode,
             hub,
+            actions_shown: actions.read(cx).chat_shown(session),
             actions,
+            live_shown: None,
             editor,
             picks: HashMap::new(),
             tasks: tasks::TaskDock::default(),
@@ -216,13 +234,21 @@ impl ChatView {
     }
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(live) = self.live_snapshot(cx) {
+        let live = self.live_snapshot(cx).map(|mut live| {
             let session = self.session;
             self.actions
                 .update(cx, |a, cx| a.live_draft(session, &live.draft, cx));
+            live.draft = chasm_protocol::Draft {
+                rev: chasm_protocol::DraftRev(0),
+                text: String::new(),
+            };
+            *live
+        });
+        // The dock and composer follow the rest of `Live`.
+        if self.live_shown != live {
+            self.live_shown = live;
+            cx.notify();
         }
-        // The dock and composer follow `Live`.
-        cx.notify();
     }
 
     /// Drops the pending prompts `Live` and the transcript have taken over,
@@ -258,6 +284,8 @@ impl ChatView {
                 a.mark_seen(session, turn, cx);
             }
         });
+        // Shown as it now is, not drawn again for what this changed.
+        self.actions_shown = self.actions.read(cx).chat_shown(session);
     }
 
     pub fn session(&self) -> SessionId {
@@ -429,6 +457,8 @@ fn timeline(session: SessionId, scope: ScopeId) -> Topic {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        tests::RENDERS.with_borrow_mut(|r| *r.entry(cx.entity_id()).or_default() += 1);
         if self.dirty {
             self.dirty = false;
             self.sync(window, cx);
@@ -457,7 +487,8 @@ impl Render for ChatView {
             .bg(fade_background);
         // An inactive chat recedes (`.apv .conv`).
         let opacity = if self.mode == Mode::ReadOnly { 0.7 } else { 1. };
-        let pane = div().flex_1().min_h_0().flex().flex_col().child(
+        // It fills the place its host gives it as a cached view.
+        let pane = div().size_full().flex().flex_col().child(
             div()
                 .flex_1()
                 .min_h_0()
@@ -473,7 +504,7 @@ impl Render for ChatView {
                 )
                 .child(fade),
         );
-        match self.mode {
+        let pane = match self.mode {
             Mode::Active => pane
                 .children(self.dock(cx))
                 .child(self.composer(window, cx)),
@@ -495,18 +526,32 @@ impl Render for ChatView {
                     }
                 }))
                 .child(self.composer_preview(cx)),
-        }
+        };
+        // A cached chat keeps its ink while its host draws again without
+        // it, and its own drawing leaves its host's ink alone.
+        spin_scope(cx.entity_id(), pane)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::cell::RefCell;
     use std::time::Instant;
 
-    use gpui::{FocusHandle, TestAppContext, VisualTestContext};
+    use gpui::{EntityId, FocusHandle, StyleRefinement, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::actions::draft::SAVE_DELAY;
+
+    thread_local! {
+        /// How many times each chat rendered on this thread.
+        pub static RENDERS: RefCell<HashMap<EntityId, usize>> = RefCell::default();
+    }
+
+    /// How many times `chat` rendered.
+    pub fn renders(chat: &Entity<ChatView>) -> usize {
+        RENDERS.with_borrow(|r| r.get(&chat.entity_id()).copied().unwrap_or(0))
+    }
 
     /// Two chats side by side under a host holding focus, as a split
     /// would mount them.
@@ -645,5 +690,247 @@ mod tests {
         // Dropped entities are released once an update ends.
         cx.update(|_, _| {});
         assert!(due(cx).is_some_and(|d| d <= Instant::now()));
+    }
+
+    /// Three chats side by side as cached views under a host that isn't,
+    /// in its own spin scope, with the spinners' layer over them, as the
+    /// shell shows a split.
+    struct Split {
+        chats: Vec<Entity<ChatView>>,
+        layer: Entity<crate::icons::Spinners>,
+    }
+
+    impl Render for Split {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let chats = div()
+                .size_full()
+                .flex()
+                .children(self.chats.iter().map(|chat| {
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(chat.clone().cached(StyleRefinement::default().size_full()))
+                }));
+            div()
+                .size_full()
+                .relative()
+                .child(spin_scope(cx.entity_id(), chats))
+                .child(self.layer.clone())
+        }
+    }
+
+    fn mount_split(cx: &mut TestAppContext) -> (Vec<Entity<ChatView>>, &mut VisualTestContext) {
+        let (_, chats, cx) = mount_split_host(cx);
+        (chats, cx)
+    }
+
+    fn mount_split_host(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Split>, Vec<Entity<ChatView>>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            chasm_editor::init(cx);
+            composer::init(cx);
+            SyncHub::init_offline(cx);
+            Actions::init(cx);
+        });
+        let (split, cx) = cx.add_window_view(|window, cx| {
+            let chats: Vec<_> = (1..=3)
+                .map(|n| {
+                    let mode = if n == 1 { Mode::Active } else { Mode::ReadOnly };
+                    cx.new(|cx| ChatView::new(session(n), mode, window, cx))
+                })
+                .collect();
+            let scopes = std::iter::once(cx.entity_id())
+                .chain(chats.iter().map(Entity::entity_id))
+                .collect();
+            let layer = cx.new(|_| crate::icons::Spinners::new(scopes));
+            Split { chats, layer }
+        });
+        cx.run_until_parked();
+        let chats = split.read_with(cx, |split, _| split.chats.clone());
+        (split, chats, cx)
+    }
+
+    /// Each chat's renders so far.
+    fn all_renders(chats: &[Entity<ChatView>]) -> Vec<usize> {
+        chats.iter().map(renders).collect()
+    }
+
+    /// chasmd's events serving `Live` of each `session(n)`: its snapshot at
+    /// `seq` 0, a delta after.
+    fn serve_live(
+        cx: &mut VisualTestContext,
+        lives: Vec<(u8, chasm_protocol::LiveSnapshot)>,
+        seq: u64,
+    ) {
+        use chasm_client::{ConnState, Event};
+        use chasm_protocol::{DaemonPhase, Op, Row, ServerMsg, SubId, TopicSnapshot};
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let mut events = Vec::new();
+        if seq == 0 {
+            events.extend([
+                Event::State(ConnState::Connecting),
+                Event::State(ConnState::Negotiating),
+                Event::Welcome {
+                    instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                    build_id: "b".into(),
+                    build_seq: 1,
+                    projection_epoch: 1,
+                    phase: DaemonPhase::Ready {},
+                },
+                Event::State(ConnState::Synchronizing),
+            ]);
+        }
+        for (n, live) in lives {
+            let session = session(n);
+            let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Live { session }).unwrap());
+            let sub = SubId(100 + u32::from(n));
+            let msg = if seq == 0 {
+                events.push(Event::Resubscribed { handle, sub });
+                ServerMsg::Snapshot {
+                    sub,
+                    seq,
+                    body: TopicSnapshot::Live {
+                        live: Box::new(live),
+                    },
+                }
+            } else {
+                ServerMsg::Delta {
+                    sub,
+                    seq,
+                    ops: vec![Op::Upsert(Box::new(Row::Live(Box::new(live))))],
+                }
+            };
+            events.push(Event::Topic { handle, msg });
+        }
+        if seq == 0 {
+            events.push(Event::State(ConnState::Ready));
+        }
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+    }
+
+    fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
+        chasm_protocol::LiveSnapshot {
+            state: chasm_model::LiveState::default(),
+            draft: chasm_protocol::Draft {
+                rev: chasm_protocol::DraftRev(rev),
+                text: text.into(),
+            },
+            queued: Vec::new(),
+            outbox: Vec::new(),
+        }
+    }
+
+    #[gpui::test]
+    fn a_keystroke_draws_only_its_own_chat(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let before = all_renders(&chats);
+        assert!(
+            before.iter().all(|&n| n > 0),
+            "a chat never drew: {before:?}"
+        );
+
+        let editor = chats[0].read_with(cx, |chat, _| chat.editor.clone());
+        for (at, key) in "abc".char_indices() {
+            editor.update(cx, |editor, cx| {
+                editor.replace_range(at..at, &key.to_string(), cx)
+            });
+            cx.run_until_parked();
+        }
+        let after = all_renders(&chats);
+        assert!(after[0] >= before[0] + 3, "typing didn't draw its chat");
+        assert_eq!(after[1..], before[1..], "typing drew the other chats");
+    }
+
+    #[gpui::test]
+    fn a_saved_draft_draws_no_chat(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let editor = chats[0].read_with(cx, |chat, _| chat.editor.clone());
+        editor.update(cx, |editor, cx| editor.replace_range(0..0, "typed", cx));
+        cx.run_until_parked();
+        let before = all_renders(&chats);
+
+        // The save goes out once typing pauses, and chasmd's `Live` comes
+        // back with the saved draft.
+        cx.executor().advance_clock(SAVE_DELAY * 2);
+        cx.run_until_parked();
+        serve_live(cx, vec![(1, live(2, "typed"))], 1);
+        assert_eq!(all_renders(&chats), before, "a saved draft drew a chat");
+
+        // What a chat shows of its session's actions draws it alone.
+        cx.update(|_, cx| Actions::global(cx).update(cx, |a, cx| a.dismiss_notice(session(2), cx)));
+        cx.run_until_parked();
+        assert_eq!(all_renders(&chats), before, "a no-op drew a chat");
+        let state = chasm_model::LiveState {
+            last_turn_error: Some("failed".into()),
+            ..chasm_model::LiveState::default()
+        };
+        serve_live(
+            cx,
+            vec![(
+                2,
+                chasm_protocol::LiveSnapshot {
+                    state,
+                    ..live(1, "")
+                },
+            )],
+            1,
+        );
+        let after = all_renders(&chats);
+        assert!(
+            after[1] > before[1],
+            "a changed `Live` didn't draw its chat"
+        );
+        assert_eq!((after[0], after[2]), (before[0], before[2]));
+    }
+
+    #[gpui::test]
+    fn a_chat_kept_from_its_cache_keeps_its_ink(cx: &mut TestAppContext) {
+        let (split, chats, cx) = mount_split_host(cx);
+        // The second chat shows its dock, where a running turn shimmers.
+        chats[1].update(cx, |chat, cx| chat.set_mode(Mode::Suspended, cx));
+        let running = chasm_model::LiveState {
+            turn: chasm_model::TurnState::Running {
+                turn: chasm_model::TurnId {
+                    run: chasm_model::RunSeq(1),
+                    n: 1,
+                },
+                cause: chasm_model::TurnCause::Prompt {
+                    action: None,
+                    message: None,
+                },
+                since_ms: 0,
+            },
+            ..chasm_model::LiveState::default()
+        };
+        let working = chasm_protocol::LiveSnapshot {
+            state: running,
+            ..live(1, "")
+        };
+        serve_live(
+            cx,
+            vec![(1, live(1, "")), (2, working), (3, live(1, ""))],
+            0,
+        );
+        let scopes: Vec<EntityId> = std::iter::once(split.entity_id())
+            .chain(chats.iter().map(Entity::entity_id))
+            .collect();
+        let shimmers = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::icons::tests::shimmers(&scopes, cx))
+        };
+        assert_eq!(shimmers(cx), 1, "the working line doesn't shimmer");
+
+        // Typing in the first chat draws the host and that chat alone.
+        let drawn = renders(&chats[1]);
+        let editor = chats[0].read_with(cx, |chat, _| chat.editor.clone());
+        editor.update(cx, |editor, cx| editor.replace_range(0..0, "a", cx));
+        cx.run_until_parked();
+        assert_eq!(renders(&chats[1]), drawn, "typing drew the working chat");
+        assert_eq!(shimmers(cx), 1, "the working chat's shimmer was lost");
     }
 }

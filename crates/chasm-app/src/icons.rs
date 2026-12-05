@@ -505,6 +505,11 @@ impl Spinners {
     pub fn new(scopes: Vec<EntityId>) -> Self {
         Self { scopes }
     }
+
+    /// Draws these scopes' ink from the next frame on, in this order.
+    pub fn set_scopes(&mut self, scopes: Vec<EntityId>) {
+        self.scopes = scopes;
+    }
 }
 
 impl Render for Spinners {
@@ -945,6 +950,15 @@ pub(crate) mod tests {
 
     pub fn layer_paints() -> usize {
         LAYER_PAINTS.with(Cell::get)
+    }
+
+    /// The shimmers the layers draw for `scopes`, as of their last paint.
+    pub fn shimmers(scopes: &[EntityId], cx: &mut App) -> usize {
+        let clock = cx.default_global::<SpinClock>();
+        (scopes.iter().filter_map(|scope| clock.slots.get(scope)))
+            .flatten()
+            .filter(|slot| matches!(slot.ink, Ink::Shimmer(_)))
+            .count()
     }
 
     /// A cached view with a turning spinner, as the sidebar is, or with

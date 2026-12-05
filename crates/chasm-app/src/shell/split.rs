@@ -17,8 +17,9 @@ use chasm_protocol::{
 };
 use gpui::{
     AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, EmptyView,
-    Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
-    SpringAnimation, Stateful, StyleRefinement, Window, div, prelude::*, px, relative,
+    Entity, EntityId, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
+    SharedString, SpringAnimation, Stateful, StyleRefinement, Window, div, prelude::*, px,
+    relative,
 };
 
 use super::{Shell, placeholder, read_only};
@@ -195,6 +196,18 @@ impl Shell {
                 .visible()
                 .into_iter()
                 .filter_map(|(_, b)| Selection::from(&b).terminal())
+                .collect(),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// The chats on screen: in the selected tab's visible leaves, or shown
+    /// by itself.
+    pub(super) fn visible_chats(&self) -> Vec<EntityId> {
+        match (&self.loose, &self.tab) {
+            (Some(_), _) => self.loose_chat.iter().map(Entity::entity_id).collect(),
+            (None, Some(tab)) => (tab.visible().into_iter())
+                .filter_map(|(pane, _)| Some(self.slots.get(&pane)?.chat.as_ref()?.entity_id()))
                 .collect(),
             (None, None) => Vec::new(),
         }
@@ -739,12 +752,14 @@ impl Shell {
             .children((!can_act).then(read_only));
         let header = self.header(at.as_ref(), lead.into_any_element(), None, cx);
         let body = match chat {
+            // A cached view: typing in another chat, or output in another
+            // pane, doesn't draw this one again.
             Some(chat) => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(chat)
+                .child(chat.cached(StyleRefinement::default().size_full()))
                 .into_any_element(),
             None => div().flex_1().into_any_element(),
         };

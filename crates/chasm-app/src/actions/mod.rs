@@ -29,7 +29,7 @@ use prompts::Prompts;
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 /// What an action in flight is about.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Busy {
     Request(SessionId, RequestId),
     Interrupt(SessionId),
@@ -52,6 +52,20 @@ impl Busy {
             | Self::Seen(s) => *s,
         }
     }
+}
+
+/// What a chat shows of one session's actions: a change to [`Actions`]
+/// that leaves this as it was doesn't change the chat.
+#[derive(Debug, PartialEq)]
+pub struct ChatShown {
+    text: Option<String>,
+    sending: bool,
+    conflict: Option<Draft>,
+    error: Option<String>,
+    notice: Option<String>,
+    /// In order, without marking the session seen, which no chat shows.
+    busy: Vec<Busy>,
+    prompts: Vec<prompts::Pending>,
 }
 
 pub struct Actions {
@@ -134,6 +148,25 @@ impl Actions {
         self.drafts
             .entry(session)
             .or_insert_with(|| DraftMachine::new(session))
+    }
+
+    /// What a chat of `session` shows of the actions.
+    pub fn chat_shown(&self, session: SessionId) -> ChatShown {
+        let draft = self.drafts.get(&session);
+        let mut busy: Vec<Busy> = (self.busy.values())
+            .filter(|b| b.session() == session && !matches!(b, Busy::Seen(_)))
+            .cloned()
+            .collect();
+        busy.sort_unstable();
+        ChatShown {
+            text: draft.map(|d| d.text().to_owned()),
+            sending: draft.is_some_and(DraftMachine::sending),
+            conflict: draft.and_then(|d| d.conflict().cloned()),
+            error: draft.and_then(|d| d.error().map(str::to_owned)),
+            notice: self.notice(session).map(str::to_owned),
+            busy,
+            prompts: self.prompts.shown(session, None).cloned().collect(),
+        }
     }
 
     pub fn notice(&self, session: SessionId) -> Option<&str> {
