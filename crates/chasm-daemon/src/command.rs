@@ -327,12 +327,22 @@ struct Effects {
 
 /// Decides and commits `action`.
 fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult, Effects) {
+    let hash = hash(action);
+    // A replay or a refusal leaves the file system alone.
+    match receipt(&shared.db(), action_id, &hash) {
+        Ok(Some(result)) => return (result, Effects::default()),
+        Ok(None) => {}
+        Err(e) => return (internal(e), Effects::default()),
+    }
+    if !shared.state().global_blockers().is_empty() {
+        return (rejected(Rejection::NotReady {}), Effects::default());
+    }
     // Touches the file system, so outside the transaction and state lock.
     let allocated = match action {
         Action::NewSession { cwd, .. } => Some(allocate(shared, cwd)),
         _ => None,
     };
-    let (result, fx) = execute_with(shared, action_id, action, allocated.clone());
+    let (result, fx) = execute_with(shared, action_id, &hash, action, allocated.clone());
     // A session allocated and not recorded leaves no directory.
     if let Some(Ok((session, _))) = allocated {
         let recorded = matches!(
@@ -355,19 +365,11 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
 fn execute_with(
     shared: &Shared,
     action_id: ActionId,
+    hash: &[u8],
     action: &Action,
     allocated: Option<Result<(SessionId, String), Rejection>>,
 ) -> (ActResult, Effects) {
     let mut fx = Effects::default();
-    let hash = hash(action);
-    match receipt(&shared.db(), action_id, &hash) {
-        Ok(Some(result)) => return (result, fx),
-        Ok(None) => {}
-        Err(e) => return (internal(e), fx),
-    }
-    if !shared.state().global_blockers().is_empty() {
-        return (rejected(Rejection::NotReady {}), fx);
-    }
     // Asks git, so outside the transaction.
     let worktree = match action {
         Action::CreateShell { worktree } | Action::EnsurePopup { worktree } => {
@@ -400,7 +402,7 @@ fn execute_with(
         Ok(tx) => tx,
         Err(e) => return (internal(e), fx),
     };
-    match receipt(&tx, action_id, &hash) {
+    match receipt(&tx, action_id, hash) {
         Ok(Some(result)) => return (result, Effects::default()),
         Ok(None) => {}
         Err(e) => return (internal(e), fx),
@@ -442,7 +444,7 @@ fn execute_with(
         // Nothing of it is committed.
         return (result, Effects::default());
     }
-    if let Err(e) = store_receipt(&tx, action_id, &hash, &result) {
+    if let Err(e) = store_receipt(&tx, action_id, hash, &result) {
         return (internal(e), Effects::default());
     }
     // Committed with the state lock held, so a run checked writable is
