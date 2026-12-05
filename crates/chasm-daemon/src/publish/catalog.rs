@@ -96,22 +96,29 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
             if unless_listed && listed_already(&listed, &path) {
                 continue;
             }
-            let loaded = register(&db, &tools, &path).map(|(row, worktrees, catalog)| {
-                let paths = catalog.worktrees.iter().filter(|w| !w.bare);
-                let paths = paths.map(|w| w.path.clone()).collect();
-                listed.insert(catalog.project.git_dir.clone(), paths);
-                let _ = diffs.send((row.id.clone(), catalog));
-                (row, worktrees)
-            });
-            if let Ok((row, worktrees)) = &loaded {
-                let msg = GlobalMsg::Project {
-                    row: row.clone(),
-                    worktrees: worktrees.clone(),
-                };
-                if global.send(msg).is_err() {
-                    return;
+            let loaded = match register(&db, &tools, &path) {
+                Ok((row, worktrees, catalog)) => {
+                    // A prunable worktree's directory is gone, or another
+                    // repository's now.
+                    let paths = catalog
+                        .worktrees
+                        .iter()
+                        .filter(|w| !w.bare && w.prunable.is_none());
+                    let paths = paths.map(|w| w.path.clone()).collect();
+                    listed.insert(catalog.project.git_dir.clone(), paths);
+                    let msg = GlobalMsg::Project {
+                        row: row.clone(),
+                        worktrees: worktrees.clone(),
+                    };
+                    if global.send(msg).is_err() {
+                        return;
+                    }
+                    // After the rows, so their stats find them.
+                    let _ = diffs.send((row.id.clone(), catalog));
+                    Ok((row, worktrees))
                 }
-            }
+                Err(e) => Err(e),
+            };
             if let Some(done) = done {
                 let _ = done.send(loaded);
             }
@@ -121,7 +128,7 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
 }
 
 /// Whether the deepest of the `listed` worktrees that holds `path` holds
-/// it with no repository nested between them.
+/// it with no repository nested between them, and is still a checkout.
 fn listed_already(listed: &HashMap<PathBuf, Vec<PathBuf>>, path: &Path) -> bool {
     let Ok(path) = std::fs::canonicalize(path) else {
         return false;
@@ -134,9 +141,11 @@ fn listed_already(listed: &HashMap<PathBuf, Vec<PathBuf>>, path: &Path) -> bool 
     else {
         return false;
     };
-    path.ancestors()
-        .take_while(|dir| dir != worktree)
-        .all(|dir| dir.join(".git").symlink_metadata().is_err())
+    worktree.join(".git").symlink_metadata().is_ok()
+        && path
+            .ancestors()
+            .take_while(|dir| dir != worktree)
+            .all(|dir| dir.join(".git").symlink_metadata().is_err())
 }
 
 /// Starts the diff thread, which reads the diff stats of each loaded
@@ -243,4 +252,30 @@ fn register(
         })
         .collect();
     Ok((row, worktrees, catalog))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_listed_worktree_holds_only_paths_with_no_repository_between() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let worktree = base.join("wt");
+        let nested = worktree.join("sub").join("nested");
+        fs::create_dir_all(nested.join("deeper")).unwrap();
+        let listed = HashMap::from([(base.join("git"), vec![worktree.clone()])]);
+        // Its checkout is gone: nothing is listed there any more.
+        assert!(!listed_already(&listed, &worktree.join("sub")));
+        fs::write(worktree.join(".git"), "gitdir: elsewhere\n").unwrap();
+        assert!(listed_already(&listed, &worktree));
+        assert!(listed_already(&listed, &worktree.join("sub")));
+        fs::create_dir(nested.join(".git")).unwrap();
+        assert!(!listed_already(&listed, &nested));
+        assert!(!listed_already(&listed, &nested.join("deeper")));
+        assert!(!listed_already(&listed, &base));
+    }
 }

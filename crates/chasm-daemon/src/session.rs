@@ -981,6 +981,10 @@ impl Actor {
             while let Some((_, ms)) = io.idx.pop_front() {
                 io.last_ms = ms;
             }
+            // The ended run's logs aren't followed; a later attribution
+            // reopens in.log.
+            io.idx_log = Follower::default();
+            io.in_log = Follower::default();
             io.last_ms
         };
         // When the end was recorded, which a failed or lost run's output

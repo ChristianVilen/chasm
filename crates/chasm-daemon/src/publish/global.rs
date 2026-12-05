@@ -511,7 +511,10 @@ impl Actor {
                 for row in rows {
                     let root = row.root.clone();
                     self.index.projects.insert(row.id.clone(), row);
-                    self.catalog(&root);
+                    // A registered project is read whatever else is listed.
+                    if self.cataloged.insert(root.clone()) {
+                        let _ = self.setup.catalog.send(super::catalog::Load::path(root));
+                    }
                 }
             }
             Err(e) => eprintln!("chasmd: cannot list projects: {e}"),

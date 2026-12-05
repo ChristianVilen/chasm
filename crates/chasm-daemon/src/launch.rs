@@ -421,8 +421,11 @@ pub(crate) fn launch_run(
         .map_err(|e| format!("cannot write {INTENT}: {e}"))?;
     let recorded = (|| {
         let mut db = shared.db();
-        gate()?;
-        commit_run(&mut db, session, &run, record)?;
+        // Under the write lock, which shutdown may take meanwhile.
+        commit_run(&mut db, session, &run, |tx| {
+            gate()?;
+            record(tx)
+        })?;
         shared.set_run(recovery::status(session, &run, RunState::Starting));
         Ok(())
     })();

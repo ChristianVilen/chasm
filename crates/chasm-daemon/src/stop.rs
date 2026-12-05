@@ -109,8 +109,6 @@ pub fn request(tx: &Connection, session: &str, run: &str, now: i64) -> Result<Re
     Ok(Requested::Accepted)
 }
 
-/// After the stop of run `run` of `session` is committed: its facts and
-/// row follow, and the worker acts on it.
 /// [`request`] in a transaction of its own, committed.
 pub fn commit_request(
     db: &mut Connection,
@@ -128,6 +126,8 @@ pub fn commit_request(
     Ok(requested)
 }
 
+/// After the stop of run `run` of `session` is committed: its facts and
+/// row follow, and the worker acts on it.
 pub fn requested(shared: &Shared, session: &str, run: &str) {
     shared.engine().control_changed(session);
     publish(shared, session);

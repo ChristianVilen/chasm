@@ -175,20 +175,65 @@ impl Follower {
                 "log is {file_len} bytes, read up to {from}"
             )));
         }
+        let file = &*file;
+        let zeros_from = |pos: u64| {
+            zeros(&mut At {
+                file,
+                pos,
+                end: file_len,
+            })
+        };
+        // An appended tail is read into the kept buffer whole; a longer
+        // one, such as a whole run's, through a buffer of its own.
+        if file_len - from > CHUNK as u64 {
+            let at = At {
+                file,
+                pos: from,
+                end: file_len,
+            };
+            let mut reader = BufReader::with_capacity(CHUNK, at);
+            let (valid_len, _) = frames(&mut reader, from, file_len, zeros_from, &mut visit)?;
+            return Ok(LogEnd {
+                valid_len,
+                file_len,
+            });
+        }
         let buf = &mut self.buf;
         buf.clear();
         buf.resize((file_len - from) as usize, 0);
-        file.read_exact_at(buf, from)?;
-        let zeros_from = |pos: u64| Ok(buf[(pos - from) as usize..].iter().all(|&b| b == 0));
+        let mut at = At {
+            file,
+            pos: from,
+            end: file_len,
+        };
+        // A writer rolling back a failed write shortens the log meanwhile:
+        // what's left of it ends the read.
+        let read = io::copy(&mut at, &mut &mut buf[..])? as usize;
+        buf.truncate(read);
         let (valid_len, _) = frames(&mut &buf[..], from, file_len, zeros_from, &mut visit)?;
-        // A long read, such as a whole run's, isn't kept for the next.
-        if buf.capacity() > CHUNK {
-            *buf = Vec::new();
-        }
         Ok(LogEnd {
             valid_len,
-            file_len,
+            file_len: from + read as u64,
         })
+    }
+}
+
+/// The bytes of `file` from `pos` up to `end`, read at their offsets.
+struct At<'f> {
+    file: &'f File,
+    pos: u64,
+    end: u64,
+}
+
+impl Read for At<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let n = (self.end.saturating_sub(self.pos)).min(out.len() as u64) as usize;
+        if n == 0 {
+            return Ok(0);
+        }
+        let read = self.file.read_at(&mut out[..n], self.pos)?;
+        self.pos += read as u64;
+        Ok(read)
     }
 }
 
@@ -401,6 +446,37 @@ mod tests {
                 .visit_from(|| unreachable!(), end.file_len + 1, |_: InRecord| {})
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_follower_reads_a_tail_longer_than_its_buffer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(IN_LOG);
+        let many: Vec<InRecord> = (0..2000)
+            .map(|i| InRecord::Accepted {
+                req_id: i,
+                epoch: 1,
+                out_offset: i as u64,
+                obs_seq: i as u64,
+                wall_ms: 0,
+                payload: vec![b'x'; 100],
+            })
+            .collect();
+        let bytes: Vec<u8> = many.iter().flat_map(|r| encode_msg(r).unwrap()).collect();
+        assert!(bytes.len() > 2 * CHUNK);
+        fs::write(&path, &bytes[..bytes.len() - 7]).unwrap();
+        let mut follower = Follower::default();
+        let mut got = Vec::new();
+        let end = follower
+            .visit_from(|| path.clone(), 0, |r: InRecord| got.push(r))
+            .unwrap();
+        assert_eq!(got, many[..many.len() - 1]);
+        assert_eq!(end.file_len, bytes.len() as u64 - 7);
+        fs::write(&path, &bytes).unwrap();
+        follower
+            .visit_from(|| unreachable!(), end.valid_len, |r| got.push(r))
+            .unwrap();
+        assert_eq!(got, many);
     }
 
     #[test]

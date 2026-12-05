@@ -49,21 +49,24 @@ impl Catalog {
         let next = AtomicUsize::new(0);
         let stats: Vec<_> = self.worktrees.iter().map(|_| OnceLock::new()).collect();
         let workers = self.worktrees.len().min(DIFF_WORKERS);
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(worktree) = self.worktrees.get(i) else {
-                            return;
-                        };
-                        let stat = Instant::now().checked_add(timeout).and_then(|deadline| {
-                            diff_stat(tools, worktree, main.filter(|_| i > 0), deadline).ok()
-                        });
-                        let _ = stats[i].set(stat);
-                    }
+        let work = || {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(worktree) = self.worktrees.get(i) else {
+                    return;
+                };
+                let stat = Instant::now().checked_add(timeout).and_then(|deadline| {
+                    diff_stat(tools, worktree, main.filter(|_| i > 0), deadline).ok()
                 });
+                let _ = stats[i].set(stat);
             }
+        };
+        // This thread is one of the workers.
+        std::thread::scope(|scope| {
+            for _ in 1..workers {
+                scope.spawn(work);
+            }
+            work();
         });
         stats
             .into_iter()
