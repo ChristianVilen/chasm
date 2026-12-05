@@ -1,0 +1,729 @@
+//! The app's reading of the `Workspace` topic, without GPUI: which
+//! worktree, tab and pane are selected, what a tab is called, and the
+//! layout actions on their way to chasmd.
+//!
+//! chasmd owns the selection. The app never keeps its own copy: what it
+//! shows follows the topic, so an edit from `chasm ctl layout` shows up as
+//! one from the app does.
+
+use std::collections::{HashMap, VecDeque};
+
+use chasm_client::WorkspaceView;
+use chasm_model::{ActionId, PaneId, SessionId, TerminalId, WindowId};
+use chasm_protocol::layout::{
+    Binding, LayoutAction, LayoutRev, LayoutTarget, Window, WorktreeLayout,
+};
+use chasm_protocol::{ActResult, Action, Created, Rejection, WorktreeRef};
+
+use crate::sidebar::Mark;
+use crate::sidebar::model::SidebarModel;
+
+/// What a pane, or the main area, shows: an agent's conversation or a
+/// terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Selection {
+    Agent(SessionId),
+    Terminal(TerminalId),
+}
+
+impl Selection {
+    pub fn agent(self) -> Option<SessionId> {
+        match self {
+            Self::Agent(id) => Some(id),
+            Self::Terminal(_) => None,
+        }
+    }
+
+    pub fn terminal(self) -> Option<TerminalId> {
+        match self {
+            Self::Terminal(id) => Some(id),
+            Self::Agent(_) => None,
+        }
+    }
+
+    pub fn binding(self) -> Binding {
+        match self {
+            Self::Agent(session) => Binding::Agent { session },
+            Self::Terminal(terminal) => Binding::Terminal { terminal },
+        }
+    }
+}
+
+impl From<&Binding> for Selection {
+    fn from(binding: &Binding) -> Self {
+        match binding {
+            Binding::Agent { session } => Self::Agent(*session),
+            Binding::Terminal { terminal } => Self::Terminal(*terminal),
+        }
+    }
+}
+
+/// A pane of a worktree's tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub worktree: WorktreeRef,
+    pub window: WindowId,
+    pub pane: PaneId,
+    pub shows: Selection,
+}
+
+/// The channel's selected worktree, if chasmd has one.
+pub fn selected_worktree(view: &WorkspaceView) -> Option<&WorktreeRef> {
+    view.selection.as_ref()?.worktree.as_ref()
+}
+
+/// The selected worktree's active tab's selected pane.
+pub fn selected_place(view: &WorkspaceView) -> Option<Place> {
+    let worktree = selected_worktree(view)?;
+    let layout = view.layouts.get(worktree)?;
+    let window = layout.window(layout.active?)?;
+    Some(Place {
+        worktree: worktree.clone(),
+        window: window.id,
+        pane: window.selected,
+        shows: window.root.binding(window.selected)?.into(),
+    })
+}
+
+/// The pane showing `selection`, in whichever worktree.
+pub fn find(view: &WorkspaceView, selection: Selection) -> Option<Place> {
+    let binding = selection.binding();
+    view.layouts.values().find_map(|layout| {
+        let (window, pane) = layout.find(&binding)?;
+        Some(Place {
+            worktree: layout.worktree.clone(),
+            window,
+            pane,
+            shows: selection,
+        })
+    })
+}
+
+/// A tab as the strip shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tab {
+    pub id: WindowId,
+    /// Its place in the strip, from 1.
+    pub number: usize,
+    pub name: String,
+    /// The user's name for it, if any.
+    pub renamed: bool,
+    pub active: bool,
+    /// An agent in it needs the user.
+    pub needs_you: bool,
+    /// What the agent that most needs the user is doing, if it has agents.
+    pub agent: Option<chasm_protocol::SessionStatus>,
+    /// A shell in it ran or rang while out of view.
+    pub mark: Mark,
+    pub panes: Vec<PaneId>,
+}
+
+/// The worktree's tabs, in order. `mark` tells a terminal's out-of-view
+/// mark.
+pub fn tabs(
+    layout: &WorktreeLayout,
+    model: &SidebarModel,
+    mark: impl Fn(TerminalId) -> Mark,
+) -> Vec<Tab> {
+    layout
+        .windows
+        .iter()
+        .enumerate()
+        .map(|(i, window)| {
+            let leaves = window.root.leaves();
+            let agents: Vec<_> = leaves
+                .iter()
+                .filter_map(|(_, b)| Selection::from(*b).agent())
+                .filter_map(|id| model.agent(id))
+                .collect();
+            let urgency = |a: &&crate::sidebar::model::AgentRow| -> u8 {
+                use chasm_protocol::SessionStatus::*;
+                match (&a.status, a.needs_you) {
+                    (_, true) | (Blocked {}, _) => 0,
+                    (Failed { .. }, _) => 1,
+                    (Working {}, _) => 2,
+                    _ => 3,
+                }
+            };
+            let lead = agents.iter().copied().min_by_key(urgency);
+            let mark = leaves
+                .iter()
+                .filter_map(|(_, b)| Selection::from(*b).terminal())
+                .map(&mark)
+                .max_by_key(|m| match m {
+                    Mark::None => 0,
+                    Mark::Activity => 1,
+                    Mark::Bell => 2,
+                })
+                .unwrap_or_default();
+            Tab {
+                id: window.id,
+                number: i + 1,
+                name: tab_name(window, model),
+                renamed: window.name.is_some(),
+                active: layout.active == Some(window.id),
+                needs_you: agents
+                    .iter()
+                    .any(|a| a.needs_you || a.status == chasm_protocol::SessionStatus::Blocked {}),
+                agent: lead.map(|a| a.status.clone()),
+                mark,
+                panes: leaves.iter().map(|(p, _)| *p).collect(),
+            }
+        })
+        .collect()
+}
+
+/// A tab's name: the user's, else its first agent's title, else what its
+/// selected terminal runs.
+pub fn tab_name(window: &Window, model: &SidebarModel) -> String {
+    if let Some(name) = &window.name {
+        return name.clone();
+    }
+    let leaves = window.root.leaves();
+    if let Some(session) = leaves.iter().find_map(|(_, b)| Selection::from(*b).agent()) {
+        return model.agent(session).map_or_else(
+            || format!("Claude {}", crate::sidebar::model::short_id(session)),
+            |a| a.title.clone(),
+        );
+    }
+    let terminal = window
+        .root
+        .binding(window.selected)
+        .and_then(|b| Selection::from(b).terminal())
+        .or_else(|| {
+            leaves
+                .iter()
+                .find_map(|(_, b)| Selection::from(*b).terminal())
+        });
+    terminal
+        .and_then(|id| model.shell(id))
+        .map_or("shell", |s| s.name())
+        .to_owned()
+}
+
+/// The record an action is checked against.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Record {
+    Selection,
+    Worktree(WorktreeRef),
+}
+
+fn record(action: &LayoutAction) -> Record {
+    match action {
+        LayoutAction::SelectWorktree { .. } => Record::Selection,
+        LayoutAction::Place { target, .. }
+        | LayoutAction::OpenAgent { target, .. }
+        | LayoutAction::ClosePane { target, .. }
+        | LayoutAction::CloseTab { target, .. }
+        | LayoutAction::RenameTab { target, .. }
+        | LayoutAction::SelectTab { target, .. }
+        | LayoutAction::SelectPane { target, .. }
+        | LayoutAction::SetZoom { target, .. }
+        | LayoutAction::SetRatio { target, .. }
+        | LayoutAction::MoveTab { target, .. } => Record::Worktree(target.worktree.clone()),
+    }
+}
+
+fn set_base(action: &mut LayoutAction, rev: Option<LayoutRev>) {
+    match action {
+        LayoutAction::SelectWorktree { base_rev, .. } => *base_rev = rev,
+        LayoutAction::Place { target, .. }
+        | LayoutAction::OpenAgent { target, .. }
+        | LayoutAction::ClosePane { target, .. }
+        | LayoutAction::CloseTab { target, .. }
+        | LayoutAction::RenameTab { target, .. }
+        | LayoutAction::SelectTab { target, .. }
+        | LayoutAction::SelectPane { target, .. }
+        | LayoutAction::SetZoom { target, .. }
+        | LayoutAction::SetRatio { target, .. }
+        | LayoutAction::MoveTab { target, .. } => target.base_rev = rev,
+    }
+}
+
+/// Whether the action only moves the selection, so a newer one of the
+/// same record replaces it.
+fn selects(action: &LayoutAction) -> bool {
+    matches!(
+        action,
+        LayoutAction::SelectWorktree { .. }
+            | LayoutAction::SelectTab { .. }
+            | LayoutAction::SelectPane { .. }
+    )
+}
+
+/// A layout target for `worktree`, its revision filled in when it is sent.
+pub fn target(worktree: &WorktreeRef) -> LayoutTarget {
+    LayoutTarget {
+        worktree: worktree.clone(),
+        base_rev: None,
+    }
+}
+
+struct Queued {
+    action: LayoutAction,
+    /// It was rejected once for a revision that moved on.
+    retried: bool,
+    /// The panes its tab had when the user asked: it goes only while the
+    /// tab still has just these.
+    panes: Option<Vec<PaneId>>,
+}
+
+impl Queued {
+    fn new(action: LayoutAction, panes: Option<Vec<PaneId>>) -> Self {
+        Self {
+            action,
+            retried: false,
+            panes,
+        }
+    }
+
+    /// Whether its tab changed since the user asked.
+    fn outdated(&self, view: &WorkspaceView) -> bool {
+        let (Some(panes), LayoutAction::CloseTab { target, window }) = (&self.panes, &self.action)
+        else {
+            return false;
+        };
+        let now = view
+            .layouts
+            .get(&target.worktree)
+            .and_then(|l| l.window(*window))
+            .map(|w| {
+                w.root
+                    .leaves()
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect::<Vec<_>>()
+            });
+        now.as_ref() != Some(panes)
+    }
+}
+
+/// Layout actions on their way to chasmd, one at a time per record.
+///
+/// Each names the revision of its record as the app last saw it, filled
+/// in when it is sent, not when it is asked for. chasmd publishes an
+/// edit's record before its result, so once a result is in the next
+/// action of the record names the revision that edit made. A newer
+/// selection of a record replaces a waiting one of the same kind, and a
+/// selection that conflicts with a newer one waiting isn't sent again.
+#[derive(Default)]
+pub struct LayoutOps {
+    queued: HashMap<Record, VecDeque<Queued>>,
+    sent: HashMap<ActionId, (Record, Queued)>,
+    /// Closes dropped since last asked, their tab changed.
+    outdated: usize,
+}
+
+/// What became of a layout action.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Done(Option<Created>),
+    /// Rejected: worth telling the user, unless it only moved a
+    /// selection.
+    Rejected {
+        reason: Rejection,
+        selection: bool,
+    },
+}
+
+impl LayoutOps {
+    pub fn push(&mut self, action: LayoutAction) {
+        self.enqueue(Queued::new(action, None));
+    }
+
+    /// Asks to close a tab that has `panes`; it is dropped if the tab
+    /// has others by the time it goes.
+    pub fn push_close(&mut self, target: LayoutTarget, window: WindowId, panes: Vec<PaneId>) {
+        self.enqueue(Queued::new(
+            LayoutAction::CloseTab { target, window },
+            Some(panes),
+        ));
+    }
+
+    fn enqueue(&mut self, queued: Queued) {
+        let queue = self.queued.entry(record(&queued.action)).or_default();
+        let same = |q: &Queued| {
+            std::mem::discriminant(&q.action) == std::mem::discriminant(&queued.action)
+        };
+        if selects(&queued.action) && queue.back().is_some_and(same) {
+            queue.pop_back();
+        }
+        queue.push_back(queued);
+    }
+
+    /// How many closes were dropped since last asked, their tab having
+    /// changed.
+    pub fn take_outdated(&mut self) -> usize {
+        std::mem::take(&mut self.outdated)
+    }
+
+    /// Takes the actions to send now, with their IDs: each record's next
+    /// one, if none of the record's is on its way. Worktree edits go
+    /// before the worktree selection, so a worktree shows once it has
+    /// what was asked of it.
+    pub fn ready(&mut self, view: &WorkspaceView) -> Vec<(ActionId, Action)> {
+        let mut out = Vec::new();
+        let mut records: Vec<_> = self.queued.keys().cloned().collect();
+        records.sort_by_key(|r| matches!(r, Record::Selection));
+        for record in records {
+            if self.sent.values().any(|(r, _)| *r == record) {
+                continue;
+            }
+            let queue = self.queued.get_mut(&record).expect("a queued record");
+            let next = loop {
+                match queue.pop_front() {
+                    Some(q) if q.outdated(view) => self.outdated += 1,
+                    next => break next,
+                }
+            };
+            let Some(mut next) = next else {
+                continue;
+            };
+            let rev = match &record {
+                Record::Selection => view.selection.as_ref().map(|s| s.rev),
+                Record::Worktree(w) => view.layouts.get(w).map(|l| l.rev),
+            };
+            set_base(&mut next.action, rev);
+            let id = chasm_client::new_action_id();
+            out.push((id, Action::Layout(next.action.clone())));
+            self.sent.insert(id, (record, next));
+        }
+        self.queued.retain(|_, q| !q.is_empty());
+        out
+    }
+
+    /// Takes an action's result. `None` if it isn't one of these, or it
+    /// goes again: once, if its record moved on before it arrived.
+    pub fn acked(&mut self, id: ActionId, result: &ActResult) -> Option<Outcome> {
+        let (record, sent) = self.sent.remove(&id)?;
+        match result {
+            ActResult::Done { created, .. } => Some(Outcome::Done(created.clone())),
+            ActResult::Rejected {
+                reason: Rejection::LayoutConflict { .. },
+            } if !sent.retried && !self.superseded(&record, &sent) => {
+                self.queued.entry(record).or_default().push_front(Queued {
+                    retried: true,
+                    ..sent
+                });
+                None
+            }
+            ActResult::Rejected { reason } => Some(Outcome::Rejected {
+                reason: reason.clone(),
+                selection: selects(&sent.action),
+            }),
+        }
+    }
+
+    /// Whether a newer selection of the same kind waits behind `sent`.
+    fn superseded(&self, record: &Record, sent: &Queued) -> bool {
+        let kind = std::mem::discriminant(&sent.action);
+        selects(&sent.action)
+            && self
+                .queued
+                .get(record)
+                .is_some_and(|q| q.iter().any(|q| std::mem::discriminant(&q.action) == kind))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::ProjectId;
+    use chasm_protocol::layout::{Node, WorkspaceSelection};
+
+    use super::*;
+
+    fn wt(path: &str) -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: path.into(),
+        }
+    }
+
+    fn id<T: std::str::FromStr>(n: u8) -> T
+    where
+        T::Err: std::fmt::Debug,
+    {
+        format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
+    }
+
+    fn session(n: u8) -> SessionId {
+        id(n)
+    }
+
+    fn layout(
+        path: &str,
+        rev: u64,
+        windows: &[(u8, &[(u8, Binding)])],
+        active: u8,
+    ) -> WorktreeLayout {
+        let mut layout = WorktreeLayout::new(wt(path), LayoutRev(rev));
+        for (w, leaves) in windows {
+            let (first, rest) = leaves.split_first().unwrap();
+            let root = rest.iter().fold(
+                Node::leaf(id::<_>(first.0), first.1.clone()),
+                |node, (p, b)| Node::Split {
+                    divider: id::<_>(100 + p),
+                    axis: chasm_protocol::layout::Axis::LeftRight,
+                    ratio: chasm_protocol::layout::Ratio::HALF,
+                    first: Box::new(node),
+                    second: Box::new(Node::leaf(id::<_>(*p), b.clone())),
+                },
+            );
+            layout.windows.push(Window {
+                id: id::<_>(*w),
+                name: None,
+                root,
+                selected: id::<_>(first.0),
+                zoomed: false,
+            });
+        }
+        layout.active = Some(id::<_>(active));
+        layout
+    }
+
+    fn view(layouts: Vec<WorktreeLayout>, selected: Option<&str>) -> WorkspaceView {
+        WorkspaceView {
+            ui_state: None,
+            layouts: layouts
+                .into_iter()
+                .map(|l| (l.worktree.clone(), l))
+                .collect(),
+            selection: Some(WorkspaceSelection {
+                rev: LayoutRev(3),
+                worktree: selected.map(wt),
+            }),
+        }
+    }
+
+    fn agent(n: u8) -> Binding {
+        Binding::Agent {
+            session: session(n),
+        }
+    }
+
+    #[test]
+    fn follows_the_selection_down_to_a_pane() {
+        let a = layout(
+            "/a",
+            1,
+            &[(1, &[(1, agent(1))]), (2, &[(2, agent(2)), (3, agent(3))])],
+            2,
+        );
+        let b = layout("/b", 4, &[(4, &[(4, agent(4))])], 4);
+        let v = view(vec![a, b], Some("/a"));
+        let place = selected_place(&v).unwrap();
+        assert_eq!(place.worktree, wt("/a"));
+        assert_eq!(place.window, id::<_>(2));
+        assert_eq!(place.pane, id::<_>(2));
+        assert_eq!(place.shows, Selection::Agent(session(2)));
+
+        let found = find(&v, Selection::Agent(session(4))).unwrap();
+        assert_eq!((found.worktree, found.pane), (wt("/b"), id::<_>(4)));
+        assert_eq!(find(&v, Selection::Agent(session(9))), None);
+
+        // A selected worktree without a layout, or no selection.
+        assert_eq!(selected_place(&view(vec![], Some("/a"))), None);
+        assert_eq!(
+            selected_worktree(&view(vec![], Some("/a"))),
+            Some(&wt("/a"))
+        );
+        assert_eq!(selected_place(&view(vec![], None)), None);
+    }
+
+    #[test]
+    fn names_tabs_by_rename_then_first_agent() {
+        let mut a = layout("/a", 1, &[(1, &[(1, agent(1))])], 1);
+        let model = SidebarModel::default();
+        // The Index hasn't named it yet.
+        assert_eq!(
+            tab_name(&a.windows[0], &model),
+            format!("Claude {}", crate::sidebar::model::short_id(session(1)))
+        );
+        a.windows[0].name = Some("mine".into());
+        let tabs = tabs(&a, &model, |_| Mark::None);
+        assert_eq!(tabs[0].name, "mine");
+        assert!(tabs[0].renamed && tabs[0].active);
+        assert_eq!(tabs[0].number, 1);
+        let shell = Binding::Terminal {
+            terminal: id::<_>(50),
+        };
+        let t = layout("/a", 1, &[(1, &[(1, shell)])], 1);
+        assert_eq!(tab_name(&t.windows[0], &model), "shell");
+        let tabs = super::tabs(&t, &model, |_| Mark::Bell);
+        assert_eq!(tabs[0].mark, Mark::Bell);
+        assert_eq!(tabs[0].agent, None);
+    }
+
+    fn select_tab(path: &str, w: u8) -> LayoutAction {
+        LayoutAction::SelectTab {
+            target: target(&wt(path)),
+            window: id::<_>(w),
+        }
+    }
+
+    #[test]
+    fn sends_one_action_per_record_with_its_latest_revision() {
+        let mut ops = LayoutOps::default();
+        let a = layout("/a", 7, &[(1, &[(1, agent(1))])], 1);
+        let mut v = view(vec![a], Some("/a"));
+        ops.push(select_tab("/a", 1));
+        ops.push(LayoutAction::SelectWorktree {
+            worktree: wt("/a"),
+            base_rev: None,
+        });
+        let sent = ops.ready(&v);
+        assert_eq!(sent.len(), 2);
+        let tab = sent
+            .iter()
+            .find(|(_, a)| matches!(a, Action::Layout(LayoutAction::SelectTab { .. })))
+            .unwrap();
+        let Action::Layout(LayoutAction::SelectTab { target, .. }) = &tab.1 else {
+            unreachable!()
+        };
+        assert_eq!(target.base_rev, Some(LayoutRev(7)));
+        let selection = sent
+            .iter()
+            .find(|(_, a)| matches!(a, Action::Layout(LayoutAction::SelectWorktree { .. })))
+            .unwrap();
+        let Action::Layout(LayoutAction::SelectWorktree { base_rev, .. }) = &selection.1 else {
+            unreachable!()
+        };
+        assert_eq!(*base_rev, Some(LayoutRev(3)));
+
+        // Two more selections of /a wait for the first; the newer wins.
+        ops.push(select_tab("/a", 2));
+        ops.push(select_tab("/a", 3));
+        assert!(ops.ready(&v).is_empty());
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        assert_eq!(ops.acked(tab.0, &done), Some(Outcome::Done(None)));
+        v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(8);
+        let next = ops.ready(&v);
+        assert_eq!(next.len(), 1);
+        let Action::Layout(LayoutAction::SelectTab { target, window }) = &next[0].1 else {
+            panic!("{next:?}")
+        };
+        assert_eq!((target.base_rev, *window), (Some(LayoutRev(8)), id::<_>(3)));
+
+        // A conflict sends it again once, with the newer revision.
+        let conflict = ActResult::Rejected {
+            reason: Rejection::LayoutConflict {
+                current: Some(LayoutRev(9)),
+            },
+        };
+        assert_eq!(ops.acked(next[0].0, &conflict), None);
+        v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(9);
+        let again = ops.ready(&v);
+        let Action::Layout(LayoutAction::SelectTab { target, .. }) = &again[0].1 else {
+            panic!()
+        };
+        assert_eq!(target.base_rev, Some(LayoutRev(9)));
+        assert_eq!(
+            ops.acked(again[0].0, &conflict),
+            Some(Outcome::Rejected {
+                reason: Rejection::LayoutConflict {
+                    current: Some(LayoutRev(9))
+                },
+                selection: true
+            })
+        );
+        // Not one of these.
+        assert_eq!(ops.acked(chasm_client::new_action_id(), &done), None);
+    }
+
+    #[test]
+    fn edits_a_worktree_before_selecting_it() {
+        let mut ops = LayoutOps::default();
+        let v = view(vec![layout("/a", 1, &[(1, &[(1, agent(1))])], 1)], None);
+        for _ in 0..8 {
+            ops.push(LayoutAction::SelectWorktree {
+                worktree: wt("/a"),
+                base_rev: None,
+            });
+            ops.push(select_tab("/a", 1));
+            let sent = ops.ready(&v);
+            assert!(matches!(
+                sent[1].1,
+                Action::Layout(LayoutAction::SelectWorktree { .. })
+            ));
+            let done = ActResult::Done {
+                created: None,
+                draft_rev: None,
+            };
+            for (id, _) in sent {
+                ops.acked(id, &done);
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_a_pane_selection_behind_a_tab_selection() {
+        let mut ops = LayoutOps::default();
+        let v = view(vec![layout("/a", 1, &[(1, &[(1, agent(1))])], 1)], None);
+        ops.push(select_tab("/a", 1));
+        let first = ops.ready(&v);
+        ops.push(LayoutAction::SelectPane {
+            target: target(&wt("/a")),
+            window: id::<_>(2),
+            pane: id::<_>(5),
+        });
+        ops.push(select_tab("/a", 3));
+        let conflict = ActResult::Rejected {
+            reason: Rejection::LayoutConflict { current: None },
+        };
+        // The first is outdated by the two waiting: it isn't sent again.
+        assert!(matches!(
+            ops.acked(first[0].0, &conflict),
+            Some(Outcome::Rejected {
+                selection: true,
+                ..
+            })
+        ));
+        let pane = ops.ready(&v);
+        assert!(matches!(
+            pane[0].1,
+            Action::Layout(LayoutAction::SelectPane { .. })
+        ));
+    }
+
+    #[test]
+    fn drops_a_close_whose_tab_changed() {
+        let mut ops = LayoutOps::default();
+        let mut v = view(vec![layout("/a", 1, &[(1, &[(1, agent(1))])], 1)], None);
+        ops.push(select_tab("/a", 1));
+        let first = ops.ready(&v);
+        ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(1)]);
+        // A pane split into the tab meanwhile.
+        v = view(
+            vec![layout("/a", 2, &[(1, &[(1, agent(1)), (2, agent(2))])], 1)],
+            None,
+        );
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        ops.acked(first[0].0, &done);
+        assert!(ops.ready(&v).is_empty());
+        assert_eq!(ops.take_outdated(), 1);
+        assert_eq!(ops.take_outdated(), 0);
+
+        ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(1), id::<_>(2)]);
+        assert_eq!(ops.ready(&v).len(), 1);
+    }
+
+    #[test]
+    fn a_worktree_without_a_layout_is_named_without_a_revision() {
+        let mut ops = LayoutOps::default();
+        ops.push(LayoutAction::CloseTab {
+            target: target(&wt("/gone")),
+            window: id::<_>(1),
+        });
+        let sent = ops.ready(&view(vec![], None));
+        let Action::Layout(LayoutAction::CloseTab { target, .. }) = &sent[0].1 else {
+            panic!()
+        };
+        assert_eq!(target.base_rev, None);
+    }
+}

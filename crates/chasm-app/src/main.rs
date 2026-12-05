@@ -7,6 +7,8 @@ mod shell;
 mod sidebar;
 mod style;
 mod sync;
+mod tabs;
+mod workspace;
 
 use std::path::PathBuf;
 
@@ -39,6 +41,7 @@ fn run_shell() -> Result<()> {
             chasm_editor::init(cx);
             chat::composer::init(cx);
             new_worktree::init(cx);
+            tabs::init(cx);
             shell::init(cx);
             sync::SyncHub::init(paths.clone(), cx);
             actions::Actions::init(cx);

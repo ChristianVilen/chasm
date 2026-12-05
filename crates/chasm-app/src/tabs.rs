@@ -1,0 +1,317 @@
+//! The tab strip over the main area: the selected worktree's tabs in
+//! order, numbered as ⌃F 1–9 will pick them, with `+` buttons for a new
+//! shell or agent tab and a chip for the worktree's popup shell.
+
+use chasm_model::{PaneId, WindowId};
+use gpui::{
+    AnyElement, App, ClickEvent, Div, KeyBinding, MouseButton, MouseDownEvent, SharedString,
+    Stateful, Window, actions, div, prelude::*, px,
+};
+
+use crate::sidebar::{self, Mark};
+use crate::style;
+use crate::workspace::Tab;
+
+actions!(tabs, [CommitRename, CancelRename]);
+
+/// The key context around a tab's rename editor.
+pub const RENAME_CONTEXT: &str = "TabRename";
+
+pub fn init(cx: &mut App) {
+    let ctx = format!("{RENAME_CONTEXT} > Editor");
+    cx.bind_keys([
+        KeyBinding::new("enter", CommitRename, Some(ctx.as_str())),
+        KeyBinding::new("escape", CancelRename, Some(ctx.as_str())),
+    ]);
+}
+
+pub const HEIGHT: f32 = 34.;
+
+/// What a click in the strip asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabEvent {
+    Select(WindowId),
+    /// Closes the tab with the panes it showed.
+    Close(WindowId, Vec<PaneId>),
+    Rename(WindowId),
+    NewShell,
+    NewAgent,
+    TogglePopup,
+}
+
+pub struct Props {
+    pub tabs: Vec<Tab>,
+    pub can_act: bool,
+    /// The tab being renamed and its editor.
+    pub renaming: Option<(WindowId, AnyElement)>,
+    /// The worktree's popup shell: what it runs and whether it runs.
+    pub popup: Option<(String, bool)>,
+}
+
+type OnEvent = std::rc::Rc<dyn Fn(TabEvent, &mut Window, &mut App)>;
+
+pub fn render(
+    mut props: Props,
+    on_event: impl Fn(TabEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let on_event: OnEvent = std::rc::Rc::new(on_event);
+    let mut strip = div()
+        .id("tabs")
+        .flex_none()
+        .h(px(HEIGHT))
+        .flex()
+        .items_stretch()
+        .pl(px(4.))
+        .bg(style::panel())
+        .border_b_1()
+        .border_color(style::border())
+        .overflow_hidden();
+    let renaming = props.renaming.take();
+    let mut renaming = renaming.map(|(id, editor)| (id, Some(editor)));
+    // The tabs scroll sideways once they outgrow the strip; the buttons
+    // stay in reach.
+    let mut tabs = div()
+        .id("tab-list")
+        .flex()
+        .items_stretch()
+        .min_w_0()
+        .overflow_x_scroll();
+    for tab in &props.tabs {
+        let editor = renaming
+            .as_mut()
+            .filter(|(id, _)| *id == tab.id)
+            .and_then(|(_, e)| e.take());
+        tabs = tabs.child(tab_element(tab, editor, props.can_act, &on_event));
+    }
+    strip = strip.child(tabs);
+    let plus = |id: &'static str, label: &'static str, event: TabEvent| {
+        let on_event = on_event.clone();
+        div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(10.))
+            .text_size(px(12.))
+            .text_color(style::faint())
+            .when(props.can_act, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.text_color(style::text()))
+                    .on_click(move |_: &ClickEvent, window, cx| on_event(event.clone(), window, cx))
+            })
+            .child(label)
+    };
+    strip = strip
+        .child(plus("tab-new-shell", "+ shell", TabEvent::NewShell))
+        .child(plus("tab-new-agent", "+ agent", TabEvent::NewAgent))
+        .child(div().flex_1());
+    if let Some((name, live)) = &props.popup {
+        let on_event = on_event.clone();
+        strip = strip.child(
+            div()
+                .id("tab-popup")
+                .flex_none()
+                .self_center()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(22.))
+                .mr(px(8.))
+                .px(px(8.))
+                .border_1()
+                .border_color(style::border())
+                .rounded(px(5.))
+                .text_size(px(11.5))
+                .text_color(style::muted())
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .hover(|s| s.text_color(style::text()))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    on_event(TabEvent::TogglePopup, window, cx)
+                })
+                .child(div().size(px(6.)).rounded_full().bg(if *live {
+                    style::run()
+                } else {
+                    style::faint()
+                }))
+                .child(SharedString::from(format!("popup · {name}"))),
+        );
+    }
+    strip
+}
+
+fn tab_element(
+    tab: &Tab,
+    editor: Option<AnyElement>,
+    can_act: bool,
+    on_event: &OnEvent,
+) -> AnyElement {
+    let id = tab.id;
+    let attention = tab.needs_you && !tab.active;
+    let icon = match &tab.agent {
+        Some(status) => {
+            let (_, color) = sidebar::status_tag(status);
+            sidebar::status_dot(color, false).into_any_element()
+        }
+        None => div()
+            .flex_none()
+            .text_size(px(10.5))
+            .font_family(style::MONO)
+            .text_color(style::faint())
+            .child(">_")
+            .into_any_element(),
+    };
+    let name = match editor {
+        // Clicks in the editor are its own, not the tab's.
+        Some(editor) => div()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .w(px(150.))
+            .px(px(5.))
+            .py(px(1.))
+            .bg(style::well())
+            .border_1()
+            .border_color(style::accent())
+            .rounded(px(4.))
+            .child(editor)
+            .into_any_element(),
+        None => div()
+            .min_w_0()
+            .overflow_hidden()
+            .text_ellipsis()
+            .child(SharedString::from(tab.name.clone()))
+            .into_any_element(),
+    };
+    let flag = match tab.mark {
+        Mark::Bell => Some(
+            div()
+                .flex_none()
+                .text_size(px(10.))
+                .text_color(style::wait())
+                .child("●")
+                .into_any_element(),
+        ),
+        Mark::Activity => Some(
+            div()
+                .flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .bg(style::muted())
+                .into_any_element(),
+        ),
+        Mark::None => None,
+    };
+    let panes = (tab.panes.len() > 1).then(|| {
+        div()
+            .flex_none()
+            .px(px(3.))
+            .border_1()
+            .border_color(style::border())
+            .rounded(px(3.))
+            .text_size(px(10.))
+            .text_color(style::faint())
+            .child(SharedString::from(tab.panes.len().to_string()))
+    });
+    let on_close = on_event.clone();
+    let shown = tab.panes.clone();
+    let close = div()
+        .id(SharedString::from(format!("tab-close-{id}")))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(16.))
+        .rounded(px(3.))
+        .text_size(px(12.))
+        .text_color(style::faint())
+        .when(!tab.active, |d| {
+            d.invisible().group_hover("tab", |s| s.visible())
+        })
+        // Disabled, it still isn't a click on the tab.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .when(can_act, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_close(TabEvent::Close(id, shown.clone()), window, cx)
+                })
+        })
+        .child("×");
+    let on_select = on_event.clone();
+    let on_rename = on_event.clone();
+    div()
+        .id(SharedString::from(format!("tab-{id}")))
+        .group("tab")
+        .relative()
+        .flex_none()
+        .max_w(px(240.))
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .pl(px(12.))
+        .pr(px(8.))
+        .border_r_1()
+        .border_color(style::border())
+        .text_size(px(12.5))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_color(if tab.active {
+            style::text()
+        } else if attention {
+            style::wait()
+        } else {
+            style::muted()
+        })
+        .when(tab.active, |d| d.bg(style::bg()))
+        .when(attention, |d| d.bg(style::alpha(style::wait(), 0.08)))
+        .when(!tab.active, |d| d.hover(|s| s.text_color(style::text())))
+        .on_mouse_down(
+            MouseButton::Left,
+            move |event: &MouseDownEvent, window, cx| {
+                // The window's own focus would otherwise land on the
+                // shell, over the rename editor or the selected pane.
+                window.prevent_default();
+                if event.click_count == 2 {
+                    on_rename(TabEvent::Rename(id), window, cx);
+                } else {
+                    on_select(TabEvent::Select(id), window, cx);
+                }
+            },
+        )
+        .children(tab.active.then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(2.))
+                .bg(style::accent())
+        }))
+        .children(attention.then(|| {
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .h(px(2.))
+                .bg(style::wait())
+        }))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.))
+                .font_family(style::MONO)
+                .text_color(if tab.active {
+                    style::accent()
+                } else {
+                    style::faint()
+                })
+                .child(SharedString::from(tab.number.to_string())),
+        )
+        .child(icon)
+        .child(name)
+        .children(flag)
+        .children(panes)
+        .child(close)
+        .into_any_element()
+}

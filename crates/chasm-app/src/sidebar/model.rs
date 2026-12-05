@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 
 use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
-    Attention, DaemonPhase, ProjectId, Row, SessionStatus, SessionSummary, TerminalKind,
-    TerminalLifecycle, TerminalRow, WorktreeRef, WorktreeRow,
+    Attention, AttentionRank, DaemonPhase, ProjectId, Row, SessionStatus, SessionSummary,
+    TerminalKind, TerminalLifecycle, TerminalRow, WorktreeRef, WorktreeRow,
 };
 
-use crate::sync::ui_state::Selection;
+use crate::workspace::Selection;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SidebarModel {
@@ -23,6 +23,9 @@ pub struct SidebarModel {
     /// Popup shells, which the sidebar doesn't list: at most one row per
     /// worktree, its live one, else its last.
     pub popups: Vec<ShellRow>,
+    /// Ended sessions, which the sidebar doesn't list but a pane may
+    /// still show.
+    pub ended: Vec<AgentRow>,
     pub daemon: Option<DaemonPhase>,
 }
 
@@ -113,6 +116,8 @@ pub struct AgentRow {
     /// The oldest open request, in one line.
     pub open_request: Option<String>,
     pub unseen: bool,
+    /// It can't go on without the user.
+    pub needs_you: bool,
     created_ms: i64,
 }
 
@@ -136,6 +141,10 @@ impl AgentRow {
             attention: s.attention.clone(),
             open_request: s.open_request.clone(),
             unseen: s.unseen,
+            needs_you: s
+                .effective_attention
+                .as_ref()
+                .is_some_and(|a| a.rank == AttentionRank::NeedsYou),
             created_ms: s.created_ms,
         }
     }
@@ -166,6 +175,7 @@ impl SidebarModel {
         let mut projects = BTreeMap::new();
         let mut worktrees: Vec<&WorktreeRow> = Vec::new();
         let mut sessions: Vec<&SessionSummary> = Vec::new();
+        let mut ended = Vec::new();
         let mut terminals: Vec<&TerminalRow> = Vec::new();
         let mut popups: Vec<&TerminalRow> = Vec::new();
         let mut daemon = None;
@@ -186,6 +196,7 @@ impl SidebarModel {
                 }
                 Row::Worktree(w) => worktrees.push(w),
                 Row::Session(s) if is_live(&s.status) => sessions.push(s),
+                Row::Session(s) => ended.push(AgentRow::new(s)),
                 Row::Terminal(t) if t.kind == TerminalKind::Shell => terminals.push(t),
                 Row::Terminal(t) if t.kind == TerminalKind::Popup => popups.push(t),
                 Row::Daemon(d) => daemon = Some(d.phase.clone()),
@@ -272,6 +283,7 @@ impl SidebarModel {
             other,
             other_shells,
             popups,
+            ended,
             daemon,
         }
     }
@@ -284,8 +296,9 @@ impl SidebarModel {
             .chain(&self.other)
     }
 
+    /// A session's row, listed or ended.
     pub fn agent(&self, id: SessionId) -> Option<&AgentRow> {
-        self.agents().find(|a| a.id == id)
+        self.agents().chain(&self.ended).find(|a| a.id == id)
     }
 
     /// Every shell row, in display order.
@@ -315,54 +328,28 @@ impl SidebarModel {
     /// agent is grouped under. None for an agent outside every listed
     /// worktree.
     pub fn selected_worktree(&self, selected: Option<Selection>) -> Option<WorktreeRef> {
-        match selected? {
-            Selection::Terminal(id) => self.shell(id).map(|s| s.worktree.clone()),
-            Selection::Agent(id) => self.projects.iter().find_map(|p| {
-                let w = p
-                    .worktrees
-                    .iter()
-                    .find(|w| w.agents.iter().any(|a| a.id == id))?;
-                Some(WorktreeRef {
-                    project: p.id.clone(),
-                    path: w.path.clone(),
-                })
-            }),
-        }
+        let selected = selected?;
+        self.projects.iter().find_map(|p| {
+            let w = p.worktrees.iter().find(|w| match selected {
+                Selection::Terminal(id) => w.shells.iter().any(|s| s.id == id),
+                Selection::Agent(id) => w.agents.iter().any(|a| a.id == id),
+            })?;
+            Some(WorktreeRef {
+                project: p.id.clone(),
+                path: w.path.clone(),
+            })
+        })
     }
 
-    /// What to select once shell `gone`, listed in this model, is gone
-    /// from `next`: a neighbouring shell of its worktree, else one of the
-    /// worktree's agents.
-    pub fn after_removal(&self, gone: TerminalId, next: &SidebarModel) -> Option<Selection> {
-        // Each group of shells with the agents listed beside them.
-        let groups = self
-            .projects
-            .iter()
-            .flat_map(|p| {
-                p.worktrees
-                    .iter()
-                    .map(|w| (&w.shells, &w.agents))
-                    .chain([(&p.loose_shells, &p.loose)])
+    /// The listed worktree at `path`.
+    pub fn worktree_at(&self, path: &str) -> Option<WorktreeRef> {
+        self.projects.iter().find_map(|p| {
+            let w = p.worktrees.iter().find(|w| w.path == path)?;
+            Some(WorktreeRef {
+                project: p.id.clone(),
+                path: w.path.clone(),
             })
-            .chain([(&self.other_shells, &self.other)]);
-        let (shells, agents) = groups
-            .into_iter()
-            .find(|(shells, _)| shells.iter().any(|s| s.id == gone))?;
-        let at = shells.iter().position(|s| s.id == gone)?;
-        let (before, after) = shells.split_at(at);
-        after[1..]
-            .iter()
-            .chain(before.iter().rev())
-            .map(|s| s.id)
-            .find(|id| next.shell(*id).is_some())
-            .map(Selection::Terminal)
-            .or_else(|| {
-                agents
-                    .iter()
-                    .map(|a| a.id)
-                    .find(|id| next.agent(*id).is_some())
-                    .map(Selection::Agent)
-            })
+        })
     }
 
     /// Where a new agent goes: the selected shell's worktree, the selected
@@ -610,43 +597,6 @@ mod tests {
         assert_eq!(model.selected_worktree(None), None);
     }
 
-    #[test]
-    fn a_removed_shell_hands_the_selection_to_a_neighbour() {
-        let mut rows = vec![
-            project("p1", "alpha", "/a"),
-            worktree("p1", "/a", Some("main"), true),
-            session(1, "/a", Some("p1"), SessionStatus::Idle {}),
-            terminal(1, "p1", "/a", TerminalKind::Shell),
-            terminal(2, "p1", "/a", TerminalKind::Shell),
-            terminal(3, "p1", "/a", TerminalKind::Shell),
-        ];
-        let build = |rows: &[Row]| SidebarModel::build(rows, |c| PathBuf::from(c));
-        let before = build(&rows);
-        let without = |rows: &mut Vec<Row>, n: u8| {
-            rows.retain(|r| !matches!(r, Row::Terminal(t) if t.id == tid(n)));
-            build(rows)
-        };
-        // The next one, else the one before, else an agent.
-        let after = without(&mut rows, 2);
-        assert_eq!(before.after_removal(tid(2), &after), Some(Terminal(tid(3))));
-        let before = after;
-        let after = without(&mut rows, 3);
-        assert_eq!(before.after_removal(tid(3), &after), Some(Terminal(tid(1))));
-        let before = after;
-        let after = without(&mut rows, 1);
-        assert_eq!(before.after_removal(tid(1), &after), Some(Agent(id(1))));
-        assert_eq!(after.after_removal(tid(1), &after), None);
-        // Shells of a removed worktree hand over among themselves.
-        let rows = [
-            project("p1", "alpha", "/a"),
-            terminal(1, "p1", "/gone", TerminalKind::Shell),
-            terminal(2, "p1", "/gone", TerminalKind::Shell),
-        ];
-        let before = build(&rows);
-        let after = build(&rows[..2]);
-        assert_eq!(before.after_removal(tid(2), &after), Some(Terminal(tid(1))));
-    }
-
     /// `/tmp` resolves to `/private/tmp`, as on macOS.
     fn canonical(cwd: &str) -> PathBuf {
         match cwd.strip_prefix("/tmp/") {
@@ -752,9 +702,10 @@ mod tests {
         assert_eq!(titles(&model.projects[1].worktrees[0].agents), [id(7)]);
         assert_eq!(titles(&model.other), [id(5)]);
         assert_eq!(model.daemon, Some(DaemonPhase::Ready {}));
-        // Ended sessions have no agent to show.
-        assert!(model.agent(id(6)).is_none());
+        // Ended sessions aren't listed, but a pane may still show one.
         assert_eq!(model.agents().count(), 6);
+        assert!(model.agents().all(|a| a.id != id(6)));
+        assert_eq!(model.agent(id(6)).unwrap().status, SessionStatus::Ended {});
     }
 
     #[test]

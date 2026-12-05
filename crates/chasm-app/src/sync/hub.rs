@@ -25,8 +25,6 @@ pub struct SyncHub {
     releases: async_channel::Sender<Topic>,
     /// Ends the subscriptions whose linger is over.
     linger: Option<Task<()>>,
-    /// The pending action storing the UI state, replaced by a newer one.
-    ui_state_action: Option<ActionId>,
     _pump: Task<()>,
     _release: Task<()>,
 }
@@ -145,7 +143,6 @@ impl SyncHub {
             cells: HashMap::new(),
             releases,
             linger: None,
-            ui_state_action: None,
             _pump: pump,
             _release: release,
         }
@@ -182,9 +179,6 @@ impl SyncHub {
             cx.notify();
         }
         for (id, result) in changes.acks {
-            if self.ui_state_action == Some(id) {
-                self.ui_state_action = None;
-            }
             cx.emit(Acked { id, result });
         }
         more
@@ -285,15 +279,5 @@ impl SyncHub {
     /// [`Self::act`] under a chosen ID.
     pub fn act_with_id(&mut self, id: ActionId, action: Action) {
         self.client.act_with_id(id, action);
-    }
-
-    /// Stores the UI state blob. Only the newest one is kept pending:
-    /// while chasmd is away, older ones are dropped rather than resent.
-    pub fn store_ui_state(&mut self, blob: String) {
-        if let Some(old) = self.ui_state_action.take() {
-            self.client.discard(old);
-        }
-        let id = self.client.act(Action::SetUiState { ui_state: blob });
-        self.ui_state_action = Some(id);
     }
 }

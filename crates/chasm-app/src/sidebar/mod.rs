@@ -13,7 +13,7 @@ pub use model::SidebarModel;
 use model::{AgentRow, ProjectGroup, ShellRow, WorktreeGroup};
 
 use crate::style;
-use crate::sync::ui_state::Selection;
+use crate::workspace::Selection;
 
 pub const WIDTH: f32 = 290.;
 
@@ -21,6 +21,8 @@ pub const WIDTH: f32 = 290.;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
     Select(Selection),
+    /// A worktree's line: its last tab.
+    SelectWorktree(WorktreeRef),
     NewShell(WorktreeRef),
     CloseShell(TerminalId),
 }
@@ -40,6 +42,8 @@ pub enum Mark {
 pub struct Props<'a> {
     pub loaded: bool,
     pub selected: Option<Selection>,
+    /// The worktree in view.
+    pub worktree: Option<&'a WorktreeRef>,
     /// Shells can be created and closed.
     pub can_act: bool,
     pub mark: &'a dyn Fn(TerminalId) -> Mark,
@@ -203,21 +207,44 @@ fn project_card(project: &ProjectGroup, cx: &Ctx) -> Div {
     card.child(div().h(px(4.)))
 }
 
-fn worktree_row(project: &ProjectId, worktree: &WorktreeGroup, cx: &Ctx) -> Div {
+fn worktree_row(project: &ProjectId, worktree: &WorktreeGroup, cx: &Ctx) -> AnyElement {
     let target = WorktreeRef {
         project: project.clone(),
         path: worktree.path.clone(),
     };
     let on_event = cx.on_event.clone();
     let id = SharedString::from(format!("new-shell-{}", worktree.path));
-    let button = small_button(id, "+ shell", cx.props.can_act).when(cx.props.can_act, |b| {
-        b.on_click(move |_: &ClickEvent, window, cx| {
-            on_event(SidebarEvent::NewShell(target.clone()), window, cx)
-        })
-    });
-    worktree_label(&worktree.label, worktree.main, style::text2())
+    let new_shell = target.clone();
+    let can_act = cx.props.can_act;
+    // Disabled, it still isn't a click on the row.
+    let button =
+        small_button(id, "+ shell", can_act).on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            if can_act {
+                on_event(SidebarEvent::NewShell(new_shell.clone()), window, cx)
+            }
+        });
+    let in_view = cx.props.worktree == Some(&target);
+    let on_event = cx.on_event.clone();
+    let color = if in_view {
+        style::text()
+    } else {
+        style::text2()
+    };
+    worktree_label(&worktree.label, worktree.main, color)
+        .id(SharedString::from(format!("worktree-{}", worktree.path)))
+        .mx_1()
+        .pl(px(8.))
         .pr(px(6.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(in_view, |d| d.bg(style::alpha(style::accent(), 0.08)))
+        .hover(|s| s.bg(style::hover()))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            on_event(SidebarEvent::SelectWorktree(target.clone()), window, cx)
+        })
         .child(button)
+        .into_any_element()
 }
 
 /// A compact text button, dimmed and inert while `enabled` is false.
