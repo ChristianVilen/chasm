@@ -378,6 +378,9 @@ struct State {
     out_end: u64,
     /// When input for the program was last queued.
     last_input: Option<Instant>,
+    /// Input was queued and no output published since: the next output
+    /// may be its echo, sent without waiting for the frame interval.
+    input_unanswered: bool,
     child_exited: bool,
     exit: Option<ExitInfo>,
     /// The latest of each kind of metadata, for clients that attach later.
@@ -421,6 +424,9 @@ struct Conn {
     resync: bool,
     /// The terminal revision the last frame was rendered from.
     seen_rev: Option<u64>,
+    /// The first output after input came: send the next frame without
+    /// waiting for the frame interval.
+    urgent: bool,
     /// Send what is queued, then close. Nothing more is queued.
     closing: bool,
     exit_sent: bool,
@@ -609,8 +615,15 @@ impl Shim {
             }
         }
         let mut st = self.state();
-        if let Some(term) = term {
+        if let Some(term) = term
+            && st.rev != term.core.rev()
+        {
             st.rev = term.core.rev();
+            if std::mem::take(&mut st.input_unanswered) {
+                for conn in st.conns.values_mut() {
+                    conn.urgent = conn.frames;
+                }
+            }
         }
         st.out_end += read;
         for event in events {
@@ -711,13 +724,17 @@ impl Shim {
                     let Some(conn) = st.conns.get_mut(&id) else {
                         break Next::Close;
                     };
-                    if let Some(event) = conn.events.pop_front() {
+                    let dirty = conn.frames && (conn.resync || conn.seen_rev != Some(rev));
+                    // Once the program has exited, its last frame goes
+                    // ahead of events still queued; `Exited` follows them
+                    // all.
+                    let last = exit.is_some() && dirty && !conn.closing;
+                    if !last && let Some(event) = conn.events.pop_front() {
                         break Next::Event(event);
                     }
                     if conn.closing {
                         break Next::Close;
                     }
-                    let dirty = conn.frames && (conn.resync || conn.seen_rev != Some(rev));
                     if dirty {
                         let now = Instant::now();
                         let busy = !typing
@@ -729,12 +746,13 @@ impl Shim {
                             FRAME_INTERVAL
                         };
                         // Once the program has exited, no more output can
-                        // come to share the frame.
+                        // come to share the frame; an echo is due at once.
                         let due = match last_frame {
-                            Some(t) if exit.is_none() => t + interval,
+                            Some(t) if exit.is_none() && !conn.urgent => t + interval,
                             _ => now,
                         };
                         if now >= due {
+                            conn.urgent = false;
                             break Next::Frame {
                                 resync: std::mem::take(&mut conn.resync),
                             };
@@ -867,7 +885,9 @@ impl Shim {
         let len = bytes.len();
         let pushed = self.writes.push(bytes, Class::Input);
         if pushed.is_ok() {
-            self.state().last_input = Some(Instant::now());
+            let mut st = self.state();
+            st.last_input = Some(Instant::now());
+            st.input_unanswered = true;
         }
         pushed.map_err(|e| match e {
             Rejected::Full => refused(
@@ -1177,6 +1197,7 @@ impl Service for Shim {
                 seen_rev: None,
                 closing: false,
                 exit_sent: false,
+                urgent: false,
             },
         );
         self.changed.notify_all();

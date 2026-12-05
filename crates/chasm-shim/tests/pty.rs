@@ -588,6 +588,72 @@ fn vt_script() {
     std::process::exit(0);
 }
 
+/// A program exits right after output that queues thousands of events:
+/// the client still gets each of them, the final screen, and `Exited`
+/// after all of them.
+#[test]
+fn exit_after_an_event_backlog_brings_every_event_the_last_frame_and_exited() {
+    let env = BTreeMap::from([(SCRIPT_ENV.to_owned(), "1".to_owned())]);
+    let mut session = Session::start(script("backlog_script"), env, (80, 24));
+    let mut viewer = session.connect(Role::Viewer, true);
+    viewer.until_row("the script", |r| r == "WAITING");
+    viewer.key(Key::Char("x".into()));
+    while viewer.next().is_some() {}
+    assert!(
+        matches!(
+            viewer.events.last(),
+            Some(Event::Exited {
+                status: Some(0),
+                ..
+            })
+        ),
+        "{:?}",
+        viewer.events.last()
+    );
+    let notes: Vec<_> = viewer
+        .effects()
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Notify { body, .. } => Some(body.clone()),
+            _ => None,
+        })
+        .collect();
+    let expected: Vec<String> = (0..BACKLOG).map(|i| format!("note {i}")).collect();
+    assert_eq!(notes, expected);
+    assert!(
+        viewer
+            .screen
+            .as_ref()
+            .unwrap()
+            .text()
+            .iter()
+            .any(|r| r == "LAST")
+    );
+    session.wait_exit();
+}
+
+const BACKLOG: usize = 3000;
+
+/// Run on the shim's PTY by the test above.
+#[test]
+#[ignore = "a terminal program for another test"]
+fn backlog_script() {
+    if std::env::var(SCRIPT_ENV).is_err() {
+        return;
+    }
+    raw_mode();
+    let mut out = std::io::stdout().lock();
+    out.write_all(b"\x1b[2J\x1b[HWAITING\r\n").unwrap();
+    out.flush().unwrap();
+    std::io::stdin().lock().read_exact(&mut [0; 1]).unwrap();
+    for i in 0..BACKLOG {
+        write!(out, "\x1b]9;note {i}\x07").unwrap();
+    }
+    out.write_all(b"LAST\r\n").unwrap();
+    out.flush().unwrap();
+    std::process::exit(0);
+}
+
 /// `Hello` and `HelloAck` as a client from before feature negotiation
 /// encodes and decodes them.
 #[derive(Serialize)]
