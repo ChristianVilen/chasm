@@ -9,10 +9,14 @@
 //! sends one line and reads one line back: `ok <fields>` or
 //! `error <message>`. The lines:
 //!
-//! - `front [WxH]` floats the window above normal windows, optionally
-//!   resizes its content to W×H points, and answers once a frame was drawn
-//!   while visible, with what `info` answers.
-//! - `back` returns the window to the normal level, behind the others.
+//! - `front [WxH] [passthrough] [corner]` floats the window above normal
+//!   windows, optionally resizes its content to W×H points, and answers
+//!   once a frame was drawn while visible, with what `info` answers. With
+//!   `passthrough`, the real pointer's clicks go to the windows beneath it,
+//!   though GPUI still sees it move over the window. With `corner`, the
+//!   window moves to the bottom right of its screen, out of the way.
+//! - `back` returns the window to the normal level, behind the others, and
+//!   to the real pointer.
 //! - `keys KEY...` types each key ([`Keystroke::parse`]'s syntax, e.g.
 //!   `ctrl-f w`) as a press and a release, a frame apart.
 //! - `move X Y` moves the pointer to (X, Y) points in the window's
@@ -30,8 +34,10 @@
 //!   max_late_ms=<latest an event went out after its time>`.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
-//! - `info` answers `window=<number> width=<points> height=<points>
-//!   scale=<backing scale> visible=<bool> active=<bool>`; active is
+//! - `info` answers `window=<number> x=<left> y=<top> frame=<W>x<H>
+//!   width=<points> height=<points> scale=<backing scale> visible=<bool>
+//!   active=<bool>`: the frame, title bar included, in screen points from
+//!   the main screen's top left, then the content's size; active is
 //!   whether the window has the keyboard, which the requests leave alone.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -45,6 +51,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Point, ScrollDelta, ScrollEvent,
     TouchPhase, Window, point, px, size,
 };
+use objc2::encode::{Encode, Encoding};
 use objc2::msg_send;
 use objc2::runtime::{AnyObject, Bool};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -121,27 +128,33 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
     let mut words = line.split_whitespace();
     match (words.next(), words.collect::<Vec<_>>().as_slice()) {
         (Some("front"), rest) => {
-            let content = match rest {
-                [] => None,
-                [dims] => Some(parse_size(dims)?),
-                _ => bail!("usage: front [WxH]"),
-            };
-            window.update(cx, |_, window, _| -> Result<()> {
-                float(window, true)?;
-                if let Some((w, h)) = content {
-                    window.resize(size(px(w), px(h)));
+            let usage = "usage: front [WxH] [passthrough] [corner]";
+            let (mut content, mut passthrough, mut corner) = (None, false, false);
+            for word in rest {
+                match *word {
+                    "passthrough" => passthrough = true,
+                    "corner" => corner = true,
+                    dims if content.is_none() && dims.contains('x') => {
+                        content = Some(parse_size(dims)?)
+                    }
+                    _ => bail!(usage),
                 }
-                Ok(())
-            })??;
-            if let Err(err) = shown(window, content, cx).await {
-                // Not left over the user's work.
-                let _ = window.update(cx, |_, window, _| float(window, false));
-                return Err(err);
             }
-            info(window, cx)
+            let fronted = front(window, content, passthrough, corner, cx).await;
+            if fronted.is_err() {
+                // Not left over the user's work, or in the pointer's way.
+                let _ = window.update(cx, |_, window, _| {
+                    let _ = ignore_pointer(window, false);
+                    let _ = float(window, false);
+                });
+            }
+            fronted
         }
         (Some("back"), []) => {
-            window.update(cx, |_, window, _| float(window, false))??;
+            window.update(cx, |_, window, _| {
+                let restored = ignore_pointer(window, false);
+                float(window, false).and(restored)
+            })??;
             Ok(String::new())
         }
         (Some("keys"), keys) if !keys.is_empty() => {
@@ -256,11 +269,40 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         }
         (Some("info"), []) => info(window, cx),
         _ => bail!(
-            "unknown request {line:?}; one of: front [WxH], back, keys KEY..., move X Y, \
-             click X Y [right|double], scroll X Y DX DY COUNT INTERVAL_MS, \
-             type INTERVAL_MS KEY..., mark TEXT, info"
+            "unknown request {line:?}; one of: front [WxH] [passthrough] [corner], back, \
+             keys KEY..., move X Y, click X Y [right|double], \
+             scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., mark TEXT, info"
         ),
     }
+}
+
+/// Floats the window, lets the pointer through if asked, resizes it and
+/// moves it to the corner if asked, and answers what `info` does once it
+/// shows there.
+async fn front(
+    window: AnyWindowHandle,
+    content: Option<(f32, f32)>,
+    passthrough: bool,
+    corner: bool,
+    cx: &mut AsyncApp,
+) -> Result<String> {
+    window.update(cx, |_, window, _| -> Result<()> {
+        // Before it comes forward, so it never takes a click meant for
+        // what is beneath.
+        ignore_pointer(window, passthrough)?;
+        float(window, true)?;
+        if let Some((w, h)) = content {
+            window.resize(size(px(w), px(h)));
+        }
+        Ok(())
+    })??;
+    shown(window, content, cx).await?;
+    if corner {
+        // Once resized: a resize keeps the frame it started from.
+        window.update(cx, |_, window, _| to_corner(window))??;
+        shown(window, content, cx).await?;
+    }
+    info(window, cx)
 }
 
 /// Waits until the window is visible, at content size `content` if given,
@@ -328,8 +370,14 @@ fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
         // SAFETY: a live NSWindow, on the main thread.
         let number: isize = unsafe { msg_send![ns_window, windowNumber] };
         let viewport = window.viewport_size();
+        let frame = screen_frame(ns_window)?;
         Ok(format!(
-            "window={number} width={} height={} scale={} visible={} active={}",
+            "window={number} x={} y={} frame={}x{} width={} height={} scale={} visible={} \
+             active={}",
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
             f32::from(viewport.width),
             f32::from(viewport.height),
             window.scale_factor(),
@@ -440,6 +488,89 @@ fn float(window: &Window, floating: bool) -> Result<()> {
             let _: () = msg_send![ns_window, setLevel: NS_NORMAL_WINDOW_LEVEL];
             let _: () = msg_send![ns_window, orderBack: std::ptr::null::<AnyObject>()];
         }
+    }
+    Ok(())
+}
+
+/// Lets the real pointer through `window` to the windows beneath it, or
+/// gives it back.
+fn ignore_pointer(window: &Window, ignore: bool) -> Result<()> {
+    let ns_window = ns_window(window)?;
+    // SAFETY: a live NSWindow, on the main thread.
+    unsafe {
+        let _: () = msg_send![ns_window, setIgnoresMouseEvents: Bool::new(ignore)];
+    }
+    Ok(())
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+
+// SAFETY: the layouts and encodings of CoreGraphics' structs.
+unsafe impl Encode for CGPoint {
+    const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+}
+unsafe impl Encode for CGSize {
+    const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+}
+unsafe impl Encode for CGRect {
+    const ENCODING: Encoding = Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
+}
+
+/// `ns_window`'s frame, title bar included, in points from the top left of
+/// the main screen, as CoreGraphics gives screen positions.
+fn screen_frame(ns_window: &AnyObject) -> Result<CGRect> {
+    // SAFETY: a live NSWindow, on the main thread; NSRect is a CGRect.
+    unsafe {
+        let frame: CGRect = msg_send![ns_window, frame];
+        let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+        let screens = screens.as_ref().context("no screens")?;
+        let main: *mut AnyObject = msg_send![screens, firstObject];
+        let main = main.as_ref().context("no main screen")?;
+        let main: CGRect = msg_send![main, frame];
+        Ok(CGRect {
+            origin: CGPoint {
+                x: frame.origin.x,
+                y: main.size.height - frame.origin.y - frame.size.height,
+            },
+            size: frame.size,
+        })
+    }
+}
+
+/// Moves `window` to the bottom right of its screen's visible frame.
+fn to_corner(window: &Window) -> Result<()> {
+    let ns_window = ns_window(window)?;
+    // SAFETY: a live NSWindow, on the main thread; NSRect is a CGRect.
+    unsafe {
+        let screen: *mut AnyObject = msg_send![ns_window, screen];
+        let screen = screen.as_ref().context("the window is on no screen")?;
+        let visible: CGRect = msg_send![screen, visibleFrame];
+        let frame: CGRect = msg_send![ns_window, frame];
+        // Kept on the screen if it is wider than the screen.
+        let origin = CGPoint {
+            x: (visible.origin.x + visible.size.width - frame.size.width).max(visible.origin.x),
+            y: visible.origin.y,
+        };
+        let _: () = msg_send![ns_window, setFrameOrigin: origin];
     }
     Ok(())
 }

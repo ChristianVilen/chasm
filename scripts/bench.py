@@ -41,14 +41,21 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FORMAT = 1
+# Results of different formats measure different things: 2 has the
+# 1000x700 corner window and per-attempt pointer checks.
+FORMAT = 2
+# How often a scenario is measured again while the user's pointer was over
+# the window.
+RETRIES = 2
 # Window content size for every visual scenario, in points.
-SIZE = (1280, 800)
+# The smallest that still shows the sidebar's rows, a transcript and a
+# composer, in the screen's corner, out of the user's way.
+SIZE = (1000, 700)
 # Points in the window's content at SIZE: the middle of the sidebar, and
 # of the pane right of it, whose composer is over COMPOSER_Y.
 SIDEBAR_X = 160
-PANE_X = 808
-COMPOSER_Y = 750
+PANE_X = 660
+COMPOSER_Y = 650
 ENDED_SESSIONS = 144
 LIVE_SESSIONS = 6
 BIG_SESSIONS = 4
@@ -314,9 +321,11 @@ def make_fixture(env: Env, seed: int) -> dict:
     and its agents and terminals; writes manifest.json last."""
     rng = random.Random(seed)
     state = env.state
-    env.fake.mkdir(parents=True)
+    # Teardown stops a channel only once fake/ exists, so another fixture's
+    # is left alone.
     if env.chasmd_pid() is not None:
         die(f"channel {env.channel} is in use")
+    env.fake.mkdir(parents=True)
     t0 = time.monotonic()
 
     # Projects and worktrees; the seed spreads the worktrees.
@@ -369,8 +378,22 @@ def make_fixture(env: Env, seed: int) -> dict:
         env.chasm("ctl", "project", "add", str(state / name))
     t_git = time.monotonic()
 
+    locked = 0
+
     def start_agent(cwd: str, n: int) -> str:
-        out = env.chasm("ctl", "session", "new", "--cwd", cwd)
+        nonlocal locked
+        # chasmd can refuse a new session with "database is locked" while
+        # other runs are being sealed; a refused one starts nothing.
+        for _ in range(20):
+            p = subprocess.run([str(env.bin / "chasm"), "ctl", "session", "new", "--cwd", cwd],
+                               env=env.env, capture_output=True, text=True, timeout=120)
+            if p.returncode == 0 or "database is locked" not in p.stderr:
+                break
+            locked += 1
+            time.sleep(0.2)
+        if p.returncode != 0:
+            die(f"chasm ctl session new --cwd {cwd} failed: {p.stderr.strip()}")
+        out = p.stdout
         m = re.search(r"^session=(\S+)", out, re.M)
         if not m:
             die(f"no session started in {cwd}")
@@ -428,8 +451,11 @@ def make_fixture(env: Env, seed: int) -> dict:
             "git": round(t_git - t0, 2), "ended_sessions": round(t_ended - t_git, 2),
             "live_and_terminals": round(t_end - t_ended, 2), "total": round(t_end - t0, 2),
         },
+        "session_new_locked_retries": locked,
+        # With the fixture's own path taken out, the same for the same seed.
         "content_sha256": hashlib.sha256(
             b"".join((env.fake / f"script-{n}").read_bytes() for n in range(ENDED_SESSIONS))
+            .replace(str(state).encode(), b"STATE")
         ).hexdigest(),
     }
     (state / "manifest.json.tmp").write_text(json.dumps(manifest, indent=1))
@@ -457,18 +483,22 @@ def teardown(env: Env, app: "App | None" = None) -> None:
         except (ValueError, KeyError, OSError):
             continue
         if pid_alive(pid, str(env.bin / "fake-claude")):
-            os.kill(pid, signal.SIGTERM)
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
     time.sleep(0.5)
     try:
         data_dir, runtime_dir = env.data_dir, env.runtime_dir
         shims = env.shim_pids()
     except SystemExit:
         return
-    p = subprocess.run([str(env.bin / "chasm"), "ctl", "stop"], env=env.env,
-                       capture_output=True, text=True, timeout=60)
-    if p.returncode != 0:
-        log(f"chasmd did not stop; keeping {env.state}")
-        return
+    if env.chasmd_pid() is not None:
+        p = subprocess.run([str(env.bin / "chasm"), "ctl", "stop"], env=env.env,
+                           capture_output=True, text=True, timeout=60)
+        if p.returncode != 0:
+            log(f"chasmd did not stop; keeping {env.state}")
+            return
     for pid in shims:
         try:
             os.kill(pid, signal.SIGTERM)
@@ -553,7 +583,7 @@ class App:
         start = end = None
         for i, (_, line) in enumerate(lines):
             if line == f"chasm-app: mark {label}-start":
-                start = i
+                start, end = i, None
             elif line == f"chasm-app: mark {label}-end" and start is not None:
                 end = i
         if start is None or end is None:
@@ -650,6 +680,71 @@ class Usage:
         return out
 
 
+class CursorWatch:
+    """Counts the time the real pointer spends over a window's frame, given
+    in screen points from the top left of the main display, polling every
+    STEP, so a quick crossing can go unseen. GPUI's tracking area reports
+    its moves there even to a window that lets the pointer through, and
+    each one can redraw it."""
+
+    STEP = 0.05
+
+    def __init__(self, x: float, y: float, w: float, h: float):
+        import ctypes
+        import ctypes.util
+
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+
+        class Point(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+        cg.CGEventCreate.restype = ctypes.c_void_p
+        cg.CGEventCreate.argtypes = [ctypes.c_void_p]
+        cg.CGEventGetLocation.restype = Point
+        cg.CGEventGetLocation.argtypes = [ctypes.c_void_p]
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.restype = None
+
+        def where() -> tuple[float, float]:
+            ev = cg.CGEventCreate(None)
+            if not ev:
+                raise OSError("CGEventCreate failed")
+            try:
+                p = cg.CGEventGetLocation(ev)
+            finally:
+                cf.CFRelease(ev)
+            return p.x, p.y
+
+        self.over = 0
+        self.failed: BaseException | None = None
+        self.done = threading.Event()
+
+        def run():
+            try:
+                while True:
+                    px, py = where()
+                    if x <= px < x + w and y <= py < y + h:
+                        self.over += 1
+                    if self.done.wait(self.STEP):
+                        return
+            except BaseException as e:  # noqa: BLE001 - reported by stop()
+                self.failed = e
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def stop(self) -> float | None:
+        """Seconds the pointer was over the window, or None if that is not
+        known, which counts as contaminated."""
+        self.done.set()
+        self.thread.join()
+        if self.failed:
+            log(f"pointer watch failed: {self.failed}")
+            return None
+        return round(self.over * self.STEP, 2)
+
+
 class Sampler:
     """`sample` of some processes over a scenario, for its profile."""
 
@@ -712,28 +807,66 @@ class Bench:
     def settle(self, seconds: float = 2.0) -> None:
         time.sleep(seconds)
 
+    def cursor_over(self) -> "CursorWatch | None":
+        """Watches the real pointer over the window, if `front` said where
+        that is."""
+        win = self.results.get("window")
+        if not win or "x" not in win:
+            return None
+        fw, fh = win["frame"].split("x")
+        return CursorWatch(float(win["x"]), float(win["y"]), float(fw), float(fh))
+
     def frame_scenario(self, label: str, drive, seconds: float | None = None,
-                       usage: bool = False, sample: dict[str, int] | None = None) -> dict:
+                       usage: bool = False, sample: dict[str, int] | None = None,
+                       attempt: int = 1) -> dict:
         """Marks the scenario's start and end around `drive()` and collects
         its frames, and the processes' usage if asked."""
         app = self.app
         assert app
+        mark = f"{label}-{attempt}"
         load0 = os.getloadavg()
         u = Usage(self.env, app) if usage else None
         expected = seconds or 6
         sampler = Sampler(self.sample_dir, label, sample or {"app": app.pid}, expected)
-        app.control(f"mark {label}-start")
+        with app.cond:
+            after = len(app.lines)
+        app.control(f"mark {mark}-start")
+        cursor = self.cursor_over()
         t0 = time.monotonic()
-        extra = drive() or {}
+        try:
+            extra = drive() or {}
+        finally:
+            over = cursor.stop() if cursor else None
         wall = time.monotonic() - t0
-        app.control(f"mark {label}-end")
+        app.control(f"mark {mark}-end")
+        # The answer can come before the reader has the line.
+        app.wait_line(rf"^chasm-app: mark {re.escape(mark)}-end$", after, timeout=10)
         sampler.wait()
-        result = {"frames": frame_stats(app.frames(label), wall), **extra}
+        result = {"frames": frame_stats(app.frames(mark), wall), **extra}
+        if cursor:
+            result["pointer_over_s"] = over
         if u:
             result["usage"] = u.end()
         result["loadavg"] = [round(x, 2) for x in load0] + [round(os.getloadavg()[0], 2)]
         log(f"{label}: {json.dumps(result['frames'])}")
         self.results["scenarios"][label] = result
+        return result
+
+    def scenario(self, label: str, setup, drive, seconds: float | None = None,
+                 usage: bool = False, sample=None) -> dict:
+        """Sets up and measures a scenario, again while the user's pointer
+        was over the window, whose moves there redraw it, up to RETRIES
+        times; after that the result is marked contaminated."""
+        for attempt in range(1, RETRIES + 2):
+            setup()
+            result = self.frame_scenario(label, drive, seconds, usage,
+                                         sample() if sample else None, attempt)
+            result["attempts"] = attempt
+            over = result.get("pointer_over_s", 0)
+            if over == 0:
+                return result
+            log(f"{label}: the pointer was over the window for {over} s (attempt {attempt})")
+        result["contaminated"] = True
         return result
 
     def run_frames(self) -> None:
@@ -744,65 +877,68 @@ class Bench:
         big = m["ended"][0]
         live = m["live"]
         flood_visible = m["terminals"][0]
-        info = app.control(f"front {w}x{h}")
+        # The user's pointer passing over the window would redraw it, and
+        # its clicks would land there.
+        info = app.control(f"front {w}x{h} passthrough corner")
         self.results["window"] = dict(f.split("=", 1) for f in info.split())
+        log(f"window: {info}")
+
+        def at(binding: dict, x: int, settle: float):
+            def setup():
+                self.show(binding)
+                app.control(f"move {x} {h // 2}")
+                self.settle(settle)
+            return setup
+
+        quiet = {"Agent": {"session": live[0]["session"]}}
 
         # Idle: a quiet chat in front, nothing running.
-        self.show_session(live[0]["session"])
-        app.control(f"move {w - 20} {h // 2}")
-        self.settle(3)
-        self.frame_scenario("idle", lambda: time.sleep(idle_s), idle_s, usage=True,
-                            sample=self.sample_pids())
+        self.scenario("idle", at(quiet, w - 20, 3), lambda: time.sleep(idle_s), idle_s,
+                      usage=True, sample=self.sample_pids)
 
-        # Sidebar: scroll its rows down and back up.
-        app.control(f"move {SIDEBAR_X} {h // 2}")
-        self.settle(1)
-        self.frame_scenario("sidebar", lambda: self.scroll_both(SIDEBAR_X, h // 2, 40, 150))
+        # Sidebar: from its top, scroll its rows down and back up.
+        def sidebar_top():
+            at(quiet, SIDEBAR_X, 0)()
+            app.control(f"scroll {SIDEBAR_X} {h // 2} 0 100000 1 0")
+            self.settle(1)
+        self.scenario("sidebar", sidebar_top,
+                      lambda: self.scroll_both(SIDEBAR_X, h // 2, -40, 150))
 
         # A long transcript: scroll up from its tail and back down.
-        self.show_session(big["session"])
-        x = PANE_X
-        app.control(f"move {x} {h // 2}")
-        self.settle(3)
-        self.frame_scenario("scroll", lambda: self.scroll_both(x, h // 2, 60, 200))
+        self.scenario("scroll", at({"Agent": {"session": big["session"]}}, PANE_X, 3),
+                      lambda: self.scroll_both(PANE_X, h // 2, 60, 200))
 
-        # Typing in a composer.
-        self.show_session(live[1]["session"])
-        self.settle(2)
-        app.control(f"click {PANE_X} {COMPOSER_Y}")
-        self.settle(1)
+        # Typing in an empty composer.
+        def composer():
+            self.show_session(live[1]["session"])
+            self.settle(2)
+            app.control(f"click {PANE_X} {COMPOSER_Y}")
+            app.control("type 0 cmd-a backspace")
+            self.settle(1)
         text = "the quick brown fox jumps over the lazy dog and keeps typing to wrap the line "
         keys = ["space" if c == " " else c for c in (text * 2)[:150]]
-        self.frame_scenario("typing", lambda: self.type_keys(keys, 40))
+        self.scenario("typing", composer, lambda: self.type_keys(keys, 40))
         app.control("type 0 cmd-a backspace")
 
         # A terminal flooding in a visible pane.
-        self.show({"Terminal": {"terminal": flood_visible["terminal"]}})
-        app.control(f"move {x} {h // 2}")
-        self.settle(2)
-        shim = self.shim_of(flood_visible)
-        self.frame_scenario(
-            "flood-visible", lambda: self.flood([flood_visible], 4000, 6), 6, usage=True,
-            sample=self.sample_pids(shim=shim),
+        self.scenario(
+            "flood-visible", at({"Terminal": {"terminal": flood_visible["terminal"]}}, PANE_X, 2),
+            lambda: self.flood([flood_visible], 4000, 6), 6, usage=True,
+            sample=lambda: self.sample_pids(shim=self.shim_of(flood_visible)),
         )
 
         # Terminals flooding in panes not shown, with a chat in front.
         hidden = [t for t in m["terminals"] if t["flood"]][1:]
-        self.show_session(live[0]["session"])
-        self.settle(2)
-        self.frame_scenario(
-            "flood-hidden", lambda: self.flood(hidden, 4000, 6), 6, usage=True,
-            sample=self.sample_pids(),
-        )
+        self.scenario("flood-hidden", at(quiet, w - 20, 2), lambda: self.flood(hidden, 4000, 6),
+                      6, usage=True, sample=self.sample_pids)
 
-        # Idle again with three agents working, their spinners in the sidebar.
+        # Idle again with three agents working, their spinners in the
+        # sidebar; a `work` prompt keeps a turn open until it is stopped.
         workers = live[2:5]
         for s in workers:
             env.chasm("ctl", "act", "send", s["session"], "work")
-        self.show_session(live[0]["session"])
-        self.settle(3)
-        self.frame_scenario("idle-working", lambda: time.sleep(idle_s), idle_s, usage=True,
-                            sample=self.sample_pids())
+        self.scenario("idle-working", at(quiet, w - 20, 3), lambda: time.sleep(idle_s),
+                      idle_s, usage=True, sample=self.sample_pids)
         for s in workers:
             env.chasm("ctl", "stop-run", s["session"], check=False)
         app.control("back")
@@ -824,10 +960,12 @@ class Bench:
         return None
 
     def scroll_both(self, x: int, y: int, step: int, count: int) -> dict:
+        """COUNT scroll events of STEP pixels 16 ms apart, then as many
+        back; a positive STEP moves towards the top."""
         assert self.app
-        up = self.app.control(f"scroll {x} {y} 0 {step} {count} 16")
-        down = self.app.control(f"scroll {x} {y} 0 -{step} {count} 16")
-        return {"input": {"up": up, "down": down}}
+        there = self.app.control(f"scroll {x} {y} 0 {step} {count} 16")
+        back = self.app.control(f"scroll {x} {y} 0 {-step} {count} 16")
+        return {"input": {"there": there, "back": back}}
 
     def type_keys(self, keys: list[str], interval: int) -> dict:
         assert self.app
@@ -987,6 +1125,7 @@ def cmd_run(args) -> None:
     env = Env(state, args.profile)
     bench = None
     results: dict = {"format": FORMAT, "profile": args.profile, "seed": args.seed,
+                     "window_size": list(SIZE), "quick": args.quick, "sample": args.sample,
                      "machine": machine(), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                      "loadavg_start": [round(x, 2) for x in os.getloadavg()],
                      "other_chasm_start": others(env.channel)}
@@ -994,7 +1133,8 @@ def cmd_run(args) -> None:
         log(f"fixture in {state}, channel {env.channel}")
         manifest = make_fixture(env, args.seed)
         results["fixture"] = {
-            k: manifest[k] for k in ("setup_s", "content_sha256", "seed")
+            k: manifest[k]
+            for k in ("setup_s", "content_sha256", "seed", "session_new_locked_retries")
         } | {
             "projects": len(manifest["projects"]), "worktrees": len(manifest["worktrees"]),
             "sessions": len(manifest["ended"]) + len(manifest["live"]),
@@ -1024,8 +1164,9 @@ def cmd_run(args) -> None:
         if args.keep:
             log(f"kept the fixture in {state} on channel {env.channel}; "
                 f"remove it with: scripts/bench down {state}")
+            # `down` stops chasmd, which the app would start again.
             if bench and bench.app:
-                bench.app.control("back")
+                bench.app.quit()
         else:
             teardown(env, bench.app if bench else None)
 
@@ -1056,8 +1197,13 @@ def cmd_down(args) -> None:
 # ---------------------------------------------------------------------------
 # Comparing and reporting
 
-# Two runs agree on a metric when |a - b| <= max(floor, rel * mean(a, b)).
+# Two runs agree on a metric when |a - b| <= max(floor, rel * mean(a, b)),
+# with (rel, floor) by the metric's last part, or by its last two for a
+# more specific one. Frame percentiles count only from MIN_FRAMES frames.
+MIN_FRAMES = 30
 TOLERANCES = {
+    # The sum over some 26 small processes, which moves more than one does.
+    "shims.rss_mib": (0.20, 8.0),
     "p50_ms": (0.15, 0.5), "p95_ms": (0.25, 1.0), "per_s": (0.25, 2.0),
     "cpu_pct": (0.25, 1.0), "rss_mib": (0.10, 8.0),
     "median": (0.20, 50.0),
@@ -1068,6 +1214,8 @@ def flat(results: dict) -> dict[str, float]:
     out = {}
     for name, s in results.get("scenarios", {}).items():
         for k in ("p50_ms", "p95_ms", "per_s"):
+            if k != "per_s" and s["frames"]["count"] < MIN_FRAMES:
+                continue
             if s["frames"].get(k) is not None:
                 out[f"{name}.frames.{k}"] = s["frames"][k]
         for group, u in s.get("usage", {}).items():
@@ -1081,11 +1229,29 @@ def flat(results: dict) -> dict[str, float]:
 
 def cmd_compare(args) -> None:
     a, b = (json.loads(Path(p).read_text()) for p in (args.a, args.b))
+    for what in ("format", "window_size", "quick", "sample"):
+        if a.get(what) != b.get(what):
+            die(f"the runs differ in {what}: {a.get(what)} and {b.get(what)}")
+    if a["fixture"]["content_sha256"] != b["fixture"]["content_sha256"]:
+        die("the runs used different fixtures")
     fa, fb = flat(a), flat(b)
+    skipped = set()
+    for run, path in ((a, args.a), (b, args.b)):
+        for name, sc in run["scenarios"].items():
+            if sc.get("contaminated"):
+                print(f"skip {name}: contaminated by the user's pointer in {path}")
+                skipped.add(name)
     bad = 0
     rows = []
-    for key in sorted(fa.keys() & fb.keys()):
-        rel, floor = TOLERANCES[key.rsplit(".", 1)[1]]
+    for key in sorted((fa.keys() | fb.keys())):
+        if key.split(".", 1)[0] in skipped:
+            continue
+        if key not in fa or key not in fb:
+            print(f"MISS {key:42} only in {args.a if key in fa else args.b}")
+            bad += 1
+            continue
+        rel, floor = TOLERANCES.get(".".join(key.rsplit(".", 2)[1:])) or TOLERANCES[
+            key.rsplit(".", 1)[1]]
         x, y = fa[key], fb[key]
         limit = max(floor, rel * (x + y) / 2)
         ok = abs(x - y) <= limit
@@ -1093,8 +1259,9 @@ def cmd_compare(args) -> None:
         rows.append((key, x, y, limit, ok))
     for key, x, y, limit, ok in rows:
         print(f"{'ok  ' if ok else 'MISS'} {key:42} {x:10.2f} {y:10.2f}  ±{limit:.2f}")
-    print(f"{len(rows) - bad}/{len(rows)} within tolerance")
-    sys.exit(1 if bad else 0)
+    print(f"{len(rows) - bad}/{len(rows)} within tolerance"
+          + (f"; skipped, so not shown to agree: {', '.join(sorted(skipped))}" if skipped else ""))
+    sys.exit(1 if bad or skipped else 0)
 
 
 def cmd_report(args) -> None:
@@ -1106,7 +1273,14 @@ def cmd_report(args) -> None:
         cells = []
         for r in runs:
             f = r["scenarios"][name]["frames"]
-            cells.append(f"{f['count']}, {f['per_s']}/s, {f['p50_ms']} / {f['p95_ms']} / {f['max_ms']}")
+            sc = r["scenarios"][name]
+            note = []
+            if sc.get("attempts", 1) > 1:
+                note.append(f"attempt {sc['attempts']}")
+            if sc.get("contaminated"):
+                note.append(f"contaminated: pointer over {sc['pointer_over_s']} s")
+            cells.append(f"{f['count']}, {f['per_s']}/s, {f['p50_ms']} / {f['p95_ms']} / {f['max_ms']}"
+                         + (f" ({', '.join(note)})" if note else ""))
         print(f"| {name} | " + " | ".join(cells) + " |")
     print()
     print("| usage: CPU % of a core, RSS MiB " + head[len("| scenario "):])
@@ -1135,7 +1309,9 @@ def cmd_report(args) -> None:
 
 WAITS = ("mach_msg2_trap", "__psynch_cvwait", "kevent", "__select", "__semwait_signal",
          "__workq_kernreturn", "__ulock_wait", "read", "__recvfrom", "poll", "__wait4",
-         "__sigsuspend", "__psynch_mutexwait", "start_wqthread", "thread_start", "_pthread_start")
+         "__sigsuspend", "__psynch_mutexwait", "start_wqthread", "thread_start", "_pthread_start",
+         "semaphore_wait_trap", "semaphore_timedwait_trap", "__accept", "__sigwait",
+         "kevent64", "kevent_id", "__open", "__workq_kernreturn", "mach_msg_trap")
 LINE = re.compile(r"^([\s+!:|]*)(\d+)\s+(.*)$")
 
 
@@ -1179,7 +1355,8 @@ def busy(node: dict) -> int:
     """Samples under `node` not parked in a wait; kept on the node."""
     if "busy" not in node:
         if not node["kids"]:
-            node["busy"] = 0 if any(w in node["name"] for w in WAITS) else node["count"]
+            symbol = node["name"].split(" [", 1)[0].split(" + ", 1)[0]
+            node["busy"] = 0 if symbol in WAITS else node["count"]
         else:
             own = node["count"] - sum(k["count"] for k in node["kids"])
             node["busy"] = own + sum(busy(k) for k in node["kids"])
@@ -1208,6 +1385,34 @@ def walk(node: dict, total: int, threshold: float, depth: int, prefix: str,
             walk(chain, total, threshold, depth - 1, prefix + "  ", lines)
 
 
+def without_generics(name: str) -> str:
+    """`name` less its `::<...>` generic arguments."""
+    out, depth, i = [], 0, 0
+    while i < len(name):
+        if name.startswith("::<", i) and depth == 0 or depth and name[i] == "<":
+            depth += 1
+            i += 3 if depth == 1 else 1
+            continue
+        if depth and name[i] == ">" and name[i - 1] != "-":
+            depth -= 1
+        elif not depth:
+            out.append(name[i])
+        i += 1
+    return "".join(out)
+
+
+def demangled(lines: list[str]) -> list[str]:
+    """`lines` with their Rust symbols demangled, by the system c++filt,
+    which reads the v0 scheme too, and without generic arguments."""
+    if not shutil.which("c++filt"):
+        return lines
+    p = subprocess.run(["c++filt"], input="\n".join(lines), capture_output=True, text=True)
+    out = p.stdout.split("\n")
+    if p.returncode != 0 or len(out) < len(lines):
+        return lines
+    return [without_generics(x) for x in out[:len(lines)]]
+
+
 def summarize(path: Path, threshold: float, depth: int) -> str:
     """Each thread with work: its busy samples top-down, as a share of the
     thread's busy samples."""
@@ -1218,7 +1423,7 @@ def summarize(path: Path, threshold: float, depth: int) -> str:
             continue
         lines.append(f"- {t['name']}: {t['count']} samples, {b} busy")
         walk(t, b, threshold, depth, "  ", lines)
-    return "\n".join(lines)
+    return "\n".join(demangled(lines))
 
 
 def cmd_summarize(args) -> None:
@@ -1262,6 +1467,15 @@ def main() -> None:
     s.add_argument("--depth", type=int, default=6)
     s.set_defaults(func=cmd_summarize)
     args = ap.parse_args()
+    # Killed, a run still tears its fixture down, as it does on Ctrl-C.
+    # A second signal doesn't cut the teardown short.
+    def stop(n, _):
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)
+        sys.exit(128 + n)
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
     args.func(args)
 
 
