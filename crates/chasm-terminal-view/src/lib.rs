@@ -3,17 +3,22 @@
 //! [`TerminalView`] holds a screen and paints it on a fixed cell grid with
 //! [`TerminalElement`]; [`CellGeometry`] says where the cells landed.
 //! [`TerminalPane`] is a live terminal: a view kept up to date by a
-//! [`chasm_client::terminal::Viewer`] attached to the terminal's shim.
+//! [`chasm_client::terminal::Viewer`] attached to the terminal's shim; it
+//! takes keys and the platform's text input in its [`KEY_CONTEXT`], where
+//! [`bind_keys`] binds ⌘V to [`Paste`].
 
 mod element;
 mod geometry;
 mod grid;
+mod ime;
+mod keyboard;
 mod pane;
 mod theme;
 mod view;
 
 pub use element::{TerminalElement, font_metrics};
 pub use geometry::{CellGeometry, FontMetrics};
+pub use keyboard::{KEY_CONTEXT, Paste, bind_keys};
 pub use pane::{TerminalPane, TerminalPaneEvent};
 pub use theme::TerminalTheme;
 pub use view::{TerminalFont, TerminalView};

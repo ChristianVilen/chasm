@@ -19,15 +19,17 @@ use std::time::Duration;
 use chasm_client::terminal::{Status, Viewer};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
-use chasm_shim_protocol::{Effect, InputEvent, Key, Mods};
+use chasm_shim_protocol::{Effect, InputEvent};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, Modifiers, ParentElement, Render, SharedString, Styled, Task,
+    IntoElement, KeyDownEvent, KeyUpEvent, ParentElement, Render, SharedString, Styled, Task,
     Window, div, rgb, rgba,
 };
 
 use crate::element::TerminalElement;
 use crate::geometry::CellGeometry;
+use crate::ime::{Preedit, ime_layer};
+use crate::keyboard::{KEY_CONTEXT, KeyDown, Keyboard, Paste, fit};
 use crate::theme::TerminalTheme;
 use crate::view::TerminalView;
 
@@ -69,6 +71,9 @@ pub struct TerminalPane {
     /// Whether the pane has focus in an active window, as last told to
     /// the viewer.
     focused: bool,
+    keyboard: Keyboard,
+    /// Text an input method is composing, drawn at the cursor.
+    pub(crate) preedit: Option<Preedit>,
     notice: Option<SharedString>,
     _notice_timer: Option<Task<()>>,
     _pump: Task<()>,
@@ -108,6 +113,8 @@ impl TerminalPane {
             status: Status::Connecting,
             size: None,
             focused: false,
+            keyboard: Keyboard::default(),
+            preedit: None,
             notice: None,
             _notice_timer: None,
             _pump: pump,
@@ -153,6 +160,11 @@ impl TerminalPane {
         let focused = self.focus_handle.is_focused(window) && window.is_window_active();
         if focused != self.focused {
             self.focused = focused;
+            if !focused {
+                // Releases and composition go elsewhere now.
+                self.keyboard.reset();
+                self.preedit = None;
+            }
             // Remembered by the viewer while it isn't attached.
             self.viewer.set_focus(focused).ok();
             cx.notify();
@@ -230,17 +242,53 @@ impl TerminalPane {
         cx.notify();
     }
 
-    /// Minimal typing: printable text, Enter, Backspace, Tab and
-    /// Ctrl-letter.
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let m = keystroke.modifiers;
-        if m.platform || m.function {
-            return;
+    /// Whether Option chords reach the program as Alt (Meta) instead of
+    /// composing characters. Off by default, as in macOS text fields, so
+    /// dead keys and Option characters type.
+    pub fn set_option_as_meta(&mut self, on: bool) {
+        self.keyboard.option_as_meta = on;
+    }
+
+    /// Sends `event` to the program, as the shim supports it, showing why
+    /// when it can't be sent. For input the pane doesn't produce itself,
+    /// such as a key an app binding took and passes on.
+    pub fn send_input(&mut self, event: InputEvent, cx: &mut Context<Self>) {
+        self.deliver(event, cx);
+    }
+
+    /// Sends `event`; false if it wasn't.
+    fn deliver(&mut self, event: InputEvent, cx: &mut Context<Self>) -> bool {
+        let events = match self.viewer.status() {
+            Status::Ready(attached) => fit(event, attached.features),
+            _ => vec![event],
+        };
+        for event in events {
+            if let Err(e) = self.viewer.input(event) {
+                self.show_notice(format!("not sent: {e}"), cx);
+                return false;
+            }
         }
+        true
+    }
+
+    /// Sends a key event from the keyboard, which forgets presses that
+    /// weren't sent.
+    fn send_key(&mut self, event: InputEvent, cx: &mut Context<Self>) {
+        if !self.deliver(event.clone(), cx) {
+            self.keyboard.undelivered(&event);
+        }
+    }
+
+    /// Whether the program can take input: it hasn't exited and the
+    /// connection hasn't failed.
+    fn takes_input(&self) -> bool {
+        !matches!(self.status, Status::Exited { .. } | Status::Failed(_))
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match self.status {
             Status::Failed(_) => {
-                if keystroke.key == "enter" {
+                if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
                     self.reconnect(cx);
                     cx.stop_propagation();
                 }
@@ -249,28 +297,71 @@ impl TerminalPane {
             Status::Exited { .. } => return,
             _ => {}
         }
-        // gpui names some keys; the protocol's are characters.
-        let key = match keystroke.key.as_str() {
-            "space" => " ",
-            key => key,
-        };
-        let input = match key {
-            "enter" => InputEvent::key(Key::Enter, mods(m), None),
-            "backspace" => InputEvent::key(Key::Backspace, mods(m), None),
-            "tab" => InputEvent::key(Key::Tab, mods(m), None),
-            _ if m.control && key.len() == 1 => {
-                InputEvent::key(Key::Char(key.into()), mods(m), None)
+        let capslock = window.capslock().on;
+        match self
+            .keyboard
+            .key_down(&event.keystroke, event.is_held, capslock)
+        {
+            KeyDown::Send(input) => {
+                cx.stop_propagation();
+                self.send_key(input, cx);
             }
-            _ => match &keystroke.key_char {
-                Some(text) if !m.control => {
-                    InputEvent::key(Key::Char(key.into()), mods(m), Some(text.clone()))
-                }
-                _ => return,
-            },
-        };
-        cx.stop_propagation();
-        if let Err(e) = self.viewer.input(input) {
-            self.show_notice(format!("not sent: {e}"), cx);
+            KeyDown::TextInput | KeyDown::Ignore => {}
+        }
+    }
+
+    fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.keyboard.key_up(&event.keystroke) {
+            cx.stop_propagation();
+            if self.takes_input() {
+                self.send_input(input, cx);
+            }
+        }
+    }
+
+    /// Text the platform's text input committed.
+    pub(crate) fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preedit.is_some() {
+            // Ends a composition: not the pending key's text.
+            self.keyboard.compose();
+            self.mark_text(None, window, cx);
+        }
+        if !self.takes_input() {
+            return;
+        }
+        if let Some(input) = self.keyboard.insert(text) {
+            self.send_key(input, cx);
+        }
+    }
+
+    /// Sets or clears the text being composed.
+    pub(crate) fn mark_text(
+        &mut self,
+        preedit: Option<Preedit>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Nothing composes for a program that can't take it.
+        let preedit = preedit.filter(|_| self.takes_input());
+        if preedit.is_some() {
+            self.keyboard.compose();
+        }
+        if self.preedit != preedit {
+            self.preedit = preedit;
+            window.invalidate_character_coordinates();
+            cx.notify();
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.paste_text(text, cx);
+        }
+    }
+
+    pub(crate) fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
+        if !text.is_empty() && self.takes_input() {
+            self.send_input(InputEvent::Paste(text), cx);
         }
     }
 
@@ -345,20 +436,6 @@ fn pump(cx: &mut Context<TerminalPane>) -> (impl Fn() + Send + Sync + 'static, T
     )
 }
 
-fn mods(m: Modifiers) -> Mods {
-    let mut bits = 0;
-    for (on, bit) in [
-        (m.shift, Mods::SHIFT),
-        (m.alt, Mods::ALT),
-        (m.control, Mods::CTRL),
-    ] {
-        if on {
-            bits |= bit;
-        }
-    }
-    Mods(bits)
-}
-
 impl Focusable for TerminalPane {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -370,6 +447,7 @@ impl Render for TerminalPane {
         // Focus given before the pane first rendered.
         self.sync_focus(window, cx);
         let pane = cx.entity().downgrade();
+        let pane_handle = pane.clone();
         let element = TerminalElement::new(self.view.clone(), self.focused).on_layout(
             move |geometry, _, cx| {
                 pane.update(cx, |pane, _| pane.layout(geometry)).ok();
@@ -377,10 +455,19 @@ impl Render for TerminalPane {
         );
         div()
             .track_focus(&self.focus_handle)
+            .key_context(KEY_CONTEXT)
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_action(cx.listener(Self::paste))
             .relative()
             .size_full()
             .child(element)
+            .child(ime_layer(
+                pane_handle,
+                self.view.clone(),
+                self.focus_handle.clone(),
+                self.preedit.clone(),
+            ))
             .children(self.overlay(cx))
     }
 }
