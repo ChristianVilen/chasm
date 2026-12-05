@@ -14,6 +14,12 @@
 //! 5. The new epoch's index holds an agent and two terminals; a delta
 //!    changes one terminal and removes the other. The store ends equal to a
 //!    fresh snapshot of the final rows.
+//! 6. On a second connection, a Workspace snapshot of two worktree layouts,
+//!    the selection and the UI state blob; deltas then split a window with
+//!    a revision jump, move a terminal from one worktree to the other in
+//!    one batch, and remove the selection. A delta that would show a
+//!    terminal twice is rejected whole and the view stays as it was; after
+//!    the resubscription the store ends equal to a fresh snapshot.
 //!
 //! `cargo run -p chasm-client --example scripted_peer`; exits non-zero if
 //! the client misbehaves.
@@ -543,6 +549,322 @@ pub fn run(verbose: bool) -> Result<()> {
             },
             DesyncKind::StalePage
         ]
+    ) {
+        return Err(format!("desyncs {desyncs:?}"));
+    }
+    run_workspace(verbose)
+}
+
+mod workspace {
+    use chasm_protocol::layout::{
+        Axis, Binding, LayoutRev, Node, Ratio, Window, WorkspaceSelection, WorktreeLayout,
+    };
+    use chasm_protocol::{DividerId, PaneId, ProjectId, Row, SessionId, TerminalId, WindowId};
+    use chasm_protocol::{Key, Op, WorktreeRef};
+
+    fn id(n: u128) -> ulid::Ulid {
+        ulid::Ulid(0x0400 + n)
+    }
+
+    pub fn worktree(n: u8) -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: format!("/code/w{n}"),
+        }
+    }
+
+    fn agent() -> Binding {
+        Binding::Agent {
+            session: SessionId(id(1)),
+        }
+    }
+
+    fn terminal(n: u128) -> Binding {
+        Binding::Terminal {
+            terminal: TerminalId(id(10 + n)),
+        }
+    }
+
+    fn window(w: u128, root: Node, selected: u128) -> Window {
+        Window {
+            id: WindowId(id(100 + w)),
+            name: None,
+            root,
+            selected: PaneId(id(200 + selected)),
+            zoomed: false,
+        }
+    }
+
+    fn leaf(p: u128, binding: Binding) -> Node {
+        Node::leaf(PaneId(id(200 + p)), binding)
+    }
+
+    fn layout(wt: u8, rev: u64, windows: Vec<Window>) -> Row {
+        let active = windows.first().map(|w| w.id);
+        Row::WorktreeLayout(WorktreeLayout {
+            worktree: worktree(wt),
+            rev: LayoutRev(rev),
+            windows,
+            active,
+            previous: None,
+        })
+    }
+
+    pub fn selection(rev: u64, wt: Option<u8>) -> Row {
+        Row::WorkspaceSelection(WorkspaceSelection {
+            rev: LayoutRev(rev),
+            worktree: wt.map(worktree),
+        })
+    }
+
+    /// Worktree 0 with an agent, worktree 1 with terminal 1, worktree 0
+    /// selected.
+    pub fn first() -> Vec<Row> {
+        vec![
+            layout(0, 1, vec![window(1, leaf(1, agent()), 1)]),
+            layout(1, 1, vec![window(2, leaf(2, terminal(1)), 2)]),
+            selection(1, Some(0)),
+        ]
+    }
+
+    /// Worktree 0's agent split beside terminal 2, two edits on.
+    pub fn split() -> Row {
+        let root = Node::Split {
+            divider: DividerId(id(300)),
+            axis: Axis::LeftRight,
+            ratio: Ratio::new(620).unwrap(),
+            first: Box::new(leaf(1, agent())),
+            second: Box::new(leaf(3, terminal(2))),
+        };
+        layout(0, 3, vec![window(1, root, 3)])
+    }
+
+    /// Worktree 0 with terminal 1 in a second window, worktree 1 gone.
+    pub fn moved() -> Row {
+        let Row::WorktreeLayout(mut l) = split() else {
+            unreachable!()
+        };
+        l.rev = LayoutRev(4);
+        l.windows.push(window(2, leaf(2, terminal(1)), 2));
+        Row::WorktreeLayout(l)
+    }
+
+    pub fn deltas() -> Vec<Vec<Op>> {
+        vec![
+            vec![
+                Op::Upsert(Box::new(split())),
+                Op::Upsert(Box::new(selection(2, Some(1)))),
+            ],
+            // The terminal arrives in worktree 0 before worktree 1 goes.
+            vec![
+                Op::Upsert(Box::new(moved())),
+                Op::Remove(Key::WorktreeLayout {
+                    worktree: worktree(1),
+                }),
+            ],
+        ]
+    }
+
+    /// The state after the first of [`deltas`].
+    pub fn after_split() -> Vec<Row> {
+        vec![split(), first()[1].clone(), selection(2, Some(1))]
+    }
+
+    /// The state after [`deltas`].
+    pub fn middle() -> Vec<Row> {
+        vec![moved(), selection(2, Some(1))]
+    }
+
+    /// Shows terminal 2 in worktree 1 while worktree 0 still has it.
+    pub fn bad() -> Vec<Op> {
+        vec![
+            Op::Upsert(Box::new(selection(3, None))),
+            Op::Upsert(Box::new(layout(
+                1,
+                5,
+                vec![window(4, leaf(4, terminal(2)), 4)],
+            ))),
+        ]
+    }
+
+    /// After the resubscription: the selection goes, then the end marker.
+    pub fn last() -> Vec<Op> {
+        vec![Op::Remove(Key::WorkspaceSelection {})]
+    }
+
+    pub fn final_rows() -> Vec<Row> {
+        vec![moved()]
+    }
+}
+
+/// chasmd's side of the Workspace script.
+fn workspace_script(listener: &UnixListener) -> Result<()> {
+    let mut peer = Peer::accept(listener, 1)?;
+    peer.welcome(DaemonPhase::Ready {})?;
+    let sub = match peer.recv()? {
+        ClientMsg::Subscribe {
+            sub,
+            topic: Topic::Workspace {},
+        } => sub,
+        other => return Err(format!("expected a Workspace Subscribe, got {other:?}")),
+    };
+    let snapshot = |sub, rows| ServerMsg::Snapshot {
+        sub,
+        seq: 0,
+        body: TopicSnapshot::Workspace {
+            ui_state: Some("blob".into()),
+            rows,
+        },
+    };
+    peer.send(snapshot(sub, workspace::first()))?;
+    for (seq, ops) in (1..).zip(workspace::deltas().into_iter().chain([workspace::bad()])) {
+        peer.send(ServerMsg::Delta { sub, seq, ops })?;
+    }
+    let sub = peer.resubscribed(sub)?;
+    peer.send(snapshot(sub, workspace::middle()))?;
+    peer.send(ServerMsg::Delta {
+        sub,
+        seq: 1,
+        ops: workspace::last(),
+    })?;
+    loop {
+        match wire::read::<ClientMsg>(&mut peer.reader) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(()),
+            Err(e) => return Err(format!("expected the client to hang up: {e}")),
+        }
+    }
+}
+
+/// The view a fresh `Workspace` subscription with `rows` gives.
+fn fresh_workspace(rows: Vec<Row>) -> View {
+    let mut store = Store::new();
+    let handle = TopicHandle(0);
+    let sub = SubId(1);
+    store.track(handle, Topic::Workspace {});
+    store.apply(&Event::Resubscribed { handle, sub }).unwrap();
+    store
+        .apply(&Event::Topic {
+            handle,
+            msg: ServerMsg::Snapshot {
+                sub,
+                seq: 0,
+                body: TopicSnapshot::Workspace {
+                    ui_state: Some("blob".into()),
+                    rows,
+                },
+            },
+        })
+        .unwrap();
+    store.get(handle).unwrap().view.clone()
+}
+
+fn run_workspace(verbose: bool) -> Result<()> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let path = dir.path().join("chasmd.sock");
+    let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
+    let peer = thread::spawn(move || workspace_script(&listener));
+    let config = Config {
+        channel: "scripted".into(),
+        kind: ClientKind::App,
+        build_id: "example".into(),
+        build_seq: 1,
+    };
+    let (client, events) = Client::with_backoff(
+        config,
+        move || UnixStream::connect(&path),
+        Duration::from_millis(10),
+        Duration::from_millis(100),
+    );
+    let mut store = Store::new();
+    let handle = client.subscribe(Topic::Workspace {});
+    store.track(handle, Topic::Workspace {});
+
+    let middle = fresh_workspace(workspace::middle());
+    // Each distinct view the store shows, in order.
+    let mut views: Vec<View> = Vec::new();
+    let mut desyncs = Vec::new();
+    let mut resubscribed = false;
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let event = match events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Timeout) => return Err("timed out".into()),
+            Err(RecvTimeoutError::Disconnected) => return Err("client stopped".into()),
+        };
+        if verbose {
+            let line = format!("{event:?}");
+            println!("{}", line.chars().take(140).collect::<String>());
+        }
+        if matches!(event, Event::Resubscribed { .. }) && !desyncs.is_empty() {
+            resubscribed = true;
+        }
+        let applied = store.apply(&event);
+        let view = &store.get(handle).unwrap().view;
+        if applied == Ok(Applied::Changed(handle))
+            && *view != View::Empty
+            && views.last() != Some(view)
+        {
+            views.push(view.clone());
+        }
+        if let Err(desync) = applied {
+            if verbose {
+                println!("  -> {desync}; resubscribing");
+            }
+            // The bad delta changed nothing, not even its valid first op.
+            if store.get(handle).unwrap().view != middle {
+                return Err("a rejected delta changed the view".into());
+            }
+            desyncs.push(desync.kind.clone());
+            client.resync(desync.handle, desync.sub);
+        }
+        let state = store.get(handle).unwrap();
+        if resubscribed
+            && state.is_current()
+            && matches!(&state.view, View::Workspace(v) if v.selection.is_none())
+        {
+            break;
+        }
+    }
+    drop(client);
+    drop(events);
+    peer.join().map_err(|_| "peer panicked".to_owned())??;
+
+    let expected = [
+        workspace::first(),
+        workspace::after_split(),
+        workspace::middle(),
+        workspace::final_rows(),
+    ]
+    .map(fresh_workspace);
+    if views != expected {
+        return Err(format!("views {views:#?}"));
+    }
+    // Read directly, not only through the store's own snapshot path.
+    let View::Workspace(split) = &views[1] else {
+        unreachable!()
+    };
+    let wt0 = workspace::worktree(0);
+    if split
+        .selection
+        .as_ref()
+        .map(|s| (s.rev.0, s.worktree.clone()))
+        != Some((2, Some(workspace::worktree(1))))
+        || split.layouts[&wt0].rev.0 != 3
+        || split.layouts[&wt0].windows[0].root.leaves().len() != 2
+    {
+        return Err(format!("after the split {split:?}"));
+    }
+    let view = &store.get(handle).unwrap().view;
+    let View::Workspace(v) = view else {
+        unreachable!()
+    };
+    if v.as_deref() != Some("blob") || v.layouts.len() != 1 {
+        return Err(format!("workspace {v:?}"));
+    }
+    if !matches!(
+        desyncs.as_slice(),
+        [chasm_client::DesyncKind::LayoutInvalid(_)]
     ) {
         return Err(format!("desyncs {desyncs:?}"));
     }

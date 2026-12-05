@@ -672,7 +672,27 @@ fn skew_ui_lock_and_actions() {
             })
         );
     }
+    // A layout action is unsupported and leaves no receipt: its ID still
+    // takes another action.
     let action_id = chasm_client::new_action_id();
+    let layout = Action::Layout(chasm_protocol::layout::LayoutAction::SelectWorktree {
+        worktree: chasm_protocol::WorktreeRef {
+            project: chasm_protocol::ProjectId("p".into()),
+            path: "/w".into(),
+        },
+        base_rev: None,
+    });
+    let rejected = |reason| {
+        Some(ServerMsg::Ack {
+            action_id,
+            result: ActResult::Rejected { reason },
+        })
+    };
+    app.send(&ClientMsg::Act {
+        action_id,
+        action: layout.clone(),
+    });
+    assert_eq!(app.recv(), rejected(Rejection::Unsupported {}));
     app.send(&ClientMsg::Act {
         action_id,
         action: Action::SetUiState {
@@ -689,6 +709,12 @@ fn skew_ui_lock_and_actions() {
             }
         })
     );
+    // Once the ID has a receipt, the layout action is another payload.
+    app.send(&ClientMsg::Act {
+        action_id,
+        action: layout,
+    });
+    assert_eq!(app.recv(), rejected(Rejection::PayloadMismatch {}));
 
     // The lock goes with the connection, and an app reconnecting while it
     // is still held is welcomed once it goes.
@@ -844,7 +870,7 @@ fn the_workspace_topic_starts_empty() {
     assert!(matches!(
         raw.recv(),
         Some(ServerMsg::Snapshot {
-            body: TopicSnapshot::Workspace { ui_state: None },
+            body: TopicSnapshot::Workspace { ui_state: None, .. },
             ..
         })
     ));

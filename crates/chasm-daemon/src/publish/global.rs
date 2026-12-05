@@ -293,7 +293,10 @@ impl Actor {
             .inspect_err(|e| eprintln!("chasmd: cannot read ui_state: {e}"))
             .ok()
             .flatten();
-        TopicSnapshot::Workspace { ui_state }
+        TopicSnapshot::Workspace {
+            ui_state,
+            rows: Vec::new(),
+        }
     }
 
     fn phase(&self) -> DaemonPhase {

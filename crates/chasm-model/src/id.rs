@@ -69,6 +69,26 @@ ulid_id! {
 }
 
 ulid_id! {
+    /// A window: one numbered tab of a worktree's layout, stable while the
+    /// tab lives. chasmd allocates it.
+    WindowId
+}
+
+ulid_id! {
+    /// A pane: one leaf of a window's split tree, stable while the leaf
+    /// lives, through splits beside it and the collapse of its siblings.
+    /// chasmd allocates it.
+    PaneId
+}
+
+ulid_id! {
+    /// A divider: one split of a window's tree. A split made again after a
+    /// collapse gets a new one, so an edit aimed at the old divider can't
+    /// move the new one. chasmd allocates it.
+    DividerId
+}
+
+ulid_id! {
     /// One chasmd process lifetime, announced in its welcome.
     InstanceId
 }

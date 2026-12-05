@@ -1,0 +1,94 @@
+{
+  "Delta": {
+    "sub": 4,
+    "seq": 1,
+    "ops": [
+      {
+        "Upsert": {
+          "WorktreeLayout": {
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/with space"
+            },
+            "rev": 8,
+            "windows": [
+              {
+                "id": "01JEB7W0000000000000000001",
+                "name": "build ✓",
+                "root": {
+                  "Split": {
+                    "divider": "01JEB7D0000000000000000001",
+                    "axis": "LeftRight",
+                    "ratio": 600,
+                    "first": {
+                      "Leaf": {
+                        "pane": "01JEB7P0000000000000000001",
+                        "binding": {
+                          "Agent": {
+                            "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW"
+                          }
+                        }
+                      }
+                    },
+                    "second": {
+                      "Split": {
+                        "divider": "01JEB7D0000000000000000002",
+                        "axis": "TopBottom",
+                        "ratio": 100,
+                        "first": {
+                          "Leaf": {
+                            "pane": "01JEB7P0000000000000000002",
+                            "binding": {
+                              "Terminal": {
+                                "terminal": "01JEB6T0000000000000000001"
+                              }
+                            }
+                          }
+                        },
+                        "second": {
+                          "Leaf": {
+                            "pane": "01JEB7P0000000000000000003",
+                            "binding": {
+                              "Terminal": {
+                                "terminal": "01JEB6T0000000000000000003"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "selected": "01JEB7P0000000000000000002",
+                "zoomed": true
+              }
+            ],
+            "active": "01JEB7W0000000000000000001"
+          }
+        }
+      },
+      {
+        "Remove": {
+          "WorktreeLayout": {
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm"
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "WorkspaceSelection": {
+            "rev": 4
+          }
+        }
+      },
+      {
+        "Remove": {
+          "WorkspaceSelection": {}
+        }
+      }
+    ]
+  }
+}

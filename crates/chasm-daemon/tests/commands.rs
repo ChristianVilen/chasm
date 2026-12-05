@@ -756,7 +756,7 @@ fn ui_state_is_stored_and_published() {
     let mut app = App::new(&live);
     let workspace = app.subscribe(Topic::Workspace {});
     let ui_state = |app: &App| match app.store.get(workspace).map(|t| &t.view) {
-        Some(View::Workspace(blob)) => Some(blob.clone()),
+        Some(View::Workspace(view)) => Some(view.ui_state.clone()),
         _ => None,
     };
     app.wait("the snapshot", |app| ui_state(app).is_some());
@@ -776,6 +776,6 @@ fn ui_state_is_stored_and_published() {
     let mut app = App::new(&live);
     let workspace = app.subscribe(Topic::Workspace {});
     app.wait("the snapshot", |app| {
-        matches!(app.store.get(workspace).map(|t| &t.view), Some(View::Workspace(Some(b))) if b == "two")
+        matches!(app.store.get(workspace).map(|t| &t.view), Some(View::Workspace(v)) if v.as_deref() == Some("two"))
     });
 }

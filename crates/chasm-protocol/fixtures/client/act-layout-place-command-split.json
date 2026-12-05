@@ -1,0 +1,32 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "Layout": {
+        "Place": {
+          "target": {
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/with space"
+            },
+            "base_rev": 7
+          },
+          "resource": {
+            "Command": {
+              "command": "cargo watch -x 'test --lib'",
+              "cwd": "/Users/me/code/chasm__worktrees/with space"
+            }
+          },
+          "at": {
+            "Split": {
+              "window": "01JEB7W0000000000000000001",
+              "pane": "01JEB7P0000000000000000001",
+              "axis": "LeftRight",
+              "side": "After"
+            }
+          }
+        }
+      }
+    }
+  }
+}

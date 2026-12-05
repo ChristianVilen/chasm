@@ -3,7 +3,10 @@
 use chasm_model::{Item, ItemId, ScopeId, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
-use crate::index::{DaemonRow, ProjectId, ProjectRow, SessionSummary, TerminalRow, WorktreeRow};
+use crate::index::{
+    DaemonRow, ProjectId, ProjectRow, SessionSummary, TerminalRow, WorktreeRef, WorktreeRow,
+};
+use crate::layout::{WorkspaceSelection, WorktreeLayout};
 use crate::live::LiveSnapshot;
 
 /// A subscription, chosen by the client.
@@ -24,7 +27,8 @@ pub enum Topic {
         scope: ScopeId,
         tail: u32,
     },
-    /// The app's window and pane state, an opaque blob chasmd stores for it.
+    /// Each worktree's window layout, the channel's selected worktree, and
+    /// an opaque blob of UI state chasmd stores for the app.
     Workspace {},
 }
 
@@ -53,11 +57,15 @@ pub enum TopicSnapshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         older: Option<PageCursor>,
     },
-    /// The stored UI state; `None` before the app stored any. It changes
-    /// only by a further snapshot.
     Workspace {
+        /// The stored UI state; `None` before the app stored any. It
+        /// changes only by a further snapshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ui_state: Option<String>,
+        /// [`Row::WorktreeLayout`]s and at most one
+        /// [`Row::WorkspaceSelection`], changed by `Upsert` and `Remove`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rows: Vec<Row>,
     },
 }
 
@@ -94,6 +102,10 @@ pub enum Row {
     /// A `Live` topic's single row.
     Live(Box<LiveSnapshot>),
     Item(TimelineRow),
+    /// A worktree's windows, replaced whole on every change.
+    WorktreeLayout(WorktreeLayout),
+    /// The `Workspace` topic's single selection row.
+    WorkspaceSelection(WorkspaceSelection),
 }
 
 impl Row {
@@ -111,6 +123,10 @@ impl Row {
             Row::Item(i) => Key::Item {
                 id: i.item.id.clone(),
             },
+            Row::WorktreeLayout(l) => Key::WorktreeLayout {
+                worktree: l.worktree.clone(),
+            },
+            Row::WorkspaceSelection(_) => Key::WorkspaceSelection {},
         }
     }
 }
@@ -125,6 +141,8 @@ pub enum Key {
     Terminal { id: TerminalId },
     Live {},
     Item { id: ItemId },
+    WorktreeLayout { worktree: WorktreeRef },
+    WorkspaceSelection {},
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

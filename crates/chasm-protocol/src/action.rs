@@ -1,9 +1,10 @@
 //! Commands and their results.
 
-use chasm_model::{RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
+use chasm_model::{PaneId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId, WindowId};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{ProjectId, WorktreeRef};
+use crate::layout::{LayoutAction, Placed};
 
 /// A draft's revision; compare-and-set on it guards against overwriting a
 /// newer draft.
@@ -110,6 +111,10 @@ pub enum Action {
     EnsurePopup { worktree: WorktreeRef },
     /// Ends the terminal's shell and removes its row.
     CloseTerminal { terminal: TerminalId },
+    /// Edits the window layout on the [`Topic::Workspace`] topic.
+    ///
+    /// [`Topic::Workspace`]: crate::Topic::Workspace
+    Layout(LayoutAction),
 }
 
 /// The answer to one question of a `Question` request.
@@ -154,6 +159,13 @@ pub enum Created {
     /// started. Its row tells its current run.
     Terminal {
         terminal: TerminalId,
+    },
+    /// The pane a layout `Place` or `OpenAgent` committed in the action's
+    /// worktree, and what it shows.
+    Placed {
+        window: WindowId,
+        pane: PaneId,
+        resource: Placed,
     },
 }
 

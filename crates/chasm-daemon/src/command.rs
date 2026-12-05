@@ -250,7 +250,8 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::SetUiState { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
-        | Action::CloseTerminal { .. } => None,
+        | Action::CloseTerminal { .. }
+        | Action::Layout(_) => None,
     }
 }
 
@@ -267,6 +268,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::CreateShell { .. }
             | Action::EnsurePopup { .. }
             | Action::CloseTerminal { .. }
+            | Action::Layout(_)
     )
 }
 
@@ -333,6 +335,11 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
         Ok(Some(result)) => return (result, Effects::default()),
         Ok(None) => {}
         Err(e) => return (internal(e), Effects::default()),
+    }
+    if matches!(action, Action::Layout(_)) {
+        // Not stored, as for an action chasmd can't decode: a chasmd that
+        // implements it answers a retry under the same ID.
+        return (rejected(Rejection::Unsupported {}), Effects::default());
     }
     if !shared.state().global_blockers().is_empty() {
         return (rejected(Rejection::NotReady {}), Effects::default());
@@ -604,6 +611,7 @@ fn decide(
             Err(reason) => rejected(reason),
         },
         Action::CreateWorktree { .. } => unreachable!("decided by crate::worktree"),
+        Action::Layout(_) => unreachable!("answered before deciding"),
         Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::CloseTerminal { .. } => {
             terminal::decide(tx, action, target, &mut fx.terminal)?
         }

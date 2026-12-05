@@ -1,0 +1,108 @@
+{
+  "Snapshot": {
+    "sub": 4,
+    "seq": 0,
+    "body": {
+      "Workspace": {
+        "ui_state": "{\"sidebar_width\":240}",
+        "rows": [
+          {
+            "WorktreeLayout": {
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/with space"
+              },
+              "rev": 7,
+              "windows": [
+                {
+                  "id": "01JEB7W0000000000000000001",
+                  "name": "build ✓",
+                  "root": {
+                    "Split": {
+                      "divider": "01JEB7D0000000000000000001",
+                      "axis": "LeftRight",
+                      "ratio": 600,
+                      "first": {
+                        "Leaf": {
+                          "pane": "01JEB7P0000000000000000001",
+                          "binding": {
+                            "Agent": {
+                              "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW"
+                            }
+                          }
+                        }
+                      },
+                      "second": {
+                        "Split": {
+                          "divider": "01JEB7D0000000000000000002",
+                          "axis": "TopBottom",
+                          "ratio": 100,
+                          "first": {
+                            "Leaf": {
+                              "pane": "01JEB7P0000000000000000002",
+                              "binding": {
+                                "Terminal": {
+                                  "terminal": "01JEB6T0000000000000000001"
+                                }
+                              }
+                            }
+                          },
+                          "second": {
+                            "Leaf": {
+                              "pane": "01JEB7P0000000000000000003",
+                              "binding": {
+                                "Terminal": {
+                                  "terminal": "01JEB6T0000000000000000003"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "selected": "01JEB7P0000000000000000002",
+                  "zoomed": true
+                },
+                {
+                  "id": "01JEB7W0000000000000000002",
+                  "root": {
+                    "Leaf": {
+                      "pane": "01JEB7P0000000000000000004",
+                      "binding": {
+                        "Agent": {
+                          "session": "01JEB6R2A1B2C3D4E5F6G7H8J9"
+                        }
+                      }
+                    }
+                  },
+                  "selected": "01JEB7P0000000000000000004"
+                }
+              ],
+              "active": "01JEB7W0000000000000000001",
+              "previous": "01JEB7W0000000000000000002"
+            }
+          },
+          {
+            "WorktreeLayout": {
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm"
+              },
+              "rev": 2
+            }
+          },
+          {
+            "WorkspaceSelection": {
+              "rev": 3,
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/with space"
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

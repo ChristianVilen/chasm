@@ -39,7 +39,9 @@ pub use conn::{
     EVENT_CAPACITY, Events, Upgrade, shutdown_older,
 };
 pub use core::{ClientCore, Config, ConnState, Effects, Event, Incompatible, TopicHandle};
-pub use store::{Applied, Desync, DesyncKind, Store, TimelineView, TopicState, View};
+pub use store::{
+    Applied, Desync, DesyncKind, Store, TimelineView, TopicState, View, WorkspaceView,
+};
 
 use chasm_model::ActionId;
 

@@ -10,6 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chasm_model::{ActionId, CanonicalEvent, ItemBody, ItemId, ItemKind, Request};
+use chasm_protocol::layout::{
+    Axis, Binding, LayoutAction, Node, PlaceResource, Placed, Placement, Side,
+};
 use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
     ActResult, Action, AttentionLevel, ClientKind, ClientMsg, Created, DaemonPhase, FetchBody,
@@ -362,6 +365,14 @@ fn fixtures_cover_every_variant() {
         ("SendMode", variants::<SendMode>()),
         ("TerminalKind", variants::<TerminalKind>()),
         ("TerminalLifecycle", variants::<TerminalLifecycle>()),
+        ("LayoutAction", variants::<LayoutAction>()),
+        ("PlaceResource", variants::<PlaceResource>()),
+        ("Placement", variants::<Placement>()),
+        ("Placed", variants::<Placed>()),
+        ("Axis", variants::<Axis>()),
+        ("Side", variants::<Side>()),
+        ("Binding", variants::<Binding>()),
+        ("Node", variants::<Node>()),
         ("Result", &["Ok", "Err"][..]),
     ]);
     let unlisted: Vec<_> = seen
@@ -451,6 +462,42 @@ fn unknown_fields_are_ignored() {
             "server",
             "ack-draft-conflict",
             &["Ack", "result", "Rejected", "reason", "DraftConflict"],
+        ),
+        (
+            "server",
+            "snapshot-workspace-layout",
+            &["Snapshot", "body", "Workspace"],
+        ),
+        (
+            "server",
+            "snapshot-workspace-layout",
+            &[
+                "Snapshot",
+                "body",
+                "Workspace",
+                "rows",
+                "0",
+                "WorktreeLayout",
+                "windows",
+                "0",
+                "root",
+                "Split",
+            ],
+        ),
+        (
+            "server",
+            "delta-workspace-layout",
+            &["Delta", "ops", "2", "Upsert", "WorkspaceSelection"],
+        ),
+        (
+            "server",
+            "ack-layout-placed-terminal",
+            &["Ack", "result", "Done", "created", "Placed"],
+        ),
+        (
+            "client",
+            "act-layout-place-command-split",
+            &["Act", "action", "Layout", "Place", "at", "Split"],
         ),
         ("client", "act-send-queue", &["Act", "action", "Send"]),
         ("client", "hello", &["Hello"]),
@@ -703,5 +750,108 @@ fn routing_survives_an_unknown_body() {
     assert_eq!(
         wire::routing(read("server", "daemon-ready").as_bytes()),
         None
+    );
+}
+
+#[test]
+fn fixture_layouts_are_valid() {
+    let ServerMsg::Snapshot {
+        body: TopicSnapshot::Workspace { rows, .. },
+        ..
+    } = round_trip::<ServerMsg>(
+        "snapshot-workspace-layout",
+        &read("server", "snapshot-workspace-layout"),
+    )
+    else {
+        panic!()
+    };
+    let layouts: Vec<_> = rows
+        .iter()
+        .filter_map(|r| match r {
+            Row::WorktreeLayout(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(layouts.len(), 2);
+    chasm_protocol::layout::validate_workspace(layouts).unwrap();
+}
+
+#[test]
+fn ratios_outside_their_range_fail_to_decode() {
+    for (ratio, ok) in [
+        (99, false),
+        (100, true),
+        (900, true),
+        (901, false),
+        (0, false),
+    ] {
+        let mut v = value("client", "act-layout-set-ratio");
+        v["Act"]["action"]["Layout"]["SetRatio"]["ratio"] = ratio.into();
+        assert_eq!(decode_value::<ClientMsg>(&v).is_ok(), ok, "{ratio}");
+    }
+}
+
+/// The deepest tree the model admits still decodes inside a framed
+/// snapshot, under the JSON decoder's nesting limit.
+#[test]
+fn the_deepest_tree_decodes_in_a_snapshot() {
+    use chasm_protocol::layout::{LayoutRev, MAX_DEPTH, Ratio, Window, WorktreeLayout};
+    use chasm_protocol::{DividerId, PaneId, WindowId, WorktreeRef};
+
+    let id = |n: u128| ulid::Ulid(0x0300 + n);
+    let mut root = Node::leaf(
+        PaneId(id(0)),
+        Binding::Terminal {
+            terminal: model::TerminalId(id(0)),
+        },
+    );
+    for n in 1..=MAX_DEPTH as u128 {
+        root = Node::Split {
+            divider: DividerId(id(n)),
+            axis: if n.is_multiple_of(2) {
+                Axis::LeftRight
+            } else {
+                Axis::TopBottom
+            },
+            ratio: Ratio::MIN,
+            first: Box::new(Node::leaf(
+                PaneId(id(n)),
+                Binding::Terminal {
+                    terminal: model::TerminalId(id(n)),
+                },
+            )),
+            second: Box::new(root),
+        };
+    }
+    assert_eq!(root.depth(), MAX_DEPTH);
+    let layout = WorktreeLayout {
+        worktree: WorktreeRef {
+            project: chasm_protocol::ProjectId("p".into()),
+            path: "/w".into(),
+        },
+        rev: LayoutRev(1),
+        windows: vec![Window {
+            id: WindowId(id(0)),
+            name: None,
+            root,
+            selected: PaneId(id(0)),
+            zoomed: true,
+        }],
+        active: Some(WindowId(id(0))),
+        previous: None,
+    };
+    layout.validate().unwrap();
+    let msg = ServerMsg::Snapshot {
+        sub: chasm_protocol::SubId(1),
+        seq: 0,
+        body: TopicSnapshot::Workspace {
+            ui_state: None,
+            rows: vec![Row::WorktreeLayout(layout)],
+        },
+    };
+    let frame = wire::encode(&msg).unwrap();
+    assert_eq!(
+        wire::read::<ServerMsg>(&mut frame.as_slice()).unwrap(),
+        Some(msg)
     );
 }

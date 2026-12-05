@@ -50,8 +50,9 @@
 //! - `ReadSpool` is [`FetchReq::ItemContent`]: chasmd serves an item's
 //!   decoded text in chunks, so the UI never parses provider frames.
 //! - `Verify` is left out until it is built; it arrives as a new variant.
-//! - The `Workspace` topic is one opaque UI state blob for now; windows,
-//!   splits and pane bindings arrive as new rows.
+//! - The `Workspace` topic carries each worktree's windows and splits as a
+//!   typed [`layout::WorktreeLayout`] row, the channel's selected worktree,
+//!   and an opaque UI state blob chasmd stores for the app.
 //! - `chasm ctl` speaks this protocol too, as [`ClientKind::Ctl`]: its
 //!   administrative requests travel as JSON in [`ClientMsg::Ctl`].
 //! - [`ServerMsg::Refused`] answers a `Hello` or `ShutdownForUpgrade` chasmd
@@ -60,6 +61,7 @@
 mod action;
 mod fetch;
 mod index;
+pub mod layout;
 mod live;
 mod msg;
 pub mod queue;
@@ -68,7 +70,9 @@ pub mod wire;
 
 pub use action::*;
 pub use fetch::*;
-pub use chasm_model::{self as model, ActionId, InstanceId, RunSeq, SessionId, TerminalId};
+pub use chasm_model::{
+    self as model, ActionId, DividerId, InstanceId, PaneId, RunSeq, SessionId, TerminalId, WindowId,
+};
 pub use index::*;
 pub use live::*;
 pub use msg::*;
@@ -78,5 +82,6 @@ pub use topic::*;
 ///
 /// chasmd speaks only this version and refuses a `Hello` whose range lacks
 /// it, so a client built for an older version is stopped at the handshake
-/// instead of failing on rows it can't decode. Version 2 added terminals.
-pub const PROTOCOL: u16 = 2;
+/// instead of failing on rows it can't decode. Version 2 added terminals,
+/// version 3 window layouts.
+pub const PROTOCOL: u16 = 3;

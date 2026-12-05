@@ -1,0 +1,16 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "Layout": {
+        "SelectWorktree": {
+          "worktree": {
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm"
+          },
+          "base_rev": 3
+        }
+      }
+    }
+  }
+}

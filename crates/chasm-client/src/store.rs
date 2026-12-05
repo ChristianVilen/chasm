@@ -19,9 +19,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
+use chasm_protocol::layout::{LayoutRev, WorkspaceSelection, WorktreeLayout, validate_workspace};
 use chasm_protocol::{
     ItemRev, Key, LiveSnapshot, Op, PageCursor, Row, ServerMsg, SubId, TimelinePos, TimelineRow,
-    Topic, TopicSnapshot,
+    Topic, TopicSnapshot, WorktreeRef,
 };
 
 use crate::core::{ConnState, Event, TopicHandle};
@@ -45,6 +46,10 @@ pub struct TopicState {
     /// The cursor of the outstanding `LoadOlder`, so only one is sent at
     /// a time.
     page_request: Option<PageCursor>,
+    /// The highest revision each `Workspace` row key had on the current
+    /// subscription, removed rows included, so a removed row can't come
+    /// back older.
+    layout_revs: HashMap<Key, LayoutRev>,
     pub view: View,
 }
 
@@ -57,8 +62,75 @@ pub enum View {
     /// `None` once removed.
     Live(Option<Box<LiveSnapshot>>),
     Timeline(TimelineView),
+    Workspace(WorkspaceView),
+}
+
+/// The `Workspace` topic's state. A delta applies whole or not at all, and
+/// the layouts it leaves must be valid together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkspaceView {
     /// The stored UI state, if any. Replaced only by snapshots.
-    Workspace(Option<String>),
+    pub ui_state: Option<String>,
+    pub layouts: HashMap<WorktreeRef, WorktreeLayout>,
+    pub selection: Option<WorkspaceSelection>,
+}
+
+impl WorkspaceView {
+    /// The stored UI state, for readers of the blob alone.
+    pub fn as_deref(&self) -> Option<&str> {
+        self.ui_state.as_deref()
+    }
+
+    /// Applies one op; `revs` holds each key's highest revision so far.
+    fn apply(&mut self, op: &Op, revs: &mut HashMap<Key, LayoutRev>) -> Result<(), DesyncKind> {
+        match op {
+            Op::Upsert(row) => {
+                let rev = match &**row {
+                    Row::WorktreeLayout(layout) => layout.rev,
+                    Row::WorkspaceSelection(selection) => selection.rev,
+                    _ => return Err(DesyncKind::WrongShape),
+                };
+                let key = row.key();
+                if revs.get(&key).is_some_and(|old| *old >= rev) {
+                    return Err(DesyncKind::LayoutStale);
+                }
+                revs.insert(key, rev);
+                match &**row {
+                    Row::WorktreeLayout(layout) => {
+                        self.layouts.insert(layout.worktree.clone(), layout.clone());
+                    }
+                    Row::WorkspaceSelection(selection) => self.selection = Some(selection.clone()),
+                    _ => unreachable!("checked above"),
+                }
+            }
+            Op::Remove(Key::WorktreeLayout { worktree }) => {
+                self.layouts.remove(worktree);
+            }
+            Op::Remove(Key::WorkspaceSelection {}) => self.selection = None,
+            _ => return Err(DesyncKind::WrongShape),
+        }
+        Ok(())
+    }
+
+    /// Each row's key and revision.
+    fn revs(&self) -> HashMap<Key, LayoutRev> {
+        let layouts = self.layouts.values().map(|l| {
+            let key = Key::WorktreeLayout {
+                worktree: l.worktree.clone(),
+            };
+            (key, l.rev)
+        });
+        let selection = self
+            .selection
+            .as_ref()
+            .map(|s| (Key::WorkspaceSelection {}, s.rev));
+        layouts.chain(selection).collect()
+    }
+
+    fn check(&self) -> Result<(), DesyncKind> {
+        validate_workspace(self.layouts.values())
+            .map_err(|e| DesyncKind::LayoutInvalid(e.to_string()))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -153,6 +225,10 @@ pub enum DesyncKind {
     /// A page that doesn't continue the shown rows: overlapping them, out
     /// of order, from an old cursor, or after the scope's start.
     StalePage,
+    /// A layout or selection row that doesn't raise its revision.
+    LayoutStale,
+    /// Layouts that break an invariant, alone or together.
+    LayoutInvalid(String),
 }
 
 impl fmt::Display for Desync {
@@ -190,6 +266,7 @@ impl Store {
                 awaiting: true,
                 building: None,
                 page_request: None,
+                layout_revs: HashMap::new(),
                 view: View::Empty,
             },
         );
@@ -331,6 +408,10 @@ impl TopicState {
                     return Ok(true);
                 }
                 self.view = snapshot_view(&self.topic, body, &epoch_ok)?;
+                self.layout_revs = match &self.view {
+                    View::Workspace(view) => view.revs(),
+                    _ => HashMap::new(),
+                };
                 self.awaiting = false;
                 self.building = None;
                 self.page_request = None;
@@ -338,6 +419,17 @@ impl TopicState {
             ServerMsg::Delta { ops, .. } => {
                 if self.awaiting {
                     return Err(DesyncKind::NoSnapshot);
+                }
+                if let View::Workspace(view) = &mut self.view {
+                    let mut next = view.clone();
+                    let mut revs = self.layout_revs.clone();
+                    for op in ops {
+                        next.apply(op, &mut revs)?;
+                    }
+                    next.check()?;
+                    *view = next;
+                    self.layout_revs = revs;
+                    return Ok(true);
                 }
                 let scope = scope_of(&self.topic);
                 // A single op fails before changing anything.
@@ -386,8 +478,20 @@ fn snapshot_view(
             Ok(view)
         }
         (Topic::Live { .. }, TopicSnapshot::Live { live }) => Ok(View::Live(Some(live.clone()))),
-        (Topic::Workspace {}, TopicSnapshot::Workspace { ui_state }) => {
-            Ok(View::Workspace(ui_state.clone()))
+        (Topic::Workspace {}, TopicSnapshot::Workspace { ui_state, rows }) => {
+            let mut view = WorkspaceView {
+                ui_state: ui_state.clone(),
+                ..WorkspaceView::default()
+            };
+            let mut revs = HashMap::new();
+            for row in rows {
+                if revs.contains_key(&row.key()) {
+                    return Err(DesyncKind::WrongShape);
+                }
+                view.apply(&Op::Upsert(Box::new(row.clone())), &mut revs)?;
+            }
+            view.check()?;
+            Ok(View::Workspace(view))
         }
         (Topic::Timeline { scope, .. }, TopicSnapshot::Timeline { rows, len, older }) => {
             let mut view = TimelineView {
@@ -502,7 +606,14 @@ fn apply_op(
             record(Undo::Index(key, old));
         }
         (View::Index(rows), Op::Remove(key)) => {
-            if matches!(key, Key::Item { .. } | Key::Live {}) {
+            if !matches!(
+                key,
+                Key::Session { .. }
+                    | Key::Terminal { .. }
+                    | Key::Project { .. }
+                    | Key::Worktree { .. }
+                    | Key::Daemon {}
+            ) {
                 return Err(DesyncKind::WrongShape);
             }
             let old = rows.remove(key);
@@ -985,5 +1096,82 @@ mod tests {
             .apply(&delta(1, vec![Op::Upsert(Box::new(Row::Item(stale)))]))
             .unwrap_err();
         assert_eq!(err.kind, DesyncKind::Epoch);
+    }
+
+    fn selection(rev: u64) -> Row {
+        Row::WorkspaceSelection(WorkspaceSelection {
+            rev: LayoutRev(rev),
+            worktree: None,
+        })
+    }
+
+    fn workspace(rows: Vec<Row>) -> (Store, Result<Applied, Desync>) {
+        let mut store = Store::new();
+        store.track(H, Topic::Workspace {});
+        store
+            .apply(&Event::Resubscribed {
+                handle: H,
+                sub: SUB,
+            })
+            .unwrap();
+        let applied = store.apply(&topic(ServerMsg::Snapshot {
+            sub: SUB,
+            seq: 0,
+            body: TopicSnapshot::Workspace {
+                ui_state: None,
+                rows,
+            },
+        }));
+        (store, applied)
+    }
+
+    fn workspace_delta(store: &mut Store, seq: u64, ops: Vec<Op>) -> Result<Applied, DesyncKind> {
+        store
+            .apply(&topic(ServerMsg::Delta { sub: SUB, seq, ops }))
+            .map_err(|d| d.kind)
+    }
+
+    #[test]
+    fn a_workspace_snapshot_repeats_no_key() {
+        for rows in [
+            vec![selection(1), selection(2)],
+            vec![selection(2), selection(1)],
+        ] {
+            let (_, applied) = workspace(rows);
+            assert_eq!(applied.unwrap_err().kind, DesyncKind::WrongShape);
+        }
+    }
+
+    #[test]
+    fn a_removed_workspace_row_cant_come_back_older() {
+        let (mut store, applied) = workspace(vec![selection(8)]);
+        applied.unwrap();
+        let remove = || Op::Remove(Key::WorkspaceSelection {});
+        let upsert = |rev| Op::Upsert(Box::new(selection(rev)));
+        assert_eq!(
+            workspace_delta(&mut store, 1, vec![remove(), upsert(7)]),
+            Err(DesyncKind::LayoutStale)
+        );
+        // Nothing of the rejected delta stayed.
+        let View::Workspace(view) = &store.get(H).unwrap().view else {
+            panic!()
+        };
+        assert_eq!(
+            view.selection,
+            Some(WorkspaceSelection {
+                rev: LayoutRev(8),
+                worktree: None
+            })
+        );
+
+        let (mut store, _) = workspace(vec![selection(8)]);
+        workspace_delta(&mut store, 1, vec![remove()]).unwrap();
+        assert_eq!(
+            workspace_delta(&mut store, 2, vec![upsert(8)]),
+            Err(DesyncKind::LayoutStale)
+        );
+        let (mut store, _) = workspace(vec![selection(8)]);
+        workspace_delta(&mut store, 1, vec![remove()]).unwrap();
+        workspace_delta(&mut store, 2, vec![upsert(9)]).unwrap();
     }
 }

@@ -1,0 +1,27 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "Layout": {
+        "Place": {
+          "target": {
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/with space"
+            }
+          },
+          "resource": {
+            "Agent": {
+              "cwd": "/Users/me/code/chasm__worktrees/with space/sub"
+            }
+          },
+          "at": {
+            "NewTab": {
+              "name": "review"
+            }
+          }
+        }
+      }
+    }
+  }
+}

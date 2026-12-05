@@ -2050,8 +2050,10 @@ version = "0.1.0"
 dependencies = [
  "chasm-model",
  "chasm-shim-protocol",
+ "proptest",
  "serde",
  "serde_json",
+ "ulid",
 ]
 
 [[package]]

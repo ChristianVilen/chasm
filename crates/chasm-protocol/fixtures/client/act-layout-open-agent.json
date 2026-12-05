@@ -1,0 +1,19 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "Layout": {
+        "OpenAgent": {
+          "target": {
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/with space"
+            },
+            "base_rev": 7
+          },
+          "session": "01JEB6R2A1B2C3D4E5F6G7H8J9"
+        }
+      }
+    }
+  }
+}

@@ -719,7 +719,13 @@ fn snapshot(p: &Publisher, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
             };
             (body, low(older))
         }
-        Topic::Workspace {} => (TopicSnapshot::Workspace { ui_state: None }, TimelinePos(0)),
+        Topic::Workspace {} => (
+            TopicSnapshot::Workspace {
+                ui_state: None,
+                rows: Vec::new(),
+            },
+            TimelinePos(0),
+        ),
     }
 }
 
