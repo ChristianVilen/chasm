@@ -42,9 +42,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # Results of different formats measure different things: 2 has the
-# 1000x700 corner window and per-attempt pointer checks; 3 has the live
-# agents at the sidebar's top and idle-working checks its spinners show.
-FORMAT = 3
+# 1000x700 corner window and per-attempt pointer checks; 3 has
+# idle-working check its spinners show; 4 has the live agents at the
+# sidebar's top, where they do.
+FORMAT = 4
 # How often a scenario is measured again while the user's pointer was over
 # the window.
 RETRIES = 2
@@ -419,9 +420,15 @@ def make_fixture(env: Env, seed: int) -> dict:
             time.sleep(0.05)
     t_ended = time.monotonic()
 
-    # The first worktrees, whose cards the sidebar lists at its top, where
-    # idle-working's spinners show.
-    live_wts = [w["path"] for w in worktrees if w["branch"] != "main"][:LIVE_SESSIONS]
+    # The worktrees whose cards the sidebar lists at its top, where
+    # idle-working's spinners show: it lists projects by name, then each
+    # one's main worktree, then the others by branch.
+    live_wts = [w["path"] for w in sorted(
+        (w for w in worktrees if w["branch"] != "main"),
+        key=lambda w: (w["project"].lower(), w["branch"].lower(), w["path"]),
+    )][:LIVE_SESSIONS]
+    if len(live_wts) < LIVE_SESSIONS:
+        die(f"the fixture has {len(live_wts)} linked worktrees for {LIVE_SESSIONS} live agents")
     live = []
     for k, wt in enumerate(live_wts):
         live.append({"session": start_agent(wt, ENDED_SESSIONS + k), "worktree": wt})
@@ -964,8 +971,9 @@ class Bench:
                       6, usage=True, sample=self.sample_pids)
 
         # Idle again with three agents working, their spinners in the
-        # sidebar; a `work` prompt keeps a turn open until it is stopped.
-        workers = live[2:5]
+        # sidebar's first cards after the shown agent's; a `work` prompt
+        # keeps a turn open until it is stopped.
+        workers = live[1:4]
         for s in workers:
             env.chasm("ctl", "act", "send", s["session"], "work")
 
