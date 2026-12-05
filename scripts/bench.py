@@ -51,7 +51,7 @@ FORMAT = 5
 WINDOW_SCENARIOS = (
     "idle", "sidebar", "scroll", "scroll-code", "pointer-pane", "pointer-sidebar", "typing",
     "typing-split", "stream-list", "flood-visible", "flood-hidden", "idle-working",
-    "active-working",
+    "active-working", "flood-visited-hidden",
 )
 # How often a scenario is measured again while the user's pointer was over
 # the window.
