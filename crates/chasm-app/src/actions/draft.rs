@@ -549,6 +549,25 @@ mod tests {
         assert!(m.settled());
     }
 
+    /// Switching away, blurring the composer and quitting all flush;
+    /// a draft the user didn't edit must never be saved over.
+    #[test]
+    fn flushing_an_unedited_draft_saves_nothing() {
+        let (mut m, mut ids) = machine();
+        let t0 = Instant::now();
+        // Before chasmd's draft is known, an empty composer saves nothing.
+        m.edited("", t0);
+        m.flush(t0);
+        assert_eq!(poll(&mut m, &mut ids, t0 + SAVE_DELAY), None);
+        m.live(&draft(3, "kept"));
+        // A recreated composer echoes the draft's own text back.
+        m.edited("kept", t0);
+        m.flush(t0);
+        assert_eq!(poll(&mut m, &mut ids, t0 + SAVE_DELAY), None);
+        assert_eq!(m.text(), "kept");
+        assert!(m.settled() && !m.unsaved());
+    }
+
     #[test]
     fn its_own_save_echoed_by_live_before_the_ack_is_no_conflict() {
         let (mut m, mut ids) = machine();
