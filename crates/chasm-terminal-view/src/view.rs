@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use chasm_client::terminal::{Damage, HistoryPage, Updates, Viewer};
+use chasm_client::terminal::{Damage, HistoryPage, Status, Updates, Viewer};
 use chasm_shim_protocol::{Frame, InputEvent, OutOfSync, Row, Screen};
 use gpui::{
     Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks,
@@ -108,6 +108,9 @@ pub struct TerminalView {
     copy_pending: bool,
     /// Whether the grid was last prepared from the live screen.
     prepared_live: bool,
+    /// Whether the program can take input: it hasn't exited and the
+    /// connection hasn't failed. Otherwise the mouse stays local.
+    pub(crate) takes_input: bool,
 }
 
 impl EventEmitter<ViewRequest> for TerminalView {}
@@ -134,6 +137,7 @@ impl TerminalView {
             pointer: Pointer::default(),
             copy_pending: false,
             prepared_live: true,
+            takes_input: true,
         }
     }
 
@@ -177,6 +181,14 @@ impl TerminalView {
             Damage::None => {}
             Damage::Rows(rows) => self.grid.mark_rows(rows.iter().map(|r| usize::from(*r))),
             Damage::All => self.grid.mark_all(),
+        }
+        let takes_input = !matches!(updates.status, Status::Exited { .. } | Status::Failed(_));
+        if takes_input != self.takes_input {
+            self.takes_input = takes_input;
+            if !takes_input {
+                self.cancel_pointer(cx);
+            }
+            cx.notify();
         }
         let pages = std::mem::take(&mut updates.pages);
         self.sync_scroll(pages, updates.screen_changed, cx);

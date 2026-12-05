@@ -13,9 +13,12 @@
 //!    words, triple-click for lines. Dragging past the top or bottom edge
 //!    scrolls.
 //!
-//! The wheel goes to the program when it asked for mouse reports, the view
-//! is live and neither Shift nor Option is held; otherwise it scrolls
-//! through the primary screen's history.
+//! The wheel goes to the program when it can take input, the view is
+//! live, no selection is being dragged, neither Shift nor Option is held,
+//! and the program asked for mouse reports or, on the alternate screen,
+//! for alternate scroll (the shim sends it arrow keys). Otherwise it
+//! scrolls through the primary screen's history. A program that exited,
+//! or whose connection failed, gets no mouse reports.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -63,7 +66,11 @@ enum Gesture {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    Program,
+    /// To the program: both axes as mouse reports, or only vertical steps
+    /// for alternate scroll, which the shim sends as arrow keys.
+    Program {
+        horizontal: bool,
+    },
     History,
 }
 
@@ -126,6 +133,20 @@ fn button(b: MouseButton) -> Option<Button> {
 /// Shift or Option: the user wants the gesture, not the program.
 fn local_override(m: Modifiers) -> bool {
     m.shift || m.alt
+}
+
+/// Where the wheel goes, given whether the program may have it (`open`:
+/// it takes input and nothing keeps the wheel local) and its `modes` on
+/// the screen shown: to the program when it asked for mouse reports, or
+/// for alternate scroll on the alternate screen; else to history.
+fn wheel_route(open: bool, modes: Option<Modes>, alt_screen: bool) -> Route {
+    match modes {
+        Some(m) if open && m.intersects(Modes::MOUSE_ANY) => Route::Program { horizontal: true },
+        Some(m) if open && alt_screen && m.contains(Modes::ALTERNATE_SCROLL) => {
+            Route::Program { horizontal: false }
+        }
+        _ => Route::History,
+    }
 }
 
 /// Whether ⌘-click may open `uri`.
@@ -219,7 +240,7 @@ impl TerminalView {
     /// The program's modes, when it gets mouse reports.
     fn reporting(&self) -> Option<Modes> {
         let modes = self.screen()?.modes?;
-        (self.is_live() && modes.intersects(Modes::MOUSE_ANY)).then_some(modes)
+        (self.takes_input && self.is_live() && modes.intersects(Modes::MOUSE_ANY)).then_some(modes)
     }
 
     fn hit(&self, g: &CellGeometry, position: Point<Pixels>) -> Option<Hit> {
@@ -455,9 +476,14 @@ impl TerminalView {
         if event.touch_phase == TouchPhase::Started {
             self.pointer.scrolled = Point::default();
         }
-        let route = match self.reporting() {
-            Some(_) if !local_override(event.modifiers) => Route::Program,
-            _ => Route::History,
+        let local = !self.is_live()
+            || matches!(self.pointer.gesture, Gesture::Select)
+            || local_override(event.modifiers);
+        let route = match self.screen() {
+            Some(screen) => {
+                wheel_route(self.takes_input && !local, screen.modes, screen.alt_screen)
+            }
+            None => Route::History,
         };
         if self.pointer.route != Some(route) {
             self.pointer.route = Some(route);
@@ -481,10 +507,11 @@ impl TerminalView {
         let lines = step(&mut scrolled.y, cell.height);
         let columns = step(&mut scrolled.x, cell.width);
         match route {
-            Route::Program => {
+            Route::Program { horizontal } => {
                 let Some(hit) = self.hit(g, event.position) else {
                     return;
                 };
+                let columns = if horizontal { columns } else { 0 };
                 let vertical = (lines, Button::WheelUp, Button::WheelDown);
                 let horizontal = (columns, Button::WheelLeft, Button::WheelRight);
                 for (steps, positive, negative) in [vertical, horizontal] {
@@ -639,6 +666,32 @@ impl TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wheel_goes_to_programs_that_take_it() {
+        let modes = |bits| Some(Modes(bits));
+        let both = Route::Program { horizontal: true };
+        let vertical = Route::Program { horizontal: false };
+        // `less` and `man`: no mouse reports, alternate scroll, which has
+        // no horizontal steps.
+        assert_eq!(
+            wheel_route(true, modes(Modes::ALTERNATE_SCROLL), true),
+            vertical
+        );
+        assert_eq!(wheel_route(true, modes(Modes::MOUSE_CLICK), true), both);
+        assert_eq!(wheel_route(true, modes(Modes::MOUSE_CLICK), false), both);
+        // A shell on the primary screen, with alternate scroll on as it is
+        // by default.
+        assert_eq!(
+            wheel_route(true, modes(Modes::ALTERNATE_SCROLL), false),
+            Route::History
+        );
+        assert_eq!(wheel_route(true, modes(0), true), Route::History);
+        assert_eq!(wheel_route(true, None, true), Route::History);
+        // Exited, or kept local: the wheel scrolls history.
+        let all = Modes::ALTERNATE_SCROLL | Modes::MOUSE_CLICK;
+        assert_eq!(wheel_route(false, modes(all), true), Route::History);
+    }
 
     #[test]
     fn only_web_and_file_links_open() {

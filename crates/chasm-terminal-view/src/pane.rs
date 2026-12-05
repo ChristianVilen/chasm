@@ -164,6 +164,9 @@ impl TerminalPane {
     ) {
         match request {
             ViewRequest::Input(input) => {
+                if !self.takes_input() {
+                    return;
+                }
                 if let Err(e) = self.viewer.input(input.clone()) {
                     self.show_notice(format!("not sent: {e}"), cx);
                 }
