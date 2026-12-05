@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use chasm_client::{Applied, ConnState, Desync, Event, Store, TopicHandle, View};
-use chasm_model::ActionId;
+use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{ActResult, DaemonPhase, FetchBody, FetchError, FetchId, ServerMsg};
 
 #[derive(Debug)]
@@ -25,8 +25,23 @@ pub struct SyncState {
     status_changed: bool,
     acks: Vec<(ActionId, ActResult)>,
     fetches: Vec<Fetch>,
+    edges: Vec<AttentionEdge>,
     /// Counts the connections chasmd welcomed.
     connection: u64,
+}
+
+/// An attention cause arising or going, as chasmd told it, after the
+/// `Index` row update it brings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttentionEdge {
+    Raised {
+        session: SessionId,
+        cause_id: String,
+    },
+    Cleared {
+        session: SessionId,
+        cause_id: String,
+    },
 }
 
 /// A fetch's result.
@@ -43,6 +58,9 @@ pub struct Changes {
     pub acks: Vec<(ActionId, ActResult)>,
     /// Fetches' results, in the order they arrived.
     pub fetches: Vec<Fetch>,
+    /// Attention edges of the current connection, in the order they
+    /// arrived.
+    pub edges: Vec<AttentionEdge>,
 }
 
 /// How much one pump turn may do before it lets the UI run.
@@ -72,6 +90,7 @@ impl Default for SyncState {
             status_changed: false,
             acks: Vec::new(),
             fetches: Vec::new(),
+            edges: Vec::new(),
             connection: 0,
         }
     }
@@ -152,6 +171,8 @@ impl SyncState {
                 }
                 if !matches!(state, ConnState::Synchronizing | ConnState::Ready) {
                     self.daemon_ready = false;
+                    // Edges of a lost connection are not news on the next.
+                    self.edges.clear();
                 }
                 self.status_changed = true;
                 // Views turn stale or current with the connection.
@@ -174,6 +195,18 @@ impl SyncState {
             }
             Event::Ack { action_id, result } => self.acks.push((*action_id, result.clone())),
             Event::Fetched { req, body } => self.fetches.push((*req, body.clone())),
+            Event::Attention {
+                cause_id, session, ..
+            } => self.edges.push(AttentionEdge::Raised {
+                session: *session,
+                cause_id: cause_id.clone(),
+            }),
+            Event::AttentionCleared {
+                cause_id, session, ..
+            } => self.edges.push(AttentionEdge::Cleared {
+                session: *session,
+                cause_id: cause_id.clone(),
+            }),
             _ => {}
         }
         match self.store.apply(event) {
@@ -236,6 +269,7 @@ impl SyncState {
             status: std::mem::take(&mut self.status_changed),
             acks: std::mem::take(&mut self.acks),
             fetches: std::mem::take(&mut self.fetches),
+            edges: std::mem::take(&mut self.edges),
         }
     }
 }
@@ -345,6 +379,7 @@ mod tests {
                 status: true,
                 acks: Vec::new(),
                 fetches: Vec::new(),
+                edges: Vec::new(),
             }
         );
     }
@@ -405,6 +440,7 @@ mod tests {
                 status: false,
                 acks: Vec::new(),
                 fetches: Vec::new(),
+                edges: Vec::new(),
             }
         );
         assert_eq!(state.take_changes(), Changes::default());
@@ -472,6 +508,47 @@ mod tests {
             state.take_changes().fetches,
             [(chasm_protocol::FetchId(7), lost)]
         );
+    }
+
+    #[test]
+    fn attention_edges_are_kept_in_order_for_their_connection() {
+        let session: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap();
+        let raised = |cause: &str| Event::Attention {
+            cause_id: cause.into(),
+            session,
+            level: chasm_protocol::AttentionLevel::NeedsInput,
+            at_ms: 1,
+            reason: None,
+        };
+        let mut state = connected();
+        state.apply(&raised("a"));
+        state.apply(&Event::AttentionCleared {
+            cause_id: "a".into(),
+            session,
+            at_ms: 2,
+        });
+        state.apply(&raised("b"));
+        assert_eq!(
+            state.take_changes().edges,
+            [
+                AttentionEdge::Raised {
+                    session,
+                    cause_id: "a".into()
+                },
+                AttentionEdge::Cleared {
+                    session,
+                    cause_id: "a".into()
+                },
+                AttentionEdge::Raised {
+                    session,
+                    cause_id: "b".into()
+                },
+            ]
+        );
+        // Lost before the UI looked: the edge goes with the connection.
+        state.apply(&raised("c"));
+        state.apply(&Event::State(ConnState::Disconnected));
+        assert!(state.take_changes().edges.is_empty());
     }
 
     #[test]

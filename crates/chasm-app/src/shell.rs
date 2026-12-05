@@ -6,6 +6,7 @@
 //! is an agent or shell outside every worktree, which no tab can show: it
 //! shows in the main area by itself until something else is selected.
 
+mod banners;
 mod keys;
 mod marks;
 mod split;

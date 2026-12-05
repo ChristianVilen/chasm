@@ -4,6 +4,7 @@ mod chooser;
 mod icons;
 mod markdown_demo;
 mod new_worktree;
+mod notifications;
 mod prefix;
 mod shell;
 mod sidebar;
@@ -37,6 +38,8 @@ fn run_shell() -> Result<()> {
     gpui_platform::application()
         .with_assets(icons::Assets)
         .run(move |cx: &mut App| {
+            // First, so a banner click that launched the app reaches it.
+            chasm_ui::notify::init(cx);
             chasm_ui::theme::init(cx);
             chasm_ui::menu::init(cx);
             chasm_markup_view::init(cx);
@@ -49,6 +52,7 @@ fn run_shell() -> Result<()> {
             shell::init(cx);
             sync::SyncHub::init(paths.clone(), cx);
             actions::Actions::init(cx);
+            notifications::Notifier::init(&paths, cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -64,12 +68,14 @@ fn run_shell() -> Result<()> {
                 }),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| {
-                // Drafts are saved before the window goes.
-                window.on_window_should_close(cx, actions::Actions::window_should_close);
-                cx.new(|cx| shell::Shell::new(paths, window, cx))
-            })
-            .expect("open window");
+            let window = cx
+                .open_window(options, |window, cx| {
+                    // Drafts are saved before the window goes.
+                    window.on_window_should_close(cx, actions::Actions::window_should_close);
+                    cx.new(|cx| shell::Shell::new(paths, window, cx))
+                })
+                .expect("open window");
+            notifications::Notifier::attach(window, cx);
             cx.activate(true);
         });
     Ok(())

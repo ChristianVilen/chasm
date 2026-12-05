@@ -12,7 +12,7 @@ use chasm_protocol::{
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
 use super::leases::Leases;
-use super::state::{Budget, SyncState};
+use super::state::{AttentionEdge, Budget, SyncState};
 
 /// Events in flight between the event thread and the foreground pump.
 /// When it is full the thread waits, and so in turn does the socket.
@@ -52,6 +52,14 @@ pub struct Fetched {
 }
 
 impl EventEmitter<Fetched> for SyncHub {}
+
+/// The attention edges of one pump batch, in order, emitted after the
+/// batch's topic changes: the `Index` view already holds the rows they
+/// came with.
+#[derive(Clone, Debug)]
+pub struct AttentionEdges(pub Vec<AttentionEdge>);
+
+impl EventEmitter<AttentionEdges> for SyncHub {}
 
 /// Notified once per pump batch in which its topic's view changed or
 /// turned stale or current. Observe it through a [`Lease`] and read the
@@ -213,6 +221,9 @@ impl SyncHub {
         }
         for (req, body) in changes.fetches {
             cx.emit(Fetched { req, body });
+        }
+        if !changes.edges.is_empty() {
+            cx.emit(AttentionEdges(changes.edges));
         }
         more
     }

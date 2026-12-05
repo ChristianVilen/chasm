@@ -1,0 +1,434 @@
+//! Banners for agents that need the user or finished, the Dock's count,
+//! and routing a clicked banner to its agent.
+//!
+//! [`Notifier`] is an app global. It follows chasmd's attention edges
+//! through [`SyncHub`], decides with [`policy::Policy`] against the current
+//! `Index` and what the main window shows, and posts through
+//! [`chasm_ui::notify`]. Banners are off until the user turns them on from
+//! the app menu; the choice is kept per channel in its data directory. The
+//! Dock's count needs no permission and is always kept.
+
+mod policy;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use chasm_client::View;
+use chasm_core::channel::ChannelPaths;
+use chasm_model::SessionId;
+use chasm_protocol::{Key, Row, Topic};
+use chasm_ui::notify::{self, PostOutcome, Status, Tag};
+use gpui::{
+    App, AppContext as _, Context, Entity, Global, Menu, MenuItem, PromptLevel, Task, WindowHandle,
+    actions,
+};
+use policy::Policy;
+
+use crate::shell::{Quit, Shell};
+use crate::sync::{AttentionEdges, Lease, SyncHub};
+use crate::workspace::Selection;
+
+actions!(notifications, [EnableBanners, DisableBanners]);
+
+/// The file whose presence turns banners on for the channel.
+const ENABLED_FILE: &str = "app-banners-enabled";
+
+pub struct Notifier {
+    hub: Entity<SyncHub>,
+    index: Lease,
+    workspace: Lease,
+    channel: String,
+    enabled_file: PathBuf,
+    /// The user turned banners on.
+    enabled: bool,
+    policy: Policy,
+    /// Wakes when the next burst is due.
+    timer: Option<Task<()>>,
+    /// The count last put on the Dock.
+    badge: Option<usize>,
+    /// The `Index` snapshot bursts were gathered against.
+    index_snapshot: u64,
+    shell: Option<WindowHandle<Shell>>,
+    /// A clicked banner's session, until the views can show it.
+    click: Option<SessionId>,
+}
+
+struct GlobalNotifier(Entity<Notifier>);
+
+impl Global for GlobalNotifier {}
+
+impl Notifier {
+    /// Starts following the channel's attention and sets the app menu.
+    /// Call after [`notify::init`] and [`SyncHub::init`].
+    pub fn init(paths: &ChannelPaths, cx: &mut App) {
+        let hub = SyncHub::global(cx);
+        let enabled_file = paths.data_dir.join(ENABLED_FILE);
+        let enabled = enabled_file.exists();
+        let channel = paths.channel.to_string();
+        let notifier = cx.new(|cx| {
+            let (index, workspace) = hub.update(cx, |hub, cx| {
+                (
+                    hub.acquire(Topic::Index {}, cx),
+                    hub.acquire(Topic::Workspace {}, cx),
+                )
+            });
+            cx.subscribe(&hub, |this: &mut Self, _, edges: &AttentionEdges, cx| {
+                this.edges(edges, cx)
+            })
+            .detach();
+            cx.observe(index.cell(), |this, _, cx| this.index_changed(cx))
+                .detach();
+            cx.observe(workspace.cell(), |this, _, cx| this.route_click(cx))
+                .detach();
+            // chasmd taking actions again can let a click through.
+            cx.observe(&hub, |this, _, cx| this.route_click(cx))
+                .detach();
+            Self {
+                hub: hub.clone(),
+                index,
+                workspace,
+                channel,
+                enabled_file,
+                enabled,
+                policy: Policy::default(),
+                timer: None,
+                badge: None,
+                index_snapshot: 0,
+                shell: None,
+                click: None,
+            }
+        });
+        cx.set_global(GlobalNotifier(notifier.clone()));
+        let weak = notifier.downgrade();
+        notify::on_click(cx, move |tag, cx| {
+            if let Some(notifier) = weak.upgrade() {
+                notifier.update(cx, |this, cx| this.clicked(&tag, cx));
+            }
+        });
+        cx.on_action(|_: &EnableBanners, cx| {
+            Self::global(cx).update(cx, |this, cx| this.ask_to_enable(cx))
+        });
+        cx.on_action(|_: &DisableBanners, cx| {
+            Self::global(cx).update(cx, |this, cx| this.set_enabled(false, cx))
+        });
+        notifier.update(cx, |this, cx| {
+            this.set_menus(cx);
+            this.index_changed(cx);
+            if this.enabled {
+                this.restore(cx);
+            }
+        });
+    }
+
+    fn global(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalNotifier>().0.clone()
+    }
+
+    /// Gives the notifier the main window: what it shows suppresses
+    /// banners, and clicks open their agent there.
+    pub fn attach(window: WindowHandle<Shell>, cx: &mut App) {
+        let notifier = Self::global(cx);
+        notifier.update(cx, |this, _| this.shell = Some(window));
+        // Permission may have changed in System Settings meanwhile.
+        window
+            .update(cx, |_, window, cx| {
+                notifier.update(cx, |_, cx| {
+                    cx.observe_window_activation(window, |this, window, cx| {
+                        if this.enabled && window.is_window_active() {
+                            notify::refresh(cx).detach();
+                        }
+                    })
+                    .detach();
+                })
+            })
+            .ok();
+        notifier.update(cx, |this, cx| this.route_click(cx));
+    }
+
+    fn set_menus(&self, cx: &mut App) {
+        let toggle = if self.enabled {
+            MenuItem::action("Turn Off Notification Banners", DisableBanners)
+        } else {
+            MenuItem::action("Turn On Notification Banners…", EnableBanners)
+        };
+        cx.set_menus([Menu {
+            name: "Chasm".into(),
+            items: vec![
+                toggle,
+                MenuItem::separator(),
+                MenuItem::action("Quit", Quit),
+            ],
+            disabled: false,
+        }]);
+    }
+
+    fn index_changed(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.hub.read(cx).snapshots(&self.index);
+        let rows = current_rows(&self.hub, &self.index, cx);
+        let count = rows.map_or(0, |rows| policy::badge_count(rows.values()));
+        // What waits was gathered against a view that's gone, even if a
+        // new snapshot replaced it within one batch.
+        if rows.is_none() || snapshot != self.index_snapshot {
+            self.index_snapshot = snapshot;
+            self.policy.reset();
+            self.timer = None;
+        }
+        if self.badge != Some(count) {
+            self.badge = Some(count);
+            notify::set_badge(cx, count);
+        }
+        self.route_click(cx);
+    }
+
+    fn edges(&mut self, edges: &AttentionEdges, cx: &mut Context<Self>) {
+        // Edges count only against a current view; one arriving before the
+        // view is lost with the connection anyway.
+        if !self.enabled
+            || !notify::opted_in(cx)
+            || current_rows(&self.hub, &self.index, cx).is_none()
+        {
+            return;
+        }
+        let now = Instant::now();
+        for edge in &edges.0 {
+            self.policy.edge(edge, now);
+        }
+        self.arm(cx);
+    }
+
+    /// Wakes for the next burst due.
+    fn arm(&mut self, cx: &mut Context<Self>) {
+        let Some(due) = self.policy.next_due() else {
+            self.timer = None;
+            return;
+        };
+        self.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(due.saturating_duration_since(Instant::now()))
+                .await;
+            this.update(cx, |this, cx| this.post_due(cx)).ok();
+        }));
+    }
+
+    fn post_due(&mut self, cx: &mut Context<Self>) {
+        let visible: Vec<SessionId> = self
+            .shell
+            .and_then(|shell| shell.read(cx).ok())
+            .map(|shell| {
+                (shell.visible_leaves().into_iter())
+                    .filter_map(Selection::agent)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let Some(rows) = current_rows(&self.hub, &self.index, cx) else {
+            self.policy.reset();
+            self.timer = None;
+            return;
+        };
+        let banners = self
+            .policy
+            .due(Instant::now(), rows, |id| visible.contains(&id));
+        for banner in banners {
+            let Some(tag) = Tag::new(self.channel.clone(), banner.session.to_string()) else {
+                continue;
+            };
+            let title = banner.title.unwrap_or_else(|| "Chasm".to_owned());
+            let outcome = notify::post(cx, &tag, title, banner.body);
+            eprintln!(
+                "chasm-app: banner for {} ({}): {outcome:?}",
+                banner.session, banner.cause_id
+            );
+            if outcome == PostOutcome::NotAuthorized {
+                // Allowed in System Settings since it was last read?
+                notify::refresh(cx).detach();
+            }
+        }
+        self.arm(cx);
+    }
+
+    fn clicked(&mut self, tag: &Tag, cx: &mut Context<Self>) {
+        if tag.channel() != self.channel {
+            eprintln!(
+                "chasm-app: ignored a banner of channel {} on channel {}",
+                tag.channel(),
+                self.channel
+            );
+            return;
+        }
+        let Ok(session) = tag.session().parse::<SessionId>() else {
+            return;
+        };
+        eprintln!("chasm-app: banner clicked for {session}");
+        self.click = Some(session);
+        let shell = self.shell;
+        // Outside any update, as activation may call back into the app.
+        cx.defer(move |cx| {
+            cx.activate(true);
+            if let Some(shell) = shell {
+                shell
+                    .update(cx, |_, window, _| window.activate_window())
+                    .ok();
+            }
+        });
+        self.route_click(cx);
+    }
+
+    /// Opens the clicked banner's agent once the window is there and chasmd
+    /// takes actions with both views current.
+    fn route_click(&mut self, cx: &mut Context<Self>) {
+        if self.shell.is_none() || self.click.is_none() || !self.can_route(cx) {
+            return;
+        }
+        // After the window has followed the views that just changed.
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let Some((shell, session)) = this
+                .update(cx, |this, cx| {
+                    let shell = this.shell?;
+                    this.can_route(cx).then_some(())?;
+                    Some((shell, this.click.take()?))
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            shell
+                .update(cx, |shell, window, cx| {
+                    shell.open_from_banner(session, window, cx)
+                })
+                .ok();
+        });
+    }
+
+    fn can_route(&self, cx: &App) -> bool {
+        let hub = self.hub.read(cx);
+        let current = |lease: &Lease| hub.view(lease).is_some_and(|(_, current)| current);
+        hub.state().can_act() && current(&self.index) && current(&self.workspace)
+    }
+
+    /// Explains what turning banners on does, then does it.
+    fn ask_to_enable(&mut self, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell else {
+            self.set_enabled(true, cx);
+            return;
+        };
+        // Menu actions run inside the window's update: prompt after it.
+        cx.spawn(async move |this, cx| {
+            let answer = shell.update(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Info,
+                    "Turn on notification banners?",
+                    Some(
+                        "Chasm shows a banner when an agent needs you or finishes while \
+                         you aren't looking at it. macOS asks for permission the first \
+                         time.",
+                    ),
+                    &["Turn On", "Cancel"],
+                    cx,
+                )
+            });
+            if let Ok(answer) = answer
+                && answer.await == Ok(0)
+            {
+                this.update(cx, |this, cx| this.set_enabled(true, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let stored = if enabled {
+            std::fs::create_dir_all(self.enabled_file.parent().expect("a data dir"))
+                .and_then(|()| std::fs::write(&self.enabled_file, b""))
+        } else {
+            match std::fs::remove_file(&self.enabled_file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        };
+        if let Err(e) = stored {
+            eprintln!(
+                "chasm-app: can't store the banner choice in {}: {e}",
+                self.enabled_file.display()
+            );
+            self.say("The banner choice couldn't be saved for next time.", cx);
+        }
+        self.enabled = enabled;
+        self.set_menus(cx);
+        if enabled {
+            let request = notify::opt_in(cx);
+            cx.spawn(async move |this, cx| {
+                let result = request.await;
+                eprintln!("chasm-app: banners turned on: {result:?}");
+                this.update(cx, |this, cx| {
+                    if !this.enabled {
+                        return;
+                    }
+                    let said = match result {
+                        Ok(Status::Authorized { alerts: true, .. }) => return,
+                        Ok(Status::Unavailable) => "Banners need Chasm to run as an app bundle.",
+                        Ok(_) => "Banners are off in System Settings > Notifications.",
+                        Err(_) => {
+                            // Posting stays off; so does the menu.
+                            this.enabled = false;
+                            this.set_menus(cx);
+                            "macOS didn't answer the request to show banners."
+                        }
+                    };
+                    this.say(said, cx);
+                })
+                .ok();
+            })
+            .detach();
+        } else {
+            notify::opt_out(cx);
+            self.policy.reset();
+            self.timer = None;
+            eprintln!("chasm-app: banners turned off");
+        }
+    }
+
+    /// Takes up a stored choice at launch. Asking can show the permission
+    /// prompt, which only follows the user's own turning banners on: if
+    /// macOS doesn't know the app yet, banners wait for that again.
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        let read = notify::refresh(cx);
+        cx.spawn(async move |this, cx| {
+            let status = read.await;
+            this.update(cx, |this, cx| {
+                if !this.enabled {
+                    return;
+                }
+                if status == Status::NotDetermined {
+                    eprintln!("chasm-app: banners wait to be turned on again");
+                    this.enabled = false;
+                    this.set_menus(cx);
+                } else {
+                    notify::opt_in(cx).detach();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn say(&self, text: &'static str, cx: &mut App) {
+        if let Some(shell) = self.shell {
+            shell.update(cx, |shell, _, cx| shell.say(text, cx)).ok();
+        }
+    }
+}
+
+/// The `Index` rows while chasmd's view of them is current.
+fn current_rows<'a>(
+    hub: &Entity<SyncHub>,
+    index: &Lease,
+    cx: &'a App,
+) -> Option<&'a HashMap<Key, Row>> {
+    match hub.read(cx).view(index) {
+        Some((View::Index(rows), true)) => Some(rows),
+        _ => None,
+    }
+}
