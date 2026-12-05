@@ -700,6 +700,12 @@ fn differing<'a>(new: &'a [u64], old: &'a [u64]) -> impl Iterator<Item = u16> + 
         .map(|(i, _)| i)
 }
 
+/// Changed rows `find_shift` looks up among the old ones, so a redraw
+/// that keeps no row costs a few passes over the screen, not one a row. A
+/// scroll's first changed row is moved, or new above a moved one, as when a
+/// status line changes with the region under it.
+const SHIFT_PROBES: usize = 4;
+
 /// A shift that brings rows of `old` to where they are in `new`, found
 /// from the first row that moved and the run of rows around it that moved
 /// as far, if that run has more than one row out of place.
@@ -707,6 +713,7 @@ fn find_shift(old: &[u64], new: &[u64]) -> Option<RowShift> {
     let n = old.len().min(new.len());
     let (i, j) = (0..n)
         .filter(|&i| new[i] != old[i])
+        .take(SHIFT_PROBES)
         .find_map(|i| Some((i, old.iter().position(|&o| o == new[i])?)))?;
     let d = j as isize - i as isize;
     let at = |k: usize| -> bool {
@@ -1961,5 +1968,12 @@ mod tests {
         assert_eq!(find_shift(&[1, 2, 3], &[1, 7, 3]), None);
         assert_eq!(find_shift(&[1, 2, 3], &[4, 5, 6]), None);
         assert_eq!(find_shift(&[], &[]), None);
+        // A changed status line above a region that scrolled up one.
+        assert_eq!(find_shift(&[1, 2, 3, 4, 5], &[9, 3, 4, 5, 8]), s(1, 5, 1));
+        // Only the first few changed rows are looked up.
+        let old: Vec<u64> = (1..=10).collect();
+        let mut new: Vec<u64> = (101..=110).collect();
+        new[SHIFT_PROBES..].copy_from_slice(&old[..10 - SHIFT_PROBES]);
+        assert_eq!(find_shift(&old, &new), None);
     }
 }

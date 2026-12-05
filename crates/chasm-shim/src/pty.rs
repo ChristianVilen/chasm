@@ -90,8 +90,21 @@ const WRITE_BUDGET: usize = 1024 * 1024;
 /// Of [`WRITE_BUDGET`], what only answers to the program's queries may use.
 const REPLY_RESERVE: usize = 64 * 1024;
 /// Most output read and parsed under one lock of the terminal, so a frame
-/// waiting to render it doesn't wait long: about 0.4 ms of parsing.
+/// waiting to render it doesn't wait long: about 0.4 ms of parsing. Each
+/// read is parsed as it comes, which leaves the program time to write the
+/// next: a PTY holds little.
 const MAX_LOCKED_READ: usize = 64 * 1024;
+
+/// What a batch of reads from the PTY found.
+struct Batch {
+    /// The PTY's other side closed, or reading it failed.
+    ended: bool,
+    /// The PTY had nothing more to read.
+    drained: bool,
+    /// When a synchronized update in progress times out.
+    sync_deadline: Option<Instant>,
+}
+
 /// Most text one input event may carry, as a paste or a key's text.
 const MAX_TEXT: usize = 256 * 1024;
 
@@ -538,6 +551,8 @@ impl Shim {
         let mut next_meta = Instant::now() + META_INTERVAL;
         let mut reported = (0, None::<String>);
         let mut sync_deadline = None;
+        // Whether the last batch stopped with output still waiting.
+        let mut more = false;
         loop {
             if self.stop_reading.load(Ordering::Relaxed) {
                 return;
@@ -548,12 +563,13 @@ impl Shim {
             let wait = deadline
                 .saturating_duration_since(now)
                 .min(Duration::from_millis(100));
-            if wait_for(&pty, libc::POLLIN, wait.as_millis().max(1) as libc::c_int) {
-                let (ended, deadline) = self.read_batch(&mut pty, &mut buf);
-                sync_deadline = deadline;
-                if ended {
+            if more || wait_for(&pty, libc::POLLIN, wait.as_millis().max(1) as libc::c_int) {
+                let batch = self.read_batch(&mut pty, &mut buf);
+                sync_deadline = batch.sync_deadline;
+                if batch.ended {
                     return;
                 }
+                more = !batch.drained;
             }
             let now = Instant::now();
             if sync_deadline.is_some_and(|d| d <= now) {
@@ -571,15 +587,14 @@ impl Shim {
     }
 
     /// Reads and parses what the PTY has, up to [`MAX_LOCKED_READ`] bytes
-    /// under one lock of the terminal, and publishes it once. Returns
-    /// whether the PTY ended, and when a synchronized update in progress
-    /// times out.
-    fn read_batch(&self, pty: &mut File, buf: &mut [u8]) -> (bool, Option<Instant>) {
+    /// under one lock of the terminal, and publishes it once.
+    fn read_batch(&self, pty: &mut File, buf: &mut [u8]) -> Batch {
         let mut term = self.term();
         let mut out = Vec::new();
-        let (mut read, mut ended) = (0, false);
+        let (mut read, mut ended, mut drained) = (0, false, false);
         while read < MAX_LOCKED_READ {
-            match pty.read(buf) {
+            let room = buf.len().min(MAX_LOCKED_READ - read);
+            match pty.read(&mut buf[..room]) {
                 // EIO is how macOS reports a PTY whose slave side is
                 // closed.
                 Ok(0) => ended = true,
@@ -590,7 +605,7 @@ impl Shim {
                     continue;
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => drained = true,
                 Err(e) => {
                     log!("cannot read the PTY: {e}");
                     ended = true;
@@ -598,11 +613,15 @@ impl Shim {
             }
             break;
         }
-        let deadline = term.core.sync_deadline();
+        let sync_deadline = term.core.sync_deadline();
         if read > 0 || !out.is_empty() {
             self.publish(Some(&term), read as u64, out);
         }
-        (ended, deadline)
+        Batch {
+            ended,
+            drained,
+            sync_deadline,
+        }
     }
 
     /// Hands what the terminal produced to the PTY and the clients, and,
@@ -895,12 +914,15 @@ impl Shim {
             return Ok(());
         }
         let len = bytes.len();
+        // Marked before the writer can see the input, so its echo can't be
+        // published first. The queue's lock never takes the state's.
+        let mut st = self.state();
         let pushed = self.writes.push(bytes, Class::Input);
         if pushed.is_ok() {
-            let mut st = self.state();
             st.last_input = Some(Instant::now());
             st.input_unanswered = true;
         }
+        drop(st);
         pushed.map_err(|e| match e {
             Rejected::Full => refused(
                 Refusal::Unavailable,
