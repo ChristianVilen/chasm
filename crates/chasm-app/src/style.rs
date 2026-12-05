@@ -60,6 +60,7 @@ pub fn chat_markup(syntax: bool) -> chasm_markup_view::MarkupStyle {
             colors.string = syntax::string().into();
             colors.constant = syntax::number().into();
             colors.variable = syntax::ty().into();
+            colors.ty = syntax::ty().into();
             colors.tag = syntax::ty().into();
             colors.entity = syntax::function().into();
             colors.comment = faint().into();

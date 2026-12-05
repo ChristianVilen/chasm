@@ -31,6 +31,8 @@ pub enum Token {
     Keyword,
     String,
     Variable,
+    /// Library and built-in type names, which GitHub colors as constants.
+    Type,
     /// An escape inside a regular expression, bold.
     RegexpEscape,
     /// A markup heading, bold.
@@ -46,7 +48,7 @@ pub enum Token {
     Invalid,
 }
 
-const TOKENS: [Token; 17] = [
+const TOKENS: [Token; 18] = [
     Token::Comment,
     Token::Constant,
     Token::Entity,
@@ -54,6 +56,7 @@ const TOKENS: [Token; 17] = [
     Token::Keyword,
     Token::String,
     Token::Variable,
+    Token::Type,
     Token::RegexpEscape,
     Token::Heading,
     Token::ListMarker,
@@ -102,6 +105,7 @@ const SCOPES: &[(&str, Option<Token>)] = &[
         "support, meta.property-name, meta.module-reference",
         Some(Token::Constant),
     ),
+    ("support.type, support.class", Some(Token::Type)),
     ("variable", Some(Token::Variable)),
     ("variable.other", None),
     (
@@ -302,6 +306,8 @@ mod tests {
         assert!(tokens.contains(&("fn".into(), Token::Keyword)));
         assert!(tokens.contains(&("main".into(), Token::Entity)));
         assert!(tokens.contains(&("\"s\"".into(), Token::String)));
+        let tokens = classes("rust", "let v: Vec<u8> = Vec::new();");
+        assert!(tokens.contains(&("Vec".into(), Token::Type)));
     }
 
     #[test]
