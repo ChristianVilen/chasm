@@ -182,9 +182,12 @@ pub fn read_frame(r: &mut impl Read) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(payload))
 }
 
-/// Fills in the header of `buf`, whose payload starts at [`HEADER_LEN`].
-fn seal(buf: &mut [u8]) -> Result<(), Error> {
-    let len = payload_len(buf.len() - HEADER_LEN)?;
+/// Fills in the header of `buf`, a frame whose payload starts at
+/// [`HEADER_LEN`], so an encoder can write the payload in place. Fails if
+/// the payload is empty or longer than [`MAX_FRAME_LEN`], or `buf` is
+/// shorter than a header.
+pub fn seal(buf: &mut [u8]) -> Result<(), Error> {
+    let len = payload_len(buf.len().saturating_sub(HEADER_LEN))?;
     let (header, payload) = buf.split_at_mut(HEADER_LEN);
     let len_bytes = len.to_le_bytes();
     header[..4].copy_from_slice(&len_bytes);

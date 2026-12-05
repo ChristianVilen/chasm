@@ -7,7 +7,6 @@
 //! A queue overflow, a write error or a closed peer closes the connection:
 //! the socket is shut down both ways, which also ends its reader.
 
-use std::io::{BufWriter, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -203,7 +202,8 @@ impl Conn {
             return;
         };
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-        let mut out = BufWriter::new(stream);
+        let mut out = &stream;
+        let mut frame = Vec::new();
         while let Some(msg) = self.next() {
             let last = matches!(
                 msg,
@@ -212,7 +212,8 @@ impl Conn {
                     ..
                 }
             );
-            let written = wire::write(&mut out, &msg).is_ok() && out.flush().is_ok();
+            // One `write_all` of the whole frame: nothing to buffer.
+            let written = wire::write_with(&mut out, &mut frame, &msg).is_ok();
             if !written || last {
                 break;
             }
