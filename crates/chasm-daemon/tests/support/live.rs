@@ -89,6 +89,11 @@ impl Live {
         let mut chasmd = self.chasmd.take().unwrap();
         chasmd.kill().unwrap();
         chasmd.wait().unwrap();
+        // The lock can stay held a moment after chasmd is reaped; a chasmd
+        // started before it is released exits as already running.
+        wait_until("the killed chasmd's lock to be released", || {
+            chasm_core::daemon::lock_free(&self.env.paths).unwrap()
+        });
     }
 
     pub fn ctl(&self, request: Ctl) -> Response {
