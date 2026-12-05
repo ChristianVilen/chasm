@@ -66,7 +66,8 @@ pub fn render(
         .h(px(HEIGHT))
         .flex()
         .items_stretch()
-        .pl(px(4.))
+        // The first tab starts at the sidebar's edge, so a selected one
+        // leaves no sliver of strip beside it.
         .bg(style::panel())
         .border_b_1()
         .border_color(style::border())
