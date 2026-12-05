@@ -66,7 +66,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
     ActionId, CanonicalEvent, InterruptReason, Item, ItemBody, ItemStatus, LiveState, Resolution,
-    RunOutcome, RunSeq, SessionId,
+    RunOutcome, RunSeq, RunState, SessionId, TurnId, TurnState,
 };
 use chasm_protocol::{FetchId, FetchReq, LiveSnapshot, PageCursor, SubId, Topic, TopicSnapshot};
 use chasm_run::session_dir::InRecord;
@@ -75,10 +75,11 @@ use rusqlite::Connection;
 use crate::cache::{self, Checkpoint};
 use crate::claude_jsonl;
 use crate::projector::Projector;
-use crate::publish::global::GlobalMsg;
+use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::{Conn, ConnId};
 use crate::publish::session::{Items, SessionPub};
 use crate::recovery;
+use crate::scheduler::Poke;
 use crate::seal::{self, End};
 use crate::sink::{RunKey, RunSink};
 use crate::source::{RunSource, parse_run};
@@ -129,7 +130,9 @@ enum Msg {
         req: FetchId,
         what: FetchReq,
     },
-    OutboxChanged,
+    ControlChanged,
+    /// An action changed the session: publish, then queue its `Ack`.
+    Acked(Ack),
     Closed(ConnId),
 }
 
@@ -170,6 +173,7 @@ pub struct Engine {
     projection_epoch: u64,
     /// Where actors report their sessions' facts.
     global: OnceLock<Sender<GlobalMsg>>,
+    scheduler: OnceLock<Sender<Poke>>,
 }
 
 /// The session and run a key names, if it is a chasm session's run.
@@ -206,6 +210,7 @@ impl Engine {
             counts: Mutex::default(),
             projection_epoch,
             global: OnceLock::new(),
+            scheduler: OnceLock::new(),
         }))
     }
 
@@ -218,9 +223,33 @@ impl Engine {
         let _ = self.global.set(global);
     }
 
+    pub fn set_scheduler(&self, scheduler: Sender<Poke>) {
+        let _ = self.scheduler.set(scheduler);
+    }
+
+    /// Has the scheduler look at `session`'s prompts.
+    pub fn poke(&self, session: &str) {
+        if let Some(scheduler) = self.scheduler.get() {
+            let _ = scheduler.send(Poke::Session(session.to_owned()));
+        }
+    }
+
+    /// Has the scheduler look at every session with queued prompts.
+    pub fn poke_all(&self) {
+        if let Some(scheduler) = self.scheduler.get() {
+            let _ = scheduler.send(Poke::All);
+        }
+    }
+
+    /// Has the session's actor, which must [exist](Self::exists), publish
+    /// what an action changed, then queue its `Ack`.
+    pub fn acked(&self, session: &str, ack: Ack) {
+        self.send(session, Msg::Acked(ack));
+    }
+
     /// Whether `session` has a run directory, which every chasm session
     /// has.
-    fn exists(&self, session: &str) -> bool {
+    pub(crate) fn exists(&self, session: &str) -> bool {
         let dir = self.source.dir(session, RunSeq(1));
         dir.parent().is_some_and(|runs| runs.exists())
     }
@@ -292,9 +321,12 @@ impl Engine {
         true
     }
 
-    /// Tells the session's actor, if running, that its outbox changed.
-    pub fn outbox_changed(&self, session: &str) {
-        self.tell(session, Msg::OutboxChanged);
+    /// Tells the session's actor that its outbox or durable state changed,
+    /// starting it if needed so the index row follows.
+    pub fn control_changed(&self, session: &str) {
+        if self.exists(session) {
+            self.send(session, Msg::ControlChanged);
+        }
     }
 
     pub fn source(&self) -> &Arc<dyn RunSource> {
@@ -504,6 +536,8 @@ struct Actor {
     publish: SessionPub,
     /// Commits were sent since the writer was last flushed.
     unflushed: Cell<bool>,
+    /// What the scheduler goes by, as last published.
+    sched: Option<(RunState, TurnState, Option<TurnId>, bool)>,
 }
 
 impl Actor {
@@ -522,6 +556,7 @@ impl Actor {
             cache: None,
             publish,
             unflushed: Cell::new(false),
+            sched: None,
         }
     }
 
@@ -598,8 +633,21 @@ impl Actor {
         let live = self.projector().live().clone();
         let db = self.db.as_ref().unwrap();
         self.publish.live_changed(&live, db);
+        let sched = (
+            live.run.clone(),
+            live.turn.clone(),
+            live.last_turn,
+            live.open_requests
+                .iter()
+                .any(|r| matches!(r.req, chasm_model::Request::Unsupported { .. })),
+        );
+        if self.sched.as_ref() != Some(&sched) {
+            // A turn's end may let the next prompt go.
+            self.sched = Some(sched);
+            self.engine.poke(&self.session);
+        }
         let at_ms = self.io.as_ref().map_or(0, |io| io.last_ms);
-        if let Some(facts) = self.publish.facts(&live, at_ms)
+        if let Some(facts) = self.publish.facts(&live, at_ms, db)
             && let Some(global) = self.engine.global.get()
             && let Ok(session) = self.session.parse()
         {
@@ -675,7 +723,24 @@ impl Actor {
                 let (publish, items) = self.split();
                 publish.fetch(&conn, req, what, &items, &*source);
             }
-            Msg::OutboxChanged => self.publish.outbox_changed(),
+            Msg::ControlChanged => {
+                self.publish.control_changed();
+                // Loaded, so its facts are published.
+                if let Err(e) = self.load() {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                }
+            }
+            Msg::Acked(ack) => {
+                if let Err(e) = self.catch_up() {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                }
+                self.publish.control_changed();
+                self.publish_state();
+                // Behind the facts just sent.
+                if let Some(global) = self.engine.global.get() {
+                    let _ = global.send(GlobalMsg::Ack(ack));
+                }
+            }
         }
     }
 

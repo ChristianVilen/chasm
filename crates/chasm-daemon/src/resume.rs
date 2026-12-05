@@ -60,7 +60,7 @@ static RESUMING: Mutex<()> = Mutex::new(());
 
 pub(crate) fn resume(shared: &Arc<Shared>, session: &str) -> Result<Resumed, String> {
     let _one = RESUMING.lock().unwrap_or_else(|e| e.into_inner());
-    let (cwd, from_run): (String, String) = shared
+    let (cwd, from_run): (String, Option<String>) = shared
         .db()
         .query_row(
             "SELECT cwd, current_run FROM sessions WHERE session_id = ?1",
@@ -70,6 +70,7 @@ pub(crate) fn resume(shared: &Arc<Shared>, session: &str) -> Result<Resumed, Str
         .optional()
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no session {session}"))?;
+    let from_run = from_run.ok_or_else(|| format!("session {session} has no run yet"))?;
     let from = parse_run(&from_run).ok_or_else(|| format!("run {from_run} is not a run"))?;
     let blockers = shared.state().session_blockers(session);
     if !blockers.is_empty() {

@@ -259,6 +259,28 @@ pub(crate) fn start_run(
     args: &[String],
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
 ) -> Result<RunState, String> {
+    let run = launch_run(shared, session, run, cwd, args, record)?;
+    let deadline = Instant::now() + START_WAIT;
+    let key = (session.to_owned(), run);
+    loop {
+        let state = shared.state().runs.get(&key).map(|r| r.state.clone());
+        match state {
+            Some(RunState::Starting) | None if Instant::now() < deadline => thread::sleep(RETRY),
+            state => return Ok(state.unwrap_or(RunState::Starting)),
+        }
+    }
+}
+
+/// [`start_run`] without the wait: returns the run's ID once its shim is
+/// spawned, leaving it to attach in the background.
+pub(crate) fn launch_run(
+    shared: &Arc<Shared>,
+    session: &str,
+    run: RunSeq,
+    cwd: PathBuf,
+    args: &[String],
+    record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
+) -> Result<String, String> {
     let gate = || {
         let blockers = shared.state().global_blockers();
         match blockers.is_empty() {
@@ -310,16 +332,7 @@ pub(crate) fn start_run(
         return Err(e);
     }
     spawn(shared, session, &run, &dir, &shim, &env);
-
-    let deadline = Instant::now() + START_WAIT;
-    let key = (session.to_owned(), run);
-    loop {
-        let state = shared.state().runs.get(&key).map(|r| r.state.clone());
-        match state {
-            Some(RunState::Starting) | None if Instant::now() < deadline => thread::sleep(RETRY),
-            state => return Ok(state.unwrap_or(RunState::Starting)),
-        }
-    }
+    Ok(run)
 }
 
 /// Spawns the shim for the run in `dir` and follows it in the background

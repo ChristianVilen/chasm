@@ -16,8 +16,8 @@
 //! ([`session`]). Neither waits for a client.
 //!
 //! `chasm ctl` is a `Ctl` client: its requests ([`crate::ctl`]) are answered
-//! by [`ctl`]. Actions aren't implemented: every `Act` is rejected as
-//! `Unsupported`.
+//! by [`ctl`]. A connection's actions run in order on its own
+//! [`command::Worker`](crate::command::Worker).
 
 pub mod catalog;
 pub mod ctl;
@@ -45,9 +45,12 @@ use chasm_protocol::{
 use self::global::GlobalMsg;
 use self::out::Conn;
 use crate::Shared;
+use crate::command::{Control, Worker};
 
 /// The lock an app holds for as long as it is connected.
 pub const UI_LOCK: &str = "ui.lock";
+/// Characters of a draft an index row previews.
+const DRAFT_PREVIEW: usize = 80;
 /// How long a connection may take to say `Hello`.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -61,6 +64,10 @@ pub struct SessionFacts {
     pub open_request: Option<String>,
     /// When the latest evidence behind these facts was observed.
     pub last_activity_ms: i64,
+    /// A turn ended after the latest one the user has seen.
+    pub unseen: bool,
+    pub draft_preview: Option<String>,
+    pub queued: u32,
 }
 
 impl SessionFacts {
@@ -110,7 +117,24 @@ impl SessionFacts {
             attention,
             open_request: request.map(|r| request_line(&r.req)),
             last_activity_ms: at_ms,
+            unseen: false,
+            draft_preview: None,
+            queued: 0,
         }
+    }
+
+    /// The facts with the session's durable state beside `live`.
+    pub fn with_control(mut self, live: &LiveState, control: &Control) -> Self {
+        self.unseen = live
+            .last_turn
+            .is_some_and(|last| control.seen.is_none_or(|seen| last > seen));
+        self.draft_preview = control
+            .draft
+            .as_ref()
+            .and_then(|d| d.text.lines().find(|l| !l.trim().is_empty()))
+            .map(|l| l.chars().take(DRAFT_PREVIEW).collect());
+        self.queued = control.queued.len() as u32;
+        self
     }
 
     /// Whether `other` shows the same state, whenever observed.
@@ -118,6 +142,9 @@ impl SessionFacts {
         self.status == other.status
             && self.attention == other.attention
             && self.open_request == other.open_request
+            && self.unseen == other.unseen
+            && self.draft_preview == other.draft_preview
+            && self.queued == other.queued
     }
 }
 
@@ -220,6 +247,7 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
     };
     let _ = reader.get_ref().set_read_timeout(None);
     let mut routes: HashMap<SubId, Route> = HashMap::new();
+    let mut worker = None;
     let weak = Arc::downgrade(shared);
     while let Ok(Some(payload)) = wire::read_payload(&mut reader) {
         let msg = match wire::decode::<ClientMsg>(&payload) {
@@ -239,7 +267,15 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
                 break;
             }
         };
-        if !handle(&weak, &conn, &mut routes, build_seq, msg, shutdown) {
+        if !handle(
+            &weak,
+            &conn,
+            &mut routes,
+            &mut worker,
+            build_seq,
+            msg,
+            shutdown,
+        ) {
             break;
         }
     }
@@ -263,6 +299,7 @@ fn handle(
     shared: &Weak<Shared>,
     conn: &Arc<Conn>,
     routes: &mut HashMap<SubId, Route>,
+    worker: &mut Option<Worker>,
     build_seq: u64,
     msg: ClientMsg,
     shutdown: &Sender<()>,
@@ -318,13 +355,10 @@ fn handle(
                 });
             }
         }
-        ClientMsg::Act { action_id, .. } => {
-            conn.push_global(ServerMsg::Ack {
-                action_id,
-                result: ActResult::Rejected {
-                    reason: Rejection::Unsupported {},
-                },
-            });
+        ClientMsg::Act { action_id, action } => {
+            worker
+                .get_or_insert_with(|| Worker::spawn(Arc::downgrade(&shared), conn.clone()))
+                .send(action_id, action);
         }
         ClientMsg::ShutdownForUpgrade { build_seq: asked } => {
             shutdown_for_upgrade(&shared, conn, asked.min(build_seq), shutdown);

@@ -421,7 +421,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             match outbox::reconcile(state.evidence(row.req_id), Run::Alive) {
                 Action::Mark(status) => {
                     outbox::resolve(&db, row.req_id, status).map_err(|e| Fatal(e.to_string()))?;
-                    shared.engine.outbox_changed(session);
+                    shared.engine.control_changed(session);
                     st.retry.remove(&row.req_id);
                 }
                 // The shim answers a `req_id` it has seen with its current
@@ -466,6 +466,9 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             return Ok(());
         }
         live::dispatch(shared, &key, &link, &mut writer);
+        drop(writer);
+        // Prompts may have waited for this run.
+        shared.engine.poke(session);
     }
     Ok(())
 }
@@ -766,7 +769,7 @@ fn reconcile_dead(
     for row in rows {
         if let Action::Mark(status) = outbox::reconcile(state.evidence(row.req_id), liveness) {
             outbox::resolve(&db, row.req_id, status).map_err(|e| e.to_string())?;
-            shared.engine.outbox_changed(session);
+            shared.engine.control_changed(session);
             st.awaiting.remove(&row.req_id);
         }
     }
@@ -952,7 +955,9 @@ impl Shared {
                     [req_id.to_be_bytes().as_slice()],
                     |r| r.get::<_, String>(0),
                 ) {
-                    self.engine.outbox_changed(&session);
+                    self.engine.control_changed(&session);
+                    // A prompt that didn't go out holds back no other.
+                    self.engine.poke(&session);
                 }
                 let mut st = self.state();
                 st.awaiting.remove(&req_id);

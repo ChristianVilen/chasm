@@ -10,6 +10,7 @@ use chasm_core::daemon::{self, ALREADY_RUNNING};
 use chasm_daemon::ctl::{self, Phase, Response};
 use chasm_run::session_dir;
 
+mod act;
 mod watch;
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -77,6 +78,8 @@ enum Ctl {
         #[arg(long, default_value_t = 50)]
         tail: u32,
     },
+    /// Send an action, as the app does, and print its result as JSON
+    Act(act::Act),
 }
 
 #[derive(Subcommand)]
@@ -231,6 +234,11 @@ fn main() -> Result<ExitCode> {
             other => bail!("unexpected response {other:?}"),
         },
         Ctl::Watch { topic, scope, tail } => watch::run(&paths, &topic, &scope, tail)?,
+        Ctl::Act(a) => {
+            if !act::run(&paths, a)? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

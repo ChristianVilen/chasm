@@ -579,13 +579,16 @@ fn skew_ui_lock_and_actions() {
     assert_eq!(second.recv(), None);
     assert!(live.env.status().is_some(), "chasmd still serves");
 
-    // Actions are rejected, also ones this chasmd can't decode.
+    // Actions chasmd doesn't implement are rejected, also ones it can't
+    // decode.
     let action_id = chasm_client::new_action_id();
     app.send(&ClientMsg::Act {
         action_id,
-        action: Action::NewSession {
-            cwd: "/tmp".into(),
-            project: None,
+        action: Action::CreateWorktree {
+            project: chasm_protocol::ProjectId("p".into()),
+            name: "w".into(),
+            base: None,
+            prompt: None,
         },
     });
     assert_eq!(

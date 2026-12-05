@@ -19,6 +19,7 @@
 
 pub mod cache;
 pub mod claude_jsonl;
+pub mod command;
 pub mod ctl;
 pub mod db;
 pub mod fold;
@@ -29,6 +30,7 @@ pub mod projector;
 pub mod publish;
 pub mod recovery;
 pub mod resume;
+pub mod scheduler;
 pub mod seal;
 pub mod session;
 pub mod singleton;
@@ -203,6 +205,9 @@ impl Daemon {
         let publisher =
             Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;
         let _ = shared.publisher.set(publisher);
+        shared
+            .engine
+            .set_scheduler(scheduler::spawn(Arc::downgrade(&shared)));
         Ok(Self {
             shared,
             socket,
@@ -229,6 +234,7 @@ impl Daemon {
         let blockers = st.blockers();
         drop(st);
         self.shared.publish(GlobalMsg::Phase);
+        self.shared.engine.poke_all();
         blockers
     }
 
@@ -301,6 +307,11 @@ impl Shared {
         if let Some(publisher) = self.publisher.get() {
             let _ = publisher.global.send(msg);
         }
+    }
+
+    /// Has the scheduler look at `session`'s prompts.
+    pub fn poke(&self, session: &str) {
+        self.engine.poke(session);
     }
 
     /// Stops taking work, for a `Shutdown` or an upgrade.

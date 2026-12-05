@@ -67,6 +67,16 @@ pub enum GlobalMsg {
     Phase,
     /// Answers once every message sent before it is handled.
     Fence(Sender<()>),
+    /// Queues an action's `Ack` behind every row update sent before it.
+    Ack(Ack),
+}
+
+/// An action's `Ack`, for the actors that publish what the action changed
+/// to queue on `conn` after it. `done` is told once it is queued.
+pub struct Ack {
+    pub conn: Arc<Conn>,
+    pub msg: ServerMsg,
+    pub done: Sender<()>,
 }
 
 /// What the actor needs from the rest of chasmd.
@@ -200,7 +210,7 @@ impl Actor {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(2)?,
                 r.get::<_, i64>(3)?,
             ))
         })?;
@@ -209,7 +219,20 @@ impl Actor {
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
             };
-            let facts = cold_facts(&self.setup.db, &cache, session, &run, created_ms);
+            let (live, facts) = match run {
+                Some(run) => cold_facts(&self.setup.db, &cache, session, &run, created_ms),
+                None => (
+                    LiveState::default(),
+                    SessionFacts::from_live(&session, &LiveState::default(), created_ms),
+                ),
+            };
+            let facts = match crate::command::control(&self.setup.db, &id) {
+                Ok(control) => facts.with_control(&live, &control),
+                Err(e) => {
+                    eprintln!("chasmd: session {id}: {e}");
+                    facts
+                }
+            };
             self.sessions
                 .insert(session, SessionEntry::new(cwd, created_ms, facts));
         }
@@ -326,6 +349,10 @@ impl Actor {
             GlobalMsg::Fence(done) => {
                 let _ = done.send(());
             }
+            GlobalMsg::Ack(ack) => {
+                ack.conn.push_global(ack.msg);
+                let _ = ack.done.send(());
+            }
         }
     }
 
@@ -421,9 +448,9 @@ impl Actor {
             title: None,
             status: entry.facts.status.clone(),
             attention: entry.facts.attention.clone(),
-            unseen: false,
-            draft_preview: None,
-            queued: 0,
+            unseen: entry.facts.unseen,
+            draft_preview: entry.facts.draft_preview.clone(),
+            queued: entry.facts.queued,
             open_request: entry.facts.open_request.clone(),
             created_ms: entry.created_ms,
             last_activity_ms: entry.facts.last_activity_ms.max(entry.created_ms),
@@ -465,15 +492,15 @@ impl Actor {
     }
 }
 
-/// A session's facts as of its last checkpoint and its current run's
-/// recorded end, for a session no actor has reported on.
+/// A session's live state as of its last checkpoint, and its facts with
+/// its current run's recorded end, for a session no actor has reported on.
 fn cold_facts(
     db: &Connection,
     cache: &Connection,
     id: SessionId,
     run: &str,
     created_ms: i64,
-) -> SessionFacts {
+) -> (LiveState, SessionFacts) {
     let session = &id.to_string();
     let live = cache::checkpoint(cache, session)
         .ok()
@@ -492,7 +519,7 @@ fn cold_facts(
         .ok()
         .flatten();
     let Some((reason, ended_ms)) = ended else {
-        return facts;
+        return (live, facts);
     };
     facts.last_activity_ms = facts.last_activity_ms.max(ended_ms);
     // A recorded end outranks a checkpoint taken before it.
@@ -516,7 +543,7 @@ fn cold_facts(
             facts.attention = None;
         }
     }
-    facts
+    (live, facts)
 }
 
 /// Every registered project.

@@ -222,15 +222,17 @@ fn current_run(shared: &Shared, session: &str) -> Result<String, String> {
         .query_row(
             "SELECT current_run FROM sessions WHERE session_id = ?1",
             [session],
-            |r| r.get::<_, String>(0),
+            |r| r.get::<_, Option<String>>(0),
         )
         .map(Some)
         .or_else(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => Ok(None),
             e => Err(e.to_string()),
         })?;
-    if let Some(run) = recorded {
-        return Ok(run);
+    match recorded {
+        Some(Some(run)) => return Ok(run),
+        Some(None) => return Err(format!("session {session} has no run yet")),
+        None => {}
     }
     let st = shared.state();
     st.runs
@@ -283,6 +285,13 @@ pub(crate) fn send_raw(
             }
             None => return Err(format!("run {run} of session {session} is not known")),
         }
+        // Its end may be recorded before its state is.
+        if crate::seal::ended(&db, session, &run)
+            .map_err(|e| e.to_string())?
+            .is_some()
+        {
+            return Err(format!("run {run} of session {session} has ended"));
+        }
         outbox::enqueue(&db, &intent_id, session, &run, "raw", &payload, now_ms()).map_err(
             |e| match e {
                 EnqueueError::Conflict(_) => format!("{e}: pick another nonce"),
@@ -290,7 +299,7 @@ pub(crate) fn send_raw(
             },
         )?;
     }
-    shared.engine.outbox_changed(session);
+    shared.engine.control_changed(session);
     kick(shared, &(session.to_owned(), run.clone()));
     Ok((intent_id, run))
 }

@@ -1,0 +1,907 @@
+//! Actions: the commands clients send with `Act`.
+//!
+//! Each connection's actions run in order on a worker thread of their own
+//! ([`Worker`]). An action is decided in one immediate transaction on
+//! chasmd's database: the receipt is looked up first, so retrying an action
+//! ID returns its stored result and reusing one with another payload is
+//! rejected; then its preconditions are checked and its rows written, and
+//! its result is stored as its receipt. Only `NotReady` and internal
+//! failures are left unstored, so they can be retried.
+//!
+//! Preconditions on evidence (open requests, the current turn, running
+//! tasks) are read from the session's actor before the transaction, which
+//! holds the database and state locks no actor waits on. A write to a run
+//! is committed only while that run is attached and its end unrecorded,
+//! checked under both locks, so no write is committed for a run whose end
+//! was already reconciled.
+//!
+//! The `Ack` goes out from the actor that owns what the action changed: the
+//! session actor republishes `Live` and the session's index facts, then has
+//! the global actor queue the `Ack` behind them; a new session's row is
+//! published by the global actor before its `Ack`. A client sees an
+//! action's effect no later than its result, and a connection's results in
+//! the order it sent the actions.
+//!
+//! Prompts aren't written by `Send`: they are durable `prompts` rows that
+//! the [`scheduler`](crate::scheduler) moves to the outbox.
+
+use std::fs;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Weak};
+use std::thread;
+
+use chasm_model::{
+    ActionId, LiveState, Request, RequestId, RunState, SessionId, TaskStatus, TurnId, TurnState,
+};
+use chasm_protocol::{
+    ActResult, Action, Created, Draft, DraftRev, QuestionAnswer, QueuedPrompt, Rejection, SendMode,
+    ServerMsg,
+};
+use chasm_shim_protocol::MAX_WRITE;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::ctl::RunState as RunPhase;
+use crate::launch::DEFAULT_PROFILE;
+use crate::outbox::{self, EnqueueError, IntentId};
+use crate::publish::global::{Ack, GlobalMsg};
+use crate::publish::out::Conn;
+use crate::{Shared, State, now_ms, seal};
+
+/// A session's durable state beside its evidence.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Control {
+    pub draft: Option<Draft>,
+    /// Prompts not yet written, oldest first.
+    pub queued: Vec<QueuedPrompt>,
+    /// The latest turn the user has seen.
+    pub seen: Option<TurnId>,
+}
+
+impl Control {
+    pub fn draft(&self) -> Draft {
+        self.draft.clone().unwrap_or(Draft {
+            rev: DraftRev(0),
+            text: String::new(),
+        })
+    }
+}
+
+pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
+    let draft = draft(db, session)?;
+    let mut stmt = db.prepare_cached(
+        "SELECT action_id, text, mode, queued_at FROM prompts \
+         WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
+    )?;
+    let queued = stmt
+        .query_map([session], |r| {
+            let action: String = r.get(0)?;
+            let mode: String = r.get(2)?;
+            Ok((action, r.get(1)?, mode, r.get(3)?))
+        })?
+        .filter_map(|row| {
+            let (action, text, mode, queued_ms) = match row {
+                Ok(row) => row,
+                Err(e) => return Some(Err(e)),
+            };
+            Some(Ok(QueuedPrompt {
+                action: action.parse().ok()?,
+                text,
+                mode: parse_mode(&mode),
+                queued_ms,
+            }))
+        })
+        .collect::<rusqlite::Result<_>>()?;
+    let seen = db
+        .query_row(
+            "SELECT run, turn FROM seen_marks WHERE session_id = ?1",
+            [session],
+            |r| {
+                Ok(TurnId {
+                    run: chasm_model::RunSeq(r.get(0)?),
+                    n: r.get(1)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(Control {
+        draft,
+        queued,
+        seen,
+    })
+}
+
+fn draft(db: &Connection, session: &str) -> rusqlite::Result<Option<Draft>> {
+    db.query_row(
+        "SELECT rev, text FROM drafts WHERE session_id = ?1",
+        [session],
+        |r| {
+            Ok(Draft {
+                rev: DraftRev(r.get::<_, i64>(0)? as u64),
+                text: r.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn parse_mode(mode: &str) -> SendMode {
+    match mode {
+        "steer" => SendMode::Steer,
+        _ => SendMode::Queue,
+    }
+}
+
+fn mode_str(mode: SendMode) -> &'static str {
+    match mode {
+        SendMode::Queue => "queue",
+        SendMode::Steer => "steer",
+    }
+}
+
+/// A turn as a prompt's `wait_turn` records it.
+pub fn turn_key(turn: Option<TurnId>) -> String {
+    turn.map_or_else(String::new, |t| format!("{}.{}", t.run, t.n))
+}
+
+/// The stream-json line of a prompt, carrying `action`'s message UUID.
+pub fn user_line(action: ActionId, text: &str) -> Vec<u8> {
+    line(json!({
+        "type": "user",
+        "session_id": "",
+        "parent_tool_use_id": null,
+        "uuid": action.user_uuid(),
+        "message": {"role": "user", "content": text},
+    }))
+}
+
+fn line(value: Value) -> Vec<u8> {
+    let mut line = value.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+fn control_success(request: &str, response: Value) -> Vec<u8> {
+    line(json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": request, "response": response},
+    }))
+}
+
+/// A control request chasm sends Claude. Its `request_id` derives from the
+/// intent, so writing the intent again is the same request.
+fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
+    line(json!({
+        "type": "control_request",
+        "request_id": format!("chasm-{:032x}", outbox::req_id(intent_id)),
+        "request": request,
+    }))
+}
+
+/// The answer to a `Question` request: Claude's own input back, with the
+/// chosen labels (and any free text) per question.
+fn answer_input(questions: &[chasm_model::Question], answers: &[QuestionAnswer]) -> Value {
+    let questions_json: Vec<Value> = questions
+        .iter()
+        .map(|q| {
+            let mut v = json!({
+                "question": q.question,
+                "options": q.options.iter().map(|o| {
+                    let mut option = json!({"label": o.label});
+                    if let Some(d) = &o.description {
+                        option["description"] = json!(d);
+                    }
+                    option
+                }).collect::<Vec<_>>(),
+                "multiSelect": q.multi_select,
+            });
+            if let Some(h) = &q.header {
+                v["header"] = json!(h);
+            }
+            v
+        })
+        .collect();
+    let mut map = serde_json::Map::new();
+    for a in answers {
+        let mut parts = a.labels.clone();
+        parts.extend(a.text.clone().filter(|t| !t.is_empty()));
+        map.insert(a.question.clone(), json!(parts.join(", ")));
+    }
+    json!({"questions": questions_json, "answers": map})
+}
+
+/// The session an action targets, if any.
+fn target(action: &Action) -> Option<SessionId> {
+    match action {
+        Action::Send { session, .. }
+        | Action::Approve { session, .. }
+        | Action::Deny { session, .. }
+        | Action::Answer { session, .. }
+        | Action::Interrupt { session, .. }
+        | Action::StopTask { session, .. }
+        | Action::SetDraft { session, .. }
+        | Action::MarkSeen { session, .. }
+        | Action::Resend { session, .. }
+        | Action::Discard { session, .. } => Some(*session),
+        Action::NewSession { .. } | Action::CreateWorktree { .. } => None,
+    }
+}
+
+/// Whether deciding the action reads the session's live state.
+fn needs_live(action: &Action) -> bool {
+    !matches!(
+        action,
+        Action::SetDraft { .. }
+            | Action::Resend { .. }
+            | Action::Discard { .. }
+            | Action::NewSession { .. }
+            | Action::CreateWorktree { .. }
+    )
+}
+
+fn hash(action: &Action) -> Vec<u8> {
+    let encoded = serde_json::to_vec(action).expect("an action encodes");
+    Sha256::digest(&encoded).to_vec()
+}
+
+fn rejected(reason: Rejection) -> ActResult {
+    ActResult::Rejected { reason }
+}
+
+fn done() -> ActResult {
+    ActResult::Done {
+        created: None,
+        draft_rev: None,
+    }
+}
+
+fn internal(message: impl ToString) -> ActResult {
+    rejected(Rejection::Internal {
+        message: message.to_string(),
+    })
+}
+
+/// The stored result of `action_id`, or `PayloadMismatch` if it was stored
+/// for another payload.
+fn receipt(
+    db: &Connection,
+    action_id: ActionId,
+    hash: &[u8],
+) -> rusqlite::Result<Option<ActResult>> {
+    let row: Option<(Vec<u8>, String)> = db
+        .query_row(
+            "SELECT payload_hash, result FROM receipts WHERE action_id = ?1",
+            [action_id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(stored, result)| {
+        if stored != hash {
+            return rejected(Rejection::PayloadMismatch {});
+        }
+        serde_json::from_str(&result).unwrap_or_else(|e| internal(format!("bad receipt: {e}")))
+    }))
+}
+
+/// What deciding an action leaves to do after its commit.
+#[derive(Default)]
+struct Effects {
+    /// A run whose outbox got a row.
+    kick: Option<(String, String)>,
+    /// The scheduler has prompts to look at.
+    poke: bool,
+}
+
+/// Decides and commits `action`.
+fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult, Effects) {
+    let mut fx = Effects::default();
+    let hash = hash(action);
+    match receipt(&shared.db(), action_id, &hash) {
+        Ok(Some(result)) => return (result, fx),
+        Ok(None) => {}
+        Err(e) => return (internal(e), fx),
+    }
+    if !shared.state().global_blockers().is_empty() {
+        return (rejected(Rejection::NotReady {}), fx);
+    }
+    // Read without the database or state locks, which no actor waits on.
+    let session = target(action).map(|s| s.to_string());
+    let known = match &session {
+        Some(s) => match session_row(&shared.db(), s) {
+            Ok(row) => row.is_some(),
+            Err(e) => return (internal(e), fx),
+        },
+        None => true,
+    };
+    let live = match &session {
+        Some(s) if known && needs_live(action) => match shared.engine().live(s) {
+            Ok(live) => Some(live),
+            Err(e) => return (internal(e), fx),
+        },
+        _ => None,
+    };
+
+    let mut db = shared.db();
+    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
+        Ok(tx) => tx,
+        Err(e) => return (internal(e), fx),
+    };
+    match receipt(&tx, action_id, &hash) {
+        Ok(Some(result)) => return (result, Effects::default()),
+        Ok(None) => {}
+        Err(e) => return (internal(e), fx),
+    }
+    let st = shared.state();
+    let result = if !st.global_blockers().is_empty() {
+        Ok(rejected(Rejection::NotReady {}))
+    } else if !known {
+        Ok(rejected(Rejection::NotFound {}))
+    } else {
+        decide(&tx, &st, shared, action_id, action, live.as_ref(), &mut fx)
+    };
+    let result = match result {
+        Ok(result) => result,
+        Err(e) => return (internal(e), Effects::default()),
+    };
+    let retryable = matches!(
+        result,
+        ActResult::Rejected {
+            reason: Rejection::NotReady {} | Rejection::Internal { .. }
+        }
+    );
+    if retryable {
+        // Nothing of it is committed.
+        return (result, Effects::default());
+    }
+    if let Err(e) = tx.execute(
+        "INSERT INTO receipts (action_id, payload_hash, result, created_at) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            action_id.to_string(),
+            hash,
+            serde_json::to_string(&result).expect("a result encodes"),
+            now_ms()
+        ],
+    ) {
+        return (internal(e), Effects::default());
+    }
+    // Committed with the state lock held, so a run checked writable is
+    // still attached when its row is.
+    if let Err(e) = tx.commit() {
+        return (internal(e), Effects::default());
+    }
+    drop(st);
+    (result, fx)
+}
+
+/// The session's `(cwd, current_run)`.
+fn session_row(
+    db: &Connection,
+    session: &str,
+) -> rusqlite::Result<Option<(String, Option<String>)>> {
+    db.query_row(
+        "SELECT cwd, current_run FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// A new session's ID and canonical working directory, with its runs
+/// directory made so its actor can start. A crash before the commit leaves
+/// an empty directory no row names.
+fn allocate(shared: &Shared, cwd: &str) -> Result<(SessionId, String), Rejection> {
+    let path = Path::new(cwd);
+    if !path.is_absolute() {
+        return Err(Rejection::NotFound {});
+    }
+    let cwd = fs::canonicalize(path).map_err(|_| Rejection::NotFound {})?;
+    if !cwd.is_dir() {
+        return Err(Rejection::NotFound {});
+    }
+    let cwd = cwd.to_str().ok_or(Rejection::NotFound {})?.to_owned();
+    let session = SessionId(ulid::Ulid::generate());
+    let runs = chasm_run::run_dir(&shared.paths, &session.to_string(), "1");
+    let runs = runs.parent().expect("a run directory has a parent");
+    fs::create_dir_all(runs).map_err(|e| Rejection::Internal {
+        message: format!("cannot create {}: {e}", runs.display()),
+    })?;
+    Ok((session, cwd))
+}
+
+/// Whether a run can be written to.
+pub(crate) enum Writable {
+    Yes(String),
+    /// It isn't the session's current run, or its end is recorded.
+    Gone,
+    /// It may be written to later: chasmd isn't attached to it now, or the
+    /// session is blocked.
+    NotNow,
+}
+
+/// Whether `run` of `session` takes a write now: it is the session's
+/// current run, with no end recorded, attached and not blocked.
+pub(crate) fn writable(
+    tx: &Connection,
+    st: &State,
+    session: &str,
+    run: chasm_model::RunSeq,
+) -> rusqlite::Result<Writable> {
+    let current: Option<String> = tx
+        .query_row(
+            "SELECT current_run FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let run = run.to_string();
+    if current.as_deref() != Some(run.as_str()) || seal::ended(tx, session, &run)?.is_some() {
+        return Ok(Writable::Gone);
+    }
+    let key = (session.to_owned(), run.clone());
+    let attached = matches!(
+        st.runs.get(&key).map(|r| &r.state),
+        Some(RunPhase::Attached { .. })
+    ) && st.conns.contains_key(&key)
+        && st.session_blockers(session).is_empty();
+    Ok(if attached {
+        Writable::Yes(run)
+    } else {
+        Writable::NotNow
+    })
+}
+
+/// Whether the session is blocked on a request chasm doesn't understand.
+fn unsupported(live: &LiveState) -> bool {
+    live.open_requests
+        .iter()
+        .any(|r| matches!(r.req, Request::Unsupported { .. }))
+}
+
+fn decide(
+    tx: &Connection,
+    st: &State,
+    shared: &Shared,
+    action_id: ActionId,
+    action: &Action,
+    live: Option<&LiveState>,
+    fx: &mut Effects,
+) -> rusqlite::Result<ActResult> {
+    let default_live = LiveState::default();
+    let live = live.unwrap_or(&default_live);
+    let now = now_ms();
+    Ok(match action {
+        Action::NewSession { cwd, .. } => match allocate(shared, cwd) {
+            Ok((session, cwd)) => {
+                tx.execute(
+                    "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+                     VALUES (?1, ?2, ?3, NULL, ?4)",
+                    params![session.to_string(), DEFAULT_PROFILE, cwd, now],
+                )?;
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    draft_rev: None,
+                }
+            }
+            Err(reason) => rejected(reason),
+        },
+        Action::CreateWorktree { .. } => rejected(Rejection::Unsupported {}),
+        Action::SetDraft {
+            session,
+            text,
+            base_rev,
+        } => {
+            let session = session.to_string();
+            let current = draft(tx, &session)?.unwrap_or(Draft {
+                rev: DraftRev(0),
+                text: String::new(),
+            });
+            if current.rev != *base_rev {
+                return Ok(rejected(Rejection::DraftConflict { current }));
+            }
+            let rev = DraftRev(current.rev.0 + 1);
+            set_draft(tx, &session, rev, text)?;
+            ActResult::Done {
+                created: None,
+                draft_rev: Some(rev),
+            }
+        }
+        Action::Send {
+            session,
+            text,
+            mode,
+            consumes_draft_rev,
+        } => {
+            if unsupported(live) {
+                return Ok(rejected(Rejection::UnsupportedRequest {}));
+            }
+            if user_line(action_id, text).len() > MAX_WRITE {
+                return Ok(internal(format!(
+                    "the prompt is over the {MAX_WRITE}-byte limit"
+                )));
+            }
+            let session = session.to_string();
+            let mut draft_rev = None;
+            if let Some(rev) = consumes_draft_rev {
+                let current = draft(tx, &session)?.unwrap_or(Draft {
+                    rev: DraftRev(0),
+                    text: String::new(),
+                });
+                if current.rev != *rev {
+                    return Ok(rejected(Rejection::DraftConflict { current }));
+                }
+                let next = DraftRev(rev.0 + 1);
+                set_draft(tx, &session, next, "")?;
+                draft_rev = Some(next);
+            }
+            queue(tx, action_id, &session, text, *mode, now)?;
+            fx.poke = true;
+            ActResult::Done {
+                created: None,
+                draft_rev,
+            }
+        }
+        Action::MarkSeen { session, turn } => {
+            if turn.run.0 == 0 || turn.n == 0 || live.last_turn.is_none_or(|last| *turn > last) {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            tx.execute(
+                "INSERT INTO seen_marks (session_id, run, turn) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (session_id) DO UPDATE SET run = excluded.run, turn = excluded.turn \
+                 WHERE (excluded.run, excluded.turn) > (seen_marks.run, seen_marks.turn)",
+                params![session.to_string(), turn.run.0, turn.n],
+            )?;
+            done()
+        }
+        Action::Approve { session, request }
+        | Action::Deny {
+            session, request, ..
+        }
+        | Action::Answer {
+            session, request, ..
+        } => answer(
+            tx,
+            st,
+            action_id,
+            action,
+            &session.to_string(),
+            request,
+            live,
+            fx,
+        )?,
+        Action::Interrupt { session, turn } => {
+            let session = session.to_string();
+            let current = matches!(live.turn, TurnState::Running { turn: t, .. } if t == *turn);
+            if !current {
+                return Ok(rejected(Rejection::NotCurrentTurn {}));
+            }
+            let run = match writable(tx, st, &session, turn.run)? {
+                Writable::Yes(run) => run,
+                Writable::Gone => return Ok(rejected(Rejection::NotCurrentTurn {})),
+                Writable::NotNow => return Ok(rejected(Rejection::NotReady {})),
+            };
+            // One per action: interrupting again after one that went
+            // nowhere writes again.
+            let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
+            let payload = control_request(&intent, json!({"subtype": "interrupt"}));
+            write(tx, &intent, &session, &run, &payload, action_id, fx)?
+        }
+        Action::StopTask { session, run, task } => {
+            if unsupported(live) {
+                return Ok(rejected(Rejection::UnsupportedRequest {}));
+            }
+            let session = session.to_string();
+            let running = matches!(live.run, RunState::Running { run: r } if r == *run)
+                && live
+                    .tasks
+                    .iter()
+                    .any(|t| t.id == *task && t.status == TaskStatus::Running);
+            if !running {
+                return Ok(rejected(Rejection::TaskNotRunning {}));
+            }
+            let run = match writable(tx, st, &session, *run)? {
+                Writable::Yes(run) => run,
+                Writable::Gone => return Ok(rejected(Rejection::TaskNotRunning {})),
+                Writable::NotNow => return Ok(rejected(Rejection::NotReady {})),
+            };
+            let intent = format!("stop_task:{session}:{run}:{}:{action_id}", task.0);
+            let payload =
+                control_request(&intent, json!({"subtype": "stop_task", "task_id": task.0}));
+            write(tx, &intent, &session, &run, &payload, action_id, fx)?
+        }
+        Action::Resend { session, intent_id } | Action::Discard { session, intent_id } => {
+            let session = session.to_string();
+            // Only prompts are sent again or discarded.
+            let row: Option<(String, Option<String>, String)> = tx
+                .query_row(
+                    "SELECT o.status, o.retired_by, p.text FROM outbox o \
+                     JOIN prompts p ON p.intent_id = o.intent_id \
+                     WHERE o.intent_id = ?1 AND o.session_id = ?2",
+                    [intent_id, &session],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((status, retired, text)) = row else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            if retired.is_some() || !matches!(status.as_str(), "uncertain" | "failed" | "unsent") {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            tx.execute(
+                "UPDATE outbox SET retired_by = ?1 WHERE intent_id = ?2",
+                params![action_id.to_string(), intent_id],
+            )?;
+            if matches!(action, Action::Resend { .. }) {
+                queue(tx, action_id, &session, &text, SendMode::Queue, now)?;
+                fx.poke = true;
+            }
+            done()
+        }
+    })
+}
+
+/// Approve, Deny or Answer `request`.
+#[allow(clippy::too_many_arguments)]
+fn answer(
+    tx: &Connection,
+    st: &State,
+    action_id: ActionId,
+    action: &Action,
+    session: &str,
+    request: &RequestId,
+    live: &LiveState,
+    fx: &mut Effects,
+) -> rusqlite::Result<ActResult> {
+    let intent = IntentId::approve(session, &request.run.to_string(), &request.provider);
+    let Some(open) = live.open_requests.iter().find(|r| r.id == *request) else {
+        let latest = match live.run {
+            RunState::Running { run } => Some((run, true)),
+            RunState::Ended { run, .. } => Some((run, false)),
+            RunState::NotStarted {} => None,
+        };
+        return Ok(rejected(match latest {
+            Some((run, _)) if request.run < run => Rejection::Expired {},
+            Some((run, false)) if request.run == run => Rejection::Expired {},
+            Some((run, true)) if request.run == run && outbox::get(tx, &intent)?.is_some() => {
+                Rejection::AlreadyResolved {}
+            }
+            _ => Rejection::NotFound {},
+        }));
+    };
+    let payload = match (action, &open.req) {
+        (Action::Deny { .. }, Request::Unsupported { .. }) => line(json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "error",
+                "request_id": request.provider,
+                "error": "chasm doesn't support this request",
+            },
+        })),
+        (_, Request::Unsupported { .. }) => {
+            return Ok(rejected(Rejection::UnsupportedRequest {}));
+        }
+        (Action::Deny { message, .. }, _) => control_success(
+            &request.provider,
+            json!({
+                "behavior": "deny",
+                "message": message.as_deref().unwrap_or("The user denied this."),
+            }),
+        ),
+        _ if unsupported(live) => return Ok(rejected(Rejection::UnsupportedRequest {})),
+        (Action::Approve { .. }, Request::Approval { input, .. }) => control_success(
+            &request.provider,
+            json!({"behavior": "allow", "updatedInput": input}),
+        ),
+        (Action::Answer { answers, .. }, Request::Question { questions }) => control_success(
+            &request.provider,
+            json!({"behavior": "allow", "updatedInput": answer_input(questions, answers)}),
+        ),
+        _ => return Ok(rejected(Rejection::NotFound {})),
+    };
+    let run = match writable(tx, st, session, request.run)? {
+        Writable::Yes(run) => run,
+        Writable::Gone => return Ok(rejected(Rejection::Expired {})),
+        Writable::NotNow => return Ok(rejected(Rejection::NotReady {})),
+    };
+    // One answer per request: another action may have answered it first.
+    match outbox::enqueue_action(
+        tx,
+        &intent,
+        session,
+        &run,
+        "control",
+        &payload,
+        Some(action_id),
+        now_ms(),
+    ) {
+        Ok(_) => {
+            fx.kick = Some((session.to_owned(), run));
+            Ok(done())
+        }
+        Err(EnqueueError::Conflict(_)) => Ok(rejected(Rejection::AlreadyResolved {})),
+        Err(EnqueueError::Sqlite(e)) => Err(e),
+        Err(e @ EnqueueError::TooLarge(_)) => Ok(internal(e)),
+    }
+}
+
+/// Commits a control write of this action's to `run`.
+fn write(
+    tx: &Connection,
+    intent: &str,
+    session: &str,
+    run: &str,
+    payload: &[u8],
+    action_id: ActionId,
+    fx: &mut Effects,
+) -> rusqlite::Result<ActResult> {
+    match outbox::enqueue_action(
+        tx,
+        intent,
+        session,
+        run,
+        "control",
+        payload,
+        Some(action_id),
+        now_ms(),
+    ) {
+        Ok(_) => {
+            fx.kick = Some((session.to_owned(), run.to_owned()));
+            Ok(done())
+        }
+        Err(EnqueueError::Conflict(e)) => Ok(internal(e)),
+        Err(EnqueueError::Sqlite(e)) => Err(e),
+        Err(e @ EnqueueError::TooLarge(_)) => Ok(internal(e)),
+    }
+}
+
+fn set_draft(tx: &Connection, session: &str, rev: DraftRev, text: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO drafts (session_id, rev, text) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (session_id) DO UPDATE SET rev = excluded.rev, text = excluded.text",
+        params![session, rev.0 as i64, text],
+    )
+    .map(drop)
+}
+
+fn queue(
+    tx: &Connection,
+    action_id: ActionId,
+    session: &str,
+    text: &str,
+    mode: SendMode,
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
+         VALUES (?1, ?2, ?3, ?4, 'queued', ?5)",
+        params![action_id.to_string(), session, text, mode_str(mode), now],
+    )
+    .map(drop)
+}
+
+/// Runs a connection's actions in order, each to its `Ack`.
+pub struct Worker {
+    tx: Sender<(ActionId, Action)>,
+}
+
+impl Worker {
+    pub fn spawn(shared: Weak<Shared>, conn: Arc<Conn>) -> Self {
+        let (tx, rx) = mpsc::channel::<(ActionId, Action)>();
+        thread::spawn(move || {
+            for (action_id, action) in rx {
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                act(&shared, &conn, action_id, &action);
+            }
+        });
+        Self { tx }
+    }
+
+    pub fn send(&self, action_id: ActionId, action: Action) {
+        let _ = self.tx.send((action_id, action));
+    }
+}
+
+fn act(shared: &Shared, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
+    let (result, fx) = execute(shared, action_id, action);
+    if let Some((session, run)) = &fx.kick {
+        shared.engine().control_changed(session);
+        crate::live::kick(shared, &(session.clone(), run.clone()));
+    }
+    let session = target(action).map(|s| s.to_string());
+    if fx.poke
+        && let Some(session) = &session
+    {
+        shared.poke(session);
+    }
+    let (done, queued) = mpsc::channel();
+    let ack = Ack {
+        conn: conn.clone(),
+        msg: ServerMsg::Ack {
+            action_id,
+            result: result.clone(),
+        },
+        done,
+    };
+    // A replayed result goes the same way, in case the first is still on
+    // its way.
+    if let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = &result
+    {
+        shared.publish(GlobalMsg::Session(*session));
+    } else if let Some(session) = session.filter(|s| shared.engine().exists(s)) {
+        shared.engine().acked(&session, ack);
+        return wait(&queued);
+    }
+    shared.publish(GlobalMsg::Ack(ack));
+    wait(&queued);
+}
+
+/// Waits for an `Ack` to be queued, so the next action's goes after it.
+/// An actor that stopped first drops it.
+fn wait(queued: &Receiver<()>) {
+    let _ = queued.recv();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_keep_claudes_question_shape() {
+        let option = |label: &str, description: Option<&str>| chasm_model::QuestionOption {
+            label: label.into(),
+            description: description.map(Into::into),
+        };
+        let questions = [chasm_model::Question {
+            question: "Which color do you prefer?".into(),
+            header: Some("Color".into()),
+            options: vec![option("Red", Some("warm")), option("Blue", None)],
+            multi_select: false,
+        }];
+        let input = answer_input(
+            &questions,
+            &[QuestionAnswer {
+                question: "Which color do you prefer?".into(),
+                labels: vec!["Red".into()],
+                text: None,
+            }],
+        );
+        assert_eq!(
+            input,
+            json!({"questions": [{"question": "Which color do you prefer?", "header": "Color",
+                "options": [{"label": "Red", "description": "warm"}, {"label": "Blue"}],
+                "multiSelect": false}],
+                "answers": {"Which color do you prefer?": "Red"}})
+        );
+    }
+
+    #[test]
+    fn a_prompt_line_carries_its_actions_uuid() {
+        let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
+        let line = user_line(action, "hi");
+        let v: Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(v["uuid"], action.user_uuid());
+        assert_eq!(v["message"]["content"], "hi");
+        assert!(line.ends_with(b"\n"));
+    }
+
+    #[test]
+    fn control_request_ids_derive_from_the_intent() {
+        let a = control_request("interrupt:s:1:2", json!({"subtype": "interrupt"}));
+        assert_eq!(
+            a,
+            control_request("interrupt:s:1:2", json!({"subtype": "interrupt"}))
+        );
+        assert_ne!(
+            a,
+            control_request("interrupt:s:1:3", json!({"subtype": "interrupt"}))
+        );
+    }
+}

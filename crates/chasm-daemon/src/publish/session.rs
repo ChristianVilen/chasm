@@ -27,15 +27,15 @@ use std::sync::Arc;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile};
 use chasm_protocol::{
-    Draft, DraftRev, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op,
-    OutboxRow, OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos,
-    TimelineRow, Topic, TopicSnapshot,
+    FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op, OutboxRow, OutboxStatus,
+    PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos, TimelineRow, Topic, TopicSnapshot,
 };
 use rusqlite::Connection;
 
 use super::SessionFacts;
 use super::out::{Conn, ConnId};
 use crate::cache;
+use crate::command::{self, Control};
 use crate::source::RunSource;
 
 /// Bytes of items a snapshot carries at most; the rest are on older pages.
@@ -175,9 +175,11 @@ pub struct SessionPub {
     revs: HashMap<ItemId, u64>,
     /// Kept up to date from the first subscription on.
     counts: Option<Counts>,
-    /// The live snapshot last published, and the outbox rows it carries.
+    /// The live snapshot last published, and the outbox rows and durable
+    /// state it carries.
     live: Option<LiveSnapshot>,
     outbox: Option<Vec<OutboxRow>>,
+    control: Option<Control>,
     facts: Option<SessionFacts>,
 }
 
@@ -196,6 +198,7 @@ impl SessionPub {
             counts: None,
             live: None,
             outbox: None,
+            control: None,
             facts: None,
         }
     }
@@ -273,22 +276,41 @@ impl SessionPub {
         })
     }
 
-    fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> LiveSnapshot {
-        if self.outbox.is_none() {
-            self.outbox = Some(
-                outbox_rows(db, &self.session.to_string())
-                    .inspect_err(|e| eprintln!("chasmd: session {}: {e}", self.session))
-                    .unwrap_or_default(),
-            );
+    /// Reads the outbox and the durable state, if either was dropped, in
+    /// one read: a prompt the scheduler moves to the outbox is in exactly
+    /// one of them.
+    fn read_control(&mut self, db: &Connection) {
+        if self.outbox.is_some() && self.control.is_some() {
+            return;
         }
+        let session = self.session.to_string();
+        let read = (|| {
+            let tx = db.unchecked_transaction()?;
+            let rows = outbox_rows(&tx, &session)?;
+            let control = command::control(&tx, &session)?;
+            tx.commit()?;
+            Ok::<_, rusqlite::Error>((rows, control))
+        })();
+        let (rows, control) = read
+            .inspect_err(|e| eprintln!("chasmd: session {session}: {e}"))
+            .unwrap_or_default();
+        self.outbox = Some(rows);
+        self.control = Some(control);
+    }
+
+    fn control(&mut self, db: &Connection) -> &Control {
+        self.read_control(db);
+        self.control.as_ref().expect("read")
+    }
+
+    fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> LiveSnapshot {
+        self.read_control(db);
+        let control = self.control.clone().expect("read");
         LiveSnapshot {
             state: live.clone(),
-            draft: Draft {
-                rev: DraftRev(0),
-                text: String::new(),
-            },
-            queued: Vec::new(),
-            outbox: self.outbox.clone().unwrap_or_default(),
+            draft: control.draft(),
+            queued: control.queued,
+            outbox: self.outbox.clone().expect("read"),
         }
     }
 
@@ -551,23 +573,28 @@ impl SessionPub {
         }
     }
 
-    /// The outbox changed: re-read on next [`Self::live_changed`].
-    pub fn outbox_changed(&mut self) {
+    /// The outbox or the durable state changed: re-read them on next
+    /// [`Self::live_changed`].
+    pub fn control_changed(&mut self) {
         self.outbox = None;
+        self.control = None;
     }
 
     /// Publishes the live snapshot to `Live` subscriptions if it changed.
     pub fn live_changed(&mut self, live: &LiveState, db: &Connection) {
+        // The outbox and durable state stay read: the index facts use them.
         if !self.subs.iter().any(|s| matches!(s.kind, SubKind::Live)) {
             self.live = None;
-            self.outbox = None;
             return;
         }
-        if self
-            .live
-            .as_ref()
-            .is_some_and(|l| l.state == *live && self.outbox.as_ref() == Some(&l.outbox))
-        {
+        if self.live.as_ref().is_some_and(|l| {
+            l.state == *live
+                && self.outbox.as_ref() == Some(&l.outbox)
+                && self
+                    .control
+                    .as_ref()
+                    .is_some_and(|c| c.draft() == l.draft && c.queued == l.queued)
+        }) {
             return;
         }
         let snapshot = self.live_snapshot(live, db);
@@ -592,8 +619,10 @@ impl SessionPub {
 
     /// The facts to report to the index, if they changed since the last
     /// report.
-    pub fn facts(&mut self, live: &LiveState, at_ms: i64) -> Option<SessionFacts> {
-        let facts = SessionFacts::from_live(&self.session, live, at_ms);
+    pub fn facts(&mut self, live: &LiveState, at_ms: i64, db: &Connection) -> Option<SessionFacts> {
+        let control = self.control(db).clone();
+        let facts =
+            SessionFacts::from_live(&self.session, live, at_ms).with_control(live, &control);
         if self.facts.as_ref().is_some_and(|f| f.same_state(&facts)) {
             return None;
         }
@@ -726,7 +755,7 @@ fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
 fn outbox_rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<OutboxRow>> {
     let mut stmt = db.prepare_cached(
         "SELECT intent_id, kind, status, created_at, payload, action_id FROM outbox \
-         WHERE session_id = ?1 ORDER BY created_at, intent_id",
+         WHERE session_id = ?1 AND retired_by IS NULL ORDER BY seq",
     )?;
     stmt.query_map([session], |r| {
         let status: String = r.get(2)?;
