@@ -29,6 +29,10 @@ pub struct SyncHub {
     linger: Option<Task<()>>,
     _pump: Task<()>,
     _release: Task<()>,
+    channel: String,
+    /// The last connection announced on stderr, and whether it was
+    /// announced ready.
+    announced: (u64, bool),
 }
 
 /// An action's result, emitted by the hub once per result.
@@ -89,8 +93,9 @@ impl SyncHub {
             build_id: chasm_build::BUILD_ID.to_owned(),
             build_seq: chasm_build::BUILD_SEQ,
         };
+        let channel = config.channel.clone();
         let (client, events) = Client::start(config, ChannelConnector::new(paths, true));
-        let hub = cx.new(|cx| Self::new(client, Some(events), cx));
+        let hub = cx.new(|cx| Self::new(client, Some(events), channel, cx));
         cx.set_global(GlobalHub(hub.clone()));
         hub
     }
@@ -109,7 +114,7 @@ impl SyncHub {
         let connector = || Err(std::io::Error::other("offline"));
         // Dropping the events stops the client.
         let (client, _) = Client::start(config, connector);
-        let hub = cx.new(|cx| Self::new(client, None, cx));
+        let hub = cx.new(|cx| Self::new(client, None, "test".to_owned(), cx));
         cx.set_global(GlobalHub(hub.clone()));
         hub
     }
@@ -119,7 +124,12 @@ impl SyncHub {
     }
 
     /// A hub applying `events`; without them, it never hears from `client`.
-    fn new(client: Client, events: Option<Events>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        client: Client,
+        events: Option<Events>,
+        channel: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = async_channel::bounded::<Event>(PUMP_CAPACITY);
         // Ends once the client stops or the pump is gone.
         if let Some(events) = events {
@@ -162,6 +172,8 @@ impl SyncHub {
             linger: None,
             _pump: pump,
             _release: release,
+            channel,
+            announced: (0, false),
         }
     }
 
@@ -185,6 +197,7 @@ impl SyncHub {
                 client.resync(desync.handle, desync.sub);
             },
         );
+        self.announce();
         let changes = self.state.take_changes();
         for handle in changes.topics {
             if let Some(cell) = self.cells.get(&handle) {
@@ -202,6 +215,20 @@ impl SyncHub {
             cx.emit(Fetched { req, body });
         }
         more
+    }
+
+    /// Tells stderr when chasmd welcomes a connection and when it is ready,
+    /// so a run can be checked without looking at the window.
+    fn announce(&mut self) {
+        let connection = self.state.connection();
+        if connection != self.announced.0 {
+            eprintln!("chasm-app: welcomed by chasmd on channel {}", self.channel);
+            self.announced = (connection, false);
+        }
+        if self.state.connected() && !self.announced.1 {
+            eprintln!("chasm-app: ready on channel {}", self.channel);
+            self.announced.1 = true;
+        }
     }
 
     /// Holds `topic`, subscribing it unless a subscription is live or

@@ -35,3 +35,10 @@ explicitly asked:
   the workspace was built from; set `CHASM_CHANNEL` to override it
   (`just dev-app` ignores it).
   `chasm ctl channel` prints the resolved channel and its directories.
+- `just demo-app` runs chasm-app against a demo fixture. A window launched
+  from a background shell opens behind other windows, and GPUI doesn't draw
+  a covered window, so captures show its first frame ("Connecting to
+  chasmd…") however far it got. Check the app's stderr instead: it prints
+  `chasm-app: welcomed by chasmd on channel <channel>` and then
+  `chasm-app: ready on channel <channel>`. To capture the real window, force
+  a repaint first, e.g. resize it.
