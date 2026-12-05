@@ -8,6 +8,7 @@
 pub mod assets;
 pub mod inline_text;
 pub mod menu;
+pub mod notify;
 pub mod selectable;
 #[cfg_attr(not(target_os = "macos"), path = "system_other.rs")]
 pub mod system;

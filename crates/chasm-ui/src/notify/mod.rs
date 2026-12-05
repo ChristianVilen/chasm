@@ -1,0 +1,337 @@
+//! System notifications and the Dock badge, behind an explicit opt-in.
+//!
+//! Hosts call [`init`] first thing in their `Application::run` closure, so
+//! the notification response handler is registered before the app finishes
+//! launching and a click that cold-launches the app reaches it. Clicks that
+//! arrive before the host calls [`on_click`] wait in a queue.
+//!
+//! Nothing prompts the user until [`opt_in`], which asks for alerts, sounds
+//! and badges together. GPUI's own first post asks only for alerts and
+//! sounds, and once an app is registered with the notification center macOS
+//! hides its Dock badge unless badges were authorized; [`post`] therefore
+//! refuses until [`opt_in`] has completed with authorization.
+//!
+//! The notification center aborts a process that isn't running from an app
+//! bundle, so outside one banners are [`Status::Unavailable`] and only the
+//! Dock badge works.
+
+#[cfg_attr(not(target_os = "macos"), path = "other.rs")]
+mod native;
+
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use gpui::{App, Global, SharedString, SystemNotification, Task};
+
+/// Identifies a notification by channel and session. Posting again with an
+/// equal tag replaces the earlier notification, and a click delivers it back.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Tag {
+    channel: String,
+    session: String,
+}
+
+const TAG_PREFIX: &str = "chasm:v1:";
+
+impl Tag {
+    /// `None` when either part is empty or the channel contains `:`.
+    pub fn new(channel: impl Into<String>, session: impl Into<String>) -> Option<Self> {
+        let tag = Self {
+            channel: channel.into(),
+            session: session.into(),
+        };
+        (!tag.channel.is_empty() && !tag.channel.contains(':') && !tag.session.is_empty())
+            .then_some(tag)
+    }
+
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    /// The platform identifier, `chasm:v1:<channel>:<session>`.
+    pub fn encode(&self) -> String {
+        format!("{TAG_PREFIX}{}:{}", self.channel, self.session)
+    }
+
+    /// The inverse of [`Tag::encode`]; `None` for identifiers it didn't make.
+    pub fn parse(identifier: &str) -> Option<Self> {
+        let (channel, session) = identifier.strip_prefix(TAG_PREFIX)?.split_once(':')?;
+        Self::new(channel, session)
+    }
+}
+
+/// The operating system's notification permission for this app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// Not running from an app bundle: no banners. The Dock badge works.
+    Unavailable,
+    /// The user hasn't been asked; [`opt_in`] shows the prompt.
+    NotDetermined,
+    /// Refused; only System Settings can change it.
+    Denied,
+    /// Allowed. Alerts and badges can each still be turned off in System
+    /// Settings, so the badge may be set but not drawn.
+    Authorized { alerts: bool, badges: bool },
+}
+
+/// Why [`post`] did or didn't hand a notification to the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostOutcome {
+    Posted,
+    Unavailable,
+    /// Not opted in, or the opt-in request failed.
+    NotOptedIn,
+    /// The opt-in request is in flight, or permission is refused or unknown.
+    NotAuthorized,
+}
+
+type ClickHandler = Box<dyn FnMut(Tag, &mut App)>;
+
+/// Keeps at most this many clicks for a host that hasn't called [`on_click`].
+const PENDING_CLICKS: usize = 32;
+
+/// The calls into the operating system. Completions may run on any thread.
+trait Native {
+    fn bundled(&self) -> bool;
+    /// Requests alert, sound and badge permission; `Ok` holds whether it
+    /// was granted.
+    fn request_authorization(&self, done: Box<dyn FnOnce(Result<bool, String>) + Send>);
+    /// Reads the current permission without prompting. Only called bundled.
+    fn status(&self, done: Box<dyn FnOnce(Status) + Send>);
+    fn set_badge_label(&self, label: Option<&str>);
+    fn badge_label(&self) -> Option<String>;
+}
+
+/// Where this process stands on posting. Posting waits for [`OptIn::In`],
+/// so GPUI's narrower request never runs before ours completes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptIn {
+    Out,
+    /// The authorization request with this attempt number is in flight.
+    Pending(u64),
+    In,
+}
+
+struct Notifications {
+    native: Rc<dyn Native>,
+    opt_in: OptIn,
+    attempts: u64,
+    status: Option<Status>,
+    /// Numbers permission reads, so an older read finishing late can't
+    /// overwrite a newer one.
+    reads: u64,
+    pending_clicks: VecDeque<Tag>,
+    on_click: Option<ClickHandler>,
+}
+
+impl Global for Notifications {}
+
+/// Registers the response handler and reads the current permission. Call
+/// once, before anything else in the `Application::run` closure.
+pub fn init(cx: &mut App) {
+    install(Rc::new(native::System), cx);
+}
+
+fn install(native: Rc<dyn Native>, cx: &mut App) {
+    let bundled = native.bundled();
+    cx.set_global(Notifications {
+        native,
+        opt_in: OptIn::Out,
+        attempts: 0,
+        status: (!bundled).then_some(Status::Unavailable),
+        reads: 0,
+        pending_clicks: VecDeque::new(),
+        on_click: None,
+    });
+    if bundled {
+        cx.on_system_notification_response(|response, cx| {
+            // Action buttons are never posted; only body clicks route.
+            if response.action_id.is_some() {
+                return;
+            }
+            if let Some(tag) = Tag::parse(&response.tag) {
+                deliver(tag, cx);
+            }
+        });
+        refresh(cx).detach();
+    }
+}
+
+fn deliver(tag: Tag, cx: &mut App) {
+    let state = cx.global_mut::<Notifications>();
+    let Some(mut handler) = state.on_click.take() else {
+        if state.pending_clicks.len() == PENDING_CLICKS {
+            state.pending_clicks.pop_front();
+        }
+        state.pending_clicks.push_back(tag);
+        return;
+    };
+    handler(tag, cx);
+    // The handler may have replaced itself.
+    cx.global_mut::<Notifications>()
+        .on_click
+        .get_or_insert(handler);
+}
+
+/// Sets the handler for clicked notifications, replacing any earlier one.
+/// Clicks that arrived before it follow once the current update finishes,
+/// oldest first, so a view can register from its constructor.
+pub fn on_click(cx: &mut App, handler: impl FnMut(Tag, &mut App) + 'static) {
+    cx.global_mut::<Notifications>().on_click = Some(Box::new(handler));
+    cx.defer(|cx| {
+        let pending = std::mem::take(&mut cx.global_mut::<Notifications>().pending_clicks);
+        for tag in pending {
+            deliver(tag, cx);
+        }
+    });
+}
+
+/// The last permission read, or `None` before the first read completes.
+pub fn status(cx: &App) -> Option<Status> {
+    cx.global::<Notifications>().status
+}
+
+/// Whether [`opt_in`] has completed and [`opt_out`] hasn't followed.
+pub fn opted_in(cx: &App) -> bool {
+    cx.global::<Notifications>().opt_in == OptIn::In
+}
+
+/// Resolves to what `rx` receives, or `fallback` if its sender is dropped.
+/// The work feeding `rx` runs detached, so dropping the returned task
+/// doesn't cancel the state updates.
+fn forward<R: 'static>(cx: &App, rx: async_channel::Receiver<R>, fallback: R) -> Task<R> {
+    cx.foreground_executor()
+        .spawn(async move { rx.recv().await.unwrap_or(fallback) })
+}
+
+/// Rereads the permission, e.g. when the app becomes active again after the
+/// user may have changed it in System Settings.
+pub fn refresh(cx: &mut App) -> Task<Status> {
+    let state = cx.global_mut::<Notifications>();
+    let native = state.native.clone();
+    if !native.bundled() {
+        return Task::ready(Status::Unavailable);
+    }
+    state.reads += 1;
+    let read = state.reads;
+    let (native_tx, native_rx) = async_channel::bounded(1);
+    native.status(Box::new(move |status| {
+        native_tx.try_send(status).ok();
+    }));
+    let (tx, rx) = async_channel::bounded(1);
+    cx.spawn(async move |cx| {
+        // A dropped completion leaves the permission unknown.
+        let status = native_rx.recv().await.unwrap_or(Status::NotDetermined);
+        cx.update(|cx| {
+            let state = cx.global_mut::<Notifications>();
+            if state.reads == read {
+                state.status = Some(status);
+            }
+        });
+        tx.try_send(status).ok();
+    })
+    .detach();
+    forward(cx, rx, Status::NotDetermined)
+}
+
+/// Asks for alert, sound and badge permission, prompting the first time,
+/// and enables posting for this process once the request completes.
+/// Resolves to the permission after the request, or the request's error,
+/// which leaves posting disabled.
+pub fn opt_in(cx: &mut App) -> Task<Result<Status, String>> {
+    let state = cx.global_mut::<Notifications>();
+    let native = state.native.clone();
+    if !native.bundled() {
+        state.opt_in = OptIn::In;
+        return Task::ready(Ok(Status::Unavailable));
+    }
+    state.attempts += 1;
+    let attempt = state.attempts;
+    state.opt_in = OptIn::Pending(attempt);
+    let (native_tx, native_rx) = async_channel::bounded(1);
+    native.request_authorization(Box::new(move |result| {
+        native_tx.try_send(result).ok();
+    }));
+    let (tx, rx) = async_channel::bounded(1);
+    cx.spawn(async move |cx| {
+        let result = match native_rx.recv().await {
+            Ok(Ok(_granted)) => Ok(cx.update(refresh).await),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err("authorization request dropped".to_owned()),
+        };
+        cx.update(|cx| {
+            let state = cx.global_mut::<Notifications>();
+            // A later opt_in or opt_out supersedes this attempt.
+            if state.opt_in == OptIn::Pending(attempt) {
+                state.opt_in = if result.is_ok() {
+                    OptIn::In
+                } else {
+                    OptIn::Out
+                };
+            }
+        });
+        tx.try_send(result).ok();
+    })
+    .detach();
+    forward(cx, rx, Err("opt-in dropped".to_owned()))
+}
+
+/// Stops posting for this process, including an opt-in still in flight.
+/// The OS permission is unchanged.
+pub fn opt_out(cx: &mut App) {
+    cx.global_mut::<Notifications>().opt_in = OptIn::Out;
+}
+
+/// Posts a notification replacing any earlier one with an equal tag, if
+/// opted in and authorized.
+pub fn post(
+    cx: &mut App,
+    tag: &Tag,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+) -> PostOutcome {
+    let state = cx.global::<Notifications>();
+    let outcome = match (state.status, state.opt_in) {
+        (Some(Status::Unavailable), _) => PostOutcome::Unavailable,
+        (_, OptIn::Out) => PostOutcome::NotOptedIn,
+        (Some(Status::Authorized { .. }), OptIn::In) => PostOutcome::Posted,
+        _ => PostOutcome::NotAuthorized,
+    };
+    if outcome == PostOutcome::Posted {
+        cx.show_system_notification(SystemNotification {
+            tag: tag.encode().into(),
+            title: title.into(),
+            body: body.into(),
+            actions: Vec::new(),
+        });
+    }
+    outcome
+}
+
+/// Removes the notification with this tag, if one is shown or pending.
+pub fn dismiss(cx: &mut App, tag: &Tag) {
+    if cx.global::<Notifications>().native.bundled() {
+        cx.dismiss_system_notification(&tag.encode());
+    }
+}
+
+/// Shows `count` on the Dock icon, or no badge for zero. Works without
+/// notification permission or a bundle.
+pub fn set_badge(cx: &App, count: usize) {
+    let label = (count > 0).then(|| count.to_string());
+    cx.global::<Notifications>()
+        .native
+        .set_badge_label(label.as_deref());
+}
+
+/// The Dock badge's current label.
+pub fn badge_label(cx: &App) -> Option<String> {
+    cx.global::<Notifications>().native.badge_label()
+}
+
+#[cfg(test)]
+mod tests;

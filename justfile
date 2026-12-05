@@ -45,6 +45,16 @@ dev-app:
     cargo build -j 2 -p chasm -p chasm-daemon -p chasm-shim
     env -u CHASM_CHANNEL cargo run -j 2 -p chasm-app
 
+# Build chasm-app into a dev .app bundle for this checkout's channel and open
+# it, so notifications and the Dock badge work
+dev-app-bundle *args:
+    scripts/dev-bundle "$@" app
+
+# Build the notification and Dock badge example into a dev .app bundle and
+# open it
+notify-example *args:
+    scripts/dev-bundle "$@" notify-example
+
 # Run chasm-app on a throwaway channel with a fixture project and fake agents
 demo-app:
     scripts/demo-app
