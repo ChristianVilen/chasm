@@ -67,6 +67,9 @@ pub enum GlobalMsg {
     Phase,
     /// Answers once every message sent before it is handled.
     Fence(Sender<()>),
+    /// The stored UI state changed: `Workspace` subscriptions get a
+    /// further snapshot.
+    UiState,
     /// Queues an action's `Ack` behind every row update sent before it.
     Ack(Ack),
 }
@@ -137,6 +140,8 @@ struct Actor {
     setup: Setup,
     welcomed: HashMap<ConnId, Arc<Conn>>,
     subs: Vec<(Arc<Conn>, SubId)>,
+    /// `Workspace` subscriptions.
+    workspace: Vec<(Arc<Conn>, SubId)>,
     sessions: BTreeMap<SessionId, SessionEntry>,
     /// Working directories handed to the catalog.
     cataloged: HashSet<String>,
@@ -148,6 +153,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         setup,
         welcomed: HashMap::new(),
         subs: Vec::new(),
+        workspace: Vec::new(),
         sessions: BTreeMap::new(),
         cataloged: HashSet::new(),
         index: Index::default(),
@@ -168,6 +174,14 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
 }
 
 impl Actor {
+    fn workspace_snapshot(&self) -> TopicSnapshot {
+        let ui_state = ui_state(&self.setup.db)
+            .inspect_err(|e| eprintln!("chasmd: cannot read ui_state: {e}"))
+            .ok()
+            .flatten();
+        TopicSnapshot::Workspace { ui_state }
+    }
+
     fn phase(&self) -> DaemonPhase {
         self.setup
             .shared
@@ -261,6 +275,7 @@ impl Actor {
             GlobalMsg::Closed(id) => {
                 self.welcomed.remove(&id);
                 self.subs.retain(|(conn, _)| conn.id != id);
+                self.workspace.retain(|(conn, _)| conn.id != id);
             }
             GlobalMsg::Subscribe { conn, sub, topic } => match topic {
                 Topic::Index {} => {
@@ -269,15 +284,20 @@ impl Actor {
                     }
                 }
                 Topic::Workspace {} => {
-                    let ui_state = ui_state(&self.setup.db)
-                        .inspect_err(|e| eprintln!("chasmd: cannot read ui_state: {e}"))
-                        .ok()
-                        .flatten();
-                    conn.subscribe(sub, TopicSnapshot::Workspace { ui_state });
+                    if conn.subscribe(sub, self.workspace_snapshot()) {
+                        self.workspace.push((conn, sub));
+                    }
                 }
                 _ => unreachable!("session topics go to their session"),
             },
+            GlobalMsg::UiState => {
+                let snapshot = self.workspace_snapshot();
+                for (conn, sub) in &self.workspace {
+                    conn.push_snapshot(*sub, snapshot.clone());
+                }
+            }
             GlobalMsg::Unsubscribe { conn, sub } => {
+                self.workspace.retain(|(c, s)| !(c.id == conn && *s == sub));
                 if let Some(ix) = self
                     .subs
                     .iter()

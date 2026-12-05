@@ -95,6 +95,8 @@ enum Command {
     Resend { session: SessionId, intent: String },
     /// Drop an uncertain or failed prompt
     Discard { session: SessionId, intent: String },
+    /// Replace the app's stored UI state
+    SetUiState { ui_state: String },
 }
 
 fn request(run: u32, provider: String) -> RequestId {
@@ -204,6 +206,7 @@ fn action(command: Command) -> Result<Action> {
             session,
             intent_id: intent,
         },
+        Command::SetUiState { ui_state } => Action::SetUiState { ui_state },
     })
 }
 

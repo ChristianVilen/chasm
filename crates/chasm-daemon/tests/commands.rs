@@ -502,3 +502,35 @@ fn a_new_session_starts_its_run_on_its_first_send() {
     });
     assert_eq!(user_texts(&live.timeline(&session_id)), ["first", "steer"]);
 }
+
+/// The stored UI state reaches `Workspace` subscribers before the ack, and
+/// survives a restart.
+#[test]
+fn ui_state_is_stored_and_published() {
+    let mut live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let workspace = app.subscribe(Topic::Workspace {});
+    let ui_state = |app: &App| match app.store.get(workspace).map(|t| &t.view) {
+        Some(View::Workspace(blob)) => Some(blob.clone()),
+        _ => None,
+    };
+    app.wait("the snapshot", |app| ui_state(app).is_some());
+    assert_eq!(ui_state(&app), Some(None));
+
+    let set = |blob: &str| Action::SetUiState {
+        ui_state: blob.into(),
+    };
+    assert_eq!(app.act(set("one")), done(None));
+    assert_eq!(ui_state(&app), Some(Some("one".into())));
+    assert_eq!(app.act(set("two")), done(None));
+    assert_eq!(ui_state(&app), Some(Some("two".into())));
+
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let workspace = app.subscribe(Topic::Workspace {});
+    app.wait("the snapshot", |app| {
+        matches!(app.store.get(workspace).map(|t| &t.view), Some(View::Workspace(Some(b))) if b == "two")
+    });
+}

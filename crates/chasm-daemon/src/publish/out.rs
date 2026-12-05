@@ -86,6 +86,11 @@ impl Conn {
         self.with(|q| q.subscribe(sub, snapshot)).is_some()
     }
 
+    /// Queues a further snapshot of `sub`; see [`OutQueue::push_snapshot`].
+    pub fn push_snapshot(&self, sub: SubId, snapshot: TopicSnapshot) -> bool {
+        self.with(|q| q.push_snapshot(sub, snapshot)).is_some()
+    }
+
     pub fn unsubscribe(&self, sub: SubId) {
         self.with(|q| {
             q.unsubscribe(sub);

@@ -225,7 +225,9 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::MarkSeen { session, .. }
         | Action::Resend { session, .. }
         | Action::Discard { session, .. } => Some(*session),
-        Action::NewSession { .. } | Action::CreateWorktree { .. } => None,
+        Action::NewSession { .. } | Action::CreateWorktree { .. } | Action::SetUiState { .. } => {
+            None
+        }
     }
 }
 
@@ -238,6 +240,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::Discard { .. }
             | Action::NewSession { .. }
             | Action::CreateWorktree { .. }
+            | Action::SetUiState { .. }
     )
 }
 
@@ -489,6 +492,14 @@ fn decide(
             Err(reason) => rejected(reason),
         },
         Action::CreateWorktree { .. } => rejected(Rejection::Unsupported {}),
+        Action::SetUiState { ui_state } => {
+            tx.execute(
+                "INSERT INTO ui_state (id, blob) VALUES (1, ?1) \
+                 ON CONFLICT (id) DO UPDATE SET blob = excluded.blob",
+                [ui_state],
+            )?;
+            done()
+        }
         Action::SetDraft {
             session,
             text,
@@ -817,6 +828,10 @@ fn act(shared: &Shared, conn: &Arc<Conn>, action_id: ActionId, action: &Action) 
         && let Some(session) = &session
     {
         shared.poke(session);
+    }
+    // Republished even on a replay; the snapshot is of the latest state.
+    if matches!(action, Action::SetUiState { .. }) && matches!(result, ActResult::Done { .. }) {
+        shared.publish(GlobalMsg::UiState);
     }
     let (done, queued) = mpsc::channel();
     let ack = Ack {
