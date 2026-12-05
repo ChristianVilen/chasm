@@ -380,6 +380,7 @@ fn start(scenario: &str, tmp: &Path) -> (Shim, UnixStream) {
         cwd: Some(tmp.to_owned()),
         env: BTreeMap::from([(CHILD_ENV.to_owned(), spec)]),
         size: Some(SIZE),
+        scrollback: None,
     };
     session_dir::write_json_atomic(&dir, session_dir::INTENT, &intent).unwrap();
     let paths = ChannelPaths::new(

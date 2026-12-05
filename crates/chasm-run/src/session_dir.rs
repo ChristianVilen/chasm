@@ -82,6 +82,10 @@ pub struct Intent {
     /// if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<(u16, u16)>,
+    /// PTY: lines of scrollback history the terminal keeps, 0 for none;
+    /// the shim's default if absent. The shim caps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scrollback: Option<usize>,
 }
 
 /// The spawned child, written while it is held before exec, so a child

@@ -603,6 +603,7 @@ fn start(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         size: Some(SIZE),
+        scrollback: None,
     };
     let dir = run_dir(&shared.paths, terminal, run);
     launch::create_dir_synced(&dir)

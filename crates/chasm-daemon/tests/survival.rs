@@ -362,6 +362,7 @@ impl Pty {
             cwd: Some(dir.clone()),
             env: BTreeMap::from([(VT_ENV.to_owned(), "1".to_owned())]),
             size: Some((80, 24)),
+            scrollback: None,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
         let process = Reaped(

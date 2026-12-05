@@ -176,6 +176,7 @@ impl Env {
                 fake.path().to_str().unwrap().to_owned(),
             )]),
             size: None,
+            scrollback: None,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
         (dir, fake)
@@ -208,6 +209,7 @@ impl Env {
             cwd: Some(cwd.path().to_owned()),
             env: BTreeMap::new(),
             size: Some((80, 24)),
+            scrollback: None,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
         self.launch("--pty", dir, cwd, session, run, None)

@@ -582,6 +582,7 @@ fn failed_starts_are_visible_and_survive_restarts() {
         cwd: Some("/tmp".into()),
         env: Default::default(),
         size: Some((80, 24)),
+        scrollback: None,
     };
     session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
     fx.live.start();

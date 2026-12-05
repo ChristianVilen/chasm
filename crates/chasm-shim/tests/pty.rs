@@ -40,6 +40,15 @@ struct Session {
 
 impl Session {
     fn start(argv: Vec<String>, env: BTreeMap<String, String>, size: (u16, u16)) -> Self {
+        Self::start_with(argv, env, size, None)
+    }
+
+    fn start_with(
+        argv: Vec<String>,
+        env: BTreeMap<String, String>,
+        size: (u16, u16),
+        scrollback: Option<usize>,
+    ) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let channel = format!("test-pty-{}-{n}", std::process::id());
@@ -57,6 +66,7 @@ impl Session {
             cwd: Some(tmp.path().to_owned()),
             env,
             size: Some(size),
+            scrollback,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
         let paths = ChannelPaths::new(
@@ -586,6 +596,26 @@ fn vt_script() {
     out.flush().unwrap();
     key();
     std::process::exit(0);
+}
+
+/// The launch sets how much scrollback the terminal keeps.
+#[test]
+fn the_launch_sets_the_scrollback() {
+    // 500 numbers, DONE and the cursor's row are 502 lines; 24 on screen.
+    for (scrollback, kept) in [(Some(100), 100), (Some(0), 0), (None, 478)] {
+        let argv = ["/bin/sh", "-c", "seq 1 500; echo DONE; exec sleep 60"];
+        let session = Session::start_with(
+            argv.map(str::to_owned).to_vec(),
+            BTreeMap::new(),
+            (80, 24),
+            scrollback,
+        );
+        let mut viewer = session.connect(Role::Viewer, true);
+        let screen = viewer.until("the output", |s| s.text().iter().any(|r| r == "DONE"));
+        assert_eq!(screen.history_len, kept, "{scrollback:?}");
+        drop(viewer);
+        drop(session);
+    }
 }
 
 /// A program exits right after output that queues thousands of events:

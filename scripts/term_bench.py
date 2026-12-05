@@ -18,8 +18,10 @@ to OUT/work, and records, as JSON lines in OUT/results.jsonl:
   the viewer runs in `term_bench`.
 
 Alacritty and Ghostty run from /Applications in new windows opened in the
-background, 120x40 cells, with 100,000 lines of scrollback so `lines`
-measures the memory of a full 100k history; chasm's shim keeps 10,000.
+background, 120x40 cells. Every terminal, chasm's shim included, keeps
+100,000 lines of scrollback, so `lines` measures the memory of a full 100k
+history. Ghostty limits scrollback by bytes, so it gets a limit above what
+100k lines take.
 
 `report` prints markdown tables of the medians.
 """
@@ -42,6 +44,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SIZE = "120x40"
 KINDS = ["tiny", "cat", "dense", "scroll", "unicode", "colour", "fullscreen", "lines"]
 TIMEOUT = 600
+# Lines of history every terminal keeps, so `lines` compares memory for
+# the same 100k lines.
+SCROLLBACK = 100_000
 
 
 def log(msg: str) -> None:
@@ -90,7 +95,7 @@ def run_chasm(out: Path, files: list[Path], rep: int, latency_n: int) -> None:
     bench = ROOT / "target/perf/examples/term_bench"
     env = {**os.environ, "CHASM_CHANNEL": f"term-bench-{zlib.crc32(str(ROOT).encode()):08x}",
            "TERM_PROC": "chasm-shim"}
-    size = ["--size", SIZE]
+    size = ["--size", SIZE, "--scrollback", str(SCROLLBACK)]
     lat = subprocess.run([bench, *size, "latency", str(latency_n)], env=env, check=True,
                          capture_output=True, text=True).stdout
     vis = subprocess.run([bench, *size, "throughput", *map(str, files)], env=env, check=True,
@@ -110,7 +115,7 @@ def run_alacritty(out: Path, files: list[Path], rep: int) -> None:
         proc = subprocess.Popen(
             ["/Applications/Alacritty.app/Contents/MacOS/alacritty",
              "-o", f"window.dimensions.columns={cols}", "-o", f"window.dimensions.lines={rows}",
-             "-o", "scrolling.history=100000",
+             "-o", f"scrolling.history={SCROLLBACK}",
              "-e", "/usr/bin/env", "TERM_PROC=alacritty", *driver(result, files)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )

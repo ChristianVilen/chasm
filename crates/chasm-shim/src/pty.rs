@@ -66,7 +66,7 @@ use crate::common::{
 use crate::encode::encode;
 use crate::frames::{ClientFrames, Snapshot, get_rows};
 use crate::pty_writer::{Class, Rejected, WriteQueue};
-use crate::vt::{Core, Output, Theme};
+use crate::vt::{Core, HISTORY, MAX_HISTORY, Output, Theme};
 use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_TOKEN_ENV};
 
 /// Shortest time between two frames to one client.
@@ -105,6 +105,10 @@ pub fn run(dir: &Path) -> Result<(), String> {
         .try_clone()
         .map_err(|e| e.to_string())?;
     let (cols, rows) = startup.intent.size.unwrap_or(DEFAULT_SIZE);
+    let history = startup
+        .intent
+        .scrollback
+        .map_or(HISTORY, |n| n.min(MAX_HISTORY));
     let cols = cols.clamp(2, MAX_COLS);
     let rows = rows
         .clamp(1, MAX_ROWS)
@@ -127,7 +131,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         info,
         master,
         term: Mutex::new(Terminal {
-            core: Core::new(cols, rows),
+            core: Core::with_history(cols, rows, history),
             snapshot: None,
         }),
         state: Mutex::new(State::default()),

@@ -4,9 +4,9 @@
 //! pump does.
 //!
 //! ```text
-//! term_bench [--shim PATH] [--size COLSxROWS] throughput FILE...
-//! term_bench [--shim PATH] [--size COLSxROWS] latency [N]
-//! term_bench [--shim PATH] [--size COLSxROWS] exec ARGV...
+//! term_bench [--shim PATH] [--size COLSxROWS] [--scrollback N] throughput FILE...
+//! term_bench [--shim PATH] [--size COLSxROWS] [--scrollback N] latency [N]
+//! term_bench [--shim PATH] [--size COLSxROWS] [--scrollback N] exec ARGV...
 //! ```
 //!
 //! `throughput` prints each file to the terminal with `cat` once the viewer
@@ -17,6 +17,9 @@
 //! each from `Viewer::input` until the consumer's copy shows its echo.
 //! `exec` runs ARGV in the terminal, taking every update, until it exits.
 //! Results print as one JSON object per line, for `scripts/term-bench`.
+//!
+//! `--scrollback` sets the lines of history the terminal keeps; the shim's
+//! default otherwise.
 //!
 //! Build the shim with the same profile (`cargo build --profile perf -p
 //! chasm-shim`); the default is the shim next to this example's target
@@ -48,6 +51,7 @@ fn main() {
 struct Opts {
     shim: PathBuf,
     size: (u16, u16),
+    scrollback: Option<usize>,
 }
 
 fn run() -> Result<()> {
@@ -55,6 +59,7 @@ fn run() -> Result<()> {
     let mut opts = Opts {
         shim: default_shim()?,
         size: (120, 40),
+        scrollback: None,
     };
     while args.first().is_some_and(|a| a.starts_with("--")) {
         let flag = args.remove(0);
@@ -70,6 +75,7 @@ fn run() -> Result<()> {
                     r.parse().map_err(|e| format!("{e}"))?,
                 );
             }
+            "--scrollback" => opts.scrollback = Some(value.parse().map_err(|e| format!("{e}"))?),
             _ => return Err(format!("unknown flag {flag}")),
         }
     }
@@ -141,6 +147,7 @@ impl Run {
             cwd: std::env::current_dir().ok(),
             env: [("TERM".to_owned(), "xterm-256color".to_owned())].into(),
             size: Some(opts.size),
+            scrollback: opts.scrollback,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).map_err(|e| e.to_string())?;
         paths.ensure_shim_socket_dir().map_err(|e| e.to_string())?;

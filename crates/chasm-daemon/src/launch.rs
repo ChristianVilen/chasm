@@ -405,6 +405,7 @@ pub(crate) fn launch_run(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         size: None,
+        scrollback: None,
     };
     create_dir_synced(&dir)
         .and_then(|()| session_dir::write_json_atomic(&dir, INTENT, &intent))
