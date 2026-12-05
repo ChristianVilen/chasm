@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Child;
+use std::time::{Duration, Instant};
 
 use chasm_claude_rpc::scenario;
 use chasm_daemon::ctl::{self, Request as Ctl, Response, RunState, TailSnapshot};
@@ -13,7 +14,7 @@ use chasm_model::{Item, LiveState};
 use chasm_run::run_dir;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT};
 
-use super::{Env, shim_bin, wait_until};
+use super::{Env, TIMEOUT, shim_bin};
 
 /// A chasmd that starts claude as fake-claude playing the scripts in
 /// `fake`, and kills what it started when dropped.
@@ -78,22 +79,36 @@ impl Live {
         let chasmd = self.env.chasmd_with(&vars);
         let pid = chasmd.id();
         self.chasmd = Some(chasmd);
-        wait_until("chasmd to serve", || {
-            self.env
-                .status()
-                .is_some_and(|s| s.pid == pid && s.scheduler_enabled)
-        });
+        // Fails as soon as chasmd exits, and otherwise with what it last
+        // answered.
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let exited = self.chasmd.as_mut().unwrap().try_wait().unwrap();
+            if let Some(exit) = exited {
+                panic!("chasmd exited with {exit} before serving\n{}", self.log());
+            }
+            let last = match ctl::request(&self.env.paths, &Ctl::Status) {
+                Ok(Response::Status(s)) if s.pid == pid && s.scheduler_enabled => break,
+                Ok(Response::Status(s)) if s.pid == pid => {
+                    format!("phase={:?} blockers={:?}", s.phase, s.blockers)
+                }
+                Ok(other) => format!("{other:?}"),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for chasmd to serve: {last}\n{}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     pub fn kill9(&mut self) {
         let mut chasmd = self.chasmd.take().unwrap();
         chasmd.kill().unwrap();
         chasmd.wait().unwrap();
-        // The lock can stay held a moment after chasmd is reaped; a chasmd
-        // started before it is released exits as already running.
-        wait_until("the killed chasmd's lock to be released", || {
-            chasm_core::daemon::lock_free(&self.env.paths).unwrap()
-        });
+        self.env.wait_lock_free();
     }
 
     pub fn ctl(&self, request: Ctl) -> Response {

@@ -309,7 +309,8 @@ impl Reaped {
     }
 
     /// `kill -9`, then requires that it died of it rather than exiting.
-    fn kill9(mut self) {
+    /// Returns once `env`'s lock is free, so a chasmd started next takes it.
+    fn kill9(mut self, env: &Env) {
         self.0.kill().unwrap();
         let status = self.0.wait().unwrap();
         assert_eq!(
@@ -317,6 +318,7 @@ impl Reaped {
             Some(libc::SIGKILL),
             "chasmd exited: {status}"
         );
+        env.wait_lock_free();
     }
 }
 
@@ -957,7 +959,7 @@ fn chasmd_kill_9_loop() {
         fs::read(approval.dir.join(OUT)).is_ok_and(|o| o.ends_with(b"\"partial\","))
     });
     check_ready(&status, &approval.dir);
-    chasmd.kill9();
+    chasmd.kill9(&env);
 
     let dispatch_req = |row: usize| outbox::req_id(&IntentId::dispatch(sd, &run_d, &prompt(row)));
     let mut survivors = Survivors {
@@ -1010,7 +1012,7 @@ fn chasmd_kill_9_loop() {
             }
         };
         *counts.entry(label).or_default() += 1;
-        chasmd.kill9();
+        chasmd.kill9(&env);
         survivors.check(&mut terminals);
 
         if let Kill::AcceptedOnly { release_while_down } = it.kill {
@@ -1055,7 +1057,7 @@ fn chasmd_kill_9_loop() {
             wait_until("the awaited write", || {
                 env.outbox_status(&prompt(row)) == outbox::Status::Written
             });
-            chasmd.kill9();
+            chasmd.kill9(&env);
             survivors.check(&mut terminals);
         }
     }
@@ -1094,7 +1096,7 @@ fn chasmd_kill_9_loop() {
         !out.contains(r#""type":"result""#),
         "the turn finished: {out}"
     );
-    chasmd.kill9();
+    chasmd.kill9(&env);
     survivors.check(&mut terminals);
 
     // Answering it once, across one more kill, completes the turn.
@@ -1116,7 +1118,7 @@ fn chasmd_kill_9_loop() {
     spin_in_log(&approval_dir, "the answer to be accepted", |log| {
         accepted(log, answer)
     });
-    chasmd.kill9();
+    chasmd.kill9(&env);
     survivors.check(&mut terminals);
     let chasmd = Reaped(env.chasmd());
     let status = env.ready(chasmd.pid());

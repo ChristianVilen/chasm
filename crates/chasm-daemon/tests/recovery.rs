@@ -607,6 +607,7 @@ fn kill_9_restart_reattaches_without_duplicate_writes() {
     assert_eq!(env.outbox_status("one"), outbox::Status::Pending);
     first.kill().unwrap();
     first.wait().unwrap();
+    env.wait_lock_free();
 
     // The same trigger again is the same intent; a new one is added.
     env.enqueue("s1", &run, "one", &one);

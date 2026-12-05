@@ -29,7 +29,8 @@ use rusqlite::Connection;
 pub mod app;
 pub mod live;
 
-pub const TIMEOUT: Duration = Duration::from_secs(20);
+/// A generous bound on waits for what a loaded machine can make slow.
+pub const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn shim_bin() -> &'static Path {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -293,6 +294,15 @@ impl Env {
             .stderr(log)
             .spawn()
             .unwrap()
+    }
+
+    /// Waits until no chasmd holds the channel's lock. A killed chasmd can
+    /// hold it a moment after it is reaped, and one started meanwhile exits
+    /// as already running.
+    pub fn wait_lock_free(&self) {
+        wait_until("the chasmd lock to be released", || {
+            chasm_core::daemon::lock_free(&self.paths).unwrap()
+        });
     }
 
     pub fn chasmd_log(&self) -> PathBuf {
