@@ -5,7 +5,8 @@
 //! chasmd's database: the receipt is looked up first, so retrying an action
 //! ID returns its stored result and reusing one with another payload is
 //! rejected; then its preconditions are checked and its rows written, and
-//! its result is stored as its receipt. Only `NotReady` and internal
+//! its result is stored as its receipt. A rejection stores nothing else:
+//! what deciding it wrote is rolled back. Only `NotReady` and internal
 //! failures are left unstored, so they can be retried.
 //!
 //! Preconditions on evidence (open requests, the current turn, running
@@ -26,8 +27,9 @@
 //!
 //! Prompts aren't written by `Send`: they are durable `prompts` rows that
 //! the [`scheduler`](crate::scheduler) moves to the outbox. Terminal
-//! actions are decided by [`crate::terminal`]: the run one reserves is
-//! started after its commit, before its `Ack`.
+//! actions are decided by [`crate::terminal`], layout actions by
+//! [`crate::layout`]: the runs one reserves are started, and the runs of
+//! the terminals one closes ended, after its commit, before its `Ack`.
 
 use std::fs;
 use std::path::Path;
@@ -39,6 +41,7 @@ use chasm_model::{
     ActionId, LiveState, Request, RequestId, RunState, SessionId, TaskStatus, TerminalId,
     TurnCause, TurnId, TurnState,
 };
+use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
     ActResult, Action, Created, Draft, DraftRev, QuestionAnswer, QueuedPrompt, Rejection, SendMode,
     ServerMsg, WorktreeRef,
@@ -323,8 +326,8 @@ struct Effects {
     kick: Option<(String, String)>,
     /// A prompt was queued: the scheduler looks at the session.
     queued: bool,
-    /// A terminal run to start or end.
-    terminal: Option<terminal::Effect>,
+    /// Terminal runs to start or end.
+    terminals: Vec<terminal::Effect>,
 }
 
 /// Decides and commits `action`.
@@ -346,18 +349,26 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
     if !shared.state().global_blockers().is_empty() {
         return (rejected(Rejection::NotReady {}), Effects::default());
     }
-    // Touches the file system, so outside the transaction and state lock.
-    let allocated = match action {
-        Action::NewSession { cwd, .. } => Some(allocate(shared, cwd)),
-        _ => None,
+    // Asks git and touches the file system, so outside the transaction and
+    // state lock.
+    let prepared = match prepare(shared, action) {
+        Ok(prepared) => prepared,
+        Err(e) => return (internal(e), Effects::default()),
     };
-    let (result, fx) = execute_with(shared, action_id, &hash, action, allocated.clone());
+    let allocated = prepared.session();
+    let (result, fx) = execute_with(shared, action_id, &hash, action, prepared);
     // A session allocated and not recorded leaves no directory.
-    if let Some(Ok((session, _))) = allocated {
+    if let Some(session) = allocated {
         let recorded = matches!(
             &result,
             ActResult::Done {
-                created: Some(Created::Session { session: s }),
+                created: Some(
+                    Created::Session { session: s }
+                    | Created::Placed {
+                        resource: Placed::Agent { session: s },
+                        ..
+                    }
+                ),
                 ..
             } if *s == session
         );
@@ -371,35 +382,61 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
     (result, fx)
 }
 
-fn execute_with(
-    shared: &Shared,
-    action_id: ActionId,
-    hash: &[u8],
-    action: &Action,
+/// What an action needs looked up or made before its transaction.
+#[derive(Default)]
+struct Prepared {
+    /// The worktree it names, as git lists it.
+    worktree: Option<terminal::Target>,
+    /// The worktree of the session a layout action shows.
+    owner: Option<WorktreeRef>,
+    /// A `NewSession`'s session.
     allocated: Option<Result<(SessionId, String), Rejection>>,
-) -> (ActResult, Effects) {
-    let mut fx = Effects::default();
-    // Asks git, so outside the transaction.
+    /// A layout `Place`'s new resource.
+    fresh: Option<Result<crate::layout::Fresh, Rejection>>,
+}
+
+impl Prepared {
+    /// The session it allocated a directory for.
+    fn session(&self) -> Option<SessionId> {
+        match (&self.allocated, &self.fresh) {
+            (Some(Ok((session, _))), _) => Some(*session),
+            (_, Some(Ok(fresh))) => fresh.session(),
+            _ => None,
+        }
+    }
+}
+
+fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
     let worktree = match action {
         Action::CreateShell { worktree } | Action::EnsurePopup { worktree } => Some(worktree),
         Action::Layout(layout) => crate::layout::resolves(layout),
         _ => None,
     };
-    let worktree = match worktree.map(|w| terminal::resolve(shared, w)) {
-        Some(Ok(target)) => Some(target),
-        Some(Err(e)) => return (internal(e), fx),
-        None => None,
-    };
-    let owner = match action {
-        Action::Layout(layout) => crate::layout::shows_agent(layout)
-            .map(|session| crate::layout::owner_of(shared, session)),
-        _ => None,
-    };
-    let owner = match owner {
-        Some(Ok(owner)) => owner,
-        Some(Err(e)) => return (internal(e), fx),
-        None => None,
-    };
+    let worktree = worktree.map(|w| terminal::resolve(shared, w)).transpose()?;
+    let mut prepared = Prepared::default();
+    match action {
+        Action::NewSession { cwd, .. } => prepared.allocated = Some(allocate(shared, cwd)),
+        Action::Layout(layout) => {
+            prepared.owner = match crate::layout::shows_agent(layout) {
+                Some(session) => crate::layout::owner_of(shared, session)?,
+                None => None,
+            };
+            prepared.fresh = crate::layout::prepare(shared, layout, worktree.as_ref())?;
+        }
+        _ => {}
+    }
+    prepared.worktree = worktree;
+    Ok(prepared)
+}
+
+fn execute_with(
+    shared: &Shared,
+    action_id: ActionId,
+    hash: &[u8],
+    action: &Action,
+    prepared: Prepared,
+) -> (ActResult, Effects) {
+    let mut fx = Effects::default();
     // Read without the database or state locks, which no actor waits on.
     let session = target(action).map(|s| s.to_string());
     let known = match &session {
@@ -418,7 +455,7 @@ fn execute_with(
     };
 
     let mut db = shared.db();
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
+    let mut tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
         Ok(tx) => tx,
         Err(e) => return (internal(e), fx),
     };
@@ -439,22 +476,33 @@ fn execute_with(
     } else if !known {
         Ok(rejected(Rejection::NotFound {}))
     } else {
-        decide(
-            &tx,
-            &st,
-            action_id,
-            action,
-            live.as_ref(),
-            worktree.as_ref(),
-            owner.as_ref(),
-            allocated,
-            &mut fx,
-        )
+        // A rejection keeps none of what deciding it wrote.
+        tx.savepoint().and_then(|sp| {
+            let result = decide(
+                &sp,
+                &st,
+                action_id,
+                action,
+                live.as_ref(),
+                prepared,
+                &mut fx,
+            )?;
+            if matches!(result, ActResult::Done { .. }) {
+                sp.commit()?;
+            } else {
+                // Rolled back, or the whole transaction is.
+                sp.finish()?;
+            }
+            Ok(result)
+        })
     };
     let result = match result {
         Ok(result) => result,
         Err(e) => return (internal(e), Effects::default()),
     };
+    if matches!(result, ActResult::Rejected { .. }) {
+        fx = Effects::default();
+    }
     let retryable = matches!(
         result,
         ActResult::Rejected {
@@ -599,18 +647,22 @@ fn unsupported(live: &LiveState) -> bool {
         .any(|r| matches!(r.req, Request::Unsupported { .. }))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn decide(
     tx: &Connection,
     st: &State,
     action_id: ActionId,
     action: &Action,
     live: Option<&LiveState>,
-    target: Option<&terminal::Target>,
-    owner: Option<&WorktreeRef>,
-    allocated: Option<Result<(SessionId, String), Rejection>>,
+    prepared: Prepared,
     fx: &mut Effects,
 ) -> rusqlite::Result<ActResult> {
+    let Prepared {
+        worktree: target,
+        owner,
+        allocated,
+        fresh,
+    } = prepared;
+    let target = target.as_ref();
     let default_live = LiveState::default();
     let live = live.unwrap_or(&default_live);
     let now = now_ms();
@@ -626,9 +678,11 @@ fn decide(
             Err(reason) => rejected(reason),
         },
         Action::CreateWorktree { .. } => unreachable!("decided by crate::worktree"),
-        Action::Layout(layout) => crate::layout::decide(tx, layout, target, owner)?,
+        Action::Layout(layout) => {
+            crate::layout::decide(tx, layout, target, owner.as_ref(), fresh, &mut fx.terminals)?
+        }
         Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::CloseTerminal { .. } => {
-            terminal::decide(tx, action, target, &mut fx.terminal)?
+            terminal::decide(tx, action, target, &mut fx.terminals)?
         }
         Action::SetUiState { ui_state } => {
             if !crate::layout::ui_state_fits(tx, ui_state)? {
@@ -978,13 +1032,17 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if matches!(action, Action::CreateWorktree { .. }) {
         return crate::worktree::act(shared, conn, action_id, action);
     }
-    let (result, mut fx) = execute(shared, action_id, action);
+    let (result, fx) = execute(shared, action_id, action);
     // The terminal's row goes out before the states its effect gives its
-    // run, and both before the `Ack`. A replay reads the row again too.
+    // run, and both before the `Ack`. A replay reads the rows again too:
+    // a pane or tab closed names no terminal, so every row is checked.
     if let Some(terminal) = terminal_changed(action, &result) {
         shared.publish(GlobalMsg::Terminal(terminal));
     }
-    if let Some(effect) = fx.terminal.take() {
+    if closes_panes(action, &result) {
+        shared.publish(GlobalMsg::ClosedTerminals);
+    }
+    for effect in fx.terminals {
         terminal::apply(shared, effect);
     }
     if let Some((session, run)) = &fx.kick {
@@ -997,11 +1055,30 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     {
         shared.poke(session);
     }
+    // A replayed result goes the same way, in case the first is still on
+    // its way.
+    if let ActResult::Done {
+        created:
+            Some(
+                Created::Session { session }
+                | Created::Placed {
+                    resource: Placed::Agent { session },
+                    ..
+                },
+            ),
+        ..
+    } = &result
+    {
+        shared.publish(GlobalMsg::Session(*session));
+    }
     // Republished whatever the result, ahead of the Ack: a replay's first
     // publication may still be on its way, and a conflict reports a
     // revision another worker may not have published yet. The actor
     // publishes what is stored now.
-    if matches!(action, Action::SetUiState { .. } | Action::Layout(_)) {
+    if matches!(
+        action,
+        Action::SetUiState { .. } | Action::Layout(_) | Action::CloseTerminal { .. }
+    ) {
         shared.publish(GlobalMsg::Workspace);
     }
     let (done, queued) = mpsc::channel();
@@ -1013,15 +1090,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         },
         done,
     };
-    // A replayed result goes the same way, in case the first is still on
-    // its way.
-    if let ActResult::Done {
-        created: Some(Created::Session { session }),
-        ..
-    } = &result
-    {
-        shared.publish(GlobalMsg::Session(*session));
-    } else if let Some(session) = session.filter(|s| shared.engine().exists(s)) {
+    if let Some(session) = session.filter(|s| shared.engine().exists(s)) {
         shared.engine().acked(&session, ack);
         return wait(&queued);
     }
@@ -1039,9 +1108,31 @@ fn terminal_changed(action: &Action, result: &ActResult) -> Option<TerminalId> {
                 ..
             },
         )
-        | (Action::CloseTerminal { terminal }, ActResult::Done { .. }) => Some(*terminal),
+        | (Action::CloseTerminal { terminal }, ActResult::Done { .. })
+        | (
+            Action::Layout(_),
+            ActResult::Done {
+                created:
+                    Some(Created::Placed {
+                        resource: Placed::Terminal { terminal, .. },
+                        ..
+                    }),
+                ..
+            },
+        ) => Some(*terminal),
         _ => None,
     }
+}
+
+/// Whether the action closed panes, and so the terminals they showed.
+fn closes_panes(action: &Action, result: &ActResult) -> bool {
+    matches!(
+        (action, result),
+        (
+            Action::Layout(LayoutAction::ClosePane { .. } | LayoutAction::CloseTab { .. }),
+            ActResult::Done { .. }
+        )
+    )
 }
 
 /// Waits for an `Ack` to be queued, so the next action's goes after it.

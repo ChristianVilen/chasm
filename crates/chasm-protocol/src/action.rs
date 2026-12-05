@@ -109,7 +109,8 @@ pub enum Action {
     /// Names the worktree's live popup shell in [`Created::Terminal`],
     /// starting one if there is none. Concurrent calls get the same one.
     EnsurePopup { worktree: WorktreeRef },
-    /// Ends the terminal's shell and removes its row.
+    /// Ends the terminal's shell and removes its row and its pane, if a
+    /// window shows it.
     CloseTerminal { terminal: TerminalId },
     /// Edits the window layout on the [`Topic::Workspace`] topic.
     ///

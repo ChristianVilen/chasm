@@ -1168,3 +1168,369 @@ fn layouts_are_stored_published_and_survive_restarts() {
         workspace(app, handle).as_ref() == Some(&edited)
     });
 }
+
+fn placed(
+    created: Result<Option<Created>, Rejection>,
+) -> (
+    chasm_model::WindowId,
+    chasm_model::PaneId,
+    chasm_protocol::layout::Placed,
+) {
+    match created {
+        Ok(Some(Created::Placed {
+            window,
+            pane,
+            resource,
+        })) => (window, pane, resource),
+        other => panic!("not placed: {other:?}"),
+    }
+}
+
+fn placed_terminal(resource: &chasm_protocol::layout::Placed) -> TerminalId {
+    match resource {
+        chasm_protocol::layout::Placed::Terminal { terminal, run } => {
+            assert_eq!(*run, RunSeq(1));
+            *terminal
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn count(fx: &Fixture, table: &str) -> i64 {
+    fx.live
+        .env
+        .db()
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn panes_create_and_close_their_resources() {
+    use chasm_protocol::layout::{
+        Axis, LayoutAction as L, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement, Side,
+    };
+    let mut fx = Fixture::new();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    let owner = fx.worktree_ref();
+    let target = |rev: Option<u64>| LayoutTarget {
+        worktree: owner.clone(),
+        base_rev: rev.map(LayoutRev),
+    };
+    let layout = |app: &App| workspace(app, ws).and_then(|w| w.layouts.get(&owner).cloned());
+    let shell = || PlaceResource::Shell { cwd: None };
+    let split = |window, pane, axis| Placement::Split {
+        window,
+        pane,
+        axis,
+        side: Side::After,
+    };
+
+    // A shell in a new tab: its row and its pane are in by the Ack.
+    let (window, p1, r1) = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: target(None),
+            resource: shell(),
+            at: Placement::NewTab {
+                name: None,
+                activate: false,
+            },
+        },
+    ));
+    let t1 = placed_terminal(&r1);
+    assert!(terminal_row(&app, ix, t1).is_some());
+    assert_eq!(layout(&app).unwrap().rev, LayoutRev(1));
+    let pid1 = fx.child_pid(t1, "1");
+
+    // An agent beside it, its reply lost: the retry names the same pane
+    // and session.
+    let agent = L::Place {
+        target: target(Some(1)),
+        resource: PlaceResource::Agent { cwd: None },
+        at: split(window, p1, Axis::LeftRight),
+    };
+    let lost = chasm_client::new_action_id();
+    act_and_hang_up(&fx, lost, Action::Layout(agent.clone()));
+    let replayed = app.act_as(lost, Action::Layout(agent.clone()));
+    let ActResult::Done {
+        created:
+            Some(Created::Placed {
+                pane: p2,
+                resource: Placed::Agent { session },
+                ..
+            }),
+        ..
+    } = replayed.clone()
+    else {
+        panic!("{replayed:?}")
+    };
+    // The replay's Ack comes after the session's row and its pane.
+    assert!(app.summary(ix, session).is_some());
+    assert_eq!(
+        layout(&app).unwrap().windows[0].root.binding(p2),
+        Some(&chasm_protocol::layout::Binding::Agent { session })
+    );
+    assert_eq!(count(&fx, "sessions"), 1);
+    let session_dir = fx
+        .live
+        .env
+        .paths
+        .data_dir
+        .join("sessions")
+        .join(session.to_string());
+    assert!(session_dir.join("runs").is_dir());
+    let draft = app.act(Action::SetDraft {
+        session,
+        text: "keep me".into(),
+        base_rev: chasm_protocol::DraftRev(0),
+    });
+    assert!(matches!(draft, ActResult::Done { .. }), "{draft:?}");
+
+    // A shell below the agent.
+    let (_, p3, r3) = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: target(Some(2)),
+            resource: shell(),
+            at: split(window, p2, Axis::TopBottom),
+        },
+    ));
+    let t3 = placed_terminal(&r3);
+    let pid3 = fx.child_pid(t3, "1");
+
+    // Rejected placements create nothing: a pane that isn't there, a
+    // directory outside the worktree.
+    let rows = (count(&fx, "terminals"), count(&fx, "sessions"));
+    let gone = chasm_model::PaneId(ulid::Ulid::generate());
+    for resource in [shell(), PlaceResource::Agent { cwd: None }] {
+        assert_eq!(
+            layout_action(
+                &mut app,
+                L::Place {
+                    target: target(Some(3)),
+                    resource,
+                    at: split(window, gone, Axis::LeftRight),
+                },
+            ),
+            Err(Rejection::NotFound {})
+        );
+    }
+    let elsewhere = fx.live.env.home.path().to_str().unwrap().to_owned();
+    assert_eq!(
+        layout_action(
+            &mut app,
+            L::Place {
+                target: target(Some(3)),
+                resource: PlaceResource::Agent {
+                    cwd: Some(elsewhere)
+                },
+                at: split(window, p1, Axis::LeftRight),
+            },
+        ),
+        Err(Rejection::NotPlaceable {})
+    );
+    assert_eq!((count(&fx, "terminals"), count(&fx, "sessions")), rows);
+    // Only the placed session left a directory.
+    let sessions: Vec<_> = fs::read_dir(fx.live.env.paths.data_dir.join("sessions"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(sessions.len(), 3, "{sessions:?}");
+    // A subdirectory of the worktree starts the shell there.
+    let sub = fx.worktree.join("sub dir");
+    fs::create_dir(&sub).unwrap();
+    let (_, p4, r4) = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: target(Some(3)),
+            resource: PlaceResource::Shell {
+                cwd: Some(sub.to_str().unwrap().into()),
+            },
+            at: split(window, p1, Axis::TopBottom),
+        },
+    ));
+    let t4 = placed_terminal(&r4);
+    fx.child_pid(t4, "1");
+    let mut viewer = fx.viewer(t4, "1");
+    viewer.type_line("echo \"at:$(basename \"$(pwd)\")\"");
+    assert_eq!(viewer.wait_row("at:"), "sub dir");
+
+    // Closing a pane ends its shell and promotes its sibling.
+    layout_action(
+        &mut app,
+        L::ClosePane {
+            target: target(Some(4)),
+            window,
+            pane: p3,
+        },
+    )
+    .unwrap();
+    assert!(terminal_row(&app, ix, t3).is_none());
+    let l = layout(&app).unwrap();
+    assert_eq!(l.windows[0].root.leaves().len(), 3);
+    assert_eq!(
+        l.windows[0].root.binding(p2),
+        Some(&chasm_protocol::layout::Binding::Agent { session })
+    );
+    wait_until("the closed pane's shell to end", || !alive(pid3));
+    assert!(alive(pid1));
+
+    // A shell that exits keeps its pane; closing the terminal removes it.
+    viewer.type_line("exit");
+    wait_row(&mut app, ix, t4, "the shell to exit", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    assert_eq!(layout(&app).unwrap().rev, LayoutRev(5));
+    assert!(layout(&app).unwrap().windows[0].root.binding(p4).is_some());
+    app.act(Action::CloseTerminal { terminal: t4 });
+    assert!(terminal_row(&app, ix, t4).is_none());
+    let l = layout(&app).unwrap();
+    assert_eq!(l.rev, LayoutRev(6));
+    assert!(l.windows[0].root.binding(p4).is_none());
+
+    // After a restart, the lost action still names its pane and session.
+    fx.live.kill9();
+    fx.live.start();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    assert_eq!(app.act_as(lost, Action::Layout(agent)), replayed);
+    assert_eq!(count(&fx, "sessions"), 1);
+    assert_eq!(fx.child_pid(t1, "1"), pid1);
+
+    // A second live shell in the tab, and one in another tab.
+    let (_, _, r5) = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: target(Some(6)),
+            resource: shell(),
+            at: split(window, p1, Axis::TopBottom),
+        },
+    ));
+    let t5 = placed_terminal(&r5);
+    let pid5 = fx.child_pid(t5, "1");
+    let (other, _, r6) = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: target(Some(7)),
+            resource: shell(),
+            at: Placement::NewTab {
+                name: None,
+                activate: false,
+            },
+        },
+    ));
+    let t6 = placed_terminal(&r6);
+    let pid6 = fx.child_pid(t6, "1");
+
+    // Closing the tab ends all its shells; the session and its draft stay.
+    layout_action(
+        &mut app,
+        L::CloseTab {
+            target: target(Some(8)),
+            window,
+        },
+    )
+    .unwrap();
+    assert!(terminal_row(&app, ix, t1).is_none());
+    assert!(terminal_row(&app, ix, t5).is_none());
+    assert!(terminal_row(&app, ix, t6).is_some());
+    let l = layout(&app).unwrap();
+    assert_eq!(
+        l.windows.iter().map(|w| w.id).collect::<Vec<_>>(),
+        vec![other]
+    );
+    wait_until("the closed tab's shells to end", || {
+        !alive(pid1) && !alive(pid5)
+    });
+    assert!(alive(pid6));
+    assert!(app.summary(ix, session).is_some());
+    let draft: String = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT text FROM drafts WHERE session_id = ?1",
+            [session.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(draft, "keep me");
+    // The detached session opens in a new tab.
+    let (_, _, resource) = placed(layout_action(
+        &mut app,
+        L::OpenAgent {
+            target: target(Some(9)),
+            session,
+        },
+    ));
+    assert_eq!(resource, Placed::Agent { session });
+
+    let (fresh, fresh_ws) = subscribe_workspace(&fx);
+    assert_eq!(workspace(&fresh, fresh_ws), workspace(&app, ws));
+    matches_fresh(&fx, &mut app, ix);
+}
+
+#[test]
+fn a_shell_placed_before_a_crash_fails_visibly_in_its_pane() {
+    use chasm_protocol::layout::{LayoutAction as L, LayoutTarget, PlaceResource, Placement};
+    // A shim that never starts its child: chasmd stops after the commit and
+    // before the shell runs. (chasmd stopping before it spawns the shim is
+    // a reserved run without a directory, as in
+    // `failed_starts_are_visible_and_survive_restarts`.)
+    let mut fx = Fixture::new();
+    let stalled = fx.live.fake.path().join("stalled-shim");
+    fs::write(&stalled, "#!/bin/sh\nexec sleep 2\n").unwrap();
+    fs::set_permissions(
+        &stalled,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let stalled: &'static str = Box::leak(stalled.to_str().unwrap().to_owned().into_boxed_str());
+    fx.live.vars.push(("CHASM_SHIM_BIN", stalled));
+    fx.live.kill9();
+    fx.live.start();
+    let place = Action::Layout(L::Place {
+        target: LayoutTarget {
+            worktree: fx.worktree_ref(),
+            base_rev: None,
+        },
+        resource: PlaceResource::Shell { cwd: None },
+        at: Placement::NewTab {
+            name: None,
+            activate: true,
+        },
+    });
+    let id = chasm_client::new_action_id();
+    act_and_hang_up(&fx, id, place.clone());
+    fx.live.kill9();
+    fx.live.vars.pop();
+    // The stalled shim gives up by itself.
+    std::thread::sleep(Duration::from_secs(3));
+    fx.live.start();
+
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    let result = app.act_as(id, place);
+    let ActResult::Done {
+        created: Some(Created::Placed { pane, resource, .. }),
+        ..
+    } = result
+    else {
+        panic!("{result:?}")
+    };
+    let terminal = placed_terminal(&resource);
+    let status = fx.settled(terminal, "1");
+    assert_eq!(status.state, RunState::SpawnFailed, "{status:?}");
+    let row = wait_row(&mut app, ix, terminal, "the failed start", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Failed { .. })
+    });
+    assert_eq!(row.run, RunSeq(1));
+    let layout = workspace(&app, ws).unwrap().layouts[&fx.worktree_ref()].clone();
+    assert_eq!(
+        layout.windows[0].root.binding(pane),
+        Some(&chasm_protocol::layout::Binding::Terminal { terminal })
+    );
+    assert_eq!(count(&fx, "terminals"), 1);
+    assert!(fx.run(terminal, "2").is_none());
+}

@@ -44,23 +44,54 @@ struct Edit {
 }
 
 #[derive(Args)]
-#[group(required = true, multiple = false)]
 struct Resource {
+    #[command(flatten)]
+    kind: ResourceKind,
+    /// Where the new shell or session starts, inside the worktree; its
+    /// root by default
+    #[arg(long, conflicts_with_all = ["terminal", "agent"])]
+    cwd: Option<std::path::PathBuf>,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct ResourceKind {
     /// An open shell of the worktree
     #[arg(long)]
     terminal: Option<TerminalId>,
     /// A session in the worktree
     #[arg(long)]
     agent: Option<SessionId>,
+    /// A new shell
+    #[arg(long)]
+    new_shell: bool,
+    /// A new agent session; its first run starts on its first send
+    #[arg(long)]
+    new_agent: bool,
 }
 
 impl Resource {
-    fn binding(&self) -> Binding {
-        match (self.terminal, self.agent) {
-            (Some(terminal), _) => Binding::Terminal { terminal },
-            (None, Some(session)) => Binding::Agent { session },
-            (None, None) => unreachable!("clap requires one"),
-        }
+    fn resource(self) -> Result<PlaceResource> {
+        let cwd = match self.cwd {
+            Some(cwd) => Some(
+                std::path::absolute(cwd)?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("the path is not UTF-8"))?,
+            ),
+            None => None,
+        };
+        let k = self.kind;
+        Ok(match (k.terminal, k.agent) {
+            (Some(terminal), _) => PlaceResource::Existing {
+                binding: Binding::Terminal { terminal },
+            },
+            (None, Some(session)) => PlaceResource::Existing {
+                binding: Binding::Agent { session },
+            },
+            (None, None) if k.new_shell => PlaceResource::Shell { cwd },
+            (None, None) => PlaceResource::Agent { cwd },
+        })
     }
 }
 
@@ -68,7 +99,7 @@ impl Resource {
 enum Command {
     /// Print the Workspace topic's snapshot as JSON
     Show,
-    /// Show an existing shell or session in a new tab
+    /// Show a new or existing shell or session in a new tab
     Place {
         #[command(flatten)]
         edit: Edit,
@@ -80,7 +111,7 @@ enum Command {
         #[arg(long)]
         activate: bool,
     },
-    /// Show an existing shell or session beside a pane
+    /// Show a new or existing shell or session beside a pane
     Split {
         #[command(flatten)]
         edit: Edit,
@@ -96,6 +127,16 @@ enum Command {
         /// Left of or above the pane
         #[arg(long)]
         before: bool,
+    },
+    /// Close a tab, or one pane of it: the shells shown end, sessions
+    /// keep running in no pane
+    Close {
+        #[command(flatten)]
+        edit: Edit,
+        #[arg(long)]
+        window: WindowId,
+        #[arg(long)]
+        pane: Option<PaneId>,
     },
     /// Select the worktree, or a tab or pane of it
     Select {
@@ -166,9 +207,7 @@ pub fn run(paths: &ChannelPaths, layout: Layout) -> Result<bool> {
                 Box::new(move |target| {
                     Ok(LayoutAction::Place {
                         target,
-                        resource: PlaceResource::Existing {
-                            binding: resource.binding(),
-                        },
+                        resource: resource.resource()?,
                         at: Placement::NewTab { name, activate },
                     })
                 }),
@@ -185,9 +224,7 @@ pub fn run(paths: &ChannelPaths, layout: Layout) -> Result<bool> {
                 Box::new(move |target| {
                     Ok(LayoutAction::Place {
                         target,
-                        resource: PlaceResource::Existing {
-                            binding: resource.binding(),
-                        },
+                        resource: resource.resource()?,
                         at: Placement::Split {
                             window,
                             pane,
@@ -198,6 +235,19 @@ pub fn run(paths: &ChannelPaths, layout: Layout) -> Result<bool> {
                             },
                             side: if before { Side::Before } else { Side::After },
                         },
+                    })
+                }),
+            ),
+            Command::Close { edit, window, pane } => (
+                edit,
+                Box::new(move |target| {
+                    Ok(match pane {
+                        Some(pane) => LayoutAction::ClosePane {
+                            target,
+                            window,
+                            pane,
+                        },
+                        None => LayoutAction::CloseTab { target, window },
                     })
                 }),
             ),

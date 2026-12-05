@@ -12,15 +12,23 @@
 //!
 //! Placing an existing session or terminal checks that it is open, belongs
 //! to the target worktree and isn't shown anywhere in the workspace.
-//! Creating resources and closing panes are not decided here: chasmd
-//! answers them `Unsupported` without storing a receipt.
+//! Placing a new shell or agent session creates it in the same transaction:
+//! the shell's terminal row and reserved run, or the session's row, whose
+//! directory [`prepare`] made beforehand. The shell starts once the
+//! transaction commits. A command terminal is left to a later version:
+//! chasmd answers it `Unsupported` without storing a receipt.
+//!
+//! Closing a pane or tab closes the terminals it showed, in the same
+//! transaction, and leaves their runs to end once it commits; a session it
+//! showed keeps running, with its draft, in no pane. `CloseTerminal`
+//! removes the terminal's pane ([`unbind`]); a shell that exits keeps it.
 //!
 //! Every write keeps the whole `Workspace` snapshot, layouts, selection and
 //! stored UI state, inside [`BUDGET`], so it always fits in one frame.
 
 use std::path::{Path, PathBuf};
 
-use chasm_model::{DividerId, PaneId, SessionId, WindowId};
+use chasm_model::{DividerId, PaneId, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{
     Binding, LayoutAction, LayoutError, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement,
     Window, WorkspaceSelection, WorktreeLayout,
@@ -30,9 +38,9 @@ use chasm_protocol::{ActResult, Created, ProjectId, Rejection, Row, WorktreeRef}
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::Shared;
 use crate::command::rejected;
-use crate::terminal::Target;
+use crate::terminal::{self, Target};
+use crate::{Shared, now_ms};
 
 /// The most bytes the encoded rows and UI state of a `Workspace` snapshot
 /// may take. The rest of the frame is far more than the snapshot's
@@ -203,12 +211,9 @@ pub(crate) fn ui_state_fits(tx: &Connection, blob: &str) -> rusqlite::Result<boo
 /// target of one that places a binding, and a selected worktree.
 pub(crate) fn resolves(action: &LayoutAction) -> Option<&WorktreeRef> {
     match action {
-        LayoutAction::Place {
-            target,
-            resource: PlaceResource::Existing { .. },
-            ..
+        LayoutAction::Place { target, .. } | LayoutAction::OpenAgent { target, .. } => {
+            Some(&target.worktree)
         }
-        | LayoutAction::OpenAgent { target, .. } => Some(&target.worktree),
         LayoutAction::SelectWorktree { worktree, .. } => Some(worktree),
         _ => None,
     }
@@ -231,12 +236,13 @@ pub(crate) fn shows_agent(action: &LayoutAction) -> Option<SessionId> {
 }
 
 /// The worktree `session` belongs to, as the Index assigns it: the deepest
-/// worktree of any registered project that holds its directory. Asks git,
+/// worktree of any registered project that holds its directory. A project
+/// git can't list has no worktrees, as in the Index. Asks git,
 /// so called outside the transaction; `None` for an unknown session or a
 /// directory no worktree holds.
 pub(crate) fn owner_of(shared: &Shared, session: SessionId) -> Result<Option<WorktreeRef>, String> {
-    let db = shared.db();
-    let cwd: Option<String> = db
+    let cwd: Option<String> = shared
+        .db()
         .query_row(
             "SELECT cwd FROM sessions WHERE session_id = ?1",
             [session.to_string()],
@@ -244,9 +250,16 @@ pub(crate) fn owner_of(shared: &Shared, session: SessionId) -> Result<Option<Wor
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some(cwd) = cwd else {
-        return Ok(None);
-    };
+    match cwd {
+        Some(cwd) => owner_of_dir(shared, Path::new(&cwd)),
+        None => Ok(None),
+    }
+}
+
+/// The deepest worktree of any registered project that holds `cwd`. Asks
+/// git.
+fn owner_of_dir(shared: &Shared, cwd: &Path) -> Result<Option<WorktreeRef>, String> {
+    let db = shared.db();
     let projects = db
         .prepare("SELECT project_id, root, common_git_dir FROM projects")
         .and_then(|mut stmt| {
@@ -262,12 +275,16 @@ pub(crate) fn owner_of(shared: &Shared, session: SessionId) -> Result<Option<Wor
             git_dir: git_dir.into(),
             root: root.into(),
         };
-        let worktrees = chasm_catalog::list_worktrees(&tools, &catalog).map_err(|e| {
-            format!(
-                "cannot list the worktrees of {}: {e}",
-                catalog.root.display()
-            )
-        })?;
+        let worktrees = match chasm_catalog::list_worktrees(&tools, &catalog) {
+            Ok(worktrees) => worktrees,
+            Err(e) => {
+                eprintln!(
+                    "chasmd: cannot list the worktrees of {}: {e}",
+                    catalog.root.display()
+                );
+                continue;
+            }
+        };
         listed.extend(
             worktrees
                 .into_iter()
@@ -275,7 +292,6 @@ pub(crate) fn owner_of(shared: &Shared, session: SessionId) -> Result<Option<Wor
                 .map(|w| (ProjectId(project.clone()), w.path)),
         );
     }
-    let cwd = Path::new(&cwd);
     let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
     Ok(owner(&listed, &cwd).and_then(|(project, path)| {
         Some(WorktreeRef {
@@ -286,13 +302,90 @@ pub(crate) fn owner_of(shared: &Shared, session: SessionId) -> Result<Option<Wor
 }
 
 /// Whether chasmd leaves the action to a later version: it creates a
-/// resource or closes a pane.
+/// command terminal.
 pub(crate) fn unsupported(action: &LayoutAction) -> bool {
-    match action {
-        LayoutAction::Place { resource, .. } => !matches!(resource, PlaceResource::Existing { .. }),
-        LayoutAction::ClosePane { .. } | LayoutAction::CloseTab { .. } => true,
-        _ => false,
+    matches!(
+        action,
+        LayoutAction::Place {
+            resource: PlaceResource::Command { .. },
+            ..
+        }
+    )
+}
+
+/// A resource a `Place` creates, as [`prepare`] made it ready.
+pub(crate) enum Fresh {
+    /// A session [`allocate`](crate::command::allocate)d, with its
+    /// canonical working directory.
+    Agent(SessionId, String),
+    /// A shell, with the directory it starts in.
+    Shell(String),
+}
+
+impl Fresh {
+    /// The session it allocated, whose directory goes unless its row was
+    /// committed.
+    pub(crate) fn session(&self) -> Option<SessionId> {
+        match self {
+            Fresh::Agent(session, _) => Some(*session),
+            Fresh::Shell(_) => None,
+        }
     }
+}
+
+/// Readies the resource a `Place` creates in `resolved`, the target as git
+/// lists it, outside the transaction: a session's directory is made, and a
+/// directory to start in must be one whose deepest worktree is the
+/// target. Without a directory a resource starts at the worktree's root;
+/// a shell there starts, or fails visibly, even if the root is gone.
+/// `None` if the action creates nothing or names no listed worktree; an
+/// `Err` if git can't be asked.
+pub(crate) fn prepare(
+    shared: &Shared,
+    action: &LayoutAction,
+    resolved: Option<&Target>,
+) -> Result<Option<Result<Fresh, Rejection>>, String> {
+    let LayoutAction::Place {
+        target, resource, ..
+    } = action
+    else {
+        return Ok(None);
+    };
+    let (cwd, agent) = match resource {
+        PlaceResource::Agent { cwd } => (cwd, true),
+        PlaceResource::Shell { cwd } => (cwd, false),
+        PlaceResource::Command { .. } | PlaceResource::Existing { .. } => return Ok(None),
+    };
+    let Some(Target::Worktree(root)) = resolved else {
+        return Ok(None);
+    };
+    let dir = match cwd {
+        None => root.clone(),
+        Some(cwd) => {
+            let Some(dir) = Path::new(cwd)
+                .is_absolute()
+                .then(|| std::fs::canonicalize(cwd).ok())
+                .flatten()
+                .filter(|d| d.is_dir())
+                .and_then(|d| d.into_os_string().into_string().ok())
+            else {
+                return Ok(Some(Err(Rejection::NotFound {})));
+            };
+            let key = WorktreeRef {
+                project: target.worktree.project.clone(),
+                path: root.clone(),
+            };
+            if owner_of_dir(shared, Path::new(&dir))? != Some(key) {
+                return Ok(Some(Err(Rejection::NotPlaceable {})));
+            }
+            dir
+        }
+    };
+    Ok(Some(if agent {
+        crate::command::allocate(shared, &dir).map(|(session, cwd)| Fresh::Agent(session, cwd))
+    } else {
+        Ok(Fresh::Shell(dir))
+    }))
 }
 
 fn layout_rejection(e: LayoutError) -> ActResult {
@@ -312,13 +405,18 @@ fn done(created: Option<Created>) -> ActResult {
 }
 
 /// Decides a layout action in the transaction that stores its receipt.
-/// `resolved` is the worktree [`resolves`] names, as git lists it, and
-/// `owner` the [`owner_of`] the session [`shows_agent`] names.
+/// `resolved` is the worktree [`resolves`] names, as git lists it, `owner`
+/// the [`owner_of`] the session [`shows_agent`] names, and `fresh` what
+/// [`prepare`] readied. The runs to start or end once it commits go to
+/// `effects`. A rejection may leave rows written: the caller rolls them
+/// back.
 pub(crate) fn decide(
     tx: &Connection,
     action: &LayoutAction,
     resolved: Option<&Target>,
     owner: Option<&WorktreeRef>,
+    fresh: Option<Result<Fresh, Rejection>>,
+    effects: &mut Vec<terminal::Effect>,
 ) -> rusqlite::Result<ActResult> {
     // The record's key: the worktree as git lists it when it was looked up.
     let key = |w: &WorktreeRef| match resolved {
@@ -338,7 +436,7 @@ pub(crate) fn decide(
         }
         LayoutAction::Place {
             target,
-            resource: PlaceResource::Existing { binding },
+            resource,
             at,
         } => {
             let Some(worktree) = key(&target.worktree) else {
@@ -349,54 +447,28 @@ pub(crate) fn decide(
                 base_rev: target.base_rev,
             };
             edit(tx, &target, |layout| {
-                let placed = match placeable(tx, &layout.worktree, owner, binding)? {
-                    Ok(placed) => placed,
-                    Err(reason) => return Ok(Err(rejected(reason))),
-                };
-                if placed_anywhere(tx, layout, binding)? {
-                    return Ok(Err(rejected(Rejection::AlreadyPlaced {})));
-                }
-                let pane = PaneId(ulid::Ulid::generate());
-                let (window, result) = match at {
-                    Placement::NewTab { name, activate } => {
-                        let window = WindowId(ulid::Ulid::generate());
-                        let r = layout.open_window(
-                            window,
-                            pane,
-                            binding.clone(),
-                            name.clone(),
-                            *activate,
-                        );
-                        (window, r)
+                let (binding, placed) = match resource {
+                    PlaceResource::Existing { binding } => {
+                        let placed = match placeable(tx, &layout.worktree, owner, binding)? {
+                            Ok(placed) => placed,
+                            Err(reason) => return Ok(Err(rejected(reason))),
+                        };
+                        if placed_anywhere(tx, layout, binding)? {
+                            return Ok(Err(rejected(Rejection::AlreadyPlaced {})));
+                        }
+                        (binding.clone(), placed)
                     }
-                    Placement::Split {
-                        window,
-                        pane: at,
-                        axis,
-                        side,
-                    } => {
-                        let divider = DividerId(ulid::Ulid::generate());
-                        let r = layout.split(
-                            *window,
-                            *at,
-                            pane,
-                            divider,
-                            binding.clone(),
-                            *axis,
-                            *side,
-                        );
-                        (*window, r)
+                    PlaceResource::Agent { .. } | PlaceResource::Shell { .. } => {
+                        match create(tx, &layout.worktree, fresh, effects)? {
+                            Ok(created) => created,
+                            Err(reason) => return Ok(Err(rejected(reason))),
+                        }
+                    }
+                    PlaceResource::Command { .. } => {
+                        unreachable!("answered Unsupported before deciding")
                     }
                 };
-                Ok(result
-                    .map(|()| {
-                        Some(Created::Placed {
-                            window,
-                            pane,
-                            resource: placed,
-                        })
-                    })
-                    .map_err(layout_rejection))
+                Ok(place(layout, at, binding, placed))
             })
         }
         LayoutAction::OpenAgent { target, session } => {
@@ -491,11 +563,138 @@ pub(crate) fn decide(
                 .map(|()| None)
                 .map_err(layout_rejection))
         }),
-        LayoutAction::Place { .. }
-        | LayoutAction::ClosePane { .. }
-        | LayoutAction::CloseTab { .. } => {
-            unreachable!("answered Unsupported before deciding")
+        LayoutAction::ClosePane {
+            target,
+            window,
+            pane,
+        } => edit(tx, target, |l| match l.close_pane(*window, *pane) {
+            Ok(binding) => end(tx, &[binding], effects).map(|()| Ok(None)),
+            Err(e) => Ok(Err(layout_rejection(e))),
+        }),
+        LayoutAction::CloseTab { target, window } => {
+            edit(tx, target, |l| match l.close_window(*window) {
+                Ok(bindings) => end(tx, &bindings, effects).map(|()| Ok(None)),
+                Err(e) => Ok(Err(layout_rejection(e))),
+            })
         }
+    }
+}
+
+/// Creates the resource `fresh` readied, in `worktree`: what a pane
+/// showing it binds and shows.
+fn create(
+    tx: &Connection,
+    worktree: &WorktreeRef,
+    fresh: Option<Result<Fresh, Rejection>>,
+    effects: &mut Vec<terminal::Effect>,
+) -> rusqlite::Result<Result<(Binding, Placed), Rejection>> {
+    let now = now_ms();
+    Ok(Ok(
+        match fresh.expect("a resolved worktree's resource is prepared") {
+            Err(reason) => return Ok(Err(reason)),
+            Ok(Fresh::Agent(session, cwd)) => {
+                crate::command::insert_session(tx, session, &cwd, now)?;
+                (Binding::Agent { session }, Placed::Agent { session })
+            }
+            Ok(Fresh::Shell(cwd)) => {
+                let (terminal, run, effect) =
+                    terminal::create(tx, &worktree.project.0, &worktree.path, "shell", &cwd, now)?;
+                effects.push(effect);
+                (
+                    Binding::Terminal { terminal },
+                    Placed::Terminal { terminal, run },
+                )
+            }
+        },
+    ))
+}
+
+/// Puts a new pane showing `binding` at `at`.
+fn place(layout: &mut WorktreeLayout, at: &Placement, binding: Binding, placed: Placed) -> Edited {
+    let pane = PaneId(ulid::Ulid::generate());
+    let (window, result) = match at {
+        Placement::NewTab { name, activate } => {
+            let window = WindowId(ulid::Ulid::generate());
+            let r = layout.open_window(window, pane, binding, name.clone(), *activate);
+            (window, r)
+        }
+        Placement::Split {
+            window,
+            pane: at,
+            axis,
+            side,
+        } => {
+            let divider = DividerId(ulid::Ulid::generate());
+            let r = layout.split(*window, *at, pane, divider, binding, *axis, *side);
+            (*window, r)
+        }
+    };
+    result
+        .map(|()| {
+            Some(Created::Placed {
+                window,
+                pane,
+                resource: placed,
+            })
+        })
+        .map_err(layout_rejection)
+}
+
+/// Closes the terminals of `bindings`, panes just removed; their sessions
+/// stay as they are.
+fn end(
+    tx: &Connection,
+    bindings: &[Binding],
+    effects: &mut Vec<terminal::Effect>,
+) -> rusqlite::Result<()> {
+    let now = now_ms();
+    for binding in bindings {
+        if let Binding::Terminal { terminal } = binding {
+            terminal::mark_closed(tx, *terminal, now, effects)?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes the pane showing `terminal`, if one does, from the layout of
+/// the worktree it belongs to, the only one that can show it.
+pub(crate) fn unbind(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<()> {
+    let worktree = tx
+        .query_row(
+            "SELECT project_id, worktree FROM terminals WHERE terminal_id = ?1",
+            [terminal.to_string()],
+            |r| {
+                Ok(WorktreeRef {
+                    project: ProjectId(r.get(0)?),
+                    path: r.get(1)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(layout) = worktree
+        .map(|w| stored(tx, &w))
+        .transpose()?
+        .and_then(|s| s.layout)
+    else {
+        return Ok(());
+    };
+    let Some((window, pane)) = layout.find(&Binding::Terminal { terminal }) else {
+        return Ok(());
+    };
+    let target = LayoutTarget {
+        worktree: layout.worktree.clone(),
+        base_rev: Some(layout.rev),
+    };
+    let result = edit(tx, &target, |l| {
+        Ok(l.close_pane(window, pane)
+            .map(|_| None)
+            .map_err(layout_rejection))
+    })?;
+    match result {
+        ActResult::Done { .. } => Ok(()),
+        ActResult::Rejected { reason } => Err(bad_column(format!(
+            "cannot remove the pane of {terminal}: {reason:?}"
+        ))),
     }
 }
 
@@ -723,7 +922,16 @@ mod tests {
             resource: PlaceResource::Existing { binding },
             at,
         };
-        decide(conn, &action, None, None).unwrap()
+        // Every session belongs to `/w`.
+        decide(
+            conn,
+            &action,
+            None,
+            Some(&worktree("/w")),
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap()
     }
 
     fn tab() -> Placement {
@@ -777,7 +985,7 @@ mod tests {
             zoomed: true,
         };
         assert_eq!(
-            reason(decide(&conn, &stale, None, None).unwrap()),
+            reason(decide(&conn, &stale, None, None, None, &mut Vec::new()).unwrap()),
             Rejection::LayoutConflict { current: None }
         );
         let (_, p2) = placed(&place(
@@ -836,11 +1044,11 @@ mod tests {
         };
         let gone = DividerId(ulid::Ulid::generate());
         assert_eq!(
-            reason(decide(&conn, &ratio(2, gone), None, None).unwrap()),
+            reason(decide(&conn, &ratio(2, gone), None, None, None, &mut Vec::new()).unwrap()),
             Rejection::NotFound {}
         );
         assert_eq!(
-            reason(decide(&conn, &ratio(1, gone), None, None).unwrap()),
+            reason(decide(&conn, &ratio(1, gone), None, None, None, &mut Vec::new()).unwrap()),
             Rejection::LayoutConflict {
                 current: Some(LayoutRev(2))
             }
@@ -851,7 +1059,7 @@ mod tests {
             window: w,
         };
         assert!(matches!(
-            decide(&conn, &select, None, None).unwrap(),
+            decide(&conn, &select, None, None, None, &mut Vec::new()).unwrap(),
             ActResult::Done { .. }
         ));
         assert_eq!(
@@ -902,9 +1110,147 @@ mod tests {
             at: tab(),
         };
         assert_eq!(
-            reason(decide(&conn, &other, None, None).unwrap()),
+            reason(decide(&conn, &other, None, None, None, &mut Vec::new()).unwrap()),
             Rejection::NotFound {}
         );
+    }
+
+    #[test]
+    fn closing_ends_terminals_and_keeps_sessions() {
+        use chasm_protocol::layout::{Axis, Side};
+        let (_tmp, conn) = db();
+        let (live, exited, other) = (
+            terminal(&conn, "/w", "shell"),
+            terminal(&conn, "/w", "shell"),
+            terminal(&conn, "/w", "shell"),
+        );
+        crate::seal::record_failed(&conn, &exited.to_string(), "1", "gone", 0).unwrap();
+        let session = SessionId(ulid::Ulid::generate());
+        crate::command::insert_session(&conn, session, "/w", 0).unwrap();
+        let mut effects = Vec::new();
+        let act = |action: LayoutAction, effects: &mut Vec<terminal::Effect>| {
+            decide(&conn, &action, None, Some(&worktree("/w")), None, effects).unwrap()
+        };
+        let (w, p) = placed(&place(
+            &conn,
+            None,
+            Binding::Terminal { terminal: live },
+            tab(),
+        ));
+        let mut rev = 1;
+        let mut pane = p;
+        for binding in [
+            Binding::Agent { session },
+            Binding::Terminal { terminal: exited },
+            Binding::Terminal { terminal: other },
+        ] {
+            let split = Placement::Split {
+                window: w,
+                pane,
+                axis: Axis::LeftRight,
+                side: Side::After,
+            };
+            pane = placed(&place(&conn, Some(rev), binding, split)).1;
+            rev += 1;
+        }
+        let closed = |id: TerminalId| -> bool {
+            conn.query_row(
+                "SELECT closed_at IS NOT NULL FROM terminals WHERE terminal_id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // One pane: its terminal is closed, its sibling promoted.
+        let pane_of = |id| {
+            stored(&conn, &worktree("/w"))
+                .unwrap()
+                .layout
+                .unwrap()
+                .find(&Binding::Terminal { terminal: id })
+                .unwrap()
+                .1
+        };
+        let other_pane = pane_of(other);
+        act(
+            LayoutAction::ClosePane {
+                target: target("/w", Some(rev)),
+                window: w,
+                pane: other_pane,
+            },
+            &mut effects,
+        );
+        assert!(closed(other));
+        assert!(
+            matches!(&effects[..], [terminal::Effect::Close { terminal, run }]
+            if *terminal == other.to_string() && run == "1")
+        );
+        let layout = stored(&conn, &worktree("/w")).unwrap().layout.unwrap();
+        assert_eq!(layout.window(w).unwrap().root.leaves().len(), 3);
+        assert_eq!(layout.window(w).unwrap().selected, pane_of(exited));
+        // The tab: every terminal is closed, only a running one ended; the
+        // session stays.
+        effects.clear();
+        act(
+            LayoutAction::CloseTab {
+                target: target("/w", Some(rev + 1)),
+                window: w,
+            },
+            &mut effects,
+        );
+        assert!(closed(live) && closed(exited));
+        assert!(
+            matches!(&effects[..], [terminal::Effect::Close { terminal, .. }]
+            if *terminal == live.to_string())
+        );
+        assert!(layouts(&conn).unwrap().is_empty());
+        let kept: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE session_id = ?1",
+                [session.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 1);
+    }
+
+    #[test]
+    fn unbinding_a_terminal_removes_its_pane() {
+        let (_tmp, conn) = db();
+        let (t1, t2) = (
+            terminal(&conn, "/w", "shell"),
+            terminal(&conn, "/w", "shell"),
+        );
+        let (w, p) = placed(&place(
+            &conn,
+            None,
+            Binding::Terminal { terminal: t1 },
+            tab(),
+        ));
+        let split = Placement::Split {
+            window: w,
+            pane: p,
+            axis: chasm_protocol::layout::Axis::TopBottom,
+            side: chasm_protocol::layout::Side::Before,
+        };
+        placed(&place(
+            &conn,
+            Some(1),
+            Binding::Terminal { terminal: t2 },
+            split,
+        ));
+        unbind(&conn, t2).unwrap();
+        let layout = stored(&conn, &worktree("/w")).unwrap().layout.unwrap();
+        assert_eq!(layout.rev, LayoutRev(3));
+        assert_eq!(
+            layout.window(w).unwrap().root,
+            chasm_protocol::layout::Node::leaf(p, Binding::Terminal { terminal: t1 })
+        );
+        // Unshown: nothing changes.
+        unbind(&conn, t2).unwrap();
+        unbind(&conn, t1).unwrap();
+        assert!(layouts(&conn).unwrap().is_empty());
+        assert_eq!(stored(&conn, &worktree("/w")).unwrap().rev, 4);
     }
 
     #[test]
@@ -940,7 +1286,7 @@ mod tests {
             base_rev: None,
         };
         assert_eq!(
-            reason(decide(&conn, &select, None, None).unwrap()),
+            reason(decide(&conn, &select, None, None, None, &mut Vec::new()).unwrap()),
             Rejection::LayoutLimit {}
         );
     }

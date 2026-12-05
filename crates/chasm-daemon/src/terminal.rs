@@ -6,9 +6,9 @@
 //! and recovery handles them as it does every run: it attaches to a live
 //! shim as its `frames=false` controller, or records how the run ended.
 //!
-//! `CreateShell` and `EnsurePopup` reserve a run, as the terminal's
-//! `current_run`, in the transaction that stores the action's receipt
-//! ([`decide`]). The worker that committed it then starts it ([`launch`]),
+//! `CreateShell`, `EnsurePopup` and a layout `Place` of a new shell
+//! reserve a run, as the terminal's `current_run`, in the transaction that
+//! stores the action's receipt ([`decide`], [`create`]). The worker that committed it then starts it ([`launch`]),
 //! and nothing else ever does: a replayed action finds its receipt, and a
 //! reserved run chasmd stopped before starting is one recovery finds with
 //! no directory, or with a directory whose shim never recorded a child,
@@ -19,10 +19,12 @@
 //! A worktree has at most one open popup. `EnsurePopup` names it while its
 //! current run hasn't ended, and starts its next run once it has; actions
 //! are decided one at a time, so concurrent ones get the same terminal.
-//! `CloseTerminal` closes a terminal for good and hangs up its current run
-//! through chasmd's controller connection, killing it if it is still
-//! running after [`CLOSE_GRACE`]. A run not attached yet is hung up once it
-//! is ([`attached`]).
+//! `CloseTerminal`, and closing the pane or tab that shows a terminal,
+//! close it for good ([`mark_closed`]) and hang up its current run through
+//! chasmd's controller connection, killing it if it is still running after
+//! [`CLOSE_GRACE`]. A run not attached yet is hung up once it is
+//! ([`attached`]). `CloseTerminal` also removes the terminal's pane; a
+//! shell that exits by itself keeps it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -130,7 +132,7 @@ pub(crate) fn decide(
     tx: &Connection,
     action: &Action,
     target: Option<&Target>,
-    effect: &mut Option<Effect>,
+    effects: &mut Vec<Effect>,
 ) -> rusqlite::Result<ActResult> {
     let now = now_ms();
     let worktree = |w: &WorktreeRef| match target {
@@ -142,7 +144,9 @@ pub(crate) fn decide(
             let Some((project, path)) = worktree(w) else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
-            insert(tx, &project, &path, "shell", now, effect)
+            let (terminal, _, effect) = create(tx, &project, &path, "shell", &path, now)?;
+            effects.push(effect);
+            created(&terminal.to_string())
         }
         Action::EnsurePopup { worktree: w } => {
             let Some((project, path)) = worktree(w) else {
@@ -158,7 +162,9 @@ pub(crate) fn decide(
                 )
                 .optional()?;
             let Some((terminal, run)) = open else {
-                return insert(tx, &project, &path, "popup", now, effect);
+                let (terminal, _, effect) = create(tx, &project, &path, "popup", &path, now)?;
+                effects.push(effect);
+                return created(&terminal.to_string());
             };
             if seal::ended(tx, &terminal, &run)?.is_none() {
                 return created(&terminal);
@@ -180,7 +186,7 @@ pub(crate) fn decide(
                 params![terminal, next.to_string()],
             )?;
             reserve(tx, &terminal, next, &path)?;
-            *effect = Some(Effect::Launch {
+            effects.push(Effect::Launch {
                 terminal: terminal.clone(),
                 run: next,
                 cwd: path.into(),
@@ -188,26 +194,10 @@ pub(crate) fn decide(
             created(&terminal)
         }
         Action::CloseTerminal { terminal } => {
-            let terminal = terminal.to_string();
-            let row: Option<(String, Option<i64>)> = tx
-                .query_row(
-                    "SELECT current_run, closed_at FROM terminals WHERE terminal_id = ?1",
-                    [&terminal],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((run, closed)) = row else {
+            if !mark_closed(tx, *terminal, now, effects)? {
                 return Ok(rejected(Rejection::NotFound {}));
-            };
-            if closed.is_none() {
-                tx.execute(
-                    "UPDATE terminals SET closed_at = ?2 WHERE terminal_id = ?1",
-                    params![terminal, now],
-                )?;
-                if seal::ended(tx, &terminal, &run)?.is_none() {
-                    *effect = Some(Effect::Close { terminal, run });
-                }
             }
+            crate::layout::unbind(tx, *terminal)?;
             Ok(ActResult::Done {
                 created: None,
                 draft_rev: None,
@@ -217,29 +207,63 @@ pub(crate) fn decide(
     }
 }
 
-/// A new terminal with run 1 reserved.
-fn insert(
+/// Closes `terminal` for good, if it is open, and leaves the effect that
+/// ends its current run if that hasn't ended. Returns whether the terminal
+/// exists.
+pub(crate) fn mark_closed(
+    tx: &Connection,
+    terminal: TerminalId,
+    now: i64,
+    effects: &mut Vec<Effect>,
+) -> rusqlite::Result<bool> {
+    let terminal = terminal.to_string();
+    let row: Option<(String, Option<i64>)> = tx
+        .query_row(
+            "SELECT current_run, closed_at FROM terminals WHERE terminal_id = ?1",
+            [&terminal],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((run, closed)) = row else {
+        return Ok(false);
+    };
+    if closed.is_none() {
+        tx.execute(
+            "UPDATE terminals SET closed_at = ?2 WHERE terminal_id = ?1",
+            params![terminal, now],
+        )?;
+        if seal::ended(tx, &terminal, &run)?.is_none() {
+            effects.push(Effect::Close { terminal, run });
+        }
+    }
+    Ok(true)
+}
+
+/// A new terminal of `kind` in `worktree` of `project`, with run 1
+/// reserved to start in `cwd`, and the effect that starts it.
+pub(crate) fn create(
     tx: &Connection,
     project: &str,
     worktree: &str,
     kind: &str,
+    cwd: &str,
     now: i64,
-    effect: &mut Option<Effect>,
-) -> rusqlite::Result<ActResult> {
-    let terminal = TerminalId(ulid::Ulid::generate()).to_string();
+) -> rusqlite::Result<(TerminalId, RunSeq, Effect)> {
+    let terminal = TerminalId(ulid::Ulid::generate());
+    let id = terminal.to_string();
     let run = RunSeq(1);
     tx.execute(
         "INSERT INTO terminals (terminal_id, project_id, worktree, kind, current_run, created_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![terminal, project, worktree, kind, run.to_string(), now],
+        params![id, project, worktree, kind, run.to_string(), now],
     )?;
-    reserve(tx, &terminal, run, worktree)?;
-    *effect = Some(Effect::Launch {
-        terminal: terminal.clone(),
+    reserve(tx, &id, run, cwd)?;
+    let effect = Effect::Launch {
+        terminal: id,
         run,
-        cwd: worktree.into(),
-    });
-    created(&terminal)
+        cwd: cwd.into(),
+    };
+    Ok((terminal, run, effect))
 }
 
 /// Records reserved run `run` of `terminal`, which starts in `cwd`.
@@ -333,7 +357,8 @@ fn status(terminal: &str, run: &str, state: RunState) -> RunStatus {
 }
 
 /// Starts reserved run `run` of `terminal` in `cwd`; a start that fails
-/// before its shim is spawned is recorded as failed.
+/// before its shim is spawned, for want of a shell or of `cwd`, is recorded
+/// as failed.
 fn launch(shared: &Arc<Shared>, terminal: &str, run: RunSeq, cwd: &Path) {
     let run = run.to_string();
     shared.set_run(status(terminal, &run, RunState::Starting));
@@ -345,7 +370,7 @@ fn launch(shared: &Arc<Shared>, terminal: &str, run: RunSeq, cwd: &Path) {
 fn start(shared: &Arc<Shared>, terminal: &str, run: &str, cwd: &Path) -> Result<(), String> {
     let shell = shell()?;
     if !cwd.is_dir() {
-        return Err(format!("the worktree {} is not a directory", cwd.display()));
+        return Err(format!("{} is not a directory", cwd.display()));
     }
     let shim = launch::shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;

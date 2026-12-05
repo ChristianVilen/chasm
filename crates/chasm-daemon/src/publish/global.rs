@@ -10,7 +10,8 @@
 //!
 //! Terminal rows come from the `terminals` table, whose open terminals
 //! they are: reread on [`GlobalMsg::Terminal`], which an action that
-//! creates, advances or closes one sends before its `Ack`. Their
+//! creates, advances or closes one sends before its `Ack`, or, for an
+//! action that closes panes, dropped on [`GlobalMsg::ClosedTerminals`]. Their
 //! lifecycle follows the states recovery and the launch path give their
 //! current run, and their display metadata the `Meta` chasmd's controller
 //! connection reports, both keyed by terminal and run, so what an earlier
@@ -117,6 +118,9 @@ pub enum GlobalMsg {
     /// A terminal was created, given a new run or closed: its row is read
     /// again from the `terminals` table.
     Terminal(TerminalId),
+    /// Terminals may have been closed: rows of terminals no longer open
+    /// are dropped.
+    ClosedTerminals,
     /// A run's state changed. Only a terminal's current run matters.
     RunState {
         session: String,
@@ -622,6 +626,7 @@ impl Actor {
                 let _ = ack.done.send(());
             }
             GlobalMsg::Terminal(id) => self.reload_terminal(id),
+            GlobalMsg::ClosedTerminals => self.drop_closed_terminals(),
             GlobalMsg::RunState {
                 session,
                 run,
@@ -657,6 +662,29 @@ impl Actor {
         }
         self.terminals.insert(id, TerminalEntry::new(row));
         self.publish_terminal(id);
+    }
+
+    fn drop_closed_terminals(&mut self) {
+        let open = match open_terminal_ids(&self.setup.db) {
+            Ok(open) => open,
+            Err(e) => return eprintln!("chasmd: cannot list the open terminals: {e}"),
+        };
+        let closed: Vec<TerminalId> = self
+            .terminals
+            .keys()
+            .filter(|id| !open.contains(id))
+            .copied()
+            .collect();
+        let mut ops = Vec::new();
+        for id in closed {
+            self.terminals.remove(&id);
+            if self.index.terminals.remove(&id).is_some() {
+                ops.push(Op::Remove(Key::Terminal { id }));
+            }
+        }
+        if !ops.is_empty() {
+            self.push(ops);
+        }
     }
 
     /// The open terminal `session` is, if `run` is its current run.
@@ -1139,6 +1167,15 @@ fn open_terminals(db: &Connection) -> rusqlite::Result<Vec<TerminalRow>> {
         .flatten()
         .map(|row| with_end(db, row))
         .collect()
+}
+
+fn open_terminal_ids(db: &Connection) -> rusqlite::Result<std::collections::HashSet<TerminalId>> {
+    let mut stmt =
+        db.prepare_cached("SELECT terminal_id FROM terminals WHERE closed_at IS NULL")?;
+    let ids = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(ids.iter().filter_map(|id| id.parse().ok()).collect())
 }
 
 /// Open terminal `id`'s row, as [`open_terminals`] reads it.

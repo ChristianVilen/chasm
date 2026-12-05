@@ -676,7 +676,7 @@ fn skew_ui_lock_and_actions() {
     // A layout action chasmd leaves to a later version is unsupported and
     // leaves no receipt: its ID still takes another action.
     let action_id = chasm_client::new_action_id();
-    let layout = Action::Layout(chasm_protocol::layout::LayoutAction::CloseTab {
+    let layout = Action::Layout(chasm_protocol::layout::LayoutAction::Place {
         target: chasm_protocol::layout::LayoutTarget {
             worktree: chasm_protocol::WorktreeRef {
                 project: chasm_protocol::ProjectId("p".into()),
@@ -684,7 +684,14 @@ fn skew_ui_lock_and_actions() {
             },
             base_rev: None,
         },
-        window: chasm_protocol::WindowId(ulid::Ulid(1)),
+        resource: chasm_protocol::layout::PlaceResource::Command {
+            command: "true".into(),
+            cwd: None,
+        },
+        at: chasm_protocol::layout::Placement::NewTab {
+            name: None,
+            activate: false,
+        },
     });
     let rejected = |reason| {
         Some(ServerMsg::Ack {
