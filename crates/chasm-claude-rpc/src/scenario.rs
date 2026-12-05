@@ -55,7 +55,9 @@ pub fn fake_claude() -> &'static Path {
 
 /// Path of an up-to-date binary `bin` of workspace package `package`
 /// (a directory under `crates/`), for tests in other packages. `env`, if
-/// set, names a prebuilt binary to use instead.
+/// set, names a prebuilt binary to use instead: under nextest,
+/// `scripts/build-test-fixture` sets it once per run. It is exported to
+/// every test there, so it must not be a variable the product reads.
 ///
 /// Cargo only exposes a binary's path to its own package's tests, so this
 /// runs `cargo build` for it (a quick no-op once built) into

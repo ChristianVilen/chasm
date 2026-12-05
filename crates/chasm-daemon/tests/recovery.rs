@@ -584,14 +584,14 @@ fn second_chasmd_on_a_channel_refuses_and_another_channel_starts() {
 fn kill_9_restart_reattaches_without_duplicate_writes() {
     let env = Env::new();
     let run = env.run("r1");
-    // The child reads nothing for a while, so the first write stays
+    // The child reads nothing until released, so the first write stays
     // accepted, blocked on a full pipe, across chasmd's death.
     let one = user_line(&"x".repeat(1 << 20));
     let shim = env.shim(
         "s1",
         &run,
         &format!(
-            "### sleep 4000\n>>> {one}>>> {}### no-input 500\n\
+            "### await $FAKE_CLAUDE_DIR/release\n>>> {one}>>> {}### no-input 500\n\
              ### write $FAKE_CLAUDE_DIR/done \"\"\n### hang\n",
             user_line("two")
         ),
@@ -625,6 +625,8 @@ fn kill_9_restart_reattaches_without_duplicate_writes() {
             child_pid: child.pid
         }
     );
+    assert_eq!(env.outbox_status("one"), outbox::Status::Pending);
+    fs::write(shim.fake.path().join("release"), "").unwrap();
     wait_until("both writes", || {
         env.outbox_status("one") == outbox::Status::Written
             && env.outbox_status("two") == outbox::Status::Written

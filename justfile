@@ -10,6 +10,17 @@ check:
     @checkle run no-gpui
     @checkle run all
 
+# Lint and test only the given packages, reusing `just check`'s builds
+check-pkg +packages:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    packages=()
+    for package in "$@"; do packages+=(-p "$package"); done
+    cargo clippy -j 2 --target-dir target/clippy --all-targets --locked \
+      "${packages[@]}" -- -D warnings -D clippy::all
+    cargo nextest run --build-jobs 2 --target-dir target/test --all-targets \
+      --locked --no-fail-fast --status-level fail "${packages[@]}"
+
 # Run cheap read-only checks in parallel
 check-fast-readonly:
     @checkle run fast-readonly
@@ -40,6 +51,8 @@ shellcheck:
 install-hooks:
     scripts/install-git-hook-shims
 
+# cargo-machete 0.10 and later run cargo metadata once per workspace, not
+# once per crate.
 # Install local tools used by quality gates
 install-quality-tools:
     cargo install checkle cargo-machete cargo-nextest

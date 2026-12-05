@@ -32,7 +32,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn shim_bin() -> &'static Path {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_SHIM_BIN"))
+    PATH.get_or_init(|| scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN"))
 }
 
 pub fn uid() -> u32 {

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# build-test-fixture <package> <binary> <variable>
+#
+# Nextest setup script (.config/nextest.toml): builds a workspace binary
+# that tests in other packages spawn, once per test run, and hands its path
+# to the tests as <variable> through $NEXTEST_ENV. Without it each test
+# process runs its own `cargo build` for it
+# (chasm_claude_rpc::scenario::cargo_bin), and those builds serialize on
+# target/fixtures' lock. The build matches cargo_bin's: the package alone,
+# so features unify as in that package.
+#
+# With CHASM_TEST_BIN_DIR set, the binary is taken from that directory
+# instead. `just check` sets it to its own test build's output, which holds
+# every default member's binaries, built in that run with the workspace's
+# unified features; tests of a package already run that package's binaries
+# from there.
+set -euo pipefail
+
+package=$1 bin=$2 var=$3
+: "${NEXTEST_ENV:?run by cargo nextest as a setup script}"
+
+# A path the caller chose wins, as in cargo_bin.
+if [[ -n "${!var:-}" ]]; then
+  exit 0
+fi
+
+if [[ -n "${CHASM_TEST_BIN_DIR:-}" ]]; then
+  exe="$(cd "$CHASM_TEST_BIN_DIR" && pwd -P)/$bin"
+  if [[ ! -x "$exe" ]]; then
+    echo "error: $exe is missing; CHASM_TEST_BIN_DIR must hold this run's build" >&2
+    exit 1
+  fi
+  echo "$var=$exe" >>"$NEXTEST_ENV"
+  exit 0
+fi
+
+dir=target/fixtures
+exe="$(cargo build -j 2 --locked --message-format=json-render-diagnostics \
+  --bin "$bin" --manifest-path "crates/$package/Cargo.toml" --target-dir "$dir" |
+  jq -r --arg bin "$bin" \
+    'select(.reason == "compiler-artifact" and .target.name == $bin) | .executable')"
+
+# A copy named by content: a later build re-links $exe, removing it first,
+# while tests of this run may still be starting it. Hashing the copy names
+# the bytes copied even if that happens meanwhile.
+mkdir -p "$dir/bin"
+tmp="$(mktemp "$dir/bin/$bin.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+cp "$exe" "$tmp"
+chmod 755 "$tmp"
+stable="$PWD/$dir/bin/$bin-$(cksum <"$tmp" | tr ' ' -)"
+# An existing copy is kept: macOS checks each new executable on first run.
+[[ -e "$stable" ]] || mv "$tmp" "$stable"
+echo "$var=$stable" >>"$NEXTEST_ENV"

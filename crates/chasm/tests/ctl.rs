@@ -77,7 +77,7 @@ fn status_and_stop_without_chasmd() {
 #[test]
 fn start_status_and_stop_a_live_chasmd() {
     use std::os::unix::fs::PermissionsExt;
-    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASMD_BIN");
+    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let channel = format!("test-ctl-live-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
     // chasmd by way of a script that records the environment it got.
@@ -132,7 +132,7 @@ fn start_status_and_stop_a_live_chasmd() {
 
 #[test]
 fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
-    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASMD_BIN");
+    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let channel = format!("test-ctl-held-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
     let data_dir = home

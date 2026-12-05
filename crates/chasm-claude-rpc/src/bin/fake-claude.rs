@@ -18,6 +18,8 @@
 //! - `### args <arg>...`: require these arguments, in a row, on the command
 //!   line.
 //! - `### sleep <ms>`, `### stderr <text>`, `### exit <code>`.
+//! - `### await <path>`: wait until the file exists, so a test decides
+//!   when the script goes on.
 //! - `### eof`: wait for stdin to close, then exit 0. `eof-<n>` is created
 //!   first.
 //! - `### hang`: sleep until killed. `### ignore-term`: ignore SIGTERM.
@@ -100,6 +102,12 @@ fn main() {
             let (name, arg) = directive.split_once(' ').unwrap_or((directive, ""));
             match name {
                 "sleep" => std::thread::sleep(Duration::from_millis(arg.parse().unwrap())),
+                "await" => {
+                    let path = resolve(&dir, arg);
+                    while !path.exists() {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 "stderr" => eprintln!("{arg}"),
                 "exit" => std::process::exit(arg.parse().unwrap()),
                 "eof" => {

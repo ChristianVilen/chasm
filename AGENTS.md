@@ -4,17 +4,19 @@ CPU is shared between parallel agents and gpui builds are slow. Unless
 explicitly asked:
 
 - Never run workspace-wide (`--workspace`) cargo commands, release builds, or
-  anything that builds `chasm-app` (`just check-app`, `just dev-app`,
-  `cargo build -p chasm-app`) unless the change touches `crates/chasm-app`.
-- `just check` is the phase gate. It covers the default members only and
+  anything that builds gpui (`just check-app`, `just dev-app`,
+  `cargo build -p chasm-app`) unless the change touches a GPUI crate
+  (`chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-ui`).
+- `just check` is the phase gate: run it before committing and after a
+  rebase or merge that changed code. It covers the default members only and
   never builds gpui; it also fails if a default member gains a gpui
   dependency or a non-GPUI crate is missing from `default-members`
   (`scripts/check-no-gpui`). Keep GPUI code in crates outside
   `default-members` and list them in that script.
-- While iterating, run only tests covering the changed code, scoped to a
-  package and target with `-j 2`: `cargo test -j 2 -p chasm-core --lib`, or
-  `--test <name>` for an integration test. A bare name filter still builds
-  every test target.
+- While iterating, use `just check-pkg <package>...` (clippy and all tests of
+  those packages), or narrower, one test target:
+  `cargo nextest run --build-jobs 2 --target-dir target/test -p chasm-core --lib`
+  (or `--test <name>`). A bare name filter still builds every test target.
 - Clippy and tests use their own target directories (`target/clippy`,
   `target/test`); pass the same `--target-dir` when running them by hand so
   they reuse `just check`'s builds.
