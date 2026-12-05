@@ -29,6 +29,15 @@ use crate::frames::LinkIds;
 
 /// Most bytes of title kept; a longer one is cut.
 pub const MAX_TITLE: usize = 4096;
+/// Most bytes of clipboard text an OSC 52 write may set; a longer write
+/// is dropped whole, as a cut one would paste something else.
+pub const MAX_CLIPBOARD: usize = 1 << 20;
+/// Most bytes kept of a notification's title, and of its body; longer
+/// ones are cut.
+pub const MAX_NOTIFY: usize = 4096;
+/// Longest OSC 7 directory, in bytes once decoded; a longer one is
+/// dropped, as a cut path names another directory.
+pub const MAX_CWD: usize = 4096;
 /// Scrollback lines kept for the primary screen.
 pub const HISTORY: usize = 10_000;
 /// Output is fed to the terminal in slices this long, so history can't
@@ -393,7 +402,7 @@ impl Core {
                     out.push(Output::Effect(Effect::Bell));
                     out.push(Output::Meta(Meta::Bell { seq: self.bell_seq }));
                 }
-                TermEvent::ClipboardStore(_, text) => {
+                TermEvent::ClipboardStore(_, text) if text.len() <= MAX_CLIPBOARD => {
                     out.push(Output::Effect(Effect::Clipboard(text)));
                 }
                 TermEvent::Title(title) => self.set_title(title, out),
@@ -403,8 +412,8 @@ impl Core {
         }
     }
 
-    fn set_title(&mut self, mut title: String, out: &mut Vec<Output>) {
-        title.truncate(title.floor_char_boundary(MAX_TITLE));
+    fn set_title(&mut self, title: String, out: &mut Vec<Output>) {
+        let title = cut(title, MAX_TITLE);
         if title != self.title {
             self.title.clone_from(&title);
             out.push(Output::Meta(Meta::Title(title)));
@@ -502,11 +511,8 @@ struct SideScan {
 
 impl Perform for SideScan {
     fn osc_dispatch(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        let text = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
-        let rest = |from: usize| -> String {
-            let parts: Vec<String> = params.iter().skip(from).map(|p| text(p)).collect();
-            parts.join(";")
-        };
+        let text = |p: &[u8]| cut(String::from_utf8_lossy(p).into_owned(), MAX_NOTIFY);
+        let rest = |from: usize| text(&params[from.min(params.len())..].join(&b';'));
         match params {
             [b"7", url @ ..] => {
                 if let Some(path) = file_url_path(&url.join(&b';')) {
@@ -580,9 +586,12 @@ fn file_url_path(url: &[u8]) -> Option<String> {
         return None;
     }
     let bytes = &rest[slash..];
-    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut decoded = Vec::with_capacity(bytes.len().min(MAX_CWD));
     let mut i = 0;
     while i < bytes.len() {
+        if decoded.len() == MAX_CWD {
+            return None;
+        }
         let hex = |b: u8| (b as char).to_digit(16);
         if bytes[i] == b'%'
             && let (Some(h), Some(l)) = (
@@ -601,6 +610,12 @@ fn file_url_path(url: &[u8]) -> Option<String> {
         return None;
     }
     String::from_utf8(decoded).ok()
+}
+
+/// `text` cut to at most `max` bytes, on a character boundary.
+fn cut(mut text: String, max: usize) -> String {
+    text.truncate(text.floor_char_boundary(max));
+    text
 }
 
 /// Whether a `file://` URL's `host` is this host: empty, `localhost`, or
@@ -750,6 +765,63 @@ mod tests {
                     body: "B;C".into()
                 }),
                 Output::Meta(Meta::CommandFinished { status: Some(2) }),
+            ]
+        );
+    }
+
+    /// Payloads too large for one wire event are dropped or cut, and what
+    /// follows them still arrives.
+    #[test]
+    fn long_osc_payloads_are_bounded() {
+        let mut core = Core::new(20, 5);
+        let clipboard = |out: &[Output]| -> Vec<usize> {
+            (out.iter())
+                .filter_map(|o| match o {
+                    Output::Effect(Effect::Clipboard(t)) => Some(t.len()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // `len` bytes of text: "YWFh" is "aaa", "YQ==" "a", "YWE=" "aa".
+        let osc52 = |len: usize| {
+            let tail = ["", "YQ==", "YWE="][len % 3];
+            format!("\x1b]52;c;{}{tail}\x07", "YWFh".repeat(len / 3))
+        };
+        let out = feed(&mut core, osc52(MAX_CLIPBOARD).as_bytes());
+        assert_eq!(clipboard(&out), [MAX_CLIPBOARD]);
+        let over = format!("{}\x1b]52;c;aGk=\x07", osc52(MAX_CLIPBOARD + 1));
+        assert_eq!(clipboard(&feed(&mut core, over.as_bytes())), [2]);
+
+        // A directory is measured decoded: `%41` is one byte.
+        let dir = |len: usize| format!("/{}", "A".repeat(len - 1));
+        let osc7 = |len: usize| format!("\x1b]7;file://{}\x07", dir(len).replace('A', "%41"));
+        let out = feed(&mut core, osc7(MAX_CWD).as_bytes());
+        assert_eq!(out, [Output::Meta(Meta::Cwd(dir(MAX_CWD)))]);
+        let out = feed(
+            &mut core,
+            format!("{}\x1b]7;file:///b\x07", osc7(MAX_CWD + 1)).as_bytes(),
+        );
+        assert_eq!(out, [Output::Meta(Meta::Cwd("/b".into()))]);
+
+        // The limit falls inside an `é`, and a field separator follows it.
+        let title = format!("{}é", "a".repeat(MAX_NOTIFY - 1));
+        let long = format!("{title};x");
+        let cut = &long[..MAX_NOTIFY - 1];
+        let out = feed(
+            &mut core,
+            format!("\x1b]9;{long}\x07\x1b]777;notify;{title};{long}\x07").as_bytes(),
+        );
+        assert_eq!(
+            out,
+            [
+                Output::Effect(Effect::Notify {
+                    title: String::new(),
+                    body: cut.into()
+                }),
+                Output::Effect(Effect::Notify {
+                    title: cut.into(),
+                    body: cut.into()
+                }),
             ]
         );
     }
