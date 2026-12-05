@@ -917,15 +917,16 @@ impl State {
 
 impl Service for Shim {
     fn features(&self, hello: &Hello) -> Features {
-        if !hello.frames {
-            return Features::EMPTY;
+        // Any connection may type.
+        let mut features = Features::KEY_EVENTS.0 | Features::IME_COMMIT.0;
+        if hello.frames {
+            features |= Features::PALETTE_RESETS.0;
+            // Only a display can own the terminal.
+            if hello.role == Role::Viewer {
+                features |= Features::OWNERSHIP.0;
+            }
         }
-        // Only a display can own the terminal.
-        if hello.role == Role::Viewer {
-            Features(Features::OWNERSHIP.0 | Features::PALETTE_RESETS.0)
-        } else {
-            Features::PALETTE_RESETS
-        }
+        Features(features)
     }
 
     fn intent(&self) -> &Intent {

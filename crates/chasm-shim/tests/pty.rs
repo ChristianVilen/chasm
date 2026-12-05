@@ -24,7 +24,10 @@ const CLIENT_ENV: &str = "CHASM_PTY_TEST_CLIENT";
 const SCRIPT_ENV: &str = "CHASM_PTY_TEST_SCRIPT";
 const FRAMES_SCRIPT_ENV: &str = "CHASM_PTY_TEST_FRAMES_SCRIPT";
 /// What the shim acknowledges to a frame-taking viewer offering everything.
-const VIEWER_FEATURES: Features = Features(Features::OWNERSHIP.0 | Features::PALETTE_RESETS.0);
+const VIEWER_FEATURES: Features = Features::ALL;
+/// What the shim acknowledges to a connection without frames offering
+/// everything.
+const INPUT_FEATURES: Features = Features(Features::KEY_EVENTS.0 | Features::IME_COMMIT.0);
 const KIND: ShimKind = ShimKind::Pty;
 
 /// A PTY shim running in a fresh session directory on its own channel.
@@ -625,20 +628,27 @@ fn shim_negotiates_only_features_it_implements() {
     let LegacyEvent::HelloAck { kind, child_pid } = ack;
     assert_eq!((kind, child_pid), (ShimKind::Pty, session.child().pid));
 
-    // A viewer offering every feature gets none this shim lacks, and input
-    // needing one is refused without reaching the shell. Only a display may
-    // own the terminal.
+    // A viewer offering every feature gets none this shim lacks. Only a
+    // display may own the terminal.
     let mut viewer = session.connect(Role::Viewer, true);
     assert_eq!(viewer.features, VIEWER_FEATURES);
     let headless = session.connect(Role::Viewer, false);
-    assert_eq!(headless.features, Features::EMPTY);
+    assert_eq!(headless.features, INPUT_FEATURES);
     let controller = session.connect(Role::Controller, false);
-    assert_eq!(controller.features, Features::EMPTY);
+    assert_eq!(controller.features, INPUT_FEATURES);
     viewer.until_row("the prompt", |r| r.starts_with("chasm$"));
-    viewer.send(&Request::Input(InputEvent::ImeCommit {
+
+    // Input needing a feature the client didn't negotiate is refused
+    // without reaching the shell.
+    let mut old = hello(&session.channel, Role::Viewer, true);
+    if let Request::Hello { features, .. } = &mut old {
+        *features = Features::EMPTY;
+    }
+    let mut old = Client::connect(&session.socket, &old);
+    old.send(&Request::Input(InputEvent::ImeCommit {
         text: "echo ime".into(),
     }));
-    viewer.send(&Request::Input(InputEvent::Key {
+    old.send(&Request::Input(InputEvent::Key {
         key: Key::Char("x".into()),
         mods: Mods::default(),
         text: Some("x".into()),
@@ -648,21 +658,32 @@ fn shim_negotiates_only_features_it_implements() {
     }));
     for _ in 0..2 {
         let refusal = loop {
-            match viewer.next().expect("Refused") {
+            match old.next().expect("Refused") {
                 Event::Refused { reason, .. } => break reason,
                 _ => continue,
             }
         };
         assert_eq!(refusal, Refusal::Unsupported);
     }
-    viewer.type_line("echo after-$((1+1))");
-    viewer.until_row("the echo", |r| r == "after-2");
+    // A negotiated IME commit is typed once; a release at a shell prompt
+    // types nothing.
+    viewer.send(&Request::Input(InputEvent::ImeCommit {
+        text: "echo ime-".into(),
+    }));
+    viewer.send(&Request::Input(InputEvent::Key {
+        key: Key::Char("x".into()),
+        mods: Mods::default(),
+        text: None,
+        kind: KeyKind::Release,
+        shifted_key: None,
+        base_layout_key: None,
+    }));
+    viewer.type_line("$((1+1))");
+    viewer.until_row("the echo", |r| r == "ime-2");
     let typed = viewer.screen.as_ref().unwrap().text();
     assert!(
-        typed
-            .iter()
-            .all(|r| !r.contains("xecho") && !r.contains("ime")),
-        "refused input reached the shell: {typed:#?}"
+        typed.iter().any(|r| r == "chasm$ echo ime-$((1+1))"),
+        "the shell read something else: {typed:#?}"
     );
 }
 
@@ -1086,4 +1107,156 @@ fn frames_script() {
         out.write_all(step).unwrap();
         out.flush().unwrap();
     }
+}
+
+const KEYS_SCRIPT_ENV: &str = "CHASM_PTY_TEST_KEYS_SCRIPT";
+
+/// A program pushes and pops kitty keyboard flags and records the bytes
+/// the same keys produce under each.
+#[test]
+fn keys_encode_against_the_current_kitty_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_str().unwrap().to_owned();
+    let env = BTreeMap::from([(KEYS_SCRIPT_ENV.to_owned(), dir)]);
+    let mut session = Session::start(script("keys_script"), env, (80, 24));
+    let mut viewer = session.connect(Role::Viewer, true);
+    assert!(viewer.features.contains(INPUT_FEATURES));
+
+    let key = |key: Key, mods: u8, text: Option<&str>, kind, alternates: (_, _)| {
+        Request::Input(InputEvent::Key {
+            key,
+            mods: Mods(mods),
+            text: text.map(Into::into),
+            kind,
+            shifted_key: alternates.0,
+            base_layout_key: alternates.1,
+        })
+    };
+    use KeyKind::*;
+    let none = (None, None);
+    let a = || Key::Char("a".into());
+    let cyr = || Key::Char("с".into());
+    let sequence = [
+        key(a(), 0, Some("a"), Press, none),
+        key(a(), 0, Some("a"), Repeat, none),
+        key(a(), 0, None, Release, none),
+        key(a(), Mods::SHIFT, Some("A"), Press, (Some('A'), None)),
+        key(a(), Mods::SHIFT, None, Release, (Some('A'), None)),
+        key(cyr(), Mods::CTRL, None, Press, (Some('С'), Some('c'))),
+        key(cyr(), Mods::CTRL, None, Repeat, (Some('С'), Some('c'))),
+        key(cyr(), Mods::CTRL, None, Release, (Some('С'), Some('c'))),
+        key(Key::Enter, 0, None, Press, none),
+        key(Key::Enter, 0, None, Release, none),
+        key(Key::Enter, Mods::SHIFT, None, Press, none),
+        key(Key::Enter, Mods::SHIFT, None, Release, none),
+        key(Key::Up, 0, None, Press, none),
+        key(Key::Up, 0, None, Repeat, none),
+        key(Key::Up, 0, None, Release, none),
+        key(Key::Escape, 0, None, Press, none),
+        key(Key::Escape, 0, None, Release, none),
+        Request::Input(InputEvent::ImeCommit {
+            text: "日本\n".into(),
+        }),
+        Request::Input(InputEvent::Paste("p".into())),
+        // Ends the phase's recording.
+        Request::Input(InputEvent::ImeCommit { text: "|".into() }),
+    ];
+    let legacy = "aaA\x03\x03\r\r\x1b[A\x1b[A\x1b日本\np";
+    let events = concat!(
+        "aa\x1b[97;1:3u",
+        "A\x1b[97;2:3u",
+        "\x03\x1b[1089;5:2u\x1b[1089;5:3u",
+        "\r",
+        "\r\x1b[13;2:3u",
+        "\x1b[A\x1b[1;1:2A\x1b[1;1:3A",
+        "\x1b\x1b[27;1:3u",
+        "日本\np",
+    );
+    let disambiguate = concat!(
+        "aa\x1b[97;1:3u",
+        "A\x1b[97;2:3u",
+        "\x1b[1089;5u\x1b[1089;5:2u\x1b[1089;5:3u",
+        "\r",
+        "\x1b[13;2u\x1b[13;2:3u",
+        "\x1b[A\x1b[1;1:2A\x1b[1;1:3A",
+        "\x1b[27u\x1b[27;1:3u",
+        "日本\np",
+    );
+    let all = concat!(
+        "\x1b[97;1;97u\x1b[97;1:2;97u\x1b[97;1:3u",
+        "\x1b[97:65;2;65u\x1b[97:65;2:3u",
+        "\x1b[1089::99;5u\x1b[1089::99;5:2u\x1b[1089::99;5:3u",
+        "\x1b[13u\x1b[13;1:3u",
+        "\x1b[13;2u\x1b[13;2:3u",
+        "\x1b[A\x1b[1;1:2A\x1b[1;1:3A",
+        "\x1b[27u\x1b[27;1:3u",
+        "日本\n\x1b[200~p\x1b[201~",
+    );
+    // The flags the program reports after each push or pop, and what the
+    // sequence produces under them.
+    let phases = [
+        (0, legacy),
+        (3, disambiguate),
+        (31, all),
+        (3, disambiguate),
+        (2, events),
+        (0, legacy),
+    ];
+    for (n, (flags, _)) in phases.iter().enumerate() {
+        let ready = format!("PHASE {n} FLAGS {flags}");
+        viewer.until_row(&ready, |r| r == ready);
+        for request in &sequence {
+            viewer.send(request);
+        }
+    }
+    viewer.until_row("the end", |r| r == "DONE");
+    session.wait_exit();
+    for (n, (_, want)) in phases.iter().enumerate() {
+        let got = fs::read(tmp.path().join(format!("phase{n}"))).unwrap();
+        assert_eq!(String::from_utf8_lossy(&got), *want, "phase {n}");
+    }
+}
+
+/// Run on the shim's PTY by the test above: sets kitty keyboard flags for
+/// each phase, reports them, and saves its input up to `|` in the
+/// directory named by the environment.
+#[test]
+#[ignore = "a terminal program for another test"]
+fn keys_script() {
+    let Ok(dir) = std::env::var(KEYS_SCRIPT_ENV) else {
+        return;
+    };
+    raw_mode();
+    let mut out = std::io::stdout().lock();
+    let mut input = std::io::stdin().lock();
+    let mut read_until = |end: u8| {
+        let mut read = Vec::new();
+        let mut byte = [0; 1];
+        while read.last() != Some(&end) {
+            input.read_exact(&mut byte).unwrap();
+            read.push(byte[0]);
+        }
+        read.pop();
+        read
+    };
+    let setups = [
+        "",
+        "\x1b[>3u",
+        "\x1b[>31u\x1b[?2004h",
+        "\x1b[<u\x1b[?2004l",
+        "\x1b[>2u",
+        "\x1b[<2u",
+    ];
+    for (n, setup) in setups.iter().enumerate() {
+        write!(out, "{setup}\x1b[?u").unwrap();
+        out.flush().unwrap();
+        let reply = read_until(b'u');
+        let flags = String::from_utf8(reply).unwrap();
+        let flags = flags.trim_start_matches("\x1b[?");
+        write!(out, "\x1b[2J\x1b[HPHASE {n} FLAGS {flags}\r\n").unwrap();
+        out.flush().unwrap();
+        fs::write(Path::new(&dir).join(format!("phase{n}")), read_until(b'|')).unwrap();
+    }
+    out.write_all(b"DONE\r\n").unwrap();
+    out.flush().unwrap();
 }

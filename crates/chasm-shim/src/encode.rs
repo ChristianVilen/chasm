@@ -2,23 +2,41 @@
 //! expects, according to the modes it has set: cursor key mode, bracketed
 //! paste, focus and mouse reporting, and kitty keyboard flags.
 //!
-//! Keys are always presses: the shim doesn't acknowledge
-//! `Features::KEY_EVENTS`, so clients send no release or repeat, and
-//! kitty's event-type and alternate-key flags add nothing.
+//! The kitty flags are the ones in effect when the event arrives, so a
+//! program pushing or popping them changes how the next key reads. Repeats
+//! read as presses, and releases send nothing, unless the program asked
+//! for event types.
+
+use std::fmt::Write as _;
 
 use alacritty_terminal::term::TermMode;
-use chasm_shim_protocol::{Button, InputEvent, Key, Mods, MouseKind};
+use chasm_shim_protocol::{Button, InputEvent, Key, KeyKind, Mods, MouseKind};
 
 const CSI: &str = "\x1b[";
 
 /// The bytes for `event`, empty when the program asked for none of it.
-/// `Theme` is not input and encodes to nothing, nor does `ImeCommit`, which
-/// the shim refuses unless it acknowledged `Features::IME_COMMIT`.
+/// `Theme` is not input and encodes to nothing. Committed IME text is typed
+/// as is, never bracketed like a paste.
 pub fn encode(event: &InputEvent, mode: TermMode) -> Vec<u8> {
     match event {
         InputEvent::Key {
-            key, mods, text, ..
-        } => key_bytes(key, *mods, text.as_deref(), mode),
+            key,
+            mods,
+            text,
+            kind,
+            shifted_key,
+            base_layout_key,
+        } => key_bytes(
+            &KeyEvent {
+                key,
+                mods: *mods,
+                text: text.as_deref(),
+                kind: *kind,
+                shifted: *shifted_key,
+                base: *base_layout_key,
+            },
+            mode,
+        ),
         InputEvent::Mouse {
             col,
             row,
@@ -27,13 +45,21 @@ pub fn encode(event: &InputEvent, mode: TermMode) -> Vec<u8> {
             mods,
         } => mouse(*col, *row, *button, *kind, *mods, mode),
         InputEvent::Paste(text) => paste(text, mode),
+        InputEvent::ImeCommit { text } => text.as_bytes().to_vec(),
         InputEvent::Focus(focused) if mode.contains(TermMode::FOCUS_IN_OUT) => {
             if *focused { b"\x1b[I" } else { b"\x1b[O" }.to_vec()
         }
-        InputEvent::Focus(_) | InputEvent::Theme { .. } | InputEvent::ImeCommit { .. } => {
-            Vec::new()
-        }
+        InputEvent::Focus(_) | InputEvent::Theme { .. } => Vec::new(),
     }
+}
+
+struct KeyEvent<'a> {
+    key: &'a Key,
+    mods: Mods,
+    text: Option<&'a str>,
+    kind: KeyKind,
+    shifted: Option<char>,
+    base: Option<char>,
 }
 
 /// The xterm modifier parameter: 1 plus the modifier bits, which `Mods`
@@ -46,25 +72,48 @@ fn has(mods: Mods, bit: u8) -> bool {
     mods.0 & bit != 0
 }
 
-fn key_bytes(key: &Key, mods: Mods, text: Option<&str>, mode: TermMode) -> Vec<u8> {
-    let kitty =
-        mode.intersects(TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC);
+fn key_bytes(ev: &KeyEvent, mode: TermMode) -> Vec<u8> {
+    let (key, mods) = (ev.key, ev.mods);
+    let disambiguate = mode.contains(TermMode::DISAMBIGUATE_ESC_CODES);
     let report_all = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
+    let events = mode.contains(TermMode::REPORT_EVENT_TYPES);
+    let release = ev.kind == KeyKind::Release;
+    // Kitty's event type, sent only to a program that asked for it.
+    let event = match ev.kind {
+        _ if !events => None,
+        KeyKind::Press => None,
+        KeyKind::Repeat => Some(2),
+        KeyKind::Release => Some(3),
+    };
     let m = param(mods);
+    // Unmodified Enter, Tab and Backspace report releases only when every
+    // key is an escape code, so a shell can still read `reset` and Enter
+    // after a program left the flags set.
+    if release
+        && (!events
+            || (!report_all && m == 1 && matches!(key, Key::Enter | Key::Tab | Key::Backspace)))
+    {
+        return Vec::new();
+    }
+    let kitty = disambiguate || report_all || events;
     let alt = has(mods, Mods::ALT);
     let ctrl = has(mods, Mods::CTRL);
-    // A CSI with an optional modifier parameter: `CSI n ; m final`.
+    // `CSI n ; m[:event] final`, leaving out a default `1 ; 1`.
     let csi = |n: &str, last: char| -> Vec<u8> {
-        match (n, m) {
-            ("1", 1) => format!("{CSI}{last}"),
-            (n, 1) => format!("{CSI}{n}{last}"),
-            (n, m) => format!("{CSI}{n};{m}{last}"),
+        let mut out = CSI.to_owned();
+        match (n, m, event) {
+            ("1", 1, None) => {}
+            (n, 1, None) => out.push_str(n),
+            (n, m, None) => write!(out, "{n};{m}").unwrap(),
+            (n, m, Some(event)) => write!(out, "{n};{m}:{event}").unwrap(),
         }
-        .into_bytes()
+        out.push(last);
+        out.into_bytes()
     };
-    // Cursor keys and F1-F4: SS3 in application mode or unmodified F keys.
+    // Cursor keys and F1-F4: SS3 in application mode or unmodified F keys,
+    // which has no room for an event type.
     let ss3_or_csi = |last: char, ss3: bool| -> Vec<u8> {
-        if m == 1 && ss3 {
+        if m == 1 && event.is_none() && ss3 {
             format!("\x1bO{last}").into_bytes()
         } else {
             csi("1", last)
@@ -80,6 +129,8 @@ fn key_bytes(key: &Key, mods: Mods, text: Option<&str>, mode: TermMode) -> Vec<u
         out
     };
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
+    // Every release reaching the match is reported, so it takes an escape
+    // code even where its press is text.
     match key {
         Key::Up => ss3_or_csi('A', app_cursor),
         Key::Down => ss3_or_csi('B', app_cursor),
@@ -99,9 +150,11 @@ fn key_bytes(key: &Key, mods: Mods, text: Option<&str>, mode: TermMode) -> Vec<u
             Some(code) => csi(&code.to_string(), '~'),
             None => Vec::new(),
         },
-        Key::Escape if kitty => csi("27", 'u'),
+        Key::Escape if disambiguate || report_all || release => csi("27", 'u'),
         Key::Escape => legacy(b"\x1b"),
-        Key::Enter | Key::Tab | Key::Backspace if report_all || (kitty && m != 1) => {
+        Key::Enter | Key::Tab | Key::Backspace
+            if report_all || release || (disambiguate && m != 1) =>
+        {
             let code = match key {
                 Key::Enter => "13",
                 Key::Tab => "9",
@@ -118,36 +171,64 @@ fn key_bytes(key: &Key, mods: Mods, text: Option<&str>, mode: TermMode) -> Vec<u
         Key::Char(c) if c.is_empty() => Vec::new(),
         Key::Char(c) => {
             let modified = mods.0 & (Mods::ALT | Mods::CTRL | Mods::SUPER) != 0;
-            if report_all || (kitty && modified) {
-                kitty_char(c, m, text, mode)
+            // A repeat typing text types it again; any other repeat, like
+            // a release, needs an escape code to carry its event type.
+            let typed = ev.kind == KeyKind::Repeat && ev.text.is_some_and(printable);
+            if report_all || (disambiguate && modified) || (event.is_some() && !typed) {
+                kitty_char(c, ev, event, mode)
             } else if ctrl {
-                match control_byte(c) {
+                // A key of another layout controls like its US key.
+                let mut chars = c.chars();
+                let ch = chars.next().filter(|_| chars.next().is_none());
+                match ch
+                    .and_then(control_byte)
+                    .or_else(|| ev.base.and_then(control_byte))
+                {
                     Some(b) => legacy(&[b]),
-                    None => legacy(text.unwrap_or(c).as_bytes()),
+                    None => legacy(ev.text.unwrap_or(c).as_bytes()),
                 }
             } else {
-                legacy(text.unwrap_or(c).as_bytes())
+                legacy(ev.text.unwrap_or(c).as_bytes())
             }
         }
     }
 }
 
-/// `CSI code ; m [; text] u` for a character key.
-fn kitty_char(c: &str, m: u8, text: Option<&str>, mode: TermMode) -> Vec<u8> {
+/// `CSI code[:shifted[:base]] ; m[:event] [; text] u` for character key
+/// `c`. Alternate keys are left out when they equal `code`, and text from a
+/// release.
+fn kitty_char(c: &str, ev: &KeyEvent, event: Option<u8>, mode: TermMode) -> Vec<u8> {
     let code = c
         .chars()
         .next()
         .map_or(0, |ch| u32::from(ch.to_ascii_lowercase()));
     let mut out = format!("{CSI}{code}");
-    let text = text.filter(|t| {
-        mode.contains(TermMode::REPORT_ASSOCIATED_TEXT) && t.chars().all(|ch| !ch.is_control())
+    if mode.contains(TermMode::REPORT_ALTERNATE_KEYS) {
+        let other = |key: Option<char>| key.map(u32::from).filter(|&k| k != code);
+        let shifted = other(ev.shifted.filter(|_| has(ev.mods, Mods::SHIFT)));
+        match (shifted, other(ev.base)) {
+            (Some(shifted), Some(base)) => write!(out, ":{shifted}:{base}").unwrap(),
+            (Some(shifted), None) => write!(out, ":{shifted}").unwrap(),
+            (None, Some(base)) => write!(out, "::{base}").unwrap(),
+            (None, None) => {}
+        }
+    }
+    let text = ev.text.filter(|t| {
+        ev.kind != KeyKind::Release
+            && mode.contains(TermMode::REPORT_ASSOCIATED_TEXT)
+            && !t.is_empty()
+            && t.chars().all(|ch| !ch.is_control())
     });
-    if m != 1 || text.is_some() {
-        out.push_str(&format!(";{m}"));
+    let m = param(ev.mods);
+    if m != 1 || event.is_some() || text.is_some() {
+        write!(out, ";{m}").unwrap();
+    }
+    if let Some(event) = event {
+        write!(out, ":{event}").unwrap();
     }
     if let Some(text) = text {
         let cps: Vec<String> = text.chars().map(|ch| u32::from(ch).to_string()).collect();
-        out.push_str(&format!(";{}", cps.join(":")));
+        write!(out, ";{}", cps.join(":")).unwrap();
     }
     out.push('u');
     out.into_bytes()
@@ -176,12 +257,14 @@ fn f_key_code(n: u8) -> Option<u8> {
     })
 }
 
+/// Whether key text is something to type: not empty and not a control
+/// character, as the text of Ctrl+C would be.
+fn printable(text: &str) -> bool {
+    text.chars().next().is_some_and(|ch| !ch.is_control())
+}
+
 /// The C0 byte Ctrl turns a key into, if any.
-fn control_byte(c: &str) -> Option<u8> {
-    let mut chars = c.chars();
-    let (Some(ch), None) = (chars.next(), chars.next()) else {
-        return None;
-    };
+fn control_byte(ch: char) -> Option<u8> {
     Some(match ch.to_ascii_lowercase() {
         ch @ 'a'..='z' => ch as u8 - b'a' + 1,
         '@' | ' ' | '2' => 0,
@@ -384,6 +467,253 @@ mod tests {
                 want,
                 "{k:?} {mods} {mode:?}"
             );
+        }
+    }
+
+    /// A press, repeat and release of `k`, all with `text`.
+    fn press_repeat_release(
+        k: Key,
+        mods: u8,
+        text: Option<&str>,
+        alternates: (Option<char>, Option<char>),
+        mode: TermMode,
+    ) -> [String; 3] {
+        [KeyKind::Press, KeyKind::Repeat, KeyKind::Release].map(|kind| {
+            let event = InputEvent::Key {
+                key: k.clone(),
+                mods: Mods(mods),
+                text: text.map(Into::into),
+                kind,
+                shifted_key: alternates.0,
+                base_layout_key: alternates.1,
+            };
+            String::from_utf8(encode(&event, mode)).unwrap()
+        })
+    }
+
+    #[test]
+    fn event_types_and_alternate_keys() {
+        const EVENTS: TermMode = TermMode::REPORT_EVENT_TYPES;
+        const ALT_KEYS: TermMode = TermMode::REPORT_ALTERNATE_KEYS;
+        let d_events = DISAMBIGUATE.union(EVENTS);
+        let all_events = ALL.union(EVENTS);
+        let none = (None, None);
+        let cases = [
+            // Without event types, repeats are presses and releases nothing.
+            (ch("a"), 0, Some("a"), none, NONE, ["a", "a", ""]),
+            (Key::Up, 0, None, none, ALL, ["\x1b[A", "\x1b[A", ""]),
+            (
+                ch("a"),
+                0,
+                Some("a"),
+                none,
+                ALL,
+                ["\x1b[97u", "\x1b[97u", ""],
+            ),
+            // Text keys type their text; their releases are escape codes.
+            (
+                ch("a"),
+                0,
+                Some("a"),
+                none,
+                EVENTS,
+                ["a", "a", "\x1b[97;1:3u"],
+            ),
+            (
+                ch("a"),
+                Mods::SHIFT,
+                Some("A"),
+                ('A'.into(), None),
+                d_events,
+                ["A", "A", "\x1b[97;2:3u"],
+            ),
+            (
+                Key::Escape,
+                0,
+                None,
+                none,
+                EVENTS,
+                ["\x1b", "\x1b", "\x1b[27;1:3u"],
+            ),
+            (
+                Key::Escape,
+                0,
+                None,
+                none,
+                d_events,
+                ["\x1b[27u", "\x1b[27;1:2u", "\x1b[27;1:3u"],
+            ),
+            (
+                ch("c"),
+                Mods::CTRL,
+                None,
+                none,
+                d_events,
+                ["\x1b[99;5u", "\x1b[99;5:2u", "\x1b[99;5:3u"],
+            ),
+            // Functional keys leave out `1;1` and SS3 only on a press.
+            (
+                Key::Up,
+                0,
+                None,
+                none,
+                EVENTS | TermMode::APP_CURSOR,
+                ["\x1bOA", "\x1b[1;1:2A", "\x1b[1;1:3A"],
+            ),
+            (
+                Key::Delete,
+                Mods::SHIFT,
+                None,
+                none,
+                EVENTS,
+                ["\x1b[3;2~", "\x1b[3;2:2~", "\x1b[3;2:3~"],
+            ),
+            (
+                Key::F(1),
+                0,
+                None,
+                none,
+                EVENTS,
+                ["\x1bOP", "\x1b[1;1:2P", "\x1b[1;1:3P"],
+            ),
+            (
+                Key::F(3),
+                0,
+                None,
+                none,
+                EVENTS,
+                ["\x1b[13~", "\x1b[13;1:2~", "\x1b[13;1:3~"],
+            ),
+            (
+                Key::F(13),
+                0,
+                None,
+                none,
+                EVENTS,
+                ["\x1b[57376u", "\x1b[57376;1:2u", "\x1b[57376;1:3u"],
+            ),
+            // Repeats typing nothing carry their event type.
+            (
+                ch("c"),
+                Mods::CTRL,
+                None,
+                none,
+                EVENTS,
+                ["\x03", "\x1b[99;5:2u", "\x1b[99;5:3u"],
+            ),
+            (
+                ch("a"),
+                0,
+                None,
+                none,
+                EVENTS,
+                ["a", "\x1b[97;1:2u", "\x1b[97;1:3u"],
+            ),
+            // Unmodified Enter, Tab and Backspace release only when all keys
+            // are codes.
+            (Key::Enter, 0, None, none, d_events, ["\r", "\r", ""]),
+            (
+                Key::Enter,
+                Mods::SHIFT,
+                None,
+                none,
+                d_events,
+                ["\x1b[13;2u", "\x1b[13;2:2u", "\x1b[13;2:3u"],
+            ),
+            (Key::Tab, 0, None, none, EVENTS, ["\t", "\t", ""]),
+            (
+                Key::Backspace,
+                0,
+                None,
+                none,
+                all_events,
+                ["\x1b[127u", "\x1b[127;1:2u", "\x1b[127;1:3u"],
+            ),
+            // Releases carry no text.
+            (
+                ch("a"),
+                0,
+                Some("a"),
+                none,
+                all_events | TermMode::REPORT_ASSOCIATED_TEXT,
+                ["\x1b[97;1;97u", "\x1b[97;1:2;97u", "\x1b[97;1:3u"],
+            ),
+            // Alternate keys: shifted only with Shift, base alone after `::`,
+            // neither when equal to the key, nor on text or functional keys.
+            (
+                ch("a"),
+                Mods::SHIFT,
+                Some("A"),
+                ('A'.into(), 'q'.into()),
+                all_events | ALT_KEYS,
+                [
+                    "\x1b[97:65:113;2u",
+                    "\x1b[97:65:113;2:2u",
+                    "\x1b[97:65:113;2:3u",
+                ],
+            ),
+            (
+                ch("a"),
+                0,
+                Some("a"),
+                ('A'.into(), 'a'.into()),
+                ALL | ALT_KEYS,
+                ["\x1b[97u", "\x1b[97u", ""],
+            ),
+            (
+                ch("с"),
+                Mods::CTRL,
+                None,
+                ('С'.into(), 'c'.into()),
+                d_events | ALT_KEYS,
+                [
+                    "\x1b[1089::99;5u",
+                    "\x1b[1089::99;5:2u",
+                    "\x1b[1089::99;5:3u",
+                ],
+            ),
+            (
+                ch("a"),
+                Mods::SHIFT,
+                Some("A"),
+                ('A'.into(), None),
+                DISAMBIGUATE | ALT_KEYS,
+                ["A", "A", ""],
+            ),
+            (
+                Key::F(13),
+                0,
+                None,
+                ('A'.into(), 'a'.into()),
+                DISAMBIGUATE | ALT_KEYS,
+                ["\x1b[57376u", "\x1b[57376u", ""],
+            ),
+            // A key of another layout controls like its US key.
+            (
+                ch("с"),
+                Mods::CTRL,
+                None,
+                (None, 'c'.into()),
+                NONE,
+                ["\x03", "\x03", ""],
+            ),
+        ];
+        for (k, mods, text, alternates, mode, want) in cases {
+            assert_eq!(
+                press_repeat_release(k.clone(), mods, text, alternates, mode),
+                want,
+                "{k:?} {mods} {alternates:?} {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ime_commit_is_typed_once_as_is() {
+        let ime = InputEvent::ImeCommit {
+            text: "日本\n\x1b".into(),
+        };
+        for mode in [NONE, TermMode::BRACKETED_PASTE, ALL] {
+            assert_eq!(encode(&ime, mode), "日本\n\x1b".as_bytes());
         }
     }
 
