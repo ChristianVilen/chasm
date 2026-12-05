@@ -6,8 +6,12 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+async-channel = "2.5.0"
 compact_str = "0.9"
 editor = { package = "chasm-editor", path = "../chasm-editor" }
+chasm-client = { path = "../chasm-client" }
+chasm-core = { path = "../chasm-core" }
+chasm-model = { path = "../chasm-model" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 gpui.workspace = true
 

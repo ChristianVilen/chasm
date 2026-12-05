@@ -111,7 +111,7 @@ fn record(name: &str, (cols, rows): (u16, u16), steps: Vec<Vec<u8>>) {
     for bytes in steps {
         core.feed(&bytes, &mut Vec::new());
         let frame = client
-            .frame(&Snapshot::of(&core), || 1)
+            .frame(&Snapshot::of(&mut core), || 1)
             .expect("each step changes the screen");
         out.push_str(&serde_json::to_string(&frame).unwrap());
         out.push('\n');

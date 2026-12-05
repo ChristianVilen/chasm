@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use chasm_client::terminal::{Damage, Updates, Viewer};
 use chasm_shim_protocol::{Frame, OutOfSync, Screen};
 use gpui::{
     Bounds, Context, FocusHandle, Focusable, Font, FontFallbacks, FontFeatures, FontStyle,
@@ -61,13 +62,23 @@ impl TerminalFont {
     }
 }
 
+/// A shaped grapheme.
+#[derive(Clone)]
+pub(crate) struct Shaped {
+    pub layout: Arc<LineLayout>,
+    /// Drawn by a fallback font, as an emoji or from the private use
+    /// area, so it may not fit its cells.
+    pub foreign: bool,
+}
+
 /// A terminal's screen, painted on a fixed cell grid.
 pub struct TerminalView {
-    screen: Screen,
+    /// `None` until the first screen arrives: only the background paints.
+    screen: Option<Screen>,
     theme: TerminalTheme,
     font: TerminalFont,
     focus_handle: FocusHandle,
-    pub(crate) grid: Grid<Arc<LineLayout>>,
+    pub(crate) grid: Grid<Shaped>,
     /// The font `grid`'s shapes were made with.
     shaped_with: Option<TerminalFont>,
     geometry: Option<CellGeometry>,
@@ -75,8 +86,15 @@ pub struct TerminalView {
 
 impl TerminalView {
     pub fn new(screen: Screen, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::empty(cx);
+        view.screen = Some(screen);
+        view
+    }
+
+    /// A view with no screen yet.
+    pub fn empty(cx: &mut Context<Self>) -> Self {
         Self {
-            screen,
+            screen: None,
             theme: TerminalTheme::default(),
             font: TerminalFont::default(),
             focus_handle: cx.focus_handle(),
@@ -86,21 +104,48 @@ impl TerminalView {
         }
     }
 
-    pub fn screen(&self) -> &Screen {
-        &self.screen
+    pub fn screen(&self) -> Option<&Screen> {
+        self.screen.as_ref()
     }
 
     pub fn set_screen(&mut self, screen: Screen, cx: &mut Context<Self>) {
-        self.screen = screen;
+        self.screen = Some(screen);
+        self.grid.mark_all();
         cx.notify();
     }
 
     /// Applies a frame from the shim; on [`OutOfSync`] the screen is
     /// unchanged and the caller asks for a full frame.
     pub fn apply_frame(&mut self, frame: &Frame, cx: &mut Context<Self>) -> Result<(), OutOfSync> {
-        self.screen.apply(frame)?;
+        match &mut self.screen {
+            Some(screen) if !frame.full => {
+                screen.apply(frame)?;
+                self.grid
+                    .mark_rows(frame.rows.iter().map(|(i, _)| usize::from(*i)));
+            }
+            _ => {
+                self.screen = Some(Screen::from_full(frame).ok_or(OutOfSync)?);
+                self.grid.mark_all();
+            }
+        }
         cx.notify();
         Ok(())
+    }
+
+    /// Takes the viewer's updates, bringing the screen up to date with
+    /// only the rows that changed. The view's screen must come from this
+    /// viewer alone.
+    pub fn take_updates(&mut self, viewer: &Viewer, cx: &mut Context<Self>) -> Updates {
+        let updates = viewer.take_updates_into(&mut self.screen);
+        match &updates.damage {
+            Damage::None => {}
+            Damage::Rows(rows) => self.grid.mark_rows(rows.iter().map(|r| usize::from(*r))),
+            Damage::All => self.grid.mark_all(),
+        }
+        if updates.screen_changed {
+            cx.notify();
+        }
+        updates
     }
 
     pub fn theme(&self) -> &TerminalTheme {
@@ -109,7 +154,11 @@ impl TerminalView {
 
     /// The theme with the default colours the program changed.
     pub fn effective_theme(&self) -> TerminalTheme {
-        let colors = self.screen.default_colors;
+        let colors = self
+            .screen
+            .as_ref()
+            .map(|s| s.default_colors)
+            .unwrap_or_default();
         let mut theme = self.theme.clone();
         theme.foreground = colors.fg.unwrap_or(theme.foreground);
         theme.background = colors.bg.unwrap_or(theme.background);
@@ -143,19 +192,32 @@ impl TerminalView {
             self.grid.clear();
             self.shaped_with = Some(self.font.clone());
         }
+        let Some(screen) = &self.screen else {
+            return geometry;
+        };
         let text_system = window.text_system();
         let font = &self.font;
         let theme = self.effective_theme();
-        self.grid.sync(&self.screen, &theme, |key| {
+        self.grid.sync(screen, &theme, |key| {
+            let style = font.font(key.bold, key.italic);
+            let primary = text_system.resolve_font(&style);
             let run = TextRun {
                 len: key.text.len(),
-                font: font.font(key.bold, key.italic),
+                font: style,
                 color: Hsla::default(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
             };
-            text_system.layout_line(&key.text, font.size, &[run], None)
+            let layout = text_system.layout_line(&key.text, font.size, &[run], None);
+            // Private-use icons (Nerd Fonts) may overhang even in the
+            // primary font.
+            let foreign = key.text.chars().any(is_private_use)
+                || layout
+                    .runs
+                    .iter()
+                    .any(|r| r.font_id != primary || r.glyphs.iter().any(|g| g.is_emoji));
+            Shaped { layout, foreign }
         });
         geometry
     }
@@ -181,4 +243,8 @@ impl Render for TerminalView {
             .size_full()
             .child(TerminalElement::new(cx.entity(), focused))
     }
+}
+
+fn is_private_use(c: char) -> bool {
+    matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}')
 }

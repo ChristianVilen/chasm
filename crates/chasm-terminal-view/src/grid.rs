@@ -1,11 +1,12 @@
 //! What to paint for each row of a [`Screen`], kept between frames.
 //!
 //! A row is prepared again only when its cells, the theme or the palette
-//! change, and preparing it shapes only graphemes not shaped before: shapes
+//! change. Rows the owner marks as changed are the only ones compared, so
+//! a frame that moves only the cursor touches no row. Preparing a row shapes only graphemes not shaped before: shapes
 //! are cached by grapheme and font style, not by colour or position, so a
 //! grapheme seen anywhere on the grid is never shaped twice.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use compact_str::CompactString;
 use chasm_shim_protocol::{Cell, Rgb, Row, Screen, Width};
@@ -76,6 +77,8 @@ pub struct Grid<S> {
     shapes: HashMap<ShapeKey, S>,
     /// What the prepared rows were resolved with.
     colors: Option<(TerminalTheme, BTreeMap<u8, Rgb>, usize)>,
+    /// Rows that may have changed since the last sync; `None` for any.
+    dirty: Option<BTreeSet<usize>>,
 }
 
 impl<S> Default for Grid<S> {
@@ -84,6 +87,7 @@ impl<S> Default for Grid<S> {
             rows: Vec::new(),
             shapes: HashMap::new(),
             colors: None,
+            dirty: None,
         }
     }
 }
@@ -98,8 +102,20 @@ impl<S: Clone> Grid<S> {
         *self = Self::default();
     }
 
+    /// Says rows of the screen may have changed.
+    pub fn mark_rows(&mut self, rows: impl IntoIterator<Item = usize>) {
+        if let Some(dirty) = &mut self.dirty {
+            dirty.extend(rows);
+        }
+    }
+
+    /// Says any row of the screen may have changed.
+    pub fn mark_all(&mut self) {
+        self.dirty = None;
+    }
+
     /// Prepares the rows of `screen` that changed since the last sync,
-    /// shaping graphemes with `shape`.
+    /// among those marked, shaping graphemes with `shape`.
     pub fn sync(
         &mut self,
         screen: &Screen,
@@ -116,6 +132,10 @@ impl<S: Clone> Grid<S> {
             self.rows.clear();
         }
         self.rows.truncate(screen.rows.len());
+        let dirty = self
+            .dirty
+            .replace(BTreeSet::new())
+            .filter(|_| self.rows.len() == screen.rows.len());
         let mut stats = SyncStats::default();
         let mut shaped = 0;
         let mut shape = |key: ShapeKey| {
@@ -131,7 +151,8 @@ impl<S: Clone> Grid<S> {
             s
         };
         for (i, row) in screen.rows.iter().enumerate() {
-            if self.rows.get(i).is_some_and(|p| p.source == *row) {
+            let unmarked = dirty.as_ref().is_some_and(|d| !d.contains(&i));
+            if unmarked || self.rows.get(i).is_some_and(|p| p.source == *row) {
                 continue;
             }
             let prepared = prepare(row, cols, theme, &screen.palette, &mut shape);
@@ -345,10 +366,12 @@ mod tests {
             }
         );
 
-        // A delta changing row 1 to one new and two known graphemes.
+        // A delta changing row 1 to one new and two known graphemes, with
+        // rows 1 and 2 marked.
         screen
             .apply(&frame(2, false, vec![(1, row("dXa"))]))
             .unwrap();
+        grid.mark_rows([1, 2]);
         let (stats, shaped) = sync(&mut grid, &screen);
         assert_eq!(
             stats,
@@ -365,8 +388,23 @@ mod tests {
         screen.apply(&moved).unwrap();
         assert_eq!(sync(&mut grid, &screen).0, SyncStats::default());
 
+        // A changed row that isn't marked is left as it was, until any row
+        // may have changed.
+        screen
+            .apply(&frame(4, false, vec![(0, row("abX"))]))
+            .unwrap();
+        assert_eq!(sync(&mut grid, &screen).0, SyncStats::default());
+        grid.mark_all();
+        assert_eq!(
+            sync(&mut grid, &screen).0,
+            SyncStats {
+                rows_prepared: 1,
+                shaped: 0
+            }
+        );
+
         // A palette change recolours every row without shaping.
-        let mut recolored = frame(4, false, Vec::new());
+        let mut recolored = frame(5, false, Vec::new());
         recolored.palette = Some(vec![(1, Rgb { r: 1, g: 2, b: 3 })]);
         screen.apply(&recolored).unwrap();
         assert_eq!(

@@ -4,7 +4,9 @@
 //! its own and painted at its cell's origin, so fallback fonts, wide cells
 //! and combining marks can't move later columns. Layers, bottom to top:
 //! the theme background, cell backgrounds, a block cursor, glyphs,
-//! underlines and strikethroughs, then the other cursor shapes.
+//! underlines and strikethroughs, then the other cursor shapes. Glyphs a
+//! fallback font draws, emoji, private-use icons and glyphs wider than
+//! their cells are clipped to their cells.
 
 use chasm_shim_protocol::{CursorShape, Width};
 use gpui::{
@@ -18,16 +20,30 @@ use crate::grid::{Span, UnderlineKind, cell_colors};
 use crate::theme::hsla;
 use crate::view::{TerminalFont, TerminalView};
 
+type OnLayout = Box<dyn Fn(CellGeometry, &mut Window, &mut App)>;
+
 /// Paints `view` into the space it's given. `focused` false draws the
 /// cursor hollow.
 pub struct TerminalElement {
     view: Entity<TerminalView>,
     focused: bool,
+    on_layout: Option<OnLayout>,
 }
 
 impl TerminalElement {
     pub fn new(view: Entity<TerminalView>, focused: bool) -> Self {
-        Self { view, focused }
+        Self {
+            view,
+            focused,
+            on_layout: None,
+        }
+    }
+
+    /// Calls `f` with the grid's geometry on every layout with room for a
+    /// cell, for sizing the terminal to it.
+    pub fn on_layout(mut self, f: impl Fn(CellGeometry, &mut Window, &mut App) + 'static) -> Self {
+        self.on_layout = Some(Box::new(f));
+        self
     }
 }
 
@@ -93,7 +109,15 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> CellGeometry {
-        self.view.update(cx, |view, _| view.prepare(bounds, window))
+        let geometry = self.view.update(cx, |view, _| view.prepare(bounds, window));
+        let cell = geometry.cell_size();
+        if let Some(f) = &self.on_layout
+            && bounds.size.width >= cell.width
+            && bounds.size.height >= cell.height
+        {
+            f(geometry, window, cx);
+        }
+        geometry
     }
 
     fn paint(
@@ -107,8 +131,11 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         let view = self.view.read(cx);
-        let screen = view.screen();
         let theme = &view.effective_theme();
+        let Some(screen) = view.screen() else {
+            window.paint_quad(fill(bounds, hsla(theme.background)));
+            return;
+        };
         let font_size = view.font().size;
         let g = *g;
         // Cells past the bounds are clipped, so they aren't painted.
@@ -139,7 +166,7 @@ impl Element for TerminalElement {
                         }
                         _ => glyph.color,
                     };
-                    let layout = &glyph.shape;
+                    let layout = &glyph.shape.layout;
                     let mut x = g.col_x(glyph.col);
                     // Centre a narrow wide-cell glyph (CJK at a Latin
                     // font's cell width, emoji) in its two cells.
@@ -147,20 +174,35 @@ impl Element for TerminalElement {
                     if glyph.cols == 2 && layout.width < span {
                         x += (span - layout.width) / 2.;
                     }
-                    for run in &layout.runs {
-                        for shaped in &run.glyphs {
-                            // Like gpui's own line painting, glyphs sit on
-                            // the baseline; platforms disagree on the sign
-                            // of a vertical offset.
-                            let origin = point(x + shaped.position.x, baseline);
-                            let painted = if shaped.is_emoji {
-                                window.paint_emoji(origin, run.font_id, shaped.id, font_size)
-                            } else {
-                                window.paint_glyph(origin, run.font_id, shaped.id, font_size, color)
-                            };
-                            // A glyph the platform can't rasterize is left out.
-                            painted.ok();
+                    let paint = |window: &mut Window| {
+                        for run in &layout.runs {
+                            for shaped in &run.glyphs {
+                                // Like gpui's own line painting, glyphs sit
+                                // on the baseline; platforms disagree on the
+                                // sign of a vertical offset.
+                                let origin = point(x + shaped.position.x, baseline);
+                                let painted = if shaped.is_emoji {
+                                    window.paint_emoji(origin, run.font_id, shaped.id, font_size)
+                                } else {
+                                    window.paint_glyph(
+                                        origin,
+                                        run.font_id,
+                                        shaped.id,
+                                        font_size,
+                                        color,
+                                    )
+                                };
+                                // A glyph the platform can't rasterize is
+                                // left out.
+                                painted.ok();
+                            }
                         }
+                    };
+                    if glyph.shape.foreign || layout.width > span {
+                        let cells = g.cells_bounds(glyph.col, r, glyph.cols);
+                        window.with_content_mask(Some(ContentMask { bounds: cells }), paint);
+                    } else {
+                        paint(window);
                     }
                 }
             }
@@ -221,7 +263,7 @@ struct PaintedCursor {
 /// cell under it already has that background: then the cell's colours
 /// swap.
 fn cursor(view: &TerminalView, focused: bool) -> Option<PaintedCursor> {
-    let screen = view.screen();
+    let screen = view.screen()?;
     let cursor = screen.cursor;
     let (row, mut col) = (usize::from(cursor.row), usize::from(cursor.col));
     if !cursor.visible || row >= screen.rows.len() || col >= usize::from(screen.size.0) {

@@ -2096,8 +2096,12 @@ dependencies = [
 name = "chasm-terminal-view"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "compact_str",
+ "chasm-client",
+ "chasm-core",
  "chasm-editor",
+ "chasm-model",
  "chasm-shim",
  "chasm-shim-protocol",
  "gpui",

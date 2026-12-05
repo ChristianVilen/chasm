@@ -72,6 +72,11 @@ impl CellGeometry {
         px(dp / self.scale_factor)
     }
 
+    /// The cell's size in device pixels, `(width, height)`.
+    pub fn device_cell_size(&self) -> (u16, u16) {
+        (self.cell_dp.0 as u16, self.cell_dp.1 as u16)
+    }
+
     pub fn cell_size(&self) -> Size<Pixels> {
         size(self.logical(self.cell_dp.0), self.logical(self.cell_dp.1))
     }
