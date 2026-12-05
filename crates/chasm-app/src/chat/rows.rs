@@ -101,7 +101,7 @@ impl ChatView {
                 // icon in place of the chevron; either way a click folds it.
                 let header = if streaming {
                     fold_row(icon(Icon::Brain, style::icon::I12).text_color(style::faint()))
-                        .child(ui::shimmer("thinking", "Thinking…"))
+                        .child(ui::shimmer("Thinking…"))
                 } else {
                     fold_row(ui::chevron(open, style::icon::I12)).child(div().child("Thought"))
                 };
@@ -381,7 +381,7 @@ impl ChatView {
             )));
         }
         if streaming {
-            body = body.child(div().mt(style::space::S4).child(ui::caret("caret")));
+            body = body.child(div().mt(style::space::S4).child(ui::caret()));
         }
         if item.status == ItemStatus::Interrupted {
             body = body.child(

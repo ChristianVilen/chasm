@@ -2,14 +2,15 @@
 //! Each is drawn in one color: an `svg()` paints it in its text color.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use chasm_ui::tokens::motion;
 use gpui::{
-    AnyElement, App, AssetSource, Bounds, ContentMask, ElementId, EntityId, Global,
-    GlobalElementId, InspectorElementId, LayoutId, Pixels, Position, Result, Rgba, SharedString,
-    Style, Svg, Transformation, TransformationMatrix, Window, percentage, prelude::*, px, svg,
+    AnyElement, App, AssetSource, Background, Bounds, ContentMask, Corners, Div, ElementId,
+    EntityId, Font, Global, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Position,
+    Result, Rgba, SharedString, Size, Style, Svg, TextAlign, TextRun, Transformation,
+    TransformationMatrix, Window, div, fill, percentage, prelude::*, px, size, svg,
 };
 
 macro_rules! icons {
@@ -108,24 +109,121 @@ struct Spinner {
 /// The phase every spinner shares, the views it redraws, and where the
 /// spinners of each scope are: each view that painted a visible spinner
 /// gets one redraw a frame later, however many it painted, and none once
-/// it paints none.
+/// it paints none. Shimmering text and blinking carets go the same way.
 struct SpinClock {
     epoch: Instant,
-    pending: HashSet<EntityId>,
+    /// The views booked to redraw, and when.
+    pending: HashMap<EntityId, Instant>,
     /// The scope being painted.
     painting: Option<EntityId>,
+    /// The [`ink_frame`] around what is being painted.
+    frame: Frame,
     /// The visible spinners each scope last painted, kept while its view
     /// reuses that paint.
     slots: HashMap<EntityId, Vec<Slot>>,
 }
 
-/// A spinner a [`Spinners`] draws for its scope.
+/// A spinner, shimmer or caret a [`Spinners`] draws for its scope.
 #[derive(Clone, Debug, PartialEq)]
 struct Slot {
-    glyph: Icon,
-    color: Rgba,
+    ink: Ink,
     bounds: Bounds<Pixels>,
     mask: ContentMask<Pixels>,
+    frame: Frame,
+}
+
+/// What an [`ink_frame`] does to the ink in it: draws it at `opacity`,
+/// and under `fade`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    opacity: f32,
+    fade: Option<(Bounds<Pixels>, Background)>,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            opacity: 1.,
+            fade: None,
+        }
+    }
+}
+
+/// What a [`Slot`] draws.
+#[derive(Clone, Debug, PartialEq)]
+enum Ink {
+    /// `glyph` turning.
+    Glyph { glyph: Icon, color: Rgba },
+    /// See [`shimmer`].
+    Shimmer(ShimmerText),
+    /// See [`caret`].
+    Caret { color: Hsla, radius: Pixels },
+}
+
+impl Ink {
+    /// How long until the ink looks different.
+    fn next_change(&self, cx: &mut App) -> Duration {
+        match self {
+            Ink::Glyph { .. } | Ink::Shimmer(_) => SPIN_FRAME,
+            // It changes at each half of its blink.
+            Ink::Caret { .. } => {
+                let half = (motion::CARET_BLINK / 2).max(SPIN_FRAME);
+                let phase = SpinClock::phase(half, cx);
+                half.mul_f32(1. - phase).max(Duration::from_millis(1))
+            }
+        }
+    }
+
+    /// Draws the ink in `bounds` at `opacity`, as far into its loop as
+    /// the clock is, or at its start when `still`.
+    fn paint(
+        &self,
+        bounds: Bounds<Pixels>,
+        opacity: f32,
+        still: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match self {
+            Ink::Glyph { glyph, color } => {
+                let turn = if still {
+                    0.
+                } else {
+                    SpinClock::phase(motion::SPIN, cx)
+                };
+                // As `Svg` turns its glyph: about its center.
+                let scale = window.scale_factor();
+                let center = bounds.center();
+                let matrix = TransformationMatrix::unit()
+                    .translate(center.scale(scale))
+                    .rotate(percentage(turn).into())
+                    .translate(center.scale(-scale));
+                let path = SharedString::new_static(glyph.path());
+                let color = Hsla::from(*color).opacity(opacity);
+                let _ = window.paint_svg(bounds, path, None, matrix, color, cx);
+            }
+            Ink::Shimmer(text) => {
+                let delta = if still {
+                    0.
+                } else {
+                    SpinClock::phase(motion::SHIMMER, cx)
+                };
+                text.paint(bounds.origin, delta, opacity, window, cx);
+            }
+            Ink::Caret { color, radius } => {
+                // `steps(2)`: shown the first half of each blink.
+                let delta = if still {
+                    0.
+                } else {
+                    SpinClock::phase(motion::CARET_BLINK, cx)
+                };
+                if delta < 0.5 {
+                    let color = color.opacity(opacity);
+                    window.paint_quad(fill(bounds, color).corner_radii(Corners::all(*radius)));
+                }
+            }
+        }
+    }
 }
 
 impl Global for SpinClock {}
@@ -134,8 +232,9 @@ impl Default for SpinClock {
     fn default() -> Self {
         Self {
             epoch: Instant::now(),
-            pending: HashSet::new(),
+            pending: HashMap::new(),
             painting: None,
+            frame: Frame::default(),
             slots: HashMap::new(),
         }
     }
@@ -146,32 +245,40 @@ impl Default for SpinClock {
 const SPIN_FRAME: Duration = Duration::from_micros(1_000_000 / 30);
 
 impl SpinClock {
-    /// How far the spinners have turned, from 0 to 1. The elapsed time
-    /// is reduced to one turn before it becomes a float, so the phase
-    /// keeps its precision however long the app runs.
-    fn turn(cx: &mut App) -> f32 {
+    /// How far into a loop of `period` the clock is, from 0 to 1. The
+    /// elapsed time is reduced to one loop before it becomes a float, so
+    /// the phase keeps its precision however long the app runs.
+    fn phase(period: Duration, cx: &mut App) -> f32 {
         let elapsed = cx.default_global::<SpinClock>().epoch.elapsed().as_nanos();
-        let period = motion::SPIN.as_nanos().max(1);
+        let period = period.as_nanos().max(1);
         (elapsed % period) as f32 / period as f32
     }
 
-    /// Books the drawing view's redraw a frame from now, unless it has one
-    /// or the window isn't on screen: once it is again, the window draws
-    /// and the spinners book again. The timer runs on the app, so a closed
-    /// window can't strand the booking.
-    fn book(window: &mut Window, cx: &mut App) {
+    /// Books the drawing view's redraw `delay` from now, unless it has one
+    /// as soon or the window isn't on screen: once it is again, the window
+    /// draws and the spinners book again. The timer runs on the app, so a
+    /// closed window can't strand the booking.
+    fn book(delay: Duration, window: &mut Window, cx: &mut App) {
         if !window.is_visible() {
             return;
         }
         let view = window.current_view();
         let handle = window.window_handle();
-        if !cx.default_global::<SpinClock>().pending.insert(view) {
+        let due = Instant::now() + delay;
+        let pending = &mut cx.default_global::<SpinClock>().pending;
+        if pending.get(&view).is_some_and(|booked| *booked <= due) {
             return;
         }
+        pending.insert(view, due);
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(SPIN_FRAME).await;
+            cx.background_executor().timer(delay).await;
             cx.update(|cx| {
-                cx.global_mut::<SpinClock>().pending.remove(&view);
+                // A sooner booking replaced this one.
+                let pending = &mut cx.global_mut::<SpinClock>().pending;
+                if pending.get(&view) != Some(&due) {
+                    return;
+                }
+                pending.remove(&view);
                 let _ = handle.update(cx, |_, window, cx| {
                     if window.is_visible() {
                         cx.notify(view);
@@ -260,11 +367,125 @@ impl Element for SpinScope {
     }
 }
 
+/// `child` drawn at `opacity`, with its spinners, shimmers and carets,
+/// which a [`Spinners`] draws, drawn so too. It fills what holds it, and
+/// `child` should fill it.
+pub fn ink_frame(opacity: f32, child: impl IntoElement) -> InkFrame {
+    InkFrame {
+        opacity,
+        fade: None,
+        child: Some(child.into_any_element()),
+    }
+}
+
+/// See [`ink_frame`].
+pub struct InkFrame {
+    opacity: f32,
+    fade: Option<(Pixels, Background)>,
+    child: Option<AnyElement>,
+}
+
+impl InkFrame {
+    /// Covers the spinners, shimmers and carets in the frame's bottom
+    /// `height` with `background`, as what the frame's holder draws over
+    /// its child there covers the rest.
+    pub fn fade_bottom(mut self, height: Pixels, background: Background) -> Self {
+        self.fade = Some((height, background));
+        self
+    }
+}
+
+impl IntoElement for InkFrame {
+    type Element = Div;
+
+    fn into_element(self) -> Div {
+        div()
+            .size_full()
+            .opacity(self.opacity)
+            .child(FrameInk(self))
+    }
+}
+
+/// The part of an [`InkFrame`] inside its opacity.
+struct FrameInk(InkFrame);
+
+impl IntoElement for FrameInk {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for FrameInk {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, AnyElement) {
+        let mut child = self.0.child.take().expect("an ink frame is laid out once");
+        (child.request_layout(window, cx), child)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        child: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child: &mut AnyElement,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let clock = cx.default_global::<SpinClock>();
+        let outer = clock.frame;
+        let fade = self.0.fade.map(|(height, background)| {
+            let mut band = bounds;
+            band.origin.y = bounds.bottom() - height;
+            band.size.height = height;
+            (band, background)
+        });
+        clock.frame = Frame {
+            opacity: outer.opacity * self.0.opacity,
+            fade: fade.or(outer.fade),
+        };
+        child.paint(window, cx);
+        cx.global_mut::<SpinClock>().frame = outer;
+    }
+}
+
 /// How many spinners the layers turn: those visible when their scopes
 /// last painted.
 pub fn visible_spinners(cx: &mut App) -> usize {
     let clock = cx.default_global::<SpinClock>();
-    clock.slots.values().map(Vec::len).sum()
+    (clock.slots.values().flatten())
+        .filter(|slot| matches!(slot.ink, Ink::Glyph { .. }))
+        .count()
 }
 
 /// Forgets the spinners `scope` painted, once its view is gone.
@@ -363,23 +584,30 @@ impl Element for SpinLayer {
         #[cfg(test)]
         tests::LAYER_PAINTS.with(|n| n.set(n.get() + 1));
         let still = cx.reduce_motion();
-        let turn = if still { 0. } else { SpinClock::turn(cx) };
-        let scale = window.scale_factor();
+        let mut next = None::<Duration>;
         for slot in slots.iter().flat_map(|(_, slots)| slots) {
-            // As `Svg` turns its glyph: about its center.
-            let center = slot.bounds.center();
-            let matrix = TransformationMatrix::unit()
-                .translate(center.scale(scale))
-                .rotate(percentage(turn).into())
-                .translate(center.scale(-scale));
             window.with_content_mask(Some(slot.mask), |window| {
-                let path = SharedString::new_static(slot.glyph.path());
-                let _ = window.paint_svg(slot.bounds, path, None, matrix, slot.color.into(), cx);
+                slot.ink
+                    .paint(slot.bounds, slot.frame.opacity, still, window, cx);
+                // Where the frame's holder fades what it holds, over the
+                // ink's own place, which has nothing else in it.
+                if let Some((band, background)) = slot.frame.fade {
+                    let over = band.intersect(&slot.bounds);
+                    if !over.is_empty() {
+                        window.with_content_mask(Some(ContentMask { bounds: over }), |window| {
+                            window.paint_quad(fill(band, background));
+                        });
+                    }
+                }
             });
+            let change = slot.ink.next_change(cx);
+            next = Some(next.map_or(change, |next| next.min(change)));
         }
         cx.default_global::<SpinClock>().slots.extend(slots);
-        if !still {
-            SpinClock::book(window, cx);
+        if let Some(next) = next
+            && !still
+        {
+            SpinClock::book(next, window, cx);
         }
     }
 }
@@ -415,7 +643,7 @@ impl Element for Spinner {
         let svg = if cx.reduce_motion() {
             svg
         } else {
-            let turn = SpinClock::turn(cx);
+            let turn = SpinClock::phase(motion::SPIN, cx);
             svg.with_transformation(Transformation::rotate(percentage(turn)))
         };
         let mut element = svg.into_any_element();
@@ -444,27 +672,235 @@ impl Element for Spinner {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // A spinner scrolled or clipped out of sight doesn't keep its
-        // view redrawing.
-        let mask = window.content_mask();
-        let visible = mask.bounds.intersects(&bounds);
-        let clock = cx.default_global::<SpinClock>();
-        if let Some(scope) = clock.painting {
-            if visible {
-                let slot = Slot {
-                    glyph: self.glyph,
-                    color: self.color,
-                    bounds,
-                    mask,
+        let ink = Ink::Glyph {
+            glyph: self.glyph,
+            color: self.color,
+        };
+        if !hand_over(ink, bounds, window, cx) {
+            element.paint(window, cx);
+        }
+    }
+}
+
+/// Inside a [`spin_scope`], leaves `ink` for the scope's [`Spinners`] to
+/// draw and returns `true`. Outside one, books the drawing view's redraw
+/// and returns `false`, for the caller to draw it. Ink scrolled or
+/// clipped out of sight does neither, so it doesn't keep a view
+/// redrawing.
+fn hand_over(ink: Ink, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+    let mask = window.content_mask();
+    let visible = mask.bounds.intersects(&bounds);
+    let clock = cx.default_global::<SpinClock>();
+    if let Some(scope) = clock.painting {
+        if visible {
+            let frame = clock.frame;
+            let slot = Slot {
+                ink,
+                bounds,
+                mask,
+                frame,
+            };
+            clock.slots.entry(scope).or_default().push(slot);
+        }
+        return true;
+    }
+    if !cx.reduce_motion() && visible {
+        let next = ink.next_change(cx);
+        SpinClock::book(next, window, cx);
+    }
+    false
+}
+
+/// `text` with a highlight sweeping across it (`.shimmer`): a repeating
+/// `low` to `high` to `low` gradient twice the text's width, whose peak
+/// moves from the text's left edge to twice its width once per
+/// [`motion::SHIMMER`], sampled per character. In the surrounding font,
+/// one line tall.
+pub fn shimmer(text: impl Into<SharedString>, low: Rgba, high: Rgba) -> AnyElement {
+    Live::Shimmer {
+        text: text.into(),
+        low,
+        high,
+    }
+    .into_any_element()
+}
+
+/// A block `size` large with corners of `radius`, blinking once per
+/// [`motion::CARET_BLINK`]: shown for the first half.
+pub fn caret(size: Size<Pixels>, radius: Pixels, color: Hsla) -> AnyElement {
+    Live::Caret {
+        size,
+        radius,
+        color,
+    }
+    .into_any_element()
+}
+
+/// Text a [`shimmer`] shaped, and its colors.
+#[derive(Clone, Debug, PartialEq)]
+struct ShimmerText {
+    text: SharedString,
+    font: Font,
+    font_size: Pixels,
+    line_height: Pixels,
+    low: Rgba,
+    high: Rgba,
+}
+
+impl ShimmerText {
+    /// Paints the text with the gradient's peak `delta` of the way
+    /// through its loop.
+    fn paint(
+        &self,
+        origin: gpui::Point<Pixels>,
+        delta: f32,
+        opacity: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let n = self.text.chars().count().max(1) as f32;
+        // The gradient tiles every two widths, so the distance to the
+        // nearest peak wraps and the loop has no seam.
+        let peak = 2. * delta;
+        let runs: Vec<TextRun> = (self.text.chars().enumerate())
+            .map(|(i, c)| {
+                let x = (i as f32 + 0.5) / n;
+                let d = (x - peak).rem_euclid(2.);
+                let t = (1. - d.min(2. - d)).clamp(0., 1.);
+                TextRun {
+                    len: c.len_utf8(),
+                    font: self.font.clone(),
+                    color: Hsla::from(chasm_ui::tokens::color::mix(self.high, t, self.low))
+                        .opacity(opacity),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }
+            })
+            .collect();
+        let line = window
+            .text_system()
+            .shape_line(self.text.clone(), self.font_size, &runs, None);
+        let _ = line.paint(origin, self.line_height, TextAlign::Left, None, window, cx);
+    }
+}
+
+/// A [`shimmer`] or [`caret`].
+enum Live {
+    Shimmer {
+        text: SharedString,
+        low: Rgba,
+        high: Rgba,
+    },
+    Caret {
+        size: Size<Pixels>,
+        radius: Pixels,
+        color: Hsla,
+    },
+}
+
+impl IntoElement for Live {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Live {
+    type RequestLayoutState = Ink;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Ink) {
+        let (extent, ink) = match self {
+            Live::Shimmer { text, low, high } => {
+                // As `StyledText` lays out text.
+                let style = window.text_style();
+                let rem = window.rem_size();
+                let font_size = style.font_size.to_pixels(rem);
+                let line_height =
+                    window.pixel_snap(style.line_height.to_pixels(font_size.into(), rem));
+                let text = ShimmerText {
+                    text: text.clone(),
+                    font: style.font(),
+                    font_size,
+                    line_height,
+                    low: *low,
+                    high: *high,
                 };
-                clock.slots.entry(scope).or_default().push(slot);
+                let run = TextRun {
+                    len: text.text.len(),
+                    font: text.font.clone(),
+                    color: Hsla::default(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let width = window
+                    .text_system()
+                    .shape_line(text.text.clone(), font_size, &[run], None)
+                    .width;
+                (size(width.ceil(), line_height), Ink::Shimmer(text))
             }
-            return;
+            Live::Caret {
+                size,
+                radius,
+                color,
+            } => (
+                *size,
+                Ink::Caret {
+                    color: *color,
+                    radius: *radius,
+                },
+            ),
+        };
+        let style = Style {
+            flex_shrink: 0.,
+            size: extent.map(Into::into),
+            ..Style::default()
+        };
+        (window.request_layout(style, None, cx), ink)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Ink,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        ink: &mut Ink,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !hand_over(ink.clone(), bounds, window, cx) {
+            // The window's opacity for the element applies to it here.
+            ink.paint(bounds, 1., cx.reduce_motion(), window, cx);
         }
-        if !cx.reduce_motion() && visible {
-            SpinClock::book(window, cx);
-        }
-        element.paint(window, cx);
     }
 }
 
@@ -511,23 +947,39 @@ pub(crate) mod tests {
         LAYER_PAINTS.with(Cell::get)
     }
 
-    /// A cached view with a turning spinner, as the sidebar is.
+    /// A cached view with a turning spinner, as the sidebar is, or with
+    /// shimmering text and a caret, as a chat with a turn running is.
     struct Rows {
         running: bool,
+        text: bool,
+        caret_only: bool,
     }
 
     impl Render for Rows {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             ROW_RENDERS.with(|n| n.set(n.get() + 1));
-            let glyph = if self.running {
-                Icon::StatusRunning
-            } else {
-                Icon::StatusIdle
+            let color = gpui::rgb(0x336699);
+            let rows = div().size_full();
+            if self.caret_only {
+                let rows = rows.child(caret(size(px(7.), px(15.)), px(1.), color.into()));
+                return spin_scope(cx.entity_id(), rows).into_any_element();
+            }
+            let rows = match (self.running, self.text) {
+                // Dimmed and faded at the bottom, as a chat not in use is.
+                (true, true) => rows.child(
+                    ink_frame(
+                        0.5,
+                        div()
+                            .size_full()
+                            .child(shimmer("Working", color, gpui::rgb(0xffffff)))
+                            .child(caret(size(px(7.), px(15.)), px(1.), color.into())),
+                    )
+                    .fade_bottom(px(20.), gpui::black().into()),
+                ),
+                (true, false) => rows.child(status_icon(Icon::StatusRunning, 14., color)),
+                (false, _) => rows.child(status_icon(Icon::StatusIdle, 14., color)),
             };
-            let rows = div()
-                .size_full()
-                .child(status_icon(glyph, 14., gpui::rgb(0x336699)));
-            spin_scope(cx.entity_id(), rows)
+            spin_scope(cx.entity_id(), rows).into_any_element()
         }
     }
 
@@ -549,11 +1001,23 @@ pub(crate) mod tests {
     }
 
     fn mount(cx: &mut TestAppContext) -> (Entity<Root>, &mut VisualTestContext) {
+        mount_with(cx, false, false)
+    }
+
+    fn mount_with(
+        cx: &mut TestAppContext,
+        text: bool,
+        caret_only: bool,
+    ) -> (Entity<Root>, &mut VisualTestContext) {
         cx.add_window_view(|window, cx| {
             // As the shell draws again once shown.
             cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
                 .detach();
-            let rows = cx.new(|_| Rows { running: true });
+            let rows = cx.new(|_| Rows {
+                running: true,
+                text,
+                caret_only,
+            });
             let spinners = cx.new(|_| Spinners::new(vec![rows.entity_id()]));
             Root { rows, spinners }
         })
@@ -602,6 +1066,52 @@ pub(crate) mod tests {
         let painted = layer_paints();
         tick(cx, 5);
         assert_eq!(layer_paints(), painted, "a stopped spinner kept turning");
+    }
+
+    #[gpui::test]
+    fn ticks_shimmer_text_and_blink_carets_without_drawing_their_view(cx: &mut TestAppContext) {
+        let (root, cx) = mount_with(cx, true, false);
+        cx.run_until_parked();
+        let (rows, painted) = (renders(), layer_paints());
+        assert!(painted > 0, "the layer drew nothing");
+        cx.update(|_, cx| {
+            let clock = cx.default_global::<SpinClock>();
+            let inks: Vec<_> = (clock.slots.values().flatten())
+                .map(|slot| (std::mem::discriminant(&slot.ink), slot.frame))
+                .collect();
+            assert_eq!(inks.len(), 2, "the layer holds {inks:?}");
+            assert!(
+                inks.iter()
+                    .all(|(_, frame)| frame.opacity == 0.5 && frame.fade.is_some())
+            );
+            assert_eq!(visible_spinners(cx), 0, "text counted as a spinner");
+        });
+
+        tick(cx, 5);
+        assert!(layer_paints() >= painted + 5, "the text stopped moving");
+        assert_eq!(renders(), rows, "a tick drew the text's view");
+
+        let rows = root.read_with(cx, |root, _| root.rows.clone());
+        rows.update(cx, |rows, cx| {
+            rows.running = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let painted = layer_paints();
+        tick(cx, 5);
+        assert_eq!(layer_paints(), painted, "gone, the text kept moving");
+    }
+
+    #[gpui::test]
+    fn a_caret_alone_draws_only_as_it_blinks(cx: &mut TestAppContext) {
+        let (_root, cx) = mount_with(cx, false, true);
+        cx.run_until_parked();
+        let painted = layer_paints();
+        assert!(painted > 0, "the layer drew no caret");
+        // Two seconds of frames: four halves of a blink.
+        tick(cx, 60);
+        let blinks = layer_paints() - painted;
+        assert!((3..=5).contains(&blinks), "{blinks} draws in two blinks");
     }
 
     #[gpui::test]

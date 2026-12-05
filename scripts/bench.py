@@ -45,7 +45,14 @@ ROOT = Path(__file__).resolve().parent.parent
 # 1000x700 corner window and per-attempt pointer checks; 3 has
 # idle-working check its spinners show; 4 has the live agents at the
 # sidebar's top, where they do.
-FORMAT = 4
+FORMAT = 5
+
+# The window scenarios, which --only picks from.
+WINDOW_SCENARIOS = (
+    "idle", "sidebar", "scroll", "scroll-code", "pointer-pane", "pointer-sidebar", "typing",
+    "typing-split", "stream-list", "flood-visible", "flood-hidden", "idle-working",
+    "active-working",
+)
 # How often a scenario is measured again while the user's pointer was over
 # the window.
 RETRIES = 2
@@ -62,6 +69,13 @@ ENDED_SESSIONS = 144
 LIVE_SESSIONS = 6
 BIG_SESSIONS = 4
 BIG_TURNS = 680
+# One more ended session, started after the live ones, whose replies are
+# long highlighted code blocks.
+CODE_TURNS = 40
+CODE_LINES = 150
+# The `stream` reply of stream-list: list items, and ms between deltas.
+STREAM_ITEMS = 150
+STREAM_PAUSE_MS = 20
 PROJECTS = 8
 WORKTREES = 60
 TERMINALS = 20
@@ -273,6 +287,46 @@ class Script:
             "session_id": self.sid,
         })
 
+    def code_turn(self, i: int) -> None:
+        """A turn whose reply is a CODE_LINES-line Rust block between two
+        paragraphs."""
+        rng = self.rng
+        self.n += 1
+        self.emit({
+            "type": "system", "subtype": "init", "cwd": self.cwd, "session_id": self.sid,
+            "tools": ["Bash", "Read", "Edit"], "model": "claude-haiku-5-5",
+            "permissionMode": "default", "uuid": f"init-{self.n}",
+        })
+        self.emit({
+            "type": "user", "message": {"role": "user", "content": f"Write step {i}"},
+            "session_id": self.sid, "parent_tool_use_id": None,
+            "uuid": f"0000{self.n:04d}-0000-4000-8000-{self.n:012d}", "isReplay": True,
+        })
+        w = lambda: rng.choice(WORDS)  # noqa: E731
+        lines = [f"pub fn step_{i}(input: &{w().title()}) -> Result<Vec<{w().title()}>> {{"]
+        for k in range(CODE_LINES - 2):
+            match k % 5:
+                case 0:
+                    lines.append(f"    // {self.words(4, 10)}")
+                case 1:
+                    lines.append(f"    let {w()}_{k} = {w()}::{w()}(&input.{w()}, {rng.randint(0, 999)})?;")
+                case 2:
+                    lines.append(f"    if {w()}_{k - 1}.len() > {rng.randint(1, 64)} {{ return Err(\"{w()}\".into()); }}")
+                case 3:
+                    lines.append(f"    out.push({w().title()} {{ {w()}: {w()}_{k - 2}.clone(), n: {k} }});")
+                case _:
+                    lines.append(f"    let _ = {w()}.iter().map(|x| x * {rng.randint(2, 9)}).sum::<u64>();")
+        lines.append("}")
+        code = "\n".join(lines)
+        self.assistant({"type": "text", "text": (
+            f"Here is step {i}: {self.words(10, 30)}.\n\n```rust\n{code}\n```\n\n{self.words(5, 20)}."
+        )})
+        self.emit({
+            "type": "result", "subtype": "success", "is_error": False, "result": "",
+            "terminal_reason": "completed", "stop_reason": "end_turn", "num_turns": 1,
+            "session_id": self.sid,
+        })
+
     def text(self) -> str:
         return "\n".join(self.lines + ["### exit 0"]) + "\n"
 
@@ -433,6 +487,26 @@ def make_fixture(env: Env, seed: int) -> dict:
     for k, wt in enumerate(live_wts):
         live.append({"session": start_agent(wt, ENDED_SESSIONS + k), "worktree": wt})
 
+    # The code-heavy session, from its own generator so the others'
+    # content stays the same, in the worktree the sidebar lists last.
+    code_rng = random.Random(seed * 7919 + 1)
+    code_wt = sorted(
+        (w for w in worktrees if w["branch"] != "main"),
+        key=lambda w: (w["project"].lower(), w["branch"].lower(), w["path"]),
+    )[-1]["path"]
+    code_n = ENDED_SESSIONS + LIVE_SESSIONS
+    script = Script(sid_for(code_rng), code_wt, code_rng)
+    for t in range(CODE_TURNS):
+        script.code_turn(t + 1)
+    (env.fake / f"script-{code_n}").write_text(script.text())
+    code = {"session": start_agent(code_wt, code_n), "worktree": code_wt}
+    code_pid = json.loads((env.fake / f"record-{code_n}").read_text())["pid"]
+    code_deadline = time.monotonic() + 60
+    while pid_alive(code_pid, "fake-claude"):
+        if time.monotonic() > code_deadline:
+            die(f"the code session's fake claude (pid {code_pid}) did not exit")
+        time.sleep(0.05)
+
     terminals = []
     term_wts = [w["path"] for w in worktrees]
     rng.shuffle(term_wts)
@@ -456,7 +530,7 @@ def make_fixture(env: Env, seed: int) -> dict:
     manifest = {
         "format": FORMAT, "seed": seed, "channel": env.channel,
         "projects": names, "worktrees": worktrees, "ended": ended, "live": live,
-        "terminals": terminals,
+        "code": code, "terminals": terminals,
         "setup_s": {
             "git": round(t_git - t0, 2), "ended_sessions": round(t_ended - t_git, 2),
             "live_and_terminals": round(t_end - t_ended, 2), "total": round(t_end - t0, 2),
@@ -464,7 +538,8 @@ def make_fixture(env: Env, seed: int) -> dict:
         "session_new_locked_retries": locked,
         # With the fixture's own path taken out, the same for the same seed.
         "content_sha256": hashlib.sha256(
-            b"".join((env.fake / f"script-{n}").read_bytes() for n in range(ENDED_SESSIONS))
+            b"".join((env.fake / f"script-{n}").read_bytes()
+                     for n in [*range(ENDED_SESSIONS), code_n])
             .replace(str(state).encode(), b"STATE")
         ).hexdigest(),
     }
@@ -783,10 +858,12 @@ class Sampler:
 
 
 class Bench:
-    def __init__(self, env: Env, manifest: dict, out: Path, sample: bool, quick: bool):
+    def __init__(self, env: Env, manifest: dict, out: Path, sample: bool, quick: bool,
+                 only: set[str] | None = None):
         self.env, self.m, self.out = env, manifest, out
         self.sample_dir = out if sample else None
         self.quick = quick
+        self.only = only
         self.app: App | None = None
         self.results: dict = {"scenarios": {}, "lifecycle": {}}
 
@@ -866,12 +943,19 @@ class Bench:
         self.results["scenarios"][label] = result
         return result
 
+    def selected(self, *labels: str) -> bool:
+        """Whether --only leaves any of LABELS in."""
+        return self.only is None or any(label in self.only for label in labels)
+
     def scenario(self, label: str, setup, drive, seconds: float | None = None,
-                 usage: bool = False, sample=None) -> dict:
+                 usage: bool = False, sample=None, retries: int = RETRIES) -> dict:
         """Sets up and measures a scenario, again while the user's pointer
         was over the window, whose moves there redraw it, up to RETRIES
-        times; after that the result is marked contaminated."""
-        for attempt in range(1, RETRIES + 2):
+        times; after that the result is marked contaminated. A scenario
+        left out by --only is skipped."""
+        if not self.selected(label):
+            return {}
+        for attempt in range(1, retries + 2):
             self.front()
             setup()
             result = self.frame_scenario(label, drive, seconds, usage,
@@ -937,6 +1021,11 @@ class Bench:
         self.scenario("scroll", at({"Agent": {"session": big["session"]}}, PANE_X, 3),
                       lambda: self.scroll_both(PANE_X, h // 2, 60, 200))
 
+        # A transcript of long highlighted code blocks, the same way.
+        if "code" in m:
+            self.scenario("scroll-code", at({"Agent": {"session": m["code"]["session"]}}, PANE_X, 3),
+                          lambda: self.scroll_both(PANE_X, h // 2, 60, 200))
+
         # The pointer wandering over the transcript, then down the sidebar's
         # rows, 20 moves a second.
         self.scenario("pointer-pane", at({"Agent": {"session": big["session"]}}, PANE_X, 3),
@@ -956,7 +1045,36 @@ class Bench:
         text = "the quick brown fox jumps over the lazy dog and keeps typing to wrap the line "
         keys = ["space" if c == " " else c for c in (text * 2)[:150]]
         self.scenario("typing", composer, lambda: self.type_keys(keys, 40))
-        app.control("type 0 cmd-a backspace")
+        if self.selected("typing"):
+            app.control("type 0 cmd-a backspace")
+
+        # Typing beside two long transcripts: the tab split three ways.
+        typist = live[4]["session"]
+
+        def split_composer():
+            self.split_three(typist)
+            app.control(f"click {PANE_X - 150} {COMPOSER_Y}")
+            app.control("type 0 cmd-a backspace")
+            self.settle(1)
+        self.scenario("typing-split", split_composer, lambda: self.type_keys(keys, 40))
+        if self.selected("typing-split"):
+            app.control("type 0 cmd-a backspace")
+
+        # A long list reply streaming in, in deltas of a few words: its
+        # markdown is parsed again as it grows. Measured once: again, it
+        # would stream below the first reply.
+        streamer = live[5]["session"]
+
+        def stream() -> dict:
+            env.chasm("ctl", "act", "send", streamer, f"stream {STREAM_ITEMS} {STREAM_PAUSE_MS}")
+            t0 = time.monotonic()
+            self.wait_turn(streamer, True, 15)
+            self.wait_turn(streamer, False, 300)
+            return {"stream_s": round(time.monotonic() - t0, 2)}
+        # About eleven deltas an item.
+        stream_s = STREAM_ITEMS * STREAM_PAUSE_MS * 11 / 1000
+        self.scenario("stream-list", at({"Agent": {"session": streamer}}, w - 20, 2), stream,
+                      stream_s, usage=True, sample=self.sample_pids, retries=0)
 
         # A terminal flooding in a visible pane.
         self.scenario(
@@ -974,6 +1092,8 @@ class Bench:
         # sidebar's first cards after the shown agent's; a `work` prompt
         # keeps a turn open until it is stopped.
         workers = live[1:4]
+        if not self.selected("idle-working", "active-working"):
+            return
         for s in workers:
             env.chasm("ctl", "act", "send", s["session"], "work")
 
@@ -988,13 +1108,82 @@ class Bench:
         try:
             result = self.scenario("idle-working", working, idle_working, idle_s,
                                    usage=True, sample=self.sample_pids)
-            if result.get("spinners", 0) < len(workers):
+            if result and result.get("spinners", 0) < len(workers):
                 log(f"idle-working: only {result.get('spinners')} of {len(workers)} "
                     "spinners showed; its frames don't measure them")
+            # Idle again with a working chat in front: its "Working" line
+            # shimmers and counts the seconds.
+            def active() -> None:
+                self.wait_turn(workers[0]["session"], True, 15)
+                at({"Agent": {"session": workers[0]["session"]}}, w - 20, 3)()
+            self.scenario("active-working", active, lambda: time.sleep(idle_s), idle_s,
+                          usage=True, sample=self.sample_pids)
         finally:
             for s in workers:
                 env.chasm("ctl", "stop-run", s["session"], check=False)
             app.control("back")
+
+    def wait_turn(self, session: str, running: bool, timeout: float) -> None:
+        """Waits until SESSION's turn is running, or no longer is."""
+        deadline = time.monotonic() + timeout
+        while True:
+            live = json.loads(self.env.chasm("ctl", "live", session))
+            if ("Running" in json.dumps(live["turn"])) == running:
+                return
+            if time.monotonic() > deadline:
+                die(f"{session}'s turn {'did not start' if running else 'did not end'}")
+            time.sleep(0.1)
+
+    def wait_items(self, session: str, n: int, timeout: float) -> None:
+        """Waits until SESSION's timeline has N items and its turn is
+        over."""
+        deadline = time.monotonic() + timeout
+        while True:
+            items = sum(line.startswith("#") for line in
+                        self.env.chasm("ctl", "timeline", session).splitlines())
+            if items >= n and "Idle" in self.env.chasm("ctl", "live", session):
+                return
+            if time.monotonic() > deadline:
+                die(f"{session} has {items} of {n} timeline items")
+            time.sleep(0.2)
+
+    def split_three(self, session: str) -> None:
+        """Shows SESSION's tab split into three side by side, with SESSION's
+        pane selected; the two right of it are new agents that ran a long,
+        tool-heavy turn."""
+        self.show_session(session)
+        for _ in range(3):
+            layout = json.loads(self.env.chasm("ctl", "layout", "show"))
+            found = None
+            for row in layout["rows"]:
+                wl = row.get("WorktreeLayout")
+                for window in (wl or {}).get("windows", []):
+                    leaves = list(leaves_of(window["root"]))
+                    if any(b == {"Agent": {"session": session}} for _, b in leaves):
+                        found = (wl["worktree"]["path"], window, leaves)
+            if not found:
+                die(f"no tab shows {session}")
+            path, window, leaves = found
+            if len(leaves) >= 3:
+                pane = next(p for p, b in leaves if b == {"Agent": {"session": session}})
+                self.env.chasm("ctl", "layout", "select", path, "--window", window["id"],
+                              "--pane", str(pane))
+                self.settle(2)
+                return
+            self.env.chasm("ctl", "layout", "split", path, "--window", window["id"],
+                          "--pane", str(leaves[-1][0]), "--new-agent")
+            layout = json.loads(self.env.chasm("ctl", "layout", "show"))
+            shown = {b["Agent"]["session"] for _, b in leaves if "Agent" in b}
+            for row in layout["rows"]:
+                for w in (row.get("WorktreeLayout") or {}).get("windows", []):
+                    if w["id"] != window["id"]:
+                        continue
+                    for _, b in leaves_of(w["root"]):
+                        new = b.get("Agent", {}).get("session")
+                        if new and new not in shown:
+                            self.env.chasm("ctl", "act", "send", new, "long")
+                            self.wait_items(new, 30, 60)
+        die(f"could not split {session}'s tab")
 
     def spinners(self) -> int:
         """How many spinners the window turns, as of its last paint."""
@@ -1110,7 +1299,7 @@ class Bench:
         ended session again. Done when each has a checkpoint at its run's
         end. The app is closed, so it doesn't start chasmd itself."""
         env = self.env
-        expected = {s["session"] for s in self.m["ended"]}
+        expected = {s["session"] for s in self.m["ended"]} | {self.m["code"]["session"]}
         ready, done = [], []
         for i in range(n):
             env.chasm("ctl", "stop")
@@ -1134,6 +1323,21 @@ class Bench:
         self.results["lifecycle"]["rebuild_recovered_ms"] = summary_ms(ready)
         self.results["lifecycle"]["rebuild_caught_up_ms"] = summary_ms(done)
         log(f"rebuild: {self.results['lifecycle']['rebuild_caught_up_ms']}")
+
+
+def leaves_of(node: dict):
+    """(pane, binding) of each leaf of a layout window's tree, left to
+    right."""
+    if "Leaf" in node:
+        yield node["Leaf"]["pane"], node["Leaf"]["binding"]
+        return
+    for v in node.values():
+        if isinstance(v, dict):
+            yield from leaves_of(v)
+        elif isinstance(v, list):
+            for c in v:
+                if isinstance(c, dict):
+                    yield from leaves_of(c)
 
 
 def caught_up(path: Path, expected: set[str]) -> bool:
@@ -1193,6 +1397,9 @@ def machine() -> dict:
 
 
 def cmd_run(args) -> None:
+    only = set(args.only.split(",")) if args.only else None
+    if only and (unknown := only - set(WINDOW_SCENARIOS)):
+        die(f"no such window scenarios: {', '.join(sorted(unknown))}")
     if args.build:
         build(args.profile)
     out = Path(args.out or ROOT / "target" / "bench" / time.strftime("%Y%m%d-%H%M%S"))
@@ -1214,7 +1421,7 @@ def cmd_run(args) -> None:
             for k in ("setup_s", "content_sha256", "seed", "session_new_locked_retries")
         } | {
             "projects": len(manifest["projects"]), "worktrees": len(manifest["worktrees"]),
-            "sessions": len(manifest["ended"]) + len(manifest["live"]),
+            "sessions": len(manifest["ended"]) + len(manifest["live"]) + 1,
             "terminals": len(manifest["terminals"]),
         }
         results["fixture"]["big_items"] = [
@@ -1222,13 +1429,15 @@ def cmd_run(args) -> None:
             for s in manifest["ended"][:BIG_SESSIONS]
         ]
         log(f"fixture: {json.dumps(results['fixture'])}")
-        bench = Bench(env, manifest, out, args.sample, args.quick)
-        n = 1 if args.quick else 3
-        bench.run_rebuild(n)
+        bench = Bench(env, manifest, out, args.sample, args.quick, only)
+        n = 1 if args.quick or only else 3
+        if not only:
+            bench.run_rebuild(n)
         bench.run_startup(n)
         if not args.no_frames:
             bench.run_frames()
-        bench.run_reconnect(n)
+        if not only:
+            bench.run_reconnect(n)
         results |= bench.results
         results["loadavg_end"] = [round(x, 2) for x in os.getloadavg()]
         results["other_chasm_end"] = others(
@@ -1344,13 +1553,20 @@ def cmd_compare(args) -> None:
 def cmd_report(args) -> None:
     runs = [json.loads(Path(p).read_text()) for p in args.files]
     head = "| scenario | " + " | ".join(f"run {i + 1}" for i in range(len(runs))) + " |"
+
+    def names(key: str) -> list[str]:
+        """The names under KEY in any run, a run with --only having fewer."""
+        return list(dict.fromkeys(name for r in runs for name in r.get(key, {})))
     print("| frames: count, per s, p50 / p95 / max ms " + head[len("| scenario "):])
     print("|---" * (len(runs) + 1) + "|")
-    for name in runs[0]["scenarios"]:
+    for name in names("scenarios"):
         cells = []
         for r in runs:
-            f = r["scenarios"][name]["frames"]
-            sc = r["scenarios"][name]
+            sc = r["scenarios"].get(name)
+            if not sc:
+                cells.append("—")
+                continue
+            f = sc["frames"]
             note = []
             if sc.get("attempts", 1) > 1:
                 note.append(f"attempt {sc['attempts']}")
@@ -1362,12 +1578,15 @@ def cmd_report(args) -> None:
     print()
     print("| usage: CPU % of a core, RSS MiB " + head[len("| scenario "):])
     print("|---" * (len(runs) + 1) + "|")
-    for name in runs[0]["scenarios"]:
-        if "usage" not in runs[0]["scenarios"][name]:
+    for name in names("scenarios"):
+        if not any("usage" in r["scenarios"].get(name, {}) for r in runs):
             continue
         for group in ("app", "chasmd", "shims"):
             cells = []
             for r in runs:
+                if "usage" not in r["scenarios"].get(name, {}):
+                    cells.append("—")
+                    continue
                 u = r["scenarios"][name]["usage"][group]
                 extra = f" ({u['count']}, max {u.get('cpu_max_pct')}%)" if group == "shims" else ""
                 cells.append(f"{u['cpu_pct']}%, {u['rss_mib']} MiB{extra}")
@@ -1375,9 +1594,10 @@ def cmd_report(args) -> None:
     print()
     print("| lifecycle ms: median (min-max) " + head[len("| scenario "):])
     print("|---" * (len(runs) + 1) + "|")
-    for name in runs[0]["lifecycle"]:
+    for name in names("lifecycle"):
         cells = [f"{r['lifecycle'][name]['median']} ({r['lifecycle'][name]['min']}-"
-                 f"{r['lifecycle'][name]['max']})" for r in runs]
+                 f"{r['lifecycle'][name]['max']})" if name in r.get("lifecycle", {}) else "—"
+                 for r in runs]
         print(f"| {name} | " + " | ".join(cells) + " |")
 
 
@@ -1522,6 +1742,9 @@ def main() -> None:
                    help="profile each scenario with `sample`; its numbers are then not a baseline")
     r.add_argument("--quick", action="store_true", help="one repetition, 10 s idle")
     r.add_argument("--no-frames", action="store_true", help="skip the window scenarios")
+    r.add_argument("--only", metavar="NAMES",
+                   help="run only these window scenarios (comma-separated), skipping "
+                        "rebuild and reconnect; startup runs once")
     r.add_argument("--keep", action="store_true", help="leave the fixture and chasmd running")
     r.set_defaults(func=cmd_run)
     f = sub.add_parser("fixture", help="set up the fixture in an empty STATE and leave it running")

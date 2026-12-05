@@ -84,6 +84,9 @@ pub struct FocusRequested;
 
 impl EventEmitter<FocusRequested> for ChatView {}
 
+/// How tall the transcript's fade above the composer is.
+const FADE: gpui::Pixels = px(20.);
+
 /// A held topic, and the view's observation of it.
 struct Held {
     lease: Lease,
@@ -440,32 +443,33 @@ impl Render for ChatView {
         .pb(px(32.));
         // The transcript fades out above the composer instead of being cut
         // by it (`.composer::before`).
+        let fade_background = gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(style::alpha(style::bg(), 0.), 0.),
+            gpui::linear_color_stop(style::bg(), 1.),
+        );
         let fade = div()
             .absolute()
             .left_0()
             .right_0()
             .bottom_0()
-            .h(px(20.))
-            .bg(gpui::linear_gradient(
-                180.,
-                gpui::linear_color_stop(style::alpha(style::bg(), 0.), 0.),
-                gpui::linear_color_stop(style::bg(), 1.),
-            ));
+            .h(FADE)
+            .bg(fade_background);
+        // An inactive chat recedes (`.apv .conv`).
+        let opacity = if self.mode == Mode::ReadOnly { 0.7 } else { 1. };
         let pane = div().flex_1().min_h_0().flex().flex_col().child(
             div()
                 .flex_1()
                 .min_h_0()
                 .relative()
                 .child(
-                    div()
-                        .size_full()
-                        // An inactive chat recedes (`.apv .conv`).
-                        .when(self.mode == Mode::ReadOnly, |d| d.opacity(0.7))
-                        .child(
-                            selectable::area(&self.selection, cx)
-                                .size_full()
-                                .child(transcript),
-                        ),
+                    crate::icons::ink_frame(
+                        opacity,
+                        selectable::area(&self.selection, cx)
+                            .size_full()
+                            .child(transcript),
+                    )
+                    .fade_bottom(FADE, fade_background),
                 )
                 .child(fade),
         );

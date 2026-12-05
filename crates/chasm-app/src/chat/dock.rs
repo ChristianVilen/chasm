@@ -695,7 +695,7 @@ fn working_line(state: &LiveState) -> Option<AnyElement> {
             .text_size(style::size::S12_5)
             .text_color(style::muted())
             .child(ui::spinner(style::icon::I11, style::run()))
-            .child(ui::shimmer("working-verb", "Working"))
+            .child(ui::shimmer("Working"))
             .child(div().flex_1())
             .child(elapsed)
             .into_any_element(),

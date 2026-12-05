@@ -17,8 +17,9 @@ use gpui::{
     App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element,
     ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Size, StrikethroughStyle, TextAlign,
-    TextRun, TransformationMatrix, UnderlineStyle, WhiteSpace, Window, fill, point, px, quad, size,
+    MouseUpEvent, Pixels, Point, ShapedLine, ShapedLineCursor, SharedString, Size,
+    StrikethroughStyle, TextAlign, TextRun, TransformationMatrix, UnderlineStyle, WhiteSpace,
+    Window, fill, point, px, quad, size,
 };
 
 use crate::selectable::Select;
@@ -218,6 +219,9 @@ struct Shaped {
     align: TextAlign,
     /// Lines only break at `\n`.
     nowrap: bool,
+    /// How far past its line the ink of a piece can reach: scaled text,
+    /// and a chip's padding, border and icon.
+    reach: Pixels,
 }
 
 struct Piece {
@@ -488,16 +492,39 @@ impl Element for InlineText {
             ranges
         });
         // Each piece's fragments come in order, so one cursor per piece
-        // cuts them without reshaping.
-        let mut cursors: Vec<_> = shaped.pieces.iter().map(|p| p.line.cursor()).collect();
+        // cuts the ones drawn without reshaping, skipping those that
+        // aren't; a fragment that is its whole piece needs none.
+        let mut cursors: Vec<Option<(ShapedLineCursor, usize)>> =
+            shaped.pieces.iter().map(|_| None).collect();
+        // Lines out of the clip, by more than their ink reaches, draw
+        // nothing.
+        let clip = window.content_mask().bounds;
+        let margin = shaped.line_height + shaped.reach;
+        let (clip_top, clip_bottom) = (clip.top() - margin, clip.bottom() + margin);
         for (line, top, left) in positioned(laid, bounds) {
             let baseline = top + shaped.baseline;
+            let shown = top + shaped.line_height > clip_top && top < clip_bottom;
             for (ix, frag) in line.frags.iter().enumerate() {
                 let piece = &shaped.pieces[frag.piece];
                 let segment = &self.segments[piece.segment];
-                let part = cursors[frag.piece].take_until(frag.range.end);
+                let whole = frag.range.start == 0 && frag.range.end == piece.line.len();
+                let cut;
+                let part = if whole || !shown {
+                    &piece.line
+                } else {
+                    let (cursor, at) =
+                        cursors[frag.piece].get_or_insert_with(|| (piece.line.cursor(), 0));
+                    if *at < frag.range.start {
+                        cursor.take_until(frag.range.start);
+                    }
+                    *at = frag.range.end;
+                    #[cfg(test)]
+                    tests::CUT.with(|n| n.set(n.get() + 1));
+                    cut = cursor.take_until(frag.range.end);
+                    &cut
+                };
                 let x = left + frag.x;
-                if let Some(mark) = &segment.mark {
+                if shown && let Some(mark) = &segment.mark {
                     let joined = |before: &Frag, after: &Frag| {
                         self.mark_continues(&shaped.pieces, before, after)
                     };
@@ -510,10 +537,10 @@ impl Element for InlineText {
                             .frags
                             .get(ix + 1)
                             .is_some_and(|next| joined(frag, next));
-                    paint_mark(mark, opens, closes, piece, frag, &part, x, baseline, window);
+                    paint_mark(mark, opens, closes, piece, frag, part, x, baseline, window);
                 }
-                if let Some(chip) = &segment.chip {
-                    paint_chip(chip, segment, piece, frag, &part, x, baseline, window, cx);
+                if shown && let Some(chip) = &segment.chip {
+                    paint_chip(chip, segment, piece, frag, part, x, baseline, window, cx);
                 }
                 for (selected, color, live) in &selected {
                     let start = selected.start.max(piece.start + frag.range.start);
@@ -529,7 +556,9 @@ impl Element for InlineText {
                             point(at(start), top),
                             point(at(end), top + shaped.line_height),
                         );
-                        window.paint_quad(fill(rect, *color));
+                        if shown {
+                            window.paint_quad(fill(rect, *color));
+                        }
                         if *live {
                             select
                                 .state
@@ -537,6 +566,11 @@ impl Element for InlineText {
                         }
                     }
                 }
+                if !shown {
+                    continue;
+                }
+                #[cfg(test)]
+                tests::PAINTED.with(|n| n.set(n.get() + 1));
                 // `paint` centers the text's own ascent and descent in the
                 // line; shift it so its baseline lands on the line's.
                 let own = (shaped.line_height - part.ascent - part.descent) / 2. + part.ascent;
@@ -844,6 +878,7 @@ fn shape(
     let mut pieces = Vec::new();
     let mut breaks = 0;
     let mut offset = 0;
+    let mut reach = px(0.);
     for (ix, segment) in segments.iter().enumerate() {
         let mut font = base_font.clone();
         if let Some(family) = &segment.family {
@@ -856,6 +891,11 @@ fn shape(
             font.style = FontStyle::Italic;
         }
         let size = font_size * segment.scale.unwrap_or(1.);
+        reach = reach.max(size - font_size);
+        if let Some(chip) = &segment.chip {
+            let icon = chip.icon.as_ref().map_or(px(0.), |i| i.size);
+            reach = reach.max(chip.border_width() + chip.pad_top.max(chip.pad_bottom) + icon);
+        }
         let (lead, trail) = match &segment.chip {
             Some(chip) => {
                 let edge = chip.border_width() + chip.pad_x;
@@ -896,6 +936,12 @@ fn shape(
                     color: None,
                 }),
             };
+            // Each segment is shaped apart: a token of code stays in the
+            // text system's frame-to-frame cache while any line showing it
+            // is drawn, where a whole line, often unique, would be shaped
+            // anew each time it comes into view.
+            #[cfg(test)]
+            tests::SHAPED.with(|n| n.set(n.get() + 1));
             let line = window
                 .text_system()
                 .shape_line(SharedString::new(text), size, &[run], None);
@@ -917,6 +963,7 @@ fn shape(
         blank_line: blank_line.unwrap_or(line_height),
         align: style.text_align,
         nowrap: style.white_space == WhiteSpace::Nowrap,
+        reach,
     }
 }
 
@@ -932,7 +979,43 @@ fn break_lines(shaped: &Shaped, wrap: Option<Pixels>, cut: bool) -> Vec<Line> {
             x: Box::new(|ix| piece.line.x_for_index(ix)),
         })
         .collect();
+    if shaped.nowrap {
+        return unwrapped_lines(&items, shaped.trailing_breaks);
+    }
     layout_lines(&items, shaped.trailing_breaks, wrap, cut)
+}
+
+/// The lines [`layout_lines`] gives without a wrap width, with each item
+/// one fragment instead of one per word.
+fn unwrapped_lines(items: &[Item], trailing_breaks: usize) -> Vec<Line> {
+    let mut lines = vec![Line::default()];
+    let mut x = px(0.);
+    for (piece, item) in items.iter().enumerate() {
+        for _ in 0..item.breaks {
+            lines.push(Line::default());
+            x = px(0.);
+        }
+        x += item.lead;
+        let line = lines.last_mut().unwrap();
+        line.frags.push(Frag {
+            piece,
+            range: 0..item.text.len(),
+            x,
+        });
+        x += item.width(&(0..item.text.len())) + item.trail;
+        // Trailing spaces hang past the line end, except inside a chip.
+        let hang = if item.trail > px(0.) {
+            px(0.)
+        } else {
+            let spaces = item.text.len() - item.text.trim_end_matches(' ').len();
+            item.width(&(item.text.len() - spaces..item.text.len()))
+        };
+        line.width = x - hang;
+    }
+    for _ in 0..trailing_breaks {
+        lines.push(Line::default());
+    }
+    lines
 }
 
 /// One shaped piece as the line breaker sees it.
@@ -1172,8 +1255,208 @@ pub fn is_emoji(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
-    use gpui::{AppContext, Context, Entity, ParentElement, Render, Styled};
+    use gpui::{
+        AppContext, Context, Entity, ParentElement, Render, Styled, prelude::FluentBuilder,
+    };
+
+    thread_local! {
+        /// Pieces of text shaped, on this thread.
+        pub static SHAPED: Cell<usize> = const { Cell::new(0) };
+        /// Text fragments painted, on this thread.
+        pub static PAINTED: Cell<usize> = const { Cell::new(0) };
+        /// Fragments cut from their shaped piece, on this thread.
+        pub static CUT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// `paragraph` in a 200 px window `top` px into it, as a list clips
+    /// a row.
+    struct Clipped {
+        top: f32,
+        wrap: bool,
+        paragraph: fn() -> Vec<Segment>,
+    }
+
+    impl Render for Clipped {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .w(px(300.))
+                .h(px(200.))
+                .overflow_hidden()
+                .text_size(px(12.))
+                .line_height(px(20.))
+                .child(
+                    gpui::div()
+                        .mt(px(self.top))
+                        .when(!self.wrap, |d| d.whitespace_nowrap())
+                        .child(InlineText::new((self.paragraph)())),
+                )
+        }
+    }
+
+    fn draw(view: Clipped, cx: &mut gpui::TestAppContext) -> (usize, usize) {
+        SHAPED.with(|n| n.set(0));
+        PAINTED.with(|n| n.set(0));
+        CUT.with(|n| n.set(0));
+        let (_, cx) = cx.add_window_view(|_, _| view);
+        cx.run_until_parked();
+        (PAINTED.with(Cell::get), CUT.with(Cell::get))
+    }
+
+    #[gpui::test]
+    fn wrapped_text_cuts_only_the_lines_that_show(cx: &mut gpui::TestAppContext) {
+        let prose = || {
+            vec![Segment {
+                text: "a few words that wrap ".repeat(300).into(),
+                ..Default::default()
+            }]
+        };
+        let (painted, cut) = draw(
+            Clipped {
+                top: -2000.,
+                wrap: true,
+                paragraph: prose,
+            },
+            cx,
+        );
+        // Of 1500 words, those on the ten lines that show and a line
+        // each side.
+        assert!((100..150).contains(&painted), "{painted} fragments painted");
+        // Each one cut once, after one cut past those above.
+        assert!(cut <= painted + 1, "{cut} cuts for {painted} fragments");
+    }
+
+    #[gpui::test]
+    fn a_chip_reaching_into_the_clip_is_drawn(cx: &mut gpui::TestAppContext) {
+        let chipped = || {
+            let chip = Chip {
+                background: gpui::red(),
+                border: None,
+                radius: px(2.),
+                pad_x: px(2.),
+                pad_top: px(0.),
+                pad_bottom: px(48.),
+                icon: None,
+            };
+            vec![
+                Segment {
+                    text: "tall".into(),
+                    chip: Some(chip),
+                    ..Default::default()
+                },
+                Segment {
+                    text: "\nb\nc".into(),
+                    ..Default::default()
+                },
+            ]
+        };
+        // The chip's line ends 30 px above the clip; its padding reaches
+        // 18 px into it.
+        let (painted, _) = draw(
+            Clipped {
+                top: -50.,
+                wrap: false,
+                paragraph: chipped,
+            },
+            cx,
+        );
+        assert_eq!(painted, 3);
+    }
+
+    /// Code as the markdown view gives it: a segment per token and gap,
+    /// some colored, `lines` lines of them.
+    fn code(lines: usize) -> Vec<Segment> {
+        let mut segments = Vec::new();
+        for i in 0..lines {
+            for (k, token) in ["let", " ", "value", " = ", "parse", "(", "&input", ");"]
+                .into_iter()
+                .enumerate()
+            {
+                segments.push(Segment {
+                    text: token.into(),
+                    color: (k % 2 == 0).then(gpui::red),
+                    weight: (k == 0).then_some(FontWeight::BOLD),
+                    ..Default::default()
+                });
+            }
+            if i + 1 < lines {
+                segments.push(Segment {
+                    text: "\n".into(),
+                    ..Default::default()
+                });
+            }
+        }
+        segments
+    }
+
+    struct Code {
+        lines: usize,
+    }
+
+    impl Render for Code {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // 200 px of a taller block show, as a list clips a row.
+            gpui::div()
+                .h(px(200.))
+                .overflow_hidden()
+                .text_size(px(12.))
+                .line_height(px(20.))
+                .child(
+                    gpui::div()
+                        .whitespace_nowrap()
+                        .child(InlineText::new(code(self.lines))),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn code_shapes_tokens_once_and_paints_what_shows(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Code { lines: 150 });
+        SHAPED.with(|n| n.set(0));
+        PAINTED.with(|n| n.set(0));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        // Each token shaped once and painted whole, and only on the ten
+        // lines that show, with one each side.
+        assert_eq!(SHAPED.with(Cell::get), 150 * 8);
+        let painted = PAINTED.with(Cell::get);
+        assert!(
+            (10 * 8..=12 * 8).contains(&painted),
+            "{painted} fragments painted"
+        );
+    }
+
+    #[test]
+    fn unwrapped_lines_match_the_line_breaker() {
+        let mut chip = item("x y ");
+        chip.lead = px(2.);
+        chip.trail = px(3.);
+        let mut broken = item("  next line  ");
+        broken.breaks = 2;
+        let mut spaces = item("   ");
+        spaces.breaks = 1;
+        let cases: Vec<Vec<Item>> = vec![
+            vec![item("one two "), item("three"), item("  ")],
+            vec![item("a"), chip, broken, spaces, item("tail")],
+            vec![item("only")],
+        ];
+        for (n, items) in cases.iter().enumerate() {
+            let fast = unwrapped_lines(items, 1);
+            let slow = layout_lines(items, 1, None, false);
+            assert_eq!(texts(items, &fast), texts(items, &slow), "case {n}");
+            let widths = |lines: &[Line]| lines.iter().map(|l| l.width).collect::<Vec<_>>();
+            assert_eq!(widths(&fast), widths(&slow), "case {n}");
+            let starts = |lines: &[Line]| {
+                lines
+                    .iter()
+                    .map(|l| l.frags.first().map(|f| (f.piece, f.x)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(starts(&fast), starts(&slow), "case {n}");
+        }
+    }
 
     struct Tracked {
         state: Entity<crate::selectable::TextSelection>,

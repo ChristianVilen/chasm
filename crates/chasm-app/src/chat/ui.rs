@@ -2,8 +2,8 @@
 //! status marks and the animated ones (spinner, shimmer, streaming caret).
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Div, ElementId, FontWeight, HighlightStyle,
-    Rgba, SharedString, Stateful, StyledText, div, point, prelude::*, px,
+    AnyElement, BoxShadow, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, point,
+    prelude::*, px,
 };
 
 use crate::icons::{Icon, icon, status_icon};
@@ -161,65 +161,15 @@ pub fn spinner(size: f32, color: Rgba) -> AnyElement {
     status_icon(Icon::StatusRunning, size, color)
 }
 
-/// `text` with a highlight sweeping across it (`.shimmer`): a repeating
-/// muted to strong to muted gradient twice the text's width, whose peak
-/// moves from the text's left edge to twice its width once per
-/// [`style::motion::SHIMMER`], sampled per character.
-pub fn shimmer(id: impl Into<ElementId>, text: impl Into<SharedString>) -> AnyElement {
-    let text: SharedString = text.into();
-    let chars: Vec<std::ops::Range<usize>> = text
-        .char_indices()
-        .map(|(at, c)| at..at + c.len_utf8())
-        .collect();
-    let n = chars.len().max(1) as f32;
-    div()
-        .text_color(style::muted())
-        .with_animation(
-            id,
-            Animation::new(style::motion::SHIMMER)
-                .repeat()
-                .with_max_fps(30.),
-            move |el, delta| {
-                // The gradient tiles every two widths, so the distance to
-                // the nearest peak wraps and the loop has no seam.
-                let peak = 2. * delta;
-                let highlights = chars
-                    .iter()
-                    .enumerate()
-                    .map(|(i, range)| {
-                        let x = (i as f32 + 0.5) / n;
-                        let d = (x - peak).rem_euclid(2.);
-                        let t = (1. - d.min(2. - d)).clamp(0., 1.);
-                        let color = style::mix(style::strong(), t, style::muted());
-                        (
-                            range.clone(),
-                            HighlightStyle {
-                                color: Some(color.into()),
-                                ..Default::default()
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                el.child(StyledText::new(text.clone()).with_highlights(highlights))
-            },
-        )
-        .into_any_element()
+/// `text` with a highlight sweeping across it (`.shimmer`), from muted
+/// to strong; see [`crate::icons::shimmer`].
+pub fn shimmer(text: impl Into<SharedString>) -> AnyElement {
+    crate::icons::shimmer(text, style::muted(), style::strong())
 }
 
 /// The block that ends a reply still being written, blinking
 /// (`.cursor`, `blink 1s steps(2)`).
-pub fn caret(id: impl Into<ElementId>) -> AnyElement {
-    div()
-        .w(style::space::S7)
-        .h(px(15.))
-        .rounded(style::radius::R1)
-        .bg(style::accent())
-        .with_animation(
-            id,
-            Animation::new(style::motion::CARET_BLINK)
-                .repeat()
-                .with_max_fps(4.),
-            |el, delta| el.opacity(if delta < 0.5 { 1. } else { 0. }),
-        )
-        .into_any_element()
+pub fn caret() -> AnyElement {
+    let size = gpui::size(style::space::S7, px(15.));
+    crate::icons::caret(size, style::radius::R1, style::accent().into())
 }

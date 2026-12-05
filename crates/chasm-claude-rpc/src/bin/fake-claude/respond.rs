@@ -13,6 +13,10 @@
 //! - `interrupt`: ends interrupted, as when the user stops it elsewhere.
 //! - `long`: completes after a long, tool-heavy transcript.
 //! - `work`: runs a tool until interrupted.
+//! - `stream N MS`: streams a reply of a numbered list of `N` items (at
+//!   most 10000), with nested bullets and code blocks, in small text
+//!   deltas `MS` ms apart (at most 1000), then completes. It reads no
+//!   input until then, so an interrupt waits for the reply's end.
 //! - `tasks N [run|wait]`: records a list of ten tasks, the first `N`
 //!   done and the next in progress, then completes; with `run` it keeps
 //!   working until interrupted, and a `tasks N` steer records the list
@@ -206,6 +210,13 @@ impl<W: Write> Agent<'_, W> {
                 let tool = self.tool_use("Bash", json!({"command": "cargo build --release"}));
                 self.open = Some(Open::Work { tool });
             }
+            "stream" => {
+                let mut args = text.split_whitespace().skip(1).map(|a| a.parse::<u64>().ok());
+                let items = args.next().flatten().unwrap_or(100).min(10_000);
+                let pause = args.next().flatten().unwrap_or(20).min(1_000);
+                self.stream(&list_reply(items), std::time::Duration::from_millis(pause));
+                self.success();
+            }
             _ => {
                 self.text("Done. Everything is in place.");
                 self.success();
@@ -308,6 +319,43 @@ impl<W: Write> Agent<'_, W> {
         self.assistant(json!([{"type": "text", "text": text}]));
     }
 
+    /// `text` as claude streams a reply: a message whose one text block
+    /// arrives in deltas of a few words, `pause` apart, then the whole
+    /// message.
+    fn stream(&mut self, text: &str, pause: std::time::Duration) {
+        let n = self.next();
+        let id = format!("msg_{n}");
+        let sid = self.sid.clone();
+        let event = |event: Value| {
+            json!({"type": "stream_event", "event": event, "parent_tool_use_id": null,
+                "session_id": sid, "uuid": format!("{id}-e")})
+        };
+        self.emit(event(
+            json!({"type": "message_start", "message": {"id": id}}),
+        ));
+        self.emit(event(json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "text", "text": ""}})));
+        let mut rest = text;
+        while !rest.is_empty() {
+            // About a token's worth of text, cut at a character boundary.
+            let mut cut = rest.len().min(24);
+            while !rest.is_char_boundary(cut) {
+                cut += 1;
+            }
+            let (delta, after) = rest.split_at(cut);
+            rest = after;
+            self.emit(event(json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "text_delta", "text": delta}})));
+            std::thread::sleep(pause);
+        }
+        self.emit(event(json!({"type": "content_block_stop", "index": 0})));
+        self.emit(json!({"type": "assistant", "message": {
+            "model": "claude-haiku-5-5", "id": id, "type": "message",
+            "role": "assistant", "content": [{"type": "text", "text": text}],
+        }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("{id}-u")}));
+        self.emit(event(json!({"type": "message_stop"})));
+    }
+
     fn assistant(&mut self, content: Value) {
         let n = self.next();
         self.emit(json!({"type": "assistant", "message": {
@@ -402,4 +450,35 @@ impl<W: Write> Agent<'_, W> {
         self.text("## Summary\n\nTidied **ten modules**: each `todo!()` now prints its name, and the tests pass.");
         self.success();
     }
+}
+
+/// A reply of a numbered list of `items` items, as agents write long
+/// plans: bold titles, inline code, links, nested bullets and, every few
+/// items, a code block inside the item.
+fn list_reply(items: u64) -> String {
+    let mut text = String::from(
+        "Here is the plan, step by step. Each `cfg[key]: value` pair stays as it is.\n\n",
+    );
+    for i in 1..=items {
+        text.push_str(&format!(
+            "{i}. **Update `module_{i}`**: read its [docs](https://example.com/{i}), move the \
+             parsing into `parse_{i}()` and keep the old entry point working.\n"
+        ));
+        // Nested blocks line up with the item's text.
+        let pad = " ".repeat(format!("{i}. ").len());
+        if i % 3 == 0 {
+            text.push_str(&format!(
+                "{pad}- check the callers of `run_{i}`\n{pad}- rerun the tests for step {i}\n"
+            ));
+        }
+        if i % 5 == 0 {
+            text.push_str(&format!(
+                "\n{pad}```rust\n{pad}pub fn parse_{i}(input: &str) -> Result<Value> {{\n{pad}    \
+                 let value = input.trim().parse()?;\n{pad}    Ok(value)\n{pad}}}\n{pad}```\n"
+            ));
+        }
+        text.push('\n');
+    }
+    text.push_str("That covers every module.");
+    text
 }
