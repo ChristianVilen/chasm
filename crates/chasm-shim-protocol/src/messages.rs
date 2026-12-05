@@ -335,7 +335,11 @@ pub enum WriteState {
 }
 
 /// Terminal state, either complete or the rows changed since the last frame.
+///
+/// Decoding a frame unpacks [`Frame::packed`] into [`Frame::rows`]; a frame
+/// whose packed rows don't decode fails to decode as a whole.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "WireFrame")]
 pub struct Frame {
     /// Bumps on attach and on every full resync.
     pub stream_gen: u64,
@@ -392,6 +396,159 @@ pub struct Frame {
     /// [`MAX_FRAME_LEN`](crate::MAX_FRAME_LEN).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Hyperlink>,
+    /// Viewport rows that moved since the last frame, applied before
+    /// `rows`, which then replace every row the shift left without
+    /// contents. Only on a delta; needs [`Features::PACKED_FRAMES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<RowShift>,
+    /// More rows, in the encoding of [`crate::packed`], as indices and rows
+    /// like `rows` but much smaller and quicker to encode and decode. A
+    /// row is in either `rows` or here. Decoding moves them to `rows`.
+    /// Needs [`Features::PACKED_FRAMES`].
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_bytes")]
+    pub packed: Option<Vec<u8>>,
+}
+
+impl Frame {
+    /// Viewport rows whose contents this frame may change: those it
+    /// replaces and those its shift moves.
+    pub fn changed_rows(&self) -> impl Iterator<Item = u16> + '_ {
+        let shifted = self.shift.map_or(0..0, |s| s.top..s.bottom);
+        shifted.chain(self.rows.iter().map(|(i, _)| *i))
+    }
+}
+
+/// [`Frame`] as it is on the wire, its rows possibly packed.
+#[derive(Deserialize)]
+struct WireFrame {
+    stream_gen: u64,
+    rev: u64,
+    full: bool,
+    size: (u16, u16),
+    cursor: Cursor,
+    alt_screen: bool,
+    history_len: u64,
+    rows: Vec<(u16, Row)>,
+    palette: Option<Vec<(u8, Rgb)>>,
+    title: Option<String>,
+    #[serde(default)]
+    history_start: u64,
+    #[serde(default)]
+    history_gen: Option<u64>,
+    #[serde(default)]
+    modes: Option<Modes>,
+    #[serde(default)]
+    palette_resets: Vec<u8>,
+    #[serde(default)]
+    default_colors: Option<DefaultColors>,
+    #[serde(default)]
+    links: Vec<Hyperlink>,
+    #[serde(default)]
+    shift: Option<RowShift>,
+    #[serde(default, with = "serde_bytes")]
+    packed: Option<Vec<u8>>,
+}
+
+impl TryFrom<WireFrame> for Frame {
+    type Error = crate::packed::PackError;
+
+    fn try_from(wire: WireFrame) -> Result<Self, Self::Error> {
+        // Destructured, so a field added to `Frame` without `WireFrame`
+        // doesn't compile.
+        let WireFrame {
+            stream_gen,
+            rev,
+            full,
+            size,
+            cursor,
+            alt_screen,
+            history_len,
+            mut rows,
+            palette,
+            title,
+            history_start,
+            history_gen,
+            modes,
+            palette_resets,
+            default_colors,
+            links,
+            shift,
+            packed,
+        } = wire;
+        if let Some(packed) = packed {
+            let mut unpacked = Vec::new();
+            crate::packed::unpack_rows(&packed, &mut unpacked)?;
+            if rows.is_empty() {
+                rows = unpacked;
+            } else {
+                rows.extend(unpacked);
+            }
+        }
+        Ok(Frame {
+            stream_gen,
+            rev,
+            full,
+            size,
+            cursor,
+            alt_screen,
+            history_len,
+            rows,
+            palette,
+            title,
+            history_start,
+            history_gen,
+            modes,
+            palette_resets,
+            default_colors,
+            links,
+            shift,
+            packed: None,
+        })
+    }
+}
+
+/// Viewport rows `top..bottom` moving up by `delta` rows, or down when it
+/// is negative, as a scroll inside that region moves them. The rows that
+/// move out of the region are gone, and those that move in have no
+/// contents until the frame's rows replace them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RowShift {
+    pub top: u16,
+    /// Exclusive.
+    pub bottom: u16,
+    pub delta: i16,
+}
+
+impl RowShift {
+    /// Rows that have no contents after the shift.
+    pub fn exposed(&self) -> std::ops::Range<u16> {
+        let d = self.delta.unsigned_abs();
+        if self.delta > 0 {
+            self.bottom.saturating_sub(d)..self.bottom
+        } else {
+            self.top..self.top.saturating_add(d).min(self.bottom)
+        }
+    }
+
+    /// Whether the shift moves some rows within `rows` viewport rows.
+    pub fn is_valid(&self, rows: u16) -> bool {
+        self.top < self.bottom
+            && self.bottom <= rows
+            && self.delta != 0
+            && self.delta.unsigned_abs() < self.bottom - self.top
+    }
+
+    /// Moves `rows` as the shift does, leaving the exposed rows as they
+    /// were; [`Self::is_valid`] for their count.
+    pub fn apply<T>(&self, rows: &mut [T]) {
+        let region = &mut rows[usize::from(self.top)..usize::from(self.bottom)];
+        let d = usize::from(self.delta.unsigned_abs());
+        if self.delta > 0 {
+            region.rotate_left(d);
+        } else {
+            region.rotate_right(d);
+        }
+    }
 }
 
 /// Terminal modes that change what a client sends. Unknown bits are

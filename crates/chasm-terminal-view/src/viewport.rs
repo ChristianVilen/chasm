@@ -483,6 +483,8 @@ mod tests {
             palette_resets: Vec::new(),
             default_colors: None,
             links: Vec::new(),
+            shift: None,
+            packed: None,
         })
         .unwrap()
     }
@@ -668,6 +670,8 @@ mod tests {
             palette_resets: Vec::new(),
             default_colors: None,
             links: Vec::new(),
+            shift: None,
+            packed: None,
         })
         .unwrap()
     }

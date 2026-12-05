@@ -23,7 +23,8 @@ pub(super) const OFFERED: Features = Features(
         | Features::IME_COMMIT.0
         | Features::OWNERSHIP.0
         | Features::PALETTE_RESETS.0
-        | Features::CLAIM_GEOMETRY.0,
+        | Features::CLAIM_GEOMETRY.0
+        | Features::PACKED_FRAMES.0,
 );
 
 /// The `Hello` a viewer opens every connection with.
@@ -536,7 +537,7 @@ impl State {
         if frame.full {
             self.updates.damage = Damage::All;
         } else {
-            self.updates.damage.add(frame.rows.iter().map(|(i, _)| *i));
+            self.updates.damage.add(frame.changed_rows());
         }
         let screen = self.screen.as_ref().expect("applied");
         if frame.full || gen_before != Some((screen.stream_gen, screen.history_gen)) {
@@ -735,6 +736,8 @@ mod tests {
             palette_resets: Vec::new(),
             default_colors: None,
             links: Vec::new(),
+            shift: None,
+            packed: None,
         }
     }
 
@@ -1008,8 +1011,23 @@ mod tests {
         assert_eq!(updates.damage, Damage::Rows([0, 2].into()));
         assert_eq!(copy.as_ref(), state.screen.as_ref());
 
+        // A shift changes every row it moves, and the copy follows it.
+        let mut shifted = delta(&third, "");
+        shifted.shift = Some(chasm_shim_protocol::RowShift {
+            top: 1,
+            bottom: 3,
+            delta: 1,
+        });
+        shifted.rows = vec![(2, row("w"))];
+        state.apply(conn, frame(&shifted));
+        let updates = state.take_updates_into(&mut copy);
+        assert_eq!(updates.damage, Damage::Rows([1, 2].into()));
+        assert_eq!(copy.as_ref(), state.screen.as_ref());
+        assert_eq!(state.screen.as_ref().unwrap().text(), ["z", "y", "w"]);
+
         // A cursor-only frame changes no row.
-        let mut fourth = delta(&third, "");
+        let mut fourth = delta(&shifted, "");
+        fourth.shift = None;
         fourth.rows.clear();
         fourth.cursor.col = 3;
         state.apply(conn, frame(&fourth));

@@ -11,7 +11,6 @@ license.workspace = true
 # Exact, so the vendored copy patched in at the workspace root always applies.
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 compact_str = "0.9"
-foldhash = "0.2"
 chasm-build = { path = "../chasm-build" }
 chasm-core = { path = "../chasm-core" }
 chasm-run = { path = "../chasm-run" }

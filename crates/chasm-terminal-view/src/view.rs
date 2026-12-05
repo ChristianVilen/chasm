@@ -174,8 +174,7 @@ impl TerminalView {
         match &mut self.screen {
             Some(screen) if !frame.full => {
                 screen.apply(frame)?;
-                self.grid
-                    .mark_rows(frame.rows.iter().map(|(i, _)| usize::from(*i)));
+                self.grid.mark_rows(frame.changed_rows().map(usize::from));
             }
             _ => {
                 self.screen = Some(Screen::from_full(frame).ok_or(OutOfSync)?);

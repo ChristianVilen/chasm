@@ -32,6 +32,7 @@
 mod features;
 pub mod framing;
 mod messages;
+pub mod packed;
 mod screen;
 
 pub use features::{Features, Gated, write_gated};

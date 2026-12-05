@@ -71,21 +71,30 @@ impl Screen {
     }
 
     /// Applies a frame. A full frame replaces the state; a delta must
-    /// directly follow the last frame applied, in the same stream.
+    /// directly follow the last frame applied, in the same stream. A frame
+    /// that doesn't apply leaves the state as it was.
     pub fn apply(&mut self, frame: &Frame) -> Result<(), OutOfSync> {
         if let Some(screen) = Self::from_full(frame) {
             *self = screen;
             return Ok(());
         }
+        let len = self.rows.len();
         if frame.stream_gen != self.stream_gen
             || frame.rev != self.rev + 1
             || frame.size != self.size
-            || frame
-                .rows
-                .iter()
-                .any(|(i, _)| usize::from(*i) >= self.rows.len())
+            || frame.rows.iter().any(|(i, _)| usize::from(*i) >= len)
         {
             return Err(OutOfSync);
+        }
+        if let Some(shift) = frame.shift {
+            // Every row the shift exposes has to be replaced.
+            let valid = u16::try_from(len).is_ok_and(|n| shift.is_valid(n))
+                && shift
+                    .exposed()
+                    .all(|r| frame.rows.iter().any(|(i, _)| *i == r));
+            if !valid {
+                return Err(OutOfSync);
+            }
         }
         self.rev = frame.rev;
         self.cursor = frame.cursor;
@@ -102,6 +111,16 @@ impl Screen {
             self.default_colors = colors;
         }
         let mut dropped_link = false;
+        if let Some(shift) = frame.shift {
+            // The rows it exposes are the ones that left the region.
+            dropped_link = shift.exposed().any(|r| {
+                self.rows[usize::from(r)]
+                    .cells
+                    .iter()
+                    .any(|c| c.link.is_some())
+            }) || dropped_link;
+            shift.apply(&mut self.rows);
+        }
         for (i, row) in &frame.rows {
             let slot = &mut self.rows[usize::from(*i)];
             dropped_link = dropped_link || slot.cells.iter().any(|c| c.link.is_some());
@@ -149,7 +168,7 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Cell, CursorShape, Hyperlink, Width};
+    use crate::{Cell, CursorShape, Hyperlink, RowShift, Width};
 
     fn rgb(v: u8) -> Rgb {
         Rgb { r: v, g: v, b: v }
@@ -203,6 +222,8 @@ mod tests {
             palette_resets: Vec::new(),
             default_colors: None,
             links: Vec::new(),
+            shift: None,
+            packed: None,
         }
     }
 
@@ -218,6 +239,7 @@ mod tests {
             palette_resets: Vec::new(),
             default_colors: None,
             links: Vec::new(),
+            shift: None,
             ..prev.clone()
         }
     }
@@ -297,6 +319,127 @@ mod tests {
                 ..before
             }
         );
+    }
+
+    #[test]
+    fn a_shift_moves_rows_before_rows_replace_them() {
+        let first = full(vec![
+            row("h0", None),
+            row("a1", Some(1)),
+            row("b2", None),
+            row("c3", None),
+            row("f4", None),
+        ]);
+        let mut screen = Screen::from_full(&first).unwrap();
+        screen.links.insert(1, "https://example.com/1".into());
+
+        // Rows 1..4 scroll up two: a1 and b2 leave, c3 moves to row 1.
+        let mut up = delta(&first);
+        up.shift = Some(RowShift {
+            top: 1,
+            bottom: 4,
+            delta: 2,
+        });
+        up.rows = vec![(2, row("n2", None)), (3, row("n3", None))];
+        screen.apply(&up).unwrap();
+        assert_eq!(screen.text(), ["h0", "c3", "n2", "n3", "f4"]);
+        // The link's only row left the screen.
+        assert!(screen.links.is_empty());
+        assert_eq!(up.changed_rows().collect::<Vec<_>>(), [1, 2, 3, 2, 3]);
+
+        // And down one, as a reverse index does.
+        let mut down = delta(&up);
+        down.shift = Some(RowShift {
+            top: 0,
+            bottom: 5,
+            delta: -1,
+        });
+        down.rows = vec![(0, row("t0", None))];
+        screen.apply(&down).unwrap();
+        assert_eq!(screen.text(), ["t0", "h0", "c3", "n2", "n3"]);
+    }
+
+    #[test]
+    fn a_shift_must_fit_and_have_its_exposed_rows_replaced() {
+        let first = full(vec![row("a", None), row("b", None), row("c", None)]);
+        let screen = Screen::from_full(&first).unwrap();
+        let bad = [
+            // Exposed row 2 isn't replaced.
+            (
+                RowShift {
+                    top: 0,
+                    bottom: 3,
+                    delta: 1,
+                },
+                vec![],
+            ),
+            (
+                RowShift {
+                    top: 0,
+                    bottom: 3,
+                    delta: 2,
+                },
+                vec![2],
+            ),
+            // Exposed row 0 isn't replaced.
+            (
+                RowShift {
+                    top: 0,
+                    bottom: 3,
+                    delta: -1,
+                },
+                vec![1],
+            ),
+            // Past the screen, empty, moving nothing or everything.
+            (
+                RowShift {
+                    top: 1,
+                    bottom: 4,
+                    delta: 1,
+                },
+                vec![3],
+            ),
+            (
+                RowShift {
+                    top: 2,
+                    bottom: 2,
+                    delta: 1,
+                },
+                vec![1],
+            ),
+            (
+                RowShift {
+                    top: 0,
+                    bottom: 3,
+                    delta: 0,
+                },
+                vec![],
+            ),
+            (
+                RowShift {
+                    top: 0,
+                    bottom: 3,
+                    delta: 3,
+                },
+                vec![0, 1, 2],
+            ),
+            (
+                RowShift {
+                    top: 0,
+                    bottom: 3,
+                    delta: i16::MIN,
+                },
+                vec![0, 1, 2],
+            ),
+        ];
+        for (shift, replaced) in bad {
+            let mut d = delta(&first);
+            d.shift = Some(shift);
+            d.rows = replaced.into_iter().map(|i| (i, row("z", None))).collect();
+            let mut after = screen.clone();
+            assert_eq!(after.apply(&d), Err(OutOfSync), "{shift:?}");
+            assert_eq!(after, screen, "{shift:?}");
+        }
     }
 
     #[test]

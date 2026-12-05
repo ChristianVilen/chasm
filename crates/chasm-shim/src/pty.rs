@@ -1117,7 +1117,7 @@ impl Service for Shim {
         // Any connection may type.
         let mut features = Features::KEY_EVENTS.0 | Features::IME_COMMIT.0;
         if hello.frames {
-            features |= Features::PALETTE_RESETS.0;
+            features |= Features::PALETTE_RESETS.0 | Features::PACKED_FRAMES.0;
             // Only a display can own the terminal, and claim it only with
             // ownership.
             if hello.role == Role::Viewer {

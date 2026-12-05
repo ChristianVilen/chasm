@@ -138,6 +138,8 @@ fn older_peer_ignores_added_field_nested_in_frame() {
                 }],
             },
         )],
+        shift: None,
+        packed: None,
         palette: None,
         title: None,
         history_gen: None,
@@ -346,6 +348,27 @@ fn each_gated_message_needs_its_own_feature() {
     let events = [
         (Event::Ownership { owned: true }, Features::OWNERSHIP),
         (frame(false), Features::PALETTE_RESETS),
+        (
+            Event::Frame(Box::new(Frame {
+                full: false,
+                palette_resets: Vec::new(),
+                shift: Some(RowShift {
+                    top: 0,
+                    bottom: 2,
+                    delta: 1,
+                }),
+                ..frame_of(&frame(false))
+            })),
+            Features::PACKED_FRAMES,
+        ),
+        (
+            Event::Frame(Box::new(Frame {
+                palette_resets: Vec::new(),
+                packed: Some(vec![0, 0, 0]),
+                ..frame_of(&frame(true))
+            })),
+            Features::PACKED_FRAMES,
+        ),
         // A full frame replaces the palette; its resets mean nothing.
         (frame(true), Features::EMPTY),
     ];
@@ -597,4 +620,65 @@ fn old_controller_attaches_to_a_new_shim() {
         Some(legacy::Event::Meta(legacy::Meta::Title("zsh".into())))
     );
     assert!(read_msg::<legacy::Event>(&mut r).unwrap().is_none());
+}
+
+fn frame_of(event: &Event) -> Frame {
+    match event {
+        Event::Frame(frame) => (**frame).clone(),
+        _ => panic!("{event:?}"),
+    }
+}
+
+/// A frame's packed rows decode into its rows, after any it carries
+/// unpacked, and the decoded frame has nothing left packed.
+#[test]
+fn packed_rows_decode_into_rows() {
+    let Some(Event::Frame(sample)) = samples::events()
+        .into_iter()
+        .find(|e| matches!(e, Event::Frame(f) if f.full))
+    else {
+        unreachable!()
+    };
+    let mut packed = Vec::new();
+    packed::pack_rows(sample.rows[1..].iter().map(|(i, r)| (*i, r)), &mut packed);
+    let wire = Event::Frame(Box::new(Frame {
+        rows: sample.rows[..1].to_vec(),
+        packed: Some(packed),
+        ..(*sample).clone()
+    }));
+    let mut stream = Vec::new();
+    write_gated(&mut stream, Features::PACKED_FRAMES, &wire).unwrap();
+    // Smaller than the same rows as CBOR.
+    let mut plain = Vec::new();
+    write_msg(&mut plain, &Event::Frame(sample.clone())).unwrap();
+    assert!(
+        stream.len() < plain.len(),
+        "{} >= {}",
+        stream.len(),
+        plain.len()
+    );
+    let decoded: Event = read_msg(&mut stream.as_slice()).unwrap().unwrap();
+    assert_eq!(decoded, Event::Frame(sample));
+}
+
+/// Packed rows that don't decode fail the frame's decoding, which the
+/// reader reports as a message it can skip.
+#[test]
+fn malformed_packed_rows_fail_the_frame() {
+    let Some(Event::Frame(sample)) = samples::events()
+        .into_iter()
+        .find(|e| matches!(e, Event::Frame(_)))
+    else {
+        unreachable!()
+    };
+    let wire = Event::Frame(Box::new(Frame {
+        packed: Some(vec![0, 0, 1, 0x7f]),
+        ..*sample
+    }));
+    let mut stream = Vec::new();
+    write_msg(&mut stream, &wire).unwrap();
+    assert!(matches!(
+        read_msg::<Event>(&mut stream.as_slice()),
+        Err(Error::Decode(_))
+    ));
 }

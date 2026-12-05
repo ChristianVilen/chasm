@@ -2078,7 +2078,6 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "compact_str",
- "foldhash 0.2.0",
  "chasm-build",
  "chasm-claude-rpc",
  "chasm-core",

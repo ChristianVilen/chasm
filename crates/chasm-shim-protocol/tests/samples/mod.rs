@@ -192,6 +192,8 @@ pub fn events() -> Vec<Event> {
             id: 7,
             uri: "https://example.com/a?b=c".into(),
         }],
+        shift: None,
+        packed: None,
     };
     vec![
         Event::HelloAck {
@@ -249,6 +251,21 @@ pub fn events() -> Vec<Event> {
             palette_resets: vec![0, 255],
             default_colors: Some(DefaultColors::default()),
             links: Vec::new(),
+            ..frame.clone()
+        })),
+        Event::Frame(Box::new(Frame {
+            full: false,
+            rows: vec![(22, rows()[0].clone()), (23, rows()[1].clone())],
+            palette: None,
+            title: None,
+            modes: None,
+            default_colors: None,
+            links: Vec::new(),
+            shift: Some(RowShift {
+                top: 1,
+                bottom: 24,
+                delta: 2,
+            }),
             ..frame.clone()
         })),
         Event::Rows {

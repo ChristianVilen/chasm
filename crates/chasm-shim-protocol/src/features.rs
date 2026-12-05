@@ -37,13 +37,16 @@ impl Features {
     /// later doesn't end it. Gates no message; it changes what an existing
     /// one does.
     pub const CLAIM_GEOMETRY: Self = Self(1 << 4);
+    /// `Frame::shift` and `Frame::packed`.
+    pub const PACKED_FRAMES: Self = Self(1 << 5);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
             | Self::IME_COMMIT.0
             | Self::OWNERSHIP.0
             | Self::PALETTE_RESETS.0
-            | Self::CLAIM_GEOMETRY.0,
+            | Self::CLAIM_GEOMETRY.0
+            | Self::PACKED_FRAMES.0,
     );
 
     pub const fn is_empty(&self) -> bool {
@@ -151,11 +154,17 @@ impl Gated for Event {
                     | CursorShape::Beam
                     | CursorShape::HollowBlock => {}
                 }
-                if !frame.full && !frame.palette_resets.is_empty() {
+                let resets = if !frame.full && !frame.palette_resets.is_empty() {
                     Features::PALETTE_RESETS
                 } else {
                     Features::EMPTY
-                }
+                };
+                let packed = if frame.shift.is_some() || frame.packed.is_some() {
+                    Features::PACKED_FRAMES
+                } else {
+                    Features::EMPTY
+                };
+                Features(resets.0 | packed.0)
             }
             Event::Ownership { .. } => Features::OWNERSHIP,
             Event::Effect(effect) => match effect {

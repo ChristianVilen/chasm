@@ -4,14 +4,13 @@
 //!
 //! OSC 8 hyperlinks get wire IDs from [`LinkIds`], which lives as long as
 //! the terminal: an ID names one link for as long as it is on screen and is
-//! never given to another, so a row keeps its hash while its links do. A
+//! never given to another, so a row keeps its identity while its links do. A
 //! message carries the URI of every link its rows use, within
 //! [`MAX_LINK_BYTES`]; links past the budget are dropped from their cells.
 //! The budget is spent in screen order on the whole viewport, so every
 //! client sees the same links whenever it attached.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 
 use alacritty_terminal::grid::{Dimensions, Row as GridRow};
@@ -22,7 +21,7 @@ use alacritty_terminal::vte::ansi::{self, CursorShape as TermCursorShape};
 use compact_str::CompactString;
 use chasm_shim_protocol::{
     Cell, Color, Cursor, CursorShape, DefaultColors, Event, Features, Frame, Hyperlink, MAX_CELLS,
-    Modes, NamedColor, Rgb, Row, Width,
+    Modes, NamedColor, Rgb, Row, RowShift, Width, packed,
 };
 
 use crate::vt::Core;
@@ -143,6 +142,8 @@ pub struct Renderer {
     links: LinkIds,
     /// The last stamp given out.
     last_stamp: u64,
+    /// The last row identity given out.
+    last_ident: u64,
     /// The last snapshot's rows, in screen order.
     rows: Vec<Rendered>,
     /// Scratch for the next snapshot's rows.
@@ -158,7 +159,8 @@ pub struct Renderer {
 struct Rendered {
     stamp: u64,
     row: Arc<Row>,
-    hash: u64,
+    /// See [`Snapshot::idents`].
+    ident: u64,
     /// The grid row has a link; its IDs depend on the rest of the screen.
     linked: bool,
 }
@@ -224,8 +226,11 @@ pub struct Snapshot {
     pub history_start: u64,
     pub history_gen: u64,
     pub rows: Vec<Arc<Row>>,
-    /// Equal for rows whose contents, links included, are equal.
-    pub hashes: Vec<u64>,
+    /// Each row's identity: rows of any two snapshots of the terminal with
+    /// the same identity are equal, links included. A row keeps it while
+    /// it only moves, and an edit that leaves it as it was keeps it too.
+    /// Never 0.
+    pub idents: Vec<u64>,
     pub palette: BTreeMap<u8, Rgb>,
     pub default_colors: DefaultColors,
     /// The URI of every link `rows` use.
@@ -254,6 +259,7 @@ impl Snapshot {
             let Renderer {
                 links: link_ids,
                 last_stamp,
+                last_ident,
                 spare,
                 finder,
                 ..
@@ -305,9 +311,23 @@ impl Snapshot {
                     term.grid_mut()[line].set_stamp(*last_stamp);
                     *last_stamp
                 };
+                // Rewritten as it was, as a full-screen program redraws:
+                // the row keeps the identity, and the rendering, it had
+                // there.
+                let (row, ident) = match prev.get(i) {
+                    Some(old) if old.row == row => {
+                        let kept = old.row.clone();
+                        spare.push_back(row);
+                        (kept, old.ident)
+                    }
+                    _ => {
+                        *last_ident += 1;
+                        (row, *last_ident)
+                    }
+                };
                 next.push(Rendered {
                     stamp,
-                    hash: hash(&row),
+                    ident,
                     row,
                     linked,
                 });
@@ -321,7 +341,7 @@ impl Snapshot {
             }
         }
         let rows = next.iter().map(|r| r.row.clone()).collect();
-        let hashes = next.iter().map(|r| r.hash).collect();
+        let idents = next.iter().map(|r| r.ident).collect();
         renderer.rows = next;
         renderer.next = prev;
         let term = core.term();
@@ -364,7 +384,7 @@ impl Snapshot {
             history_start,
             history_gen,
             rows,
-            hashes,
+            idents,
             palette,
             default_colors,
             links: table,
@@ -393,45 +413,6 @@ fn modes(mode: TermMode) -> Modes {
             .filter(|(m, _)| mode.contains(*m))
             .fold(0, |acc, (_, bit)| acc | bit),
     )
-}
-
-/// A row's hash: equal for equal rows, and different otherwise but for
-/// 64-bit collisions. It never leaves the shim, so it needs speed, not
-/// resistance to chosen collisions. Each cell is fed as a few packed words
-/// that determine it.
-fn hash(row: &Row) -> u64 {
-    fn color(c: Color) -> u64 {
-        match c {
-            Color::Indexed(i) => 1 << 24 | u64::from(i),
-            Color::Rgb(Rgb { r, g, b }) => {
-                2 << 24 | u64::from(r) << 16 | u64::from(g) << 8 | u64::from(b)
-            }
-            Color::Named(n) => 3 << 24 | n as u64,
-        }
-    }
-    let mut h = foldhash::quality::FixedState::with_seed(0x5eed).build_hasher();
-    // Destructured, so a field added to either type doesn't compile until
-    // it is hashed.
-    let Row { wrapped, cells } = row;
-    h.write_usize(cells.len());
-    h.write_u8(u8::from(*wrapped));
-    for cell in cells {
-        let Cell {
-            text,
-            width,
-            fg,
-            bg,
-            underline,
-            flags,
-            link,
-        } = cell;
-        h.write_u64(color(*fg) << 32 | color(*bg));
-        h.write_u64(underline.map_or(0, color) << 32 | u64::from(*flags) << 8 | *width as u64);
-        h.write_u64(link.map_or(0, |l| u64::from(l) + 1));
-        h.write_u32(text.len() as u32);
-        h.write(text.as_bytes());
-    }
-    h.finish()
 }
 
 /// The links `rows` use, from `table`.
@@ -467,6 +448,10 @@ pub struct ClientFrames {
     spare_rows: Vec<Row>,
     /// A frame given for reuse when nothing needed sending.
     spare_frame: Option<Box<Frame>>,
+    /// Scratch: the rows a frame carries, by index.
+    changed: Vec<u16>,
+    /// Scratch: what the client has in each row after a shift.
+    shifted: Vec<u64>,
 }
 
 struct Sent {
@@ -478,7 +463,7 @@ struct Sent {
     history_len: u64,
     history_start: u64,
     history_gen: u64,
-    hashes: Vec<u64>,
+    idents: Vec<u64>,
     palette: BTreeMap<u8, Rgb>,
     default_colors: DefaultColors,
     link_epoch: u64,
@@ -528,12 +513,51 @@ impl ClientFrames {
             .as_mut()
             .map(|f| std::mem::take(&mut f.rows))
             .unwrap_or_default();
+        let packing = self.features.contains(Features::PACKED_FRAMES);
+        let mut packed = reuse
+            .as_mut()
+            .and_then(|f| f.packed.take())
+            .unwrap_or_default();
+        packed.clear();
+        let mut shift = None;
+        self.changed.clear();
+        if full {
+            self.changed.extend(0..snap.rows.len() as u16);
+        } else {
+            let sent = self.sent.as_ref().expect("not full");
+            if packing {
+                shift = find_shift(&sent.idents, &snap.idents);
+            }
+            if let Some(found) = shift {
+                self.shifted.clone_from(&sent.idents);
+                found.apply(&mut self.shifted);
+                for r in found.exposed() {
+                    // No row has identity 0.
+                    self.shifted[usize::from(r)] = 0;
+                }
+                self.changed.extend(differing(&snap.idents, &self.shifted));
+                // Exposed rows are sent even when they were as before.
+                if self.changed.len() >= differing(&snap.idents, &sent.idents).count() {
+                    shift = None;
+                    self.changed.clear();
+                }
+            }
+            if shift.is_none() {
+                self.changed.extend(differing(&snap.idents, &sent.idents));
+            }
+        }
+        let changed = self
+            .changed
+            .iter()
+            .map(|&i| (i, &*snap.rows[usize::from(i)]));
+        if packing {
+            fill_rows(&mut rows, &mut self.spare_rows, std::iter::empty());
+            packed::pack_rows(changed, &mut packed);
+        } else {
+            fill_rows(&mut rows, &mut self.spare_rows, changed);
+        }
+        let packed = (!self.changed.is_empty() && packing).then_some(packed);
         let frame = if full {
-            fill_rows(
-                &mut rows,
-                &mut self.spare_rows,
-                (0..).zip(snap.rows.iter().map(|r| &**r)),
-            );
             Frame {
                 stream_gen: next_gen(),
                 rev: self.rev + 1,
@@ -558,18 +582,11 @@ impl ClientFrames {
                         uri: uri.clone(),
                     })
                     .collect(),
+                shift: None,
+                packed,
             }
         } else {
             let sent = self.sent.as_ref().expect("checked above");
-            fill_rows(
-                &mut rows,
-                &mut self.spare_rows,
-                (0..)
-                    .zip(&snap.rows)
-                    .zip(snap.hashes.iter().zip(&sent.hashes))
-                    .filter(|(_, (new, old))| new != old)
-                    .map(|((i, row), _)| (i, &**row)),
-            );
             let palette: Vec<(u8, Rgb)> = snap
                 .palette
                 .iter()
@@ -587,7 +604,7 @@ impl ClientFrames {
             let default_colors =
                 (snap.default_colors != sent.default_colors).then_some(snap.default_colors);
             let history_gen = (snap.history_gen != sent.history_gen).then_some(snap.history_gen);
-            if rows.is_empty()
+            if self.changed.is_empty()
                 && palette.is_empty()
                 && palette_resets.is_empty()
                 && title.is_none()
@@ -601,6 +618,7 @@ impl ClientFrames {
             {
                 if let Some(mut frame) = reuse {
                     frame.rows = rows;
+                    frame.packed = packed;
                     self.spare_frame = Some(frame);
                 }
                 return None;
@@ -613,7 +631,10 @@ impl ClientFrames {
                 cursor: snap.cursor,
                 alt_screen: snap.alt_screen,
                 history_len: snap.history_len,
-                links: links_of(rows.iter().map(|(_, r)| r), &snap.links),
+                links: links_of(
+                    self.changed.iter().map(|&i| &*snap.rows[usize::from(i)]),
+                    &snap.links,
+                ),
                 rows,
                 palette: (!palette.is_empty()).then_some(palette),
                 title,
@@ -622,6 +643,8 @@ impl ClientFrames {
                 modes,
                 palette_resets,
                 default_colors,
+                shift,
+                packed,
             }
         };
         self.rev = frame.rev;
@@ -635,7 +658,7 @@ impl ClientFrames {
                 sent.history_len = snap.history_len;
                 sent.history_start = snap.history_start;
                 sent.history_gen = snap.history_gen;
-                sent.hashes.clone_from(&snap.hashes);
+                sent.idents.clone_from(&snap.idents);
                 sent.palette.clone_from(&snap.palette);
                 sent.default_colors = snap.default_colors;
                 sent.link_epoch = snap.link_epoch;
@@ -651,7 +674,7 @@ impl ClientFrames {
                     history_len: snap.history_len,
                     history_start: snap.history_start,
                     history_gen: snap.history_gen,
-                    hashes: snap.hashes.clone(),
+                    idents: snap.idents.clone(),
                     palette: snap.palette.clone(),
                     default_colors: snap.default_colors,
                     link_epoch: snap.link_epoch,
@@ -667,6 +690,51 @@ impl ClientFrames {
             None => Some(Box::new(frame)),
         }
     }
+}
+
+/// The indices of rows whose identities differ.
+fn differing<'a>(new: &'a [u64], old: &'a [u64]) -> impl Iterator<Item = u16> + 'a {
+    (0..)
+        .zip(new.iter().zip(old))
+        .filter(|(_, (new, old))| new != old)
+        .map(|(i, _)| i)
+}
+
+/// A shift that brings rows of `old` to where they are in `new`, found
+/// from the first row that moved and the run of rows around it that moved
+/// as far, if that run has more than one row out of place.
+fn find_shift(old: &[u64], new: &[u64]) -> Option<RowShift> {
+    let n = old.len().min(new.len());
+    let (i, j) = (0..n)
+        .filter(|&i| new[i] != old[i])
+        .find_map(|i| Some((i, old.iter().position(|&o| o == new[i])?)))?;
+    let d = j as isize - i as isize;
+    let at = |k: usize| -> bool {
+        let from = k as isize + d;
+        from >= 0 && (from as usize) < n && new[k] == old[from as usize]
+    };
+    let (mut lo, mut hi) = (i, i + 1);
+    while lo > 0 && at(lo - 1) {
+        lo -= 1;
+    }
+    while hi < n && at(hi) {
+        hi += 1;
+    }
+    // Rows already in place need no shift; moving them would cost one.
+    let run = (lo..hi).filter(|&k| new[k] != old[k]).count();
+    if run < 2 {
+        return None;
+    }
+    let (top, bottom) = if d > 0 {
+        (lo, hi + d as usize)
+    } else {
+        (lo - d.unsigned_abs(), hi)
+    };
+    Some(RowShift {
+        top: top as u16,
+        bottom: bottom as u16,
+        delta: i16::try_from(d).ok()?,
+    })
 }
 
 /// Fills `dst` with copies of `src`'s rows, in the storage of rows it
@@ -1035,6 +1103,8 @@ mod tests {
         features: Features,
         frames: ClientFrames,
         screen: Option<Screen>,
+        /// Every row identity seen, with its row.
+        idents: HashMap<u64, Arc<Row>>,
     }
 
     impl Client {
@@ -1043,17 +1113,35 @@ mod tests {
                 features,
                 frames: ClientFrames::new(features),
                 screen: None,
+                idents: HashMap::new(),
             }
         }
 
         fn flush(&mut self, core: &mut Core, next_gen: &mut u64) {
             let snap = Snapshot::of(core);
             check_snapshot(core, &snap);
+            for (ident, row) in snap.idents.iter().zip(&snap.rows) {
+                let first = self.idents.entry(*ident).or_insert_with(|| row.clone());
+                assert_eq!(first, row, "identity {ident} names two rows");
+            }
             let Some(frame) = self.frames.frame(&snap, || {
                 *next_gen += 1;
                 *next_gen
             }) else {
                 return;
+            };
+            assert!(
+                self.features.contains(Features::PACKED_FRAMES) || frame.packed.is_none(),
+                "{frame:?}"
+            );
+            let sent = Event::Frame(Box::new(frame));
+            assert!(self.features.contains(sent.required_features()), "{sent:?}");
+            let mut wire = Vec::new();
+            chasm_shim_protocol::write_msg(&mut wire, &sent).unwrap();
+            let Some(Event::Frame(frame)) =
+                chasm_shim_protocol::read_msg(&mut wire.as_slice()).unwrap()
+            else {
+                unreachable!()
             };
             check_frame(&frame, self.features);
             match &mut self.screen {
@@ -1086,9 +1174,8 @@ mod tests {
         }
         assert_eq!(snap.rows.len(), fresh.len());
         assert_eq!(snap.links, links.table);
-        for (i, row) in snap.rows.iter().enumerate() {
-            assert_eq!(snap.hashes[i], hash(row), "row {i}'s hash");
-        }
+        assert_eq!(snap.idents.len(), snap.rows.len());
+        assert!(!snap.idents.contains(&0));
     }
 
     /// Checks what every frame must satisfy: it is sendable on the
@@ -1196,11 +1283,21 @@ mod tests {
         let mut next_gen = 0;
         // One client of each pair takes palette resets in deltas, the
         // other gets full frames for them.
+        // Packed frames for one, both or neither.
         let (a_features, b_features) = if seed.is_multiple_of(2) {
             (Features::PALETTE_RESETS, Features::EMPTY)
         } else {
             (Features::EMPTY, Features::PALETTE_RESETS)
         };
+        let packed = |on: bool| {
+            if on {
+                Features::PACKED_FRAMES
+            } else {
+                Features::EMPTY
+            }
+        };
+        let a_features = Features(a_features.0 | packed(seed % 4 < 2).0);
+        let b_features = Features(b_features.0 | packed(seed % 4 == 1 || seed % 4 == 2).0);
 
         // Uninterrupted: client A watches from the start, resyncing now and
         // then.
@@ -1698,7 +1795,7 @@ mod tests {
         assert!(same(&after.rows[1], &before.rows[2]));
         assert!(same(&after.rows[2], &before.rows[3]));
         assert_eq!(after.rows[0], before.rows[1]);
-        assert_eq!(after.hashes[1], before.hashes[2]);
+        assert_eq!(after.idents[1], before.idents[2]);
 
         // Writing to a row that is on screen renders it again.
         feed(&mut core, b"\x1b[2;1Hx");
@@ -1781,11 +1878,88 @@ mod tests {
                     cursor: Some(max),
                 }),
                 links,
+                shift: None,
+                packed: None,
             };
-            let len = chasm_shim_protocol::encode_msg(&Event::Frame(Box::new(frame)))
-                .unwrap()
-                .len();
-            assert!(len < chasm_shim_protocol::MAX_FRAME_LEN as usize, "{len}");
+            let mut packed = Vec::new();
+            packed::pack_rows(frame.rows.iter().map(|(i, r)| (*i, r)), &mut packed);
+            let packed = Frame {
+                rows: Vec::new(),
+                packed: Some(packed),
+                ..frame.clone()
+            };
+            for frame in [frame, packed] {
+                let len = chasm_shim_protocol::encode_msg(&Event::Frame(Box::new(frame)))
+                    .unwrap()
+                    .len();
+                assert!(len < chasm_shim_protocol::MAX_FRAME_LEN as usize, "{len}");
+            }
         }
+    }
+
+    #[test]
+    fn a_scroll_is_a_shift_and_the_new_rows() {
+        let mut core = Core::new(10, 5);
+        let feed = |core: &mut Core, b: &[u8]| core.feed(b, &mut Vec::new());
+        feed(&mut core, b"a\r\nb\r\nc\r\nd\r\ne");
+        let mut packed = ClientFrames::new(Features::PACKED_FRAMES);
+        let mut plain = ClientFrames::new(Features::EMPTY);
+        let snap = Snapshot::of(&mut core);
+        packed.frame(&snap, || 1).unwrap();
+        plain.frame(&snap, || 2).unwrap();
+        feed(&mut core, b"\r\nf\r\ng");
+        let snap = Snapshot::of(&mut core);
+        let frame = packed.frame(&snap, || 3).unwrap();
+        assert_eq!(
+            frame.shift,
+            Some(RowShift {
+                top: 0,
+                bottom: 5,
+                delta: 2
+            })
+        );
+        let mut rows = Vec::new();
+        packed::unpack_rows(frame.packed.as_deref().unwrap(), &mut rows).unwrap();
+        assert_eq!(rows.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [3, 4]);
+        assert!(frame.rows.is_empty());
+        // Without the feature every row that moved is sent.
+        let frame = plain.frame(&snap, || 4).unwrap();
+        assert_eq!(frame.shift, None);
+        assert_eq!(frame.rows.len(), 5);
+    }
+
+    #[test]
+    fn rows_rewritten_as_they_were_are_not_sent() {
+        let mut core = Core::new(10, 3);
+        let feed = |core: &mut Core, b: &[u8]| core.feed(b, &mut Vec::new());
+        feed(&mut core, b"one\r\ntwo\r\nsix");
+        let mut client = ClientFrames::new(Features::EMPTY);
+        client.frame(&Snapshot::of(&mut core), || 1).unwrap();
+        // Every row redrawn, one of them differently.
+        feed(&mut core, b"\x1b[H\x1b[2Kone\r\n\x1b[2Ktwo\r\n\x1b[2Kten");
+        let snap = Snapshot::of(&mut core);
+        let frame = client.frame(&snap, || 2).unwrap();
+        assert_eq!(frame.rows.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [2]);
+        // Redrawn the same again: nothing to send.
+        feed(&mut core, b"\x1b[H\x1b[2Kone\r\n\x1b[2Ktwo\r\n\x1b[2Kten");
+        assert!(client.frame(&Snapshot::of(&mut core), || 3).is_none());
+    }
+
+    #[test]
+    fn shifts_are_found_both_ways_and_only_when_they_save_rows() {
+        let s = |top, bottom, delta| Some(RowShift { top, bottom, delta });
+        // Up two inside rows 1..5, a header and footer still.
+        assert_eq!(
+            find_shift(&[1, 2, 3, 4, 5, 6], &[1, 4, 5, 7, 8, 6]),
+            s(1, 5, 2)
+        );
+        // Down one, as a reverse index scrolls.
+        assert_eq!(find_shift(&[1, 2, 3, 4], &[9, 1, 2, 3]), s(0, 4, -1));
+        // One row moving is no cheaper as a shift.
+        assert_eq!(find_shift(&[1, 2, 3], &[2, 8, 9]), None);
+        // Nothing moved, or nothing is left.
+        assert_eq!(find_shift(&[1, 2, 3], &[1, 7, 3]), None);
+        assert_eq!(find_shift(&[1, 2, 3], &[4, 5, 6]), None);
+        assert_eq!(find_shift(&[], &[]), None);
     }
 }
