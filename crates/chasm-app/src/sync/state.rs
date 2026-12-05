@@ -119,8 +119,10 @@ impl SyncState {
         match event {
             Event::State(state) if *state != self.conn => {
                 self.conn = state.clone();
-                // Reaching chasmd ends the failure, whatever it answers.
-                if matches!(state, ConnState::Negotiating) {
+                // A refusal replaces the failure; a welcome or a retry ends
+                // it. Reaching the socket alone doesn't: the handshake may
+                // fail again.
+                if matches!(state, ConnState::Incompatible(_)) {
                     self.error = None;
                 }
                 if !matches!(state, ConnState::Synchronizing | ConnState::Ready) {
@@ -208,7 +210,8 @@ mod tests {
     use std::cell::Cell;
     use std::collections::VecDeque;
 
-    use chasm_protocol::{DaemonRow, Op, Row, ServerMsg, SubId, Topic, TopicSnapshot};
+    use chasm_client::Incompatible;
+    use chasm_protocol::{DaemonRow, Op, Refusal, Row, ServerMsg, SubId, Topic, TopicSnapshot};
 
     use super::*;
 
@@ -301,12 +304,19 @@ mod tests {
     }
 
     #[test]
-    fn reaching_chasmd_clears_the_failure() {
+    fn a_failure_lasts_until_chasmd_answers() {
         let mut state = SyncState::default();
         state.apply(&Event::ConnectFailed("refused".into()));
         state.apply(&Event::State(ConnState::Connecting));
-        assert_eq!(state.error(), Some("refused"));
         state.apply(&Event::State(ConnState::Negotiating));
+        assert_eq!(state.error(), Some("refused"));
+        state.apply(&Event::State(ConnState::Incompatible(
+            Incompatible::Refused(Refusal::UiLocked {}),
+        )));
+        assert_eq!(state.error(), None);
+        state.apply(&Event::ConnectFailed("unreadable".into()));
+        state.apply(&Event::State(ConnState::Negotiating));
+        state.apply(&welcome(DaemonPhase::Ready {}));
         assert_eq!(state.error(), None);
     }
 

@@ -120,7 +120,8 @@ pub enum Event {
         at_ms: i64,
     },
     DaemonReady,
-    /// A connection attempt failed; told once per distinct error.
+    /// A connection attempt failed; told once per distinct error in a row,
+    /// and again after a welcome, a refusal or a retry.
     ConnectFailed(String),
 }
 

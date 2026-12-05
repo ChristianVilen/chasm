@@ -656,24 +656,22 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
         inner.apply(&mut shared, fx);
         drop(shared);
 
-        let welcomed = match connector.connect() {
-            Ok(stream) => {
-                last_error = None;
-                match serve(inner, stream) {
-                    Some(welcomed) => welcomed,
-                    None => return,
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => false,
-            Err(e) => {
-                let error = e.to_string();
-                if last_error.as_ref() != Some(&error) {
-                    inner.push(&mut inner.lock(), Event::ConnectFailed(error.clone()));
-                    last_error = Some(error);
-                }
-                false
-            }
+        let (welcomed, failure) = match connector.connect() {
+            Ok(stream) => match serve(inner, stream) {
+                Some(Served::Welcomed) => (true, None),
+                Some(Served::NotWelcomed) => (false, None),
+                Some(Served::Unreadable(error)) => (false, Some(error)),
+                None => return,
+            },
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (false, None),
+            Err(e) => (false, Some(e.to_string())),
         };
+        if let Some(error) = failure
+            && last_error.as_ref() != Some(&error)
+        {
+            inner.push(&mut inner.lock(), Event::ConnectFailed(error.clone()));
+            last_error = Some(error);
+        }
         let mut shared = inner.lock();
         let fx = shared.core.disconnected();
         inner.apply(&mut shared, fx);
@@ -681,6 +679,10 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
             delay = min;
             // A retry asked for while connecting is moot once welcomed.
             shared.retry = false;
+        }
+        // A welcome or a refusal ends the failure: the next one is new.
+        if welcomed || shared.core.is_incompatible() {
+            last_error = None;
         }
         if let ConnState::Incompatible(Incompatible::Refused(refusal @ Refusal::Protocol { .. })) =
             shared.core.state()
@@ -714,11 +716,21 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
     }
 }
 
-/// Runs one connection until it ends. Returns whether chasmd welcomed the
-/// client, or `None` once the client stopped.
-fn serve(inner: &Inner, stream: UnixStream) -> Option<bool> {
+/// How a connection ended.
+enum Served {
+    Welcomed,
+    NotWelcomed,
+    /// chasmd answered before welcoming with a frame this build can't
+    /// decode, such as one of a protocol it misreads: retrying alone won't
+    /// help, so it is reported as a failure.
+    Unreadable(String),
+}
+
+/// Runs one connection until it ends. Returns `None` once the client
+/// stopped.
+fn serve(inner: &Inner, stream: UnixStream) -> Option<Served> {
     let (Ok(write_half), Ok(control)) = (stream.try_clone(), stream.try_clone()) else {
-        return Some(false);
+        return Some(Served::NotWelcomed);
     };
     let (msg_tx, msg_rx) = mpsc::channel::<ClientMsg>();
     let writer = {
@@ -735,11 +747,19 @@ fn serve(inner: &Inner, stream: UnixStream) -> Option<bool> {
     };
     let mut alive = true;
     let mut welcomed = false;
+    let mut unreadable = None;
     let mut reader = BufReader::new(stream);
     while let Ok(Some(payload)) = wire::read_payload(&mut reader) {
         let mut shared = inner.lock();
         let fx = match wire::decode::<ServerMsg>(&payload) {
             Ok(msg) => shared.core.on_msg(msg),
+            Err(e) if !welcomed => {
+                unreadable = Some(format!("cannot read chasmd's handshake: {e}"));
+                Effects {
+                    disconnect: true,
+                    ..Effects::default()
+                }
+            }
             Err(_) => shared.core.on_undecodable(wire::routing(&payload)),
         };
         welcomed |= shared.core.is_welcomed();
@@ -759,7 +779,11 @@ fn serve(inner: &Inner, stream: UnixStream) -> Option<bool> {
         }
     }
     let _ = writer.join();
-    alive.then_some(welcomed)
+    alive.then_some(match (welcomed, unreadable) {
+        (true, _) => Served::Welcomed,
+        (false, Some(error)) => Served::Unreadable(error),
+        (false, None) => Served::NotWelcomed,
+    })
 }
 
 fn write_loop(mut stream: UnixStream, rx: &Receiver<ClientMsg>) {
@@ -881,6 +905,65 @@ mod tests {
             "the failure after the retry is reported"
         );
         drop(client);
+    }
+
+    /// An answer before the welcome that doesn't decode ends the attempt,
+    /// even with the peer still connected, and is reported once until the
+    /// user retries.
+    #[test]
+    fn an_unreadable_handshake_is_a_failure() {
+        let (held_tx, held) = mpsc::channel::<UnixStream>();
+        let connector = move || {
+            let (ours, theirs) = UnixStream::pair()?;
+            let held_tx = held_tx.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(theirs.try_clone().unwrap());
+                let _ = wire::read::<ClientMsg>(&mut reader);
+                let mut theirs = theirs;
+                // Routable as a delta, yet no message.
+                let _ = chasm_shim_protocol::framing::write_frame(
+                    &mut theirs,
+                    br#"{"Delta":{"sub":0,"seq":"x"}}"#,
+                );
+                let _ = held_tx.send(theirs);
+            });
+            Ok(ours)
+        };
+        let config = Config {
+            channel: "test".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        };
+        let (client, events) = Client::with_backoff(
+            config,
+            connector,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        );
+        // Failures reported over the first `attempts` connection attempts.
+        let failures_over = |attempts: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (mut seen, mut failures) = (0, Vec::new());
+            while seen < attempts {
+                assert!(Instant::now() < deadline, "stuck after {seen} attempts");
+                let left = deadline.saturating_duration_since(Instant::now());
+                match events.recv_timeout(left).expect("an event") {
+                    Event::State(ConnState::Disconnected) => seen += 1,
+                    Event::ConnectFailed(error) => failures.push(error),
+                    Event::Welcome { .. } => panic!("welcomed"),
+                    _ => {}
+                }
+            }
+            failures
+        };
+        let failures = failures_over(4);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("handshake"), "{failures:?}");
+        client.retry();
+        assert_eq!(failures_over(2).len(), 1, "reported again after a retry");
+        drop(client);
+        drop(held);
     }
 
     #[test]
