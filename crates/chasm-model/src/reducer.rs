@@ -52,7 +52,10 @@ use serde::{Deserialize, Serialize};
 use crate::event::{CanonicalEvent, Delta, Resolution, TurnOutcome};
 use crate::id::{AtKind, ItemId, RunSeq, ScopeId, TurnId};
 use crate::item::{Item, ItemBody, ItemKind, ItemStatus, Notice, ToolOutcome, ToolResult};
-use crate::live::{LiveState, OpenRequest, RunState, TaskState, TaskStatus, TurnState};
+use crate::live::{
+    LiveState, OpenRequest, RateLimitEpisode, RateLimitInfo, RunState, TaskState, TaskStatus,
+    TurnEnd, TurnState,
+};
 use crate::spool::{SpoolFile, SpoolPos};
 
 /// Bound on a raw item's preview, in UTF-8 bytes.
@@ -184,6 +187,7 @@ impl State {
                     };
                     self.live.last_turn = Some(turn);
                     self.live.last_turn_error = None;
+                    self.live.last_turn_end = None;
                 }
             }
             CanonicalEvent::TurnEnded { turn, outcome } => {
@@ -295,7 +299,7 @@ impl State {
             }
             CanonicalEvent::TaskUpdated { task } => self.task_updated(task, &mut out),
             CanonicalEvent::Usage { usage } => self.live.usage = Some(usage),
-            CanonicalEvent::RateLimit { limit } => self.live.rate_limit = Some(limit),
+            CanonicalEvent::RateLimit { limit } => self.rate_limit(ev, run, limit),
             CanonicalEvent::Compacted {
                 pre_tokens,
                 post_tokens,
@@ -307,12 +311,18 @@ impl State {
                 self.notice(ev, notice, self.current_turn(), &mut out);
             }
             CanonicalEvent::RunEnded { outcome } => {
+                let cut_turn = self.current_turn();
                 self.close_run(&mut out);
                 let notice = Notice::RunEnded {
                     outcome: outcome.clone(),
                 };
                 self.notice(ev, notice, None, &mut out);
-                self.live.run = RunState::Ended { run, outcome };
+                self.live.run = RunState::Ended {
+                    run,
+                    outcome,
+                    at_ms: ev.at_ms,
+                    cut_turn,
+                };
             }
         }
         out
@@ -438,21 +448,52 @@ impl State {
                 ix += 1;
             }
         }
+        if turn == current {
+            self.live.turn = TurnState::Idle {};
+            if let TurnOutcome::Error { message } = &outcome {
+                self.live.last_turn_error = Some(message.clone());
+            }
+            self.live.last_turn_end = Some(TurnEnd {
+                turn,
+                outcome: outcome.clone(),
+                at_ms: ev.at_ms,
+            });
+        }
         match outcome {
             TurnOutcome::Completed {} => {}
             TurnOutcome::Interrupted {} => {
                 self.notice(ev, Notice::Interrupted {}, Some(turn), out);
             }
             TurnOutcome::Error { message } => {
-                if turn == current {
-                    self.live.last_turn_error = Some(message.clone());
-                }
                 self.notice(ev, Notice::Error { message }, Some(turn), out);
             }
         }
-        if turn == current {
-            self.live.turn = TurnState::Idle {};
+    }
+
+    /// Keeps the provider's latest report, and opens, extends or ends the
+    /// run's rejection episode. A rejection once a known reset time has
+    /// passed starts another; a status this doesn't know leaves it.
+    fn rate_limit(&mut self, ev: &Evidence, run: RunSeq, limit: RateLimitInfo) {
+        match limit.status.as_str() {
+            "rejected" => match &mut self.live.rate_limit_rejection {
+                Some(episode) if episode.active_at(ev.at_ms) => {
+                    if limit.resets_at_ms.is_some() {
+                        episode.resets_at_ms = limit.resets_at_ms;
+                    }
+                }
+                slot => {
+                    *slot = Some(RateLimitEpisode {
+                        run,
+                        offset: ev.pos.offset,
+                        since_ms: ev.at_ms,
+                        resets_at_ms: limit.resets_at_ms,
+                    });
+                }
+            },
+            "allowed" | "allowed_warning" => self.live.rate_limit_rejection = None,
+            _ => {}
         }
+        self.live.rate_limit = Some(limit);
     }
 
     fn item_completed(&mut self, mut item: Item, out: &mut Vec<ItemChange>) {
@@ -563,6 +604,7 @@ impl State {
             out.push(open.upsert());
         }
         self.live.open_requests.clear();
+        self.live.rate_limit_rejection = None;
         for task in &mut self.live.tasks {
             if task.status == TaskStatus::Running {
                 task.status = TaskStatus::Stopped;

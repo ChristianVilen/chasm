@@ -100,7 +100,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             Err(e) => Response::Error(e),
         },
         Request::Live { session_id } => match shared.engine().live(&session_id) {
-            Ok(live) => Response::Live(live),
+            Ok(live) => Response::Live(Box::new(live)),
             Err(e) => Response::Error(e),
         },
         Request::Resume { session_id } => match resume::resume(shared, &session_id) {

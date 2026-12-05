@@ -111,6 +111,9 @@ enum Msg {
         reply: Sender<Result<Vec<(ItemSeq, Item)>, String>>,
     },
     Live(Sender<Result<LiveState, String>>),
+    /// Decode every run whose end is recorded, report the facts, answer,
+    /// and exit if nothing keeps the actor.
+    CatchUp(Sender<()>),
     Subscribe {
         conn: Arc<Conn>,
         sub: SubId,
@@ -406,6 +409,12 @@ impl Engine {
         })?
     }
 
+    /// Projects every run of the session whose end is recorded and reports
+    /// its facts to the index; returns once reported.
+    pub fn catch_up(&self, session: &str) -> Result<(), String> {
+        self.ask(session, Msg::CatchUp)
+    }
+
     /// The session's live state, with every run whose end is recorded
     /// projected first, and their transcripts captured.
     pub fn live(&self, session: &str) -> Result<LiveState, String> {
@@ -554,6 +563,8 @@ struct Actor {
     publish: SessionPub,
     /// What the scheduler goes by, as last published.
     sched: Option<(RunState, TurnState, Option<TurnId>, bool)>,
+    /// Answered once a [`Msg::CatchUp`]'s facts are reported.
+    caught_up: Option<Sender<()>>,
 }
 
 impl Actor {
@@ -573,12 +584,18 @@ impl Actor {
             cache: None,
             publish,
             sched: None,
+            caught_up: None,
         }
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
+        let mut next = None;
         loop {
-            let msg = match rx.recv_timeout(IDLE) {
+            let received = match next.take() {
+                Some(msg) => Ok(msg),
+                None => rx.recv_timeout(IDLE),
+            };
+            let msg = match received {
                 Ok(msg) => msg,
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {
@@ -608,6 +625,20 @@ impl Actor {
             }
             self.commit();
             self.publish_state();
+            if let Some(done) = self.caught_up.take() {
+                let _ = done.send(());
+                if self.idle() {
+                    // As at the idle timeout.
+                    let mut actors = self.engine.actors.lock().unwrap();
+                    match rx.try_recv() {
+                        Ok(msg) => next = Some(msg),
+                        Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
+                            actors.remove(&self.session);
+                            return;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -693,6 +724,12 @@ impl Actor {
             Msg::Live(reply) => {
                 let live = self.catch_up().map(|()| self.projector().live().clone());
                 let _ = reply.send(live);
+            }
+            Msg::CatchUp(done) => {
+                if let Err(e) = self.catch_up() {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                }
+                self.caught_up = Some(done);
             }
             Msg::Subscribe { conn, sub, topic } => {
                 // A snapshot shows every run whose end is recorded.
@@ -934,13 +971,19 @@ impl Actor {
         let source = self.engine.source.clone();
         let session = self.session.clone();
         claude_jsonl::capture(self.db()?, &*source, &session, run, provider.as_deref())?;
-        let at_ms = {
+        let last_ms = {
             let io = self.io_mut(run);
             while let Some((_, ms)) = io.idx.pop_front() {
                 io.last_ms = ms;
             }
             io.last_ms
         };
+        // When the end was recorded, which a failed or lost run's output
+        // doesn't tell.
+        let ended_ms = seal::ended_ms(self.db()?, &session, &run.to_string())
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0);
+        let at_ms = last_ms.max(ended_ms);
         let changes = self
             .projector
             .as_mut()
@@ -1190,7 +1233,7 @@ impl Actor {
     }
 }
 
-fn outcome(end: End) -> RunOutcome {
+pub(crate) fn outcome(end: End) -> RunOutcome {
     match end {
         End::Exited { status, signal } => RunOutcome::Exited { status, signal },
         End::Interrupted(reason) => RunOutcome::Interrupted {

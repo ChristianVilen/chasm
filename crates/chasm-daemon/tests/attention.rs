@@ -1,0 +1,350 @@
+//! A session's effective attention in the Index, from real fake-claude
+//! runs: the same after a restart and after the cache is lost, read from
+//! the Index alone.
+
+mod support;
+
+use std::fs;
+
+use chasm_model::SessionId;
+use chasm_protocol::{
+    Action, AttentionLevel, AttentionRank, AttentionReason, DraftRev, EffectiveAttention,
+    SessionStatus, SessionSummary, Topic,
+};
+use support::app::App;
+use support::live::Live;
+
+const INIT: &str =
+    r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
+const INIT_OK: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[]}}}"#;
+const SYSTEM: &str = r#"{"type":"system","subtype":"init","cwd":"/tmp/project","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","tools":["Bash"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}"#;
+/// When the scripted rate limit resets: 2100-01-01, in seconds.
+const RESETS_AT: i64 = 4_102_444_800;
+
+fn user(n: u32, text: &str) -> String {
+    format!(
+        r#"{{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-00000000000{n}","message":{{"role":"user","content":"{text}"}}}}"#
+    )
+}
+
+fn echo(n: u32, text: &str) -> String {
+    format!(
+        r#"{{"type":"user","message":{{"role":"user","content":"{text}"}},"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-00000000000{n}","isReplay":true}}"#
+    )
+}
+
+fn result(fields: &str) -> String {
+    format!(
+        r#"{{"type":"result",{fields},"num_turns":1,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"}}"#
+    )
+}
+
+fn rate_limit(status: &str) -> String {
+    format!(
+        r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"{status}","resetsAt":{RESETS_AT}}},"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"}}"#
+    )
+}
+
+/// Turns that complete, are interrupted, fail behind a rate limit, and
+/// stop at an approval that stays open.
+fn outcomes_script() -> String {
+    let success = result(
+        r#""subtype":"success","is_error":false,"result":"done","terminal_reason":"completed""#,
+    );
+    let aborted = result(
+        r#""subtype":"error_during_execution","is_error":false,"result":"","terminal_reason":"aborted_streaming""#,
+    );
+    let failed = result(
+        r#""subtype":"success","is_error":true,"result":"API Error: rate limited","terminal_reason":"completed""#,
+    );
+    let tool = r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_a1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_a1","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"msg_a1-u"}"#;
+    let request = r#"{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_a1"}}"#;
+    [
+        format!(">>> {INIT}"),
+        INIT_OK.to_owned(),
+        format!(">>> {}", user(1, "one")),
+        SYSTEM.to_owned(),
+        echo(1, "one"),
+        success,
+        format!(">>> {}", user(2, "two")),
+        echo(2, "two"),
+        aborted,
+        format!(">>> {}", user(3, "three")),
+        echo(3, "three"),
+        rate_limit("rejected"),
+        rate_limit("rejected"),
+        failed,
+        format!(">>> {}", user(4, "four")),
+        echo(4, "four"),
+        rate_limit("allowed"),
+        tool.to_owned(),
+        request.to_owned(),
+        "### hang".to_owned(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+/// A run that completes a turn, then dies during the next.
+fn crash_script() -> String {
+    let success = result(
+        r#""subtype":"success","is_error":false,"result":"done","terminal_reason":"completed""#,
+    );
+    [
+        format!(">>> {INIT}"),
+        INIT_OK.to_owned(),
+        format!(">>> {}", user(1, "one")),
+        SYSTEM.to_owned(),
+        echo(1, "one"),
+        success,
+        format!(">>> {}", user(2, "two")),
+        echo(2, "two"),
+        "### kill".to_owned(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn index(live: &Live) -> (App, chasm_client::TopicHandle) {
+    let mut app = App::new(live);
+    let handle = app.subscribe(Topic::Index {});
+    (app, handle)
+}
+
+/// Waits for the session's row to satisfy `cond` and returns it.
+fn row(
+    app: &mut App,
+    handle: chasm_client::TopicHandle,
+    session: SessionId,
+    what: &str,
+    cond: impl Fn(&SessionSummary) -> bool,
+) -> SessionSummary {
+    app.wait(what, |app| {
+        app.summary(handle, session).is_some_and(|s| cond(&s))
+    });
+    app.summary(handle, session).unwrap()
+}
+
+fn reason(row: &SessionSummary) -> Option<&AttentionReason> {
+    row.effective_attention.as_ref().map(|a| &a.reason)
+}
+
+#[test]
+fn the_index_shows_each_cause_live_after_restart_and_without_a_cache() {
+    let mut live = Live::new(&[&outcomes_script(), &crash_script()]);
+    let (a, _) = live.new_session();
+    let sa: SessionId = a.parse().unwrap();
+    let (mut app, handle) = index(&live);
+
+    // Success: finished, unread until seen.
+    live.sent(&a, INIT);
+    live.sent(&a, &user(1, "one"));
+    let done = row(&mut app, handle, sa, "a completed turn", |s| {
+        reason(s) == Some(&AttentionReason::TurnCompleted {})
+    });
+    let done = done.effective_attention.unwrap();
+    assert_eq!(done.rank, AttentionRank::FinishedUnread);
+    assert!(
+        done.cause_id.starts_with(&format!("turn:{sa}:")),
+        "{done:?}"
+    );
+    let turn = live.live_state(&a).last_turn.unwrap();
+    app.act(Action::MarkSeen { session: sa, turn });
+    row(&mut app, handle, sa, "the completion seen", |s| {
+        s.effective_attention.is_none()
+    });
+
+    // An ordinary interruption draws no attention, old or new.
+    live.sent(&a, &user(2, "two"));
+    row(&mut app, handle, sa, "the interrupted turn", |s| {
+        s.status == (SessionStatus::Idle {}) && s.attention.is_none()
+    });
+
+    // A rejection outranks the failed turn it caused.
+    live.sent(&a, &user(3, "three"));
+    let limited = row(&mut app, handle, sa, "the rate limit", |s| {
+        s.status == (SessionStatus::Idle {})
+            && matches!(reason(s), Some(AttentionReason::RateLimited { .. }))
+    });
+    assert_eq!(
+        limited.attention.map(|a| a.level),
+        Some(AttentionLevel::Error),
+        "the failed turn beneath"
+    );
+    let limited = limited.effective_attention.unwrap();
+    assert_eq!(
+        limited.reason,
+        AttentionReason::RateLimited {
+            resets_at_ms: Some(RESETS_AT * 1000)
+        }
+    );
+    assert!(limited.cause_id.starts_with(&format!("limit:{sa}:")));
+
+    // Allowed again, the turn stops at an approval.
+    live.sent(&a, &user(4, "four"));
+    let blocked = row(&mut app, handle, sa, "the approval", |s| {
+        matches!(reason(s), Some(AttentionReason::Approval { .. }))
+    });
+    let approval = blocked.effective_attention.clone().unwrap();
+    assert_eq!(approval.rank, AttentionRank::NeedsYou);
+
+    // A draft and later activity leave the cause and its time alone.
+    app.act(Action::SetDraft {
+        session: sa,
+        text: "later".into(),
+        base_rev: DraftRev(0),
+    });
+    let drafted = row(&mut app, handle, sa, "the draft", |s| {
+        s.draft_preview.is_some()
+    });
+    assert_eq!(drafted.effective_attention.as_ref(), Some(&approval));
+
+    // Another session completes a turn, then its run dies mid-turn. It
+    // starts once the first runs: fake-claude plays the scripts in the
+    // order their processes start.
+    let (b, _) = live.new_session();
+    let sb: SessionId = b.parse().unwrap();
+    live.sent(&b, INIT);
+    live.sent(&b, &user(1, "one"));
+    row(&mut app, handle, sb, "b's completed turn", |s| {
+        reason(s) == Some(&AttentionReason::TurnCompleted {})
+    });
+    live.sent(&b, &user(2, "two"));
+    let lost = row(&mut app, handle, sb, "b's lost run", |s| {
+        reason(s) == Some(&AttentionReason::RunLost { interrupt: None })
+    })
+    .effective_attention
+    .unwrap();
+    assert_eq!(lost.cause_id, format!("run:{sb}:1:lost"));
+    drop(app);
+
+    let expected: [(SessionId, &EffectiveAttention); 2] = [(sa, &approval), (sb, &lost)];
+    let check = |live: &Live, when: &str| {
+        let (mut app, handle) = index(live);
+        for (session, attention) in expected {
+            row(&mut app, handle, session, when, |s| {
+                s.effective_attention.as_ref() == Some(attention)
+            });
+        }
+    };
+
+    live.kill9();
+    live.start();
+    check(&live, "the same causes after a restart");
+
+    live.kill9();
+    lose_cache(&live);
+    live.start();
+    check(&live, "the same causes without a cache");
+}
+
+/// Deletes the stopped chasmd's cache, so it rebuilds it from the runs.
+fn lose_cache(live: &Live) {
+    let dir = &live.env.paths.data_dir;
+    fs::remove_file(dir.join("cache.sqlite")).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(dir.join(format!("cache.sqlite{suffix}")));
+    }
+}
+
+/// A run whose first turn plays `after` once prompted.
+fn one_turn(after: &[String]) -> String {
+    let mut lines = vec![
+        format!(">>> {INIT}"),
+        INIT_OK.to_owned(),
+        format!(">>> {}", user(1, "one")),
+        SYSTEM.to_owned(),
+        echo(1, "one"),
+    ];
+    lines.extend(after.iter().cloned());
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn each_parked_cause_is_the_same_after_restart_and_without_a_cache() {
+    let success = result(
+        r#""subtype":"success","is_error":false,"result":"done","terminal_reason":"completed""#,
+    );
+    let aborted = result(
+        r#""subtype":"error_during_execution","is_error":false,"result":"","terminal_reason":"aborted_streaming""#,
+    );
+    let failed = result(
+        r#""subtype":"success","is_error":true,"result":"API Error: overloaded","terminal_reason":"completed""#,
+    );
+    let tool = r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_a1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_a1","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"msg_a1-u"}"#.to_owned();
+    let request = r#"{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_a1"}}"#.to_owned();
+    let hang = "### hang".to_owned();
+    // Each session's run, with the reason its row should end up showing.
+    let cases: Vec<(String, Option<AttentionReason>)> = vec![
+        (
+            one_turn(&[success.clone(), hang.clone()]),
+            Some(AttentionReason::TurnCompleted {}),
+        ),
+        (one_turn(&[aborted, hang.clone()]), None),
+        (
+            one_turn(&[failed, hang.clone()]),
+            Some(AttentionReason::TurnFailed {
+                message: "API Error: overloaded".into(),
+            }),
+        ),
+        (
+            one_turn(&[rate_limit("rejected"), success.clone(), hang.clone()]),
+            Some(AttentionReason::RateLimited {
+                resets_at_ms: Some(RESETS_AT * 1000),
+            }),
+        ),
+        (
+            one_turn(&[tool, request, hang]),
+            Some(AttentionReason::Approval {
+                tool: "Bash".into(),
+            }),
+        ),
+        // Ended runs, which the cache rebuild reaches only by catching up.
+        (
+            one_turn(&[success, "### exit 0".to_owned()]),
+            Some(AttentionReason::TurnCompleted {}),
+        ),
+        (
+            crash_script(),
+            Some(AttentionReason::RunLost { interrupt: None }),
+        ),
+    ];
+    let scripts: Vec<&str> = cases.iter().map(|(s, _)| s.as_str()).collect();
+    let mut live = Live::new(&scripts);
+    let (mut app, handle) = index(&live);
+    let mut expected = Vec::new();
+    // One at a time: fake-claude plays the scripts in the order their
+    // processes start.
+    for (script, reason_wanted) in &cases {
+        let (session, _) = live.new_session();
+        let session = &session;
+        let id: SessionId = session.parse().unwrap();
+        for line in script.lines().filter_map(|l| l.strip_prefix(">>> ")) {
+            live.sent(session, line);
+        }
+        // Its first turn started, and the row shows what it left.
+        let got = row(&mut app, handle, id, &format!("{reason_wanted:?}"), |s| {
+            s.unseen
+                && !matches!(s.status, SessionStatus::Working {} | SessionStatus::New {})
+                && reason(s) == reason_wanted.as_ref()
+        });
+        expected.push((id, got.effective_attention));
+    }
+    drop(app);
+
+    let check = |live: &Live, when: &str| {
+        let (mut app, handle) = index(live);
+        for (id, attention) in &expected {
+            row(&mut app, handle, *id, when, |s| {
+                s.unseen && &s.effective_attention == attention
+            });
+        }
+    };
+    live.kill9();
+    live.start();
+    check(&live, "the same causes after a restart");
+    live.kill9();
+    lose_cache(&live);
+    live.start();
+    check(&live, "the same causes without a cache");
+}

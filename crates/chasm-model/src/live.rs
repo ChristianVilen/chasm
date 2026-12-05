@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::{Request, RunOutcome, TurnCause};
+use crate::event::{Request, RunOutcome, TurnCause, TurnOutcome};
 use crate::id::{ItemId, RequestId, RunSeq, TaskId, TurnId};
 
 /// What the reducer knows about a session apart from its items: what gates
@@ -22,9 +22,14 @@ pub struct LiveState {
     /// seen covers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn: Option<TurnId>,
-    /// The error the latest turn ended with, if it ended with one.
+    /// The error the latest turn ended with, if it ended with one: the
+    /// message of [`Self::last_turn_end`]'s error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_error: Option<String>,
+    /// How the latest turn ended; `None` while it runs, before any turn,
+    /// and for a turn its run's end cut off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_end: Option<TurnEnd>,
     /// The provider session the latest run reported; a resume continues it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_session: Option<String>,
@@ -38,6 +43,40 @@ pub struct LiveState {
     pub usage: Option<UsageSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<RateLimitInfo>,
+    /// The running run's provider rate-limit rejection, until the provider
+    /// allows requests again or the run ends. Whether its reset time has
+    /// passed is for the reader to judge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_rejection: Option<RateLimitEpisode>,
+}
+
+/// How a turn ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnEnd {
+    pub turn: TurnId,
+    pub outcome: TurnOutcome,
+    pub at_ms: i64,
+}
+
+/// Consecutive rejections of one run by the provider's rate limit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimitEpisode {
+    pub run: RunSeq,
+    /// The stdout offset of the rejection that started it: with `run`, its
+    /// identity.
+    pub offset: u64,
+    pub since_ms: i64,
+    /// When the provider said the limit resets, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
+}
+
+impl RateLimitEpisode {
+    /// Whether the limit still applies at `now_ms`: its reset time, if
+    /// known, is still ahead.
+    pub fn active_at(&self, now_ms: i64) -> bool {
+        self.resets_at_ms.is_none_or(|reset| now_ms < reset)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +89,13 @@ pub enum RunState {
     Ended {
         run: RunSeq,
         outcome: RunOutcome,
+        /// When the end was observed.
+        #[serde(default)]
+        at_ms: i64,
+        /// The turn that was running when the run ended, which never
+        /// finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_turn: Option<TurnId>,
     },
 }
 
@@ -116,7 +162,8 @@ pub struct UsageSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateLimitInfo {
-    /// The provider's status string, such as `allowed` or `rejected`.
+    /// The provider's status string, such as `allowed`, `allowed_warning`
+    /// or `rejected`.
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at_ms: Option<i64>,

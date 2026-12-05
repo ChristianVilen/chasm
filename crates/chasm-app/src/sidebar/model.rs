@@ -488,6 +488,7 @@ mod tests {
             title: None,
             status,
             attention: None,
+            effective_attention: None,
             unseen: false,
             draft_preview: None,
             queued: 0,

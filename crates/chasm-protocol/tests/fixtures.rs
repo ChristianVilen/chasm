@@ -15,10 +15,10 @@ use chasm_protocol::layout::{
 };
 use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
-    ActResult, Action, AttentionLevel, ClientKind, ClientMsg, Created, DaemonPhase, FetchBody,
-    FetchError, FetchReq, Key, Op, OutboxStatus, Refusal, Rejection, ResetReason, Row, SendMode,
-    ServerMsg, SessionStatus, TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeStage,
-    model,
+    ActResult, Action, AttentionLevel, AttentionRank, AttentionReason, ClientKind, ClientMsg,
+    Created, DaemonPhase, FetchBody, FetchError, FetchReq, Key, Op, OutboxStatus, Refusal,
+    Rejection, ResetReason, Row, SendMode, ServerMsg, SessionStatus, TerminalKind,
+    TerminalLifecycle, Topic, TopicSnapshot, WorktreeStage, model,
 };
 use chasm_shim_protocol::framing::{read_frame, write_frame};
 use serde::Serialize;
@@ -344,6 +344,8 @@ fn fixtures_cover_every_variant() {
         ("WorktreeStage", variants::<WorktreeStage>()),
         ("OutboxStatus", variants::<OutboxStatus>()),
         ("AttentionLevel", variants::<AttentionLevel>()),
+        ("AttentionRank", variants::<AttentionRank>()),
+        ("AttentionReason", variants::<AttentionReason>()),
         ("TurnCause", variants::<model::TurnCause>()),
         ("Resolution", variants::<model::Resolution>()),
         ("RunOutcome", variants::<model::RunOutcome>()),

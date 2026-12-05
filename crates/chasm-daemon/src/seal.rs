@@ -118,6 +118,20 @@ pub fn detail(
     .map(Option::flatten)
 }
 
+/// When a run's end was recorded, if it was.
+pub fn ended_ms(
+    conn: &Connection,
+    session_id: &str,
+    run_id: &str,
+) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT ended_at FROM runs WHERE session_id = ?1 AND run_id = ?2",
+        [session_id, run_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// How a run ended, if recorded.
 pub fn ended(conn: &Connection, session_id: &str, run_id: &str) -> rusqlite::Result<Option<End>> {
     conn.query_row(

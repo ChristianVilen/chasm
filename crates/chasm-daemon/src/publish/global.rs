@@ -38,9 +38,9 @@ use std::time::{Duration, Instant};
 use chasm_model::{InstanceId, LiveState, SessionId, TerminalId};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    AttentionLevel, CommandEnd, DaemonPhase, DaemonRow, DiffStat, Key, Op, ProjectId, ProjectRow,
-    Row, ServerMsg, SessionStatus, SessionSummary, SubId, TerminalKind, TerminalLifecycle,
-    TerminalRow, Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
+    CommandEnd, DaemonPhase, DaemonRow, DiffStat, Key, Op, ProjectId, ProjectRow, Row, ServerMsg,
+    SessionSummary, SubId, TerminalKind, TerminalLifecycle, TerminalRow, Topic, TopicSnapshot,
+    WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -99,6 +99,11 @@ pub enum GlobalMsg {
     },
     /// Reload every project's worktrees.
     Refresh,
+    /// The engine reports facts: have actors decode the sessions whose
+    /// checkpoint falls short of their current run's recorded end.
+    CatchUp,
+    /// A session's actor reported the facts it caught up to.
+    CaughtUp(SessionId),
     /// The daemon phase may have changed.
     Phase,
     /// Answers once every message sent before it is handled.
@@ -198,6 +203,8 @@ struct SessionEntry {
     real_cwd: PathBuf,
     created_ms: i64,
     facts: SessionFacts,
+    /// When the published effective attention lapses, if it is known to.
+    lapses_ms: Option<i64>,
 }
 
 impl SessionEntry {
@@ -208,6 +215,7 @@ impl SessionEntry {
             real_cwd,
             created_ms,
             facts,
+            lapses_ms: None,
         }
     }
 }
@@ -252,6 +260,14 @@ struct Actor {
     index: Index,
     /// The `Workspace` topic as published.
     published: WorkspaceState,
+    /// Sessions loaded from a checkpoint short of their run's end, until
+    /// [`GlobalMsg::CatchUp`].
+    stale: Vec<SessionId>,
+    /// Sessions being caught up: the causes their facts show were there
+    /// before chasmd started, so they raise no attention.
+    seeding: HashSet<SessionId>,
+    /// No session's effective attention lapses before this.
+    next_lapse: Option<i64>,
 }
 
 /// The `Workspace` topic's state.
@@ -340,6 +356,9 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         terminals: BTreeMap::new(),
         index: Index::default(),
         published: WorkspaceState::default(),
+        stale: Vec::new(),
+        seeding: HashSet::new(),
+        next_lapse: None,
     };
     actor.index.phase = Some(actor.phase());
     actor.load();
@@ -357,6 +376,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
             return;
         }
         actor.flush_terminals();
+        actor.lapse_attention();
         actor.update_phase();
     }
 }
@@ -446,13 +466,20 @@ impl Actor {
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
             };
-            let (live, facts) = match run {
-                Some(run) => cold_facts(&self.setup.db, &cache, session, &run, created_ms),
-                None => (
-                    LiveState::default(),
-                    SessionFacts::from_live(&session, &LiveState::default(), created_ms),
-                ),
+            let live = match run {
+                Some(run) => {
+                    let (live, stale) = cold_live(&self.setup.db, &cache, session, &run);
+                    if stale {
+                        self.stale.push(session);
+                    }
+                    live
+                }
+                None => LiveState::default(),
             };
+            let mut facts = SessionFacts::from_live(&session, &live, created_ms);
+            if let chasm_model::RunState::Ended { at_ms, .. } = live.run {
+                facts.last_activity_ms = facts.last_activity_ms.max(at_ms);
+            }
             let facts = match crate::command::control(&self.setup.db, &id) {
                 Ok(control) => facts.with_control(&live, &control),
                 Err(e) => {
@@ -541,10 +568,12 @@ impl Actor {
                         if entry.facts == facts {
                             return;
                         }
+                        // What catching up finds was there before.
                         let raised = facts
                             .attention
                             .clone()
-                            .filter(|a| entry.facts.attention.as_ref() != Some(a));
+                            .filter(|a| entry.facts.attention.as_ref() != Some(a))
+                            .filter(|_| !self.seeding.contains(&session));
                         entry.facts = facts;
                         raised
                     }
@@ -581,6 +610,10 @@ impl Actor {
                 }
             }
             GlobalMsg::Phase => {}
+            GlobalMsg::CatchUp => self.catch_up(),
+            GlobalMsg::CaughtUp(session) => {
+                self.seeding.remove(&session);
+            }
             GlobalMsg::Fence(done) => {
                 let _ = done.send(());
             }
@@ -898,6 +931,58 @@ impl Actor {
             .map(|w| w.project.clone())
     }
 
+    /// Has actors decode, one at a time, the sessions whose index facts
+    /// came from a checkpoint short of their current run's end. Each
+    /// reports its facts when done.
+    fn catch_up(&mut self) {
+        let stale = std::mem::take(&mut self.stale);
+        if stale.is_empty() {
+            return;
+        }
+        self.seeding.extend(stale.iter().copied());
+        let shared = self.setup.shared.clone();
+        let spawned = std::thread::Builder::new()
+            .name("chasmd-catch-up".into())
+            .spawn(move || {
+                for session in stale {
+                    let Some(shared) = shared.upgrade() else {
+                        return;
+                    };
+                    if let Err(e) = shared.engine().catch_up(&session.to_string()) {
+                        eprintln!("chasmd: session {session}: {e}");
+                    }
+                    shared.publish(GlobalMsg::CaughtUp(session));
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("chasmd: cannot catch up sessions: {e}");
+        }
+    }
+
+    /// Republishes the sessions whose effective attention lapsed, such as
+    /// a rate limit at its reset time.
+    fn lapse_attention(&mut self) {
+        let now = now_ms();
+        if self.next_lapse.is_none_or(|at| now < at) {
+            return;
+        }
+        self.next_lapse = self
+            .sessions
+            .values()
+            .filter_map(|e| e.lapses_ms.filter(|at| now < *at))
+            .min();
+        let lapsed: Vec<SessionId> = self
+            .sessions
+            .iter()
+            .filter(|(_, e)| e.lapses_ms.is_some_and(|at| at <= now))
+            .map(|(id, _)| *id)
+            .collect();
+        // Each publishes when it lapses next, if it does.
+        for id in lapsed {
+            self.publish_session(id);
+        }
+    }
+
     fn publish_session(&mut self, id: SessionId) {
         if let Some(op) = self.summarize(id) {
             self.push(vec![op]);
@@ -906,14 +991,21 @@ impl Actor {
 
     /// Updates the session's summary row; the op to publish if it changed.
     fn summarize(&mut self, id: SessionId) -> Option<Op> {
-        let entry = &self.sessions[&id];
+        let now = now_ms();
+        let project = self.project_of(&self.sessions[&id].real_cwd);
+        let entry = self.sessions.get_mut(&id).expect("tracked");
+        entry.lapses_ms = entry.facts.effective_until(now);
+        if let Some(at) = entry.lapses_ms {
+            self.next_lapse = Some(self.next_lapse.map_or(at, |next| next.min(at)));
+        }
         let summary = SessionSummary {
             id,
             cwd: entry.cwd.clone(),
-            project: self.project_of(&entry.real_cwd),
+            project,
             title: None,
             status: entry.facts.status.clone(),
             attention: entry.facts.attention.clone(),
+            effective_attention: entry.facts.effective_at(now).cloned(),
             unseen: entry.facts.unseen,
             draft_preview: entry.facts.draft_preview.clone(),
             queued: entry.facts.queued,
@@ -958,58 +1050,38 @@ impl Actor {
     }
 }
 
-/// A session's live state as of its last checkpoint, and its facts with
-/// its current run's recorded end, for a session no actor has reported on.
-fn cold_facts(
-    db: &Connection,
-    cache: &Connection,
-    id: SessionId,
-    run: &str,
-    created_ms: i64,
-) -> (LiveState, SessionFacts) {
+/// A session's live state as of its last checkpoint, with its current
+/// run's recorded end folded in, for a session no actor has reported on;
+/// and whether the checkpoint fell short of that end or couldn't be read,
+/// so that only an actor decoding the run's evidence knows its facts for
+/// sure. Short of the end, a turn the checkpoint shows running may have
+/// finished in the evidence after it, so it isn't taken as cut off.
+fn cold_live(db: &Connection, cache: &Connection, id: SessionId, run: &str) -> (LiveState, bool) {
     let session = &id.to_string();
-    let live = cache::checkpoint(cache, session)
-        .ok()
-        .flatten()
-        .and_then(|c| Projector::restore(&c.state).ok())
-        .map(|p| p.live().clone())
-        .unwrap_or_default();
-    let mut facts = SessionFacts::from_live(&id, &live, created_ms);
-    let ended = db
-        .query_row(
-            "SELECT end_reason, ended_at FROM runs WHERE session_id = ?1 AND run_id = ?2",
-            [session, run],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    let Some((reason, ended_ms)) = ended else {
-        return (live, facts);
+    let restored = match cache::checkpoint(cache, session) {
+        Ok(Some(c)) => Projector::restore(&c.state).ok(),
+        Ok(None) => Some(Projector::default()),
+        Err(_) => None,
     };
-    facts.last_activity_ms = facts.last_activity_ms.max(ended_ms);
-    // A recorded end outranks a checkpoint taken before it.
-    if !matches!(
-        facts.status,
-        SessionStatus::Ended {} | SessionStatus::Failed { .. }
-    ) {
-        facts.status = if reason == "spawn_failed" {
-            SessionStatus::Failed {
-                message: "the agent never started".to_owned(),
-            }
-        } else {
-            SessionStatus::Ended {}
-        };
-        facts.open_request = None;
-        if facts
-            .attention
-            .as_ref()
-            .is_some_and(|a| a.level == AttentionLevel::NeedsInput)
-        {
-            facts.attention = None;
-        }
+    let readable = restored.is_some();
+    let mut projector = restored.unwrap_or_default();
+    let (Some(seq), Ok(Some(end))) = (parse_run(run), seal::ended(db, session, run)) else {
+        return (projector.live().clone(), !readable);
+    };
+    let cursor = projector.cursor();
+    if cursor.run > Some(seq) || (cursor.run == Some(seq) && cursor.ended) {
+        return (projector.live().clone(), false);
     }
-    (live, facts)
+    let ended_ms = seal::ended_ms(db, session, run).ok().flatten().unwrap_or(0);
+    if cursor.run < Some(seq) {
+        projector.begin_run(seq);
+    }
+    projector.end(crate::session::outcome(end), ended_ms);
+    let mut live = projector.live().clone();
+    if let chasm_model::RunState::Ended { cut_turn, .. } = &mut live.run {
+        *cut_turn = None;
+    }
+    (live, true)
 }
 
 impl TerminalEntry {

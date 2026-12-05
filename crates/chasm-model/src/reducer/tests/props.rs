@@ -26,7 +26,7 @@ enum Op {
     ResolveRequest(u8, u8),
     Task(u8, u8, Option<u8>),
     Usage,
-    RateLimit,
+    RateLimit(u8),
     Compacted,
     Raw,
     Repeat,
@@ -48,7 +48,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (b(), b()).prop_map(|(a, c)| Op::ResolveRequest(a, c)),
         2 => (b(), b(), proptest::option::of(b())).prop_map(|(a, c, d)| Op::Task(a, c, d)),
         1 => Just(Op::Usage),
-        1 => Just(Op::RateLimit),
+        2 => b().prop_map(Op::RateLimit),
         1 => Just(Op::Compacted),
         1 => Just(Op::Raw),
         1 => Just(Op::Repeat),
@@ -361,12 +361,23 @@ impl Interp {
                     ..UsageSnapshot::default()
                 },
             }),
-            Op::RateLimit => self.push(CanonicalEvent::RateLimit {
-                limit: RateLimitInfo {
-                    status: "allowed".into(),
-                    resets_at_ms: Some(9),
-                },
-            }),
+            Op::RateLimit(i) => {
+                let status = [
+                    "allowed",
+                    "allowed_warning",
+                    "rejected",
+                    "rejected",
+                    "unknown",
+                ];
+                // Around the evidence times, which start at 1000.
+                let resets = [None, Some(9), Some(1_050), Some(1_400), Some(5_000)];
+                self.push(CanonicalEvent::RateLimit {
+                    limit: RateLimitInfo {
+                        status: status[i as usize % status.len()].into(),
+                        resets_at_ms: resets[i as usize / status.len() % resets.len()],
+                    },
+                });
+            }
             Op::Compacted => self.push(CanonicalEvent::Compacted {
                 pre_tokens: Some(10),
                 post_tokens: None,
@@ -462,12 +473,17 @@ fn assert_invariants(state: &State, committed: &Rows) {
     match live.run {
         RunState::Running { run } => {
             assert!(live_requests.iter().all(|r| r.run == run));
+            assert!(live.rate_limit_rejection.iter().all(|e| e.run == run));
         }
         _ => {
+            assert_eq!(live.rate_limit_rejection, None);
             assert!(state.open.is_empty());
             assert_eq!(live.turn, TurnState::Idle {});
             assert!(live.tasks.iter().all(|t| t.status != TaskStatus::Running));
         }
+    }
+    if let TurnState::Running { .. } = live.turn {
+        assert_eq!(live.last_turn_end, None);
     }
     assert!(state.open.windows(2).all(|w| w[0].seq < w[1].seq));
     // A request never goes from resolved back to open.

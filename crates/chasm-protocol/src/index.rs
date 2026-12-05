@@ -1,6 +1,6 @@
 //! `Index` topic rows: the sidebar.
 
-use chasm_model::{RunSeq, SessionId, TerminalId};
+use chasm_model::{InterruptReason, RunSeq, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::msg::AttentionLevel;
@@ -23,6 +23,11 @@ pub struct SessionSummary {
     pub status: SessionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<Attention>,
+    /// What the session needs from the user, if anything: its most
+    /// pressing outstanding cause. Independent of [`Self::status`], the
+    /// draft and the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_attention: Option<EffectiveAttention>,
     /// Activity the user hasn't seen.
     #[serde(default)]
     pub unseen: bool,
@@ -59,6 +64,66 @@ pub struct Attention {
     pub level: AttentionLevel,
     /// The cause, as in [`ServerMsg::AttentionRaised`](crate::ServerMsg).
     pub cause_id: String,
+}
+
+/// A session's most pressing outstanding cause. Within a session, the
+/// oldest open request comes first, then a rate limit, a lost or failed
+/// run, a failed turn, and last a completed turn the user hasn't seen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectiveAttention {
+    pub rank: AttentionRank,
+    pub reason: AttentionReason,
+    /// Names the cause, and the session, for good: a request, a turn, a
+    /// run or a rate limit episode. Another cause has another ID.
+    pub cause_id: String,
+    /// When the cause arose, in evidence time. Later output, drafts and
+    /// the queue don't change it.
+    pub cause_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AttentionRank {
+    /// A completed turn newer than what the user has seen.
+    FinishedUnread,
+    /// The session can't go on without the user.
+    NeedsYou,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttentionReason {
+    /// A tool call waits for approval.
+    Approval { tool: String },
+    /// The agent asked the user a question.
+    Question {},
+    /// A request chasm can't answer for the user.
+    UnsupportedRequest { subtype: String },
+    /// The provider rejects requests until its limit resets.
+    RateLimited {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at_ms: Option<i64>,
+    },
+    /// The latest turn ended in an error. The message is bounded.
+    TurnFailed { message: String },
+    /// The latest run failed to start. The message is bounded.
+    SpawnFailed { message: String },
+    /// The latest run was lost: chasm lost it without seeing it exit, or
+    /// the agent exited during a turn, by a signal or with a failure
+    /// status (`interrupt` is `None`).
+    RunLost {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        interrupt: Option<InterruptReason>,
+    },
+    /// The latest turn completed.
+    TurnCompleted {},
+}
+
+impl AttentionReason {
+    pub fn rank(&self) -> AttentionRank {
+        match self {
+            Self::TurnCompleted {} => AttentionRank::FinishedUnread,
+            _ => AttentionRank::NeedsYou,
+        }
+    }
 }
 
 /// A worktree of a project, as [`WorktreeRow`] and

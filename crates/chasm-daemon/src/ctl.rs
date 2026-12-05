@@ -91,7 +91,7 @@ pub enum Response {
     },
     Tail(TailSnapshot),
     Timeline(TimelinePage),
-    Live(LiveState),
+    Live(Box<LiveState>),
     /// The session continues in `run_id`.
     Resumed {
         run_id: String,
@@ -516,7 +516,7 @@ mod tests {
         let msg = ServerMsg::CtlResult {
             req: FetchId(1),
             response: RawJson(
-                serde_json::value::to_raw_value(&Response::Live(live.clone())).unwrap(),
+                serde_json::value::to_raw_value(&Response::Live(Box::new(live.clone()))).unwrap(),
             ),
         };
         let frame = wire::encode(&msg).unwrap();
@@ -527,7 +527,7 @@ mod tests {
             panic!()
         };
         let back: Response = serde_json::from_str(response.0.get()).unwrap();
-        assert_eq!(back, Response::Live(live));
+        assert_eq!(back, Response::Live(Box::new(live)));
     }
 
     #[test]

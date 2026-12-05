@@ -1,0 +1,204 @@
+{
+  "Delta": {
+    "sub": 1,
+    "seq": 4,
+    "ops": [
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Idle": {}
+            },
+            "effective_attention": {
+              "rank": "NeedsYou",
+              "reason": {
+                "Approval": {
+                  "tool": "Bash"
+                }
+              },
+              "cause_id": "req:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:perm-1",
+              "cause_ms": 1764850000000
+            },
+            "unseen": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Idle": {}
+            },
+            "effective_attention": {
+              "rank": "NeedsYou",
+              "reason": {
+                "Question": {}
+              },
+              "cause_id": "req:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:perm-2",
+              "cause_ms": 1764850000001
+            },
+            "unseen": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Idle": {}
+            },
+            "effective_attention": {
+              "rank": "NeedsYou",
+              "reason": {
+                "UnsupportedRequest": {
+                  "subtype": "elicitation"
+                }
+              },
+              "cause_id": "req:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:perm-3",
+              "cause_ms": 1764850000002
+            },
+            "unseen": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Idle": {}
+            },
+            "effective_attention": {
+              "rank": "NeedsYou",
+              "reason": {
+                "RateLimited": {
+                  "resets_at_ms": 1764853600000
+                }
+              },
+              "cause_id": "limit:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:4096",
+              "cause_ms": 1764850000003
+            },
+            "unseen": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Idle": {}
+            },
+            "effective_attention": {
+              "rank": "NeedsYou",
+              "reason": {
+                "TurnFailed": {
+                  "message": "API Error: overloaded"
+                }
+              },
+              "cause_id": "turn:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:2",
+              "cause_ms": 1764850000004
+            },
+            "unseen": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Idle": {}
+            },
+            "effective_attention": {
+              "rank": "NeedsYou",
+              "reason": {
+                "SpawnFailed": {
+                  "message": "the agent never started"
+                }
+              },
+              "cause_id": "run:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:2:failed",
+              "cause_ms": 1764850000005
+            },
+            "unseen": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Idle": {}
+            },
+            "effective_attention": {
+              "rank": "NeedsYou",
+              "reason": {
+                "RunLost": {
+                  "interrupt": "ShimCrash"
+                }
+              },
+              "cause_id": "run:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:2:lost",
+              "cause_ms": 1764850000006
+            },
+            "unseen": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Idle": {}
+            },
+            "effective_attention": {
+              "rank": "FinishedUnread",
+              "reason": {
+                "TurnCompleted": {}
+              },
+              "cause_id": "turn:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:3",
+              "cause_ms": 1764850000007
+            },
+            "unseen": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      }
+    ]
+  }
+}

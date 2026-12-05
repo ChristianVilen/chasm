@@ -114,6 +114,11 @@ impl Fold {
     fn live(&self) -> &LiveState {
         self.state.live()
     }
+
+    /// The evidence time of the event folded last.
+    fn at_ms_of_last(&self) -> i64 {
+        evidence(self.run, self.offset - 100).at_ms
+    }
 }
 
 fn evidence(run: u32, offset: u64) -> Evidence {
@@ -643,7 +648,9 @@ fn run_end_expires_requests_and_interrupts_what_is_open() {
         live.run,
         RunState::Ended {
             run: RunSeq(1),
-            outcome: outcome.clone()
+            outcome: outcome.clone(),
+            at_ms: f.at_ms_of_last(),
+            cut_turn: Some(turn(1, 1)),
         }
     );
     assert!(live.open_requests.is_empty());
@@ -914,4 +921,117 @@ fn completion_keeps_what_the_reducer_already_knows() {
     ));
     assert!(f.state.open.is_empty());
     assert_eq!(f.view.in_order().len(), 1);
+}
+
+fn rate_limit(status: &str, resets_at_ms: Option<i64>) -> CanonicalEvent {
+    CanonicalEvent::RateLimit {
+        limit: RateLimitInfo {
+            status: status.into(),
+            resets_at_ms,
+        },
+    }
+}
+
+#[test]
+fn each_turn_outcome_is_kept_until_the_next_turn_starts() {
+    for outcome in [
+        TurnOutcome::Completed {},
+        TurnOutcome::Interrupted {},
+        TurnOutcome::Error {
+            message: "overloaded".into(),
+        },
+    ] {
+        let mut f = Fold::new();
+        f.ev(run_started(1));
+        f.ev(turn_started(1, 1, prompt()));
+        assert_eq!(f.live().last_turn_end, None);
+        f.ev(turn_ended(1, 1, outcome.clone()));
+        let end = TurnEnd {
+            turn: turn(1, 1),
+            outcome: outcome.clone(),
+            at_ms: f.at_ms_of_last(),
+        };
+        assert_eq!(f.live().last_turn_end.as_ref(), Some(&end));
+
+        // A quiet exit keeps it; a newer turn of a later run clears it.
+        f.ev(run_ended());
+        assert_eq!(f.live().last_turn_end.as_ref(), Some(&end));
+        assert!(matches!(
+            f.live().run,
+            RunState::Ended { cut_turn: None, .. }
+        ));
+        f.ev(run_started(2));
+        assert_eq!(f.live().last_turn_end.as_ref(), Some(&end));
+        f.ev(turn_started(2, 1, prompt()));
+        assert_eq!(f.live().last_turn_end, None);
+    }
+}
+
+#[test]
+fn a_superseded_turn_ending_leaves_the_running_turn_unended() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(turn_started(1, 2, prompt()));
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    assert_eq!(f.live().last_turn_end, None);
+}
+
+#[test]
+fn a_run_ending_mid_turn_records_the_cut_turn() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(run_ended());
+    assert_eq!(f.live().last_turn_end, None);
+    assert!(matches!(
+        f.live().run,
+        RunState::Ended { cut_turn: Some(t), .. } if t == turn(1, 1)
+    ));
+}
+
+#[test]
+fn rate_limit_rejections_form_episodes_of_their_run() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(rate_limit("allowed_warning", Some(50_000)));
+    assert_eq!(f.live().rate_limit_rejection, None);
+
+    f.ev(rate_limit("rejected", None));
+    let first = f.live().rate_limit_rejection.clone().unwrap();
+    assert_eq!(first.run, RunSeq(1));
+    assert_eq!(first.since_ms, f.at_ms_of_last());
+    assert_eq!(first.resets_at_ms, None);
+
+    // A repeat keeps its identity and learns the reset time; one without a
+    // time keeps it; a status this doesn't know changes nothing.
+    f.ev(rate_limit("rejected", Some(5_000)));
+    f.ev(rate_limit("rejected", None));
+    f.ev(rate_limit("something_new", None));
+    let episode = f.live().rate_limit_rejection.clone().unwrap();
+    assert_eq!(
+        (episode.offset, episode.since_ms),
+        (first.offset, first.since_ms)
+    );
+    assert_eq!(episode.resets_at_ms, Some(5_000));
+    assert!(episode.active_at(4_999));
+    assert!(!episode.active_at(5_000));
+
+    // Allowed again ends it; the next rejection is another episode.
+    f.ev(rate_limit("allowed", None));
+    assert_eq!(f.live().rate_limit_rejection, None);
+    f.ev(rate_limit("rejected", Some(1_000)));
+    let second = f.live().rate_limit_rejection.clone().unwrap();
+    assert_ne!(second.offset, first.offset);
+
+    // A rejection after a known reset passed is another episode too.
+    f.ev(rate_limit("rejected", None));
+    let third = f.live().rate_limit_rejection.clone().unwrap();
+    assert_ne!(third.offset, second.offset);
+
+    // The run's end ends it, and a closed run's evidence can't reopen it.
+    f.ev(run_ended());
+    assert_eq!(f.live().rate_limit_rejection, None);
+    f.ev_in(1, rate_limit("rejected", None));
+    assert_eq!(f.live().rate_limit_rejection, None);
 }

@@ -166,7 +166,7 @@ impl Live {
         match self.ctl(Ctl::Live {
             session_id: session.into(),
         }) {
-            Response::Live(live) => live,
+            Response::Live(live) => *live,
             other => panic!("{other:?}\n{}", self.log()),
         }
     }

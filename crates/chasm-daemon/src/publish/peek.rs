@@ -576,6 +576,8 @@ mod tests {
                 outcome: RunOutcome::SpawnFailed {
                     message: "no claude\nat all".into(),
                 },
+                at_ms: 0,
+                cut_turn: None,
             },
             ..LiveState::default()
         };
@@ -605,6 +607,8 @@ mod tests {
                     status: Some(status),
                     signal: None,
                 },
+                at_ms: 0,
+                cut_turn: None,
             },
             ..LiveState::default()
         };

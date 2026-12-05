@@ -36,11 +36,12 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_model::{InstanceId, LiveState, RunState, SessionId, TurnState};
+use chasm_model::{InstanceId, LiveState, RunOutcome, RunState, SessionId, TurnOutcome, TurnState};
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
-    ActResult, Attention, AttentionLevel, ClientKind, ClientMsg, FetchError, FetchReq, PROTOCOL,
-    Refusal, Rejection, ServerMsg, SessionStatus, SubId, Topic, wire,
+    ActResult, Attention, AttentionLevel, AttentionReason, ClientKind, ClientMsg,
+    EffectiveAttention, FetchError, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg,
+    SessionStatus, SubId, Topic, wire,
 };
 
 use self::global::GlobalMsg;
@@ -58,12 +59,20 @@ const DRAFT_PREVIEW: usize = 80;
 /// How long a connection may take to say `Hello`.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Characters of a failure message an attention reason carries.
+const REASON_MESSAGE: usize = 200;
+
 /// What a session actor tells the index about its session. Changes on
 /// state transitions only, never while text streams.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionFacts {
     pub status: SessionStatus,
+    /// The legacy attention: the most pressing cause whether or not seen,
+    /// leaving rate limits out.
     pub attention: Option<Attention>,
+    /// What could draw attention, most pressing first. The first in force
+    /// is the session's effective attention ([`Self::effective_at`]).
+    pub causes: Vec<Cause>,
     /// One line describing the oldest open request.
     pub open_request: Option<String>,
     /// When the latest evidence behind these facts was observed.
@@ -74,55 +83,48 @@ pub struct SessionFacts {
     pub queued: u32,
 }
 
+/// A cause of attention, in force until `until_ms` if that is known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cause {
+    pub attention: EffectiveAttention,
+    pub until_ms: Option<i64>,
+}
+
+impl Cause {
+    fn in_force_at(&self, now_ms: i64) -> bool {
+        self.until_ms.is_none_or(|until| now_ms < until)
+    }
+}
+
 impl SessionFacts {
     /// The facts `live` shows of `session`, as of `at_ms`. Attention cause
     /// IDs name the session, as clients deduplicate them across sessions.
     pub fn from_live(session: &SessionId, live: &LiveState, at_ms: i64) -> Self {
         let request = live.open_requests.first();
-        let (status, run) = match &live.run {
-            RunState::NotStarted {} => (SessionStatus::New {}, None),
-            RunState::Running { run } if request.is_some() => {
-                (SessionStatus::Blocked {}, Some(run))
-            }
-            RunState::Running { run } => match live.turn {
-                TurnState::Running { .. } => (SessionStatus::Working {}, Some(run)),
-                TurnState::Idle {} => (SessionStatus::Idle {}, Some(run)),
+        let status = match &live.run {
+            RunState::NotStarted {} => SessionStatus::New {},
+            RunState::Running { .. } if request.is_some() => SessionStatus::Blocked {},
+            RunState::Running { .. } => match live.turn {
+                TurnState::Running { .. } => SessionStatus::Working {},
+                TurnState::Idle {} => SessionStatus::Idle {},
             },
-            RunState::Ended { run, outcome } => match outcome {
-                chasm_model::RunOutcome::SpawnFailed { message } => (
-                    SessionStatus::Failed {
-                        message: message.clone(),
-                    },
-                    Some(run),
-                ),
-                _ => (SessionStatus::Ended {}, Some(run)),
+            RunState::Ended {
+                outcome: RunOutcome::SpawnFailed { message },
+                ..
+            } => SessionStatus::Failed {
+                message: message.clone(),
             },
+            RunState::Ended { .. } => SessionStatus::Ended {},
         };
-        let attention = if let Some(request) = request {
-            Some(Attention {
-                level: AttentionLevel::NeedsInput,
-                cause_id: format!("req:{session}:{}:{}", request.id.run, request.id.provider),
-            })
-        } else if let (SessionStatus::Failed { .. }, Some(run)) = (&status, run) {
-            Some(Attention {
-                level: AttentionLevel::Error,
-                cause_id: format!("run:{session}:{run}:failed"),
-            })
-        } else if let (TurnState::Idle {}, Some(turn)) = (&live.turn, live.last_turn) {
-            let level = match live.last_turn_error {
-                Some(_) => AttentionLevel::Error,
-                None => AttentionLevel::Done,
-            };
-            Some(Attention {
-                level,
-                cause_id: format!("turn:{session}:{}:{}", turn.run, turn.n),
-            })
-        } else {
-            None
-        };
+        let causes = causes(session, live);
+        let attention = causes
+            .iter()
+            .find(|c| !matches!(c.attention.reason, AttentionReason::RateLimited { .. }))
+            .map(|c| legacy(&c.attention));
         Self {
             status,
             attention,
+            causes,
             open_request: request.map(|r| request_line(&r.req)),
             last_activity_ms: at_ms,
             unseen: false,
@@ -131,11 +133,18 @@ impl SessionFacts {
         }
     }
 
-    /// The facts with the session's durable state beside `live`.
+    /// The facts with the session's durable state beside `live`: a
+    /// completed turn the user has seen draws no attention.
     pub fn with_control(mut self, live: &LiveState, control: &Control) -> Self {
         self.unseen = live
             .last_turn
             .is_some_and(|last| control.seen.is_none_or(|seen| last > seen));
+        if let (Some(seen), Some(end)) = (control.seen, &live.last_turn_end)
+            && end.turn <= seen
+        {
+            self.causes
+                .retain(|c| c.attention.reason != (AttentionReason::TurnCompleted {}));
+        }
         self.draft_preview = control
             .draft
             .as_ref()
@@ -145,14 +154,146 @@ impl SessionFacts {
         self
     }
 
+    /// The session's effective attention at `now_ms`.
+    pub fn effective_at(&self, now_ms: i64) -> Option<&EffectiveAttention> {
+        self.causes
+            .iter()
+            .find(|c| c.in_force_at(now_ms))
+            .map(|c| &c.attention)
+    }
+
+    /// When the effective attention at `now_ms` lapses, if it is known to.
+    pub fn effective_until(&self, now_ms: i64) -> Option<i64> {
+        self.causes
+            .iter()
+            .find(|c| c.in_force_at(now_ms))
+            .and_then(|c| c.until_ms)
+    }
+
     /// Whether `other` shows the same state, whenever observed.
     pub fn same_state(&self, other: &Self) -> bool {
         self.status == other.status
             && self.attention == other.attention
+            && self.causes == other.causes
             && self.open_request == other.open_request
             && self.unseen == other.unseen
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
+    }
+}
+
+/// What in `live` could draw attention, most pressing first: open
+/// requests oldest first, a rate limit, a failed or lost run, then the
+/// latest turn's failure or completion.
+fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
+    let cause = |reason: AttentionReason, cause_id: String, cause_ms: i64| Cause {
+        attention: EffectiveAttention {
+            rank: reason.rank(),
+            reason,
+            cause_id,
+            cause_ms,
+        },
+        until_ms: None,
+    };
+    let mut causes: Vec<Cause> = live
+        .open_requests
+        .iter()
+        .map(|r| {
+            cause(
+                request_reason(&r.req),
+                format!("req:{session}:{}:{}", r.id.run, r.id.provider),
+                r.opened_ms,
+            )
+        })
+        .collect();
+    if let Some(episode) = &live.rate_limit_rejection {
+        causes.push(Cause {
+            until_ms: episode.resets_at_ms,
+            ..cause(
+                AttentionReason::RateLimited {
+                    resets_at_ms: episode.resets_at_ms,
+                },
+                format!("limit:{session}:{}:{}", episode.run, episode.offset),
+                episode.since_ms,
+            )
+        });
+    }
+    if let RunState::Ended {
+        run,
+        outcome,
+        at_ms,
+        cut_turn,
+    } = &live.run
+    {
+        let failed = match outcome {
+            RunOutcome::SpawnFailed { message } => Some((
+                AttentionReason::SpawnFailed {
+                    message: bounded(message),
+                },
+                "failed",
+            )),
+            RunOutcome::Interrupted { reason } => Some((
+                AttentionReason::RunLost {
+                    interrupt: Some(*reason),
+                },
+                "lost",
+            )),
+            // Claude exits 0 once its input closes; anything else, or an
+            // exit during a turn, lost the run.
+            RunOutcome::Exited { status, signal }
+                if cut_turn.is_some() || signal.is_some() || status.is_some_and(|s| s != 0) =>
+            {
+                Some((AttentionReason::RunLost { interrupt: None }, "lost"))
+            }
+            RunOutcome::Exited { .. } => None,
+        };
+        if let Some((reason, what)) = failed {
+            causes.push(cause(reason, format!("run:{session}:{run}:{what}"), *at_ms));
+        }
+    }
+    if let Some(end) = &live.last_turn_end {
+        let reason = match &end.outcome {
+            TurnOutcome::Error { message } => Some(AttentionReason::TurnFailed {
+                message: bounded(message),
+            }),
+            TurnOutcome::Completed {} => Some(AttentionReason::TurnCompleted {}),
+            TurnOutcome::Interrupted {} => None,
+        };
+        if let Some(reason) = reason {
+            let id = format!("turn:{session}:{}:{}", end.turn.run, end.turn.n);
+            causes.push(cause(reason, id, end.at_ms));
+        }
+    }
+    causes
+}
+
+fn legacy(attention: &EffectiveAttention) -> Attention {
+    let level = match attention.reason {
+        AttentionReason::Approval { .. }
+        | AttentionReason::Question {}
+        | AttentionReason::UnsupportedRequest { .. } => AttentionLevel::NeedsInput,
+        AttentionReason::TurnCompleted {} => AttentionLevel::Done,
+        _ => AttentionLevel::Error,
+    };
+    Attention {
+        level,
+        cause_id: attention.cause_id.clone(),
+    }
+}
+
+fn bounded(message: &str) -> String {
+    message.chars().take(REASON_MESSAGE).collect()
+}
+
+fn request_reason(req: &chasm_model::Request) -> AttentionReason {
+    match req {
+        chasm_model::Request::Approval { tool, .. } => {
+            AttentionReason::Approval { tool: tool.clone() }
+        }
+        chasm_model::Request::Question { .. } => AttentionReason::Question {},
+        chasm_model::Request::Unsupported { subtype, .. } => AttentionReason::UnsupportedRequest {
+            subtype: subtype.clone(),
+        },
     }
 }
 
@@ -195,6 +336,7 @@ impl Publisher {
             .spawn(move || global::run(setup, rx))
             .map_err(|e| e.to_string())?;
         shared.engine().set_global(tx.clone());
+        let _ = tx.send(GlobalMsg::CatchUp);
         Ok(Self {
             global: tx,
             catalog,
@@ -528,28 +670,245 @@ fn shutdown_for_upgrade(shared: &Shared, conn: &Conn, build_seq: u64, shutdown: 
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{RunSeq, TurnId};
+    use chasm_model::{
+        InterruptReason, OpenRequest, RateLimitEpisode, Request, RequestId, RunSeq, TurnEnd, TurnId,
+    };
+    use chasm_protocol::{AttentionRank, Draft, DraftRev};
 
     use super::*;
 
-    #[test]
-    fn a_turn_that_ended_in_an_error_draws_error_attention() {
-        let session: SessionId = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
-        let mut live = LiveState {
+    fn session() -> SessionId {
+        "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap()
+    }
+
+    fn turn(n: u32) -> TurnId {
+        TurnId { run: RunSeq(1), n }
+    }
+
+    /// A running run whose turn 1 ended at 100 as `outcome`.
+    fn ended(outcome: TurnOutcome) -> LiveState {
+        LiveState {
             run: RunState::Running { run: RunSeq(1) },
-            last_turn: Some(TurnId {
-                run: RunSeq(1),
-                n: 1,
+            last_turn: Some(turn(1)),
+            last_turn_end: Some(TurnEnd {
+                turn: turn(1),
+                outcome,
+                at_ms: 100,
             }),
             ..LiveState::default()
+        }
+    }
+
+    fn request(provider: &str, opened_ms: i64) -> OpenRequest {
+        OpenRequest {
+            id: RequestId {
+                run: RunSeq(1),
+                provider: provider.into(),
+            },
+            req: Request::Approval {
+                tool: "Bash".into(),
+                input: serde_json::Value::Null,
+                item: None,
+            },
+            opened_ms,
+        }
+    }
+
+    fn control(seen: Option<TurnId>) -> Control {
+        Control {
+            draft: None,
+            queued: Vec::new(),
+            seen,
+        }
+    }
+
+    fn effective(
+        live: &LiveState,
+        seen: Option<TurnId>,
+        now_ms: i64,
+    ) -> Option<EffectiveAttention> {
+        SessionFacts::from_live(&session(), live, 0)
+            .with_control(live, &control(seen))
+            .effective_at(now_ms)
+            .cloned()
+    }
+
+    #[test]
+    fn turn_outcomes_draw_their_own_attention() {
+        let s = session();
+        let done = effective(&ended(TurnOutcome::Completed {}), None, 0).unwrap();
+        assert_eq!(done.rank, AttentionRank::FinishedUnread);
+        assert_eq!(done.reason, AttentionReason::TurnCompleted {});
+        assert_eq!(done.cause_id, format!("turn:{s}:1:1"));
+        assert_eq!(done.cause_ms, 100);
+        // Seeing it clears it, though the legacy attention stays.
+        let live = ended(TurnOutcome::Completed {});
+        assert_eq!(effective(&live, Some(turn(1)), 0), None);
+        let facts = SessionFacts::from_live(&s, &live, 0);
+        assert_eq!(facts.attention.unwrap().level, AttentionLevel::Done);
+
+        // An ordinary interruption draws none.
+        let live = ended(TurnOutcome::Interrupted {});
+        assert_eq!(effective(&live, None, 0), None);
+        assert_eq!(SessionFacts::from_live(&s, &live, 0).attention, None);
+
+        // A failure stays when seen.
+        let live = ended(TurnOutcome::Error {
+            message: "overloaded".into(),
+        });
+        let failed = effective(&live, Some(turn(1)), 0).unwrap();
+        assert_eq!(failed.rank, AttentionRank::NeedsYou);
+        assert_eq!(
+            failed.reason,
+            AttentionReason::TurnFailed {
+                message: "overloaded".into()
+            }
+        );
+        let facts = SessionFacts::from_live(&s, &live, 0);
+        assert_eq!(facts.attention.unwrap().level, AttentionLevel::Error);
+    }
+
+    #[test]
+    fn the_oldest_request_comes_first_then_a_rate_limit_until_it_resets() {
+        let s = session();
+        let mut live = ended(TurnOutcome::Error {
+            message: "boom".into(),
+        });
+        live.open_requests = vec![request("perm-1", 200), request("perm-2", 300)];
+        live.rate_limit_rejection = Some(RateLimitEpisode {
+            run: RunSeq(1),
+            offset: 640,
+            since_ms: 150,
+            resets_at_ms: Some(1_000),
+        });
+        let first = effective(&live, None, 0).unwrap();
+        assert_eq!(first.cause_id, format!("req:{s}:1:perm-1"));
+        assert_eq!(first.cause_ms, 200);
+        assert_eq!(
+            first.reason,
+            AttentionReason::Approval {
+                tool: "Bash".into()
+            }
+        );
+
+        live.open_requests.clear();
+        let facts = SessionFacts::from_live(&s, &live, 0).with_control(&live, &control(None));
+        let limited = facts.effective_at(999).unwrap();
+        assert_eq!(limited.cause_id, format!("limit:{s}:1:640"));
+        assert_eq!(limited.cause_ms, 150);
+        assert_eq!(facts.effective_until(999), Some(1_000));
+        // The legacy attention leaves rate limits out.
+        assert_eq!(
+            facts.attention.as_ref().unwrap().level,
+            AttentionLevel::Error
+        );
+
+        // At its reset time the failure beneath shows, as of its own time.
+        let failed = facts.effective_at(1_000).unwrap();
+        assert_eq!(failed.cause_id, format!("turn:{s}:1:1"));
+        assert_eq!(failed.cause_ms, 100);
+        assert_eq!(facts.effective_until(1_000), None);
+    }
+
+    #[test]
+    fn failed_and_lost_runs_need_the_user() {
+        let s = session();
+        let run_ended = |outcome, cut_turn| LiveState {
+            run: RunState::Ended {
+                run: RunSeq(2),
+                outcome,
+                at_ms: 500,
+                cut_turn,
+            },
+            ..LiveState::default()
         };
-        let level = |live: &LiveState| {
-            SessionFacts::from_live(&session, live, 0)
-                .attention
-                .map(|a| a.level)
-        };
-        assert_eq!(level(&live), Some(AttentionLevel::Done));
-        live.last_turn_error = Some("overloaded".into());
-        assert_eq!(level(&live), Some(AttentionLevel::Error));
+        let cases = [
+            (
+                run_ended(
+                    RunOutcome::SpawnFailed {
+                        message: "no such file".into(),
+                    },
+                    None,
+                ),
+                Some((
+                    AttentionReason::SpawnFailed {
+                        message: "no such file".into(),
+                    },
+                    format!("run:{s}:2:failed"),
+                )),
+            ),
+            (
+                run_ended(
+                    RunOutcome::Interrupted {
+                        reason: InterruptReason::ShimCrash,
+                    },
+                    None,
+                ),
+                Some((
+                    AttentionReason::RunLost {
+                        interrupt: Some(InterruptReason::ShimCrash),
+                    },
+                    format!("run:{s}:2:lost"),
+                )),
+            ),
+            (
+                run_ended(
+                    RunOutcome::Exited {
+                        status: None,
+                        signal: Some(9),
+                    },
+                    Some(turn(3)),
+                ),
+                Some((
+                    AttentionReason::RunLost { interrupt: None },
+                    format!("run:{s}:2:lost"),
+                )),
+            ),
+            (
+                run_ended(
+                    RunOutcome::Exited {
+                        status: None,
+                        signal: Some(15),
+                    },
+                    None,
+                ),
+                Some((
+                    AttentionReason::RunLost { interrupt: None },
+                    format!("run:{s}:2:lost"),
+                )),
+            ),
+            (
+                run_ended(
+                    RunOutcome::Exited {
+                        status: Some(0),
+                        signal: None,
+                    },
+                    None,
+                ),
+                None,
+            ),
+        ];
+        for (live, expected) in cases {
+            let got = effective(&live, None, 0).map(|a| (a.reason, a.cause_id));
+            assert_eq!(got, expected, "{live:?}");
+            if let Some(a) = effective(&live, None, 0) {
+                assert_eq!((a.rank, a.cause_ms), (AttentionRank::NeedsYou, 500));
+            }
+        }
+    }
+
+    #[test]
+    fn drafts_and_the_queue_leave_the_cause_alone() {
+        let live = ended(TurnOutcome::Completed {});
+        let plain =
+            SessionFacts::from_live(&session(), &live, 0).with_control(&live, &control(None));
+        let mut busy = control(None);
+        busy.draft = Some(Draft {
+            rev: DraftRev(3),
+            text: "half a thought".into(),
+        });
+        let busy = SessionFacts::from_live(&session(), &live, 999).with_control(&live, &busy);
+        assert_eq!(plain.effective_at(0), busy.effective_at(0));
+        assert_eq!(plain.causes, busy.causes);
     }
 }
