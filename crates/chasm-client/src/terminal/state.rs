@@ -22,7 +22,8 @@ pub(super) const OFFERED: Features = Features(
     Features::KEY_EVENTS.0
         | Features::IME_COMMIT.0
         | Features::OWNERSHIP.0
-        | Features::PALETTE_RESETS.0,
+        | Features::PALETTE_RESETS.0
+        | Features::CLAIM_GEOMETRY.0,
 );
 
 /// The `Hello` a viewer opens every connection with.

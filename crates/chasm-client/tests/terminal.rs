@@ -179,11 +179,17 @@ fn type_line(viewer: &Viewer, line: &str) {
 fn types_detaches_and_reattaches_to_the_same_child() {
     let shell = Shell::start();
     let viewer = shell.open();
+    // Sized before attaching, as a pane is on its first layout. The only
+    // display claims the size unfocused, without owning the terminal.
+    viewer.resize(90, 28, 0, 0).ok();
     let (conn, pid) = ready(&viewer);
     assert_eq!(pid, shell.child().pid);
     until(&viewer, "the prompt", |v| {
         v.with_screen(|s| s.is_some_and(|s| s.row_text(0).starts_with("chasm$")))
     });
+    type_line(&viewer, "stty size");
+    until_row(&viewer, "28 90");
+    assert!(matches!(viewer.status(), Status::Ready(a) if a.owned == Some(false)));
     // The arithmetic shows the shell ran the line, not just echoed it.
     type_line(&viewer, "echo hi-$((6*7))");
     until_row(&viewer, "hi-42");

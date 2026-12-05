@@ -287,7 +287,8 @@ pub enum Event {
     /// clipboard writes (OSC 52). Needs [`Features::OWNERSHIP`]. Sent after
     /// `HelloAck` and on every change. One viewer owns at a time: the last
     /// to report `Focus(true)`, until it disconnects. A controller never
-    /// owns.
+    /// owns. A size claimed with [`Features::CLAIM_GEOMETRY`] isn't
+    /// ownership and isn't reported.
     Ownership {
         owned: bool,
     },

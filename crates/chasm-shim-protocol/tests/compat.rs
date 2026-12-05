@@ -302,8 +302,11 @@ fn gate_never_sends_a_legacy_peer_what_it_cannot_read() {
         check_gate::<_, legacy::Event>(&event);
         gated.0 |= event.required_features().0;
     }
-    // Every feature gates at least one sample, so the sweep covers each.
-    assert_eq!(gated, Features::ALL);
+    // Every feature gates at least one sample, so the sweep covers each,
+    // but those that change what a message does rather than gate one.
+    let behavioral = Features::CLAIM_GEOMETRY;
+    assert_eq!(Features(gated.0 | behavioral.0), Features::ALL);
+    assert!(gated.intersection(behavioral).is_empty());
 }
 
 /// Which feature each gated message needs, stated independently of

@@ -20,9 +20,18 @@
 //! clipboard writes (OSC 52): the last that negotiated
 //! `Features::OWNERSHIP` and reported `Focus(true)`, until it disconnects.
 //! Other such viewers' sizes and themes are kept and applied when they
-//! take over. Display viewers that didn't negotiate it set size and theme
-//! and get clipboard writes while nobody owns the terminal. A controller
-//! never does.
+//! take over.
+//!
+//! While nobody owns the terminal, the only display attached, if it
+//! negotiated `Features::CLAIM_GEOMETRY`, claims the size and theme with
+//! its size: on asking for one, or with the one it asked for last when
+//! the others leave. A claim brings no clipboard writes and no focus
+//! report, and lasts until the claimant leaves or a viewer takes
+//! ownership; a second display doesn't displace it.
+//!
+//! Display viewers that didn't negotiate ownership set size and theme
+//! while nobody owns or claims them, and get clipboard writes while
+//! nobody owns the terminal. A controller never does either.
 //!
 //! A connection's writer renders the frame it sends from the terminal as
 //! it is at that moment, against what that client was last sent. A slow
@@ -310,8 +319,8 @@ struct Terminal {
 struct State {
     roles: Roles,
     conns: HashMap<u64, Conn>,
-    /// The viewer that owns size, theme and clipboard writes.
-    owner: Option<u64>,
+    /// The viewer that owns size and theme, and whether by focus.
+    owner: Option<Owner>,
     /// The terminal's revision as of the last change published to writers.
     rev: u64,
     /// Bytes read from the PTY.
@@ -322,6 +331,23 @@ struct State {
     title: Option<String>,
     cwd: Option<String>,
     fg: Option<String>,
+}
+
+/// Who sets the terminal's size and theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    /// A viewer that reported `Focus(true)`; it also gets clipboard writes.
+    Focused(u64),
+    /// The sole display, which claimed them unfocused.
+    Claimed(u64),
+}
+
+impl Owner {
+    fn id(self) -> u64 {
+        match self {
+            Self::Focused(id) | Self::Claimed(id) => id,
+        }
+    }
 }
 
 struct Conn {
@@ -531,7 +557,7 @@ impl Shim {
             // Clipboard writes are for the owner, or while there is none
             // for displays that can't own; other effects for displays, and
             // metadata for every client.
-            let ids: Vec<u64> = match (&event, st.owner) {
+            let ids: Vec<u64> = match (&event, st.focused()) {
                 (Event::Effect(Effect::Clipboard(_)), Some(owner)) => vec![owner],
                 (Event::Effect(Effect::Clipboard(_)), None) => (st.conns.iter())
                     .filter(|(_, c)| c.frames && !c.features.contains(Features::OWNERSHIP))
@@ -680,11 +706,7 @@ impl Shim {
                 break;
             }
         }
-        let mut st = self.state();
-        st.conns.remove(&id);
-        st.release(id);
-        drop(st);
-        self.changed.notify_all();
+        self.leave(id, true);
         let _ = stream.shutdown(Shutdown::Both);
     }
 
@@ -770,7 +792,10 @@ impl Shim {
             return;
         };
         let (geometry, theme) = (conn.geometry, conn.theme);
-        if focused && conn.features.contains(Features::OWNERSHIP) && st.owner != Some(id) {
+        if focused
+            && conn.features.contains(Features::OWNERSHIP)
+            && st.owner != Some(Owner::Focused(id))
+        {
             queue(&mut st, id, Event::Ownership { owned: true });
             // Telling it may have closed it, as too far behind.
             if !st.conns.get(&id).is_some_and(|c| !c.closing) {
@@ -778,13 +803,15 @@ impl Shim {
                 self.changed.notify_all();
                 return;
             }
-            if let Some(old) = st.owner.replace(id) {
+            // A claimant was never told it owned.
+            if let Some(Owner::Focused(old)) = st.owner.replace(Owner::Focused(id)) {
                 queue(&mut st, old, Event::Ownership { owned: false });
             }
             drop(st);
+            self.changed.notify_all();
             self.apply(&mut term, geometry, theme);
         } else {
-            let forward = st.owner.is_none_or(|owner| owner == id);
+            let forward = st.focused().is_none_or(|owner| owner == id);
             drop(st);
             if !forward {
                 return;
@@ -805,11 +832,13 @@ impl Shim {
     }
 
     /// Records the size or theme connection `id` asks for, and applies it
-    /// if the connection has the say: it owns the terminal, or nobody does
-    /// and it didn't negotiate ownership. Only a display viewer has it.
+    /// if the connection has the say: it owns or claimed the terminal, a
+    /// size claims it, or nobody owns it and the connection didn't
+    /// negotiate ownership. Only a display viewer has it.
     fn set_display(&self, id: u64, geometry: Option<Geometry>, theme: Option<Theme>) {
         let mut term = self.term();
         let mut st = self.state();
+        let claims = geometry.is_some() && st.owner.is_none() && st.claimant() == Some(id);
         let owner = st.owner;
         let Some(conn) = st.conns.get_mut(&id).filter(|c| !c.closing) else {
             return;
@@ -823,15 +852,48 @@ impl Shim {
         }
         conn.geometry = geometry.or(conn.geometry);
         conn.theme = theme.or(conn.theme);
-        let applies = if conn.features.contains(Features::OWNERSHIP) {
-            owner == Some(id)
-        } else {
-            owner.is_none()
+        let applies = match owner {
+            Some(owner) => owner.id() == id,
+            None => !conn.features.contains(Features::OWNERSHIP),
         };
-        drop(st);
-        if applies {
+        if claims {
+            let (geometry, theme) = (conn.geometry, conn.theme);
+            st.owner = Some(Owner::Claimed(id));
+            drop(st);
+            self.apply(&mut term, geometry, theme);
+        } else if applies {
+            drop(st);
             self.apply(&mut term, geometry, theme);
         }
+    }
+
+    /// Forgets connection `id`, closing or gone, as the controller and the
+    /// owner, and lets the display left alone, if nobody owns the terminal,
+    /// claim it with the size and theme it asked for last. In one step, so
+    /// a client attaching meanwhile can't stop the claim.
+    fn leave(&self, id: u64, gone: bool) {
+        let mut term = self.term();
+        let mut st = self.state();
+        if gone {
+            st.conns.remove(&id);
+        } else if let Some(conn) = st.conns.get_mut(&id) {
+            conn.closing = true;
+        }
+        st.release(id);
+        self.changed.notify_all();
+        if st.owner.is_some() || st.child_exited {
+            return;
+        }
+        let Some(id) = st.claimant() else {
+            return;
+        };
+        let conn = &st.conns[&id];
+        let (Some(geometry), theme) = (conn.geometry, conn.theme) else {
+            return;
+        };
+        st.owner = Some(Owner::Claimed(id));
+        drop(st);
+        self.apply(&mut term, Some(geometry), theme);
     }
 
     /// Sets the terminal's theme and the PTY's size, publishing a resize.
@@ -897,8 +959,27 @@ impl State {
     /// Forgets `id` as the controller and the owner.
     fn release(&mut self, id: u64) {
         self.roles.release(id);
-        if self.owner == Some(id) {
+        if self.owner.is_some_and(|owner| owner.id() == id) {
             self.owner = None;
+        }
+    }
+
+    /// The viewer that owns the terminal by focus.
+    fn focused(&self) -> Option<u64> {
+        match self.owner {
+            Some(Owner::Focused(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The display that may claim the terminal unfocused: the only one
+    /// attached, if it negotiated the claim.
+    fn claimant(&self) -> Option<u64> {
+        let mut displays =
+            (self.conns.iter()).filter(|(_, c)| c.role == Role::Viewer && c.frames && !c.closing);
+        match (displays.next(), displays.next()) {
+            (Some((id, c)), None) if c.features.contains(Features::CLAIM_GEOMETRY) => Some(*id),
+            _ => None,
         }
     }
 
@@ -932,9 +1013,13 @@ impl Service for Shim {
         let mut features = Features::KEY_EVENTS.0 | Features::IME_COMMIT.0;
         if hello.frames {
             features |= Features::PALETTE_RESETS.0;
-            // Only a display can own the terminal.
+            // Only a display can own the terminal, and claim it only with
+            // ownership.
             if hello.role == Role::Viewer {
                 features |= Features::OWNERSHIP.0;
+                if hello.features.contains(Features::OWNERSHIP) {
+                    features |= Features::CLAIM_GEOMETRY.0;
+                }
             }
         }
         Features(features)
@@ -1063,12 +1148,7 @@ impl Service for Shim {
     }
 
     fn reader_closed(&self, id: u64) {
-        let mut st = self.state();
-        st.release(id);
-        if let Some(conn) = st.conns.get_mut(&id) {
-            conn.closing = true;
-        }
-        self.changed.notify_all();
+        self.leave(id, false);
     }
 }
 

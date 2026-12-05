@@ -156,7 +156,8 @@ pub struct Attached {
     /// What the connection negotiated. Input needing more is refused.
     pub features: Features,
     /// Whether this viewer owns the terminal's size, theme and clipboard
-    /// writes; `None` when the shim doesn't assign ownership.
+    /// writes; `None` when the shim doesn't assign ownership. A size
+    /// claimed unfocused (`Features::CLAIM_GEOMETRY`) isn't ownership.
     pub owned: Option<bool>,
 }
 
@@ -417,6 +418,9 @@ impl Viewer {
 
     /// Sets the terminal size, now and on every later connection. Queued
     /// even while not attached, though the error says it wasn't sent yet.
+    /// It applies while this viewer owns the terminal, or, unfocused, when
+    /// the shim acknowledged `Features::CLAIM_GEOMETRY` and this is the
+    /// only display attached and nobody owns it.
     pub fn resize(
         &self,
         cols: u16,

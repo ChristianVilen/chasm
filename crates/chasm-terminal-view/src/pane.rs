@@ -9,9 +9,11 @@
 //!
 //! The pane sizes the terminal to the cells that fit its bounds, sends its
 //! theme so the program's colour queries are answered with the colours
-//! painted, and takes ownership of size and theme when it gains focus. The
-//! viewer remembers all three and restores them when it reconnects to the
-//! run. Status (connecting, exited, failed) and refusals are drawn over the
+//! painted, and takes ownership of size and theme when it gains focus.
+//! Unfocused, its size applies when it is the terminal's only display and
+//! nobody owns it, so a visible pane that never had focus still sizes its
+//! terminal; an older shim waits for focus. The viewer remembers all three
+//! and restores them when it reconnects to the run. Status (connecting, exited, failed) and refusals are drawn over the
 //! last screen without changing the grid's size.
 
 use std::time::Duration;

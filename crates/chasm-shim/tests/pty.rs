@@ -808,9 +808,139 @@ fn the_focused_viewer_owns_size_theme_and_clipboard() {
     session.wait_exit();
 }
 
-/// Run on the shim's PTY by the test above: on `s` reports the PTY's size
+#[test]
+fn the_only_display_claims_size_and_theme_without_focus() {
+    let env = BTreeMap::from([(SIZE_SCRIPT_ENV.to_owned(), "1".to_owned())]);
+    let mut session = Session::start(script("size_script"), env, (80, 24));
+    let theme = |v: u8| {
+        Request::Input(InputEvent::Theme {
+            fg: Rgb::default(),
+            bg: Rgb { r: v, g: v, b: v },
+            cursor: Rgb::default(),
+            ansi: None,
+        })
+    };
+    let viewer = |features| {
+        let mut hello = hello(&session.channel, Role::Viewer, true);
+        if let Request::Hello { features: f, .. } = &mut hello {
+            *f = features;
+        }
+        Client::connect(&session.socket, &hello)
+    };
+    let n = std::cell::Cell::new(0);
+    // Has the program report its size, pixel size queries and gray
+    // background until they are `want`: a claim made when another client
+    // leaves comes when the shim notices.
+    let report = |c: &mut Client, (cols, rows, w, h): (u16, u16, u16, u16), bg: u8| {
+        let (xpix, ypix) = (cols * w, rows * h);
+        let gray = format!("{bg:02x}{bg:02x}");
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            n.set(n.get() + 1);
+            c.key(Key::Char("s".into()));
+            let tag = format!("SIZE#{} ", n.get());
+            let row = c.until_row(&tag, |r| r.starts_with(&tag));
+            let want = format!(
+                "{tag}{cols}x{rows} {xpix}x{ypix} \
+                 ^[4;{ypix};{xpix}t^[6;{h};{w}t^]11;rgb:{gray}/{gray}/{gray}!"
+            );
+            if row == want {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{row:?}, not {want:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let gained = |c: &mut Client, want: u32| {
+        n.set(n.get() + 1);
+        c.key(Key::Char("f".into()));
+        let want = format!("FOCUS#{} {want}", n.get());
+        c.until_row(&want, |r| r == want);
+    };
+    let owned = |c: &Client| {
+        (c.events.iter())
+            .filter_map(|e| match e {
+                Event::Ownership { owned } => Some(*owned),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // A viewer that doesn't offer the claim sizes nothing unfocused, alone.
+    let mut old = viewer(Features(Features::ALL.0 & !Features::CLAIM_GEOMETRY.0));
+    assert!(!old.features.contains(Features::CLAIM_GEOMETRY));
+    old.until_row("the script", |r| r == "READY");
+    old.send(&resize(70, 20, 7, 14));
+    old.sync();
+    report(&mut old, (80, 24, 0, 0), 0x1e);
+    drop(old);
+
+    // The only display claims size and theme with its size, unfocused.
+    let mut a = viewer(Features::ALL);
+    assert!(a.features.contains(Features::CLAIM_GEOMETRY));
+    a.send(&theme(0x10));
+    a.send(&resize(100, 30, 9, 17));
+    report(&mut a, (100, 30, 9, 17), 0x10);
+    // A claim isn't ownership: no clipboard writes.
+    a.key(Key::Char("c".into()));
+    a.until_row("the copy", |r| r.starts_with("COPIED#"));
+    n.set(n.get() + 1);
+    a.sync();
+    assert!(a.effects().is_empty(), "{:?}", a.events);
+    // Nor a focus report.
+    gained(&mut a, 0);
+
+    // Neither a second display nor one that can't own displaces it.
+    let mut b = viewer(Features::ALL);
+    b.send(&resize(90, 25, 8, 16));
+    b.send(&theme(0x20));
+    b.sync();
+    let mut legacy = viewer(Features::EMPTY);
+    legacy.send(&resize(60, 20, 0, 0));
+    legacy.sync();
+    report(&mut a, (100, 30, 9, 17), 0x10);
+    // A size it asks for while it holds the claim still applies.
+    a.send(&resize(110, 35, 9, 17));
+    report(&mut a, (110, 35, 9, 17), 0x10);
+    drop(legacy);
+
+    // Focus moves ownership as before; the claimant was never told it
+    // owned, so it isn't told it lost.
+    b.send(&Request::Input(InputEvent::Focus(true)));
+    b.until_event("owning", |e| matches!(e, Event::Ownership { owned: true }));
+    report(&mut a, (90, 25, 8, 16), 0x20);
+    gained(&mut a, 1);
+    a.key(Key::Char("c".into()));
+    b.until_event("the copy", |e| {
+        matches!(e, Event::Effect(Effect::Clipboard(_)))
+    });
+    n.set(n.get() + 1);
+
+    // When the owner leaves, the display left claims with what it asked
+    // for last, without asking again.
+    drop(b);
+    report(&mut a, (110, 35, 9, 17), 0x10);
+    gained(&mut a, 1);
+    a.sync();
+    assert_eq!(owned(&a), [false]);
+    assert!(a.effects().is_empty(), "{:?}", a.events);
+
+    // Focus makes the claimant the owner.
+    a.send(&Request::Input(InputEvent::Focus(true)));
+    a.until_event("owning", |e| matches!(e, Event::Ownership { owned: true }));
+    gained(&mut a, 2);
+    a.key(Key::Char("c".into()));
+    a.until_event("the copy", |e| {
+        matches!(e, Event::Effect(Effect::Clipboard(_)))
+    });
+    a.key(Key::Char("q".into()));
+    session.wait_exit();
+}
+
+/// Run on the shim's PTY by the tests above: on `s` reports the PTY's size
 /// and its answers to the pixel size and background queries, with ESC as
-/// `^` and BEL as `!`; on `c` copies `hi` (OSC 52).
+/// `^` and BEL as `!`; on `c` copies `hi` (OSC 52); on `f` reports how many
+/// times it was told the terminal gained focus.
 #[test]
 #[ignore = "a terminal program for another test"]
 fn size_script() {
@@ -825,10 +955,21 @@ fn size_script() {
         input.read_exact(&mut byte).unwrap();
         byte[0]
     };
-    out.write_all(b"\x1b[2J\x1b[HREADY\r\n").unwrap();
+    // Asks for focus reports, to count focus gains.
+    out.write_all(b"\x1b[?1004h\x1b[2J\x1b[HREADY\r\n").unwrap();
     out.flush().unwrap();
+    let mut gained = 0;
     for n in 1.. {
-        match key() {
+        let mut k = key();
+        while k == 0x1b {
+            match [key(), key()] {
+                [b'[', b'I'] => gained += 1,
+                [b'[', b'O'] => {}
+                other => panic!("unexpected input {other:?}"),
+            }
+            k = key();
+        }
+        match k {
             b's' => {
                 // SAFETY: fd 0 is the PTY; `ws` is a valid winsize.
                 let ws = unsafe {
@@ -856,6 +997,7 @@ fn size_script() {
                 .unwrap();
             }
             b'c' => write!(out, "\x1b]52;c;aGk=\x07\x1b[2J\x1b[HCOPIED#{n}\r\n").unwrap(),
+            b'f' => write!(out, "\x1b[2J\x1b[HFOCUS#{n} {gained}\r\n").unwrap(),
             _ => std::process::exit(0),
         }
         out.flush().unwrap();
