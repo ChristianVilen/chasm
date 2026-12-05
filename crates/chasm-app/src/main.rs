@@ -39,7 +39,7 @@ fn run_shell() -> Result<()> {
             chat::composer::init(cx);
             new_worktree::init(cx);
             shell::init(cx);
-            sync::SyncHub::init(paths, cx);
+            sync::SyncHub::init(paths.clone(), cx);
             actions::Actions::init(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -59,7 +59,7 @@ fn run_shell() -> Result<()> {
             cx.open_window(options, |window, cx| {
                 // Drafts are saved before the window goes.
                 window.on_window_should_close(cx, actions::Actions::window_should_close);
-                cx.new(|cx| shell::Shell::new(window, cx))
+                cx.new(|cx| shell::Shell::new(paths, window, cx))
             })
             .expect("open window");
             cx.activate(true);

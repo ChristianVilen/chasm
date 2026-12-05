@@ -16,6 +16,8 @@ chasm-editor = { path = "../chasm-editor" }
 chasm-markup-view = { path = "../chasm-markup-view" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
+chasm-shim-protocol = { path = "../chasm-shim-protocol" }
+chasm-terminal-view = { path = "../chasm-terminal-view" }
 chasm-ui = { path = "../chasm-ui" }
 markup = { package = "chasm-markup", path = "../chasm-markup" }
 gpui.workspace = true
