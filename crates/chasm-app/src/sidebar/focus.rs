@@ -531,6 +531,15 @@ impl<'a> FocusModel<'a> {
             .chain(self.other.iter_mut())
     }
 
+    /// The lines shown, in order: not those of folded projects.
+    pub fn shown(&self) -> impl Iterator<Item = &Line<'a>> {
+        self.projects
+            .iter()
+            .filter(|p| !p.folded)
+            .flat_map(|p| p.cards.iter().flat_map(|c| &c.lines).chain(&p.elsewhere))
+            .chain(&self.other)
+    }
+
     /// Every line, in order.
     #[cfg(test)]
     pub fn lines(&self) -> impl Iterator<Item = &Line<'a>> {

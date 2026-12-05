@@ -6,6 +6,7 @@
 //! is an agent or shell outside every worktree, which no tab can show: it
 //! shows in the main area by itself until something else is selected.
 
+mod keys;
 mod split;
 
 use std::collections::HashMap;
@@ -26,14 +27,14 @@ use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
     KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    Render, SharedString, Subscription, Window, actions, div, prelude::*, px,
+    Render, SharedString, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 
 use crate::actions::Actions;
 use crate::actions::draft::describe;
 use crate::chat::ChatView;
 use crate::new_worktree::{NewWorktree, SheetEvent};
-use crate::prefix::{self, ArmPrefix, Held, Prefix, SendPrefix, TogglePopup};
+use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
 use crate::sidebar::folds::Folds;
 use crate::sidebar::model::ShellRow;
 use crate::sidebar::peek::{self, HoverPeek};
@@ -47,16 +48,25 @@ actions!(shell, [NewAgent, NewWorktreeAgent, Quit]);
 
 /// Binds the window's keys. ⌃T and ⌃N reach the shell from the composer
 /// too, over the editor's own uses of them, but not from a terminal, whose
-/// program owns every Ctrl chord but the ⌃F prefix; ⌘T and ⌘N work
-/// everywhere. None of them run while the prefix is armed: its next key is
-/// its own.
+/// program owns every Ctrl chord but the ⌃F prefix; ⌘T and ⌘N and the
+/// ⌘ window shortcuts work everywhere. None of them run while the prefix
+/// is armed, its next key being its own, or while the chooser is open.
 pub fn init(cx: &mut App) {
-    let shell = format!("Shell && !{}", prefix::KEY_CONTEXT);
+    let shell = format!(
+        "Shell && !{} && !{}",
+        prefix::KEY_CONTEXT,
+        crate::chooser::KEY_CONTEXT
+    );
     for ctx in [Some(shell.as_str()), Some("Composer > Editor")] {
         cx.bind_keys([
             KeyBinding::new("cmd-t", NewAgent, ctx),
             KeyBinding::new("cmd-n", NewWorktreeAgent, ctx),
         ]);
+        cx.bind_keys(
+            prefix::SHORTCUTS
+                .iter()
+                .map(|(key, cmd)| KeyBinding::new(key, Run(*cmd), ctx)),
+        );
     }
     let not_terminal = format!("{shell} && !{}", chasm_terminal_view::KEY_CONTEXT);
     for ctx in [Some(not_terminal.as_str()), Some("Composer > Editor")] {
@@ -66,7 +76,8 @@ pub fn init(cx: &mut App) {
         ]);
     }
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-    prefix::bind_keys("Shell", &["cmd-q"], cx);
+    // The editor's undo and redo are bound outside every context too.
+    prefix::bind_keys("Shell", &["cmd-q", "cmd-z", "cmd-shift-z"], cx);
     chasm_terminal_view::bind_keys(cx);
 }
 
@@ -177,7 +188,12 @@ pub struct Shell {
     /// Why the last new agent wasn't created.
     notice: Option<String>,
     sheet: Option<(Entity<NewWorktree>, Subscription)>,
+    chooser: Option<keys::Open>,
+    /// A brief word shown in the prefix bar's place, until its task ends.
+    hint: Option<(SharedString, Task<()>)>,
     prefix: Prefix,
+    /// The selection the prefix was armed over.
+    armed_over: Option<Selection>,
     popup: Option<Popup>,
     peek: Entity<HoverPeek>,
     ensuring: HashMap<WorktreeRef, Ensuring>,
@@ -289,7 +305,10 @@ impl Shell {
             creating: None,
             notice: None,
             sheet: None,
+            chooser: None,
+            hint: None,
             prefix: Prefix::new(prefix_focus),
+            armed_over: None,
             popup: None,
             peek,
             ensuring: HashMap::new(),
@@ -414,7 +433,11 @@ impl Shell {
     /// The shells on screen: visible in the active window, with no sheet
     /// or popup over them.
     fn in_view(&self) -> Vec<TerminalId> {
-        if !self.window_active || self.sheet.is_some() || self.popup.is_some() {
+        if !self.window_active
+            || self.sheet.is_some()
+            || self.popup.is_some()
+            || self.chooser.is_some()
+        {
             return Vec::new();
         }
         self.visible_terminals()
@@ -689,7 +712,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.hub.read(cx).state().can_act() || self.popup.is_some() || self.sheet.is_some() {
+        if !self.hub.read(cx).state().can_act()
+            || self.popup.is_some()
+            || self.sheet.is_some()
+            || self.chooser.is_some()
+        {
             return;
         }
         let name = match self.hub.read(cx).view(&self.workspace) {
@@ -896,6 +923,7 @@ impl Shell {
             || self.new_agent.is_some()
             || self.sheet.is_some()
             || self.popup.is_some()
+            || self.chooser.is_some()
         {
             return;
         }
@@ -940,7 +968,11 @@ impl Shell {
 
     fn new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename(cx);
-        if self.sheet.is_some() || self.popup.is_some() || !self.hub.read(cx).state().can_act() {
+        if self.sheet.is_some()
+            || self.popup.is_some()
+            || self.chooser.is_some()
+            || !self.hub.read(cx).state().can_act()
+        {
             return;
         }
         let in_view = self
@@ -1142,6 +1174,7 @@ impl Shell {
         // The popup and the armed prefix keep focus until they're done.
         if !self.focus_selected
             || self.sheet.is_some()
+            || self.chooser.is_some()
             || self.popup.is_some()
             || self.renaming.is_some()
             || self.prefix.is_armed()
@@ -1197,10 +1230,15 @@ impl Shell {
     }
 
     fn arm_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_some() || self.renaming.is_some() || self.prefix.is_armed() {
+        if self.sheet.is_some()
+            || self.chooser.is_some()
+            || self.renaming.is_some()
+            || self.prefix.is_armed()
+        {
             return;
         }
         self.prefix.arm(window.focused(cx));
+        self.armed_over = self.selected();
         window.focus(&self.prefix.focus, cx);
         cx.notify();
     }
@@ -1240,9 +1278,19 @@ impl Shell {
         };
         let command = prefix::command(&event.keystroke);
         self.prefix.held = Some(Held::new(&event.keystroke.key, window.modifiers()));
+        // What the command would act on isn't what it was armed over.
+        if command.is_some() && self.armed_over != self.selected() {
+            self.focus_selected = true;
+            window.focus(&self.focus, cx);
+            self.hint(
+                "The selection changed after ⌃F, so the key did nothing.",
+                cx,
+            );
+            return;
+        }
         self.give_focus(origin, window, cx);
         if let Some(command) = command {
-            window.dispatch_action((command.action)(), cx);
+            window.dispatch_action(Box::new(Run(command)), cx);
         }
         cx.notify();
     }
@@ -1854,6 +1902,7 @@ impl Render for Shell {
         self.reconcile_panes(window, cx);
         if self.popup.is_none()
             && self.sheet.is_none()
+            && self.chooser.is_none()
             && !self.prefix.is_armed()
             && let Some(handle) = self.refocus.take()
         {
@@ -1936,10 +1985,7 @@ impl Render for Shell {
                 cx.listener(|this, _: &NewWorktreeAgent, window, cx| this.new_worktree(window, cx)),
             )
             .on_action(cx.listener(|this, _: &ArmPrefix, window, cx| this.arm_prefix(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &TogglePopup, window, cx| this.toggle_popup(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &SendPrefix, window, cx| this.send_prefix(window, cx)))
+            .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| this.run(*cmd, window, cx)))
             // A divider is let go wherever the mouse is, over what lets
             // the window see it or not.
             .capture_any_mouse_up(
@@ -1985,6 +2031,13 @@ impl Render for Shell {
             .child(div().flex_1().min_h_0().flex().child(sidebar).child(pane))
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.popup_overlay(window, cx))
+            .children(self.chooser.as_ref().map(|open| open.chooser.clone()))
+            .children(
+                self.hint
+                    .as_ref()
+                    .filter(|_| !self.prefix.is_armed())
+                    .map(|(text, _)| prefix::hint(text.clone())),
+            )
             .children(self.prefix.is_armed().then(|| {
                 // It covers what's under it, so it disarms on its own.
                 prefix::bar().occlude().capture_any_mouse_down(cx.listener(

@@ -7,9 +7,10 @@
 //! prefix was armed from, as if bound there. Escape, an unknown key, a
 //! click, a focus change or the window going inactive disarm it.
 
+use chasm_protocol::layout::{Axis, Direction};
 use gpui::{
-    Action, App, Div, FocusHandle, FontWeight, KeyBinding, KeybindingKeystroke, Keystroke,
-    Modifiers, NoAction, SharedString, actions, div, prelude::*, px,
+    App, Div, FocusHandle, FontWeight, KeyBinding, KeybindingKeystroke, Keystroke, Modifiers,
+    NoAction, SharedString, actions, div, prelude::*, px,
 };
 
 use crate::style;
@@ -19,51 +20,244 @@ actions!(
     [
         /// Arms the prefix.
         ArmPrefix,
-        /// Shows the selected worktree's popup shell, or hides it.
-        TogglePopup,
-        /// Sends a literal ⌃F where the prefix was armed.
-        SendPrefix,
     ]
 );
+
+/// A window command: what a prefix key or a direct shortcut asks for.
+/// What it acts on is resolved when it runs: the selected worktree, its
+/// active tab and that tab's selected pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    /// A new shell tab in this worktree.
+    NewShellTab,
+    /// A new shell tab in a worktree picked from a list.
+    NewShellIn,
+    /// A new agent tab in this worktree.
+    NewAgentTab,
+    /// A new shell, or agent, beside the selected pane: right of it or
+    /// below it.
+    Split {
+        agent: bool,
+        axis: Axis,
+    },
+    /// The next or previous tab, wrapping.
+    StepTab {
+        forward: bool,
+    },
+    /// The tab with this number, from 1, if there is one.
+    Tab(u8),
+    /// The tab selected before this one.
+    LastTab,
+    /// Picks a tab or a worktree from every worktree's.
+    ChooseWindow,
+    RenameTab,
+    CloseTab,
+    /// Closes the selected pane, an agent's or a terminal's.
+    ClosePane,
+    /// Closes the selected pane if it shows a terminal.
+    CloseTerminal,
+    /// The next or previous sidebar line, as a click on it.
+    StepLine {
+        forward: bool,
+    },
+    /// The pane next to the selected one that way; it doesn't wrap.
+    Focus(Direction),
+    /// The next or previous pane, wrapping.
+    Cycle {
+        forward: bool,
+    },
+    ToggleZoom,
+    /// Moves the nearest divider of that direction's axis that way.
+    Resize(Direction),
+    /// Shows the worktree's popup shell, or hides it.
+    TogglePopup,
+    /// Sends a literal ⌃F where the prefix was armed.
+    SendPrefix,
+    /// A key kept for a later feature: it only says so.
+    Reserved(&'static str),
+}
+
+/// Runs a [`Cmd`]: what prefix keys and direct shortcuts dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = prefix, no_json)]
+pub struct Run(pub Cmd);
 
 /// The key context of the armed prefix's element.
 pub const KEY_CONTEXT: &str = "Prefix";
 
-/// A key the armed prefix takes, and what it runs.
-pub struct Command {
-    /// As [`Keystroke::parse`] reads it.
-    pub key: &'static str,
-    /// The key as the bar shows it.
-    pub label: &'static str,
-    pub description: &'static str,
-    /// Shown at the bar's end, by the cancel key.
-    pub trailing: bool,
-    pub action: fn() -> Box<dyn Action>,
-}
+/// The keys the armed prefix takes, as [`Keystroke::parse`] reads them,
+/// and what each runs. A shifted symbol is written as the symbol, so it
+/// matches whatever keys type it.
+pub const COMMANDS: &[(&str, Cmd)] = {
+    use Cmd::*;
+    use Direction::*;
+    &[
+        ("c", NewShellTab),
+        ("ctrl-o", NewShellIn),
+        ("shift-c", NewShellIn),
+        ("t", NewAgentTab),
+        (
+            "v",
+            Split {
+                agent: false,
+                axis: Axis::LeftRight,
+            },
+        ),
+        (
+            "%",
+            Split {
+                agent: false,
+                axis: Axis::LeftRight,
+            },
+        ),
+        (
+            "s",
+            Split {
+                agent: false,
+                axis: Axis::TopBottom,
+            },
+        ),
+        (
+            "\"",
+            Split {
+                agent: false,
+                axis: Axis::TopBottom,
+            },
+        ),
+        (
+            "shift-v",
+            Split {
+                agent: true,
+                axis: Axis::LeftRight,
+            },
+        ),
+        (
+            "shift-s",
+            Split {
+                agent: true,
+                axis: Axis::TopBottom,
+            },
+        ),
+        ("n", StepTab { forward: true }),
+        ("shift-n", StepTab { forward: false }),
+        ("1", Tab(1)),
+        ("2", Tab(2)),
+        ("3", Tab(3)),
+        ("4", Tab(4)),
+        ("5", Tab(5)),
+        ("6", Tab(6)),
+        ("7", Tab(7)),
+        ("8", Tab(8)),
+        ("9", Tab(9)),
+        ("tab", LastTab),
+        ("w", ChooseWindow),
+        (",", RenameTab),
+        ("&", CloseTab),
+        ("x", ClosePane),
+        ("(", StepLine { forward: false }),
+        (")", StepLine { forward: true }),
+        ("h", Focus(Left)),
+        ("j", Focus(Down)),
+        ("k", Focus(Up)),
+        ("l", Focus(Right)),
+        ("left", Focus(Left)),
+        ("down", Focus(Down)),
+        ("up", Focus(Up)),
+        ("right", Focus(Right)),
+        ("o", Cycle { forward: true }),
+        ("z", ToggleZoom),
+        ("<", Resize(Left)),
+        (">", Resize(Right)),
+        ("-", Resize(Up)),
+        ("+", Resize(Down)),
+        ("p", TogglePopup),
+        ("a", SendPrefix),
+        (
+            "space",
+            Reserved("⌃F Space is kept for jumping to the next agent that needs you."),
+        ),
+        ("f", Reserved("⌃F f is kept for the file picker.")),
+    ]
+};
 
-pub const COMMANDS: &[Command] = &[
-    Command {
-        key: "p",
-        label: "p",
-        description: "popup",
-        trailing: false,
-        action: || Box::new(TogglePopup),
-    },
-    Command {
-        key: "a",
-        label: "a",
-        description: "send ⌃F",
-        trailing: true,
-        action: || Box::new(SendPrefix),
-    },
+/// The direct shortcuts: they run their command without the prefix, from
+/// a terminal too, as each has ⌘, which a terminal never takes.
+pub const SHORTCUTS: &[(&str, Cmd)] = {
+    use Cmd::*;
+    use Direction::*;
+    &[
+        (
+            "cmd-d",
+            Split {
+                agent: false,
+                axis: Axis::LeftRight,
+            },
+        ),
+        (
+            "shift-cmd-d",
+            Split {
+                agent: false,
+                axis: Axis::TopBottom,
+            },
+        ),
+        ("ctrl-cmd-h", Focus(Left)),
+        ("ctrl-cmd-j", Focus(Down)),
+        ("ctrl-cmd-k", Focus(Up)),
+        ("ctrl-cmd-l", Focus(Right)),
+        ("ctrl-cmd-left", Focus(Left)),
+        ("ctrl-cmd-down", Focus(Down)),
+        ("ctrl-cmd-up", Focus(Up)),
+        ("ctrl-cmd-right", Focus(Right)),
+        ("alt-cmd-left", Focus(Left)),
+        ("alt-cmd-down", Focus(Down)),
+        ("alt-cmd-up", Focus(Up)),
+        ("alt-cmd-right", Focus(Right)),
+        ("cmd-]", Cycle { forward: true }),
+        ("cmd-[", Cycle { forward: false }),
+        ("ctrl-cmd-z", ToggleZoom),
+        ("shift-cmd-enter", ToggleZoom),
+        ("shift-ctrl-cmd-h", Resize(Left)),
+        ("shift-ctrl-cmd-j", Resize(Down)),
+        ("shift-ctrl-cmd-k", Resize(Up)),
+        ("shift-ctrl-cmd-l", Resize(Right)),
+        ("shift-ctrl-cmd-left", Resize(Left)),
+        ("shift-ctrl-cmd-down", Resize(Down)),
+        ("shift-ctrl-cmd-up", Resize(Up)),
+        ("shift-ctrl-cmd-right", Resize(Right)),
+        ("cmd-w", CloseTerminal),
+    ]
+};
+
+/// What the bar lists: keys, what they do, and whether it goes at the
+/// bar's end, by the cancel key.
+const HINTS: &[(&[&str], &str, bool)] = &[
+    (&["v", "s"], "split", false),
+    (&["c"], "new window", false),
+    (&["t"], "new agent", false),
+    (&["V", "S"], "agent split", false),
+    (&["⌃O"], "window in…", false),
+    (&["n", "N", "1–9", "⇥"], "windows", false),
+    (&["w"], "choose", false),
+    (&[","], "rename", false),
+    (&["&"], "close window", false),
+    (&["(", ")"], "line", false),
+    (&["p"], "popup", false),
+    (&["h", "j", "k", "l"], "move", false),
+    (&["z"], "zoom", false),
+    (&["x"], "close", false),
+    (&["o"], "next", false),
+    (&["<", ">", "+", "-"], "resize", false),
+    (&["a"], "send ⌃F", true),
 ];
 
 /// The command `keystroke` runs, if any, matched as a binding is, so a
 /// shifted symbol matches by the character it types.
-pub fn command(keystroke: &Keystroke) -> Option<&'static Command> {
-    COMMANDS.iter().find(|c| {
-        Keystroke::parse(c.key)
-            .is_ok_and(|k| keystroke.should_match(&KeybindingKeystroke::from_keystroke(k)))
+pub fn command(keystroke: &Keystroke) -> Option<Cmd> {
+    COMMANDS.iter().find_map(|(key, cmd)| {
+        let key = Keystroke::parse(key).ok()?;
+        keystroke
+            .should_match(&KeybindingKeystroke::from_keystroke(key))
+            .then_some(*cmd)
     })
 }
 
@@ -164,15 +358,41 @@ impl Prefix {
 /// what the next key does, as tmux's status line does. It takes no focus:
 /// the prefix's focus is elsewhere, on an element of no size.
 pub fn bar() -> Div {
-    let entry = |label: &'static str, description: &'static str| {
+    let entry = |keys: &'static [&'static str], description: &'static str| {
         div()
             .flex()
             .items_center()
             .gap(px(5.))
-            .child(kbd(label))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .children(keys.iter().map(|k| kbd(k))),
+            )
             .child(description)
     };
-    let (trailing, leading): (Vec<_>, Vec<_>) = COMMANDS.iter().partition(|c| c.trailing);
+    type Hint = (&'static [&'static str], &'static str, bool);
+    let (trailing, leading): (Vec<&Hint>, Vec<&Hint>) = HINTS.iter().partition(|h| h.2);
+    strip()
+        .child(
+            div()
+                .mr(px(4.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(style::accent())
+                .child("⌃F"),
+        )
+        .children(leading.iter().map(|h| entry(h.0, h.1)))
+        .child(div().flex_1())
+        .children(trailing.iter().map(|h| entry(h.0, h.1)))
+        .child(entry(&["esc"], "cancel"))
+}
+
+/// A brief word in the bar's place, as for a key kept for later.
+pub fn hint(text: SharedString) -> Div {
+    strip().child(div().text_color(style::text2()).child(text))
+}
+
+fn strip() -> Div {
     div()
         .absolute()
         .left_0()
@@ -190,17 +410,6 @@ pub fn bar() -> Div {
         .text_size(px(11.))
         .whitespace_nowrap()
         .overflow_hidden()
-        .child(
-            div()
-                .mr(px(4.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(style::accent())
-                .child("⌃F"),
-        )
-        .children(leading.iter().map(|c| entry(c.label, c.description)))
-        .child(div().flex_1())
-        .children(trailing.iter().map(|c| entry(c.label, c.description)))
-        .child(entry("esc", "cancel"))
 }
 
 fn kbd(label: &'static str) -> Div {
@@ -226,14 +435,18 @@ mod tests {
         Keystroke::parse(s).unwrap()
     }
 
-    #[test]
-    fn a_command_is_its_key_alone() {
-        assert_eq!(command(&ks("p")).unwrap().description, "popup");
-        assert_eq!(command(&ks("a")).unwrap().description, "send ⌃F");
-        assert!(command(&ks("ctrl-p")).is_none());
-        assert!(command(&ks("shift-p")).is_none());
-        assert!(command(&ks("escape")).is_none());
-        assert!(command(&ks("x")).is_none());
+    /// A key as macOS reports it: shifted symbols lose their shift, a
+    /// shifted letter keeps it, a Ctrl chord types nothing.
+    fn typed(key: &str, modifiers: Modifiers, key_char: Option<&str>) -> Keystroke {
+        Keystroke {
+            modifiers,
+            key: key.into(),
+            key_char: key_char.map(Into::into),
+        }
+    }
+
+    const fn split(agent: bool, axis: Axis) -> Cmd {
+        Cmd::Split { agent, axis }
     }
 
     #[test]
@@ -251,9 +464,97 @@ mod tests {
     }
 
     #[test]
-    fn every_command_parses() {
-        for c in COMMANDS {
-            assert!(Keystroke::parse(c.key).is_ok(), "{}", c.key);
+    fn keys_run_their_commands() {
+        use Cmd::*;
+        use Direction::*;
+        let none = Modifiers::none();
+        let shift = Modifiers::shift();
+        let ctrl = Modifiers::control();
+        let cases = [
+            (typed("c", none, Some("c")), NewShellTab),
+            (typed("c", shift, Some("C")), NewShellIn),
+            (typed("o", ctrl, None), NewShellIn),
+            (typed("t", none, Some("t")), NewAgentTab),
+            (typed("v", none, Some("v")), split(false, Axis::LeftRight)),
+            (typed("%", none, Some("%")), split(false, Axis::LeftRight)),
+            (typed("s", none, Some("s")), split(false, Axis::TopBottom)),
+            (typed("\"", none, Some("\"")), split(false, Axis::TopBottom)),
+            (typed("v", shift, Some("V")), split(true, Axis::LeftRight)),
+            (typed("s", shift, Some("S")), split(true, Axis::TopBottom)),
+            (typed("n", none, Some("n")), StepTab { forward: true }),
+            (typed("n", shift, Some("N")), StepTab { forward: false }),
+            (typed("1", none, Some("1")), Tab(1)),
+            (typed("9", none, Some("9")), Tab(9)),
+            (typed("tab", none, Some("\t")), LastTab),
+            (typed("w", none, Some("w")), ChooseWindow),
+            (typed(",", none, Some(",")), RenameTab),
+            (typed("&", none, Some("&")), CloseTab),
+            (typed("x", none, Some("x")), ClosePane),
+            (typed("(", none, Some("(")), StepLine { forward: false }),
+            (typed(")", none, Some(")")), StepLine { forward: true }),
+            (typed("h", none, Some("h")), Focus(Left)),
+            (typed("j", none, Some("j")), Focus(Down)),
+            (typed("k", none, Some("k")), Focus(Up)),
+            (typed("l", none, Some("l")), Focus(Right)),
+            (typed("left", none, None), Focus(Left)),
+            (typed("down", none, None), Focus(Down)),
+            (typed("up", none, None), Focus(Up)),
+            (typed("right", none, None), Focus(Right)),
+            (typed("o", none, Some("o")), Cycle { forward: true }),
+            (typed("z", none, Some("z")), ToggleZoom),
+            (typed("<", none, Some("<")), Resize(Left)),
+            (typed(">", none, Some(">")), Resize(Right)),
+            (typed("-", none, Some("-")), Resize(Up)),
+            (typed("+", none, Some("+")), Resize(Down)),
+            (typed("p", none, Some("p")), TogglePopup),
+            (typed("a", none, Some("a")), SendPrefix),
+            // A symbol typed with a modifier on another layout matches
+            // by what it types.
+            (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),
+        ];
+        for (key, cmd) in cases {
+            assert_eq!(command(&key), Some(cmd), "{key:?}");
+        }
+        assert!(matches!(command(&ks("space")), Some(Reserved(_))));
+        assert!(matches!(command(&ks("f")), Some(Reserved(_))));
+    }
+
+    #[test]
+    fn other_keys_run_nothing() {
+        for key in [
+            "ctrl-p",
+            "shift-p",
+            "escape",
+            "q",
+            "0",
+            "shift-tab",
+            "ctrl-shift-o",
+            "cmd-c",
+            "ctrl-c",
+            "alt-h",
+            "enter",
+        ] {
+            assert_eq!(command(&ks(key)), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn every_key_parses_once() {
+        let mut seen = std::collections::HashSet::new();
+        for (key, _) in COMMANDS.iter().chain(SHORTCUTS) {
+            let parsed = Keystroke::parse(key).unwrap_or_else(|_| panic!("{key}"));
+            assert!(
+                seen.insert(format!("{:?} {}", parsed.modifiers, parsed.key)),
+                "{key} twice"
+            );
+        }
+    }
+
+    #[test]
+    fn shortcuts_all_have_cmd() {
+        // A terminal never takes a ⌘ chord, so none reaches its program.
+        for (key, _) in SHORTCUTS {
+            assert!(ks(key).modifiers.platform, "{key}");
         }
     }
 }

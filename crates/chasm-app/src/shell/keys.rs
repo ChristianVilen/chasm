@@ -1,0 +1,362 @@
+//! The window commands of the ⌃F prefix and the direct shortcuts: each
+//! acts on what is selected when it runs, through the same edits as the
+//! tab strip, the pane headers and the sidebar.
+
+use std::time::Duration;
+
+use chasm_client::View;
+use chasm_protocol::WorktreeRef;
+use chasm_protocol::layout::{
+    Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
+};
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, Modifiers, SharedString, Subscription, Task, Window,
+};
+
+use super::Shell;
+use crate::chooser::{self, Chooser, ChooserEvent, Target};
+use crate::prefix::{Cmd, Held};
+use crate::sidebar::SidebarEvent;
+use crate::sidebar::focus::{FocusModel, Presentation};
+use crate::tabs::TabEvent;
+use crate::workspace::{self, Selection};
+
+/// How long a hint shows in the bar's place.
+const HINT: Duration = Duration::from_millis(1800);
+
+/// The open chooser.
+pub(super) struct Open {
+    pub chooser: Entity<Chooser>,
+    /// What had focus when it opened, given back when it is dismissed.
+    restore: Option<FocusHandle>,
+    /// The selection it opened over.
+    over: Option<Selection>,
+    _events: Subscription,
+}
+
+impl Shell {
+    /// Runs `cmd`. While the popup is up only its own commands run; while
+    /// a sheet, a chooser or a rename has the keys, none do.
+    pub(super) fn run(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
+        match cmd {
+            Cmd::TogglePopup => return self.toggle_popup(window, cx),
+            Cmd::SendPrefix => return self.send_prefix(window, cx),
+            _ => {}
+        }
+        if self.popup.is_some()
+            || self.sheet.is_some()
+            || self.chooser.is_some()
+            || self.renaming.is_some()
+        {
+            return;
+        }
+        if let Cmd::Reserved(why) = cmd {
+            return self.hint(why, cx);
+        }
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; the layout can't change now.", cx);
+        }
+        match cmd {
+            Cmd::NewShellTab => {
+                if let Some(worktree) = self.selected_worktree() {
+                    self.new_shell(worktree, cx);
+                }
+            }
+            Cmd::NewAgentTab => self.new_agent(cx),
+            Cmd::NewShellIn => self.open_chooser(chooser::Mode::NewShell, window, cx),
+            Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
+            Cmd::StepLine { forward } => self.step_line(forward, cx),
+            Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => {
+                // A shell outside every worktree closes; an agent there
+                // has no pane to close.
+                if let Some(id) = self.loose.and_then(Selection::terminal) {
+                    self.close_shell(id, cx);
+                }
+            }
+            _ => self.run_in_tab(cmd, window, cx),
+        }
+    }
+
+    /// Runs a command on the selected worktree's tabs or its active tab.
+    fn run_in_tab(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loose.is_some() {
+            return;
+        }
+        let Some(worktree) = self.worktree.clone() else {
+            return;
+        };
+        let layout = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), true)) => view.layouts.get(&worktree).cloned(),
+            _ => return,
+        };
+        let Some(layout) = layout else {
+            return;
+        };
+        let Some(tab) = self.tab.clone() else {
+            return;
+        };
+        let target = workspace::target(&worktree);
+        let (id, pane) = (tab.window.id, tab.window.selected);
+        let root = &tab.window.root;
+        match cmd {
+            Cmd::StepTab { forward } => {
+                let n = layout.windows.len();
+                let at = layout.windows.iter().position(|w| w.id == id);
+                if let Some(at) = at.filter(|_| n > 1) {
+                    let to = if forward {
+                        (at + 1) % n
+                    } else {
+                        (at + n - 1) % n
+                    };
+                    self.tab_event(TabEvent::Select(layout.windows[to].id), window, cx);
+                }
+            }
+            Cmd::Tab(number) => {
+                if let Some(w) = layout.numbered(number.into()) {
+                    self.tab_event(TabEvent::Select(w.id), window, cx);
+                }
+            }
+            Cmd::LastTab => {
+                if let Some(previous) = layout.previous {
+                    self.tab_event(TabEvent::Select(previous), window, cx);
+                }
+            }
+            Cmd::RenameTab => self.tab_event(TabEvent::Rename(id), window, cx),
+            Cmd::CloseTab => {
+                let panes = root.leaves().into_iter().map(|(p, _)| p).collect();
+                self.tab_event(TabEvent::Close(id, panes), window, cx);
+            }
+            Cmd::ClosePane => self.layout(
+                LayoutAction::ClosePane {
+                    target,
+                    window: id,
+                    pane,
+                },
+                cx,
+            ),
+            Cmd::CloseTerminal => {
+                if matches!(root.binding(pane), Some(Binding::Terminal { .. })) {
+                    self.layout(
+                        LayoutAction::ClosePane {
+                            target,
+                            window: id,
+                            pane,
+                        },
+                        cx,
+                    );
+                }
+            }
+            Cmd::Split { agent, axis } => {
+                let resource = if agent {
+                    PlaceResource::Agent { cwd: None }
+                } else {
+                    PlaceResource::Shell { cwd: None }
+                };
+                self.layout(
+                    LayoutAction::Place {
+                        target,
+                        resource,
+                        at: Placement::Split {
+                            window: id,
+                            pane,
+                            axis,
+                            side: Side::After,
+                        },
+                    },
+                    cx,
+                );
+            }
+            Cmd::Focus(direction) => {
+                if let Some(to) = root.neighbour(pane, direction) {
+                    self.select_pane(&worktree, id, to, cx);
+                }
+            }
+            Cmd::Cycle { forward } => {
+                if let Some(to) = root.cycle(pane, forward).filter(|to| *to != pane) {
+                    self.select_pane(&worktree, id, to, cx);
+                }
+            }
+            Cmd::ToggleZoom => {
+                if matches!(root, Node::Split { .. }) {
+                    let zoomed = !tab.window.zoomed;
+                    self.layout(
+                        LayoutAction::SetZoom {
+                            target,
+                            window: id,
+                            zoomed,
+                        },
+                        cx,
+                    );
+                }
+            }
+            Cmd::Resize(direction) => self.resize(&tab, direction, cx),
+            _ => {}
+        }
+    }
+
+    /// Moves the divider nearest the selected pane along `direction`'s
+    /// axis one step that way, as tmux's resize-pane does.
+    fn resize(&mut self, tab: &super::split::Tab, direction: Direction, cx: &mut Context<Self>) {
+        // A zoomed tab's dividers aren't on screen, and a dragged one is
+        // the mouse's.
+        if tab.window.zoomed || self.preview.is_some() {
+            return;
+        }
+        let pane = tab.window.selected;
+        let Some((divider, ratio)) = tab.window.root.resize_target(pane, direction.axis()) else {
+            return;
+        };
+        let delta = match direction {
+            Direction::Left | Direction::Up => -Ratio::STEP,
+            Direction::Right | Direction::Down => Ratio::STEP,
+        };
+        let moved = ratio.moved(delta);
+        if moved == ratio {
+            return;
+        }
+        // Against the revision it was read from, as a drag is.
+        self.ops.push_pinned(
+            LayoutAction::SetRatio {
+                target: workspace::target(&tab.worktree),
+                window: tab.window.id,
+                divider,
+                ratio: moved,
+            },
+            tab.rev,
+        );
+        self.send_layout(cx);
+    }
+
+    /// Shows the sidebar line after or before the one showing the
+    /// selection, wrapping, as a click on it does.
+    fn step_line(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let next = {
+            let view = match self.hub.read(cx).view(&self.workspace) {
+                Some((View::Workspace(view), _)) => Some(view),
+                _ => None,
+            };
+            let worktree = self.worktree.as_ref().filter(|_| self.loose.is_none());
+            let shown = Presentation {
+                folds: Some(&self.folds),
+                selected: worktree,
+            };
+            let focus = FocusModel::build(&self.model, view, shown);
+            let lines: Vec<Selection> = focus.shown().map(|l| l.selection()).collect();
+            // A terminal in a tab with agents is shown by their lines.
+            let tab_agents: Vec<Selection> = (self.tab.iter())
+                .flat_map(|t| t.window.root.leaves())
+                .filter_map(|(_, b)| match b {
+                    Binding::Agent { session } => Some(Selection::Agent(*session)),
+                    Binding::Terminal { .. } => None,
+                })
+                .collect();
+            let at = self.selected().and_then(|s| {
+                (focus.shown().position(|l| l.shows(s))).or_else(|| {
+                    focus
+                        .shown()
+                        .position(|l| tab_agents.iter().any(|a| l.shows(*a)))
+                })
+            });
+            let n = lines.len();
+            match at {
+                _ if n == 0 => None,
+                Some(at) if forward => Some(lines[(at + 1) % n]),
+                Some(at) => Some(lines[(at + n - 1) % n]),
+                None if forward => lines.first().copied(),
+                None => lines.last().copied(),
+            }
+        };
+        if let Some(selection) = next {
+            self.sidebar_event(SidebarEvent::Select(selection), cx);
+        }
+    }
+
+    fn open_chooser(&mut self, mode: chooser::Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.selected_worktree();
+        let rows = match mode {
+            chooser::Mode::Windows => {
+                let view = match self.hub.read(cx).view(&self.workspace) {
+                    Some((View::Workspace(view), _)) => Some(view),
+                    _ => None,
+                };
+                chooser::window_rows(&self.model, view, current.as_ref())
+            }
+            chooser::Mode::NewShell => chooser::shell_rows(&self.model, current.as_ref()),
+        };
+        let restore = window.focused(cx);
+        let entity = cx.new(|cx| Chooser::new(mode, rows, window, cx));
+        let events = cx.subscribe(&entity, |this, _, event: &ChooserEvent, cx| {
+            let Some(open) = this.chooser.take() else {
+                return;
+            };
+            let (ChooserEvent::Chose(_, key) | ChooserEvent::Dismissed(key)) = event;
+            // The key that ended it is still down: its repeats aren't
+            // for what gets focus next.
+            if let Some(key) = key {
+                this.prefix.held = Some(Held::new(key, Modifiers::default()));
+            }
+            match event {
+                ChooserEvent::Chose(target, _) => this.chose(target.clone(), cx),
+                ChooserEvent::Dismissed(_) => {
+                    // Focus goes back where it was, unless the selection
+                    // moved meanwhile.
+                    match open.restore.filter(|_| open.over == this.selected()) {
+                        Some(handle) => this.refocus = Some(handle),
+                        None => this.focus_selected = true,
+                    }
+                }
+            }
+            this.mark_seen();
+            cx.notify();
+        });
+        self.chooser = Some(Open {
+            chooser: entity,
+            restore,
+            over: self.selected(),
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn chose(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.focus_selected = true;
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; the layout can't change now.", cx);
+        }
+        match target {
+            Target::NewShell(worktree) => self.new_shell(worktree, cx),
+            Target::Worktree(worktree) => self.select_worktree(worktree, cx),
+            Target::Tab(worktree, window) => self.select_tab_of(worktree, window, cx),
+        }
+    }
+
+    /// Shows tab `window` of `worktree`, which needn't be the one shown.
+    fn select_tab_of(
+        &mut self,
+        worktree: WorktreeRef,
+        window: chasm_model::WindowId,
+        cx: &mut Context<Self>,
+    ) {
+        self.layout(
+            LayoutAction::SelectTab {
+                target: workspace::target(&worktree),
+                window,
+            },
+            cx,
+        );
+        self.select_worktree(worktree, cx);
+    }
+
+    /// Says `text` in the bar's place for a moment.
+    pub(super) fn hint(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        let task: Task<()> = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HINT).await;
+            let _ = this.update(cx, |this, cx| {
+                this.hint = None;
+                cx.notify();
+            });
+        });
+        self.hint = Some((SharedString::from(text), task));
+        cx.notify();
+    }
+}

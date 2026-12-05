@@ -140,7 +140,10 @@ impl Shell {
         {
             old.update(cx, |chat, cx| chat.set_mode(chat::Mode::ReadOnly, cx));
         }
-        let overlay = self.sheet.is_some() || self.popup.is_some() || self.renaming.is_some();
+        let overlay = self.sheet.is_some()
+            || self.popup.is_some()
+            || self.chooser.is_some()
+            || self.renaming.is_some();
         let mode = chat::Mode::of(true, overlay);
         for (pane, binding) in &leaves {
             let slot = self.slots.entry(*pane).or_insert_with(|| Slot {
@@ -525,7 +528,7 @@ impl Shell {
 
     /// Selects `pane` of the tab on screen, unless it is selected and
     /// nothing on its way may move the selection.
-    fn select_pane(
+    pub(super) fn select_pane(
         &mut self,
         worktree: &WorktreeRef,
         window: WindowId,

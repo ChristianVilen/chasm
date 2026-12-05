@@ -1,5 +1,6 @@
 mod actions;
 mod chat;
+mod chooser;
 mod icons;
 mod markdown_demo;
 mod new_worktree;
@@ -42,6 +43,7 @@ fn run_shell() -> Result<()> {
             chasm_editor::init(cx);
             chat::composer::init(cx);
             new_worktree::init(cx);
+            chooser::init(cx);
             tabs::init(cx);
             shell::init(cx);
             sync::SyncHub::init(paths.clone(), cx);
