@@ -17,6 +17,10 @@
 //! runs when the first change lands after [`Viewer::take_updates`], which
 //! the consumer calls to see what changed and to arm the next wake.
 //!
+//! The view's size, theme and focus are its state rather than input: the
+//! viewer remembers them and sends them again on every new connection, so
+//! a focused view takes ownership of the terminal again after a drop.
+//!
 //! Input is queued per connection, bounded by [`MAX_INPUT_EVENTS`] and
 //! [`MAX_INPUT_BYTES`], and written by that connection's writer thread.
 //! When the connection drops, what it hadn't written is discarded: the
@@ -45,6 +49,7 @@
 
 mod state;
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
@@ -56,7 +61,7 @@ use std::time::{Duration, Instant};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
 use chasm_shim_protocol::{
-    Effect, Event, Features, Hyperlink, InputEvent, Refusal, Request, Row, Screen, read_msg,
+    Effect, Event, Features, Hyperlink, InputEvent, Refusal, Request, Rgb, Row, Screen, read_msg,
     write_gated,
 };
 
@@ -239,12 +244,48 @@ pub struct HistoryPage {
     pub links: Vec<Hyperlink>,
 }
 
+/// Viewport rows that changed since the consumer last took updates.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Damage {
+    #[default]
+    None,
+    Rows(BTreeSet<u16>),
+    /// Every row, and perhaps the screen's size: a full frame came.
+    All,
+}
+
+impl Damage {
+    pub fn add(&mut self, rows: impl IntoIterator<Item = u16>) {
+        match self {
+            Damage::All => {}
+            Damage::Rows(set) => set.extend(rows),
+            Damage::None => {
+                let set: BTreeSet<u16> = rows.into_iter().collect();
+                if !set.is_empty() {
+                    *self = Damage::Rows(set);
+                }
+            }
+        }
+    }
+
+    pub fn merge(&mut self, other: Damage) {
+        match other {
+            Damage::None => {}
+            Damage::All => *self = Damage::All,
+            Damage::Rows(rows) => self.add(rows),
+        }
+    }
+}
+
 /// What happened since the consumer last took updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Updates {
     pub status: Status,
     /// The screen changed: read it with [`Viewer::with_screen`].
     pub screen_changed: bool,
+    /// The rows that changed, when `screen_changed`; the cursor, modes,
+    /// colours or title may change without any.
+    pub damage: Damage,
     pub effects: Vec<Effect>,
     pub pages: Vec<HistoryPage>,
     /// Requests the shim refused on a live connection. A PTY request has
@@ -282,6 +323,21 @@ impl Viewer {
         Self::attach(target, ShimSocket(paths), wake)
     }
 
+    /// Attaches again to run `run` of `terminal`, for trying again after
+    /// this viewer failed. The new viewer keeps this one's size, theme and
+    /// focus, and accepts only the child this one verified.
+    pub fn reopen(
+        &self,
+        paths: ChannelPaths,
+        terminal: TerminalId,
+        run: RunSeq,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let state = self.shared.lock().successor();
+        let target = Target::new(&paths, terminal, run);
+        Self::start(state, target, ShimSocket(paths), wake)
+    }
+
     /// Attaches to `target` through `connector`. Returns at once; the
     /// status says how attaching goes.
     pub fn attach(
@@ -289,8 +345,17 @@ impl Viewer {
         connector: impl ShimConnector,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        Self::start(State::new(), target, connector, wake)
+    }
+
+    fn start(
+        state: State,
+        target: Target,
+        connector: impl ShimConnector,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let shared = Arc::new(Shared {
-            state: Mutex::new(State::new()),
+            state: Mutex::new(state),
             consumer: Condvar::new(),
             writer: Condvar::new(),
             wake: Box::new(wake),
@@ -322,6 +387,15 @@ impl Viewer {
     /// Takes what changed, and arms the next wake.
     pub fn take_updates(&self) -> Updates {
         self.shared.lock().take_updates()
+    }
+
+    /// Takes what changed, like [`take_updates`](Self::take_updates), and
+    /// brings `screen` up to date with the viewer's screen, copying only
+    /// the rows that changed. A `screen` this call didn't bring up to date
+    /// last is replaced whole, and the damage returned is then
+    /// [`Damage::All`].
+    pub fn take_updates_into(&self, screen: &mut Option<Screen>) -> Updates {
+        self.shared.lock().take_updates_into(screen)
     }
 
     /// Waits up to `timeout` for a change not yet taken. Returns whether
@@ -358,6 +432,33 @@ impl Viewer {
                 cell_height,
             })
         })
+    }
+
+    /// Sets the colours the shim answers colour queries with, now and on
+    /// every later connection. Like a size, it applies while this viewer
+    /// owns the terminal, or nobody does.
+    pub fn set_theme(
+        &self,
+        fg: Rgb,
+        bg: Rgb,
+        cursor: Rgb,
+        ansi: Option<[Rgb; 16]>,
+    ) -> Result<(), SendError> {
+        let theme = InputEvent::Theme {
+            fg,
+            bg,
+            cursor,
+            ansi,
+        };
+        self.shared.request(|s| s.set_theme(theme))
+    }
+
+    /// Says whether the view has focus. Gaining it takes ownership of the
+    /// terminal's size and theme, again on every later connection while
+    /// it lasts; the program sees focus reports if it asked for them.
+    /// Reported in order with input, even when the input queue is full.
+    pub fn set_focus(&self, focused: bool) -> Result<(), SendError> {
+        self.shared.request(|s| s.set_focus(focused))
     }
 
     /// Asks for `count` scrollback rows from line `from_abs_line`. The

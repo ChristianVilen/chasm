@@ -11,8 +11,8 @@ use chasm_shim_protocol::{
 };
 
 use super::{
-    Attached, Failure, HistoryPage, MAX_EFFECTS, MAX_INPUT_BYTES, MAX_INPUT_EVENTS, Refused,
-    SendError, Status, Target, Updates,
+    Attached, Damage, Failure, HistoryPage, MAX_EFFECTS, MAX_INPUT_BYTES, MAX_INPUT_EVENTS,
+    Refused, SendError, Status, Target, Updates,
 };
 
 /// The features a viewer offers: those whose events it handles and whose
@@ -128,6 +128,9 @@ pub(super) struct Outbox {
     /// Ask for a full frame (`Attach`).
     resync: bool,
     resize: Option<Request>,
+    theme: Option<InputEvent>,
+    /// Take ownership again on a new connection: `Focus(true)`.
+    refocus: bool,
     rows: Option<Request>,
     input: VecDeque<InputEvent>,
     input_bytes: usize,
@@ -159,9 +162,17 @@ pub(super) struct State {
     /// The last size asked for, sent again on each new connection: it is
     /// the view's state, not input.
     size: Option<Request>,
+    /// The last theme asked for, likewise.
+    theme: Option<InputEvent>,
+    /// Whether the view has focus, so a new connection takes ownership.
+    focused: bool,
     rows: Option<PendingRows>,
     /// Waiting for the consumer.
     updates: Updates,
+    /// The screen's `(stream_gen, rev)` when `take_updates_into` last
+    /// brought a copy up to date, which `updates.damage` is relative to;
+    /// `None` once damage was taken without a copy.
+    copied: Option<(u64, u64)>,
     /// Something for the consumer since it last took updates.
     pub dirty: bool,
     pub closed: bool,
@@ -178,10 +189,25 @@ impl State {
             pinned_pid: None,
             out: Outbox::default(),
             size: None,
+            theme: None,
+            focused: false,
             rows: None,
             updates: Updates::default(),
+            copied: None,
             dirty: false,
             closed: false,
+        }
+    }
+
+    /// A state for a new viewer on the same run: the view's size, theme
+    /// and focus carry over, and so does the child connections must reach.
+    pub fn successor(&self) -> Self {
+        Self {
+            pinned_pid: self.pinned_pid,
+            size: self.size.clone(),
+            theme: self.theme.clone(),
+            focused: self.focused,
+            ..Self::new()
         }
     }
 
@@ -199,10 +225,46 @@ impl State {
     /// The consumer takes what changed.
     pub fn take_updates(&mut self) -> Updates {
         self.dirty = false;
+        self.copied = None;
         Updates {
             status: self.status.clone(),
             ..mem::take(&mut self.updates)
         }
+    }
+
+    /// [`take_updates`](Self::take_updates), bringing `screen` up to date.
+    /// See [`Viewer::take_updates_into`](super::Viewer::take_updates_into).
+    pub fn take_updates_into(&mut self, screen: &mut Option<Screen>) -> Updates {
+        let copied = self.copied;
+        let mut updates = self.take_updates();
+        let Some(src) = &self.screen else {
+            return updates;
+        };
+        self.copied = Some((src.stream_gen, src.rev));
+        // `dst` is the copy the damage is relative to.
+        let current = |dst: &Screen| {
+            copied == Some((dst.stream_gen, dst.rev))
+                && dst.size == src.size
+                && dst.rows.len() == src.rows.len()
+        };
+        match (screen.as_mut(), &updates.damage) {
+            (Some(dst), _) if !updates.screen_changed && current(dst) => {}
+            (Some(dst), damage) if *damage != Damage::All && current(dst) => {
+                copy_all_but_rows(dst, src);
+                if let Damage::Rows(rows) = damage {
+                    for &r in rows {
+                        let r = usize::from(r);
+                        dst.rows[r].clone_from(&src.rows[r]);
+                    }
+                }
+            }
+            _ => {
+                *screen = Some(src.clone());
+                updates.damage = Damage::All;
+                updates.screen_changed = true;
+            }
+        }
+        updates
     }
 
     /// Whether the viewer is done: nothing more will happen.
@@ -231,6 +293,9 @@ impl State {
         self.conn = self.conns;
         self.out.clear();
         self.out.resize.clone_from(&self.size);
+        self.out.theme.clone_from(&self.theme);
+        // After the size and theme, so taking ownership applies both.
+        self.out.refocus = self.focused;
         self.rows = None;
         // The shim starts every connection with a full frame. Until it
         // arrives the screen is the last connection's, which deltas don't
@@ -314,6 +379,39 @@ impl State {
         Ok(())
     }
 
+    /// Records the theme for later connections and, when attached, sends
+    /// it now, replacing a theme not yet sent. `theme` is a `Theme` event.
+    pub fn set_theme(&mut self, theme: InputEvent) -> Result<(), SendError> {
+        debug_assert!(matches!(theme, InputEvent::Theme { .. }));
+        self.theme = Some(theme.clone());
+        self.attached()?;
+        self.out.theme = Some(theme);
+        Ok(())
+    }
+
+    /// Records whether the view has focus and, when attached, reports it
+    /// in order with input: gaining it takes ownership. The report isn't
+    /// bounded by the input limits, so focus is never lost to a full
+    /// queue; a report not yet sent is replaced instead.
+    pub fn set_focus(&mut self, focused: bool) -> Result<(), SendError> {
+        if self.focused == focused {
+            return Ok(());
+        }
+        self.focused = focused;
+        // A refocus not yet sent is answered by this report or made moot.
+        self.out.refocus = false;
+        self.attached()?;
+        let report = InputEvent::Focus(focused);
+        match self.out.input.back_mut() {
+            Some(last @ InputEvent::Focus(_)) => *last = report,
+            _ => {
+                self.out.input_bytes += input_bytes(&report);
+                self.out.input.push_back(report);
+            }
+        }
+        Ok(())
+    }
+
     pub fn get_rows(&mut self, from_abs_line: u64, count: u32) -> Result<(), SendError> {
         self.attached()?;
         if self.rows.is_some() {
@@ -344,7 +442,16 @@ impl State {
         if mem::take(&mut out.resync) {
             return Some(Request::Attach { from_offset: 0 });
         }
-        if let Some(request) = out.resize.take().or_else(|| out.rows.take()) {
+        if let Some(request) = out.resize.take() {
+            return Some(request);
+        }
+        if let Some(theme) = out.theme.take() {
+            return Some(Request::Input(theme));
+        }
+        if mem::take(&mut out.refocus) {
+            return Some(Request::Input(InputEvent::Focus(true)));
+        }
+        if let Some(request) = out.rows.take() {
             return Some(request);
         }
         let event = out.input.pop_front()?;
@@ -425,6 +532,11 @@ impl State {
         self.resyncing = false;
         // A full frame that came anyway answers a resync not yet asked for.
         self.out.resync &= !frame.full;
+        if frame.full {
+            self.updates.damage = Damage::All;
+        } else {
+            self.updates.damage.add(frame.rows.iter().map(|(i, _)| *i));
+        }
         let screen = self.screen.as_ref().expect("applied");
         if frame.full || gen_before != Some((screen.stream_gen, screen.history_gen)) {
             self.invalidate_rows();
@@ -476,6 +588,13 @@ impl State {
     }
 
     fn effect(&mut self, effect: Effect) -> bool {
+        // A shim that can't tell owners apart sends clipboard writes to
+        // every viewer; they are for the owner alone.
+        if matches!(effect, Effect::Clipboard(_))
+            && !matches!(&self.status, Status::Ready(a) if a.features.contains(Features::OWNERSHIP))
+        {
+            return false;
+        }
         let effects = &mut self.updates.effects;
         // Like the shim: only the latest bell or clipboard write matters.
         let same_kind = |e: &Effect| {
@@ -492,6 +611,40 @@ impl State {
         effects.push(effect);
         self.changed()
     }
+}
+
+/// Copies everything but the rows, which [`Damage`] says how to copy.
+fn copy_all_but_rows(dst: &mut Screen, src: &Screen) {
+    // Destructured so that a field added to `Screen` is copied too.
+    let Screen {
+        stream_gen,
+        rev,
+        size,
+        cursor,
+        alt_screen,
+        modes,
+        history_len,
+        history_start,
+        history_gen,
+        rows: _,
+        palette,
+        default_colors,
+        links,
+        title,
+    } = src;
+    dst.stream_gen = *stream_gen;
+    dst.rev = *rev;
+    dst.size = *size;
+    dst.cursor = *cursor;
+    dst.alt_screen = *alt_screen;
+    dst.modes = *modes;
+    dst.history_len = *history_len;
+    dst.history_start = *history_start;
+    dst.history_gen = *history_gen;
+    dst.palette.clone_from(palette);
+    dst.default_colors = *default_colors;
+    dst.links.clone_from(links);
+    dst.title.clone_from(title);
 }
 
 /// What an input event costs the queue: its text, plus a fixed amount.
@@ -513,7 +666,7 @@ fn input_bytes(event: &InputEvent) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use chasm_shim_protocol::{Cell, Cursor, CursorShape, Mods, Refusal, Width};
+    use chasm_shim_protocol::{Cell, Cursor, CursorShape, Mods, Refusal, Rgb, Width};
 
     use super::*;
 
@@ -753,6 +906,136 @@ mod tests {
         state.disconnected(conn);
         state.connected(10, "b".into(), OFFERED).unwrap();
         assert_eq!(drain(&mut state), vec![resize(90)]);
+    }
+
+    #[test]
+    fn theme_and_focus_are_restored_on_a_new_connection_after_the_size() {
+        let mut state = State::new();
+        let theme = InputEvent::Theme {
+            fg: Rgb::default(),
+            bg: Rgb { r: 1, g: 2, b: 3 },
+            cursor: Rgb::default(),
+            ansi: Some([Rgb::default(); 16]),
+        };
+        let resize = Request::Resize {
+            cols: 80,
+            rows: 10,
+            cell_width: 9,
+            cell_height: 17,
+        };
+        // Remembered before any connection.
+        assert_eq!(state.set_theme(theme.clone()), Err(SendError::NotReady));
+        assert_eq!(state.set_focus(true), Err(SendError::NotReady));
+        assert_eq!(state.resize(resize.clone()), Err(SendError::NotReady));
+        state.connected(10, "b".into(), OFFERED).unwrap();
+        let restored = vec![
+            resize.clone(),
+            Request::Input(theme.clone()),
+            Request::Input(InputEvent::Focus(true)),
+        ];
+        assert_eq!(drain(&mut state), restored);
+        // Live focus changes go in order with input, once each.
+        state.input(key("a")).unwrap();
+        state.set_focus(false).unwrap();
+        state.set_focus(false).unwrap();
+        assert_eq!(
+            drain(&mut state),
+            vec![
+                Request::Input(key("a")),
+                Request::Input(InputEvent::Focus(false))
+            ]
+        );
+        // Unfocused, a new connection doesn't take ownership.
+        let conn = state.conn;
+        state.disconnected(conn);
+        state.connected(10, "b".into(), OFFERED).unwrap();
+        assert_eq!(drain(&mut state), restored[..2]);
+
+        // A full input queue doesn't lose focus; reports not yet sent
+        // collapse into the last.
+        while state.input(key("a")).is_ok() {}
+        state.set_focus(true).unwrap();
+        state.set_focus(false).unwrap();
+        state.set_focus(true).unwrap();
+        let sent = drain(&mut state);
+        assert_eq!(sent.len(), MAX_INPUT_EVENTS + 1);
+        assert_eq!(sent.last(), Some(&Request::Input(InputEvent::Focus(true))));
+
+        // A successor viewer restores all three, for the same child only.
+        let mut next = state.successor();
+        assert!(matches!(
+            next.connected(11, "b".into(), OFFERED),
+            Err(Failure::Mismatch(_))
+        ));
+        let mut next = state.successor();
+        next.connected(10, "b".into(), OFFERED).unwrap();
+        assert_eq!(drain(&mut next), restored);
+    }
+
+    #[test]
+    fn clipboard_writes_need_a_shim_that_knows_the_owner() {
+        let mut state = State::new();
+        let conn = state.connected(10, "b".into(), Features::EMPTY).unwrap().0;
+        state.apply(conn, Event::Effect(Effect::Clipboard("x".into())));
+        state.apply(conn, Event::Effect(Effect::Bell));
+        assert_eq!(state.take_updates().effects, vec![Effect::Bell]);
+    }
+
+    #[test]
+    fn damage_names_the_rows_frames_changed() {
+        let mut state = ready();
+        let conn = state.conn;
+        let mut copy = None;
+        let first = Frame {
+            size: (4, 3),
+            rows: vec![(0, row("a")), (1, row("b")), (2, row("c"))],
+            ..full(1, 1, "")
+        };
+        state.apply(conn, frame(&first));
+        let updates = state.take_updates_into(&mut copy);
+        assert_eq!(updates.damage, Damage::All);
+        assert_eq!(copy.as_ref(), state.screen.as_ref());
+
+        let mut second = delta(&first, "x");
+        second.rows = vec![(2, row("y"))];
+        let mut third = delta(&second, "");
+        third.rows = vec![(0, row("z"))];
+        third.title = Some("t".into());
+        state.apply(conn, frame(&second));
+        state.apply(conn, frame(&third));
+        let updates = state.take_updates_into(&mut copy);
+        assert_eq!(updates.damage, Damage::Rows([0, 2].into()));
+        assert_eq!(copy.as_ref(), state.screen.as_ref());
+
+        // A cursor-only frame changes no row.
+        let mut fourth = delta(&third, "");
+        fourth.rows.clear();
+        fourth.cursor.col = 3;
+        state.apply(conn, frame(&fourth));
+        let updates = state.take_updates_into(&mut copy);
+        assert!(updates.screen_changed);
+        assert_eq!(updates.damage, Damage::None);
+        assert_eq!(copy.as_ref(), state.screen.as_ref());
+
+        // Damage taken without a copy leaves the copy behind: it is
+        // replaced.
+        let mut fifth = delta(&fourth, "");
+        fifth.rows = vec![(0, row("p"))];
+        let mut sixth = delta(&fifth, "");
+        sixth.rows = vec![(1, row("q"))];
+        state.apply(conn, frame(&fifth));
+        state.take_updates();
+        state.apply(conn, frame(&sixth));
+        let updates = state.take_updates_into(&mut copy);
+        assert_eq!(updates.damage, Damage::All);
+        assert_eq!(copy.as_ref(), state.screen.as_ref());
+
+        // A copy of another size is replaced.
+        let mut other = state.screen.clone();
+        other.as_mut().unwrap().rows.pop();
+        let updates = state.take_updates_into(&mut other);
+        assert_eq!(updates.damage, Damage::All);
+        assert_eq!(other.as_ref(), state.screen.as_ref());
     }
 
     #[test]
