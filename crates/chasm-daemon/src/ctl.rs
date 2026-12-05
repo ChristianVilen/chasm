@@ -6,6 +6,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, BufReader};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -487,48 +488,86 @@ impl Refused {
 /// connection, and
 /// with a [`Refused`] error if chasmd refuses the connection.
 pub fn request(paths: &ChannelPaths, request: &Request) -> io::Result<Response> {
-    let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
-    let stream = UnixStream::connect(path)?;
-    // macOS refuses socket options once the peer has closed the connection.
-    let closed = |e: io::Error| match e.kind() {
-        io::ErrorKind::InvalidInput => io::Error::new(io::ErrorKind::ConnectionReset, e),
-        _ => e,
-    };
-    stream.set_read_timeout(Some(TIMEOUT)).map_err(closed)?;
-    stream.set_write_timeout(Some(TIMEOUT)).map_err(closed)?;
-    let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream);
-    let req = FetchId(1);
-    for msg in [
-        ClientMsg::Hello {
+    Session::connect(paths)?.request(request)
+}
+
+/// A connection to the channel's chasmd for requests sent one after
+/// another, such as the pages of a listing. Its errors are [`request`]'s.
+pub struct Session {
+    writer: UnixStream,
+    reader: BufReader<UnixStream>,
+    last: FetchId,
+    frame: Vec<u8>,
+}
+
+impl Session {
+    /// Connects and says `Hello`; the first request follows it without
+    /// waiting for the welcome.
+    pub fn connect(paths: &ChannelPaths) -> io::Result<Self> {
+        let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
+        let stream = UnixStream::connect(path)?;
+        // macOS refuses socket options once the peer has closed the connection.
+        let closed = |e: io::Error| match e.kind() {
+            io::ErrorKind::InvalidInput => io::Error::new(io::ErrorKind::ConnectionReset, e),
+            _ => e,
+        };
+        stream.set_read_timeout(Some(TIMEOUT)).map_err(closed)?;
+        stream.set_write_timeout(Some(TIMEOUT)).map_err(closed)?;
+        let mut session = Session {
+            writer: stream.try_clone()?,
+            reader: BufReader::new(stream),
+            last: FetchId(0),
+            frame: Vec::new(),
+        };
+        session.send(&ClientMsg::Hello {
             protocol_min: PROTOCOL,
             protocol_max: PROTOCOL,
             channel: paths.channel.to_string(),
             client: ClientKind::Ctl,
             build_id: chasm_build::BUILD_ID.to_owned(),
             build_seq: chasm_build::BUILD_SEQ,
-        },
-        ClientMsg::Ctl {
+        })?;
+        Ok(session)
+    }
+
+    /// Sends `request` and waits for its response. After an error the
+    /// connection may be partway through a frame: it is shut down, and
+    /// later requests fail.
+    pub fn request(&mut self, request: &Request) -> io::Result<Response> {
+        let result = self.exchange(request);
+        if result.is_err() {
+            let _ = self.writer.shutdown(Shutdown::Both);
+        }
+        result
+    }
+
+    fn exchange(&mut self, request: &Request) -> io::Result<Response> {
+        self.last = FetchId(self.last.0 + 1);
+        let req = self.last;
+        self.send(&ClientMsg::Ctl {
             req,
             request: RawJson(serde_json::value::to_raw_value(request).map_err(io::Error::other)?),
-        },
-    ] {
-        wire::write(&mut writer, &msg).map_err(wire::io_error)?;
-    }
-    loop {
-        let Some(msg) = wire::read::<ServerMsg>(&mut reader).map_err(wire::io_error)? else {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "chasmd closed the connection",
-            ));
-        };
-        match msg {
-            ServerMsg::CtlResult { req: r, response } if r == req => {
-                return serde_json::from_str(response.0.get()).map_err(io::Error::other);
+        })?;
+        loop {
+            let Some(msg) = wire::read::<ServerMsg>(&mut self.reader).map_err(wire::io_error)?
+            else {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "chasmd closed the connection",
+                ));
+            };
+            match msg {
+                ServerMsg::CtlResult { req: r, response } if r == req => {
+                    return serde_json::from_str(response.0.get()).map_err(io::Error::other);
+                }
+                ServerMsg::Refused { reason } => return Err(io::Error::other(Refused(reason))),
+                _ => {}
             }
-            ServerMsg::Refused { reason } => return Err(io::Error::other(Refused(reason))),
-            _ => {}
         }
+    }
+
+    fn send(&mut self, msg: &ClientMsg) -> io::Result<()> {
+        wire::write_with(&mut self.writer, &mut self.frame, msg).map_err(wire::io_error)
     }
 }
 

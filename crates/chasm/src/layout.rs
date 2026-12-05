@@ -8,17 +8,16 @@
 //! retry under the same `--action-id` can't reproduce, so the two don't go
 //! together.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
-use chasm_client::{ChannelConnector, Client, ConnState, Event};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{ActionId, DividerId, PaneId, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, Row, ServerMsg, Topic, TopicSnapshot, WorktreeRef};
+use chasm_protocol::{Action, Row, Topic, TopicSnapshot, WorktreeRef};
 
 use crate::act::{self, WorktreeArgs};
 
@@ -192,7 +191,7 @@ pub fn run(paths: &ChannelPaths, layout: Layout) -> Result<bool> {
     let (edit, make): (Edit, Box<dyn FnOnce(LayoutTarget) -> Result<LayoutAction>>) =
         match layout.command {
             Command::Show => {
-                let (ui_state, rows) = snapshot(paths)?;
+                let (ui_state, rows) = snapshot(&act::Conn::start(paths))?;
                 let json = serde_json::json!({ "ui_state": ui_state, "rows": rows });
                 println!("{}", serde_json::to_string_pretty(&json)?);
                 return Ok(true);
@@ -323,24 +322,30 @@ pub fn run(paths: &ChannelPaths, layout: Layout) -> Result<bool> {
             ),
         };
     let worktree = act::worktree(paths, edit.worktree)?;
-    let base_rev = match (edit.rev.as_deref(), edit.action_id) {
-        (Some("none"), _) => None,
-        (Some(rev), _) => Some(LayoutRev(rev.parse()?)),
+    let given = match (edit.rev.as_deref(), edit.action_id) {
+        (Some("none"), _) => Some(None),
+        (Some(rev), _) => Some(Some(LayoutRev(rev.parse()?))),
         (None, Some(_)) => bail!("--action-id needs --rev"),
-        (None, None) => current_rev(paths, &worktree, selects_worktree)?,
+        (None, None) => None,
+    };
+    // One connection for the current revision and the action.
+    let conn = act::Conn::start(paths);
+    let base_rev = match given {
+        Some(rev) => rev,
+        None => current_rev(&conn, &worktree, selects_worktree)?,
     };
     let action = make(LayoutTarget { worktree, base_rev })?;
     let id = edit.action_id.unwrap_or_else(chasm_client::new_action_id);
-    act::send(paths, id, Action::Layout(action))
+    conn.send(id, Action::Layout(action))
 }
 
 /// The current revision of `worktree`'s layout, or of the selection.
 fn current_rev(
-    paths: &ChannelPaths,
+    conn: &act::Conn,
     worktree: &WorktreeRef,
     selection: bool,
 ) -> Result<Option<LayoutRev>> {
-    let (_, rows) = snapshot(paths)?;
+    let (_, rows) = snapshot(conn)?;
     Ok(rows.into_iter().find_map(|row| match row {
         Row::WorkspaceSelection(s) if selection => Some(s.rev),
         Row::WorktreeLayout(l) if !selection && l.worktree == *worktree => Some(l.rev),
@@ -349,8 +354,8 @@ fn current_rev(
 }
 
 /// The `Workspace` topic's first full snapshot.
-fn snapshot(paths: &ChannelPaths) -> Result<(Option<String>, Vec<Row>)> {
-    match first_snapshot(paths, Topic::Workspace {})? {
+fn snapshot(conn: &act::Conn) -> Result<(Option<String>, Vec<Row>)> {
+    match conn.first_snapshot(Topic::Workspace {}, SNAPSHOT_TIMEOUT)? {
         TopicSnapshot::Workspace { ui_state, rows } => Ok((ui_state, rows)),
         other => bail!("unexpected Workspace snapshot {other:?}"),
     }
@@ -358,26 +363,5 @@ fn snapshot(paths: &ChannelPaths) -> Result<(Option<String>, Vec<Row>)> {
 
 /// The first full snapshot of `topic`.
 pub(crate) fn first_snapshot(paths: &ChannelPaths, topic: Topic) -> Result<TopicSnapshot> {
-    let config = crate::config(paths);
-    let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
-    client.subscribe(topic.clone());
-    let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let Ok(event) = events.recv_timeout(left) else {
-            bail!(
-                "no {topic:?} snapshot from chasmd on channel {}",
-                paths.channel
-            );
-        };
-        match event {
-            Event::Topic {
-                msg: ServerMsg::Snapshot { body, .. },
-                ..
-            } if !matches!(body, TopicSnapshot::Building { .. }) => return Ok(body),
-            Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
-            Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(&why)),
-            _ => {}
-        }
-    }
+    act::Conn::start(paths).first_snapshot(topic, SNAPSHOT_TIMEOUT)
 }

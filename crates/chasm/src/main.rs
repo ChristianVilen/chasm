@@ -186,14 +186,15 @@ fn main() -> Result<ExitCode> {
             from,
         } => return tail(&paths, &session, follow, from),
         Ctl::Timeline { session } => {
-            let mut stdout = io::stdout().lock();
+            let mut stdout = io::BufWriter::new(io::stdout().lock());
+            let mut conn = None;
             let mut after = None;
             loop {
                 let request = ctl::Request::Timeline {
                     session_id: session.clone(),
                     after_seq: after,
                 };
-                let Response::Timeline(page) = self::request(&paths, request)? else {
+                let Response::Timeline(page) = ask(&paths, &mut conn, &request)? else {
                     bail!("unexpected response");
                 };
                 let Some((last, _)) = page.items.last() else {
@@ -203,7 +204,10 @@ fn main() -> Result<ExitCode> {
                 for (seq, item) in &page.items {
                     writeln!(stdout, "{}", ctl::item_text(*seq, item))?;
                 }
+                // Each page shows before the next is asked for.
+                stdout.flush()?;
             }
+            stdout.flush()?;
         }
         Ctl::Live { session } => {
             match request(
@@ -294,7 +298,45 @@ fn main() -> Result<ExitCode> {
 
 /// Sends one request to the running chasmd, failing on its `Error`.
 fn request(paths: &ChannelPaths, request: ctl::Request) -> Result<Response> {
-    match ctl::request(paths, &request) {
+    respond(paths, ctl::request(paths, &request))
+}
+
+/// Sends a request that changes nothing on `session`, connecting it first
+/// if it is `None` and keeping it for the next request if it answered,
+/// failing on its `Error`.
+fn ask(
+    paths: &ChannelPaths,
+    session: &mut Option<ctl::Session>,
+    request: &ctl::Request,
+) -> Result<Response> {
+    let mut result = exchange(paths, session, request);
+    // chasmd can drop a connection, as one exiting does: the request, which
+    // changes nothing, goes again on a new one.
+    if result.as_ref().is_err_and(gone) {
+        result = exchange(paths, session, request);
+    }
+    respond(paths, result)
+}
+
+/// One request on `session`, connected first if it is `None`; the session
+/// stays only if it answered.
+fn exchange(
+    paths: &ChannelPaths,
+    session: &mut Option<ctl::Session>,
+    request: &ctl::Request,
+) -> io::Result<Response> {
+    let mut connected = match session.take() {
+        Some(connected) => connected,
+        None => ctl::Session::connect(paths)?,
+    };
+    let response = connected.request(request)?;
+    *session = Some(connected);
+    Ok(response)
+}
+
+/// chasmd's response, or its `Error`, or why it couldn't answer.
+fn respond(paths: &ChannelPaths, result: io::Result<Response>) -> Result<Response> {
+    match result {
         Ok(Response::Error(e)) => bail!("{e}"),
         Ok(response) => Ok(response),
         Err(e) if not_running(&e) => bail!("chasmd is not running on channel {}", paths.channel),
@@ -307,6 +349,7 @@ fn request(paths: &ChannelPaths, request: ctl::Request) -> Result<Response> {
 /// goes on in another.
 fn tail(paths: &ChannelPaths, session: &str, follow: bool, mut from: u64) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
+    let mut conn = None;
     let mut run = None;
     loop {
         let request = ctl::Request::Tail {
@@ -314,7 +357,7 @@ fn tail(paths: &ChannelPaths, session: &str, follow: bool, mut from: u64) -> Res
             from_offset: from,
             run_id: run.clone(),
         };
-        let Response::Tail(tail) = self::request(paths, request)? else {
+        let Response::Tail(tail) = ask(paths, &mut conn, &request)? else {
             bail!("unexpected response");
         };
         for line in &tail.lines {

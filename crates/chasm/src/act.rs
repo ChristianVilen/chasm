@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
-use chasm_client::{ChannelConnector, Client, ConnState, Event};
+use chasm_client::{ChannelConnector, Client, ConnState, Event, Events};
 use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{self, Response};
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
 use chasm_protocol::{
-    ActResult, Action, DraftRev, ProjectId, QuestionAnswer, SendMode, SnoozeUntil, WorktreeRef,
+    ActResult, Action, DraftRev, ProjectId, QuestionAnswer, SendMode, ServerMsg, SnoozeUntil,
+    Topic, TopicSnapshot, WorktreeRef,
 };
 
 /// How long to wait for the action's result.
@@ -374,7 +375,11 @@ pub fn run(paths: &ChannelPaths, act: Act) -> Result<bool> {
 /// Sends `action` under `id` and prints its result; `false` if it was
 /// rejected.
 pub fn send(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<bool> {
-    let result = ack(paths, id, action)?;
+    print_result(id, ack(paths, id, action)?)
+}
+
+/// Prints an action's result; `false` if it was rejected.
+fn print_result(id: ActionId, result: ActResult) -> Result<bool> {
     let rejected = matches!(result, ActResult::Rejected { .. });
     println!(
         "{}",
@@ -385,27 +390,95 @@ pub fn send(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<bool> 
 
 /// Sends `action` under `id` and returns its result.
 pub fn ack(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<ActResult> {
-    let timeout = match action {
-        Action::CreateWorktree { .. } => WORKTREE_TIMEOUT,
-        _ => ACK_TIMEOUT,
-    };
-    let config = crate::config(paths);
-    let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
-    client.act_with_id(id, action);
-    let deadline = Instant::now() + timeout;
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let Ok(event) = events.recv_timeout(left) else {
-            bail!(
-                "no result for action {id} from chasmd on channel {}",
-                paths.channel
-            );
+    Conn::start(paths).ack(id, action)
+}
+
+/// A client connection for a command's actions and snapshots, so a command
+/// that needs several makes one connection.
+pub struct Conn<'a> {
+    paths: &'a ChannelPaths,
+    client: Client,
+    events: Events,
+}
+
+impl<'a> Conn<'a> {
+    /// Starts connecting in the background.
+    pub fn start(paths: &'a ChannelPaths) -> Self {
+        let config = crate::config(paths);
+        let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
+        Self {
+            paths,
+            client,
+            events,
+        }
+    }
+
+    /// Sends `action` under `id` and returns its result.
+    pub fn ack(&self, id: ActionId, action: Action) -> Result<ActResult> {
+        let timeout = match action {
+            Action::CreateWorktree { .. } => WORKTREE_TIMEOUT,
+            _ => ACK_TIMEOUT,
         };
-        match event {
-            Event::Ack { action_id, result } if action_id == id => return Ok(result),
-            Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
-            Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(&why)),
-            _ => {}
+        self.client.act_with_id(id, action);
+        self.wait(
+            timeout,
+            &format!("result for action {id}"),
+            |event| match event {
+                Event::Ack { action_id, result } if action_id == id => Some(result),
+                _ => None,
+            },
+        )
+    }
+
+    /// Sends `action` under `id` and prints its result; `false` if it was
+    /// rejected.
+    pub fn send(&self, id: ActionId, action: Action) -> Result<bool> {
+        print_result(id, self.ack(id, action)?)
+    }
+
+    /// The first full snapshot of `topic`.
+    pub fn first_snapshot(&self, topic: Topic, timeout: Duration) -> Result<TopicSnapshot> {
+        let handle = self.client.subscribe(topic.clone());
+        let snapshot = self.wait(
+            timeout,
+            &format!("{topic:?} snapshot"),
+            |event| match event {
+                Event::Topic {
+                    handle: h,
+                    msg: ServerMsg::Snapshot { body, .. },
+                } if h == handle && !matches!(body, TopicSnapshot::Building { .. }) => Some(body),
+                _ => None,
+            },
+        );
+        self.client.unsubscribe(handle);
+        snapshot
+    }
+
+    /// Takes events until `want` picks one, reporting connection failures,
+    /// for up to `timeout`.
+    fn wait<T>(
+        &self,
+        timeout: Duration,
+        what: &str,
+        mut want: impl FnMut(Event) -> Option<T>,
+    ) -> Result<T> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(event) = self.events.recv_timeout(left) else {
+                bail!("no {what} from chasmd on channel {}", self.paths.channel);
+            };
+            match event {
+                Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
+                Event::State(ConnState::Incompatible(why)) => {
+                    bail!("{}", crate::incompatible(&why))
+                }
+                event => {
+                    if let Some(found) = want(event) {
+                        return Ok(found);
+                    }
+                }
+            }
         }
     }
 }
