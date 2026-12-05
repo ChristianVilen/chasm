@@ -328,6 +328,17 @@ pub fn run(paths: &ChannelPaths, act: Act) -> Result<bool> {
 /// Sends `action` under `id` and prints its result; `false` if it was
 /// rejected.
 pub fn send(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<bool> {
+    let result = ack(paths, id, action)?;
+    let rejected = matches!(result, ActResult::Rejected { .. });
+    println!(
+        "{}",
+        serde_json::json!({ "action_id": id, "result": result })
+    );
+    Ok(!rejected)
+}
+
+/// Sends `action` under `id` and returns its result.
+pub fn ack(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<ActResult> {
     let timeout = match action {
         Action::CreateWorktree { .. } => WORKTREE_TIMEOUT,
         _ => ACK_TIMEOUT,
@@ -345,14 +356,7 @@ pub fn send(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<bool> 
             );
         };
         match event {
-            Event::Ack { action_id, result } if action_id == id => {
-                let rejected = matches!(result, ActResult::Rejected { .. });
-                println!(
-                    "{}",
-                    serde_json::json!({ "action_id": id, "result": result })
-                );
-                return Ok(!rejected);
-            }
+            Event::Ack { action_id, result } if action_id == id => return Ok(result),
             Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
             Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(&why)),
             _ => {}

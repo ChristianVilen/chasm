@@ -167,6 +167,20 @@ pub struct TerminalRow {
     /// completion, and a snapshot's value is a baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_command: Option<CommandEnd>,
+    /// The command the current run was started with, for a terminal made to
+    /// run one (`chasm terminal create`); `None` for an interactive shell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<TerminalCommand>,
+}
+
+/// A command a terminal's run was started with: one `-c` argument to the
+/// user's shell. A terminal never runs it again by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalCommand {
+    pub command: String,
+    /// The name it was given, which its tab starts with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// A command the shell reported finished.

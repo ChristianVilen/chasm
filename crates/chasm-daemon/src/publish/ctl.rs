@@ -148,5 +148,25 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             shared.publish(GlobalMsg::Refresh);
             Response::Done
         }
+        Request::ResolveTarget {
+            worktree,
+            caller,
+            launch,
+        } => {
+            let resolved = crate::layout::resolve_target(
+                shared,
+                worktree.as_deref(),
+                &caller,
+                launch.as_deref(),
+            );
+            match resolved {
+                Ok(resolved) => Response::TargetResolved {
+                    worktree: resolved.worktree,
+                    cwd: resolved.cwd,
+                    layout_rev: resolved.layout_rev,
+                },
+                Err(e) => Response::Error(e),
+            }
+        }
     }
 }

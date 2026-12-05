@@ -123,7 +123,7 @@ fn session_new_send_raw_streams_to_the_sink_and_records_the_exit() {
     );
 
     // The child got the environment chasmd built, and nothing else of
-    // chasmd's.
+    // chasmd's, but chasmd's own channel.
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(live.fake.path().join("record-0")).unwrap()).unwrap();
     let env = &record["env"];
@@ -131,7 +131,7 @@ fn session_new_send_raw_streams_to_the_sink_and_records_the_exit() {
     assert_eq!(env["WORKMUX_DISABLE_SET_WINDOW_STATUS"], "1");
     assert_eq!(env[API_KEY.0], API_KEY.1);
     assert!(env.get(SENTINEL).is_none(), "{env}");
-    assert!(env.get("CHASM_CHANNEL").is_none(), "{env}");
+    assert_eq!(env["CHASM_CHANNEL"], live.env.paths.channel.as_str());
     assert_eq!(
         Path::new(record["cwd"].as_str().unwrap()),
         intent.cwd.as_deref().unwrap()

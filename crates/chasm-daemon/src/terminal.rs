@@ -22,6 +22,12 @@
 //! ended, and an end is never undone, so the action is checked against the
 //! run it names and starts at most one run after it.
 //!
+//! A terminal made to run a command (a layout `Place` of
+//! `PlaceResource::Command`) has it as its first run's [`Program`]: one
+//! `-c` argument to the user's shell, in place of an interactive login
+//! shell. The run's `terminal_runs` row keeps the command for the Index;
+//! no later run of the terminal runs it.
+//!
 //! A worktree has at most one open popup. `EnsurePopup` names it while its
 //! current run hasn't ended, and starts its next run once it has; actions
 //! are decided one at a time, so concurrent ones get the same terminal.
@@ -40,7 +46,7 @@ use std::{fs, thread};
 
 use chasm_model::{RunSeq, TerminalId};
 use chasm_protocol::layout::Binding;
-use chasm_protocol::{ActResult, Action, Created, Rejection, WorktreeRef};
+use chasm_protocol::{ActResult, Action, Created, Rejection, TerminalCommand, WorktreeRef};
 use chasm_run::run_dir;
 use chasm_run::session_dir::{self, INTENT, Intent};
 use chasm_shim_protocol::{Request, ShimKind, write_msg};
@@ -63,6 +69,15 @@ const SIZE: (u16, u16) = (80, 24);
 /// How long a closed terminal's shell has to exit after its hangup.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
 
+/// What a terminal's run runs.
+pub(crate) enum Program {
+    /// The user's login shell, interactive.
+    Shell,
+    /// One command, a single `-c` argument to the user's shell; the run
+    /// ends when it does.
+    Command(String),
+}
+
 /// What an action leaves to do once its decision is committed.
 pub(crate) enum Effect {
     /// Start the reserved run.
@@ -70,6 +85,7 @@ pub(crate) enum Effect {
         terminal: String,
         run: RunSeq,
         cwd: PathBuf,
+        program: Program,
     },
     /// End the run of a closed terminal.
     Close { terminal: String, run: String },
@@ -154,7 +170,7 @@ pub(crate) fn decide(
             let Some((project, path)) = worktree(w) else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
-            let (terminal, _, effect) = create(tx, &project, &path, "shell", &path, now)?;
+            let (terminal, _, effect) = create(tx, &project, &path, "shell", &path, None, now)?;
             effects.push(effect);
             let worktree = WorktreeRef {
                 project: chasm_protocol::ProjectId(project),
@@ -183,7 +199,7 @@ pub(crate) fn decide(
                 )
                 .optional()?;
             let Some((terminal, run)) = open else {
-                let (terminal, _, effect) = create(tx, &project, &path, "popup", &path, now)?;
+                let (terminal, _, effect) = create(tx, &project, &path, "popup", &path, None, now)?;
                 effects.push(effect);
                 return created(&terminal.to_string());
             };
@@ -277,13 +293,15 @@ pub(crate) fn mark_closed(
 }
 
 /// A new terminal of `kind` in `worktree` of `project`, with run 1
-/// reserved to start in `cwd`, and the effect that starts it.
+/// reserved to start in `cwd`, running `command` if there is one, else an
+/// interactive shell, and the effect that starts it.
 pub(crate) fn create(
     tx: &Connection,
     project: &str,
     worktree: &str,
     kind: &str,
     cwd: &str,
+    command: Option<&TerminalCommand>,
     now: i64,
 ) -> rusqlite::Result<(TerminalId, RunSeq, Effect)> {
     let terminal = TerminalId(ulid::Ulid::generate());
@@ -294,11 +312,12 @@ pub(crate) fn create(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![id, project, worktree, kind, run.to_string(), now],
     )?;
-    reserve(tx, &id, run, cwd)?;
+    reserve(tx, &id, run, cwd, command)?;
     let effect = Effect::Launch {
         terminal: id,
         run,
         cwd: cwd.into(),
+        program: command.map_or(Program::Shell, |c| Program::Command(c.command.clone())),
     };
     Ok((terminal, run, effect))
 }
@@ -314,8 +333,9 @@ fn parse_run(run: &str) -> rusqlite::Result<RunSeq> {
     })
 }
 
-/// Makes the run after `run` the current run of `terminal`, reserved to
-/// start in `cwd`, and leaves the effect that starts it.
+/// Makes the run after `run` the current run of `terminal`, an interactive
+/// shell reserved to start in `cwd`, and leaves the effect that starts it.
+/// A command the terminal ran is never run again.
 fn advance(
     tx: &Connection,
     terminal: &str,
@@ -334,20 +354,35 @@ fn advance(
         "UPDATE terminals SET current_run = ?2 WHERE terminal_id = ?1",
         params![terminal, next.to_string()],
     )?;
-    reserve(tx, terminal, next, cwd)?;
+    reserve(tx, terminal, next, cwd, None)?;
     effects.push(Effect::Launch {
         terminal: terminal.to_owned(),
         run: next,
         cwd: cwd.into(),
+        program: Program::Shell,
     });
     Ok(())
 }
 
-/// Records reserved run `run` of `terminal`, which starts in `cwd`.
-fn reserve(tx: &Connection, terminal: &str, run: RunSeq, cwd: &str) -> rusqlite::Result<()> {
+/// Records reserved run `run` of `terminal`, which starts in `cwd` and
+/// runs `command`, if it has one.
+fn reserve(
+    tx: &Connection,
+    terminal: &str,
+    run: RunSeq,
+    cwd: &str,
+    command: Option<&TerminalCommand>,
+) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO terminal_runs (terminal_id, run_id, launch_cwd) VALUES (?1, ?2, ?3)",
-        params![terminal, run.to_string(), cwd],
+        "INSERT INTO terminal_runs (terminal_id, run_id, launch_cwd, command, command_name) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            terminal,
+            run.to_string(),
+            cwd,
+            command.map(|c| &c.command),
+            command.and_then(|c| c.name.as_ref()),
+        ],
     )
     .map(drop)
 }
@@ -506,7 +541,12 @@ fn is_dir(path: &str) -> Result<bool, String> {
 /// Carries out a committed decision's effect.
 pub(crate) fn apply(shared: &Arc<Shared>, effect: Effect) {
     match effect {
-        Effect::Launch { terminal, run, cwd } => launch(shared, &terminal, run, &cwd),
+        Effect::Launch {
+            terminal,
+            run,
+            cwd,
+            program,
+        } => launch(shared, &terminal, run, &cwd, &program),
         Effect::Close { terminal, run } => close(shared, &terminal, &run),
     }
 }
@@ -518,18 +558,24 @@ fn status(terminal: &str, run: &str, state: RunState) -> RunStatus {
     }
 }
 
-/// Starts reserved run `run` of `terminal` in `cwd`; a start that fails
-/// before its shim is spawned, for want of a shell or of `cwd`, is recorded
-/// as failed.
-fn launch(shared: &Arc<Shared>, terminal: &str, run: RunSeq, cwd: &Path) {
+/// Starts reserved run `run` of `terminal` in `cwd`, running `program`; a
+/// start that fails before its shim is spawned, for want of a shell or of
+/// `cwd`, is recorded as failed.
+fn launch(shared: &Arc<Shared>, terminal: &str, run: RunSeq, cwd: &Path, program: &Program) {
     let run = run.to_string();
     shared.set_run(status(terminal, &run, RunState::Starting));
-    if let Err(detail) = start(shared, terminal, &run, cwd) {
+    if let Err(detail) = start(shared, terminal, &run, cwd, program) {
         failed(shared, terminal, &run, &detail);
     }
 }
 
-fn start(shared: &Arc<Shared>, terminal: &str, run: &str, cwd: &Path) -> Result<(), String> {
+fn start(
+    shared: &Arc<Shared>,
+    terminal: &str,
+    run: &str,
+    cwd: &Path,
+    program: &Program,
+) -> Result<(), String> {
     let shell = shell()?;
     if !cwd.is_dir() {
         return Err(format!("{} is not a directory", cwd.display()));
@@ -537,6 +583,7 @@ fn start(shared: &Arc<Shared>, terminal: &str, run: &str, cwd: &Path) -> Result<
     let shim = launch::shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
     let mut env = launch::child_env(DEFAULT_PROFILE, Some(&run_token), std::env::vars_os())?;
+    launch::managed_env(shared, &mut env, None);
     env.insert("SHELL".to_owned(), shell.clone());
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
     let intent = Intent {
@@ -545,7 +592,10 @@ fn start(shared: &Arc<Shared>, terminal: &str, run: &str, cwd: &Path) -> Result<
         kind: ShimKind::Pty,
         run_token,
         channel: shared.paths.channel.to_string(),
-        argv: vec![shell, "-l".to_owned()],
+        argv: match program {
+            Program::Shell => vec![shell, "-l".to_owned()],
+            Program::Command(command) => vec![shell, "-c".to_owned(), command.clone()],
+        },
         cwd: Some(cwd.to_owned()),
         env: env
             .iter()

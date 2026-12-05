@@ -15,6 +15,7 @@ use chasm_run::session_dir;
 mod act;
 mod layout;
 mod peek;
+mod terminal;
 mod watch;
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -31,6 +32,8 @@ enum Commands {
     /// Inspect and control chasm from scripts, agents and tests
     #[command(subcommand)]
     Ctl(Ctl),
+    /// Run commands in terminals of their own, in tabs of a worktree
+    Terminal(terminal::Terminal),
 }
 
 #[derive(Subcommand)]
@@ -113,8 +116,17 @@ enum Session {
 const TAIL_POLL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<ExitCode> {
-    let Commands::Ctl(ctl) = Cli::parse().command;
+    let command = Cli::parse().command;
     let paths = ChannelPaths::current()?;
+    let ctl = match command {
+        Commands::Ctl(ctl) => ctl,
+        Commands::Terminal(t) => {
+            return Ok(match terminal::run(&paths, t)? {
+                true => ExitCode::SUCCESS,
+                false => ExitCode::FAILURE,
+            });
+        }
+    };
     match ctl {
         Ctl::Channel => {
             println!("channel={}", paths.channel);

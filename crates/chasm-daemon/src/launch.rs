@@ -48,6 +48,13 @@ pub const SHIM_BIN_ENV: &str = "CHASM_SHIM_BIN";
 /// Overrides the `claude` chasmd runs; by default it is the first on the
 /// child's `PATH`.
 pub const CLAUDE_BIN_ENV: &str = "CHASM_CLAUDE_BIN";
+/// Overrides where chasmd finds the `chasm` it puts on its children's `PATH`;
+/// by default it is the `chasm` next to chasmd's executable.
+pub const CLI_BIN_ENV: &str = "CHASM_CLI_BIN";
+/// Names, in an agent run's environment, the worktree that owns the
+/// session's directory, as git lists it: where `chasm terminal create` run by
+/// the agent puts its terminal.
+pub const WORKTREE_ENV: &str = "CHASM_WORKTREE";
 /// The only profile: the environment of the user who runs chasmd.
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -123,6 +130,49 @@ pub fn child_env(
         "1".to_owned(),
     );
     Ok(env)
+}
+
+/// Adds to `env`, a [`child_env`] of a run chasmd starts, what lets a `chasm`
+/// run inside it reach this chasmd: its channel as
+/// [`CHANNEL_ENV`](chasm_core::channel::CHANNEL_ENV), the directory of the
+/// matching `chasm` first on `PATH`, and `worktree`, the owner of an agent
+/// session's directory, as [`WORKTREE_ENV`]. Without a matching `chasm`,
+/// `PATH` stays as it is.
+pub(crate) fn managed_env(
+    shared: &Shared,
+    env: &mut BTreeMap<String, String>,
+    worktree: Option<&str>,
+) {
+    env.insert(
+        chasm_core::channel::CHANNEL_ENV.to_owned(),
+        shared.paths.channel.to_string(),
+    );
+    if let Some(worktree) = worktree {
+        env.insert(WORKTREE_ENV.to_owned(), worktree.to_owned());
+    }
+    let Some(dir) = cli_dir() else { return };
+    // No empty entry, which would search the current directory.
+    let rest = env.get("PATH").filter(|p| !p.is_empty());
+    let dirs = std::iter::once(dir).chain(rest.into_iter().flat_map(std::env::split_paths));
+    if let Some(path) = std::env::join_paths(dirs)
+        .ok()
+        .and_then(|p| p.into_string().ok())
+    {
+        env.insert("PATH".to_owned(), path);
+    }
+}
+
+/// The directory of the `chasm` matching this chasmd: [`CLI_BIN_ENV`], or the
+/// `chasm` next to chasmd's executable, if it is an executable named `chasm`.
+fn cli_dir() -> Option<PathBuf> {
+    let bin = match std::env::var_os(CLI_BIN_ENV).filter(|b| !b.is_empty()) {
+        Some(bin) => std::path::absolute(bin).ok()?,
+        None => std::env::current_exe().ok()?.with_file_name("chasm"),
+    };
+    if bin.file_name() != Some(OsStr::new("chasm")) || !is_executable(&bin) {
+        return None;
+    }
+    bin.parent().map(Path::to_owned)
 }
 
 /// Claude's command line: stream-json in and out with partial messages,
@@ -309,9 +359,15 @@ pub(crate) fn launch_run(
     gate()?;
     let shim = shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
-    let env = child_env(DEFAULT_PROFILE, Some(&run_token), std::env::vars_os())?;
+    let mut env = child_env(DEFAULT_PROFILE, Some(&run_token), std::env::vars_os())?;
     let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), &env)?;
     argv.extend(args.iter().cloned());
+    // A session in no registered worktree runs without one.
+    let owner = crate::layout::owner_of_dir(shared, &cwd).unwrap_or_else(|e| {
+        eprintln!("chasmd: cannot find the worktree of {}: {e}", cwd.display());
+        None
+    });
+    managed_env(shared, &mut env, owner.as_ref().map(|w| w.path.as_str()));
     let run = run.to_string();
 
     let dir = run_dir(&shared.paths, session, &run);

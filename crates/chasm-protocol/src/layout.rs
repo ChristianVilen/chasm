@@ -603,7 +603,7 @@ impl<'a> Seen<'a> {
 }
 
 /// Normalizes a window name: surrounding space trimmed, empty as none.
-fn clean_name(name: Option<String>) -> Result<Option<String>> {
+pub fn clean_name(name: Option<String>) -> Result<Option<String>> {
     let name = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
     if name.as_ref().is_some_and(|n| n.len() > MAX_NAME) {
         return Err(LayoutError::Limit);

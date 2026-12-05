@@ -14,9 +14,10 @@
 //! to the target worktree and isn't shown anywhere in the workspace.
 //! Placing a new shell or agent session creates it in the same transaction:
 //! the shell's terminal row and reserved run, or the session's row, whose
-//! directory [`prepare`] made beforehand. The shell starts once the
-//! transaction commits. A command terminal is left to a later version:
-//! chasmd answers it `Unsupported` without storing a receipt.
+//! directory [`prepare`] made beforehand. A new command terminal is a
+//! shell's terminal whose first run runs the command, named after the new
+//! tab it gets, if that has a name. The shell or command starts once the
+//! transaction commits.
 //!
 //! A session or shell made by an action that doesn't place it,
 //! `NewSession`, `chasm ctl session new`, `CreateWorktree` with an agent and
@@ -39,10 +40,10 @@ use std::path::{Path, PathBuf};
 use chasm_model::{DividerId, PaneId, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{
     Binding, LayoutAction, LayoutError, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement,
-    Window, WorkspaceSelection, WorktreeLayout,
+    Window, WorkspaceSelection, WorktreeLayout, clean_name,
 };
 use chasm_protocol::wire::MAX_FRAME_LEN;
-use chasm_protocol::{ActResult, Created, ProjectId, Rejection, Row, WorktreeRef};
+use chasm_protocol::{ActResult, Created, ProjectId, Rejection, Row, TerminalCommand, WorktreeRef};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -333,16 +334,103 @@ fn listed(shared: &Shared, strict: bool) -> Result<Vec<(ProjectId, PathBuf)>, St
     Ok(listed)
 }
 
-/// Whether chasmd leaves the action to a later version: it creates a
-/// command terminal.
-pub(crate) fn unsupported(action: &LayoutAction) -> bool {
-    matches!(
-        action,
-        LayoutAction::Place {
-            resource: PlaceResource::Command { .. },
-            ..
+/// Where a terminal `chasm terminal create` asks for goes: the worktree,
+/// and the directory it starts in, `None` for the worktree's root.
+#[derive(Debug)]
+pub(crate) struct Resolved {
+    pub worktree: WorktreeRef,
+    pub cwd: Option<String>,
+    pub layout_rev: Option<LayoutRev>,
+}
+
+/// Resolves the target of `chasm terminal create`, run in `caller`:
+/// `worktree`, the path of a registered worktree as git lists it or one
+/// naming the same directory, or else the deepest registered worktree
+/// holding `caller`. It starts in `launch` if given, which must be a
+/// directory that worktree is the deepest one holding; else in `caller` if
+/// it is, else at the worktree's root. A worktree two projects list equally
+/// deep, or a registered project git can't list, is an error. Asks git,
+/// so called outside a transaction.
+pub(crate) fn resolve_target(
+    shared: &Shared,
+    worktree: Option<&Path>,
+    caller: &Path,
+    launch: Option<&Path>,
+) -> Result<Resolved, String> {
+    let paths = worktree.into_iter().chain([caller]).chain(launch);
+    if let Some(relative) = paths.into_iter().find(|p| !p.is_absolute()) {
+        return Err(format!("{} is not an absolute path", relative.display()));
+    }
+    if let Some(launch) = launch.filter(|l| !l.is_dir()) {
+        return Err(format!("{} is not a directory", launch.display()));
+    }
+    let listed = listed(shared, true)?;
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let caller = canonical(caller);
+    let unique = |found: Vec<&(ProjectId, PathBuf)>, what: &Path| match found[..] {
+        [] => Err(format!("no registered worktree holds {}", what.display())),
+        [one] => Ok(one.clone()),
+        _ => Err(format!(
+            "more than one registered worktree is {}",
+            what.display()
+        )),
+    };
+    let deepest = |dir: &Path| {
+        let holding: Vec<_> = listed.iter().filter(|(_, w)| dir.starts_with(w)).collect();
+        let depth = holding.iter().map(|(_, w)| w.components().count()).max();
+        unique(
+            holding
+                .into_iter()
+                .filter(|(_, w)| Some(w.components().count()) == depth)
+                .collect(),
+            dir,
+        )
+    };
+    let target = match worktree {
+        Some(path) => {
+            let path = canonical(path);
+            let found: Vec<_> = listed.iter().filter(|(_, w)| *w == path).collect();
+            if found.is_empty() {
+                return Err(format!("{} is not a registered worktree", path.display()));
+            }
+            unique(found, &path)?
         }
-    )
+        None => deepest(&caller)?,
+    };
+    let start = match launch.map(canonical) {
+        Some(launch) => {
+            if deepest(&launch)? != target {
+                return Err(format!(
+                    "{} is not in the worktree {}",
+                    launch.display(),
+                    target.1.display()
+                ));
+            }
+            let launch = launch.into_os_string().into_string();
+            Some(launch.map_err(|l| format!("{} is not UTF-8", Path::new(&l).display()))?)
+        }
+        None => match deepest(&caller) {
+            Ok(owner) if owner == target => caller.to_str().map(str::to_owned),
+            _ => None,
+        },
+    };
+    let worktree = WorktreeRef {
+        project: target.0.clone(),
+        path: target
+            .1
+            .to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", target.1.display()))?
+            .to_owned(),
+    };
+    let layout_rev = stored(&shared.db(), &worktree)
+        .map_err(|e| e.to_string())?
+        .layout
+        .map(|l| l.rev);
+    Ok(Resolved {
+        worktree,
+        cwd: start,
+        layout_rev,
+    })
 }
 
 /// A resource a `Place` creates, as [`prepare`] made it ready.
@@ -350,8 +438,9 @@ pub(crate) enum Fresh {
     /// A session [`allocate`](crate::command::allocate)d, with its
     /// canonical working directory.
     Agent(SessionId, String),
-    /// A shell, with the directory it starts in.
-    Shell(String),
+    /// A terminal, with the directory it starts in and the command it
+    /// runs in place of an interactive shell, if it has one.
+    Terminal(String, Option<TerminalCommand>),
 }
 
 impl Fresh {
@@ -360,7 +449,7 @@ impl Fresh {
     pub(crate) fn session(&self) -> Option<SessionId> {
         match self {
             Fresh::Agent(session, _) => Some(*session),
-            Fresh::Shell(_) => None,
+            Fresh::Terminal(..) => None,
         }
     }
 }
@@ -378,15 +467,18 @@ pub(crate) fn prepare(
     resolved: Option<&Target>,
 ) -> Result<Option<Result<Fresh, Rejection>>, String> {
     let LayoutAction::Place {
-        target, resource, ..
+        target,
+        resource,
+        at,
     } = action
     else {
         return Ok(None);
     };
-    let (cwd, agent) = match resource {
-        PlaceResource::Agent { cwd } => (cwd, true),
-        PlaceResource::Shell { cwd } => (cwd, false),
-        PlaceResource::Command { .. } | PlaceResource::Existing { .. } => return Ok(None),
+    let (cwd, agent, command) = match resource {
+        PlaceResource::Agent { cwd } => (cwd, true, None),
+        PlaceResource::Shell { cwd } => (cwd, false, None),
+        PlaceResource::Command { command, cwd } => (cwd, false, Some(command)),
+        PlaceResource::Existing { .. } => return Ok(None),
     };
     let Some(Target::Worktree(root)) = resolved else {
         return Ok(None);
@@ -413,11 +505,37 @@ pub(crate) fn prepare(
             dir
         }
     };
+    let command = match command {
+        Some(command) if !valid_command(command) => {
+            return Ok(Some(Err(Rejection::Internal {
+                message: format!("a command must be 1 to {MAX_COMMAND} bytes long and hold no NUL"),
+            })));
+        }
+        Some(command) => Some(TerminalCommand {
+            command: command.clone(),
+            // As the tab is named; a name it can't have rejects the edit.
+            name: match at {
+                Placement::NewTab { name, .. } => clean_name(name.clone()).ok().flatten(),
+                Placement::Split { .. } => None,
+            },
+        }),
+        None => None,
+    };
     Ok(Some(if agent {
         crate::command::allocate(shared, &dir).map(|(session, cwd)| Fresh::Agent(session, cwd))
     } else {
-        Ok(Fresh::Shell(dir))
+        Ok(Fresh::Terminal(dir, command))
     }))
+}
+
+/// The most bytes a terminal's command may take: every Index snapshot
+/// carries it.
+pub const MAX_COMMAND: usize = 4 << 10;
+
+/// Whether `command` can be a terminal's: a shell's `-c` argument, which
+/// can't hold a NUL, of at most [`MAX_COMMAND`] bytes.
+fn valid_command(command: &str) -> bool {
+    !command.trim().is_empty() && command.len() <= MAX_COMMAND && !command.contains('\0')
 }
 
 fn layout_rejection(e: LayoutError) -> ActResult {
@@ -490,14 +608,13 @@ pub(crate) fn decide(
                         }
                         (binding.clone(), placed)
                     }
-                    PlaceResource::Agent { .. } | PlaceResource::Shell { .. } => {
+                    PlaceResource::Agent { .. }
+                    | PlaceResource::Shell { .. }
+                    | PlaceResource::Command { .. } => {
                         match create(tx, &layout.worktree, fresh, effects)? {
                             Ok(created) => created,
                             Err(reason) => return Ok(Err(rejected(reason))),
                         }
-                    }
-                    PlaceResource::Command { .. } => {
-                        unreachable!("answered Unsupported before deciding")
                     }
                 };
                 Ok(place(layout, at, binding, placed))
@@ -628,9 +745,16 @@ fn create(
                 crate::command::insert_session(tx, session, &cwd, now)?;
                 (Binding::Agent { session }, Placed::Agent { session })
             }
-            Ok(Fresh::Shell(cwd)) => {
-                let (terminal, run, effect) =
-                    terminal::create(tx, &worktree.project.0, &worktree.path, "shell", &cwd, now)?;
+            Ok(Fresh::Terminal(cwd, command)) => {
+                let (terminal, run, effect) = terminal::create(
+                    tx,
+                    &worktree.project.0,
+                    &worktree.path,
+                    "shell",
+                    &cwd,
+                    command.as_ref(),
+                    now,
+                )?;
                 effects.push(effect);
                 (
                     Binding::Terminal { terminal },

@@ -350,27 +350,31 @@ fn current_rev(
 
 /// The `Workspace` topic's first full snapshot.
 fn snapshot(paths: &ChannelPaths) -> Result<(Option<String>, Vec<Row>)> {
+    match first_snapshot(paths, Topic::Workspace {})? {
+        TopicSnapshot::Workspace { ui_state, rows } => Ok((ui_state, rows)),
+        other => bail!("unexpected Workspace snapshot {other:?}"),
+    }
+}
+
+/// The first full snapshot of `topic`.
+pub(crate) fn first_snapshot(paths: &ChannelPaths, topic: Topic) -> Result<TopicSnapshot> {
     let config = crate::config(paths);
     let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
-    client.subscribe(Topic::Workspace {});
+    client.subscribe(topic.clone());
     let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let Ok(event) = events.recv_timeout(left) else {
             bail!(
-                "no Workspace snapshot from chasmd on channel {}",
+                "no {topic:?} snapshot from chasmd on channel {}",
                 paths.channel
             );
         };
         match event {
             Event::Topic {
-                msg:
-                    ServerMsg::Snapshot {
-                        body: TopicSnapshot::Workspace { ui_state, rows },
-                        ..
-                    },
+                msg: ServerMsg::Snapshot { body, .. },
                 ..
-            } => return Ok((ui_state, rows)),
+            } if !matches!(body, TopicSnapshot::Building { .. }) => return Ok(body),
             Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
             Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(&why)),
             _ => {}

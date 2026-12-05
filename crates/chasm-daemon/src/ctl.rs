@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{Item, ItemBody, LiveState, RawJson, ScopeId};
-use chasm_protocol::{ClientKind, ClientMsg, FetchId, PROTOCOL, Refusal, ServerMsg, wire};
+use chasm_protocol::layout::LayoutRev;
+use chasm_protocol::{
+    ClientKind, ClientMsg, FetchId, PROTOCOL, Refusal, ServerMsg, WorktreeRef, wire,
+};
 use chasm_shim_protocol::ShimKind;
 use serde::{Deserialize, Serialize};
 
@@ -71,6 +74,18 @@ pub enum Request {
     },
     /// Read every registered project's worktrees again.
     ProjectRefresh,
+    /// Where `chasm terminal create`, run in `caller`, puts a terminal:
+    /// `worktree`, a registered worktree, or else the deepest one holding
+    /// `caller`. It starts in `launch`, which must belong to that worktree,
+    /// else in `caller` if that does, else at the worktree's root. Changes
+    /// nothing.
+    ResolveTarget {
+        #[serde(default)]
+        worktree: Option<PathBuf>,
+        caller: PathBuf,
+        #[serde(default)]
+        launch: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,6 +124,16 @@ pub enum Response {
         name: String,
         root: String,
         worktrees: Vec<String>,
+    },
+    /// The target `ResolveTarget` asked for: the worktree, the directory
+    /// to start in (`None`: the worktree's root) and the revision of its
+    /// layout (`None`: it has none).
+    TargetResolved {
+        worktree: WorktreeRef,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        layout_rev: Option<LayoutRev>,
     },
     /// The request was accepted.
     Done,

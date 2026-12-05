@@ -673,8 +673,7 @@ fn skew_ui_lock_and_actions() {
             })
         );
     }
-    // A layout action chasmd leaves to a later version is unsupported and
-    // leaves no receipt: its ID still takes another action.
+    // A command terminal for an unknown worktree is rejected too.
     let action_id = chasm_client::new_action_id();
     let layout = Action::Layout(chasm_protocol::layout::LayoutAction::Place {
         target: chasm_protocol::layout::LayoutTarget {
@@ -693,39 +692,19 @@ fn skew_ui_lock_and_actions() {
             activate: false,
         },
     });
-    let rejected = |reason| {
-        Some(ServerMsg::Ack {
-            action_id,
-            result: ActResult::Rejected { reason },
-        })
-    };
     app.send(&ClientMsg::Act {
         action_id,
-        action: layout.clone(),
-    });
-    assert_eq!(app.recv(), rejected(Rejection::Unsupported {}));
-    app.send(&ClientMsg::Act {
-        action_id,
-        action: Action::SetUiState {
-            ui_state: "{}".into(),
-        },
+        action: layout,
     });
     assert_eq!(
         app.recv(),
         Some(ServerMsg::Ack {
             action_id,
-            result: ActResult::Done {
-                created: None,
-                draft_rev: None,
+            result: ActResult::Rejected {
+                reason: Rejection::NotFound {}
             }
         })
     );
-    // Once the ID has a receipt, the layout action is another payload.
-    app.send(&ClientMsg::Act {
-        action_id,
-        action: layout,
-    });
-    assert_eq!(app.recv(), rejected(Rejection::PayloadMismatch {}));
 
     // The lock goes with the connection, and an app reconnecting while it
     // is still held is welcomed once it goes.

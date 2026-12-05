@@ -520,6 +520,7 @@ mod tests {
             last_activity_ms: 0,
             bell_seq: 0,
             last_command: None,
+            command: None,
         })
     }
 

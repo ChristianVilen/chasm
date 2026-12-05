@@ -51,8 +51,8 @@ use chasm_model::{InstanceId, LiveState, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, Key, Op, ProjectId,
-    ProjectRow, Row, ServerMsg, SessionSummary, SubId, TerminalKind, TerminalLifecycle,
-    TerminalRow, Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
+    ProjectRow, Row, ServerMsg, SessionSummary, SubId, TerminalCommand, TerminalKind,
+    TerminalLifecycle, TerminalRow, Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -1229,7 +1229,8 @@ fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecycle> {
 }
 
 const TERMINAL_COLUMNS: &str = "t.terminal_id, t.project_id, t.worktree, t.kind, t.current_run, \
-     t.created_at, r.reported_cwd FROM terminals t LEFT JOIN terminal_runs r \
+     t.created_at, r.reported_cwd, r.command, r.command_name FROM terminals t \
+     LEFT JOIN terminal_runs r \
      ON r.terminal_id = t.terminal_id AND r.run_id = t.current_run WHERE t.closed_at IS NULL";
 
 /// Every open terminal's row as its registry and its current run's
@@ -1268,7 +1269,8 @@ fn terminal_row(db: &Connection, id: &str) -> rusqlite::Result<Option<TerminalRo
 }
 
 /// A `terminals` row's terminal row, starting, with the directory its
-/// current run last reported; `None` for a row chasmd didn't write.
+/// current run last reported and the command it runs; `None` for a row
+/// chasmd didn't write.
 fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>> {
     let id: String = r.get(0)?;
     let kind: String = r.get(3)?;
@@ -1297,6 +1299,15 @@ fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>>
         last_activity_ms: created_ms,
         bell_seq: 0,
         last_command: None,
+        command: r
+            .get::<_, Option<String>>(7)?
+            .map(|command| -> rusqlite::Result<_> {
+                Ok(TerminalCommand {
+                    command,
+                    name: r.get(8)?,
+                })
+            })
+            .transpose()?,
     }))
 }
 

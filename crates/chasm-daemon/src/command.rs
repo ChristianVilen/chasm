@@ -341,13 +341,6 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
         Ok(None) => {}
         Err(e) => return (internal(e), Effects::default()),
     }
-    if let Action::Layout(layout) = action
-        && crate::layout::unsupported(layout)
-    {
-        // Not stored, as for an action chasmd can't decode: a chasmd that
-        // implements it answers a retry under the same ID.
-        return (rejected(Rejection::Unsupported {}), Effects::default());
-    }
     if !shared.state().global_blockers().is_empty() {
         return (rejected(Rejection::NotReady {}), Effects::default());
     }

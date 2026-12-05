@@ -575,6 +575,7 @@ impl Publisher {
                 seq: u64::from(state),
                 status: Some(0),
             }),
+            command: None,
         });
         self.index.insert(key.clone(), row);
         vec![Change::Index(key)]

@@ -1862,3 +1862,239 @@ fn an_earlier_channels_resources_are_adopted_once() {
     assert_eq!(after.selection, before.selection);
     assert_eq!(after.layouts[&owner].rev, LayoutRev(2));
 }
+
+#[test]
+fn a_command_terminal_runs_once_and_keeps_its_pane() {
+    use chasm_protocol::layout::{LayoutAction as L, LayoutTarget, PlaceResource, Placement};
+    use chasm_protocol::{TerminalCommand, layout::Binding};
+    let mut fx = Fixture::new();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    let owner = fx.worktree_ref();
+    let layout = |app: &App| workspace(app, ws).unwrap().layouts[&owner].clone();
+    let shell = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: LayoutTarget {
+                worktree: owner.clone(),
+                base_rev: None,
+            },
+            resource: PlaceResource::Shell { cwd: None },
+            at: Placement::NewTab {
+                name: None,
+                activate: true,
+            },
+        },
+    ));
+
+    // Quoting and a pipeline reach the shell as written, in the directory
+    // asked for, and the shell's status is the run's.
+    let sub = fx.worktree.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let command = r#"pwd > out; printf '%s|%s\n' "a  b" 'c' | tr '|' : >> out; echo "$CHASM_CHANNEL" >> out; exit 7"#;
+    let place = Action::Layout(L::Place {
+        target: LayoutTarget {
+            worktree: owner.clone(),
+            base_rev: Some(layout(&app).rev),
+        },
+        resource: PlaceResource::Command {
+            command: command.into(),
+            cwd: Some(sub.to_str().unwrap().into()),
+        },
+        at: Placement::NewTab {
+            name: Some("job".into()),
+            activate: false,
+        },
+    });
+    let id = chasm_client::new_action_id();
+    let result = app.act_as(id, place.clone());
+    let (window, pane, resource) = match result.clone() {
+        ActResult::Done { created, .. } => placed(Ok(created)),
+        other => panic!("{other:?}"),
+    };
+    let terminal = placed_terminal(&resource);
+    let row = wait_row(&mut app, ix, terminal, "the command to exit", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    assert_eq!(
+        row.lifecycle,
+        TerminalLifecycle::Exited {
+            status: Some(7),
+            signal: None
+        }
+    );
+    assert_eq!(row.kind, TerminalKind::Shell);
+    assert_eq!(
+        row.command,
+        Some(TerminalCommand {
+            command: command.into(),
+            name: Some("job".into()),
+        })
+    );
+    assert_eq!(
+        fs::read_to_string(sub.join("out")).unwrap(),
+        format!(
+            "{}\na  b:c\n{}\n",
+            sub.display(),
+            fx.live.env.paths.channel.as_str()
+        )
+    );
+    let dir = chasm_run::run_dir(&fx.live.env.paths, &terminal.to_string(), "1");
+    let intent: Intent = serde_json::from_slice(&fs::read(dir.join(INTENT)).unwrap()).unwrap();
+    assert_eq!(intent.argv, ["/bin/sh", "-c", command]);
+
+    // Its tab went to the end, named, without being selected, and keeps
+    // its pane once the command is over.
+    let l = layout(&app);
+    assert_eq!(l.active, Some(shell.0));
+    assert_eq!(
+        l.windows.last().map(|w| (w.id, w.name.as_deref())),
+        Some((window, Some("job")))
+    );
+    assert_eq!(
+        l.windows.last().unwrap().root.binding(pane),
+        Some(&Binding::Terminal { terminal })
+    );
+
+    // A replay, even after a restart, names the same terminal and runs
+    // nothing again.
+    fx.live.kill9();
+    fx.live.start();
+    let mut app = fx.app();
+    assert_eq!(app.act_as(id, place), result);
+    assert_eq!(count(&fx, "terminals"), 2);
+    assert!(fx.run(terminal, "2").is_none());
+    assert_eq!(
+        fs::read_to_string(sub.join("out")).unwrap().lines().count(),
+        3
+    );
+
+    // Reopening its ended pane starts an interactive shell, never the
+    // command again.
+    let ix = app.subscribe(Topic::Index {});
+    assert!(matches!(
+        app.act(reopen(terminal, 1, false)),
+        ActResult::Done { .. }
+    ));
+    fx.child_pid(terminal, "2");
+    let dir = chasm_run::run_dir(&fx.live.env.paths, &terminal.to_string(), "2");
+    let intent: Intent = serde_json::from_slice(&fs::read(dir.join(INTENT)).unwrap()).unwrap();
+    assert_eq!(intent.argv, ["/bin/sh", "-l"]);
+    let row = wait_row(&mut app, ix, terminal, "the reopened shell", |t| {
+        t.run == RunSeq(2)
+    });
+    assert_eq!(row.command, None);
+    assert_eq!(
+        fs::read_to_string(sub.join("out")).unwrap().lines().count(),
+        3
+    );
+
+    // Ctrl-C ends a running command, which owns the terminal's foreground.
+    let ix = app.subscribe(Topic::Index {});
+    let ws = app.subscribe(Topic::Workspace {});
+    app.wait("the Workspace snapshot", |app| workspace(app, ws).is_some());
+    let place = L::Place {
+        target: LayoutTarget {
+            worktree: owner.clone(),
+            base_rev: Some(workspace(&app, ws).unwrap().layouts[&owner].rev),
+        },
+        resource: PlaceResource::Command {
+            command: "echo started; sleep 60 | cat; echo not reached".into(),
+            cwd: None,
+        },
+        at: Placement::NewTab {
+            name: None,
+            activate: false,
+        },
+    };
+    let (_, _, resource) = placed(layout_action(&mut app, place));
+    let sleeper = placed_terminal(&resource);
+    fx.child_pid(sleeper, "1");
+    let mut viewer = fx.viewer(sleeper, "1");
+    viewer.wait_row("started");
+    let ctrl_c = Request::Input(InputEvent::Paste("\x03".into()));
+    write_msg(&mut viewer.stream, &ctrl_c).unwrap();
+    let row = wait_row(&mut app, ix, sleeper, "the interrupted command", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    assert!(
+        matches!(
+            row.lifecycle,
+            TerminalLifecycle::Exited {
+                signal: Some(libc::SIGINT),
+                ..
+            } | TerminalLifecycle::Exited {
+                status: Some(130),
+                ..
+            }
+        ),
+        "{row:?}"
+    );
+    assert_eq!(row.command.map(|c| c.name), Some(None));
+}
+
+#[test]
+fn command_targets_resolve_and_agents_learn_theirs() {
+    let fx = Fixture::new();
+    let sub = fx.worktree.join("sub");
+    fs::create_dir(&sub).unwrap();
+    let root = fx.worktree.with_file_name("repo");
+    let resolve = |worktree: Option<&Path>, caller: &Path, launch: Option<&Path>| {
+        let request = Ctl::ResolveTarget {
+            worktree: worktree.map(Path::to_owned),
+            caller: caller.to_owned(),
+            launch: launch.map(Path::to_owned),
+        };
+        match fx.live.ctl(request) {
+            Response::TargetResolved {
+                worktree,
+                cwd,
+                layout_rev,
+            } => {
+                assert_eq!(layout_rev, None);
+                Ok((worktree.path, cwd))
+            }
+            Response::Error(e) => Err(e),
+            other => panic!("{other:?}"),
+        }
+    };
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    // The deepest worktree holding the directory, which it starts in.
+    assert_eq!(
+        resolve(None, &sub, None),
+        Ok((s(&fx.worktree), Some(s(&sub))))
+    );
+    // Another worktree asked for starts at its root, or in a directory of
+    // its own.
+    assert_eq!(resolve(Some(&root), &sub, None), Ok((s(&root), None)));
+    assert_eq!(
+        resolve(Some(&root), Path::new("/"), Some(&root)),
+        Ok((s(&root), Some(s(&root))))
+    );
+    // A directory to start in never picks the worktree.
+    let e = resolve(None, &sub, Some(&root)).unwrap_err();
+    assert!(e.contains("is not in the worktree"), "{e}");
+    let e = resolve(None, Path::new("/"), Some(&sub)).unwrap_err();
+    assert!(e.contains("no registered worktree holds"), "{e}");
+    let e = resolve(Some(&sub), &sub, None).unwrap_err();
+    assert!(e.contains("is not a registered worktree"), "{e}");
+    let e = resolve(None, &sub, Some(&sub.join("gone"))).unwrap_err();
+    assert!(e.contains("is not a directory"), "{e}");
+    let e = resolve(Some(Path::new("wt")), &sub, None).unwrap_err();
+    assert!(e.contains("is not an absolute path"), "{e}");
+
+    // An agent run gets the channel and the worktree of its directory.
+    let (session, run) = match fx.live.ctl(Ctl::SessionNew { cwd: sub.clone() }) {
+        Response::SessionStarted {
+            session_id, run_id, ..
+        } => (session_id, run_id),
+        other => panic!("{other:?}"),
+    };
+    let dir = chasm_run::run_dir(&fx.live.env.paths, &session, &run);
+    let intent: Intent = serde_json::from_slice(&fs::read(dir.join(INTENT)).unwrap()).unwrap();
+    assert_eq!(
+        intent.env.get("CHASM_CHANNEL").map(String::as_str),
+        Some(fx.live.env.paths.channel.as_str())
+    );
+    assert_eq!(intent.env.get("CHASM_WORKTREE"), Some(&s(&fx.worktree)));
+}

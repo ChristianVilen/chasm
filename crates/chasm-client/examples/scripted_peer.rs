@@ -117,6 +117,7 @@ fn terminal(n: u128, kind: TerminalKind, lifecycle: TerminalLifecycle) -> Termin
         last_activity_ms: 1,
         bell_seq: 0,
         last_command: None,
+        command: None,
     }
 }
 
