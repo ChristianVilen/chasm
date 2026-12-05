@@ -538,6 +538,7 @@ impl Shell {
         pane: PaneId,
         cx: &mut Context<Self>,
     ) {
+        self.traversal = None;
         self.commit_rename(cx);
         let selected = self
             .tab

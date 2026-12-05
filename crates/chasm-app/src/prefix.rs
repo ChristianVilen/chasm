@@ -73,6 +73,8 @@ pub enum Cmd {
     TogglePopup,
     /// Sends a literal ⌃F where the prefix was armed.
     SendPrefix,
+    /// The next agent that needs the user, in the whole channel, wrapping.
+    NextAttention,
     /// A key kept for a later feature: it only says so.
     Reserved(&'static str),
 }
@@ -172,10 +174,7 @@ pub const COMMANDS: &[(&str, Cmd)] = {
         ("+", Resize(Down)),
         ("p", TogglePopup),
         ("a", SendPrefix),
-        (
-            "space",
-            Reserved("⌃F Space is kept for jumping to the next agent that needs you."),
-        ),
+        ("space", NextAttention),
         ("f", Reserved("⌃F f is kept for the file picker.")),
     ]
 };
@@ -238,6 +237,7 @@ const HINTS: &[(&[&str], &str, bool)] = &[
     (&["⌃O"], "window in…", false),
     (&["n", "N", "1–9", "⇥"], "windows", false),
     (&["w"], "choose", false),
+    (&["Space"], "needs you", false),
     (&[","], "rename", false),
     (&["&"], "close window", false),
     (&["(", ")"], "line", false),
@@ -508,6 +508,7 @@ mod tests {
             (typed("+", none, Some("+")), Resize(Down)),
             (typed("p", none, Some("p")), TogglePopup),
             (typed("a", none, Some("a")), SendPrefix),
+            (typed("space", none, Some(" ")), NextAttention),
             // A symbol typed with a modifier on another layout matches
             // by what it types.
             (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),
@@ -515,7 +516,6 @@ mod tests {
         for (key, cmd) in cases {
             assert_eq!(command(&key), Some(cmd), "{key:?}");
         }
-        assert!(matches!(command(&ks("space")), Some(Reserved(_))));
         assert!(matches!(command(&ks("f")), Some(Reserved(_))));
     }
 

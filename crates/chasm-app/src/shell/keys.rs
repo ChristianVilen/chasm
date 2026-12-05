@@ -18,6 +18,7 @@ use crate::chooser::{self, Chooser, ChooserEvent, Target};
 use crate::prefix::{Cmd, Held};
 use crate::sidebar::SidebarEvent;
 use crate::sidebar::focus::{FocusModel, Presentation};
+use crate::sidebar::traversal::{self, Step};
 use crate::tabs::TabEvent;
 use crate::workspace::{self, Selection};
 
@@ -66,6 +67,7 @@ impl Shell {
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::NewShell, window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
             Cmd::StepLine { forward } => self.step_line(forward, cx),
+            Cmd::NextAttention => self.next_attention(cx),
             Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => {
                 // A shell outside every worktree closes; an agent there
                 // has no pane to close.
@@ -269,6 +271,24 @@ impl Shell {
         if let Some(selection) = next {
             self.sidebar_event(SidebarEvent::Select(selection), cx);
         }
+    }
+
+    /// Shows the next agent that needs the user, as a click on its line
+    /// does.
+    fn next_attention(&mut self, cx: &mut Context<Self>) {
+        let shown = self.selected();
+        // Showing it ends the cursor, as other navigation does; this one
+        // is kept.
+        let mut cursor = self.traversal.take();
+        let agents = self.model.agents().chain(&self.model.ended);
+        match traversal::step(&mut cursor, agents, shown) {
+            Step::Empty => self.hint("Nothing needs you", cx),
+            Step::Stay => {}
+            Step::Go(session) => {
+                self.sidebar_event(SidebarEvent::Select(Selection::Agent(session)), cx)
+            }
+        }
+        self.traversal = cursor;
     }
 
     fn open_chooser(&mut self, mode: chooser::Mode, window: &mut Window, cx: &mut Context<Self>) {

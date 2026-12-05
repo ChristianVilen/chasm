@@ -24,6 +24,7 @@ use chasm_protocol::{
 
 use super::folds::Folds;
 use super::model::{AgentRow, ProjectGroup, ShellRow, SidebarModel, WorktreeGroup, is_live};
+use super::traversal::Key;
 use crate::workspace::{self, Selection};
 
 /// The lines with a shortcut number, from 1.
@@ -228,18 +229,9 @@ pub struct Summary {
 pub fn lead<'a>(agents: impl IntoIterator<Item = &'a AgentRow>) -> Option<&'a AgentRow> {
     agents
         .into_iter()
-        .filter(|a| a.needs_attention())
-        .min_by_key(|a| {
-            let cause = a.effective.as_ref().expect("needs attention");
-            let urgent = cause.rank == AttentionRank::NeedsYou;
-            // Oldest urgent first, then newest unread.
-            let age = if urgent {
-                cause.cause_ms
-            } else {
-                -cause.cause_ms
-            };
-            (!urgent, age, a.id)
-        })
+        .filter_map(|a| Some((Key::of(a)?, a)))
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, a)| a)
 }
 
 fn summary<'a>(agents: impl IntoIterator<Item = &'a AgentRow> + Clone) -> Summary {

@@ -7,6 +7,7 @@ pub mod folds;
 pub mod menu;
 pub mod model;
 pub mod peek;
+pub mod traversal;
 
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind, Tone};
 use chasm_model::{SessionId, TerminalId};

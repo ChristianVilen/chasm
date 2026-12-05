@@ -42,6 +42,7 @@ use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::{self, MenuCtx, MenuTarget};
 use crate::sidebar::model::{AgentRow, ShellRow};
 use crate::sidebar::peek::{self, HoverPeek};
+use crate::sidebar::traversal;
 use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::style;
 use crate::sync::{Acked, Lease, SyncHub};
@@ -204,6 +205,8 @@ pub struct Shell {
     chooser: Option<keys::Open>,
     /// A brief word shown in the prefix bar's place, until its task ends.
     hint: Option<(SharedString, Task<()>)>,
+    /// Where ⌃F Space last went.
+    traversal: Option<traversal::Cursor>,
     prefix: Prefix,
     /// The selection the prefix was armed over.
     armed_over: Option<Selection>,
@@ -330,6 +333,7 @@ impl Shell {
             sheet: None,
             chooser: None,
             hint: None,
+            traversal: None,
             prefix: Prefix::new(prefix_focus),
             armed_over: None,
             popup: None,
@@ -581,6 +585,8 @@ impl Shell {
         self.worktree = worktree;
         self.place = place;
         self.tab = tab;
+        let shown = self.selected();
+        traversal::observe(&mut self.traversal, shown);
         self.settle_preview(true);
         self.workspace_loaded = true;
         self.save_folds(cx);
@@ -620,6 +626,7 @@ impl Shell {
     /// Selects `worktree`; it shows its active tab, and its project
     /// opens.
     fn select_worktree(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        self.traversal = None;
         self.commit_rename(cx);
         self.leave_loose(cx);
         self.unfold(&worktree.project);
@@ -644,6 +651,7 @@ impl Shell {
     /// Shows an agent or shell: the pane that shows it, else a new tab of
     /// its worktree. One outside every worktree shows by itself.
     fn show(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.traversal = None;
         self.commit_rename(cx);
         let found = match self.hub.read(cx).view(&self.workspace) {
             Some((View::Workspace(view), _)) => workspace::find(view, selection),
@@ -723,6 +731,7 @@ impl Shell {
         }
         match event {
             TabEvent::Select(id) => {
+                self.traversal = None;
                 self.leave_loose(cx);
                 // A click on the selected tab gives its pane focus again;
                 // another tab's pane takes it once it shows. It's sent even
@@ -1150,8 +1159,9 @@ impl Shell {
                 Outcome::Rejected {
                     reason: Rejection::NotFound {} | Rejection::LayoutConflict { .. },
                     quiet: true,
-                } => {}
+                } => traversal::refused(&mut self.traversal),
                 Outcome::Rejected { reason, .. } => {
+                    traversal::refused(&mut self.traversal);
                     self.notice =
                         Some(format!("Couldn't change the layout: {}", describe(&reason)));
                 }
@@ -1399,8 +1409,12 @@ impl Shell {
         };
         let command = prefix::command(&event.keystroke);
         self.prefix.held = Some(Held::new(&event.keystroke.key, window.modifiers()));
-        // What the command would act on isn't what it was armed over.
-        if command.is_some() && self.armed_over != self.selected() {
+        // What the command would act on isn't what it was armed over. The
+        // next agent that needs the user is the channel's, not the
+        // selection's.
+        if command.is_some_and(|c| c != prefix::Cmd::NextAttention)
+            && self.armed_over != self.selected()
+        {
             self.focus_selected = true;
             window.focus(&self.focus, cx);
             self.hint(
