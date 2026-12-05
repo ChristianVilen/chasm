@@ -2,9 +2,12 @@
 //!
 //! A row is prepared again only when its cells, the theme or the palette
 //! change. Rows the owner marks as changed are the only ones compared, so
-//! a frame that moves only the cursor touches no row. Preparing a row shapes only graphemes not shaped before: shapes
-//! are cached by grapheme and font style, not by colour or position, so a
-//! grapheme seen anywhere on the grid is never shaped twice.
+//! a frame that moves only the cursor touches no row. A row that moved to
+//! another slot keeps its preparation: rows are matched by [`LineId`], so
+//! output scrolling the screen prepares only the lines it adds. Preparing
+//! a row shapes only graphemes not shaped before: shapes are cached by
+//! grapheme and font style, not by colour or position, so a grapheme seen
+//! anywhere on the grid is never shaped twice.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -15,6 +18,7 @@ use chasm_shim_protocol::{Cell, Rgb, Row, Width};
 use gpui::Hsla;
 
 use crate::theme::{DIM, TerminalTheme, hsla, mix};
+use crate::viewport::LineId;
 
 /// Shapes kept before the cache starts over. Prepared rows hold their own
 /// references, so clearing it never reshapes a row that hasn't changed.
@@ -57,6 +61,8 @@ pub struct Glyph<S> {
 
 #[derive(Clone, Debug)]
 pub struct PreparedRow<S> {
+    /// The line it was prepared for, if any.
+    line: Option<LineId>,
     source: Row,
     /// Cells whose background isn't the theme's, merged left to right.
     pub backgrounds: Vec<Span>,
@@ -81,6 +87,7 @@ pub struct Grid<S> {
     colors: Option<(TerminalTheme, BTreeMap<u8, Rgb>, usize)>,
     /// Rows that may have changed since the last sync; `None` for any.
     dirty: Option<BTreeSet<usize>>,
+    last_sync: SyncStats,
 }
 
 impl<S> Default for Grid<S> {
@@ -90,6 +97,7 @@ impl<S> Default for Grid<S> {
             shapes: HashMap::new(),
             colors: None,
             dirty: None,
+            last_sync: SyncStats::default(),
         }
     }
 }
@@ -97,6 +105,11 @@ impl<S> Default for Grid<S> {
 impl<S: Clone> Grid<S> {
     pub fn rows(&self) -> &[PreparedRow<S>] {
         &self.rows
+    }
+
+    /// What the last sync did.
+    pub fn last_sync(&self) -> SyncStats {
+        self.last_sync
     }
 
     /// Forgets every shape and prepared row, for a font change.
@@ -116,24 +129,28 @@ impl<S: Clone> Grid<S> {
         self.dirty = None;
     }
 
-    /// [`sync_rows`](Self::sync_rows) for a screen's rows.
+    /// [`sync_rows`](Self::sync_rows) for a live primary screen's rows,
+    /// the first of them line `top`.
     #[cfg(test)]
     pub fn sync(
         &mut self,
         screen: &Screen,
+        top: u64,
         theme: &TerminalTheme,
         shape: impl FnMut(&ShapeKey) -> S,
     ) -> SyncStats {
-        let rows: Vec<&Row> = screen.rows.iter().collect();
         let cols = usize::from(screen.size.0);
-        self.sync_rows(&rows, cols, &screen.palette, theme, shape)
+        let row = |r: usize| (Some(LineId::Primary(top + r as u64)), &screen.rows[r]);
+        self.sync_rows(screen.rows.len(), row, cols, &screen.palette, theme, shape)
     }
 
-    /// Prepares the displayed rows that changed since the last sync,
-    /// among those marked, shaping graphemes with `shape`.
-    pub fn sync_rows(
+    /// Prepares the `count` displayed rows that changed since the last
+    /// sync, among those marked, shaping graphemes with `shape`. `row(r)`
+    /// is slot `r`'s line and cells.
+    pub fn sync_rows<'a>(
         &mut self,
-        rows: &[&Row],
+        count: usize,
+        row: impl Fn(usize) -> (Option<LineId>, &'a Row),
         cols: usize,
         palette: &BTreeMap<u8, Rgb>,
         theme: &TerminalTheme,
@@ -147,11 +164,16 @@ impl<S: Clone> Grid<S> {
             self.colors = Some((theme.clone(), palette.clone(), cols));
             self.rows.clear();
         }
-        self.rows.truncate(rows.len());
         let dirty = self
             .dirty
             .replace(BTreeSet::new())
-            .filter(|_| self.rows.len() == rows.len());
+            .filter(|_| self.rows.len() == count);
+        let marked = |i: usize| dirty.as_ref().is_none_or(|d| d.contains(&i));
+        // Rows stay in their slots unless the top line moved.
+        let in_place = dirty.is_some()
+            && count > 0
+            && self.rows.len() == count
+            && self.rows[0].line == row(0).0;
         let mut stats = SyncStats::default();
         let mut shaped = 0;
         let mut shape = |key: ShapeKey| {
@@ -166,25 +188,74 @@ impl<S: Clone> Grid<S> {
             self.shapes.insert(key, s.clone());
             s
         };
-        for (i, &row) in rows.iter().enumerate() {
-            let unmarked = dirty.as_ref().is_some_and(|d| !d.contains(&i));
-            if unmarked || self.rows.get(i).is_some_and(|p| p.source == *row) {
+        if let (true, Some(dirty)) = (in_place, &dirty) {
+            for &i in dirty.range(..count) {
+                let (line, source) = row(i);
+                let p = &mut self.rows[i];
+                p.line = line;
+                if p.source != *source {
+                    *p = prepare(line, source, cols, theme, palette, &mut shape);
+                    stats.rows_prepared += 1;
+                }
+            }
+            stats.shaped = shaped;
+            self.last_sync = stats;
+            return stats;
+        }
+        // A marked slot's old row may serve another slot showing its line.
+        let mut old: Vec<Option<PreparedRow<S>>> = std::mem::take(&mut self.rows)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let by_line: HashMap<LineId, usize> = old
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i >= count || marked(i))
+            .filter_map(|(i, p)| Some((p.as_ref()?.line?, i)))
+            .collect();
+        let mut rows = Vec::with_capacity(count);
+        for i in 0..count {
+            let (line, source) = row(i);
+            if !marked(i)
+                && let Some(mut kept) = old.get_mut(i).and_then(Option::take)
+            {
+                kept.line = line;
+                rows.push(kept);
                 continue;
             }
-            let prepared = prepare(row, cols, theme, palette, &mut shape);
-            stats.rows_prepared += 1;
-            if i < self.rows.len() {
-                self.rows[i] = prepared;
+            let here = old
+                .get(i)
+                .is_some_and(|p| p.as_ref().is_some_and(|p| p.source == *source));
+            let from = if here {
+                Some(i)
             } else {
-                self.rows.push(prepared);
-            }
+                line.and_then(|l| by_line.get(&l).copied()).filter(|&j| {
+                    old[j]
+                        .as_ref()
+                        .is_some_and(|p| p.line == line && p.source == *source)
+                })
+            };
+            let prepared = match from.and_then(|j| old[j].take()) {
+                Some(mut kept) => {
+                    kept.line = line;
+                    kept
+                }
+                None => {
+                    stats.rows_prepared += 1;
+                    prepare(line, source, cols, theme, palette, &mut shape)
+                }
+            };
+            rows.push(prepared);
         }
+        self.rows = rows;
         stats.shaped = shaped;
+        self.last_sync = stats;
         stats
     }
 }
 
 fn prepare<S>(
+    line: Option<LineId>,
     row: &Row,
     cols: usize,
     theme: &TerminalTheme,
@@ -192,6 +263,7 @@ fn prepare<S>(
     shape: &mut impl FnMut(ShapeKey) -> S,
 ) -> PreparedRow<S> {
     let mut out = PreparedRow {
+        line,
         source: row.clone(),
         backgrounds: Vec::new(),
         glyphs: Vec::new(),
@@ -356,8 +428,13 @@ mod tests {
 
     /// Syncs, recording the graphemes shaped.
     fn sync(grid: &mut Grid<u32>, screen: &Screen) -> (SyncStats, Vec<String>) {
+        sync_at(grid, screen, 0)
+    }
+
+    /// [`sync`] with the screen's first row line `top`.
+    fn sync_at(grid: &mut Grid<u32>, screen: &Screen, top: u64) -> (SyncStats, Vec<String>) {
         let mut shaped = Vec::new();
-        let stats = grid.sync(screen, &TerminalTheme::default(), |key| {
+        let stats = grid.sync(screen, top, &TerminalTheme::default(), |key| {
             shaped.push(key.text.to_string());
             0
         });
@@ -430,6 +507,50 @@ mod tests {
                 shaped: 0
             }
         );
+    }
+
+    #[test]
+    fn rows_scrolled_to_another_slot_keep_their_preparation() {
+        let mut screen = Screen::from_full(&frame(
+            1,
+            true,
+            vec![(0, row("abc")), (1, row("def")), (2, row("ghi"))],
+        ))
+        .unwrap();
+        let mut grid = Grid::default();
+        sync_at(&mut grid, &screen, 10);
+
+        // Output scrolls a line: every slot changes, one line is new.
+        screen
+            .apply(&frame(
+                2,
+                false,
+                vec![(0, row("def")), (1, row("ghi")), (2, row("jkl"))],
+            ))
+            .unwrap();
+        grid.mark_rows([0, 1, 2]);
+        let (stats, shaped) = sync_at(&mut grid, &screen, 11);
+        assert_eq!(
+            stats,
+            SyncStats {
+                rows_prepared: 1,
+                shaped: 3
+            }
+        );
+        assert_eq!(shaped, ["j", "k", "l"]);
+        let texts: Vec<usize> = grid.rows().iter().map(|r| r.glyphs.len()).collect();
+        assert_eq!(texts, [3, 3, 3]);
+
+        // A line whose cells changed as it moved is prepared again.
+        screen
+            .apply(&frame(
+                3,
+                false,
+                vec![(0, row("ghX")), (1, row("jkl")), (2, row("mno"))],
+            ))
+            .unwrap();
+        grid.mark_all();
+        assert_eq!(sync_at(&mut grid, &screen, 12).0.rows_prepared, 2);
     }
 
     #[test]

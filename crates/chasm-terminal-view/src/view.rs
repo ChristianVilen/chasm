@@ -1,13 +1,15 @@
 //! [`TerminalView`]: an entity holding a terminal's screen and painting it.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use chasm_client::terminal::{Damage, HistoryPage, Status, Updates, Viewer};
-use chasm_shim_protocol::{Frame, InputEvent, OutOfSync, Row, Screen};
+use chasm_shim_protocol::{DefaultColors, Frame, InputEvent, OutOfSync, Rgb, Row, Screen};
 use gpui::{
     Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, LineLayout,
-    ParentElement, Pixels, Render, SharedString, Styled, TextRun, Window, div,
+    ParentElement, Pixels, Render, ShapedGlyph, ShapedRun, SharedString, Styled, TextRun, Window,
+    WindowTextSystem, div, point, px,
 };
 
 use crate::element::{TerminalElement, font_metrics};
@@ -90,6 +92,16 @@ pub(crate) struct Shaped {
     pub foreign: bool,
 }
 
+/// Where a view is and what it shows: a change in any of it repaints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shown {
+    position: Position,
+    size: (u16, u16),
+    alt: bool,
+    /// Rows of the live screen are on view.
+    live: bool,
+}
+
 /// A terminal's screen, painted on a fixed cell grid.
 pub struct TerminalView {
     /// `None` until the first screen arrives: only the background paints.
@@ -100,6 +112,9 @@ pub struct TerminalView {
     pub(crate) grid: Grid<Shaped>,
     /// The font `grid`'s shapes were made with.
     shaped_with: Option<TerminalFont>,
+    /// Printable ASCII shaped at once for a style (bold, italic), or
+    /// `None` where the font doesn't draw it one glyph per character.
+    ascii: HashMap<(bool, bool), Option<Vec<Shaped>>>,
     geometry: Option<CellGeometry>,
     pub(crate) scroll: Scrollback,
     pub(crate) selection: Option<Selection>,
@@ -131,6 +146,7 @@ impl TerminalView {
             focus_handle: cx.focus_handle(),
             grid: Grid::default(),
             shaped_with: None,
+            ascii: HashMap::new(),
             geometry: None,
             scroll: Scrollback::default(),
             selection: None,
@@ -176,6 +192,13 @@ impl TerminalView {
     /// needs. The view's screen must come from this viewer alone; it
     /// keeps the history pages.
     pub fn take_updates(&mut self, viewer: &Viewer, cx: &mut Context<Self>) -> Updates {
+        let shown_before = self.shown();
+        // Showing only history, the screen's rows aren't painted, but
+        // its colours are.
+        let colors_before = shown_before
+            .is_some_and(|s| !s.live)
+            .then(|| self.colors())
+            .flatten();
         let mut updates = viewer.take_updates_into(&mut self.screen);
         match &updates.damage {
             Damage::None => {}
@@ -192,11 +215,35 @@ impl TerminalView {
         }
         let pages = std::mem::take(&mut updates.pages);
         self.sync_scroll(pages, updates.screen_changed, cx);
-        if updates.screen_changed {
+        // Scrolled back into history, output below the view changes
+        // nothing painted. A history page alone can move the view.
+        let shown = self.shown();
+        let recolored = colors_before.is_some_and(|c| Some(c) != self.colors());
+        if shown != shown_before
+            || recolored
+            || (updates.screen_changed && shown.is_some_and(|s| s.live))
+        {
             cx.notify();
         }
         self.request_history(viewer);
         updates
+    }
+
+    /// What the view shows of the screen, beyond the rows' cells.
+    fn shown(&self) -> Option<Shown> {
+        let screen = self.screen.as_ref()?;
+        Some(Shown {
+            position: self.scroll.position,
+            size: screen.size,
+            alt: screen.alt_screen,
+            live: self.scroll.shows_live(screen),
+        })
+    }
+
+    /// The colours the program set: its default colours and palette.
+    fn colors(&self) -> Option<(DefaultColors, BTreeMap<u8, Rgb>)> {
+        let screen = self.screen.as_ref()?;
+        Some((screen.default_colors, screen.palette.clone()))
     }
 
     /// Brings the scrollback, selection and pointer up to date with the
@@ -335,6 +382,7 @@ impl TerminalView {
         self.geometry = Some(geometry);
         if self.shaped_with.as_ref() != Some(&self.font) {
             self.grid.clear();
+            self.ascii.clear();
             self.shaped_with = Some(self.font.clone());
         }
         let Some(screen) = &self.screen else {
@@ -345,40 +393,30 @@ impl TerminalView {
             self.grid.mark_all();
         }
         self.prepared_live = live;
-        let rows: Vec<&Row> = (0..screen.rows.len())
-            .map(|r| {
-                self.scroll
-                    .line(screen, r)
-                    .and_then(|line| self.scroll.row(screen, line))
-                    .map_or(&BLANK, |(row, _)| row)
-            })
-            .collect();
+        let scroll = &self.scroll;
+        let row = |r: usize| {
+            let line = scroll.line(screen, r);
+            let row = line.and_then(|line| scroll.row(screen, line));
+            (line, row.map_or(&BLANK, |(row, _)| row))
+        };
         let cols = usize::from(screen.size.0);
         let text_system = window.text_system();
         let font = &self.font;
         let theme = self.effective_theme();
         let palette = &screen.palette;
-        self.grid.sync_rows(&rows, cols, palette, &theme, |key| {
-            let style = font.font(key.bold, key.italic);
-            let primary = text_system.resolve_font(&style);
-            let run = TextRun {
-                len: key.text.len(),
-                font: style,
-                color: Hsla::default(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let layout = text_system.layout_line(&key.text, font.size, &[run], None);
-            // Private-use icons (Nerd Fonts) may overhang even in the
-            // primary font.
-            let foreign = key.text.chars().any(is_private_use)
-                || layout
-                    .runs
-                    .iter()
-                    .any(|r| r.font_id != primary || r.glyphs.iter().any(|g| g.is_emoji));
-            Shaped { layout, foreign }
-        });
+        let ascii = &mut self.ascii;
+        self.grid
+            .sync_rows(screen.rows.len(), row, cols, palette, &theme, |key| {
+                if let Some(i) = ascii_index(&key.text) {
+                    let table = ascii
+                        .entry((key.bold, key.italic))
+                        .or_insert_with(|| shape_ascii(text_system, font, key.bold, key.italic));
+                    if let Some(table) = table {
+                        return table[i].clone();
+                    }
+                }
+                shape(text_system, font, &key.text, key.bold, key.italic)
+            });
         geometry
     }
 
@@ -402,6 +440,131 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .size_full()
             .child(TerminalElement::new(cx.entity(), focused))
+    }
+}
+
+/// The first and last printable ASCII characters: [`shape_ascii`]'s.
+const ASCII: std::ops::RangeInclusive<u8> = b'!'..=b'~';
+
+/// A grapheme's place in [`shape_ascii`]'s table.
+fn ascii_index(text: &str) -> Option<usize> {
+    match text.as_bytes() {
+        [b] if ASCII.contains(b) => Some(usize::from(b - ASCII.start())),
+        _ => None,
+    }
+}
+
+/// Shapes one grapheme.
+fn shape(
+    text_system: &WindowTextSystem,
+    font: &TerminalFont,
+    text: &str,
+    bold: bool,
+    italic: bool,
+) -> Shaped {
+    let style = font.font(bold, italic);
+    let primary = text_system.resolve_font(&style);
+    let layout = text_system.layout_line(text, font.size, &[text_run(text, style)], None);
+    // Private-use icons (Nerd Fonts) may overhang even in the primary
+    // font.
+    let foreign = text.chars().any(is_private_use)
+        || layout
+            .runs
+            .iter()
+            .any(|r| r.font_id != primary || r.glyphs.iter().any(|g| g.is_emoji));
+    Shaped { layout, foreign }
+}
+
+/// Shapes every printable ASCII character of a style in one line, as
+/// [`shape`] would one by one: laying out a line costs about as much for
+/// one character as for all of them. Spaces part the characters, so no
+/// pair kerns or forms a ligature. `None` unless the primary font draws
+/// each with one glyph, left to right, all as wide: a monospaced font.
+fn shape_ascii(
+    text_system: &WindowTextSystem,
+    font: &TerminalFont,
+    bold: bool,
+    italic: bool,
+) -> Option<Vec<Shaped>> {
+    let mut text = String::new();
+    for c in ASCII.map(char::from) {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push(c);
+    }
+    let style = font.font(bold, italic);
+    let primary = text_system.resolve_font(&style);
+    let line = text_system.layout_line(&text, font.size, &[text_run(&text, style)], None);
+    // By byte: each character's glyph, and where the space after it
+    // starts.
+    let mut glyphs: Vec<Option<ShapedGlyph>> = vec![None; ASCII.len()];
+    let mut ends: Vec<Option<Pixels>> = vec![None; ASCII.len()];
+    for run in &line.runs {
+        if run.font_id != primary {
+            return None;
+        }
+        for glyph in &run.glyphs {
+            if glyph.is_emoji {
+                return None;
+            }
+            let i = glyph.index / 2;
+            if glyph.index % 2 == 1 {
+                *ends.get_mut(i)? = Some(glyph.position.x);
+                continue;
+            }
+            let slot = glyphs.get_mut(i)?;
+            if slot.is_some() {
+                return None;
+            }
+            *slot = Some(glyph.clone());
+        }
+    }
+    let mut shaped = Vec::with_capacity(glyphs.len());
+    let mut advance = None;
+    for (i, glyph) in glyphs.into_iter().enumerate() {
+        let glyph = glyph?;
+        let end = if i + 1 == ASCII.len() {
+            line.width
+        } else {
+            ends[i]?
+        };
+        let width = end - glyph.position.x;
+        let first = *advance.get_or_insert(width);
+        if width <= px(0.) || (width - first).abs() > px(0.01) {
+            return None;
+        }
+        let layout = LineLayout {
+            font_size: line.font_size,
+            width,
+            ascent: line.ascent,
+            descent: line.descent,
+            runs: vec![ShapedRun {
+                font_id: primary,
+                glyphs: vec![ShapedGlyph {
+                    position: point(px(0.), glyph.position.y),
+                    index: 0,
+                    ..glyph
+                }],
+            }],
+            len: 1,
+        };
+        shaped.push(Shaped {
+            layout: Arc::new(layout),
+            foreign: false,
+        });
+    }
+    Some(shaped)
+}
+
+fn text_run(text: &str, font: Font) -> TextRun {
+    TextRun {
+        len: text.len(),
+        font,
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
     }
 }
 

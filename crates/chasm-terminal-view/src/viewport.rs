@@ -321,6 +321,17 @@ impl Scrollback {
         self.position != before
     }
 
+    /// Whether the view shows rows of the live screen, which change with
+    /// output; scrolled back above them, it shows only history.
+    pub fn shows_live(&self, screen: &Screen) -> bool {
+        match self.position {
+            Position::Live => true,
+            Position::At(top) => {
+                !screen.alt_screen && top + screen.rows.len() as u64 > live_top(screen)
+            }
+        }
+    }
+
     /// Back to the live screen. Returns whether the view moved.
     pub fn follow_live(&mut self) -> bool {
         std::mem::replace(&mut self.position, Position::Live) != Position::Live
@@ -518,6 +529,7 @@ mod tests {
         sb.request(&s, None, |_, _| panic!("asked again"));
         sb.sync(&s, vec![page(20, 10, 1)], false, None);
         assert_eq!(text(&sb, &s), ["h28", "h29", "v0"]);
+        assert!(sb.shows_live(&s));
 
         // Five more lines scroll into history: the view stays on line 28,
         // and the row that left the viewport comes from the shim.
@@ -525,6 +537,8 @@ mod tests {
         sb.sync(&s, Vec::new(), true, None);
         assert_eq!(sb.position, Position::At(28));
         assert_eq!(text(&sb, &s), ["h28", "h29", "-"]);
+        // Above the live screen now, output changes nothing on view.
+        assert!(!sb.shows_live(&s));
 
         // Scrolling down to the live top follows live again.
         assert!(sb.scroll(&s, -10));

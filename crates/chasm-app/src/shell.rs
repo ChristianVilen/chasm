@@ -30,8 +30,8 @@ use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
     KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    Pixels, Point, Render, SharedString, Subscription, Task, WeakEntity, Window, actions, div,
-    prelude::*, px,
+    Pixels, Point, Render, SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window,
+    actions, div, prelude::*, px,
 };
 
 use crate::actions::Actions;
@@ -1735,7 +1735,13 @@ impl Shell {
                 .px(px(12.))
                 .pt(px(8.))
                 .pb(px(10.))
-                .child(mounted.pane.clone()),
+                // A cached view: output in another pane doesn't repaint this one.
+                .child(
+                    mounted
+                        .pane
+                        .clone()
+                        .cached(StyleRefinement::default().size_full()),
+                ),
             None => div()
                 .flex_1()
                 .flex()
@@ -2211,9 +2217,15 @@ impl Render for Shell {
                 }
             }))
             // Nothing under the shell stops modifier changes.
-            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
                 if (this.prefix.held.as_ref()).is_some_and(|h| h.ended_by(event.modifiers)) {
                     this.prefix.held = None;
+                }
+                // Only the focused pane hears them itself.
+                for mounted in this.terminals.values() {
+                    mounted
+                        .pane
+                        .update(cx, |pane, cx| pane.modifiers_changed(cx));
                 }
             }))
             .on_action(|_: &Quit, window, cx| {

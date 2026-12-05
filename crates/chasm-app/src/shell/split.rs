@@ -18,7 +18,7 @@ use chasm_protocol::{
 use gpui::{
     AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, EmptyView,
     Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
-    SpringAnimation, Stateful, Window, div, prelude::*, px, relative,
+    SpringAnimation, Stateful, StyleRefinement, Window, div, prelude::*, px, relative,
 };
 
 use super::{Shell, placeholder, read_only};
@@ -859,7 +859,13 @@ impl Shell {
                         .px(px(12.))
                         .pt(px(8.))
                         .pb(px(10.))
-                        .child(mounted.pane.clone())
+                        // A cached view: output in another pane doesn't repaint this one.
+                        .child(
+                            mounted
+                                .pane
+                                .clone()
+                                .cached(StyleRefinement::default().size_full()),
+                        )
                         // Other panes' screens recede while there are some.
                         .with_spring(
                             SharedString::from(format!("screen-{id}")),

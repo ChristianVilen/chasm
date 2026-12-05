@@ -238,7 +238,7 @@ pub fn paint(
 
 impl TerminalView {
     /// The program's modes, when it gets mouse reports.
-    fn reporting(&self) -> Option<Modes> {
+    pub(crate) fn reporting(&self) -> Option<Modes> {
         let modes = self.screen()?.modes?;
         (self.takes_input && self.is_live() && modes.intersects(Modes::MOUSE_ANY)).then_some(modes)
     }

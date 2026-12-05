@@ -35,6 +35,7 @@ use crate::ime::{Preedit, ime_layer};
 use crate::keyboard::{KEY_CONTEXT, KeyDown, Keyboard, Paste, fit};
 use crate::pointer;
 use crate::theme::TerminalTheme;
+use crate::trace;
 use crate::view::{TerminalView, ViewRequest};
 
 /// How long a refusal or unsent input stays on screen.
@@ -261,7 +262,11 @@ impl TerminalPane {
         let updates = self
             .view
             .update(cx, |view, cx| view.take_updates(viewer, cx));
-        if updates.status != self.status || updates.screen_changed {
+        if trace::enabled() {
+            self.trace("pump", cx);
+        }
+        // The view notifies for the screen; the pane repaints with it.
+        if updates.status != self.status {
             self.status = updates.status;
             cx.notify();
         }
@@ -308,6 +313,16 @@ impl TerminalPane {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// Repaints the pointer's shape for new modifiers: over a program
+    /// taking mouse reports, Shift and Option keep the mouse local. GPUI
+    /// sends modifier changes only to the focused element and its
+    /// ancestors, so the host passes them on to every pane.
+    pub fn modifiers_changed(&mut self, cx: &mut Context<Self>) {
+        if self.view.read(cx).reporting().is_some() {
+            cx.notify();
+        }
     }
 
     /// Whether Option chords reach the program as Alt (Meta) instead of
@@ -363,7 +378,16 @@ impl TerminalPane {
         !matches!(self.status, Status::Exited { .. } | Status::Failed(_))
     }
 
+    /// Prints a trace line with the screen's revision.
+    fn trace(&self, event: &str, cx: &App) {
+        let rev = self.view.read(cx).screen().map_or(0, |s| s.rev);
+        trace::line(event, self.view.entity_id(), format_args!("rev={rev}"));
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if trace::enabled() {
+            self.trace("key", cx);
+        }
         match self.status {
             Status::Failed(_) => {
                 if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
