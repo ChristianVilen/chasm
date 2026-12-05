@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Benchmarks chasm on a scaled demo fixture; see `scripts/bench --help`.
+set -euo pipefail
+exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/bench.py" "$@"

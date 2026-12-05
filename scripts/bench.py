@@ -1,0 +1,1269 @@
+"""Benchmarks chasm on a scaled demo fixture; `scripts/bench --help` for use.
+
+Runs chasmd and chasm-app, built with the `perf` profile, on a disposable
+`bench-*` channel against a fixture generated from a seed, and records frame
+times, CPU, memory, startup, cache rebuild and reconnect times as JSON.
+
+The fixture: 8 git projects with 60 worktrees; 144 sessions whose fake
+claude printed a seeded transcript and exited (4 of them over 5000 timeline
+items each) and 6 live ones that answer prompts; 20 terminals, 4 of them
+flood generators that print at a fixed rate when told to and 16 sleepers.
+
+Frame times come from GPUI's own measurement (`ZED_MEASUREMENTS=1` prints
+`frame duration: <d>` for each frame drawn), cut into scenarios by
+`mark` lines the app prints through its dev control socket, which also
+drives it: `scroll` and `type` send input without forcing frames, so the
+window draws only what the input changes. The window floats above other
+apps' windows while it runs, inactive (GPUI then draws at most every
+33 ms), and goes back behind them at the end.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import random
+import re
+import shutil
+import signal
+import socket
+import sqlite3
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FORMAT = 1
+# Window content size for every visual scenario, in points.
+SIZE = (1280, 800)
+# Points in the window's content at SIZE: the middle of the sidebar, and
+# of the pane right of it, whose composer is over COMPOSER_Y.
+SIDEBAR_X = 160
+PANE_X = 808
+COMPOSER_Y = 750
+ENDED_SESSIONS = 144
+LIVE_SESSIONS = 6
+BIG_SESSIONS = 4
+BIG_TURNS = 680
+PROJECTS = 8
+WORKTREES = 60
+TERMINALS = 20
+FLOODS = 4
+PROJECT_NAMES = [
+    "atlas", "borealis", "cinder", "dynamo", "ember", "fjord", "garnet",
+    "halcyon", "ion", "juniper",
+]
+WORDS = (
+    "parser cache index layout sidebar worker queue retry socket buffer "
+    "config schema token stream render frame timer session channel daemon "
+    "shim terminal pane window agent prompt draft reply branch commit merge "
+    "test fixture budget metric profile trace span event handler adapter"
+).split()
+FRAME = re.compile(r"^frame duration: ([0-9.]+)(ns|µs|us|ms|s)$")
+UNITS = {"ns": 1e-6, "µs": 1e-3, "us": 1e-3, "ms": 1.0, "s": 1e3}
+
+
+def die(msg: str) -> None:
+    print(f"bench: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def log(msg: str) -> None:
+    print(f"bench: {msg}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# Binaries and channel
+
+
+class Env:
+    """The binaries, the fixture directory and the channel it runs on."""
+
+    def __init__(self, state: Path, profile: str):
+        self.state = state
+        self.bin = ROOT / "target" / profile
+        self.fake = state / "fake"
+        sum_ = zlib.crc32(str(state).encode())
+        self.channel = f"bench-{sum_:08x}"
+        self.env = dict(os.environ)
+        for key in ("CHASM_CHANNEL", "CHASM_DEV_CONTROL", "ZED_MEASUREMENTS"):
+            self.env.pop(key, None)
+        self.env.update(
+            CHASM_CHANNEL=self.channel,
+            CHASM_CLAUDE_BIN=str(state / "claude"),
+            CLAUDE_CONFIG_DIR=str(self.fake),
+        )
+        self._paths: dict[str, str] | None = None
+
+    def chasm(self, *args: str, check: bool = True, timeout: float = 120) -> str:
+        p = subprocess.run(
+            [str(self.bin / "chasm"), *args],
+            env=self.env, capture_output=True, text=True, timeout=timeout,
+        )
+        if check and p.returncode != 0:
+            die(f"chasm {' '.join(args)} failed: {p.stderr.strip()}")
+        return p.stdout
+
+    def paths(self) -> dict[str, str]:
+        if self._paths is None:
+            out = self.chasm("ctl", "channel")
+            self._paths = dict(line.split("=", 1) for line in out.splitlines())
+            if self._paths.get("channel") != self.channel:
+                die(f"resolved channel {self._paths.get('channel')}, not {self.channel}")
+        return self._paths
+
+    @property
+    def data_dir(self) -> Path:
+        return Path(self.paths()["data_dir"])
+
+    @property
+    def runtime_dir(self) -> Path:
+        return Path(self.paths()["runtime_dir"])
+
+    def chasmd_pid(self) -> int | None:
+        p = subprocess.run(
+            [str(self.bin / "chasm"), "ctl", "status"],
+            env=self.env, capture_output=True, text=True, timeout=30,
+        )
+        if p.returncode != 0:
+            return None
+        try:
+            return int(json.loads(p.stdout)["pid"])
+        except (ValueError, KeyError):
+            m = re.search(r"pid[=: ]+(\d+)", p.stdout)
+            return int(m.group(1)) if m else None
+
+    def shim_pids(self) -> list[int]:
+        """The live shims of this channel: their run directories are in its
+        data directory, so this matches no other channel's."""
+        runs = f" {self.data_dir}/sessions/"
+        out = subprocess.run(
+            ["ps", "-axo", "pid=,command="], capture_output=True, text=True
+        ).stdout
+        return [
+            int(line.split()[0])
+            for line in out.splitlines()
+            if "/chasm-shim " in line and runs in line
+        ]
+
+
+def build(profile: str) -> None:
+    # Two builds, as scripts/demo-app does: one with chasm-app would unify
+    # the GPUI graph's dependency features into chasmd's.
+    cargo = ["cargo", "build", "-j", "2", "--profile", profile]
+    subprocess.run(
+        [*cargo, "-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc"],
+        cwd=ROOT, check=True,
+    )
+    app = [*cargo, "-p", "chasm-app"]
+    if profile != "dev":
+        app += ["--features", "dev-control"]
+    subprocess.run(app, cwd=ROOT, check=True)
+
+
+# ---------------------------------------------------------------------------
+# Fixture
+
+
+class Script:
+    """A fake-claude script for one session, as scripts/demo-app writes
+    them: stream-json lines claude would print."""
+
+    def __init__(self, sid: str, cwd: str, rng: random.Random):
+        self.sid, self.cwd, self.rng = sid, cwd, rng
+        self.lines: list[str] = []
+        self.n = 0
+
+    def emit(self, obj: dict) -> None:
+        self.lines.append(json.dumps(obj, separators=(",", ":"), ensure_ascii=False))
+
+    def words(self, lo: int, hi: int) -> str:
+        return " ".join(self.rng.choice(WORDS) for _ in range(self.rng.randint(lo, hi)))
+
+    def assistant(self, block: dict, parent: str | None = None) -> None:
+        self.n += 1
+        self.emit({
+            "type": "assistant",
+            "message": {
+                "model": "claude-haiku-5-5", "id": f"msg_{self.n}", "type": "message",
+                "role": "assistant", "content": [block],
+            },
+            "parent_tool_use_id": parent, "session_id": self.sid, "uuid": f"msg_{self.n}-u",
+        })
+
+    def tool(self, name: str, inp: dict, out: str, error: bool = False) -> None:
+        self.n += 1
+        tid = f"toolu_{self.n}"
+        self.assistant({"type": "tool_use", "id": tid, "name": name, "input": inp})
+        self.emit({
+            "type": "user",
+            "message": {"role": "user", "content": [
+                {"tool_use_id": tid, "type": "tool_result", "content": out, "is_error": error}
+            ]},
+            "parent_tool_use_id": None, "session_id": self.sid, "uuid": f"r{self.n}",
+        })
+
+    def turn(self, i: int) -> None:
+        rng = self.rng
+        module = f"{rng.choice(WORDS)}_{i}"
+        prompt = f"Step {i}: {self.words(4, 14)} in {module}"
+        self.n += 1
+        self.emit({
+            "type": "system", "subtype": "init", "cwd": self.cwd, "session_id": self.sid,
+            "tools": ["Bash", "Read", "Edit"], "model": "claude-haiku-5-5",
+            "permissionMode": "default", "uuid": f"init-{self.n}",
+        })
+        self.emit({
+            "type": "user", "message": {"role": "user", "content": prompt},
+            "session_id": self.sid, "parent_tool_use_id": None,
+            "uuid": f"0000{self.n:04d}-0000-4000-8000-{self.n:012d}", "isReplay": True,
+        })
+        if rng.random() < 0.7:
+            self.assistant({"type": "thinking", "thinking": self.words(20, 80)})
+        self.assistant({"type": "text", "text": f"Looking at **{module}**: {self.words(10, 40)}."})
+        body = "\n".join(
+            f"    let {rng.choice(WORDS)} = {rng.choice(WORDS)}({rng.randint(0, 99)});"
+            for _ in range(rng.randint(3, 30))
+        )
+        self.tool("Read", {"file_path": f"src/{module}.rs"}, f"pub fn run() {{\n{body}\n}}")
+        for _ in range(rng.randint(0, 3)):
+            self.tool(
+                "Grep", {"pattern": f"{module}::{rng.choice(WORDS)}"},
+                "\n".join(f"src/{rng.choice(WORDS)}.rs:{rng.randint(1, 900)}: {module}::run();"
+                          for _ in range(rng.randint(1, 12))),
+            )
+        fail = rng.random() < 0.2
+        tests = "\n".join(
+            f"test {rng.choice(WORDS)}::{rng.choice(WORDS)} ... {'FAILED' if fail and k == 0 else 'ok'}"
+            for k in range(rng.randint(3, 40))
+        )
+        self.tool("Bash", {"command": "cargo test"}, f"running tests\n{tests}\n\ntest result", fail)
+        self.tool(
+            "Edit",
+            {"file_path": f"src/{module}.rs", "old_string": "    todo!()",
+             "new_string": f"    {rng.choice(WORDS)}();"},
+            "The file was updated.",
+        )
+        code = "\n".join(f"    {rng.choice(WORDS)}({rng.randint(0, 9)});" for _ in range(rng.randint(2, 18)))
+        bullets = "\n".join(f"- {self.words(4, 16)}" for _ in range(rng.randint(1, 5)))
+        self.assistant({"type": "text", "text": (
+            f"## {module}\n\n{self.words(20, 70)}\n\n{bullets}\n\n```rust\npub fn run() {{\n{code}\n}}\n```\n\n"
+            f"{self.words(5, 25)}"
+        )})
+        self.emit({
+            "type": "result", "subtype": "success", "is_error": False, "result": "",
+            "terminal_reason": "completed", "stop_reason": "end_turn", "num_turns": 1,
+            "session_id": self.sid,
+        })
+
+    def text(self) -> str:
+        return "\n".join(self.lines + ["### exit 0"]) + "\n"
+
+
+FLOOD = r'''
+import os, sys, time
+ctl, name = sys.argv[1], sys.argv[2]
+go, done = os.path.join(ctl, name + ".go"), os.path.join(ctl, name + ".done")
+colours = ["\x1b[32m", "\x1b[33m", "\x1b[36m", "\x1b[35m"]
+n = 0
+print(f"{name}: waiting", flush=True)
+while True:
+    if not os.path.exists(go):
+        time.sleep(0.05)
+        continue
+    rate, seconds = (float(x) for x in open(go).read().split())
+    os.remove(go)
+    out = sys.stdout
+    start = time.monotonic()
+    sent = 0
+    while (now := time.monotonic() - start) < seconds:
+        due = int(now * rate)
+        while sent < due:
+            n += 1
+            out.write(f"{colours[n % 4]}   Compiling\x1b[0m crate-{n % 997:03d} v0.{n % 31}.{n % 7} "
+                      f"(/src/{name}/crates/crate-{n % 997:03d}) line {n:08d} [{'#' * (n % 23)}]\n")
+            sent += 1
+        out.flush()
+        time.sleep(0.005)
+    print(f"{name}: sent {sent} lines", flush=True)
+    with open(done + ".tmp", "w") as f:
+        f.write(str(sent))
+    os.replace(done + ".tmp", done)
+'''
+
+
+def sid_for(rng: random.Random) -> str:
+    h = "%032x" % rng.getrandbits(128)
+    return f"{h[:8]}-{h[8:12]}-4{h[13:16]}-8{h[17:20]}-{h[20:32]}"
+
+
+def git(*args: str) -> None:
+    subprocess.run(["git", *args], check=True, capture_output=True)
+
+
+def make_fixture(env: Env, seed: int) -> dict:
+    """Sets up the fixture in the empty directory env.state and starts chasmd
+    and its agents and terminals; writes manifest.json last."""
+    rng = random.Random(seed)
+    state = env.state
+    env.fake.mkdir(parents=True)
+    if env.chasmd_pid() is not None:
+        die(f"channel {env.channel} is in use")
+    t0 = time.monotonic()
+
+    # Projects and worktrees; the seed spreads the worktrees.
+    names = PROJECT_NAMES[:PROJECTS]
+    linked = [0] * PROJECTS
+    for _ in range(WORKTREES - PROJECTS):
+        linked[rng.choices(range(PROJECTS), weights=[8, 6, 5, 4, 3, 2, 2, 1])[0]] += 1
+    worktrees: list[dict] = []
+    for p, name in enumerate(names):
+        repo = state / name
+        git("init", "-q", "-b", "main", str(repo))
+        (repo / "README.md").write_text(f"# {name}\n")
+        git("-C", str(repo), "add", "README.md")
+        git("-C", str(repo), "-c", "user.name=bench", "-c", "user.email=bench@example.invalid",
+            "commit", "-q", "-m", "initial commit")
+        worktrees.append({"project": name, "path": str(repo), "branch": "main"})
+        for k in range(linked[p]):
+            branch = f"{rng.choice(['feat', 'fix', 'chore'])}/{rng.choice(WORDS)}-{k}"
+            path = state / f"{name}-{k}"
+            git("-C", str(repo), "worktree", "add", "-q", "-b", branch, str(path))
+            worktrees.append({"project": name, "path": str(path), "branch": branch})
+
+    # Ended sessions: the first BIG_SESSIONS are long, the rest short.
+    ended_specs = []
+    for i in range(ENDED_SESSIONS):
+        wt = worktrees[rng.randrange(len(worktrees))]["path"] if i >= BIG_SESSIONS else None
+        turns = BIG_TURNS if i < BIG_SESSIONS else rng.choice([1, 2, 3, 5, 8, 13, 21, 34])
+        ended_specs.append((wt, turns))
+    # The long ones go to their own worktrees, one per project, so a
+    # scenario can show each alone.
+    for i in range(BIG_SESSIONS):
+        wt = next(w for w in worktrees if w["project"] == names[i] and w["branch"] != "main")
+        ended_specs[i] = (wt["path"], BIG_TURNS)
+    for n, (wt, turns) in enumerate(ended_specs):
+        script = Script(sid_for(rng), wt, rng)
+        for t in range(turns):
+            script.turn(t + 1)
+        (env.fake / f"script-{n}").write_text(script.text())
+    # Every later process answers prompts.
+    (env.fake / "script-default").write_text("### respond\n")
+    (state / "claude").write_text(
+        f"#!/usr/bin/env bash\nFAKE_CLAUDE_DIR={env.fake} exec {env.bin / 'fake-claude'} \"$@\"\n"
+    )
+    (state / "claude").chmod(0o755)
+    (state / "flood.py").write_text(FLOOD)
+    (state / "flood").mkdir()
+
+    env.chasm("ctl", "start")
+    for name in names:
+        env.chasm("ctl", "project", "add", str(state / name))
+    t_git = time.monotonic()
+
+    def start_agent(cwd: str, n: int) -> str:
+        out = env.chasm("ctl", "session", "new", "--cwd", cwd)
+        m = re.search(r"^session=(\S+)", out, re.M)
+        if not m:
+            die(f"no session started in {cwd}")
+        record = env.fake / f"record-{n}"
+        for _ in range(400):
+            if record.exists():
+                return m.group(1)
+            time.sleep(0.025)
+        die(f"the agent in {cwd} did not start")
+        return ""
+
+    ended = []
+    for n, (wt, turns) in enumerate(ended_specs):
+        ended.append({"session": start_agent(wt, n), "worktree": wt, "turns": turns})
+    # Wait for each to exit, so none is mid-output when the bench starts.
+    deadline = time.monotonic() + 300
+    for n in range(len(ended_specs)):
+        pid = json.loads((env.fake / f"record-{n}").read_text())["pid"]
+        while pid_alive(pid, "fake-claude"):
+            if time.monotonic() > deadline:
+                die(f"fake claude {n} (pid {pid}) did not exit")
+            time.sleep(0.05)
+    t_ended = time.monotonic()
+
+    live_wts = [w["path"] for w in worktrees if w["branch"] != "main"][-LIVE_SESSIONS:]
+    live = []
+    for k, wt in enumerate(live_wts):
+        live.append({"session": start_agent(wt, ENDED_SESSIONS + k), "worktree": wt})
+
+    terminals = []
+    term_wts = [w["path"] for w in worktrees]
+    rng.shuffle(term_wts)
+    python = sys.executable
+    for k in range(TERMINALS):
+        flood = k < FLOODS
+        if flood:
+            name = f"flood-{k}"
+            cmd = f"exec {python} -I {state / 'flood.py'} {state / 'flood'} {name}"
+        else:
+            name = f"idle-{k}"
+            cmd = "while :; do sleep 3600; done"
+        wt = term_wts[k]
+        out = env.chasm("terminal", "create", "--command", cmd, "--name", name,
+                       "--worktree", wt, "--json")
+        info = json.loads(out)
+        info.update(name=name, flood=flood, worktree=wt)
+        terminals.append(info)
+    t_end = time.monotonic()
+
+    manifest = {
+        "format": FORMAT, "seed": seed, "channel": env.channel,
+        "projects": names, "worktrees": worktrees, "ended": ended, "live": live,
+        "terminals": terminals,
+        "setup_s": {
+            "git": round(t_git - t0, 2), "ended_sessions": round(t_ended - t_git, 2),
+            "live_and_terminals": round(t_end - t_ended, 2), "total": round(t_end - t0, 2),
+        },
+        "content_sha256": hashlib.sha256(
+            b"".join((env.fake / f"script-{n}").read_bytes() for n in range(ENDED_SESSIONS))
+        ).hexdigest(),
+    }
+    (state / "manifest.json.tmp").write_text(json.dumps(manifest, indent=1))
+    (state / "manifest.json.tmp").rename(state / "manifest.json")
+    return manifest
+
+
+def pid_alive(pid: int, name: str) -> bool:
+    out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
+                         capture_output=True, text=True).stdout
+    return name in out
+
+
+def teardown(env: Env, app: "App | None" = None) -> None:
+    """Stops the fixture's app, agents, chasmd and shims, and deletes the
+    channel's directories and the fixture. Keeps them if chasmd won't stop."""
+    if app:
+        app.quit()
+    if not (env.state / "fake").exists():
+        shutil.rmtree(env.state, ignore_errors=True)
+        return
+    for record in env.fake.glob("record-*"):
+        try:
+            pid = json.loads(record.read_text())["pid"]
+        except (ValueError, KeyError, OSError):
+            continue
+        if pid_alive(pid, str(env.bin / "fake-claude")):
+            os.kill(pid, signal.SIGTERM)
+    time.sleep(0.5)
+    try:
+        data_dir, runtime_dir = env.data_dir, env.runtime_dir
+        shims = env.shim_pids()
+    except SystemExit:
+        return
+    p = subprocess.run([str(env.bin / "chasm"), "ctl", "stop"], env=env.env,
+                       capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        log(f"chasmd did not stop; keeping {env.state}")
+        return
+    for pid in shims:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    time.sleep(0.3)
+    shutil.rmtree(data_dir, ignore_errors=True)
+    shutil.rmtree(runtime_dir, ignore_errors=True)
+    shutil.rmtree(env.state, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# The app
+
+
+class App:
+    """chasm-app with frame measurement and dev control, its stderr read
+    into timestamped lines."""
+
+    def __init__(self, env: Env, log_path: Path):
+        self.env = env
+        e = dict(env.env, CHASM_DEV_CONTROL="1", ZED_MEASUREMENTS="1")
+        self.log = log_path.open("a")
+        self.lines: list[tuple[float, str]] = []
+        self.cond = threading.Condition()
+        self.t_spawn = time.monotonic()
+        self.proc = subprocess.Popen(
+            [str(env.bin / "chasm-app")], env=e, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1,
+        )
+        self.pid = self.proc.pid
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        assert self.proc.stderr
+        for line in self.proc.stderr:
+            now = time.monotonic()
+            line = line.rstrip("\n")
+            with self.cond:
+                self.lines.append((now, line))
+                self.cond.notify_all()
+            if not FRAME.match(line):
+                self.log.write(f"{now - self.t_spawn:10.3f} {line}\n")
+                self.log.flush()
+
+    def wait_line(self, pattern: str, after: int = 0, timeout: float = 60) -> tuple[int, float]:
+        """The index and time of the first line from `after` on matching."""
+        rx = re.compile(pattern)
+        deadline = time.monotonic() + timeout
+        with self.cond:
+            while True:
+                for i in range(after, len(self.lines)):
+                    if rx.search(self.lines[i][1]):
+                        return i, self.lines[i][0]
+                after = len(self.lines)
+                left = deadline - time.monotonic()
+                if left <= 0 or self.proc.poll() is not None:
+                    die(f"chasm-app printed no line matching {pattern!r}")
+                self.cond.wait(left)
+
+    def control(self, line: str, timeout: float = 120) -> str:
+        path = self.env.runtime_dir / "dev-control.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(str(path))
+            s.sendall((line + "\n").encode())
+            answer = b""
+            while not answer.endswith(b"\n"):
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                answer += chunk
+        text = answer.decode().strip()
+        if not text.startswith("ok"):
+            die(f"dev control {line!r}: {text or 'no answer'}")
+        return text[2:].strip()
+
+    def frames(self, label: str) -> list[float]:
+        """Frame durations in ms between `mark <label>-start` and `-end`."""
+        with self.cond:
+            lines = list(self.lines)
+        start = end = None
+        for i, (_, line) in enumerate(lines):
+            if line == f"chasm-app: mark {label}-start":
+                start = i
+            elif line == f"chasm-app: mark {label}-end" and start is not None:
+                end = i
+        if start is None or end is None:
+            die(f"no marks for {label}")
+        out = []
+        for _, line in lines[start:end]:
+            m = FRAME.match(line)
+            if m:
+                out.append(float(m.group(1)) * UNITS[m.group(2)])
+        return out
+
+    def quit(self) -> None:
+        if self.proc.poll() is None:
+            try:
+                self.control("back", timeout=5)
+            except (OSError, SystemExit):
+                pass
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+
+
+# ---------------------------------------------------------------------------
+# Measurements
+
+
+def pct(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    s = sorted(values)
+    k = (len(s) - 1) * q
+    lo = int(k)
+    hi = min(lo + 1, len(s) - 1)
+    return round(s[lo] + (s[hi] - s[lo]) * (k - lo), 3)
+
+
+def frame_stats(frames: list[float], seconds: float) -> dict:
+    return {
+        "count": len(frames), "per_s": round(len(frames) / seconds, 2),
+        "p50_ms": pct(frames, 0.5), "p95_ms": pct(frames, 0.95),
+        "max_ms": round(max(frames), 3) if frames else None,
+        "seconds": round(seconds, 2),
+    }
+
+
+def proc_stats(pids: list[int]) -> dict[int, tuple[float, int]]:
+    """CPU seconds (user + system) and RSS in KiB of each live pid."""
+    if not pids:
+        return {}
+    out = subprocess.run(
+        ["ps", "-o", "pid=,time=,rss=", "-p", ",".join(map(str, pids))],
+        capture_output=True, text=True,
+    ).stdout
+    stats = {}
+    for line in out.splitlines():
+        pid, cpu, rss = line.split()
+        parts = [float(x) for x in cpu.replace("-", ":").split(":")]
+        secs = 0.0
+        for part in parts:
+            secs = secs * 60 + part
+        stats[int(pid)] = (secs, int(rss))
+    return stats
+
+
+class Usage:
+    """CPU and RSS of the app, chasmd and the shims over an interval."""
+
+    def __init__(self, env: Env, app: App):
+        self.groups = {"app": [app.pid], "chasmd": [env.chasmd_pid() or 0], "shims": env.shim_pids()}
+        self.t0 = time.monotonic()
+        self.s0 = proc_stats([p for ps in self.groups.values() for p in ps])
+
+    def end(self) -> dict:
+        wall = time.monotonic() - self.t0
+        s1 = proc_stats([p for ps in self.groups.values() for p in ps])
+        out = {}
+        for group, pids in self.groups.items():
+            kept = [p for p in pids if p in self.s0 and p in s1]
+            cpu = sum(s1[p][0] - self.s0[p][0] for p in kept)
+            rss = [s1[p][1] for p in kept]
+            out[group] = {
+                "cpu_pct": round(100 * cpu / wall, 2),
+                "rss_mib": round(sum(rss) / 1024, 1),
+                "count": len(kept),
+            }
+            if group == "shims" and rss:
+                out[group]["rss_max_mib"] = round(max(rss) / 1024, 1)
+                out[group]["cpu_max_pct"] = round(
+                    100 * max(s1[p][0] - self.s0[p][0] for p in kept) / wall, 2)
+        out["seconds"] = round(wall, 2)
+        return out
+
+
+class Sampler:
+    """`sample` of some processes over a scenario, for its profile."""
+
+    def __init__(self, out: Path | None, label: str, pids: dict[str, int], seconds: float):
+        self.procs = []
+        if out is None:
+            return
+        for name, pid in pids.items():
+            path = out / f"sample-{label}-{name}.txt"
+            self.procs.append(subprocess.Popen(
+                ["sample", str(pid), str(max(1, round(seconds))), "1", "-mayDie", "-file", str(path)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ))
+
+    def wait(self) -> None:
+        for p in self.procs:
+            p.wait()
+
+
+# ---------------------------------------------------------------------------
+# Scenarios
+
+
+class Bench:
+    def __init__(self, env: Env, manifest: dict, out: Path, sample: bool, quick: bool):
+        self.env, self.m, self.out = env, manifest, out
+        self.sample_dir = out if sample else None
+        self.quick = quick
+        self.app: App | None = None
+        self.results: dict = {"scenarios": {}, "lifecycle": {}}
+
+    # The window and selection
+
+    def show(self, binding: dict) -> None:
+        """Selects the tab showing `binding` ({"Agent": {"session": ..}} or
+        {"Terminal": {"terminal": ..}}) and its worktree."""
+        layout = json.loads(self.env.chasm("ctl", "layout", "show"))
+
+        def holds(node: dict) -> bool:
+            if "Leaf" in node:
+                return node["Leaf"]["binding"] == binding
+            return any(holds(v) for v in node.values() if isinstance(v, dict)) or any(
+                holds(c) for v in node.values() if isinstance(v, list) for c in v
+                if isinstance(c, dict))
+
+        for row in layout["rows"]:
+            wl = row.get("WorktreeLayout")
+            for window in (wl or {}).get("windows", []):
+                if holds(window["root"]):
+                    path = wl["worktree"]["path"]
+                    # The worktree's active tab, then the worktree.
+                    self.env.chasm("ctl", "layout", "select", path, "--window", window["id"])
+                    self.env.chasm("ctl", "layout", "select", path)
+                    return
+        die(f"no tab shows {binding}")
+
+    def show_session(self, session: str) -> None:
+        self.show({"Agent": {"session": session}})
+
+    def settle(self, seconds: float = 2.0) -> None:
+        time.sleep(seconds)
+
+    def frame_scenario(self, label: str, drive, seconds: float | None = None,
+                       usage: bool = False, sample: dict[str, int] | None = None) -> dict:
+        """Marks the scenario's start and end around `drive()` and collects
+        its frames, and the processes' usage if asked."""
+        app = self.app
+        assert app
+        load0 = os.getloadavg()
+        u = Usage(self.env, app) if usage else None
+        expected = seconds or 6
+        sampler = Sampler(self.sample_dir, label, sample or {"app": app.pid}, expected)
+        app.control(f"mark {label}-start")
+        t0 = time.monotonic()
+        extra = drive() or {}
+        wall = time.monotonic() - t0
+        app.control(f"mark {label}-end")
+        sampler.wait()
+        result = {"frames": frame_stats(app.frames(label), wall), **extra}
+        if u:
+            result["usage"] = u.end()
+        result["loadavg"] = [round(x, 2) for x in load0] + [round(os.getloadavg()[0], 2)]
+        log(f"{label}: {json.dumps(result['frames'])}")
+        self.results["scenarios"][label] = result
+        return result
+
+    def run_frames(self) -> None:
+        env, m, app = self.env, self.m, self.app
+        assert app
+        w, h = SIZE
+        idle_s = 10 if self.quick else 30
+        big = m["ended"][0]
+        live = m["live"]
+        flood_visible = m["terminals"][0]
+        info = app.control(f"front {w}x{h}")
+        self.results["window"] = dict(f.split("=", 1) for f in info.split())
+
+        # Idle: a quiet chat in front, nothing running.
+        self.show_session(live[0]["session"])
+        app.control(f"move {w - 20} {h // 2}")
+        self.settle(3)
+        self.frame_scenario("idle", lambda: time.sleep(idle_s), idle_s, usage=True,
+                            sample=self.sample_pids())
+
+        # Sidebar: scroll its rows down and back up.
+        app.control(f"move {SIDEBAR_X} {h // 2}")
+        self.settle(1)
+        self.frame_scenario("sidebar", lambda: self.scroll_both(SIDEBAR_X, h // 2, 40, 150))
+
+        # A long transcript: scroll up from its tail and back down.
+        self.show_session(big["session"])
+        x = PANE_X
+        app.control(f"move {x} {h // 2}")
+        self.settle(3)
+        self.frame_scenario("scroll", lambda: self.scroll_both(x, h // 2, 60, 200))
+
+        # Typing in a composer.
+        self.show_session(live[1]["session"])
+        self.settle(2)
+        app.control(f"click {PANE_X} {COMPOSER_Y}")
+        self.settle(1)
+        text = "the quick brown fox jumps over the lazy dog and keeps typing to wrap the line "
+        keys = ["space" if c == " " else c for c in (text * 2)[:150]]
+        self.frame_scenario("typing", lambda: self.type_keys(keys, 40))
+        app.control("type 0 cmd-a backspace")
+
+        # A terminal flooding in a visible pane.
+        self.show({"Terminal": {"terminal": flood_visible["terminal"]}})
+        app.control(f"move {x} {h // 2}")
+        self.settle(2)
+        shim = self.shim_of(flood_visible)
+        self.frame_scenario(
+            "flood-visible", lambda: self.flood([flood_visible], 4000, 6), 6, usage=True,
+            sample=self.sample_pids(shim=shim),
+        )
+
+        # Terminals flooding in panes not shown, with a chat in front.
+        hidden = [t for t in m["terminals"] if t["flood"]][1:]
+        self.show_session(live[0]["session"])
+        self.settle(2)
+        self.frame_scenario(
+            "flood-hidden", lambda: self.flood(hidden, 4000, 6), 6, usage=True,
+            sample=self.sample_pids(),
+        )
+
+        # Idle again with three agents working, their spinners in the sidebar.
+        workers = live[2:5]
+        for s in workers:
+            env.chasm("ctl", "act", "send", s["session"], "work")
+        self.show_session(live[0]["session"])
+        self.settle(3)
+        self.frame_scenario("idle-working", lambda: time.sleep(idle_s), idle_s, usage=True,
+                            sample=self.sample_pids())
+        for s in workers:
+            env.chasm("ctl", "stop-run", s["session"], check=False)
+        app.control("back")
+
+    def sample_pids(self, shim: int | None = None) -> dict[str, int]:
+        assert self.app
+        pids = {"app": self.app.pid, "chasmd": self.env.chasmd_pid() or 0}
+        if shim:
+            pids["shim"] = shim
+        return pids
+
+    def shim_of(self, terminal: dict) -> int | None:
+        tail = f"/sessions/{terminal['terminal']}/runs/{terminal['run']}"
+        out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            if "/chasm-shim " in line and line.rstrip().endswith(tail):
+                return int(line.split()[0])
+        log(f"no shim found for {terminal['name']}")
+        return None
+
+    def scroll_both(self, x: int, y: int, step: int, count: int) -> dict:
+        assert self.app
+        up = self.app.control(f"scroll {x} {y} 0 {step} {count} 16")
+        down = self.app.control(f"scroll {x} {y} 0 -{step} {count} 16")
+        return {"input": {"up": up, "down": down}}
+
+    def type_keys(self, keys: list[str], interval: int) -> dict:
+        assert self.app
+        return {"input": self.app.control(f"type {interval} {' '.join(keys)}")}
+
+    def flood(self, terminals: list[dict], rate: int, seconds: int) -> dict:
+        ctl = self.env.state / "flood"
+        for t in terminals:
+            (ctl / f"{t['name']}.done").unlink(missing_ok=True)
+            tmp = ctl / f"{t['name']}.go.tmp"
+            tmp.write_text(f"{rate} {seconds}")
+            tmp.rename(ctl / f"{t['name']}.go")
+        sent = {}
+        deadline = time.monotonic() + seconds + 30
+        for t in terminals:
+            done = ctl / f"{t['name']}.done"
+            while not done.exists():
+                if time.monotonic() > deadline:
+                    die(f"{t['name']} did not finish flooding")
+                time.sleep(0.05)
+            sent[t["name"]] = int(done.read_text())
+        # What the app still has to draw of it.
+        time.sleep(1)
+        return {"offered_lines_per_s": rate, "lines": sent}
+
+    # Lifecycle
+
+    def start_app(self) -> float:
+        """Starts the app and returns seconds to its ready line."""
+        self.app = App(self.env, self.out / "app.log")
+        _, t = self.app.wait_line(r"^chasm-app: ready on channel ")
+        return t - self.app.t_spawn
+
+    def run_startup(self, n: int) -> None:
+        times = []
+        for i in range(n):
+            if self.app:
+                self.app.quit()
+            times.append(self.start_app())
+            if i + 1 < n:
+                time.sleep(2)
+        self.results["lifecycle"]["startup_ready_ms"] = summary_ms(times)
+        log(f"startup: {self.results['lifecycle']['startup_ready_ms']}")
+
+    def run_reconnect(self, n: int) -> None:
+        app = self.app
+        assert app
+        times = []
+        for _ in range(n):
+            old = self.env.chasmd_pid()
+            after = len(app.lines)
+            t0 = time.monotonic()
+            self.env.chasm("ctl", "stop")
+            _, t = app.wait_line(r"^chasm-app: ready on channel ", after=after, timeout=60)
+            times.append(t - t0)
+            new = self.env.chasmd_pid()
+            if new is None or new == old:
+                die(f"chasmd {old} was not replaced (now {new})")
+            time.sleep(2)
+        self.results["lifecycle"]["reconnect_ready_ms"] = summary_ms(times)
+        log(f"reconnect: {self.results['lifecycle']['reconnect_ready_ms']}")
+
+    def run_rebuild(self, n: int) -> None:
+        """Cold cache: chasmd starts with no cache.sqlite and projects every
+        ended session again. Done when each has a checkpoint at its run's
+        end. The app is closed, so it doesn't start chasmd itself."""
+        env = self.env
+        expected = {s["session"] for s in self.m["ended"]}
+        ready, done = [], []
+        for i in range(n):
+            env.chasm("ctl", "stop")
+            for suffix in ("", "-wal", "-shm"):
+                (env.data_dir / f"cache.sqlite{suffix}").unlink(missing_ok=True)
+            t0 = time.monotonic()
+            env.chasm("ctl", "start")
+            t1 = time.monotonic()
+            sampler = Sampler(self.sample_dir if i == 0 else None, "rebuild",
+                              {"chasmd": env.chasmd_pid() or 0}, 8)
+            while True:
+                if caught_up(env.data_dir / "cache.sqlite", expected):
+                    break
+                if time.monotonic() - t0 > 300:
+                    die("the cache was not rebuilt within 300 s")
+                time.sleep(0.02)
+            t2 = time.monotonic()
+            sampler.wait()
+            ready.append(t1 - t0)
+            done.append(t2 - t0)
+        self.results["lifecycle"]["rebuild_recovered_ms"] = summary_ms(ready)
+        self.results["lifecycle"]["rebuild_caught_up_ms"] = summary_ms(done)
+        log(f"rebuild: {self.results['lifecycle']['rebuild_caught_up_ms']}")
+
+
+def caught_up(path: Path, expected: set[str]) -> bool:
+    if not path.exists():
+        return False
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.1)
+        try:
+            rows = db.execute(
+                "SELECT session_id FROM projection_meta WHERE run_ended = 1"
+            ).fetchall()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return False
+    return expected <= {r[0] for r in rows}
+
+
+def summary_ms(seconds: list[float]) -> dict:
+    ms = [round(s * 1000, 1) for s in seconds]
+    return {"median": round(statistics.median(ms), 1), "min": min(ms), "max": max(ms), "all": ms}
+
+
+def others(channel: str, own: set[int] = frozenset()) -> dict:
+    """chasm processes of other channels and checkouts, which share the
+    machine: their count and summed CPU (ps's decaying average, % of a
+    core) by binary."""
+    out = subprocess.run(["ps", "-axo", "pid=,%cpu=,command="], capture_output=True,
+                         text=True).stdout
+    counts: dict[str, dict] = {}
+    for line in out.splitlines():
+        pid, cpu, command = line.split(None, 2)
+        exe = command.split(" ", 1)[0].rsplit("/", 1)[-1]
+        if (exe not in ("chasm-app", "chasmd", "chasm-shim") or int(pid) in own
+                or f"/{channel}/" in command):
+            continue
+        c = counts.setdefault(exe, {"count": 0, "cpu_pct": 0.0})
+        c["count"] += 1
+        c["cpu_pct"] = round(c["cpu_pct"] + float(cpu), 1)
+    return counts
+
+
+def machine() -> dict:
+    def sysctl(key: str) -> str:
+        return subprocess.run(["sysctl", "-n", key], capture_output=True, text=True).stdout.strip()
+
+    def git_out(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True,
+                              text=True).stdout.strip()
+
+    return {
+        "cpu": sysctl("machdep.cpu.brand_string"), "ncpu": int(sysctl("hw.ncpu") or 0),
+        "mem_gib": round(int(sysctl("hw.memsize") or 0) / 2**30),
+        "macos": platform.mac_ver()[0], "commit": git_out("rev-parse", "--short", "HEAD"),
+        "dirty": bool(git_out("status", "--porcelain", "--untracked-files=no")),
+    }
+
+
+def cmd_run(args) -> None:
+    if args.build:
+        build(args.profile)
+    out = Path(args.out or ROOT / "target" / "bench" / time.strftime("%Y%m%d-%H%M%S"))
+    out.mkdir(parents=True, exist_ok=True)
+    state = Path(tempfile.mkdtemp(prefix="chasm-bench-")).resolve()
+    os.umask(0o077)
+    env = Env(state, args.profile)
+    bench = None
+    results: dict = {"format": FORMAT, "profile": args.profile, "seed": args.seed,
+                     "machine": machine(), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                     "loadavg_start": [round(x, 2) for x in os.getloadavg()],
+                     "other_chasm_start": others(env.channel)}
+    try:
+        log(f"fixture in {state}, channel {env.channel}")
+        manifest = make_fixture(env, args.seed)
+        results["fixture"] = {
+            k: manifest[k] for k in ("setup_s", "content_sha256", "seed")
+        } | {
+            "projects": len(manifest["projects"]), "worktrees": len(manifest["worktrees"]),
+            "sessions": len(manifest["ended"]) + len(manifest["live"]),
+            "terminals": len(manifest["terminals"]),
+        }
+        results["fixture"]["big_items"] = [
+            sum(line.startswith("#") for line in env.chasm("ctl", "timeline", s["session"]).splitlines())
+            for s in manifest["ended"][:BIG_SESSIONS]
+        ]
+        log(f"fixture: {json.dumps(results['fixture'])}")
+        bench = Bench(env, manifest, out, args.sample, args.quick)
+        n = 1 if args.quick else 3
+        bench.run_rebuild(n)
+        bench.run_startup(n)
+        if not args.no_frames:
+            bench.run_frames()
+        bench.run_reconnect(n)
+        results |= bench.results
+        results["loadavg_end"] = [round(x, 2) for x in os.getloadavg()]
+        results["other_chasm_end"] = others(
+            env.channel, {bench.app.pid if bench.app else 0, env.chasmd_pid() or 0})
+        path = out / "bench.json"
+        path.write_text(json.dumps(results, indent=1) + "\n")
+        log(f"wrote {path}")
+        print(path)
+    finally:
+        if args.keep:
+            log(f"kept the fixture in {state} on channel {env.channel}; "
+                f"remove it with: scripts/bench down {state}")
+            if bench and bench.app:
+                bench.app.control("back")
+        else:
+            teardown(env, bench.app if bench else None)
+
+
+def cmd_fixture(args) -> None:
+    state = Path(args.state)
+    state.mkdir(parents=True, exist_ok=True)
+    state = state.resolve()
+    if any(state.iterdir()):
+        die(f"{state} is not empty")
+    os.umask(0o077)
+    env = Env(state, args.profile)
+    try:
+        manifest = make_fixture(env, args.seed)
+    except BaseException:
+        teardown(env)
+        raise
+    print(json.dumps({"channel": env.channel, "setup_s": manifest["setup_s"]}))
+
+
+def cmd_down(args) -> None:
+    state = Path(args.state).resolve()
+    if not (state / "manifest.json").exists() and not (state / "fake").exists():
+        die(f"{state} holds no bench fixture")
+    teardown(Env(state, args.profile))
+
+
+# ---------------------------------------------------------------------------
+# Comparing and reporting
+
+# Two runs agree on a metric when |a - b| <= max(floor, rel * mean(a, b)).
+TOLERANCES = {
+    "p50_ms": (0.15, 0.5), "p95_ms": (0.25, 1.0), "per_s": (0.25, 2.0),
+    "cpu_pct": (0.25, 1.0), "rss_mib": (0.10, 8.0),
+    "median": (0.20, 50.0),
+}
+
+
+def flat(results: dict) -> dict[str, float]:
+    out = {}
+    for name, s in results.get("scenarios", {}).items():
+        for k in ("p50_ms", "p95_ms", "per_s"):
+            if s["frames"].get(k) is not None:
+                out[f"{name}.frames.{k}"] = s["frames"][k]
+        for group, u in s.get("usage", {}).items():
+            if isinstance(u, dict):
+                for k in ("cpu_pct", "rss_mib"):
+                    out[f"{name}.{group}.{k}"] = u[k]
+    for name, s in results.get("lifecycle", {}).items():
+        out[f"{name}.median"] = s["median"]
+    return out
+
+
+def cmd_compare(args) -> None:
+    a, b = (json.loads(Path(p).read_text()) for p in (args.a, args.b))
+    fa, fb = flat(a), flat(b)
+    bad = 0
+    rows = []
+    for key in sorted(fa.keys() & fb.keys()):
+        rel, floor = TOLERANCES[key.rsplit(".", 1)[1]]
+        x, y = fa[key], fb[key]
+        limit = max(floor, rel * (x + y) / 2)
+        ok = abs(x - y) <= limit
+        bad += not ok
+        rows.append((key, x, y, limit, ok))
+    for key, x, y, limit, ok in rows:
+        print(f"{'ok  ' if ok else 'MISS'} {key:42} {x:10.2f} {y:10.2f}  ±{limit:.2f}")
+    print(f"{len(rows) - bad}/{len(rows)} within tolerance")
+    sys.exit(1 if bad else 0)
+
+
+def cmd_report(args) -> None:
+    runs = [json.loads(Path(p).read_text()) for p in args.files]
+    head = "| scenario | " + " | ".join(f"run {i + 1}" for i in range(len(runs))) + " |"
+    print("| frames: count, per s, p50 / p95 / max ms " + head[len("| scenario "):])
+    print("|---" * (len(runs) + 1) + "|")
+    for name in runs[0]["scenarios"]:
+        cells = []
+        for r in runs:
+            f = r["scenarios"][name]["frames"]
+            cells.append(f"{f['count']}, {f['per_s']}/s, {f['p50_ms']} / {f['p95_ms']} / {f['max_ms']}")
+        print(f"| {name} | " + " | ".join(cells) + " |")
+    print()
+    print("| usage: CPU % of a core, RSS MiB " + head[len("| scenario "):])
+    print("|---" * (len(runs) + 1) + "|")
+    for name in runs[0]["scenarios"]:
+        if "usage" not in runs[0]["scenarios"][name]:
+            continue
+        for group in ("app", "chasmd", "shims"):
+            cells = []
+            for r in runs:
+                u = r["scenarios"][name]["usage"][group]
+                extra = f" ({u['count']}, max {u.get('cpu_max_pct')}%)" if group == "shims" else ""
+                cells.append(f"{u['cpu_pct']}%, {u['rss_mib']} MiB{extra}")
+            print(f"| {name} {group} | " + " | ".join(cells) + " |")
+    print()
+    print("| lifecycle ms: median (min-max) " + head[len("| scenario "):])
+    print("|---" * (len(runs) + 1) + "|")
+    for name in runs[0]["lifecycle"]:
+        cells = [f"{r['lifecycle'][name]['median']} ({r['lifecycle'][name]['min']}-"
+                 f"{r['lifecycle'][name]['max']})" for r in runs]
+        print(f"| {name} | " + " | ".join(cells) + " |")
+
+
+# ---------------------------------------------------------------------------
+# Profiles
+
+WAITS = ("mach_msg2_trap", "__psynch_cvwait", "kevent", "__select", "__semwait_signal",
+         "__workq_kernreturn", "__ulock_wait", "read", "__recvfrom", "poll", "__wait4",
+         "__sigsuspend", "__psynch_mutexwait", "start_wqthread", "thread_start", "_pthread_start")
+LINE = re.compile(r"^([\s+!:|]*)(\d+)\s+(.*)$")
+
+
+def clean(symbol: str) -> str:
+    symbol = re.sub(r"\s+\[0x[0-9a-f]+(,0x[0-9a-f]+)*\]", "", symbol)
+    symbol = re.sub(r"\s+\+\s+\d+$", "", symbol)
+    symbol = re.sub(r"\s+\S+\.rs:\d+$", "", symbol)
+    symbol = re.sub(r"\s+\(in ([^)]+)\)", r" [\1]", symbol)
+    symbol = re.sub(r"::h[0-9a-f]{16}", "", symbol)
+    return symbol.strip()
+
+
+def parse_sample(text: str) -> list[dict]:
+    """The call graph of a `sample` report: a tree per thread."""
+    threads, stack = [], []
+    in_graph = False
+    for raw in text.splitlines():
+        if raw.startswith("Call graph:"):
+            in_graph = True
+            continue
+        if not in_graph:
+            continue
+        if raw.startswith("Total number in stack") or raw.startswith("Sort by top"):
+            break
+        m = LINE.match(raw)
+        if not m:
+            continue
+        depth = len(m.group(1))
+        node = {"name": clean(m.group(3)), "count": int(m.group(2)), "kids": []}
+        while stack and stack[-1][0] >= depth:
+            stack.pop()
+        if stack:
+            stack[-1][1]["kids"].append(node)
+        else:
+            threads.append(node)
+        stack.append((depth, node))
+    return threads
+
+
+def busy(node: dict) -> int:
+    """Samples under `node` not parked in a wait; kept on the node."""
+    if "busy" not in node:
+        if not node["kids"]:
+            node["busy"] = 0 if any(w in node["name"] for w in WAITS) else node["count"]
+        else:
+            own = node["count"] - sum(k["count"] for k in node["kids"])
+            node["busy"] = own + sum(busy(k) for k in node["kids"])
+    return node["busy"]
+
+
+def walk(node: dict, total: int, threshold: float, depth: int, prefix: str,
+         lines: list[str]) -> None:
+    """Appends `node`'s children holding at least `threshold` of `total`
+    busy samples, heaviest first, down to `depth` levels."""
+    for k in sorted(node["kids"], key=busy, reverse=True):
+        kb = busy(k)
+        if kb < threshold * total:
+            break
+        # A frame whose one heavy child holds nearly all of it adds
+        # nothing; skip to the child.
+        chain, skipped = k, 0
+        while skipped <= 40:
+            heavy = [c for c in chain["kids"] if busy(c) >= 0.97 * busy(chain)]
+            if not heavy:
+                break
+            chain, skipped = heavy[0], skipped + 1
+        name = f"{k['name']} … {chain['name']} (+{skipped} frames)" if skipped else k["name"]
+        lines.append(f"{prefix}- {100 * kb / total:5.1f}% {name}")
+        if depth > 1:
+            walk(chain, total, threshold, depth - 1, prefix + "  ", lines)
+
+
+def summarize(path: Path, threshold: float, depth: int) -> str:
+    """Each thread with work: its busy samples top-down, as a share of the
+    thread's busy samples."""
+    lines = [f"### {path.name}"]
+    for t in parse_sample(path.read_text(errors="replace")):
+        b = busy(t)
+        if b < 10:
+            continue
+        lines.append(f"- {t['name']}: {t['count']} samples, {b} busy")
+        walk(t, b, threshold, depth, "  ", lines)
+    return "\n".join(lines)
+
+
+def cmd_summarize(args) -> None:
+    for p in args.files:
+        print(summarize(Path(p), args.threshold, args.depth))
+        print()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="scripts/bench", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--profile", default="perf", help="Cargo profile of the binaries (perf)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="build, set up a fixture, run every scenario, write JSON")
+    r.add_argument("--seed", type=int, default=1)
+    r.add_argument("--out", help="directory for bench.json and logs (target/bench/<time>)")
+    r.add_argument("--no-build", dest="build", action="store_false")
+    r.add_argument("--sample", action="store_true",
+                   help="profile each scenario with `sample`; its numbers are then not a baseline")
+    r.add_argument("--quick", action="store_true", help="one repetition, 10 s idle")
+    r.add_argument("--no-frames", action="store_true", help="skip the window scenarios")
+    r.add_argument("--keep", action="store_true", help="leave the fixture and chasmd running")
+    r.set_defaults(func=cmd_run)
+    f = sub.add_parser("fixture", help="set up the fixture in an empty STATE and leave it running")
+    f.add_argument("state")
+    f.add_argument("--seed", type=int, default=1)
+    f.set_defaults(func=cmd_fixture)
+    d = sub.add_parser("down", help="stop and delete a fixture left by fixture or run --keep")
+    d.add_argument("state")
+    d.set_defaults(func=cmd_down)
+    c = sub.add_parser("compare", help="check two runs agree within the tolerances")
+    c.add_argument("a")
+    c.add_argument("b")
+    c.set_defaults(func=cmd_compare)
+    rp = sub.add_parser("report", help="markdown tables of runs side by side")
+    rp.add_argument("files", nargs="+")
+    rp.set_defaults(func=cmd_report)
+    s = sub.add_parser("summarize", help="top-down summary of `sample` reports")
+    s.add_argument("files", nargs="+")
+    s.add_argument("--threshold", type=float, default=0.03)
+    s.add_argument("--depth", type=int, default=6)
+    s.set_defaults(func=cmd_summarize)
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

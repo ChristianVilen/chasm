@@ -1,5 +1,6 @@
 //! A control socket for agents checking a debug build, started only when
-//! [`ENV`] is `1` (`scripts/demo-app --control`); never in a release build. It raises the window
+//! [`ENV`] is `1` (`scripts/demo-app --control`), in a debug build or one
+//! with the `dev-control` feature (`scripts/bench`). It raises the window
 //! above other apps' windows without activating the app, so the user keeps
 //! the keyboard, types keys into the window through GPUI's own dispatch,
 //! and reports the window's WindowServer number for `screencapture -l`.
@@ -19,19 +20,30 @@
 //! - `click X Y [right|double]` moves there, waits for a frame, then
 //!   presses and releases the left (or right) button, or the left twice
 //!   as a double click. Points are inside the content.
+//! - `scroll X Y DX DY COUNT INTERVAL_MS` sends COUNT scroll events of
+//!   (DX, DY) pixels at (X, Y), INTERVAL_MS apart, as a trackpad would;
+//!   hover follows the pointer, so `move` there first.
+//! - `type INTERVAL_MS KEY...` types the keys as `keys` does, but
+//!   INTERVAL_MS apart without waiting for frames between them.
+//!   `scroll` and `type` force no frames, so the window draws only what
+//!   the input changes; they answer `sent=<count>
+//!   max_late_ms=<latest an event went out after its time>`.
+//! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
+//!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
 //! - `info` answers `window=<number> width=<points> height=<points>
 //!   scale=<backing scale> visible=<bool> active=<bool>`; active is
 //!   whether the window has the keyboard, which the requests leave alone.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chasm_core::channel::ChannelPaths;
 use gpui::{
     AnyWindowHandle, App, AsyncApp, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Point, Window, point, px, size,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    TouchPhase, Window, point, px, size,
 };
 use objc2::msg_send;
 use objc2::runtime::{AnyObject, Bool};
@@ -48,7 +60,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn enabled() -> bool {
-    cfg!(debug_assertions) && std::env::var_os(ENV).is_some_and(|v| v == "1")
+    (cfg!(debug_assertions) || cfg!(feature = "dev-control"))
+        && std::env::var_os(ENV).is_some_and(|v| v == "1")
 }
 
 /// Serves the socket for `window` until the app quits.
@@ -132,12 +145,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             Ok(String::new())
         }
         (Some("keys"), keys) if !keys.is_empty() => {
-            let keys = keys
-                .iter()
-                .map(|k| {
-                    Keystroke::parse_with_os(k, OperatingSystem::Mac).map_err(|e| anyhow!("{e}"))
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let keys = parse_keys(keys)?;
             // Covered, it would take the first key and time out drawing.
             if !window.update(cx, |_, window, _| window.is_visible())? {
                 bail!("the window is covered; run front first");
@@ -162,22 +170,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 ("click", [x, y, "double"]) => (parse_point(x, y)?, Some(MouseButton::Left), 2),
                 _ => bail!("usage: move X Y, or click X Y [right|double]"),
             };
-            window.update(cx, |_, window, _| -> Result<()> {
-                if !window.is_visible() {
-                    bail!("the window is covered; run front first");
-                }
-                let viewport = window.viewport_size();
-                if at.x >= viewport.width || at.y >= viewport.height {
-                    bail!(
-                        "({}, {}) is outside the {}x{} content",
-                        f32::from(at.x),
-                        f32::from(at.y),
-                        f32::from(viewport.width),
-                        f32::from(viewport.height),
-                    );
-                }
-                Ok(())
-            })??;
+            visible_at(window, at, cx)?;
             let modifiers = Modifiers::default();
             window.update(cx, |_, window, cx| {
                 window.dispatch_event(
@@ -222,10 +215,50 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             }
             Ok(String::new())
         }
+        (Some("scroll"), [x, y, dx, dy, count, interval]) => {
+            let at = parse_point(x, y)?;
+            let delta = point(px(dx.parse()?), px(dy.parse()?));
+            visible_at(window, at, cx)?;
+            paced(window, count, interval, cx, |i, count, window, cx| {
+                let touch_phase = match i {
+                    0 => TouchPhase::Started,
+                    i if i + 1 == count => TouchPhase::Ended,
+                    _ => TouchPhase::Moved,
+                };
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: at,
+                        delta: ScrollDelta::Pixels(delta),
+                        touch_phase,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })
+            .await
+        }
+        (Some("type"), [interval, keys @ ..]) if !keys.is_empty() => {
+            let keys = parse_keys(keys)?;
+            if !window.update(cx, |_, window, _| window.is_visible())? {
+                bail!("the window is covered; run front first");
+            }
+            let count = keys.len().to_string();
+            paced(window, &count, interval, cx, |i, _, window, cx| {
+                let key = keys[i].clone();
+                window.dispatch_keystroke(key.clone(), cx);
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
+            })
+            .await
+        }
+        (Some("mark"), text) if !text.is_empty() => {
+            eprintln!("chasm-app: mark {}", text.join(" "));
+            Ok(String::new())
+        }
         (Some("info"), []) => info(window, cx),
         _ => bail!(
             "unknown request {line:?}; one of: front [WxH], back, keys KEY..., move X Y, \
-             click X Y [right|double], info"
+             click X Y [right|double], scroll X Y DX DY COUNT INTERVAL_MS, \
+             type INTERVAL_MS KEY..., mark TEXT, info"
         ),
     }
 }
@@ -304,6 +337,65 @@ fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
             window.is_window_active(),
         ))
     })?
+}
+
+/// Fails unless the window is visible and `at` is inside its content.
+fn visible_at(window: AnyWindowHandle, at: Point<gpui::Pixels>, cx: &mut AsyncApp) -> Result<()> {
+    window.update(cx, |_, window, _| -> Result<()> {
+        if !window.is_visible() {
+            bail!("the window is covered; run front first");
+        }
+        let viewport = window.viewport_size();
+        if at.x >= viewport.width || at.y >= viewport.height {
+            bail!(
+                "({}, {}) is outside the {}x{} content",
+                f32::from(at.x),
+                f32::from(at.y),
+                f32::from(viewport.width),
+                f32::from(viewport.height),
+            );
+        }
+        Ok(())
+    })?
+}
+
+fn parse_keys(keys: &[&str]) -> Result<Vec<Keystroke>> {
+    keys.iter()
+        .map(|k| Keystroke::parse_with_os(k, OperatingSystem::Mac).map_err(|e| anyhow!("{e}")))
+        .collect()
+}
+
+/// Runs `send(i, count, ...)` for each i below `count`, at INTERVAL_MS
+/// steps from now, and answers how many went out and how late the latest
+/// was. Between events the app runs as it would between real ones.
+async fn paced(
+    window: AnyWindowHandle,
+    count: &str,
+    interval: &str,
+    cx: &mut AsyncApp,
+    mut send: impl FnMut(usize, usize, &mut Window, &mut App),
+) -> Result<String> {
+    let count: usize = count.parse().context("COUNT is a whole number")?;
+    let interval: f64 = interval.parse().context("INTERVAL_MS is a number")?;
+    if !(1..=100_000).contains(&count) || !(0.0..=10_000.0).contains(&interval) {
+        bail!("COUNT is 1 to 100000, INTERVAL_MS 0 to 10000");
+    }
+    let interval = Duration::from_secs_f64(interval / 1000.);
+    let start = Instant::now();
+    let mut max_late = Duration::ZERO;
+    for i in 0..count {
+        let due = start + interval * i as u32;
+        let now = Instant::now();
+        if due > now {
+            cx.background_executor().timer(due - now).await;
+        }
+        max_late = max_late.max(Instant::now().saturating_duration_since(due));
+        window.update(cx, |_, window, cx| send(i, count, window, cx))?;
+    }
+    Ok(format!(
+        "sent={count} max_late_ms={:.1}",
+        max_late.as_secs_f64() * 1000.
+    ))
 }
 
 fn parse_size(dims: &str) -> Result<(f32, f32)> {

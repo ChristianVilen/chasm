@@ -61,6 +61,16 @@ yoke-derive.opt-level = 0
 zerocopy-derive.opt-level = 0
 zerofrom-derive.opt-level = 0
 
+# Optimized with line tables, for `scripts/bench` and profiling with
+# `sample` or samply. Without `CHASM_CHANNEL`, binaries built with it run on
+# the stable channel, as a release build does.
+[profile.perf]
+inherits = "release"
+debug = "line-tables-only"
+
+[profile.perf.package."*"]
+debug = "line-tables-only"
+
 # The property tests in these crates' unit tests spend seconds in their own
 # code; at opt-level 1 they run 3x faster for little extra compile time.
 # This applies wherever these packages build under the test profile (`cargo

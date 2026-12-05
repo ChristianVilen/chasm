@@ -59,9 +59,14 @@ notify-example *args:
 demo-app:
     scripts/demo-app
 
+# Benchmark chasm on a scaled fixture: `just bench run`, then `compare` or
+# `report` its JSON (see `scripts/bench --help`)
+bench *args:
+    scripts/bench "$@"
+
 # Lint the shell scripts and hooks
 shellcheck:
-    shellcheck scripts/* hooks/*
+    shellcheck $(find scripts hooks -maxdepth 1 -type f ! -name '*.py' | sort)
 
 # Configure Git to use the repository hooks
 install-hooks:
