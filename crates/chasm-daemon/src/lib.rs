@@ -24,6 +24,7 @@ pub mod claude_jsonl;
 pub mod command;
 pub mod ctl;
 pub mod db;
+pub mod disposition;
 pub mod fold;
 pub mod launch;
 pub mod layout;

@@ -1,0 +1,15 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8G1",
+    "action": {
+      "Snooze": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "until": {
+          "Deadline": {
+            "at_ms": 1733400000000
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "Delta": {
+    "sub": 1,
+    "seq": 5,
+    "ops": [
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Blocked": {}
+            },
+            "unseen": false,
+            "disposition": {
+              "Snoozed": {
+                "until": {
+                  "Deadline": {
+                    "at_ms": 1764860000000
+                  }
+                },
+                "since_ms": 1764850200000
+              }
+            },
+            "queued": 0,
+            "open_request": "approve Bash",
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "cwd": "/Users/me/code/chasm",
+            "status": {
+              "Blocked": {}
+            },
+            "unseen": false,
+            "disposition": {
+              "Snoozed": {
+                "until": {
+                  "UntilNeeded": {}
+                },
+                "since_ms": 1764850300000
+              }
+            },
+            "queued": 0,
+            "open_request": "approve Bash",
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000
+          }
+        }
+      }
+    ]
+  }
+}

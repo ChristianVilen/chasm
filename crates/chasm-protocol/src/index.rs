@@ -31,6 +31,11 @@ pub struct SessionSummary {
     /// Activity the user hasn't seen.
     #[serde(default)]
     pub unseen: bool,
+    /// What the user set aside the session as, if anything. A snoozed
+    /// session shows no attention: [`Self::attention`] and
+    /// [`Self::effective_attention`] are `None` and it raises no edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<Disposition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_preview: Option<String>,
     #[serde(default)]
@@ -40,6 +45,15 @@ pub struct SessionSummary {
     pub open_request: Option<String>,
     pub created_ms: i64,
     pub last_activity_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Disposition {
+    /// Snoozed at `since_ms` until `until`.
+    Snoozed {
+        until: crate::action::SnoozeUntil,
+        since_ms: i64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

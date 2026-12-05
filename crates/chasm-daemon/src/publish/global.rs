@@ -16,6 +16,16 @@
 //! snapshots and reconnects carry no edges. The actor wakes when a cause
 //! lapses, so a rate limit clears at its reset time.
 //!
+//! A snoozed session's row shows no attention and raises no edges: what
+//! it showed clears when it is snoozed, and what comes into force while it
+//! is snoozed is known, so waking raises nothing old. The actor ends a
+//! snooze ([`crate::disposition`]) at its deadline, also one that passed
+//! while chasmd was down, and when a session actor reports an urgent cause
+//! that wasn't open when it began, which is then raised. Facts from a
+//! checkpoint short of its run's end, and those of a session being caught
+//! up, wake nothing until recovery or catching up makes them whole; what
+//! wakes a snooze then arose before chasmd started, and isn't raised.
+//!
 //! Project rows come from the `projects` table and
 //! their worktrees from git, read on the catalog thread, never here.
 //!
@@ -50,8 +60,8 @@ use std::time::{Duration, Instant};
 use chasm_model::{InstanceId, LiveState, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, Key, Op, ProjectId,
-    ProjectRow, Row, ServerMsg, SessionSummary, SubId, TerminalCommand, TerminalKind,
+    AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, Key, Op,
+    ProjectId, ProjectRow, Row, ServerMsg, SessionSummary, SubId, TerminalCommand, TerminalKind,
     TerminalLifecycle, TerminalRow, Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
@@ -63,13 +73,15 @@ use crate::ctl::RunState;
 use crate::projector::Projector;
 use crate::recovery::InterruptReason;
 use crate::source::parse_run;
-use crate::{Shared, cache, now_ms, seal};
+use crate::{Shared, cache, disposition, now_ms, seal};
 
 /// How often the daemon phase is looked at between nudges.
 const PHASE_POLL: Duration = Duration::from_millis(250);
 /// The least time between two metadata changes of one terminal reaching
 /// subscribers; lifecycle changes go at once.
 const META_INTERVAL: Duration = Duration::from_millis(250);
+/// How long after failing to store a wake it is tried again.
+const WAKE_RETRY_MS: i64 = 1_000;
 /// The least rise of a terminal's activity time worth publishing alone.
 const ACTIVITY_STEP_MS: i64 = 5_000;
 
@@ -208,6 +220,10 @@ pub struct Ack {
     pub conn: Arc<Conn>,
     pub msg: ServerMsg,
     pub done: Sender<()>,
+    /// The session whose disposition the action may have changed, to be
+    /// read again first. Its session actor's facts went ahead of the
+    /// `Ack`, so they are as new as those the action decided on.
+    pub disposition: Option<SessionId>,
 }
 
 /// What the actor needs from the rest of chasmd.
@@ -233,12 +249,23 @@ struct SessionEntry {
     /// first.
     active: Vec<String>,
     /// The IDs of every cause in force since chasmd started, so that none
-    /// is raised twice.
+    /// is raised twice. Causes in force while snoozed are known too.
     known: HashSet<String>,
+    disposition: disposition::Stored,
+    /// Its facts are whole and not yet checked for a cause that wakes
+    /// the snooze.
+    fresh: bool,
+    /// Writing a wake failed: it is tried again from then.
+    retry_ms: Option<i64>,
 }
 
 impl SessionEntry {
-    fn new(cwd: String, created_ms: i64, facts: SessionFacts) -> Self {
+    fn new(
+        cwd: String,
+        created_ms: i64,
+        facts: SessionFacts,
+        disposition: disposition::Stored,
+    ) -> Self {
         let real_cwd = std::fs::canonicalize(&cwd).unwrap_or_else(|_| PathBuf::from(&cwd));
         Self {
             cwd,
@@ -248,7 +275,14 @@ impl SessionEntry {
             lapses_ms: None,
             active: Vec::new(),
             known: HashSet::new(),
+            disposition,
+            fresh: false,
+            retry_ms: None,
         }
+    }
+
+    fn snooze(&self) -> Option<&disposition::Snooze> {
+        self.disposition.snooze.as_ref()
     }
 }
 
@@ -306,6 +340,8 @@ struct Actor {
     live_since: Option<i64>,
     /// Attention edges waiting for the row updates before them to go out.
     edges: Vec<ServerMsg>,
+    /// The snoozes recovery's facts may wake were checked once it finished.
+    rechecked: bool,
 }
 
 /// The `Workspace` topic's state.
@@ -399,6 +435,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         next_lapse: None,
         live_since: None,
         edges: Vec::new(),
+        rechecked: false,
     };
     actor.index.phase = Some(actor.phase());
     actor.load();
@@ -510,12 +547,15 @@ impl Actor {
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
             };
+            // Facts of a run that is over, read to its end, are whole.
+            let mut whole = true;
             let live = match run {
                 Some(run) => {
                     let (live, stale) = cold_live(&self.setup.db, &cache, session, &run);
                     if stale {
                         self.stale.push(session);
                     }
+                    whole = !stale && matches!(live.run, chasm_model::RunState::Ended { .. });
                     live
                 }
                 None => LiveState::default(),
@@ -531,8 +571,10 @@ impl Actor {
                     facts
                 }
             };
-            self.sessions
-                .insert(session, SessionEntry::new(cwd, created_ms, facts));
+            let disposition = disposition::read(&self.setup.db, &id)?;
+            let mut entry = SessionEntry::new(cwd, created_ms, facts, disposition);
+            entry.fresh = whole;
+            self.sessions.insert(session, entry);
         }
         Ok(())
     }
@@ -609,7 +651,10 @@ impl Actor {
                         // no time; activity never goes back.
                         facts.last_activity_ms =
                             facts.last_activity_ms.max(entry.facts.last_activity_ms);
-                        if entry.facts == facts {
+                        // Even unchanged, they are whole now, which may
+                        // wake its snooze.
+                        entry.fresh = true;
+                        if entry.facts == facts && entry.snooze().is_none() {
                             return;
                         }
                         entry.facts = facts;
@@ -618,6 +663,7 @@ impl Actor {
                         if !self.adopt(session, facts) {
                             return;
                         }
+                        self.sessions.get_mut(&session).expect("adopted").fresh = true;
                     }
                 }
                 self.publish_session(session);
@@ -639,6 +685,11 @@ impl Actor {
             GlobalMsg::CatchUp => self.catch_up(),
             GlobalMsg::CaughtUp(session) => {
                 self.seeding.remove(&session);
+                // Its facts are whole now: a cause that arose while chasmd
+                // was down wakes its snooze.
+                if self.sessions.contains_key(&session) {
+                    self.publish_session(session);
+                }
             }
             GlobalMsg::Fence(done) => {
                 let _ = done.send(());
@@ -657,6 +708,9 @@ impl Actor {
                 let _ = done.send(recorded);
             }
             GlobalMsg::Ack(ack) => {
+                if let Some(session) = ack.disposition {
+                    self.reload_disposition(session);
+                }
                 ack.conn.push_global(ack.msg);
                 let _ = ack.done.send(());
             }
@@ -907,9 +961,18 @@ impl Actor {
         let Ok(Some((cwd, created_ms))) = row else {
             return false;
         };
+        let disposition = match disposition::read(&self.setup.db, &session.to_string()) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("chasmd: cannot read session {session}'s disposition: {e}");
+                disposition::Stored::default()
+            }
+        };
         self.catalog(&cwd);
-        self.sessions
-            .insert(session, SessionEntry::new(cwd, created_ms, facts));
+        self.sessions.insert(
+            session,
+            SessionEntry::new(cwd, created_ms, facts, disposition),
+        );
         true
     }
 
@@ -1055,21 +1118,30 @@ impl Actor {
     fn summarize(&mut self, id: SessionId) -> Option<Op> {
         let now = now_ms();
         let project = self.project_of(&self.sessions[&id].real_cwd);
+        self.reconcile(id, now);
         self.track(id, now);
         let entry = self.sessions.get_mut(&id).expect("tracked");
-        entry.lapses_ms = entry.facts.next_lapse(now);
+        let deadline = entry.snooze().and_then(|s| entry.retry_ms.or(s.until_ms));
+        entry.lapses_ms = entry
+            .facts
+            .next_lapse(now)
+            .into_iter()
+            .chain(deadline)
+            .min();
         if let Some(at) = entry.lapses_ms {
             self.next_lapse = Some(self.next_lapse.map_or(at, |next| next.min(at)));
         }
+        let snoozed = entry.snooze().is_some();
         let summary = SessionSummary {
             id,
             cwd: entry.cwd.clone(),
             project,
             title: None,
             status: entry.facts.status.clone(),
-            attention: entry.facts.attention.clone(),
-            effective_attention: entry.facts.effective_at(now).cloned(),
+            attention: entry.facts.attention.clone().filter(|_| !snoozed),
+            effective_attention: entry.facts.effective_at(now).filter(|_| !snoozed).cloned(),
             unseen: entry.facts.unseen,
+            disposition: entry.snooze().map(disposition::Snooze::disposition),
             draft_preview: entry.facts.draft_preview.clone(),
             queued: entry.facts.queued,
             open_request: entry.facts.open_request.clone(),
@@ -1089,12 +1161,16 @@ impl Actor {
     /// startup scan. Before that scan finished, and while the session is
     /// caught up, causes come and go silently.
     fn track(&mut self, id: SessionId, now: i64) {
-        if self.live_since.is_none() {
-            self.live_since = self.setup.shared.upgrade().and_then(|s| s.recovered_at());
-        }
-        let live = self.live_since.filter(|_| !self.seeding.contains(&id));
+        let live = self.live(id);
         let entry = self.sessions.get_mut(&id).expect("tracked");
-        let next: Vec<&EffectiveAttention> = entry.facts.in_force_at(now).collect();
+        let in_force: Vec<&EffectiveAttention> = entry.facts.in_force_at(now).collect();
+        // A snoozed session shows none: they clear when it is snoozed, and
+        // are known, so none is raised when it wakes.
+        let next = if entry.snooze().is_some() {
+            Vec::new()
+        } else {
+            in_force.clone()
+        };
         if let Some(since) = live {
             for cause_id in &entry.active {
                 if !next.iter().any(|a| &a.cause_id == cause_id) {
@@ -1118,10 +1194,107 @@ impl Actor {
             }
         }
         entry.active = next.iter().map(|a| a.cause_id.clone()).collect();
-        entry.known.extend(entry.active.iter().cloned());
+        entry
+            .known
+            .extend(in_force.iter().map(|a| a.cause_id.clone()));
+    }
+
+    /// When the startup scan finished, if it has and session `id` isn't
+    /// being caught up: its facts are then whole, and its causes since
+    /// then are raised.
+    fn live(&mut self, id: SessionId) -> Option<i64> {
+        self.live_since().filter(|_| !self.seeding.contains(&id))
+    }
+
+    fn live_since(&mut self) -> Option<i64> {
+        if self.live_since.is_none() {
+            self.live_since = self.setup.shared.upgrade().and_then(|s| s.recovered_at());
+        }
+        self.live_since
+    }
+
+    /// Reads session `id`'s disposition again, after an action, and
+    /// publishes its row. The facts it has are as new as those the action
+    /// decided on, so a cause in them the snooze's baseline lacks is new.
+    fn reload_disposition(&mut self, id: SessionId) {
+        let Some(entry) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        match disposition::read(&self.setup.db, &id.to_string()) {
+            Ok(d) => entry.disposition = d,
+            Err(e) => return eprintln!("chasmd: cannot read session {id}'s disposition: {e}"),
+        }
+        entry.retry_ms = None;
+        entry.fresh |= entry.snooze().is_some();
+        self.publish_session(id);
+    }
+
+    /// Ends session `id`'s snooze at its deadline, or, once its facts are
+    /// whole, on an urgent cause in force that wasn't open when it began.
+    /// A checkpoint short of its run's end may be stale, so what it shows
+    /// wakes nothing until the session actor reports.
+    fn reconcile(&mut self, id: SessionId, now: i64) {
+        let live = self.live(id).is_some();
+        let entry = self.sessions.get_mut(&id).expect("tracked");
+        let Some(snooze) = entry.snooze() else {
+            if live {
+                entry.fresh = false;
+            }
+            return;
+        };
+        if entry.retry_ms.is_some_and(|at| now < at) {
+            return;
+        }
+        let due = snooze.until_ms.is_some_and(|at| at <= now);
+        let needed = live
+            && entry.fresh
+            && entry.facts.in_force_at(now).any(|a| {
+                a.rank == AttentionRank::NeedsYou && !snooze.baseline.contains(&a.cause_id)
+            });
+        if live {
+            entry.fresh = false;
+        }
+        if !(due || needed) {
+            return;
+        }
+        let session = id.to_string();
+        let woke = disposition::wake_at(&self.setup.db, &session, entry.disposition.generation)
+            .and_then(|woke| match woke {
+                Some(generation) => Ok(disposition::Stored {
+                    generation,
+                    snooze: None,
+                }),
+                // An action changed it first; its Ack reads it again.
+                None => disposition::read(&self.setup.db, &session),
+            });
+        match woke {
+            Ok(d) => {
+                entry.disposition = d;
+                entry.retry_ms = None;
+            }
+            Err(e) => {
+                // Still snoozed, as stored: tried again in a moment.
+                eprintln!("chasmd: cannot wake session {id}: {e}");
+                entry.retry_ms = Some(now + WAKE_RETRY_MS);
+                entry.fresh |= needed;
+            }
+        }
     }
 
     fn update_phase(&mut self) {
+        if !self.rechecked && self.live_since().is_some() {
+            self.rechecked = true;
+            // Recovery's facts are whole: they may wake snoozes.
+            let woken: Vec<SessionId> = self
+                .sessions
+                .iter()
+                .filter(|(_, e)| e.fresh && e.snooze().is_some())
+                .map(|(id, _)| *id)
+                .collect();
+            for id in woken {
+                self.publish_session(id);
+            }
+        }
         let phase = self.phase();
         if self.index.phase.as_ref() == Some(&phase) {
             return;

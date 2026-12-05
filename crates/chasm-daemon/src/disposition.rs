@@ -1,0 +1,189 @@
+//! Session dispositions: what the user set a session aside as, durable in
+//! the `dispositions` table.
+//!
+//! A snooze hides the session's attention until its deadline, a `Wake`, or
+//! an urgent cause that wasn't open when it began: the causes open then
+//! are its baseline. Actions change a disposition in their own
+//! transaction ([`crate::command`]); the global actor ends a snooze by
+//! itself, on its deadline or an urgent cause, only at the generation it
+//! read, so it never undoes a change it hasn't seen. An undo ends only the
+//! snooze its `Snooze` action began, while that snooze is still the
+//! session's and its deadline hasn't passed.
+
+use chasm_model::ActionId;
+use chasm_protocol::{Disposition, SnoozeUntil};
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// A session's snooze as stored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snooze {
+    pub since_ms: i64,
+    /// `None` until an urgent cause arises.
+    pub until_ms: Option<i64>,
+    /// The IDs of the urgent causes open when it began.
+    pub baseline: Vec<String>,
+}
+
+impl Snooze {
+    /// The Index row's view of it.
+    pub fn disposition(&self) -> Disposition {
+        Disposition::Snoozed {
+            until: match self.until_ms {
+                Some(at_ms) => SnoozeUntil::Deadline { at_ms },
+                None => SnoozeUntil::UntilNeeded {},
+            },
+            since_ms: self.since_ms,
+        }
+    }
+}
+
+/// A session's disposition as stored: its generation, and its snooze if it
+/// is snoozed. A session without a row is awake at generation 0.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stored {
+    pub generation: i64,
+    pub snooze: Option<Snooze>,
+}
+
+pub fn read(db: &Connection, session: &str) -> rusqlite::Result<Stored> {
+    let row = db
+        .query_row(
+            "SELECT generation, kind, since_ms, until_ms, baseline FROM dispositions \
+             WHERE session_id = ?1",
+            [session],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((generation, kind, since_ms, until_ms, baseline)) = row else {
+        return Ok(Stored::default());
+    };
+    let snooze = (kind == "snoozed").then(|| Snooze {
+        since_ms: since_ms.unwrap_or(0),
+        until_ms,
+        // Unreadable, it holds no cause: the next urgent one wakes it.
+        baseline: baseline
+            .and_then(|b| serde_json::from_str(&b).ok())
+            .unwrap_or_default(),
+    });
+    Ok(Stored { generation, snooze })
+}
+
+/// Snoozes `session` from `now` until `until`, replacing any snooze it has,
+/// with the urgent causes open now as the baseline.
+pub fn snooze(
+    tx: &Connection,
+    session: &str,
+    until: SnoozeUntil,
+    baseline: &[String],
+    action_id: ActionId,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let until_ms = match until {
+        SnoozeUntil::Deadline { at_ms } => Some(at_ms),
+        SnoozeUntil::UntilNeeded {} => None,
+    };
+    let baseline = serde_json::to_string(baseline).expect("cause IDs encode");
+    tx.execute(
+        "INSERT INTO dispositions \
+           (session_id, generation, kind, since_ms, until_ms, baseline, action_id) \
+         VALUES (?1, 1, 'snoozed', ?2, ?3, ?4, ?5) \
+         ON CONFLICT (session_id) DO UPDATE SET generation = generation + 1, \
+           kind = 'snoozed', since_ms = excluded.since_ms, until_ms = excluded.until_ms, \
+           baseline = excluded.baseline, action_id = excluded.action_id",
+        params![session, now, until_ms, baseline, action_id.to_string()],
+    )
+    .map(drop)
+}
+
+const AWAKE: &str = "UPDATE dispositions SET generation = generation + 1, kind = 'awake', \
+     since_ms = NULL, until_ms = NULL, baseline = NULL, action_id = NULL \
+     WHERE session_id = ?1 AND kind = 'snoozed'";
+
+/// Wakes `session`; whether it was snoozed.
+pub fn wake(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
+    Ok(tx.execute(AWAKE, [session])? > 0)
+}
+
+/// Wakes `session` if its disposition is still snoozed at `generation`;
+/// its generation after, or `None` if another change came first.
+pub fn wake_at(db: &Connection, session: &str, generation: i64) -> rusqlite::Result<Option<i64>> {
+    let changed = db.execute(
+        &format!("{AWAKE} AND generation = ?2"),
+        params![session, generation],
+    )?;
+    Ok((changed > 0).then_some(generation + 1))
+}
+
+/// Wakes `session` if its snooze is still the one action `snooze` began
+/// and its deadline is after `now`; whether it did.
+pub fn undo(tx: &Connection, session: &str, snooze: ActionId, now: i64) -> rusqlite::Result<bool> {
+    let changed = tx.execute(
+        &format!("{AWAKE} AND action_id = ?2 AND (until_ms IS NULL OR until_ms > ?3)"),
+        params![session, snooze.to_string(), now],
+    )?;
+    Ok(changed > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join("chasm.sqlite")).unwrap();
+        (dir, db)
+    }
+
+    fn id(n: u128) -> ActionId {
+        ActionId(ulid::Ulid(n))
+    }
+
+    #[test]
+    fn generations_grow_and_an_undo_ends_only_its_own_snooze() {
+        let (_dir, db) = db();
+        assert_eq!(read(&db, "s").unwrap(), Stored::default());
+        let until = SnoozeUntil::Deadline { at_ms: 100 };
+        snooze(&db, "s", until, &["req:a".into()], id(1), 10).unwrap();
+        let first = read(&db, "s").unwrap();
+        assert_eq!(first.generation, 1);
+        assert_eq!(
+            first.snooze,
+            Some(Snooze {
+                since_ms: 10,
+                until_ms: Some(100),
+                baseline: vec!["req:a".into()],
+            })
+        );
+        // A later snooze replaces it: the first's undo is stale.
+        snooze(&db, "s", SnoozeUntil::UntilNeeded {}, &[], id(2), 20).unwrap();
+        assert!(!undo(&db, "s", id(1), 30).unwrap());
+        assert_eq!(read(&db, "s").unwrap().generation, 2);
+        // A change chasmd didn't see first wins over its own.
+        assert_eq!(wake_at(&db, "s", 1).unwrap(), None);
+        assert!(undo(&db, "s", id(2), 30).unwrap());
+        let woke = read(&db, "s").unwrap();
+        assert_eq!((woke.generation, woke.snooze), (3, None));
+        // Awake, nothing more wakes it.
+        assert!(!wake(&db, "s").unwrap());
+        assert!(!undo(&db, "s", id(2), 30).unwrap());
+        assert_eq!(wake_at(&db, "s", 3).unwrap(), None);
+    }
+
+    #[test]
+    fn an_undo_after_the_deadline_is_stale() {
+        let (_dir, db) = db();
+        let until = SnoozeUntil::Deadline { at_ms: 100 };
+        snooze(&db, "s", until, &[], id(1), 10).unwrap();
+        assert!(!undo(&db, "s", id(1), 100).unwrap());
+        assert_eq!(wake_at(&db, "s", 1).unwrap(), Some(2));
+        assert!(!undo(&db, "s", id(1), 50).unwrap());
+    }
+}

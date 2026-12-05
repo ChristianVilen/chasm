@@ -30,6 +30,10 @@
 //! actions are decided by [`crate::terminal`], layout actions by
 //! [`crate::layout`]: the runs one reserves are started, and the runs of
 //! the terminals one closes ended, after its commit, before its `Ack`.
+//!
+//! Snooze actions change the session's [`crate::disposition`]; the global
+//! actor reads it again when their `Ack` reaches it, behind the facts the
+//! session actor sends first.
 
 use std::fs;
 use std::path::Path;
@@ -43,8 +47,8 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
-    ActResult, Action, Created, Draft, DraftRev, QuestionAnswer, QueuedPrompt, Rejection, SendMode,
-    ServerMsg, WorktreeRef,
+    ActResult, Action, AttentionRank, Created, Draft, DraftRev, QuestionAnswer, QueuedPrompt,
+    Rejection, SendMode, ServerMsg, SnoozeUntil, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -54,9 +58,10 @@ use sha2::{Digest, Sha256};
 use crate::ctl::RunState as RunPhase;
 use crate::launch::DEFAULT_PROFILE;
 use crate::outbox::{self, EnqueueError, IntentId};
+use crate::publish::SessionFacts;
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
-use crate::{Shared, State, now_ms, seal, terminal};
+use crate::{Shared, State, disposition, now_ms, seal, terminal};
 
 /// A session's durable state beside its evidence.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -247,7 +252,10 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::SetDraft { session, .. }
         | Action::MarkSeen { session, .. }
         | Action::Resend { session, .. }
-        | Action::Discard { session, .. } => Some(*session),
+        | Action::Discard { session, .. }
+        | Action::Snooze { session, .. }
+        | Action::Wake { session }
+        | Action::UndoSnooze { session, .. } => Some(*session),
         Action::NewSession { .. }
         | Action::CreateWorktree { .. }
         | Action::SetUiState { .. }
@@ -274,6 +282,8 @@ fn needs_live(action: &Action) -> bool {
             | Action::CloseTerminal { .. }
             | Action::ReopenTerminal { .. }
             | Action::Layout(_)
+            | Action::Wake { .. }
+            | Action::UndoSnooze { .. }
     )
 }
 
@@ -869,7 +879,43 @@ fn decide(
             }
             done()
         }
+        Action::Snooze { session, until } => {
+            if matches!(until, SnoozeUntil::Deadline { at_ms } if *at_ms <= now) {
+                return Ok(rejected(Rejection::Expired {}));
+            }
+            // The urgent causes open now don't wake it; any other does.
+            let baseline: Vec<String> = SessionFacts::from_live(session, live, now)
+                .in_force_at(now)
+                .filter(|a| a.rank == AttentionRank::NeedsYou)
+                .map(|a| a.cause_id.clone())
+                .collect();
+            let session = session.to_string();
+            disposition::snooze(tx, &session, *until, &baseline, action_id, now)?;
+            done()
+        }
+        Action::Wake { session } => {
+            disposition::wake(tx, &session.to_string())?;
+            done()
+        }
+        Action::UndoSnooze { session, snooze } => {
+            if receipt_exists(tx, *snooze)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            if !disposition::undo(tx, &session.to_string(), *snooze, now)? {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            done()
+        }
     })
+}
+
+fn receipt_exists(tx: &Connection, action_id: ActionId) -> rusqlite::Result<Option<()>> {
+    tx.query_row(
+        "SELECT 1 FROM receipts WHERE action_id = ?1",
+        [action_id.to_string()],
+        |_| Ok(()),
+    )
+    .optional()
 }
 
 /// Approve, Deny or Answer `request`.
@@ -1114,6 +1160,14 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             result: result.clone(),
         },
         done,
+        // Read again whatever the result, as a replay's first may still be
+        // on its way.
+        disposition: match action {
+            Action::Snooze { session, .. }
+            | Action::Wake { session }
+            | Action::UndoSnooze { session, .. } => Some(*session),
+            _ => None,
+        },
     };
     if let Some(session) = session.filter(|s| shared.engine().exists(s)) {
         shared.engine().acked(&session, ack);

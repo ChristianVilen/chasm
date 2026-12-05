@@ -83,5 +83,5 @@ pub use topic::*;
 /// chasmd speaks only this version and refuses a `Hello` whose range lacks
 /// it, so a client built for an older version is stopped at the handshake
 /// instead of failing on rows it can't decode. Version 2 added terminals,
-/// version 3 window layouts, version 4 `AttentionCleared`.
-pub const PROTOCOL: u16 = 4;
+/// version 3 window layouts, version 4 `AttentionCleared`, version 5 snooze.
+pub const PROTOCOL: u16 = 5;

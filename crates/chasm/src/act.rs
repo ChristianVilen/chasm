@@ -12,7 +12,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{self, Response};
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
 use chasm_protocol::{
-    ActResult, Action, DraftRev, ProjectId, QuestionAnswer, SendMode, WorktreeRef,
+    ActResult, Action, DraftRev, ProjectId, QuestionAnswer, SendMode, SnoozeUntil, WorktreeRef,
 };
 
 /// How long to wait for the action's result.
@@ -134,6 +134,24 @@ enum Command {
         /// Start in the terminal's worktree if that directory is gone
         #[arg(long)]
         fallback_to_worktree: bool,
+    },
+    /// Snooze a session until a time or until an urgent cause arises
+    Snooze {
+        session: SessionId,
+        /// Wake at this time, in ms since the epoch
+        #[arg(long, required_unless_present = "until_needed")]
+        until_ms: Option<i64>,
+        /// Wake only when an urgent cause arises
+        #[arg(long, conflicts_with = "until_ms")]
+        until_needed: bool,
+    },
+    /// End a session's snooze
+    Wake { session: SessionId },
+    /// End the snooze a snooze action began, if nothing ended it since
+    UndoSnooze {
+        session: SessionId,
+        /// The snooze's action ID
+        snooze: ActionId,
     },
 }
 
@@ -294,6 +312,19 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             expected_run: RunSeq(run),
             fallback_to_worktree,
         },
+        Command::Snooze {
+            session,
+            until_ms,
+            until_needed: _,
+        } => Action::Snooze {
+            session,
+            until: match until_ms {
+                Some(at_ms) => SnoozeUntil::Deadline { at_ms },
+                None => SnoozeUntil::UntilNeeded {},
+            },
+        },
+        Command::Wake { session } => Action::Wake { session },
+        Command::UndoSnooze { session, snooze } => Action::UndoSnooze { session, snooze },
         Command::NewWorktree {
             project,
             name,

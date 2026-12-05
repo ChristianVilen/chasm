@@ -1,6 +1,8 @@
 //! Commands and their results.
 
-use chasm_model::{PaneId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId, WindowId};
+use chasm_model::{
+    ActionId, PaneId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId, WindowId,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{ProjectId, WorktreeRef};
@@ -129,6 +131,32 @@ pub enum Action {
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
     Layout(LayoutAction),
+    /// Snoozes the session: its attention leaves counts, traversal and
+    /// edges until `until`, a [`Self::Wake`], or an urgent cause that wasn't
+    /// open when it was snoozed. Replaces any snooze it has. A deadline that
+    /// already passed is rejected as `Expired`.
+    Snooze {
+        session: SessionId,
+        until: SnoozeUntil,
+    },
+    /// Ends the session's snooze; done for a session that isn't snoozed.
+    Wake { session: SessionId },
+    /// Ends the snooze the `Snooze` action `snooze` began, if it is still
+    /// the session's: rejected as `AlreadyResolved` once a later snooze, a
+    /// wake or its deadline ended it.
+    UndoSnooze {
+        session: SessionId,
+        snooze: ActionId,
+    },
+}
+
+/// When a snooze ends by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SnoozeUntil {
+    /// At this time, in ms since the epoch.
+    Deadline { at_ms: i64 },
+    /// Only when an urgent cause arises.
+    UntilNeeded {},
 }
 
 /// The answer to one question of a `Question` request.
@@ -197,8 +225,10 @@ pub enum Rejection {
     PayloadMismatch {},
     /// The target doesn't exist.
     NotFound {},
+    /// The request was answered, or the snooze an undo names already
+    /// ended.
     AlreadyResolved {},
-    /// The request's run ended.
+    /// The request's run ended, or a snooze's deadline already passed.
     Expired {},
     NotCurrentTurn {},
     TaskNotRunning {},

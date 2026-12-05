@@ -151,6 +151,7 @@ fn ack(shared: &Shared, conn: &Arc<Conn>, action_id: ActionId, result: ActResult
         conn: conn.clone(),
         msg: ServerMsg::Ack { action_id, result },
         done,
+        disposition: None,
     }));
     let _ = queued.recv();
 }
@@ -290,6 +291,7 @@ fn run(shared: &Shared, op: &Op) {
                 result: result.clone(),
             },
             done,
+            disposition: None,
         }));
     }
 }
