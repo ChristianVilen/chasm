@@ -301,8 +301,9 @@ pub(crate) fn receipt(
 struct Effects {
     /// A run whose outbox got a row.
     kick: Option<(String, String)>,
-    /// The scheduler has prompts to look at.
-    poke: bool,
+    /// A prompt was queued: the scheduler looks at the session, resuming
+    /// it if its run has ended.
+    wake: bool,
 }
 
 /// Decides and commits `action`.
@@ -596,7 +597,7 @@ fn decide(
                 draft_rev = Some(next);
             }
             queue(tx, action_id, &session, text, *mode, now)?;
-            fx.poke = true;
+            fx.wake = true;
             ActResult::Done {
                 created: None,
                 draft_rev,
@@ -694,7 +695,7 @@ fn decide(
             )?;
             if matches!(action, Action::Resend { .. }) {
                 queue(tx, action_id, &session, &text, SendMode::Queue, now)?;
-                fx.poke = true;
+                fx.wake = true;
             }
             done()
         }
@@ -874,10 +875,10 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         crate::live::kick(shared, &(session.clone(), run.clone()));
     }
     let session = target(action).map(|s| s.to_string());
-    if fx.poke
+    if fx.wake
         && let Some(session) = &session
     {
-        shared.poke(session);
+        shared.wake(session);
     }
     // Republished even on a replay; the snapshot is of the latest state.
     if matches!(action, Action::SetUiState { .. }) && matches!(result, ActResult::Done { .. }) {

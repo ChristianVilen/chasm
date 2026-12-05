@@ -9,15 +9,17 @@
 //!
 //! A session with no run yet gets run 1 when its first prompt is queued;
 //! the prompt goes out once chasmd attaches to it. A session whose current
-//! run has ended keeps its prompts until a run is resumed. One blocked on a
-//! request chasm doesn't understand sends nothing.
+//! run has ended is resumed in a new run when a prompt is sent to it
+//! ([`Poke::Wake`]), once, from that run; otherwise, as after a restart,
+//! it keeps its prompts until a run is resumed. One blocked on a request
+//! chasm doesn't understand sends nothing.
 //!
 //! The scheduler is told to look at a session (`poke`) when a prompt is
 //! queued, a run is attached, a write is settled, and a session actor sees
 //! its run, turn or open requests change. It is one thread, so two looks
 //! at a session never race.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Weak};
@@ -27,12 +29,14 @@ use chasm_model::{ActionId, LiveState, Request, RunSeq, RunState, TurnState};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::command::{Writable, turn_key, user_line, writable};
-use crate::launch;
 use crate::outbox::{self, EnqueueError, IntentId};
 use crate::{Shared, now_ms};
+use crate::{launch, resume};
 
 pub enum Poke {
     Session(String),
+    /// A prompt was sent to the session: if its run has ended, resume it.
+    Wake(String),
     /// Every session with queued prompts.
     All,
 }
@@ -47,6 +51,9 @@ pub fn spawn(shared: Weak<Shared>) -> Sender<Poke> {
 }
 
 fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
+    // Sessions sent a prompt since this chasmd started, until their queue
+    // empties or a resume is tried for them.
+    let mut wake = HashSet::new();
     while let Ok(first) = rx.recv() {
         let Some(shared) = shared.upgrade() else {
             return;
@@ -56,6 +63,10 @@ fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
         for poke in std::iter::once(first).chain(rx.try_iter()) {
             match poke {
                 Poke::Session(s) => {
+                    sessions.insert(s);
+                }
+                Poke::Wake(s) => {
+                    wake.insert(s.clone());
                     sessions.insert(s);
                 }
                 Poke::All => all = true,
@@ -68,7 +79,7 @@ fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
             }
         }
         for session in sessions {
-            if let Err(e) = schedule(&shared, &session) {
+            if let Err(e) = schedule(&shared, &session, &mut wake) {
                 eprintln!("chasmd: session {session}: {e}");
             }
         }
@@ -138,9 +149,9 @@ fn in_flight(
     }))
 }
 
-/// Sends what the session's prompts are waiting for: run 1, or the next
-/// prompts.
-fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
+/// Sends what the session's prompts are waiting for: run 1, a resumed run,
+/// or the next prompts.
+fn schedule(shared: &Arc<Shared>, session: &str, wake: &mut HashSet<String>) -> Result<(), String> {
     loop {
         if !shared.state().session_blockers(session).is_empty() {
             return Ok(());
@@ -162,6 +173,7 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             return Ok(());
         };
         if queue.is_empty() {
+            wake.remove(session);
             return Ok(());
         }
         let Some(run) = current else {
@@ -175,6 +187,12 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             RunState::NotStarted {} => true,
             RunState::Ended { run, .. } => run < current,
         };
+        if let RunState::Ended { run: ended, .. } = live.run
+            && ended == current
+            && wake.contains(session)
+        {
+            return resume_ended(shared, session, &run, wake);
+        }
         if !running
             || live
                 .open_requests
@@ -201,6 +219,37 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         shared.engine().control_changed(session);
         crate::live::kick(shared, &(session.to_owned(), run));
     }
+}
+
+/// Resumes `session` from its ended current run `run` for the prompts sent
+/// to it, once its end is recorded; the new run's attach pokes the
+/// scheduler again. Tried once: a blocked or failed resume leaves the
+/// prompts queued until the next prompt, or a manual resume.
+fn resume_ended(
+    shared: &Arc<Shared>,
+    session: &str,
+    run: &str,
+    wake: &mut HashSet<String>,
+) -> Result<(), String> {
+    // Recorded before the session hears of the end, which pokes again.
+    if crate::seal::ended(&shared.db(), session, run)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        return Ok(());
+    }
+    wake.remove(session);
+    match resume::resume_for_prompt(shared, session, run)? {
+        resume::Resumed::Started { run_id, .. } => {
+            eprintln!("chasmd: session {session}: resumed in run {run_id} for a sent prompt");
+        }
+        resume::Resumed::Blocked { check, detail } => {
+            eprintln!(
+                "chasmd: session {session}: cannot resume for a sent prompt ({check:?}): {detail}"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Moves `prompt` to the outbox for `run`; `false` if the run can't be

@@ -59,6 +59,25 @@ pub enum Resumed {
 static RESUMING: Mutex<()> = Mutex::new(());
 
 pub(crate) fn resume(shared: &Arc<Shared>, session: &str) -> Result<Resumed, String> {
+    resume_from(shared, session, None)
+}
+
+/// [`resume`] for a prompt sent to an ended session: only from run
+/// `from`, and without waiting for the new run to attach, whose attach
+/// lets the scheduler send the prompt.
+pub(crate) fn resume_for_prompt(
+    shared: &Arc<Shared>,
+    session: &str,
+    from: &str,
+) -> Result<Resumed, String> {
+    resume_from(shared, session, Some(from))
+}
+
+fn resume_from(
+    shared: &Arc<Shared>,
+    session: &str,
+    expected: Option<&str>,
+) -> Result<Resumed, String> {
     let _one = RESUMING.lock().unwrap_or_else(|e| e.into_inner());
     let (cwd, from_run): (String, Option<String>) = shared
         .db()
@@ -71,6 +90,11 @@ pub(crate) fn resume(shared: &Arc<Shared>, session: &str) -> Result<Resumed, Str
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("no session {session}"))?;
     let from_run = from_run.ok_or_else(|| format!("session {session} has no run yet"))?;
+    if let Some(expected) = expected
+        && expected != from_run
+    {
+        return Err(format!("session {session} moved on to run {from_run}"));
+    }
     let from = parse_run(&from_run).ok_or_else(|| format!("run {from_run} is not a run"))?;
     let blockers = shared.state().session_blockers(session);
     if !blockers.is_empty() {
@@ -131,7 +155,7 @@ pub(crate) fn resume(shared: &Arc<Shared>, session: &str) -> Result<Resumed, Str
     let run = RunSeq(last.0.max(from.0) + 1);
     let run_id = run.to_string();
     let args = ["--resume".to_owned(), sid];
-    let state = launch::start_run(shared, session, run, PathBuf::from(cwd), &args, |tx| {
+    let record = |tx: &rusqlite::Transaction| {
         let moved = tx
             .execute(
                 "UPDATE sessions SET current_run = ?1 WHERE session_id = ?2 AND current_run = ?3",
@@ -142,7 +166,15 @@ pub(crate) fn resume(shared: &Arc<Shared>, session: &str) -> Result<Resumed, Str
             return Err(format!("session {session} moved on from run {from_run}"));
         }
         attempt(tx, Some(&run_id))
-    })?;
+    };
+    let cwd = PathBuf::from(cwd);
+    let state = match expected {
+        None => launch::start_run(shared, session, run, cwd, &args, record)?,
+        Some(_) => {
+            launch::launch_run(shared, session, run, cwd, &args, record)?;
+            RunState::Starting
+        }
+    };
     Ok(Resumed::Started {
         run_id,
         state,

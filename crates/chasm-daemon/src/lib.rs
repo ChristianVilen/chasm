@@ -328,6 +328,12 @@ impl Shared {
         self.engine.poke(session);
     }
 
+    /// Has the scheduler look at `session`'s prompts after one was sent,
+    /// resuming the session if its run has ended.
+    pub fn wake(&self, session: &str) {
+        self.engine.wake(session);
+    }
+
     /// Stops taking work, for a `Shutdown` or an upgrade.
     pub fn stop(&self) {
         self.state().stopping = true;

@@ -415,6 +415,46 @@ fn a_new_session_starts_its_run_on_its_first_send() {
     assert_eq!(user_texts(&live.timeline(&session_id)), ["first", "steer"]);
 }
 
+/// A prompt sent to a session whose run has ended resumes it in a new run,
+/// which then gets the prompt.
+#[test]
+fn a_send_to_an_ended_session_resumes_it() {
+    let first = fs::read_to_string(scenario::dir("resume").join("script-0")).unwrap();
+    let u = "00000000-0000-4000-8000-000000000001";
+    let second = format!(
+        "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n### eof\n",
+        user_line(u, "again"),
+        replay(u, "again"),
+        assistant("msg_r", "back"),
+        result()
+    );
+    let live = Live::new(&[&first, &second]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    for line in first.lines().filter_map(|l| l.strip_prefix(">>> ")) {
+        live.sent(&session_id, line);
+    }
+    wait_until("the run to end", || {
+        matches!(
+            live.live_state(&session_id).run,
+            chasm_model::RunState::Ended { .. }
+        )
+    });
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    wait_until("the resumed turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.run == RunSeq(2))
+    });
+    assert_eq!(
+        user_texts(&live.timeline(&session_id))
+            .last()
+            .map(String::as_str),
+        Some("again")
+    );
+    assert_eq!(accepted(&live, &session_id, "2").len(), 1);
+}
+
 /// The stored UI state reaches `Workspace` subscribers before the ack, and
 /// survives a restart.
 #[test]
