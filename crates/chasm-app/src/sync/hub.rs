@@ -79,12 +79,14 @@ impl SyncHub {
             build_seq: chasm_build::BUILD_SEQ,
         };
         let (client, events) = Client::start(config, ChannelConnector::new(paths, true));
-        let hub = cx.new(|cx| Self::new(client, events, cx));
+        let hub = cx.new(|cx| Self::new(client, Some(events), cx));
         cx.set_global(GlobalHub(hub.clone()));
         hub
     }
 
-    /// A hub that never connects, as the app global.
+    /// A hub that never connects, as the app global. It hears nothing from
+    /// its client, so no other thread wakes a test's deterministic
+    /// scheduler.
     #[cfg(test)]
     pub fn init_offline(cx: &mut App) -> Entity<Self> {
         let config = Config {
@@ -94,8 +96,9 @@ impl SyncHub {
             build_seq: chasm_build::BUILD_SEQ,
         };
         let connector = || Err(std::io::Error::other("offline"));
-        let (client, events) = Client::start(config, connector);
-        let hub = cx.new(|cx| Self::new(client, events, cx));
+        // Dropping the events stops the client.
+        let (client, _) = Client::start(config, connector);
+        let hub = cx.new(|cx| Self::new(client, None, cx));
         cx.set_global(GlobalHub(hub.clone()));
         hub
     }
@@ -104,19 +107,22 @@ impl SyncHub {
         cx.global::<GlobalHub>().0.clone()
     }
 
-    fn new(client: Client, events: Events, cx: &mut Context<Self>) -> Self {
+    /// A hub applying `events`; without them, it never hears from `client`.
+    fn new(client: Client, events: Option<Events>, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = async_channel::bounded::<Event>(PUMP_CAPACITY);
         // Ends once the client stops or the pump is gone.
-        std::thread::Builder::new()
-            .name("chasm-sync-events".into())
-            .spawn(move || {
-                while let Some(event) = events.recv() {
-                    if tx.send_blocking(event).is_err() {
-                        break;
+        if let Some(events) = events {
+            std::thread::Builder::new()
+                .name("chasm-sync-events".into())
+                .spawn(move || {
+                    while let Some(event) = events.recv() {
+                        if tx.send_blocking(event).is_err() {
+                            break;
+                        }
                     }
-                }
-            })
-            .expect("spawn the sync event thread");
+                })
+                .expect("spawn the sync event thread");
+        }
         let pump = cx.spawn(async move |this, cx| {
             while let Ok(first) = rx.recv().await {
                 let Ok(more) = this.update(cx, |hub, cx| hub.pump(first, &rx, cx)) else {

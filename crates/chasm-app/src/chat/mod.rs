@@ -424,6 +424,7 @@ mod tests {
     use gpui::{FocusHandle, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::actions::draft::SAVE_DELAY;
 
     /// Two chats side by side under a host holding focus, as a split
     /// would mount them.
@@ -487,6 +488,9 @@ mod tests {
         let due = |cx: &mut VisualTestContext, s: SessionId| {
             cx.update(|_, cx| Actions::global(cx).read(cx).draft(s).and_then(|d| d.due()))
         };
+        // Not saved early: due a full delay after the edits, however long
+        // the test takes to get here.
+        let later = Instant::now() + SAVE_DELAY;
         cx.update(|_, cx| {
             Actions::global(cx).update(cx, |a, cx| {
                 // chasmd's drafts, which edits are saved against.
@@ -500,19 +504,18 @@ mod tests {
                 a.edited(session(2), "right draft", cx);
             })
         });
-        let later = Instant::now();
-        assert!(due(cx, session(1)).is_some_and(|d| d > later));
+        assert!(due(cx, session(1)).is_some_and(|d| d >= later));
 
         // Passive changes save nothing early.
         right.update(cx, |chat, cx| chat.set_mode(Mode::Suspended, cx));
         right.update(cx, |chat, cx| chat.set_mode(Mode::ReadOnly, cx));
-        assert!(due(cx, session(2)).is_some_and(|d| d > later));
+        assert!(due(cx, session(2)).is_some_and(|d| d >= later));
 
         // Switching which chat is active saves the one left behind.
         left.update(cx, |chat, cx| chat.set_mode(Mode::ReadOnly, cx));
         right.update(cx, |chat, cx| chat.set_mode(Mode::Active, cx));
         assert!(due(cx, session(1)).is_some_and(|d| d <= Instant::now()));
-        assert!(due(cx, session(2)).is_some_and(|d| d > later));
+        assert!(due(cx, session(2)).is_some_and(|d| d >= later));
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert!(
@@ -534,6 +537,7 @@ mod tests {
     #[gpui::test]
     fn closing_an_active_chat_saves_its_draft_now(cx: &mut TestAppContext) {
         let (_host, cx) = mount(cx);
+        let later = Instant::now() + SAVE_DELAY;
         let chat = cx.update(|window, cx| {
             Actions::global(cx).update(cx, |a, cx| {
                 let empty = chasm_protocol::Draft {
@@ -545,7 +549,6 @@ mod tests {
             });
             cx.new(|cx| ChatView::new(session(3), Mode::Active, window, cx))
         });
-        let later = Instant::now();
         let due = |cx: &mut VisualTestContext| {
             cx.update(|_, cx| {
                 Actions::global(cx)
@@ -554,7 +557,7 @@ mod tests {
                     .and_then(|d| d.due())
             })
         };
-        assert!(due(cx).is_some_and(|d| d > later));
+        assert!(due(cx).is_some_and(|d| d >= later));
         // The host lets go of the active chat without changing its mode.
         drop(chat);
         // Dropped entities are released once an update ends.
