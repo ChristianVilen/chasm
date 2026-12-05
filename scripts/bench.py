@@ -178,7 +178,7 @@ class Env:
         ]
 
 
-def build(profile: str) -> None:
+def build(profile: str, app: bool = True) -> None:
     # Two builds, as scripts/demo-app does: one with chasm-app would unify
     # the GPUI graph's dependency features into chasmd's.
     cargo = ["cargo", "build", "-j", "2", "--profile", profile]
@@ -186,10 +186,12 @@ def build(profile: str) -> None:
         [*cargo, "-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc"],
         cwd=ROOT, check=True,
     )
-    app = [*cargo, "-p", "chasm-app"]
+    if not app:
+        return
+    cmd = [*cargo, "-p", "chasm-app"]
     if profile != "dev":
-        app += ["--features", "dev-control"]
-    subprocess.run(app, cwd=ROOT, check=True)
+        cmd += ["--features", "dev-control"]
+    subprocess.run(cmd, cwd=ROOT, check=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1466,6 +1468,370 @@ def cmd_run(args) -> None:
             teardown(env, bench.app if bench else None)
 
 
+# ---------------------------------------------------------------------------
+# Headless daemon scenarios
+
+# The zsh git wrapper `daemon` puts first on chasmd's PATH while counting:
+# it logs each call's start and end (epoch seconds), working directory and
+# arguments, then exits with git's status.
+GIT_WRAPPER = r'''#!/bin/zsh -f
+zmodload zsh/datetime
+t0=$EPOCHREALTIME
+{real} "$@"
+rc=$?
+print -r -- "$t0 $EPOCHREALTIME $PWD ${{(j: :)@}}" >> {log}
+exit $rc
+'''
+# Launches the concurrent-launch scenario starts at once.
+CONCURRENT_LAUNCHES = 12
+# Deltas of the stream reply the stream scenario asks for, and ms between.
+DAEMON_STREAM_ITEMS = 300
+DAEMON_STREAM_PAUSE_MS = 2
+
+
+def git_kind(args: str) -> str:
+    """The family of a logged git call."""
+    if "--git-common-dir" in args:
+        return "discover"
+    if "worktree list" in args:
+        return "worktree_list"
+    if "--show-toplevel" in args:
+        return "toplevel"
+    for kind, marker in (("merge_base", "merge-base"), ("index_path", "--git-path index"),
+                         ("untracked", "ls-files"), ("add", " add "), ("diff", " diff ")):
+        if marker in f" {args} ":
+            return kind
+    return "other"
+
+
+def git_calls(path: Path, since: float = 0.0, until: float = float("inf")) -> list[dict]:
+    if not path.exists():
+        return []
+    calls = []
+    for line in path.read_text().splitlines():
+        parts = line.split(" ", 3)
+        if len(parts) < 4:
+            continue
+        t0, t1 = float(parts[0]), float(parts[1])
+        if since <= t0 <= until:
+            calls.append({"t0": t0, "t1": t1, "cwd": parts[2], "kind": git_kind(parts[3])})
+    return calls
+
+
+def git_summary(calls: list[dict]) -> dict:
+    kinds: dict[str, int] = {}
+    for c in calls:
+        kinds[c["kind"]] = kinds.get(c["kind"], 0) + 1
+    catalog = sum(n for k, n in kinds.items() if k in ("discover", "worktree_list", "toplevel"))
+    return {"total": len(calls), "catalog": catalog, "diff": len(calls) - catalog,
+            "kinds": dict(sorted(kinds.items()))}
+
+
+def bsd_syscalls(pid: int) -> int | None:
+    """Cumulative BSD system calls of `pid`, from top."""
+    out = subprocess.run(["top", "-l", "1", "-pid", str(pid), "-stats", "pid,sysbsd"],
+                         capture_output=True, text=True).stdout
+    for line in reversed(out.splitlines()):
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == str(pid):
+            try:
+                return int(parts[1].rstrip("+"))
+            except ValueError:
+                return None
+    return None
+
+
+class DaemonBench:
+    """chasmd alone on the fixture, without the app: startup and its git
+    calls, session launches, a stream's cost, cache rebuild and idle CPU."""
+
+    def __init__(self, env: Env, manifest: dict, out: Path, sample: bool):
+        self.env, self.m, self.out = env, manifest, out
+        self.sample_dir = out if sample else None
+        self.results: dict = {"daemon": {}}
+        self.r = self.results["daemon"]
+        self.git_log = env.state / "git-calls.log"
+        wrap = env.state / "gitwrap"
+        wrap.mkdir(exist_ok=True)
+        real = shutil.which("git")
+        if not real:
+            die("no git on PATH")
+        (wrap / "git").write_text(GIT_WRAPPER.format(real=real, log=self.git_log))
+        (wrap / "git").chmod(0o755)
+        self.plain_path = env.env["PATH"]
+        self.wrapped_path = f"{wrap}:{self.plain_path}"
+
+    def restart(self, counting: bool) -> float:
+        """Restarts chasmd, its git calls logged if `counting`; returns
+        seconds `ctl start` took."""
+        env = self.env
+        env.chasm("ctl", "stop")
+        env.env["PATH"] = self.wrapped_path if counting else self.plain_path
+        t0 = time.monotonic()
+        env.chasm("ctl", "start")
+        return time.monotonic() - t0
+
+    def quiet(self, settle: float = 3.0, timeout: float = 120) -> None:
+        """Waits until no git call has started or ended for `settle` s."""
+        deadline = time.monotonic() + timeout
+        last = -1.0
+        while time.monotonic() < deadline:
+            size = self.git_log.stat().st_size if self.git_log.exists() else 0
+            if size == last:
+                return
+            last = size
+            time.sleep(settle)
+        log("git calls did not settle")
+
+    def run_startup(self, n: int) -> None:
+        """chasmd started on the warm fixture: `ctl start`'s time and the
+        git calls of its catalog and diff stats until they stop."""
+        runs = []
+        for _ in range(n):
+            self.git_log.unlink(missing_ok=True)
+            wall0 = time.time()
+            ready = self.restart(counting=True)
+            self.quiet()
+            calls = git_calls(self.git_log, wall0)
+            catalog = [c for c in calls if c["kind"] in ("discover", "worktree_list", "toplevel")]
+            runs.append({
+                "ready_ms": round(ready * 1000, 1),
+                "catalog_done_ms": round((max(c["t1"] for c in catalog) - wall0) * 1000, 1)
+                if catalog else None,
+                "git_done_ms": round((max(c["t1"] for c in calls) - wall0) * 1000, 1)
+                if calls else None,
+                "git": git_summary(calls),
+            })
+        self.r["startup"] = {
+            "ready_ms": summary_ms([x["ready_ms"] / 1000 for x in runs]),
+            "catalog_done_ms": summary_ms([x["catalog_done_ms"] / 1000 for x in runs
+                                           if x["catalog_done_ms"] is not None] or [0]),
+            "git_done_ms": summary_ms([x["git_done_ms"] / 1000 for x in runs
+                                       if x["git_done_ms"] is not None] or [0]),
+            "git": runs[-1]["git"],
+        }
+        log(f"startup: {json.dumps(self.r['startup'])}")
+
+    def new_session(self, cwd: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(self.env.bin / "chasm"), "ctl", "session", "new", "--cwd", cwd],
+                              env=self.env.env, capture_output=True, text=True, timeout=120)
+
+    def run_launch(self, n: int) -> None:
+        """`chasm ctl session new` one at a time in linked worktrees on a
+        quiet chasmd: its time, and the git calls made while it ran."""
+        linked = [w["path"] for w in self.m["worktrees"] if w["branch"] != "main"]
+        self.restart(counting=True)
+        self.quiet()
+        times, counts, last = [], [], {}
+        for i in range(n):
+            cwd = linked[(i * 7) % len(linked)]
+            wall0 = time.time()
+            t0 = time.monotonic()
+            p = self.new_session(cwd)
+            t = time.monotonic() - t0
+            wall1 = time.time()
+            if p.returncode != 0:
+                die(f"session new --cwd {cwd} failed: {p.stderr.strip()}")
+            times.append(t)
+            calls = git_calls(self.git_log, wall0, wall1)
+            last = git_summary(calls)
+            counts.append(last["catalog"])
+            self.quiet(settle=1.0)
+        self.r["launch"] = {
+            "ms": summary_ms(times),
+            "catalog_git_calls": {"median": statistics.median(counts), "all": counts},
+            "git_last": last,
+        }
+        log(f"launch: {json.dumps(self.r['launch'])}")
+
+    def run_concurrent(self) -> None:
+        """Sessions launched at once while stops land: how many chasmd
+        refused with "database is locked"."""
+        linked = [w["path"] for w in self.m["worktrees"] if w["branch"] != "main"]
+        self.restart(counting=False)
+        results: list[subprocess.CompletedProcess] = []
+        lock = threading.Lock()
+
+        def launch(cwd: str) -> None:
+            p = self.new_session(cwd)
+            with lock:
+                results.append(p)
+
+        threads = [threading.Thread(target=launch, args=(linked[i % len(linked)],))
+                   for i in range(CONCURRENT_LAUNCHES)]
+        t0 = time.monotonic()
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        wall = time.monotonic() - t0
+        failed = [p.stderr.strip() for p in results if p.returncode != 0]
+        locked = sum("database is locked" in e for e in failed)
+        # Stop each new session's run, all at once.
+        started = [(m.group(1), r.group(1)) for p in results if p.returncode == 0
+                   for m in [re.search(r"^session=(\S+)", p.stdout, re.M)]
+                   for r in [re.search(r"^run=(\S+)", p.stdout, re.M)] if m and r]
+        stop_failed: list[str] = []
+
+        def stop(session: str, run: str) -> None:
+            p = subprocess.run([str(self.env.bin / "chasm"), "ctl", "stop-run", session, run],
+                               env=self.env.env, capture_output=True, text=True, timeout=60)
+            if p.returncode != 0:
+                with lock:
+                    stop_failed.append(p.stderr.strip())
+
+        stops = [threading.Thread(target=stop, args=s) for s in started]
+        for t in stops:
+            t.start()
+        for t in stops:
+            t.join()
+        self.r["concurrent_launch"] = {
+            "launches": CONCURRENT_LAUNCHES, "failed": len(failed), "locked": locked,
+            "stop_failed": len(stop_failed),
+            "stop_locked": sum("database is locked" in e for e in stop_failed),
+            "wall_ms": round(wall * 1000, 1), "errors": sorted(set(failed + stop_failed))[:5],
+        }
+        log(f"concurrent: {json.dumps(self.r['concurrent_launch'])}")
+
+    def run_stream(self, watch: bool) -> None:
+        """One live session streams a long reply in small deltas, nobody
+        subscribed (or a `ctl watch` of its timeline): chasmd's CPU and BSD
+        system calls over it, and per output line."""
+        env = self.env
+        session = self.m["live"][0]["session"]
+        pid = env.chasmd_pid() or 0
+        watcher = None
+        if watch:
+            watcher = subprocess.Popen([str(env.bin / "chasm"), "ctl", "watch", f"timeline:{session}"],
+                                       env=env.env, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            time.sleep(1.0)
+        out_log = next((env.data_dir / "sessions" / session / "runs").glob("*/out.bin"), None)
+        lines0 = out_log.read_bytes().count(b"\n") if out_log else 0
+        s0, c0 = proc_stats([pid]).get(pid, (0.0, 0))[0], bsd_syscalls(pid)
+        t0 = time.monotonic()
+        sampler = Sampler(self.sample_dir, f"stream{'-watched' if watch else ''}",
+                          {"chasmd": pid}, DAEMON_STREAM_ITEMS * DAEMON_STREAM_PAUSE_MS * 11 / 1000)
+        env.chasm("ctl", "act", "send", session,
+                 f"stream {DAEMON_STREAM_ITEMS} {DAEMON_STREAM_PAUSE_MS}")
+        deadline = time.monotonic() + 300
+        seen_running = False
+        while time.monotonic() < deadline:
+            running = "Running" in json.dumps(json.loads(env.chasm("ctl", "live", session))["turn"])
+            seen_running |= running
+            if seen_running and not running:
+                break
+            time.sleep(0.1)
+        wall = time.monotonic() - t0
+        sampler.wait()
+        s1, c1 = proc_stats([pid]).get(pid, (0.0, 0))[0], bsd_syscalls(pid)
+        if watcher:
+            watcher.terminate()
+            watcher.wait()
+        out_log = next((env.data_dir / "sessions" / session / "runs").glob("*/out.bin"), None)
+        lines = (out_log.read_bytes().count(b"\n") if out_log else 0) - lines0
+        cpu = s1 - s0
+        sys_ = (c1 - c0) if c0 is not None and c1 is not None else None
+        key = "stream_watched" if watch else "stream"
+        self.r[key] = {
+            "lines": lines, "wall_s": round(wall, 2), "cpu_s": round(cpu, 3),
+            "cpu_us_per_line": round(cpu * 1e6 / lines, 1) if lines else None,
+            "bsd_syscalls": sys_,
+            "bsd_syscalls_per_line": round(sys_ / lines, 1) if lines and sys_ is not None else None,
+        }
+        log(f"{key}: {json.dumps(self.r[key])}")
+
+    def run_rebuild(self, n: int) -> None:
+        """Cold cache: chasmd starts without cache.sqlite and projects every
+        ended session again, until each has a checkpoint at its run's end."""
+        env = self.env
+        env.env["PATH"] = self.plain_path
+        expected = {s["session"] for s in self.m["ended"]} | {self.m["code"]["session"]}
+        done, cpu = [], []
+        for i in range(n):
+            env.chasm("ctl", "stop")
+            for suffix in ("", "-wal", "-shm"):
+                (env.data_dir / f"cache.sqlite{suffix}").unlink(missing_ok=True)
+            t0 = time.monotonic()
+            env.chasm("ctl", "start")
+            pid = env.chasmd_pid() or 0
+            sampler = Sampler(self.sample_dir if i == 0 else None, "daemon-rebuild",
+                              {"chasmd": pid}, 8)
+            while not caught_up(env.data_dir / "cache.sqlite", expected):
+                if time.monotonic() - t0 > 300:
+                    die("the cache was not rebuilt within 300 s")
+                time.sleep(0.02)
+            done.append(time.monotonic() - t0)
+            cpu.append(proc_stats([pid]).get(pid, (0.0, 0))[0])
+            sampler.wait()
+        self.r["rebuild"] = {"caught_up_ms": summary_ms(done),
+                             "chasmd_cpu_s": round(statistics.median(cpu), 2)}
+        log(f"rebuild: {json.dumps(self.r['rebuild'])}")
+
+    def run_idle(self, seconds: float) -> None:
+        """chasmd with nothing to do, its live agents waiting for prompts."""
+        env = self.env
+        env.env["PATH"] = self.plain_path
+        env.chasm("ctl", "stop")
+        env.chasm("ctl", "start")
+        time.sleep(10)
+        pid = env.chasmd_pid() or 0
+        s0, c0 = proc_stats([pid])[pid][0], bsd_syscalls(pid)
+        time.sleep(seconds)
+        s1, c1 = proc_stats([pid])[pid][0], bsd_syscalls(pid)
+        self.r["idle"] = {
+            "seconds": seconds, "cpu_pct": round(100 * (s1 - s0) / seconds, 3),
+            "bsd_syscalls_per_s": round((c1 - c0) / seconds, 1)
+            if c0 is not None and c1 is not None else None,
+        }
+        log(f"idle: {json.dumps(self.r['idle'])}")
+
+
+def cmd_daemon(args) -> None:
+    if args.build:
+        build(args.profile, app=False)
+    out = Path(args.out or ROOT / "target" / "bench" / ("daemon-" + time.strftime("%Y%m%d-%H%M%S")))
+    out.mkdir(parents=True, exist_ok=True)
+    state = Path(tempfile.mkdtemp(prefix="chasm-bench-")).resolve()
+    os.umask(0o077)
+    env = Env(state, args.profile)
+    results: dict = {"format": FORMAT, "profile": args.profile, "seed": args.seed,
+                     "machine": machine(), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                     "loadavg_start": [round(x, 2) for x in os.getloadavg()],
+                     "other_chasm_start": others(env.channel)}
+    try:
+        log(f"fixture in {state}, channel {env.channel}")
+        manifest = make_fixture(env, args.seed)
+        results["fixture"] = {k: manifest[k] for k in ("setup_s", "session_new_locked_retries")}
+        bench = DaemonBench(env, manifest, out, args.sample)
+        n = 1 if args.quick else 3
+        steps = {
+            "rebuild": lambda: bench.run_rebuild(n),
+            "startup": lambda: bench.run_startup(n),
+            "idle": lambda: bench.run_idle(10 if args.quick else 30),
+            "stream": lambda: (bench.run_stream(watch=False), bench.run_stream(watch=True)),
+            "launch": lambda: bench.run_launch(5 if args.quick else 10),
+            "concurrent": bench.run_concurrent,
+        }
+        only = args.only.split(",") if args.only else list(steps)
+        if unknown := set(only) - set(steps):
+            die(f"no such daemon scenarios: {', '.join(sorted(unknown))}")
+        for name in only:
+            steps[name]()
+        results |= bench.results
+        results["loadavg_end"] = [round(x, 2) for x in os.getloadavg()]
+        path = out / "bench.json"
+        path.write_text(json.dumps(results, indent=1) + "\n")
+        log(f"wrote {path}")
+        print(path)
+    finally:
+        if args.keep:
+            log(f"kept the fixture in {state} on channel {env.channel}; "
+                f"remove it with: scripts/bench down {state}")
+        else:
+            teardown(env)
+
+
 def cmd_fixture(args) -> None:
     state = Path(args.state)
     state.mkdir(parents=True, exist_ok=True)
@@ -1756,6 +2122,17 @@ def main() -> None:
                         "rebuild and reconnect; startup runs once")
     r.add_argument("--keep", action="store_true", help="leave the fixture and chasmd running")
     r.set_defaults(func=cmd_run)
+    dm = sub.add_parser("daemon", help="chasmd alone, without the app: startup and its git "
+                        "calls, session launches, a stream, cache rebuild and idle CPU")
+    dm.add_argument("--seed", type=int, default=1)
+    dm.add_argument("--out", help="directory for bench.json (target/bench/daemon-<time>)")
+    dm.add_argument("--no-build", dest="build", action="store_false")
+    dm.add_argument("--sample", action="store_true", help="profile the stream and the rebuild")
+    dm.add_argument("--quick", action="store_true", help="one repetition, fewer launches")
+    dm.add_argument("--only", metavar="NAMES", help="run only these of rebuild, startup, idle, "
+                    "stream, launch and concurrent (comma-separated)")
+    dm.add_argument("--keep", action="store_true", help="leave the fixture and chasmd running")
+    dm.set_defaults(func=cmd_daemon)
     f = sub.add_parser("fixture", help="set up the fixture in an empty STATE and leave it running")
     f.add_argument("state")
     f.add_argument("--seed", type=int, default=1)
