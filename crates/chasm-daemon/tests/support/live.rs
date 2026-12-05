@@ -123,13 +123,14 @@ impl Live {
         }
     }
 
-    /// Every line the sink has of the session's run.
+    /// Every line the sink has of the session's current run.
     pub fn tail(&self, session: &str) -> TailSnapshot {
         let mut all = TailSnapshot::default();
         loop {
             let Response::Tail(tail) = self.ctl(Ctl::Tail {
                 session_id: session.into(),
                 from_offset: all.next_offset,
+                run_id: (!all.run_id.is_empty()).then(|| all.run_id.clone()),
             }) else {
                 panic!("not a tail");
             };

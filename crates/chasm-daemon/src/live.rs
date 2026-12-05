@@ -316,13 +316,18 @@ pub(crate) fn send_raw(
 const TAIL_BYTES: usize = 2 << 20;
 
 /// `chasm ctl tail`: up to [`TAIL_LINES`] complete lines of the session's
-/// current run from `from_offset`, a line boundary, read from its `out.bin`.
+/// run `run`, or its current one, from `from_offset`, a line boundary of
+/// that run, read from its `out.bin`.
 pub(crate) fn tail(
     shared: &Shared,
     session: &str,
+    run: Option<String>,
     from_offset: u64,
 ) -> Result<TailSnapshot, String> {
-    let run = current_run(shared, session)?;
+    let run = match run {
+        Some(run) => run,
+        None => current_run(shared, session)?,
+    };
     let key = (session.to_owned(), run.clone());
     let path = chasm_run::run_dir(&shared.paths, session, &run).join(OUT);
     // Read before the file, so an end recorded after the read is reported

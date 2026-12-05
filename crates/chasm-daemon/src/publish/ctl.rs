@@ -82,7 +82,8 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
         Request::Tail {
             session_id,
             from_offset,
-        } => match live::tail(shared, &session_id, from_offset) {
+            run_id,
+        } => match live::tail(shared, &session_id, run_id, from_offset) {
             Ok(tail) => Response::Tail(tail),
             Err(e) => Response::Error(e),
         },

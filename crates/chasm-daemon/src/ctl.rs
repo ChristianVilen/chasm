@@ -40,12 +40,14 @@ pub enum Request {
         json: String,
         nonce: String,
     },
-    /// The latest output lines of the session's current run, from
-    /// `from_offset` on.
+    /// The latest output lines of the session's run `run_id`, or its
+    /// current one, from `from_offset` on.
     Tail {
         session_id: String,
         #[serde(default)]
         from_offset: u64,
+        #[serde(default)]
+        run_id: Option<String>,
     },
     /// A page of the session's timeline: its items after ordinal
     /// `after_seq`, or from the first.

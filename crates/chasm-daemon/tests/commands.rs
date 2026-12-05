@@ -523,6 +523,17 @@ fn a_send_to_an_ended_session_resumes_it_after_a_crash() {
     });
     assert_eq!(accepted(&live, &session_id, "2").len(), 1);
     assert_eq!(marked(&live), None, "the mark is cleared once tried");
+
+    // A tail of the first run still reads it, and reports its end.
+    let chasm_daemon::ctl::Response::Tail(first) = live.ctl(chasm_daemon::ctl::Request::Tail {
+        session_id: session_id.clone(),
+        from_offset: 0,
+        run_id: Some("1".into()),
+    }) else {
+        panic!("not a tail");
+    };
+    assert_eq!(first.run_id, "1");
+    assert!(first.ended.is_some());
 }
 
 /// An interrupt names the user message that started its turn, so Claude

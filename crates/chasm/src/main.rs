@@ -255,14 +255,17 @@ fn request(paths: &ChannelPaths, request: ctl::Request) -> Result<Response> {
     }
 }
 
-/// Prints the run's lines from `from` on, raw; with `follow`, until the
-/// run has ended and every line is out.
+/// Prints the current run's lines from `from` on, raw; with `follow`,
+/// until that run has ended and every line is out, even if the session
+/// goes on in another.
 fn tail(paths: &ChannelPaths, session: &str, follow: bool, mut from: u64) -> Result<ExitCode> {
     let mut stdout = io::stdout().lock();
+    let mut run = None;
     loop {
         let request = ctl::Request::Tail {
             session_id: session.to_owned(),
             from_offset: from,
+            run_id: run.clone(),
         };
         let Response::Tail(tail) = self::request(paths, request)? else {
             bail!("unexpected response");
@@ -279,6 +282,7 @@ fn tail(paths: &ChannelPaths, session: &str, follow: bool, mut from: u64) -> Res
         }
         let more = tail.next_offset > from;
         from = tail.next_offset;
+        run = Some(tail.run_id.clone());
         if let Some(ended) = &tail.ended {
             eprintln!("chasm: run {} ended: {ended:?}", tail.run_id);
             return Ok(ExitCode::SUCCESS);
