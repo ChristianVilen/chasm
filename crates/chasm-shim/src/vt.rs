@@ -1,8 +1,9 @@
 //! The PTY shim's terminal: a headless `alacritty_terminal::Term` plus what
 //! the shim adds around it. No I/O, so tests drive it directly.
 //!
-//! - Queries (DSR, DA, kitty flags, OSC 4/10/11/12 colors, text area size)
-//!   are answered here: the shim is the only terminal its program has.
+//! - Queries (DSR, DA, kitty flags, OSC 4/10/11/12 colors, text area and
+//!   cell size) are answered here: the shim is the only terminal its
+//!   program has.
 //! - Bell, OSC 52 clipboard stores and OSC 9/777 notifications become live
 //!   [`Effect`]s; title, OSC 7 cwd and OSC 133 command ends become [`Meta`].
 //!   A side parser sees the OSCs `Term` ignores.
@@ -184,6 +185,12 @@ impl Core {
         self.theme = theme;
     }
 
+    /// Sets the cell size in pixels that size queries report; 0 when
+    /// unknown. Changes nothing a client sees.
+    pub fn set_cell_size(&mut self, width: u16, height: u16) {
+        self.scan.cell_size = (width, height);
+    }
+
     /// Processes program output.
     pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<Output>) {
         if bytes.is_empty() {
@@ -326,8 +333,8 @@ impl Core {
                     let size = WindowSize {
                         num_lines: grid.screen_lines() as u16,
                         num_cols: grid.columns() as u16,
-                        cell_width: 0,
-                        cell_height: 0,
+                        cell_width: self.scan.cell_size.0,
+                        cell_height: self.scan.cell_size.1,
                     };
                     out.push(Output::Reply(format(size).into_bytes()));
                 }
@@ -411,11 +418,13 @@ pub fn xterm_color(i: u8) -> Rgb {
 #[derive(Default)]
 struct SideScan {
     out: Vec<Output>,
-    /// The byte just parsed ended a sequence that clears history or
-    /// switches screens.
+    /// The byte just parsed ended a sequence that clears history, switches
+    /// screens or is answered here.
     boundary: bool,
     /// The last synchronized update start (`true`) or end seen.
     sync: Option<bool>,
+    /// `(width, height)` of a cell in pixels, for `CSI 16 t`.
+    cell_size: (u16, u16),
 }
 
 impl Perform for SideScan {
@@ -455,7 +464,7 @@ impl Perform for SideScan {
         }
     }
 
-    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, c: char) {
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, c: char) {
         let first = params.iter().next().and_then(|p| p.first().copied());
         let switches_screen = intermediates == b"?"
             && matches!(c, 'h' | 'l')
@@ -464,6 +473,13 @@ impl Perform for SideScan {
                 .any(|p| matches!(p.first(), Some(47 | 1047 | 1049)));
         if (c == 'J' && intermediates.is_empty() && first == Some(3)) || switches_screen {
             self.boundary = true;
+        }
+        // The boundary orders the answer after those to queries before it.
+        if c == 't' && !ignore && intermediates.is_empty() && params.iter().eq([&[16][..]]) {
+            self.boundary = true;
+            let (width, height) = self.cell_size;
+            let reply = format!("\x1b[6;{height};{width}t");
+            self.out.push(Output::Reply(reply.into_bytes()));
         }
         if intermediates == b"?"
             && matches!(c, 'h' | 'l')
@@ -552,6 +568,10 @@ mod tests {
         );
         let out = feed(&mut core, b"\x1b[>1u\x1b[?u\x1b[18t");
         assert_eq!(replies(&out), "\x1b[?1u\x1b[8;5;20t");
+        // Pixel sizes, answered in order whichever parser handles them.
+        core.set_cell_size(9, 17);
+        let out = feed(&mut core, b"\x1b[16t\x1b[14t\x1b[16t");
+        assert_eq!(replies(&out), "\x1b[6;17;9t\x1b[4;85;180t\x1b[6;17;9t");
     }
 
     #[test]

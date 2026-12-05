@@ -10,4 +10,5 @@ pub mod agent;
 pub mod encode;
 pub mod frames;
 pub mod pty;
+mod pty_writer;
 pub mod vt;

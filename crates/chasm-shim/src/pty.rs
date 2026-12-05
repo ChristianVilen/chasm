@@ -10,8 +10,19 @@
 //!
 //! - main: startup, then waits for the child and shuts down;
 //! - reader: feeds PTY output to the terminal and fans out its effects;
-//! - writer: the only writer to the PTY, for query replies and input;
+//! - writer: the only writer to the PTY, for query replies and input,
+//!   from a [`WriteQueue`] bounded in bytes;
 //! - acceptor, plus a reader and a writer per connection.
+//!
+//! # Ownership
+//!
+//! One viewer at a time owns the terminal's size and theme and gets its
+//! clipboard writes (OSC 52): the last that negotiated
+//! `Features::OWNERSHIP` and reported `Focus(true)`, until it disconnects.
+//! Other such viewers' sizes and themes are kept and applied when they
+//! take over. Display viewers that didn't negotiate it set size and theme
+//! and get clipboard writes while nobody owns the terminal. A controller
+//! never does.
 //!
 //! A connection's writer renders the frame it sends from the terminal as
 //! it is at that moment, against what that client was last sent. A slow
@@ -29,14 +40,14 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_shim_protocol::{
-    Effect, Event, Features, Gated, InputEvent, Meta, PROTOCOL, Refusal, Request, Role, ShimKind,
-    write_gated,
+    Effect, Event, Features, Gated, InputEvent, Key, Meta, PROTOCOL, Refusal, Request, Role,
+    ShimKind, write_gated,
 };
 
 use crate::common::{
@@ -45,6 +56,7 @@ use crate::common::{
 };
 use crate::encode::encode;
 use crate::frames::{ClientFrames, MAX_CELLS, Snapshot, get_rows};
+use crate::pty_writer::{Class, Rejected, WriteQueue};
 use crate::vt::{Core, Output, Theme};
 use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_TOKEN_ENV};
 
@@ -55,6 +67,12 @@ const META_INTERVAL: Duration = Duration::from_secs(1);
 const DEFAULT_SIZE: (u16, u16) = (80, 24);
 const MAX_COLS: u16 = 1000;
 const MAX_ROWS: u16 = 1000;
+/// Most bytes waiting for the PTY, those being written included.
+const WRITE_BUDGET: usize = 1024 * 1024;
+/// Of [`WRITE_BUDGET`], what only answers to the program's queries may use.
+const REPLY_RESERVE: usize = 64 * 1024;
+/// Most text one input event may carry, as a paste or a key's text.
+const MAX_TEXT: usize = 256 * 1024;
 
 /// Runs the shim for the session in `dir` until its child has exited and
 /// `exit.json` is written.
@@ -70,13 +88,18 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let rows = rows
         .clamp(1, MAX_ROWS)
         .min((MAX_CELLS / usize::from(cols)) as u16);
-    let (master, slave) = open_pty(cols, rows).map_err(|e| format!("cannot open a PTY: {e}"))?;
+    let geometry = Geometry {
+        cols,
+        rows,
+        cell_width: 0,
+        cell_height: 0,
+    };
+    let (master, slave) = open_pty(geometry).map_err(|e| format!("cannot open a PTY: {e}"))?;
     let clone = |fd: &OwnedFd| fd.try_clone().map(File::from).map_err(|e| e.to_string());
     let (reader, writer) = (clone(&master)?, clone(&master)?);
     let (mut child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone(), slave)?;
     let child_pid = info.pid;
 
-    let (pty_tx, pty_rx) = mpsc::channel();
     let shim = Arc::new(Shim {
         dir: dir.to_owned(),
         intent: startup.intent,
@@ -88,7 +111,8 @@ pub fn run(dir: &Path) -> Result<(), String> {
         }),
         state: Mutex::new(State::default()),
         changed: Condvar::new(),
-        pty_tx: Mutex::new(Some(pty_tx)),
+        writes: WriteQueue::new(WRITE_BUDGET, REPLY_RESERVE),
+        dropping_replies: AtomicBool::new(false),
         next_gen: AtomicU64::new(0),
         stop_reading: AtomicBool::new(false),
     });
@@ -101,7 +125,10 @@ pub fn run(dir: &Path) -> Result<(), String> {
             let _ = read_done_tx.send(());
         }
     });
-    thread::spawn(move || write_pty(writer, pty_rx));
+    thread::spawn({
+        let shim = shim.clone();
+        move || write_pty(writer, &shim.writes)
+    });
     thread::spawn({
         let shim = shim.clone();
         move || common::accept(shim, listener)
@@ -109,7 +136,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
 
     wait_exited(child_pid).map_err(|e| format!("cannot wait for the child: {e}"))?;
     shim.state().child_exited = true;
-    shim.pty_tx.lock().unwrap().take();
+    shim.writes.close();
     // The unreaped child keeps its session ID from being reused.
     common::terminate_leftovers(&shim.info, child_pid);
     let status = child
@@ -123,14 +150,9 @@ pub fn run(dir: &Path) -> Result<(), String> {
 
 /// Opens a PTY pair of the given size. Neither end is inherited by
 /// children: the child gets the slave as its stdio explicitly.
-fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
+fn open_pty(geometry: Geometry) -> io::Result<(OwnedFd, OwnedFd)> {
     let (mut master, mut slave) = (-1, -1);
-    let mut size = libc::winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
+    let mut size = geometry.winsize();
     // SAFETY: the out-pointers are valid; name and termios may be null.
     let rc = unsafe {
         libc::openpty(
@@ -201,14 +223,61 @@ fn spawn(
     common::spawn_recorded(dir, command, intent, boot_uuid)
 }
 
-/// Writes query replies and input to the PTY in order. Bytes sent after
-/// the PTY stops taking them are dropped.
-fn write_pty(mut pty: File, rx: mpsc::Receiver<Vec<u8>>) {
-    let mut open = true;
-    for bytes in rx {
-        if open && let Err(e) = pty.write_all(&bytes) {
+/// Writes query replies and input to the PTY in order, until the queue
+/// closes or the PTY stops taking them.
+fn write_pty(mut pty: File, queue: &WriteQueue) {
+    while let Some(bytes) = queue.next() {
+        let written = pty.write_all(&bytes);
+        queue.done(bytes.len());
+        if let Err(e) = written {
             log!("cannot write to the PTY: {e}");
-            open = false;
+            queue.close();
+            return;
+        }
+    }
+}
+
+/// A terminal size in cells, and of a cell in pixels (0 when unknown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Geometry {
+    cols: u16,
+    rows: u16,
+    cell_width: u16,
+    cell_height: u16,
+}
+
+impl Geometry {
+    fn check(self) -> Result<(), String> {
+        let Self {
+            cols,
+            rows,
+            cell_width,
+            cell_height,
+        } = self;
+        if !(2..=MAX_COLS).contains(&cols)
+            || !(1..=MAX_ROWS).contains(&rows)
+            || usize::from(cols) * usize::from(rows) > MAX_CELLS
+        {
+            return Err(format!(
+                "{cols}x{rows} is outside 2x1 to {MAX_COLS}x{MAX_ROWS}, or over {MAX_CELLS} cells"
+            ));
+        }
+        if cols.checked_mul(cell_width).is_none() || rows.checked_mul(cell_height).is_none() {
+            return Err(format!(
+                "{cols}x{rows} cells of {cell_width}x{cell_height} pixels is over {} pixels",
+                u16::MAX
+            ));
+        }
+        Ok(())
+    }
+
+    /// The PTY's size. Pixel sizes are those of the whole text area.
+    fn winsize(self) -> libc::winsize {
+        libc::winsize {
+            ws_row: self.rows,
+            ws_col: self.cols,
+            ws_xpixel: self.cols.saturating_mul(self.cell_width),
+            ws_ypixel: self.rows.saturating_mul(self.cell_height),
         }
     }
 }
@@ -223,8 +292,10 @@ struct Shim {
     /// Signaled on every change to `state` a connection writer or `finish`
     /// may wait on.
     changed: Condvar,
-    /// `None` once the child has exited.
-    pty_tx: Mutex<Option<Sender<Vec<u8>>>>,
+    /// Closed once the child has exited.
+    writes: WriteQueue,
+    /// Query replies are being dropped because the program isn't reading.
+    dropping_replies: AtomicBool,
     next_gen: AtomicU64,
     stop_reading: AtomicBool,
 }
@@ -239,6 +310,8 @@ struct Terminal {
 struct State {
     roles: Roles,
     conns: HashMap<u64, Conn>,
+    /// The viewer that owns size, theme and clipboard writes.
+    owner: Option<u64>,
     /// The terminal's revision as of the last change published to writers.
     rev: u64,
     /// Bytes read from the PTY.
@@ -252,10 +325,17 @@ struct State {
 }
 
 struct Conn {
+    role: Role,
     events: VecDeque<Event>,
     /// What the connection negotiated; nothing needing more is queued or
-    /// sent.
+    /// sent. A viewer with `Features::OWNERSHIP` may own the terminal.
     features: Features,
+    /// The connection's socket, to cut off a client that falls behind.
+    socket: Option<UnixStream>,
+    /// The size and theme the client last asked for, applied while it owns
+    /// the terminal.
+    geometry: Option<Geometry>,
+    theme: Option<Theme>,
     /// The client takes frames.
     frames: bool,
     /// Send a full frame next.
@@ -271,7 +351,8 @@ struct Conn {
 /// Queues `event` for connection `id`, unless it is closing. An event
 /// that states something current replaces a waiting one of its kind, so a
 /// burst of bells or titles costs one event. A connection too far behind
-/// to keep up is closed instead.
+/// to keep up loses its role and ownership, and its socket is shut down,
+/// so a writer blocked on it returns.
 fn queue(st: &mut State, id: u64, event: Event) {
     if let Some(conn) = st.conns.get_mut(&id)
         && !conn.closing
@@ -290,6 +371,10 @@ fn queue(st: &mut State, id: u64, event: Event) {
             log!("connection {id} fell behind; closing it");
             conn.closing = true;
             conn.events.clear();
+            if let Some(socket) = &conn.socket {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+            st.release(id);
         } else {
             conn.events.push_back(event);
         }
@@ -321,6 +406,7 @@ fn latest_only(event: &Event) -> Option<u8> {
         Event::Meta(Meta::Bell { .. }) => Some(4),
         Event::Effect(Effect::Bell) => Some(5),
         Event::Effect(Effect::Clipboard(_)) => Some(6),
+        Event::Ownership { .. } => Some(7),
         _ => None,
     }
 }
@@ -334,10 +420,17 @@ impl Shim {
         self.term.lock().unwrap()
     }
 
-    fn send_to_pty(&self, bytes: Vec<u8>) -> bool {
-        match &*self.pty_tx.lock().unwrap() {
-            Some(tx) => tx.send(bytes).is_ok(),
-            None => false,
+    /// Queues an answer to the program's query. One that doesn't fit even
+    /// the reserve is dropped: output keeps being read either way.
+    fn send_reply(&self, bytes: Vec<u8>) {
+        match self.writes.push(bytes, Class::Reply) {
+            Ok(()) => self.dropping_replies.store(false, Ordering::Relaxed),
+            Err(Rejected::Full | Rejected::TooLarge) => {
+                if !self.dropping_replies.swap(true, Ordering::Relaxed) {
+                    log!("the program isn't reading its input; dropping query replies");
+                }
+            }
+            Err(Rejected::Closed) => {}
         }
     }
 
@@ -421,9 +514,7 @@ impl Shim {
         let mut events = Vec::new();
         for output in out {
             match output {
-                Output::Reply(bytes) => {
-                    self.send_to_pty(bytes);
-                }
+                Output::Reply(bytes) => self.send_reply(bytes),
                 Output::Effect(effect) => events.push(Event::Effect(effect)),
                 Output::Meta(meta) => events.push(Event::Meta(meta)),
             }
@@ -437,12 +528,21 @@ impl Shim {
             if let Event::Meta(meta) = &event {
                 st.remember(meta);
             }
-            // Effects are for displays; metadata is for every client.
-            let effect = matches!(event, Event::Effect(_));
-            let ids: Vec<u64> = (st.conns.iter())
-                .filter(|(_, c)| c.frames || !effect)
-                .map(|(id, _)| *id)
-                .collect();
+            // Clipboard writes are for the owner, or while there is none
+            // for displays that can't own; other effects for displays, and
+            // metadata for every client.
+            let ids: Vec<u64> = match (&event, st.owner) {
+                (Event::Effect(Effect::Clipboard(_)), Some(owner)) => vec![owner],
+                (Event::Effect(Effect::Clipboard(_)), None) => (st.conns.iter())
+                    .filter(|(_, c)| c.frames && !c.features.contains(Features::OWNERSHIP))
+                    .map(|(id, _)| *id)
+                    .collect(),
+                (Event::Effect(_), _) => (st.conns.iter())
+                    .filter(|(_, c)| c.frames)
+                    .map(|(id, _)| *id)
+                    .collect(),
+                _ => st.conns.keys().copied().collect(),
+            };
             for id in ids {
                 queue(&mut st, id, event.clone());
             }
@@ -500,7 +600,10 @@ impl Shim {
             Close,
         }
         let _ = stream.set_write_timeout(Some(SOCKET_WRITE_TIMEOUT));
-        let Some(features) = self.state().conns.get(&id).map(|c| c.features) else {
+        let Some(features) = self.state().conns.get_mut(&id).map(|c| {
+            c.socket = stream.try_clone().ok();
+            c.features
+        }) else {
             return;
         };
         let mut frames = ClientFrames::default();
@@ -579,7 +682,7 @@ impl Shim {
         }
         let mut st = self.state();
         st.conns.remove(&id);
-        st.roles.release(id);
+        st.release(id);
         drop(st);
         self.changed.notify_all();
         let _ = stream.shutdown(Shutdown::Both);
@@ -592,41 +695,160 @@ impl Shim {
     }
 
     fn input(&self, id: u64, event: InputEvent) {
-        if let InputEvent::Theme { fg, bg, cursor } = event {
-            self.term().core.set_theme(Theme { fg, bg, cursor });
-            return;
-        }
-        let bytes = encode(&event, self.term().core.mode());
-        if !bytes.is_empty() && !self.send_to_pty(bytes) {
-            self.reply(id, refused(Refusal::ChildExited, None, "input not sent"));
-        }
-    }
-
-    fn resize(&self, id: u64, cols: u16, rows: u16) {
-        if !(2..=MAX_COLS).contains(&cols)
-            || !(1..=MAX_ROWS).contains(&rows)
-            || usize::from(cols) * usize::from(rows) > MAX_CELLS
-        {
-            let detail = format!(
-                "{cols}x{rows} is outside 2x1 to {MAX_COLS}x{MAX_ROWS}, or over {MAX_CELLS} cells"
-            );
+        let text = match &event {
+            InputEvent::Paste(text) | InputEvent::ImeCommit { text } => text.len(),
+            InputEvent::Key { key, text, .. } => {
+                let key = match key {
+                    Key::Char(c) => c.len(),
+                    _ => 0,
+                };
+                key + text.as_ref().map_or(0, String::len)
+            }
+            _ => 0,
+        };
+        if text > MAX_TEXT {
+            let detail =
+                format!("{text} bytes of text is over the {MAX_TEXT}-byte limit; nothing was sent");
             self.reply(id, refused(Refusal::BadRequest, None, detail));
             return;
         }
+        match event {
+            InputEvent::Theme { fg, bg, cursor } => {
+                self.set_display(id, None, Some(Theme { fg, bg, cursor }));
+            }
+            InputEvent::Focus(focused) => self.focus(id, focused),
+            event => {
+                let mode = self.term().core.mode();
+                if let Err(refusal) = self.push_input(encode(&event, mode)) {
+                    self.reply(id, refusal);
+                }
+            }
+        }
+    }
+
+    /// Queues input for the program, or says why it can't be.
+    fn push_input(&self, bytes: Vec<u8>) -> Result<(), Event> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let len = bytes.len();
+        self.writes.push(bytes, Class::Input).map_err(|e| match e {
+            Rejected::Full => refused(
+                Refusal::Unavailable,
+                None,
+                "the program isn't reading its input; this input was dropped",
+            ),
+            Rejected::TooLarge => refused(
+                Refusal::BadRequest,
+                None,
+                format!("{len} bytes of input is more than the PTY queue holds"),
+            ),
+            Rejected::Closed => refused(Refusal::ChildExited, None, "input not sent"),
+        })
+    }
+
+    /// Handles a focus report from `id`. Gaining focus makes a viewer that
+    /// negotiated ownership the owner, and applies the size and theme it
+    /// asked for. The report reaches the program, if it asked for them,
+    /// unless another viewer owns the terminal. All under the terminal
+    /// lock, so reports reach the program in the order ownership moved.
+    fn focus(&self, id: u64, focused: bool) {
         let mut term = self.term();
-        // The program redraws on SIGWINCH, onto the resized grid.
-        term.core.resize(cols, rows);
-        let size = libc::winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
+        let mut st = self.state();
+        let Some(conn) = st.conns.get(&id).filter(|c| !c.closing) else {
+            return;
         };
-        // SAFETY: the master is open and `size` is a valid winsize.
-        if unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) } == -1 {
+        let (geometry, theme) = (conn.geometry, conn.theme);
+        if focused && conn.features.contains(Features::OWNERSHIP) && st.owner != Some(id) {
+            queue(&mut st, id, Event::Ownership { owned: true });
+            // Telling it may have closed it, as too far behind.
+            if !st.conns.get(&id).is_some_and(|c| !c.closing) {
+                drop(st);
+                self.changed.notify_all();
+                return;
+            }
+            if let Some(old) = st.owner.replace(id) {
+                queue(&mut st, old, Event::Ownership { owned: false });
+            }
+            drop(st);
+            self.apply(&mut term, geometry, theme);
+        } else {
+            let forward = st.owner.is_none_or(|owner| owner == id);
+            drop(st);
+            if !forward {
+                return;
+            }
+        }
+        let report = encode(&InputEvent::Focus(focused), term.core.mode());
+        if let Err(refusal) = self.push_input(report) {
+            drop(term);
+            self.reply(id, refusal);
+        }
+    }
+
+    fn resize(&self, id: u64, geometry: Geometry) {
+        match geometry.check() {
+            Ok(()) => self.set_display(id, Some(geometry), None),
+            Err(detail) => self.reply(id, refused(Refusal::BadRequest, None, detail)),
+        }
+    }
+
+    /// Records the size or theme connection `id` asks for, and applies it
+    /// if the connection has the say: it owns the terminal, or nobody does
+    /// and it didn't negotiate ownership. Only a display viewer has it.
+    fn set_display(&self, id: u64, geometry: Option<Geometry>, theme: Option<Theme>) {
+        let mut term = self.term();
+        let mut st = self.state();
+        let owner = st.owner;
+        let Some(conn) = st.conns.get_mut(&id).filter(|c| !c.closing) else {
+            return;
+        };
+        if conn.role == Role::Controller || !conn.frames {
+            drop(st);
+            drop(term);
+            let detail = "only a display sizes and themes the terminal";
+            self.reply(id, refused(Refusal::Unsupported, None, detail));
+            return;
+        }
+        conn.geometry = geometry.or(conn.geometry);
+        conn.theme = theme.or(conn.theme);
+        let applies = if conn.features.contains(Features::OWNERSHIP) {
+            owner == Some(id)
+        } else {
+            owner.is_none()
+        };
+        drop(st);
+        if applies {
+            self.apply(&mut term, geometry, theme);
+        }
+    }
+
+    /// Sets the terminal's theme and the PTY's size, publishing a resize.
+    fn apply(&self, term: &mut Terminal, geometry: Option<Geometry>, theme: Option<Theme>) {
+        if let Some(theme) = theme {
+            term.core.set_theme(theme);
+        }
+        let Some(geometry) = geometry else {
+            return;
+        };
+        // The program redraws on SIGWINCH, onto the resized grid, and its
+        // size queries see the new cell size. The kernel signals only a
+        // change, so setting the size the PTY has is harmless.
+        term.core.resize(geometry.cols, geometry.rows);
+        term.core
+            .set_cell_size(geometry.cell_width, geometry.cell_height);
+        // SAFETY: the master is open and the winsize is valid.
+        if unsafe {
+            libc::ioctl(
+                self.master.as_raw_fd(),
+                libc::TIOCSWINSZ,
+                &geometry.winsize(),
+            )
+        } == -1
+        {
             log!("cannot resize the PTY: {}", io::Error::last_os_error());
         }
-        self.publish(Some(&term), 0, Vec::new());
+        self.publish(Some(term), 0, Vec::new());
     }
 
     /// After the child is reaped: lets the reader finish the output, writes
@@ -661,6 +883,14 @@ impl Shim {
 }
 
 impl State {
+    /// Forgets `id` as the controller and the owner.
+    fn release(&mut self, id: u64) {
+        self.roles.release(id);
+        if self.owner == Some(id) {
+            self.owner = None;
+        }
+    }
+
     fn remember(&mut self, meta: &Meta) {
         match meta {
             Meta::Title(title) => self.title = Some(title.clone()),
@@ -686,8 +916,13 @@ impl State {
 }
 
 impl Service for Shim {
-    fn features(&self, _: &Hello) -> Features {
-        Features::EMPTY
+    fn features(&self, hello: &Hello) -> Features {
+        // Only a display can own the terminal.
+        if hello.role == Role::Viewer && hello.frames {
+            Features::OWNERSHIP
+        } else {
+            Features::EMPTY
+        }
     }
 
     fn intent(&self) -> &Intent {
@@ -719,12 +954,19 @@ impl Service for Shim {
             run_id: Some(self.intent.run_id.clone()),
             features: hello.features,
         }]);
+        if hello.features.contains(Features::OWNERSHIP) {
+            events.push_back(Event::Ownership { owned: false });
+        }
         events.extend(st.current_meta());
         st.conns.insert(
             id,
             Conn {
+                role: hello.role,
                 events,
                 features: hello.features,
+                socket: None,
+                geometry: None,
+                theme: None,
                 frames: hello.frames,
                 resync: true,
                 seen_rev: None,
@@ -750,7 +992,20 @@ impl Service for Shim {
                 self.changed.notify_all();
             }
             Request::Input(event) => self.input(id, event),
-            Request::Resize { cols, rows, .. } => self.resize(id, cols, rows),
+            Request::Resize {
+                cols,
+                rows,
+                cell_width,
+                cell_height,
+            } => self.resize(
+                id,
+                Geometry {
+                    cols,
+                    rows,
+                    cell_width,
+                    cell_height,
+                },
+            ),
             Request::GetRows {
                 from_abs_line,
                 count,
@@ -794,7 +1049,7 @@ impl Service for Shim {
 
     fn reader_closed(&self, id: u64) {
         let mut st = self.state();
-        st.roles.release(id);
+        st.release(id);
         if let Some(conn) = st.conns.get_mut(&id) {
             conn.closing = true;
         }

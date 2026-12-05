@@ -265,6 +265,27 @@ impl Client {
         }
     }
 
+    /// Waits until the shim has handled every request sent so far.
+    fn sync(&mut self) {
+        self.send(&Request::GetRows {
+            from_abs_line: 0,
+            count: 0,
+        });
+        self.until_event("Rows", |e| matches!(e, Event::Rows { .. }));
+    }
+
+    /// Reads events until one satisfies `want`.
+    fn until_event(&mut self, what: &str, want: impl Fn(&Event) -> bool) -> Event {
+        loop {
+            let event = self
+                .next()
+                .unwrap_or_else(|| panic!("closed before {what}: {:?}", self.events));
+            if want(&event) {
+                return event;
+            }
+        }
+    }
+
     fn effects(&self) -> Vec<&Effect> {
         self.events
             .iter()
@@ -273,6 +294,41 @@ impl Client {
                 _ => None,
             })
             .collect()
+    }
+}
+
+/// The argv running the ignored test `name` of this binary as the
+/// terminal's program.
+fn script(name: &str) -> Vec<String> {
+    let exe = std::env::current_exe().unwrap();
+    [
+        exe.to_str().unwrap(),
+        "--exact",
+        name,
+        "--ignored",
+        "--nocapture",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Puts the terminal on stdin in raw mode, without echo.
+fn raw_mode() {
+    // SAFETY: fd 0 is the PTY; `raw` is a valid termios.
+    unsafe {
+        let mut raw = std::mem::zeroed::<libc::termios>();
+        assert_eq!(libc::tcgetattr(0, &mut raw), 0);
+        libc::cfmakeraw(&mut raw);
+        assert_eq!(libc::tcsetattr(0, libc::TCSANOW, &raw), 0);
+    }
+}
+
+fn resize(cols: u16, rows: u16, cell_width: u16, cell_height: u16) -> Request {
+    Request::Resize {
+        cols,
+        rows,
+        cell_width,
+        cell_height,
     }
 }
 
@@ -309,6 +365,7 @@ fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
     // A new client gets the screen as it is, then keeps going.
     let mut viewer = session.connect(Role::Viewer, true);
     viewer.until_row("the earlier output", |r| r == "hi-42");
+    viewer.send(&Request::Input(InputEvent::Focus(true)));
     viewer.send(&Request::Resize {
         cols: 100,
         rows: 30,
@@ -394,19 +451,8 @@ fn client_process() {
 
 #[test]
 fn shim_answers_queries_and_effects_reach_only_attached_clients() {
-    let argv = vec![
-        std::env::current_exe()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_owned(),
-        "--exact".into(),
-        "vt_script".into(),
-        "--ignored".into(),
-        "--nocapture".into(),
-    ];
     let env = BTreeMap::from([(SCRIPT_ENV.to_owned(), "1".to_owned())]);
-    let mut session = Session::start(argv, env, (200, 30));
+    let mut session = Session::start(script("vt_script"), env, (200, 30));
     let mut first = session.connect(Role::Viewer, true);
     let bg = Rgb {
         r: 0x12,
@@ -418,6 +464,8 @@ fn shim_answers_queries_and_effects_reach_only_attached_clients() {
         bg,
         cursor: Rgb::default(),
     }));
+    // The theme applies, and clipboard writes come, once it owns.
+    first.send(&Request::Input(InputEvent::Focus(true)));
     first.until_row("the script", |r| r == "WAITING");
     first.key(Key::Char("x".into()));
     let replies = first.until_row("the replies", |r| r.starts_with("REPLIES"));
@@ -484,13 +532,7 @@ fn vt_script() {
     if std::env::var(SCRIPT_ENV).is_err() {
         return;
     }
-    // SAFETY: fd 0 is the PTY; `raw` is a valid termios.
-    unsafe {
-        let mut raw = std::mem::zeroed::<libc::termios>();
-        assert_eq!(libc::tcgetattr(0, &mut raw), 0);
-        libc::cfmakeraw(&mut raw);
-        assert_eq!(libc::tcsetattr(0, libc::TCSANOW, &raw), 0);
-    }
+    raw_mode();
     let mut out = std::io::stdout().lock();
     let mut input = std::io::stdin().lock();
     let mut key = || {
@@ -563,9 +605,14 @@ fn shim_negotiates_only_features_it_implements() {
     assert_eq!((kind, child_pid), (ShimKind::Pty, session.child().pid));
 
     // A viewer offering every feature gets none this shim lacks, and input
-    // needing one is refused without reaching the shell.
+    // needing one is refused without reaching the shell. Only a display may
+    // own the terminal.
     let mut viewer = session.connect(Role::Viewer, true);
-    assert_eq!(viewer.features, Features::EMPTY);
+    assert_eq!(viewer.features, Features::OWNERSHIP);
+    let headless = session.connect(Role::Viewer, false);
+    assert_eq!(headless.features, Features::EMPTY);
+    let controller = session.connect(Role::Controller, false);
+    assert_eq!(controller.features, Features::EMPTY);
     viewer.until_row("the prompt", |r| r.starts_with("chasm$"));
     viewer.send(&Request::Input(InputEvent::ImeCommit {
         text: "echo ime".into(),
@@ -596,4 +643,298 @@ fn shim_negotiates_only_features_it_implements() {
             .all(|r| !r.contains("xecho") && !r.contains("ime")),
         "refused input reached the shell: {typed:#?}"
     );
+}
+
+const SIZE_SCRIPT_ENV: &str = "CHASM_PTY_TEST_SIZE_SCRIPT";
+
+#[test]
+fn the_focused_viewer_owns_size_theme_and_clipboard() {
+    let env = BTreeMap::from([(SIZE_SCRIPT_ENV.to_owned(), "1".to_owned())]);
+    let mut session = Session::start(script("size_script"), env, (80, 24));
+    let mut a = session.connect(Role::Viewer, true);
+    let mut b = session.connect(Role::Viewer, true);
+    let mut chasmd = session.connect(Role::Controller, false);
+    // A viewer from before ownership.
+    let mut legacy = hello(&session.channel, Role::Viewer, true);
+    if let Request::Hello { features, .. } = &mut legacy {
+        *features = Features::EMPTY;
+    }
+    let mut legacy = Client::connect(&session.socket, &legacy);
+    for viewer in [&mut a, &mut b] {
+        assert_eq!(viewer.features, Features::OWNERSHIP);
+        viewer.until_event("not owning", |e| {
+            matches!(e, Event::Ownership { owned: false })
+        });
+    }
+    a.until_row("the script", |r| r == "READY");
+    // A gray background, `v` in each channel.
+    let theme = |v: u8| InputEvent::Theme {
+        fg: Rgb::default(),
+        bg: Rgb { r: v, g: v, b: v },
+        cursor: Rgb::default(),
+    };
+    // Numbers the program's reports.
+    let n = std::cell::Cell::new(0);
+    let next = || {
+        n.set(n.get() + 1);
+        n.get()
+    };
+    // Has the program report its size, its pixel size queries and its
+    // gray background.
+    let report = |a: &mut Client, (cols, rows, w, h): (u16, u16, u16, u16), bg: u8| {
+        let n = next();
+        a.key(Key::Char("s".into()));
+        let (xpix, ypix) = (cols * w, rows * h);
+        let c = format!("{bg:02x}{bg:02x}");
+        let want = format!(
+            "SIZE#{n} {cols}x{rows} {xpix}x{ypix} \
+             ^[4;{ypix};{xpix}t^[6;{h};{w}t^]11;rgb:{c}/{c}/{c}!"
+        );
+        a.until_row(&want, |r| r == want);
+    };
+
+    // Asking for a size or theme doesn't apply it before owning.
+    a.send(&resize(100, 30, 9, 17));
+    a.send(&Request::Input(theme(0x10)));
+    b.send(&resize(90, 25, 8, 16));
+    b.send(&Request::Input(theme(0x20)));
+    b.sync();
+    report(&mut a, (80, 24, 0, 0), 0x1e);
+    // Focus makes A the owner and applies its size and theme.
+    a.send(&Request::Input(InputEvent::Focus(true)));
+    a.until_event("owning", |e| matches!(e, Event::Ownership { owned: true }));
+    report(&mut a, (100, 30, 9, 17), 0x10);
+    // Ownership moves to B with focus.
+    b.send(&Request::Input(InputEvent::Focus(true)));
+    b.until_event("owning", |e| matches!(e, Event::Ownership { owned: true }));
+    a.until_event("losing", |e| matches!(e, Event::Ownership { owned: false }));
+    report(&mut a, (90, 25, 8, 16), 0x20);
+    // A pixel-only change reaches the PTY and the size queries.
+    b.send(&resize(90, 25, 10, 20));
+    b.sync();
+    report(&mut a, (90, 25, 10, 20), 0x20);
+    // Neither a former owner, a viewer that can't own nor the controller
+    // sizes the terminal while B owns it.
+    a.send(&resize(120, 40, 9, 17));
+    a.sync();
+    legacy.send(&resize(60, 20, 0, 0));
+    legacy.sync();
+    chasmd.send(&resize(50, 10, 0, 0));
+    chasmd.until_event("the refusal", |e| {
+        matches!(
+            e,
+            Event::Refused {
+                reason: Refusal::Unsupported,
+                ..
+            }
+        )
+    });
+    report(&mut a, (90, 25, 10, 20), 0x20);
+    // Clipboard writes go to the owner only.
+    a.key(Key::Char("c".into()));
+    let copied = format!("COPIED#{}", next());
+    for viewer in [&mut a, &mut b, &mut legacy] {
+        viewer.until_row("the copy", |r| r == copied);
+    }
+    chasmd.sync();
+    assert_eq!(b.effects(), [&Effect::Clipboard("hi".into())]);
+    for client in [&a, &legacy, &chasmd] {
+        assert!(client.effects().is_empty(), "{:?}", client.events);
+    }
+
+    // When the owner leaves, the size stays, and viewers that can't own
+    // get clipboard writes.
+    drop(b);
+    report(&mut a, (90, 25, 10, 20), 0x20);
+    let deadline = Instant::now() + TIMEOUT;
+    while legacy.effects().is_empty() {
+        assert!(Instant::now() < deadline, "no clipboard write");
+        a.key(Key::Char("c".into()));
+        let copied = format!("COPIED#{}", next());
+        legacy.until_row("the copy", |r| r == copied);
+    }
+    // A takes over with the size and theme it asked for last.
+    a.send(&Request::Input(InputEvent::Focus(true)));
+    a.until_event("owning", |e| matches!(e, Event::Ownership { owned: true }));
+    report(&mut a, (120, 40, 9, 17), 0x10);
+    assert!(a.effects().is_empty(), "{:?}", a.events);
+    chasmd.sync();
+    assert!(chasmd.effects().is_empty(), "{:?}", chasmd.events);
+    a.key(Key::Char("q".into()));
+    session.wait_exit();
+}
+
+/// Run on the shim's PTY by the test above: on `s` reports the PTY's size
+/// and its answers to the pixel size and background queries, with ESC as
+/// `^` and BEL as `!`; on `c` copies `hi` (OSC 52).
+#[test]
+#[ignore = "a terminal program for another test"]
+fn size_script() {
+    if std::env::var(SIZE_SCRIPT_ENV).is_err() {
+        return;
+    }
+    raw_mode();
+    let mut out = std::io::stdout().lock();
+    let mut input = std::io::stdin().lock();
+    let mut key = || {
+        let mut byte = [0; 1];
+        input.read_exact(&mut byte).unwrap();
+        byte[0]
+    };
+    out.write_all(b"\x1b[2J\x1b[HREADY\r\n").unwrap();
+    out.flush().unwrap();
+    for n in 1.. {
+        match key() {
+            b's' => {
+                // SAFETY: fd 0 is the PTY; `ws` is a valid winsize.
+                let ws = unsafe {
+                    let mut ws = std::mem::zeroed::<libc::winsize>();
+                    assert_eq!(libc::ioctl(0, libc::TIOCGWINSZ, &mut ws), 0);
+                    ws
+                };
+                out.write_all(b"\x1b[14t\x1b[16t\x1b]11;?\x07").unwrap();
+                out.flush().unwrap();
+                let mut replies = Vec::new();
+                while replies.iter().filter(|&&b| b == b't').count() < 2
+                    || !replies.ends_with(b"\x07")
+                {
+                    replies.push(key());
+                }
+                let replies = String::from_utf8(replies)
+                    .unwrap()
+                    .replace('\x1b', "^")
+                    .replace('\x07', "!");
+                write!(
+                    out,
+                    "\x1b[2J\x1b[HSIZE#{n} {}x{} {}x{} {replies}\r\n",
+                    ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel
+                )
+                .unwrap();
+            }
+            b'c' => write!(out, "\x1b]52;c;aGk=\x07\x1b[2J\x1b[HCOPIED#{n}\r\n").unwrap(),
+            _ => std::process::exit(0),
+        }
+        out.flush().unwrap();
+    }
+}
+
+const FLOOD_SCRIPT_ENV: &str = "CHASM_PTY_TEST_FLOOD_SCRIPT";
+
+#[test]
+fn input_to_a_program_not_reading_it_is_refused_and_output_continues() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (gate, got) = (tmp.path().join("gate"), tmp.path().join("got"));
+    let spec = format!("{}\n{}", gate.display(), got.display());
+    let env = BTreeMap::from([(FLOOD_SCRIPT_ENV.to_owned(), spec)]);
+    let mut session = Session::start(script("flood_script"), env, (80, 24));
+    let mut viewer = session.connect(Role::Viewer, true);
+    let mut chasmd = session.connect(Role::Controller, false);
+    viewer.until_row("output", |r| r.starts_with("TICK"));
+
+    // Sends `paste`; whether the shim refused it as overloaded. `GetRows`
+    // marks where the paste's refusal would be.
+    let send = |viewer: &mut Client, paste: String| -> bool {
+        viewer.send(&Request::Input(InputEvent::Paste(paste)));
+        viewer.send(&Request::GetRows {
+            from_abs_line: 0,
+            count: 0,
+        });
+        let mut refused = false;
+        loop {
+            match viewer.next().expect("Rows") {
+                Event::Rows { .. } => return refused,
+                Event::Refused { reason, .. } => {
+                    assert_eq!(reason, Refusal::Unavailable);
+                    refused = true;
+                }
+                _ => {}
+            }
+        }
+    };
+    let mut accepted = String::new();
+    let mut refusals = 0;
+    for k in 0..16u8 {
+        let fill = char::from(b'a' + k).to_string().repeat(200 * 1024);
+        let paste = format!("<{k}{fill}>");
+        if send(&mut viewer, paste.clone()) {
+            refusals += 1;
+        } else {
+            accepted.push_str(&paste);
+        }
+    }
+    assert!(refusals > 0 && !accepted.is_empty(), "{refusals} refused");
+    // A paste over the limit is refused whatever the queue holds.
+    viewer.send(&Request::Input(InputEvent::Paste(
+        "x".repeat(256 * 1024 + 1),
+    )));
+    viewer.until_event("the refusal", |e| {
+        matches!(
+            e,
+            Event::Refused {
+                reason: Refusal::BadRequest,
+                ..
+            }
+        )
+    });
+
+    // Output keeps being read, and chasmd keeps hearing of it.
+    let activity = |chasmd: &mut Client| match chasmd.until_event("activity", |e| {
+        matches!(e, Event::Meta(Meta::Activity { .. }))
+    }) {
+        Event::Meta(Meta::Activity { out_offset }) => out_offset,
+        _ => unreachable!(),
+    };
+    let first = activity(&mut chasmd);
+    assert!(activity(&mut chasmd) > first);
+    viewer.until_row("later output", |r| r.starts_with("TICK"));
+
+    // Once the program reads, it gets every accepted byte once, in order.
+    fs::write(&gate, "").unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while send(&mut viewer, "END".into()) {
+        assert!(Instant::now() < deadline, "input still refused");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    accepted.push_str("END");
+    viewer.until_row("the end", |r| r == "DONE");
+    let got = fs::read_to_string(&got).unwrap();
+    assert!(
+        got == accepted,
+        "got {} bytes, accepted {}",
+        got.len(),
+        accepted.len()
+    );
+    session.wait_exit();
+}
+
+/// Run on the shim's PTY by the test above: writes output without reading
+/// input until the gate file exists, then saves its input up to `END`.
+#[test]
+#[ignore = "a terminal program for another test"]
+fn flood_script() {
+    let Ok(spec) = std::env::var(FLOOD_SCRIPT_ENV) else {
+        return;
+    };
+    let (gate, got) = spec.split_once('\n').unwrap();
+    raw_mode();
+    let mut out = std::io::stdout().lock();
+    for n in 0.. {
+        if Path::new(gate).exists() {
+            break;
+        }
+        write!(out, "TICK {n}\r\n").unwrap();
+        out.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut input = std::io::stdin().lock();
+    let mut read = Vec::new();
+    let mut buf = [0; 64 * 1024];
+    while !read.ends_with(b"END") {
+        let n = input.read(&mut buf).unwrap();
+        assert!(n > 0, "input ended");
+        read.extend_from_slice(&buf[..n]);
+    }
+    fs::write(got, &read).unwrap();
+    out.write_all(b"DONE\r\n").unwrap();
+    out.flush().unwrap();
 }

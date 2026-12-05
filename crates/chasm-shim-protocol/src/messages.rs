@@ -304,15 +304,16 @@ pub enum Refusal {
     NotController,
     /// The child has exited, so the request can't take effect.
     ChildExited,
-    /// The shim couldn't record the request durably; it had no effect and
-    /// may be retried.
+    /// The shim couldn't record the request durably, or a PTY's program
+    /// isn't reading its input and the shim's queue for it is full; it had
+    /// no effect and may be retried.
     Unavailable,
     /// The request doesn't apply to this kind of shim, or needs features
     /// the connection didn't negotiate.
     Unsupported,
     /// The request is malformed or out of range, such as a first message
-    /// other than `Hello`, an `Attach` past the end of the spool, or a
-    /// `Write` too large to log.
+    /// other than `Hello`, an `Attach` past the end of the spool, a `Write`
+    /// too large to log, or a paste too large for a PTY shim to take.
     BadRequest,
 }
 
