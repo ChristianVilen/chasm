@@ -400,7 +400,7 @@ async fn drawn(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
 }
 
 fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
-    window.update(cx, |_, window, _| {
+    window.update(cx, |_, window, cx| {
         let ns_window = ns_window(window)?;
         // SAFETY: a live NSWindow, on the main thread.
         let number: isize = unsafe { msg_send![ns_window, windowNumber] };
@@ -408,7 +408,7 @@ fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
         let frame = screen_frame(ns_window)?;
         Ok(format!(
             "window={number} x={} y={} frame={}x{} width={} height={} scale={} visible={} \
-             active={}",
+             active={} spinners={}",
             frame.origin.x,
             frame.origin.y,
             frame.size.width,
@@ -418,6 +418,7 @@ fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
             window.scale_factor(),
             window.is_visible(),
             window.is_window_active(),
+            crate::icons::visible_spinners(cx),
         ))
     })?
 }

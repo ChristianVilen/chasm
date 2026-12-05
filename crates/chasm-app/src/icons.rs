@@ -260,6 +260,13 @@ impl Element for SpinScope {
     }
 }
 
+/// How many spinners the layers turn: those visible when their scopes
+/// last painted.
+pub fn visible_spinners(cx: &mut App) -> usize {
+    let clock = cx.default_global::<SpinClock>();
+    clock.slots.values().map(Vec::len).sum()
+}
+
 /// Forgets the spinners `scope` painted, once its view is gone.
 pub fn forget_spin_scope(scope: EntityId, cx: &mut App) {
     cx.default_global::<SpinClock>().slots.remove(&scope);

@@ -42,8 +42,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # Results of different formats measure different things: 2 has the
-# 1000x700 corner window and per-attempt pointer checks.
-FORMAT = 2
+# 1000x700 corner window and per-attempt pointer checks; 3 has the live
+# agents at the sidebar's top and idle-working checks its spinners show.
+FORMAT = 3
 # How often a scenario is measured again while the user's pointer was over
 # the window.
 RETRIES = 2
@@ -418,7 +419,9 @@ def make_fixture(env: Env, seed: int) -> dict:
             time.sleep(0.05)
     t_ended = time.monotonic()
 
-    live_wts = [w["path"] for w in worktrees if w["branch"] != "main"][-LIVE_SESSIONS:]
+    # The first worktrees, whose cards the sidebar lists at its top, where
+    # idle-working's spinners show.
+    live_wts = [w["path"] for w in worktrees if w["branch"] != "main"][:LIVE_SESSIONS]
     live = []
     for k, wt in enumerate(live_wts):
         live.append({"session": start_agent(wt, ENDED_SESSIONS + k), "worktree": wt})
@@ -965,11 +968,42 @@ class Bench:
         workers = live[2:5]
         for s in workers:
             env.chasm("ctl", "act", "send", s["session"], "work")
-        self.scenario("idle-working", at(quiet, w - 20, 3), lambda: time.sleep(idle_s),
-                      idle_s, usage=True, sample=self.sample_pids)
-        for s in workers:
-            env.chasm("ctl", "stop-run", s["session"], check=False)
-        app.control("back")
+
+        def working():
+            at(quiet, w - 20, 0)()
+            app.control(f"scroll {SIDEBAR_X} {h // 2} 0 100000 1 0")
+            self.wait_spinners(len(workers))
+
+        def idle_working() -> dict:
+            time.sleep(idle_s)
+            return {"spinners": self.spinners()}
+        try:
+            result = self.scenario("idle-working", working, idle_working, idle_s,
+                                   usage=True, sample=self.sample_pids)
+            if result.get("spinners", 0) < len(workers):
+                log(f"idle-working: only {result.get('spinners')} of {len(workers)} "
+                    "spinners showed; its frames don't measure them")
+        finally:
+            for s in workers:
+                env.chasm("ctl", "stop-run", s["session"], check=False)
+            app.control("back")
+
+    def spinners(self) -> int:
+        """How many spinners the window turns, as of its last paint."""
+        assert self.app
+        info = dict(f.split("=", 1) for f in self.app.control("info").split())
+        return int(info["spinners"])
+
+    def wait_spinners(self, n: int, timeout: float = 15) -> None:
+        """Waits until the window turns N spinners, then for things to
+        settle."""
+        deadline = time.monotonic() + timeout
+        while self.spinners() < n:
+            if time.monotonic() > deadline:
+                log(f"only {self.spinners()} of {n} spinners show")
+                break
+            time.sleep(0.25)
+        self.settle(2)
 
     def sample_pids(self, shim: int | None = None) -> dict[str, int]:
         assert self.app
