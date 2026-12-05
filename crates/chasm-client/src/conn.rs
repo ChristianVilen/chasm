@@ -532,12 +532,14 @@ impl Client {
 
     /// Connects again now while waiting to: after chasmd refused the
     /// client, or during the backoff, which also clears the connector's
-    /// failures. Does nothing while connected or connecting.
+    /// failures and reports the next failure even if it repeats the last.
+    /// While connecting, that is once the attempt ends. Does nothing while
+    /// connected.
     pub fn retry(&self) {
         let mut shared = self.inner.lock();
         if !matches!(
             shared.core.state(),
-            ConnState::Disconnected | ConnState::Incompatible(_)
+            ConnState::Disconnected | ConnState::Incompatible(_) | ConnState::Connecting
         ) {
             return;
         }
@@ -677,6 +679,8 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
         inner.apply(&mut shared, fx);
         if welcomed {
             delay = min;
+            // A retry asked for while connecting is moot once welcomed.
+            shared.retry = false;
         }
         if let ConnState::Incompatible(Incompatible::Refused(refusal @ Refusal::Protocol { .. })) =
             shared.core.state()
@@ -828,6 +832,54 @@ mod tests {
             }
         };
         assert_eq!(failure, "attempt 3");
+        drop(client);
+    }
+
+    #[test]
+    fn a_retry_while_connecting_reports_the_failure_again() {
+        let (entered_tx, entered) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel::<()>();
+        let mut attempts = 0;
+        let connector = move || {
+            attempts += 1;
+            if attempts == 2 {
+                entered_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+            }
+            Err(io::Error::new(io::ErrorKind::ConnectionRefused, "down"))
+        };
+        let config = Config {
+            channel: "test".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        };
+        let (client, events) = Client::with_backoff(
+            config,
+            connector,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        );
+        let failed = |timeout| {
+            let deadline = Instant::now() + timeout;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match events.recv_timeout(left) {
+                    Ok(Event::ConnectFailed(error)) => break Some(error),
+                    Ok(_) => continue,
+                    Err(_) => break None,
+                }
+            }
+        };
+        assert_eq!(failed(Duration::from_secs(5)).as_deref(), Some("down"));
+        entered.recv().unwrap();
+        client.retry();
+        go.send(()).unwrap();
+        assert_eq!(
+            failed(Duration::from_secs(2)).as_deref(),
+            Some("down"),
+            "the failure after the retry is reported"
+        );
         drop(client);
     }
 
