@@ -56,6 +56,9 @@ pub enum Event {
 
     /// Child process exited.
     ChildExit(ExitStatus),
+
+    /// An OSC sequence the terminal doesn't handle, by its parameters.
+    UnhandledOsc(Vec<Vec<u8>>),
 }
 
 impl Debug for Event {
@@ -74,6 +77,7 @@ impl Debug for Event {
             Event::Bell => write!(f, "Bell"),
             Event::Exit => write!(f, "Exit"),
             Event::ChildExit(status) => write!(f, "ChildExit({status:?})"),
+            Event::UnhandledOsc(params) => write!(f, "UnhandledOsc({params:?})"),
         }
     }
 }

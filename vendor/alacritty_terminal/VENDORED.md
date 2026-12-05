@@ -36,6 +36,16 @@ workspace's `Cargo.lock` pins the dependencies.
 - `src/grid/storage.rs`: `Storage::swap` uses `Vec::swap`. Upstream's
   version copies exactly four machine words, which no longer covers a
   whole `Row` once it has the stamp.
+- `src/grid/mod.rs`: `Grid::history_dropped` counts lines removed from
+  history (rotated out past the limit, cleared, or replaced with the screen
+  by a reset) and `Grid::history_clears` counts clears and shortenings of
+  history. The PTY shim reads them after parsing a batch of output to keep
+  absolute line numbers, however many lines that batch scrolled.
+- `src/event.rs`, `src/term/mod.rs`: `Event::UnhandledOsc` carries an OSC
+  sequence the terminal doesn't handle (OSC 7, 9, 777 and 133 for the PTY
+  shim), and `Term` answers `CSI 16 t` with the cell size in pixels. Both
+  implement handler hooks of the patched `vte` in `vendor/vte`, so the shim
+  reads these sequences in the terminal's own parse.
 - `Cargo.toml` drops the `ref` test target, whose fixtures aren't copied,
   and adds a `cargo-machete` ignore for `rustix`, a dependency listed only to
   set its features.

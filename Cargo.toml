@@ -32,6 +32,9 @@ async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "
 # dependency keeps it out of `cargo fmt --all`. Commit edits to vendor/ with
 # --no-verify: the pre-commit hook would reformat the upstream code.
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
+# 0.15.0 plus handler hooks for OSC sequences it doesn't handle and for
+# `CSI 16 t`, so the PTY shim reads them in the terminal's own parse.
+vte = { path = "vendor/vte" }
 
 [profile.dev]
 opt-level = 0

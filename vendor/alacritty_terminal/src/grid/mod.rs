@@ -135,6 +135,15 @@ pub struct Grid<T> {
 
     /// Maximum number of lines in history.
     max_scroll_limit: usize,
+
+    /// Lines removed from history since the grid was made: pushed out by
+    /// newer ones past the limit, or cleared.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    history_dropped: u64,
+
+    /// Times history was cleared, or shortened by a lower limit.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    history_clears: u64,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -142,6 +151,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         Grid {
             raw: Storage::with_capacity(lines, columns),
             max_scroll_limit,
+            history_dropped: 0,
+            history_clears: 0,
             display_offset: 0,
             saved_cursor: Cursor::default(),
             cursor: Cursor::default(),
@@ -150,11 +161,25 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         }
     }
 
+    /// Lines removed from history since the grid was made, by rotation
+    /// past its limit or by clearing.
+    pub fn history_dropped(&self) -> u64 {
+        self.history_dropped
+    }
+
+    /// Times history was cleared or cut short: line numbers counted from
+    /// its start no longer name the lines they did.
+    pub fn history_clears(&self) -> u64 {
+        self.history_clears
+    }
+
     /// Update the size of the scrollback history.
     pub fn update_history(&mut self, history_size: usize) {
         let current_history_size = self.history_size();
         if current_history_size > history_size {
             self.raw.shrink_lines(current_history_size - history_size);
+            self.history_dropped += (current_history_size - history_size) as u64;
+            self.history_clears += 1;
         }
         self.display_offset = min(self.display_offset, history_size);
         self.max_scroll_limit = history_size;
@@ -173,7 +198,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     fn increase_scroll_limit(&mut self, count: usize) {
-        let count = min(count, self.max_scroll_limit - self.history_size());
+        let room = self.max_scroll_limit - self.history_size();
+        // History is full: as many of its oldest lines rotate out.
+        self.history_dropped += count.saturating_sub(room) as u64;
+        let count = min(count, room);
         if count != 0 {
             self.raw.initialize(count, self.columns);
         }
@@ -338,6 +366,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        // The screen's lines are replaced too: count them with history's.
+        self.history_dropped += self.lines as u64;
         self.clear_history();
 
         self.saved_cursor = Cursor::default();
@@ -381,6 +411,9 @@ impl<T> Grid<T> {
 
     #[inline]
     pub fn clear_history(&mut self) {
+        self.history_dropped += self.history_size() as u64;
+        self.history_clears += 1;
+
         // Explicitly purge all lines from history.
         self.raw.shrink_lines(self.history_size());
 
