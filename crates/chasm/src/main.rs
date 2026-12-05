@@ -74,6 +74,14 @@ enum Ctl {
     Peek { session: String },
     /// Continue a session whose current run has ended in a new run
     Resume { session: String },
+    /// Stop a session's current run and what it left running; its end
+    /// draws no attention. For debugging: settling a session stops it
+    #[command(hide = true)]
+    StopRun {
+        session: String,
+        /// The run to stop, which must be the session's current run
+        run: String,
+    },
     /// Manage the projects shown in the sidebar
     #[command(subcommand)]
     Project(Project),
@@ -236,6 +244,16 @@ fn main() -> Result<ExitCode> {
                 other => bail!("unexpected response {other:?}"),
             }
         }
+        Ctl::StopRun { session, run } => match request(
+            &paths,
+            ctl::Request::StopRun {
+                session_id: session,
+                run_id: run,
+            },
+        )? {
+            Response::StopRequested(requested) => println!("{requested:?}"),
+            other => bail!("unexpected response {other:?}"),
+        },
         Ctl::Project(Project::Add { path }) => {
             let path = std::path::absolute(&path)?;
             match request(&paths, ctl::Request::ProjectAdd { path })? {

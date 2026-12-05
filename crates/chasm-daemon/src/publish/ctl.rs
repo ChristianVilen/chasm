@@ -15,7 +15,7 @@ use chasm_protocol::{FetchId, ServerMsg};
 use super::global::GlobalMsg;
 use super::out::Conn;
 use crate::ctl::{Request, Response, TimelinePage};
-use crate::{Shared, launch, live, resume};
+use crate::{Shared, launch, live, now_ms, resume, stop};
 
 /// Items in one `Timeline` page.
 const TIMELINE_PAGE: usize = 500;
@@ -147,6 +147,24 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
         Request::ProjectRefresh => {
             shared.publish(GlobalMsg::Refresh);
             Response::Done
+        }
+        Request::StopRun { session_id, run_id } => {
+            let requested = (|| {
+                let mut db = shared.db();
+                let tx = db.transaction().map_err(|e| e.to_string())?;
+                let requested = stop::request(&tx, &session_id, &run_id, now_ms())?;
+                tx.commit().map_err(|e| e.to_string())?;
+                Ok::<_, String>(requested)
+            })();
+            match requested {
+                Ok(requested) => {
+                    if requested == stop::Requested::Accepted {
+                        stop::requested(shared, &session_id, &run_id);
+                    }
+                    Response::StopRequested(requested)
+                }
+                Err(e) => Response::Error(e),
+            }
         }
         Request::ResolveTarget {
             worktree,

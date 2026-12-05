@@ -117,13 +117,9 @@ impl SessionFacts {
             RunState::Ended { .. } => SessionStatus::Ended {},
         };
         let causes = causes(session, live);
-        let attention = causes
-            .iter()
-            .find(|c| !matches!(c.attention.reason, AttentionReason::RateLimited { .. }))
-            .map(|c| legacy(&c.attention));
         Self {
             status,
-            attention,
+            attention: legacy_of(&causes),
             causes,
             open_request: request.map(|r| request_line(&r.req)),
             last_activity_ms: at_ms,
@@ -134,8 +130,16 @@ impl SessionFacts {
     }
 
     /// The facts with the session's durable state beside `live`: a
-    /// completed turn the user has seen draws no attention.
+    /// completed turn the user has seen draws no attention, nor does the
+    /// end of a run the user asked to stop.
     pub fn with_control(mut self, live: &LiveState, control: &Control) -> Self {
+        if let RunState::Ended { run, .. } = &live.run
+            && control.stopped.contains(run)
+        {
+            self.causes
+                .retain(|c| !matches!(c.attention.reason, AttentionReason::RunLost { .. }));
+            self.attention = legacy_of(&self.causes);
+        }
         self.unseen = live
             .last_turn
             .is_some_and(|last| control.seen.is_none_or(|seen| last > seen));
@@ -275,6 +279,14 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
         }
     }
     causes
+}
+
+/// The legacy attention of `causes`: the first that isn't a rate limit.
+fn legacy_of(causes: &[Cause]) -> Option<Attention> {
+    causes
+        .iter()
+        .find(|c| !matches!(c.attention.reason, AttentionReason::RateLimited { .. }))
+        .map(|c| legacy(&c.attention))
 }
 
 fn legacy(attention: &EffectiveAttention) -> Attention {
@@ -726,9 +738,8 @@ mod tests {
 
     fn control(seen: Option<TurnId>) -> Control {
         Control {
-            draft: None,
-            queued: Vec::new(),
             seen,
+            ..Control::default()
         }
     }
 
@@ -905,6 +916,49 @@ mod tests {
                 assert_eq!((a.rank, a.cause_ms), (AttentionRank::NeedsYou, 500));
             }
         }
+    }
+
+    #[test]
+    fn a_run_the_user_stopped_is_not_lost() {
+        let live = LiveState {
+            run: RunState::Ended {
+                run: RunSeq(2),
+                outcome: RunOutcome::Exited {
+                    status: None,
+                    signal: Some(9),
+                },
+                at_ms: 500,
+                cut_turn: Some(turn(3)),
+            },
+            last_turn_end: Some(TurnEnd {
+                turn: turn(2),
+                outcome: TurnOutcome::Error {
+                    message: "boom".into(),
+                },
+                at_ms: 400,
+            }),
+            ..LiveState::default()
+        };
+        let stopped = |runs: Vec<RunSeq>| {
+            SessionFacts::from_live(&session(), &live, 0).with_control(
+                &live,
+                &Control {
+                    stopped: runs,
+                    ..Control::default()
+                },
+            )
+        };
+        // Another run's stop leaves this run's loss alone.
+        let other = stopped(vec![RunSeq(1)]);
+        assert!(matches!(
+            other.effective_at(0).unwrap().reason,
+            AttentionReason::RunLost { .. }
+        ));
+        // Its own stop hides the loss; the failed turn before it stays.
+        let own = stopped(vec![RunSeq(2)]);
+        let shown = own.effective_at(0).unwrap();
+        assert!(matches!(shown.reason, AttentionReason::TurnFailed { .. }));
+        assert_eq!(own.attention.as_ref().unwrap().cause_id, shown.cause_id);
     }
 
     #[test]

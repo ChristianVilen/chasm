@@ -92,6 +92,7 @@ fn agent() -> Row {
         attention: None,
         effective_attention: None,
         disposition: None,
+        stop: None,
         unseen: false,
         draft_preview: None,
         queued: 0,

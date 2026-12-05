@@ -71,6 +71,8 @@ pub struct Control {
     pub queued: Vec<QueuedPrompt>,
     /// The latest turn the user has seen.
     pub seen: Option<TurnId>,
+    /// The runs the user asked to stop ([`crate::stop`]).
+    pub stopped: Vec<chasm_model::RunSeq>,
 }
 
 impl Control {
@@ -123,6 +125,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         draft,
         queued,
         seen,
+        stopped: crate::stop::stopped_runs(db, session)?,
     })
 }
 

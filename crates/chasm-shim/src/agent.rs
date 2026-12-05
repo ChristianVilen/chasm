@@ -784,8 +784,9 @@ impl Shim {
         self.stdin_tx.lock().unwrap().take();
     }
 
-    /// After the child is reaped: ends leftover descendants, collects the
-    /// rest of its output, writes `exit.json` and lets clients see `Exited`.
+    /// After the child is reaped: ends leftover descendants, killing those
+    /// that outlast SIGTERM, collects the rest of its output, writes
+    /// `exit.json` and lets clients see `Exited`.
     fn finish(
         &self,
         status: std::process::ExitStatus,
@@ -794,7 +795,7 @@ impl Shim {
         // Leftovers may hold the output pipes open, so end them before
         // waiting for the drains.
         // SAFETY: no preconditions. The shim leads its session.
-        common::terminate_leftovers(&self.info, unsafe { libc::getsid(0) });
+        common::end_leftovers(&self.info, unsafe { libc::getsid(0) });
         let deadline = Instant::now() + DRAIN_GRACE;
         for _ in 0..3 {
             let left = deadline.saturating_duration_since(Instant::now());

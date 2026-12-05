@@ -49,7 +49,7 @@ use chasm_protocol::layout::Binding;
 use chasm_protocol::{ActResult, Action, Created, Rejection, TerminalCommand, WorktreeRef};
 use chasm_run::run_dir;
 use chasm_run::session_dir::{self, INTENT, Intent};
-use chasm_shim_protocol::{Request, ShimKind, write_msg};
+use chasm_shim_protocol::ShimKind;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::command::rejected;
@@ -686,27 +686,11 @@ fn close(shared: &Arc<Shared>, terminal: &str, run: &str) {
 }
 
 /// Sends `sig` to the shell of an attached, running run through chasmd's
-/// controller connection. Returns whether it was attached.
+/// controller connection. Returns whether it was sent; a run not sent it
+/// is hung up once chasmd attaches again.
 fn signal(shared: &Shared, terminal: &str, run: &str, sig: i32) -> bool {
     let key = (terminal.to_owned(), run.to_owned());
-    let link = {
-        let st = shared.state();
-        let attached = matches!(
-            st.runs.get(&key).map(|r| &r.state),
-            Some(RunState::Attached { .. })
-        );
-        match st.conns.get(&key) {
-            Some(link) if attached && !st.closing && link.kind == ShimKind::Pty => link.clone(),
-            _ => return false,
-        }
-    };
-    let mut writer = link.writer.lock().unwrap();
-    // A frame not written whole ends the connection; the run is hung up
-    // again once chasmd attaches again.
-    if write_msg(&mut *writer, &Request::Signal { sig }).is_err() {
-        link.shutdown();
-    }
-    true
+    crate::live::signal(shared, &key, ShimKind::Pty, sig)
 }
 
 /// Called once chasmd has attached to a PTY run: hangs it up if it is the

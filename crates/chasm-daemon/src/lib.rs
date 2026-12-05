@@ -16,8 +16,9 @@
 //!    database error. A blocked run keeps only its own session from taking
 //!    new work ([`live`]).
 //!
-//! It then starts runs ([`launch`]) and follows each agent run's output
-//! into the [`sink::RunSink`].
+//! It then starts runs ([`launch`]), follows each agent run's output
+//! into the [`sink::RunSink`] and stops the runs the user asked to
+//! ([`stop`]).
 
 pub mod cache;
 pub mod claude_jsonl;
@@ -42,6 +43,7 @@ pub mod singleton;
 pub mod sink;
 pub mod source;
 pub mod spool;
+pub mod stop;
 pub mod terminal;
 pub mod worktree;
 
@@ -108,6 +110,8 @@ pub struct Shared {
     worktree_ops: worktree::Running,
     /// Sessions being resumed, one resume each ([`resume::Permit`]).
     resuming: Mutex<HashSet<String>>,
+    /// Wakes the [`stop`] worker.
+    stops: OnceLock<Sender<stop::Wake>>,
 }
 
 #[derive(Default)]
@@ -216,6 +220,7 @@ impl Daemon {
             publisher: OnceLock::new(),
             worktree_ops: worktree::Running::default(),
             resuming: Mutex::default(),
+            stops: OnceLock::new(),
         });
         let publisher =
             Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;
@@ -223,6 +228,7 @@ impl Daemon {
         shared
             .engine
             .set_scheduler(scheduler::spawn(Arc::downgrade(&shared)));
+        let _ = shared.stops.set(stop::spawn(Arc::downgrade(&shared)));
         Ok(Self {
             shared,
             socket,
@@ -261,6 +267,7 @@ impl Daemon {
         drop(st);
         self.shared.publish(GlobalMsg::Phase);
         self.shared.engine.poke_all();
+        self.shared.wake_stop(stop::Wake::All);
         blockers
     }
 
@@ -339,6 +346,13 @@ impl Shared {
     fn load(&self, load: publish::catalog::Load) {
         if let Some(publisher) = self.publisher.get() {
             let _ = publisher.catalog.send(load);
+        }
+    }
+
+    /// Has the [`stop`] worker look at the stops `wake` names.
+    pub fn wake_stop(&self, wake: stop::Wake) {
+        if let Some(stops) = self.stops.get() {
+            let _ = stops.send(wake);
         }
     }
 

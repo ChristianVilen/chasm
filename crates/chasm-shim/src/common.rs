@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_shim_protocol::{
@@ -43,6 +43,10 @@ pub(crate) use chasm_build::BUILD_ID;
 pub(crate) const DRAIN_GRACE: Duration = Duration::from_secs(5);
 /// How long to let attached clients receive the last output and `Exited`.
 pub(crate) const CLIENT_GRACE: Duration = Duration::from_secs(2);
+/// How long leftovers of an agent get to end after SIGTERM, within
+/// [`DRAIN_GRACE`].
+const LEFTOVER_GRACE: Duration = Duration::from_secs(1);
+const LEFTOVER_POLL: Duration = Duration::from_millis(50);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Most events a connection may have waiting; a client that falls this far
@@ -409,6 +413,38 @@ pub(crate) fn terminate_leftovers(info: &ChildInfo, session: i32) {
         &info.boot_uuid,
     ) {
         Ok(pids) if !pids.is_empty() => log!("sent SIGTERM to leftovers {pids:?}"),
+        Ok(_) => {}
+        Err(e) => log!("cannot look for leftover processes: {e}"),
+    }
+}
+
+/// [`terminate_leftovers`], then SIGKILLs what is still left after
+/// [`LEFTOVER_GRACE`]: an agent's background tasks end with it, even ones
+/// that ignore SIGTERM.
+pub(crate) fn end_leftovers(info: &ChildInfo, session: i32) {
+    let left = |sig| {
+        procs::signal_leftovers(
+            &info.run_token,
+            Some(session),
+            info.start_us,
+            &info.boot_uuid,
+            sig,
+        )
+    };
+    match left(libc::SIGTERM) {
+        Ok(pids) if pids.is_empty() => return,
+        Ok(pids) => log!("sent SIGTERM to leftovers {pids:?}"),
+        Err(e) => return log!("cannot look for leftover processes: {e}"),
+    }
+    let deadline = Instant::now() + LEFTOVER_GRACE;
+    while Instant::now() < deadline {
+        thread::sleep(LEFTOVER_POLL);
+        if left(0).is_ok_and(|pids| pids.is_empty()) {
+            return;
+        }
+    }
+    match left(libc::SIGKILL) {
+        Ok(pids) if !pids.is_empty() => log!("sent SIGKILL to leftovers {pids:?}"),
         Ok(_) => {}
         Err(e) => log!("cannot look for leftover processes: {e}"),
     }

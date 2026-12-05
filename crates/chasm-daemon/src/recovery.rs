@@ -750,7 +750,7 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
                 match (child, &exit) {
                     (None, _) => {
                         abandon(dir)?;
-                        signaled = terminate_unrecorded(dir);
+                        signaled = signal_unrecorded(dir, libc::SIGTERM);
                         End::SpawnFailed
                     }
                     (Some(child), None) => {
@@ -899,9 +899,10 @@ fn interrupt(child: &ChildInfo) -> Result<(InterruptReason, Vec<i32>), String> {
 /// A shim that died between spawning its child and writing `child.json`
 /// leaves the child unrecorded. It still carries the run's token,
 /// so processes with it that started after `intent.json` was written are
-/// SIGTERMed, if that was on this boot. Processes whose environment macOS
-/// withholds, such as platform binaries, can't be found this way.
-fn terminate_unrecorded(dir: &Path) -> Vec<i32> {
+/// sent `sig`, if that was on this boot. Processes whose environment macOS
+/// withholds, such as platform binaries, can't be found this way. Returns
+/// the pids signaled.
+pub(crate) fn signal_unrecorded(dir: &Path, sig: i32) -> Vec<i32> {
     let Ok(Some(intent)) = session_dir::read_json::<Intent>(dir, INTENT) else {
         return Vec::new();
     };
@@ -923,7 +924,7 @@ fn terminate_unrecorded(dir: &Path) -> Vec<i32> {
     }
     // Allow for a coarse file timestamp.
     let not_before = written_us.saturating_sub(1_000_000);
-    procs::terminate_leftovers(&intent.run_token, None, not_before, &boot).unwrap_or_default()
+    procs::signal_leftovers(&intent.run_token, None, not_before, &boot, sig).unwrap_or_default()
 }
 
 /// Ends what is left of a run whose shim died and appends `Interrupted`
@@ -1029,8 +1030,14 @@ impl Shared {
     }
 
     /// Tells the global actor a run's state, which shows in its terminal's
-    /// row if it is a terminal's current run.
+    /// row if it is a terminal's current run. The [`crate::stop`] worker
+    /// looks again at the run's stop, if it has one, as the run may have
+    /// been attached or ended.
     fn publish_run(&self, status: &RunStatus) {
+        self.wake_stop(crate::stop::Wake::Run((
+            status.session_id.clone(),
+            status.run_id.clone(),
+        )));
         if status.kind != Some(ShimKind::Agent) {
             self.publish(GlobalMsg::RunState {
                 session: status.session_id.clone(),

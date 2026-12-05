@@ -628,7 +628,18 @@ impl SessionPub {
     /// The facts to report to the index, if they changed since the last
     /// report.
     pub fn facts(&mut self, live: &LiveState, at_ms: i64, db: &Connection) -> Option<SessionFacts> {
-        let control = self.control(db).clone();
+        let mut control = self.control(db).clone();
+        // A stop committed just before the run ended may not have reached
+        // the durable state read before; its end must draw no attention.
+        if let chasm_model::RunState::Ended { run, .. } = live.run
+            && !control.stopped.contains(&run)
+        {
+            match crate::stop::is_stopped(db, &self.session.to_string(), run) {
+                Ok(true) => control.stopped.push(run),
+                Ok(false) => {}
+                Err(e) => eprintln!("chasmd: session {}: {e}", self.session),
+            }
+        }
         let facts =
             SessionFacts::from_live(&self.session, live, at_ms).with_control(live, &control);
         if self.facts.as_ref().is_some_and(|f| f.same_state(&facts)) {

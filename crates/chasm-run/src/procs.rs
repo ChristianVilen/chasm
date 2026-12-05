@@ -200,6 +200,18 @@ pub fn terminate_leftovers(
     not_before_us: u64,
     boot_uuid: &str,
 ) -> io::Result<Vec<i32>> {
+    signal_leftovers(run_token, session, not_before_us, boot_uuid, libc::SIGTERM)
+}
+
+/// [`terminate_leftovers`] with signal `sig`. Signal 0 signals nothing and
+/// returns the pids that are left.
+pub fn signal_leftovers(
+    run_token: &str,
+    session: Option<i32>,
+    not_before_us: u64,
+    boot_uuid: &str,
+    sig: i32,
+) -> io::Result<Vec<i32>> {
     if boot_session_uuid()? != boot_uuid {
         return Ok(Vec::new());
     }
@@ -224,7 +236,7 @@ pub fn terminate_leftovers(
         if ours
             && proc_info(pid).is_some_and(|again| again.start_us == info.start_us)
             // SAFETY: no preconditions.
-            && unsafe { libc::kill(pid, libc::SIGTERM) } == 0
+            && unsafe { libc::kill(pid, sig) } == 0
         {
             signaled.push(pid);
         }
@@ -236,6 +248,12 @@ pub fn terminate_leftovers(
 /// group, owner and start time the shim recorded, so a reused pid or
 /// group is never signaled.
 pub fn signal_group(child: &crate::session_dir::ChildInfo) -> bool {
+    signal_group_with(child, libc::SIGTERM)
+}
+
+/// [`signal_group`] with signal `sig`; signal 0 asks whether the leader is
+/// still the process the shim started.
+pub fn signal_group_with(child: &crate::session_dir::ChildInfo, sig: i32) -> bool {
     if child.pid <= 1 || child.pgid != child.pid || child.start_us == 0 {
         return false;
     }
@@ -245,7 +263,7 @@ pub fn signal_group(child: &crate::session_dir::ChildInfo) -> bool {
         p.uid == uid && !p.zombie && p.pgid == child.pgid && p.start_us == child.start_us
     })
         // SAFETY: no preconditions.
-        && unsafe { libc::kill(-child.pgid, libc::SIGTERM) } == 0
+        && unsafe { libc::kill(-child.pgid, sig) } == 0
 }
 
 #[cfg(test)]

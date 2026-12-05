@@ -74,6 +74,13 @@ pub enum Request {
     },
     /// Read every registered project's worktrees again.
     ProjectRefresh,
+    /// Stop run `run_id`, the current run of agent session `session_id`,
+    /// and what it left running ([`crate::stop`]). Asking again for the
+    /// same run changes nothing.
+    StopRun {
+        session_id: String,
+        run_id: String,
+    },
     /// Where `chasm terminal create`, run in `caller`, puts a terminal:
     /// `worktree`, a registered worktree, or else the deepest one holding
     /// `caller`. It starts in `launch`, which must belong to that worktree,
@@ -135,6 +142,8 @@ pub enum Response {
         #[serde(default)]
         layout_rev: Option<LayoutRev>,
     },
+    /// What a `StopRun` did.
+    StopRequested(crate::stop::Requested),
     /// The request was accepted.
     Done,
     /// The request was refused or failed.

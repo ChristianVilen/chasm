@@ -399,3 +399,27 @@ impl std::fmt::Display for Full {
 }
 
 impl std::error::Error for Full {}
+
+/// Sends `sig` to the child's process group of run `key`, a `kind` shim
+/// chasmd is attached to, through its controller connection. Returns
+/// whether it was sent. A frame not written whole ends the connection, so
+/// the run is attached again.
+pub(crate) fn signal(shared: &Shared, key: &RunKey, kind: ShimKind, sig: i32) -> bool {
+    let link = {
+        let st = shared.state();
+        let attached = matches!(
+            st.runs.get(key).map(|r| &r.state),
+            Some(RunState::Attached { .. })
+        );
+        match st.conns.get(key) {
+            Some(link) if attached && !st.closing && link.kind == kind => link.clone(),
+            _ => return false,
+        }
+    };
+    let mut writer = link.writer.lock().unwrap();
+    if write_msg(&mut *writer, &Request::Signal { sig }).is_err() {
+        link.shutdown();
+        return false;
+    }
+    true
+}

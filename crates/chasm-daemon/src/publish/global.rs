@@ -61,8 +61,8 @@ use chasm_model::{InstanceId, LiveState, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, Key, Op,
-    ProjectId, ProjectRow, Row, ServerMsg, SessionSummary, SubId, TerminalCommand, TerminalKind,
-    TerminalLifecycle, TerminalRow, Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
+    ProjectId, ProjectRow, Row, RunStop, ServerMsg, SessionSummary, SubId, TerminalCommand,
+    TerminalKind, TerminalLifecycle, TerminalRow, Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -132,6 +132,9 @@ pub enum GlobalMsg {
     Phase,
     /// Answers once every message sent before it is handled.
     Fence(Sender<()>),
+    /// A stop of a run of the session was asked for, failed or completed
+    /// ([`crate::stop`]).
+    Stop(SessionId),
     /// Records the directory run `run` of terminal `terminal` last
     /// reported, if it isn't recorded yet, without waiting out
     /// [`META_INTERVAL`]; answers whether nothing is left unrecorded. A
@@ -257,6 +260,8 @@ struct SessionEntry {
     fresh: bool,
     /// Writing a wake failed: it is tried again from then.
     retry_ms: Option<i64>,
+    /// A stop of one of its runs that hasn't completed.
+    stop: Option<RunStop>,
 }
 
 impl SessionEntry {
@@ -278,6 +283,7 @@ impl SessionEntry {
             disposition,
             fresh: false,
             retry_ms: None,
+            stop: None,
         }
     }
 
@@ -574,6 +580,7 @@ impl Actor {
             let disposition = disposition::read(&self.setup.db, &id)?;
             let mut entry = SessionEntry::new(cwd, created_ms, facts, disposition);
             entry.fresh = whole;
+            entry.stop = crate::stop::pending(&self.setup.db, &id)?;
             self.sessions.insert(session, entry);
         }
         Ok(())
@@ -693,6 +700,18 @@ impl Actor {
             }
             GlobalMsg::Fence(done) => {
                 let _ = done.send(());
+            }
+            GlobalMsg::Stop(id) => {
+                // Unread, the row keeps the stop it shows.
+                let Ok(stop) = crate::stop::pending(&self.setup.db, &id.to_string())
+                    .inspect_err(|e| eprintln!("chasmd: cannot read session {id}'s stop: {e}"))
+                else {
+                    return;
+                };
+                if let Some(entry) = self.sessions.get_mut(&id) {
+                    entry.stop = stop;
+                    self.publish_session(id);
+                }
             }
             GlobalMsg::RecordCwd {
                 terminal,
@@ -969,10 +988,9 @@ impl Actor {
             }
         };
         self.catalog(&cwd);
-        self.sessions.insert(
-            session,
-            SessionEntry::new(cwd, created_ms, facts, disposition),
-        );
+        let mut entry = SessionEntry::new(cwd, created_ms, facts, disposition);
+        entry.stop = self.read_stop(session);
+        self.sessions.insert(session, entry);
         true
     }
 
@@ -1142,6 +1160,7 @@ impl Actor {
             effective_attention: entry.facts.effective_at(now).filter(|_| !snoozed).cloned(),
             unseen: entry.facts.unseen,
             disposition: entry.snooze().map(disposition::Snooze::disposition),
+            stop: entry.stop.clone(),
             draft_preview: entry.facts.draft_preview.clone(),
             queued: entry.facts.queued,
             open_request: entry.facts.open_request.clone(),
@@ -1211,6 +1230,14 @@ impl Actor {
             self.live_since = self.setup.shared.upgrade().and_then(|s| s.recovered_at());
         }
         self.live_since
+    }
+
+    /// Session `id`'s stop that hasn't completed, if it has one.
+    fn read_stop(&self, id: SessionId) -> Option<RunStop> {
+        crate::stop::pending(&self.setup.db, &id.to_string())
+            .inspect_err(|e| eprintln!("chasmd: cannot read session {id}'s stop: {e}"))
+            .ok()
+            .flatten()
     }
 
     /// Reads session `id`'s disposition again, after an action, and

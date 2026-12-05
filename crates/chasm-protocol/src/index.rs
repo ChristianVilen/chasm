@@ -36,6 +36,10 @@ pub struct SessionSummary {
     /// [`Self::effective_attention`] are `None` and it raises no edges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disposition: Option<Disposition>,
+    /// A run of the session the user asked to stop, while chasmd hasn't yet
+    /// seen it end with nothing of it left. Its end draws no attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<RunStop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_preview: Option<String>,
     #[serde(default)]
@@ -54,6 +58,22 @@ pub enum Disposition {
         until: crate::action::SnoozeUntil,
         since_ms: i64,
     },
+}
+
+/// A stop of run `run` asked for at `since_ms`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStop {
+    pub run: RunSeq,
+    pub since_ms: i64,
+    pub state: StopState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopState {
+    /// chasmd is ending the run and its processes.
+    Stopping {},
+    /// The stop hasn't completed for a while; chasmd keeps trying.
+    Failed { detail: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
