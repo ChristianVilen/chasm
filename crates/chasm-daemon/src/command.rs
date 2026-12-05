@@ -327,6 +327,37 @@ struct Effects {
 
 /// Decides and commits `action`.
 fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult, Effects) {
+    // Touches the file system, so outside the transaction and state lock.
+    let allocated = match action {
+        Action::NewSession { cwd, .. } => Some(allocate(shared, cwd)),
+        _ => None,
+    };
+    let (result, fx) = execute_with(shared, action_id, action, allocated.clone());
+    // A session allocated and not recorded leaves no directory.
+    if let Some(Ok((session, _))) = allocated {
+        let recorded = matches!(
+            &result,
+            ActResult::Done {
+                created: Some(Created::Session { session: s }),
+                ..
+            } if *s == session
+        );
+        if !recorded {
+            let run = chasm_run::run_dir(&shared.paths, &session.to_string(), "1");
+            for dir in run.ancestors().skip(1).take(2) {
+                let _ = fs::remove_dir(dir);
+            }
+        }
+    }
+    (result, fx)
+}
+
+fn execute_with(
+    shared: &Shared,
+    action_id: ActionId,
+    action: &Action,
+    allocated: Option<Result<(SessionId, String), Rejection>>,
+) -> (ActResult, Effects) {
     let mut fx = Effects::default();
     let hash = hash(action);
     match receipt(&shared.db(), action_id, &hash) {
@@ -389,11 +420,11 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
         decide(
             &tx,
             &st,
-            shared,
             action_id,
             action,
             live.as_ref(),
             worktree.as_ref(),
+            allocated,
             &mut fx,
         )
     };
@@ -487,7 +518,9 @@ pub(crate) fn allocate(shared: &Shared, cwd: &str) -> Result<(SessionId, String)
     let session = SessionId(ulid::Ulid::generate());
     let runs = chasm_run::run_dir(&shared.paths, &session.to_string(), "1");
     let runs = runs.parent().expect("a run directory has a parent");
-    fs::create_dir_all(runs).map_err(|e| Rejection::Internal {
+    // Synced, so a committed session never lacks its directory, which is
+    // how its actor knows it exists.
+    crate::launch::create_dir_synced(runs).map_err(|e| Rejection::Internal {
         message: format!("cannot create {}: {e}", runs.display()),
     })?;
     Ok((session, cwd))
@@ -547,18 +580,18 @@ fn unsupported(live: &LiveState) -> bool {
 fn decide(
     tx: &Connection,
     st: &State,
-    shared: &Shared,
     action_id: ActionId,
     action: &Action,
     live: Option<&LiveState>,
     target: Option<&terminal::Target>,
+    allocated: Option<Result<(SessionId, String), Rejection>>,
     fx: &mut Effects,
 ) -> rusqlite::Result<ActResult> {
     let default_live = LiveState::default();
     let live = live.unwrap_or(&default_live);
     let now = now_ms();
     Ok(match action {
-        Action::NewSession { cwd, .. } => match allocate(shared, cwd) {
+        Action::NewSession { .. } => match allocated.expect("allocated before deciding") {
             Ok((session, cwd)) => {
                 insert_session(tx, session, &cwd, now)?;
                 ActResult::Done {

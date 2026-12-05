@@ -635,6 +635,52 @@ fn an_unavailable_run_holds_up_only_its_own_actions() {
     drop((takeover, reader));
 }
 
+/// A replayed or rejected NewSession leaves no session directory behind.
+#[test]
+fn only_a_recorded_new_session_keeps_a_directory() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
+    let dirs = || -> Vec<String> {
+        let mut dirs: Vec<String> = fs::read_dir(&sessions)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        dirs.sort();
+        dirs
+    };
+    let cwd = project(&live).to_str().unwrap().to_owned();
+    let action = Action::NewSession {
+        cwd: cwd.clone(),
+        project: None,
+    };
+    let id = chasm_client::new_action_id();
+    let first = app.act_as(id, action.clone());
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = first
+    else {
+        panic!("{first:?}");
+    };
+    assert_eq!(dirs(), [session.to_string()]);
+    assert_eq!(app.act_as(id, action), first, "replayed from its receipt");
+    // The same ID for another payload is refused.
+    let other = Action::NewSession {
+        cwd: format!("{cwd}/."),
+        project: Some(chasm_protocol::ProjectId("p".into())),
+    };
+    assert_eq!(
+        app.act_as(id, other),
+        ActResult::Rejected {
+            reason: Rejection::PayloadMismatch {}
+        }
+    );
+    assert_eq!(dirs(), [session.to_string()]);
+}
+
 /// While the cache can't be written the session's items stay with its
 /// actor, so the timeline it serves holds them all; once the cache can be
 /// written again they reach it.
