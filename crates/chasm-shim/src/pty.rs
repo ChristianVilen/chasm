@@ -615,6 +615,9 @@ impl Shim {
     /// The current rendering, made at most once per terminal revision.
     fn snapshot(&self) -> Arc<Snapshot> {
         let mut term = self.term();
+        if let Some(frozen) = term.core.frozen() {
+            return frozen;
+        }
         let rev = term.core.rev();
         if let Some(snap) = &term.snapshot
             && snap.rev == rev

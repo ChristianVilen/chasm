@@ -239,6 +239,7 @@ impl Snapshot {
     /// and rows with links, are rendered again; a row that only moved
     /// keeps its rendering.
     pub fn of(core: &mut Core) -> Self {
+        core.note_rendered();
         let (rev, history_start, history_gen) =
             (core.rev(), core.history_start(), core.history_gen());
         let history_len = core.primary_grid().history_size() as u64;

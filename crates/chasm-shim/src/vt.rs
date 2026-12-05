@@ -25,7 +25,7 @@ use alacritty_terminal::vte::ansi::{self, Processor};
 use alacritty_terminal::vte::{self, Params, Perform};
 use chasm_shim_protocol::{Effect, Meta, Rgb};
 
-use crate::frames::Renderer;
+use crate::frames::{Renderer, Snapshot};
 
 /// Most bytes of title kept; a longer one is cut.
 pub const MAX_TITLE: usize = 4096;
@@ -137,6 +137,11 @@ pub struct Core {
     hold: Option<Instant>,
     /// Output arrived while `rev` was held.
     held_change: bool,
+    /// The screen as it was when the synchronized update began: what
+    /// clients see until it ends, unless they saw that revision rendered.
+    frozen: Option<Arc<Snapshot>>,
+    /// The revision last rendered into a [`Snapshot`].
+    rendered: Option<u64>,
     renderer: Renderer,
     /// The start of a UTF-8 sequence the last parsed bytes ended inside.
     utf8_tail: Vec<u8>,
@@ -189,6 +194,8 @@ impl Core {
             rev: 0,
             hold: None,
             held_change: false,
+            frozen: None,
+            rendered: None,
             renderer: Renderer::default(),
             utf8_tail: Vec::new(),
         }
@@ -305,10 +312,23 @@ impl Core {
         self.drain_events(out);
         out.append(&mut self.scan.out);
         match self.scan.sync.take() {
-            Some(true) => self.hold = Some(Instant::now() + SYNC_TIMEOUT),
-            // `feed` publishes the held changes along with its own.
-            Some(false) => self.hold = None,
-            None => {}
+            Some(true) => {
+                // The update's start is a boundary: these bytes end with
+                // it, so the screen is as the update found it. Unless that
+                // revision is rendered already, it is rendered now, to be
+                // shown until the update ends.
+                if self.hold.is_none() && self.rendered != Some(self.rev) {
+                    self.frozen = Some(Arc::new(Snapshot::of(self)));
+                }
+                self.hold = Some(Instant::now() + SYNC_TIMEOUT);
+            }
+            // Also a boundary: the update is published before another
+            // can start.
+            Some(false) if self.hold.is_some() => {
+                self.held_change = true;
+                self.stop_sync();
+            }
+            Some(false) | None => {}
         }
     }
 
@@ -344,9 +364,21 @@ impl Core {
         self.hold
     }
 
+    /// While the program is in a synchronized update, the screen as the
+    /// update found it: render this instead of the terminal.
+    pub fn frozen(&self) -> Option<Arc<Snapshot>> {
+        self.frozen.clone()
+    }
+
+    /// Notes that the current revision was rendered.
+    pub(crate) fn note_rendered(&mut self) {
+        self.rendered = Some(self.rev);
+    }
+
     /// Ends a synchronized update: what it changed becomes visible.
     pub fn stop_sync(&mut self) {
         self.hold = None;
+        self.frozen = None;
         if std::mem::take(&mut self.held_change) {
             self.rev += 1;
         }
@@ -368,6 +400,11 @@ impl Core {
         // Reflow changes the history's length; that is not a clear.
         self.primary_history = self.term.primary_grid().history_size();
         self.count_history();
+        // A synchronized update in progress shows as it is: the screen
+        // it found no longer fits.
+        self.hold = None;
+        self.frozen = None;
+        self.held_change = false;
         self.rev += 1;
     }
 
@@ -596,6 +633,9 @@ impl Perform for SideScan {
             && params.iter().any(|p| p.first() == Some(&2026))
         {
             self.sync = Some(c == 'h');
+            // The screen is frozen as an update finds it, and published
+            // as it leaves it.
+            self.boundary = true;
         }
     }
 
@@ -940,29 +980,84 @@ mod tests {
         let (start, rev) = (core.history_start(), core.rev());
         assert_eq!(core.term().grid().history_size(), 2);
         // A full redraw that clears scrollback and writes as many lines
-        // back, as some programs do on every update.
+        // back, as some programs do on every update, after output that
+        // isn't part of it.
         feed(
             &mut core,
-            b"\x1b[?2026h\x1b[2J\x1b[3J\x1b[Ha\r\nb\r\nc\r\nd\r\n",
+            b"5\x1b[?2026h\x1b[2J\x1b[3J\x1b[Ha\r\nb\r\nc\r\nd\r\n",
         );
         assert_eq!(core.rev(), rev, "held until the update ends");
         assert!(core.sync_deadline().is_some());
+        // Nothing rendered the published revision: the screen the update
+        // found is kept for it.
+        let frozen = core.frozen().expect("the screen the update found");
+        assert_eq!(texts(&frozen), ["3", "4", "5"]);
+        assert_eq!(frozen.rev, rev);
         feed(&mut core, b"e\x1b[?2026l");
-        assert_eq!(core.rev(), rev + 1);
+        assert!(core.rev() > rev);
         assert!(core.sync_deadline().is_none());
+        assert!(core.frozen().is_none());
         // The cleared lines' numbers are not reused: 2J scrolled the
-        // screen's two lines into history, and 3J cleared all four.
+        // screen's three lines into history, and 3J cleared all five.
         assert_eq!(core.term().grid().history_size(), 2);
-        assert_eq!(core.history_start(), start + 4);
+        assert_eq!(core.history_start(), start + 5);
         // An update that never ends is shown once it times out.
+        let rev = core.rev();
         feed(&mut core, b"\x1b[?2026hf");
-        assert_eq!(core.rev(), rev + 1);
+        assert_eq!(core.rev(), rev);
         core.stop_sync();
-        assert_eq!(core.rev(), rev + 2);
+        assert_eq!(core.rev(), rev + 1);
+        assert!(core.frozen().is_none());
         // Resizing to the same size changes nothing.
         let start = core.history_start();
         core.resize(10, 3);
-        assert_eq!((core.history_start(), core.rev()), (start, rev + 2));
+        assert_eq!((core.history_start(), core.rev()), (start, rev + 1));
+    }
+
+    #[test]
+    fn back_to_back_synchronized_updates_each_show_whole() {
+        // However the output is split into reads, while the second update
+        // is drawn the first is what clients get.
+        let stream = b"\x1b[?2026hA\x1b[?2026l\x1b[?2026hB";
+        for split in 0..=stream.len() {
+            let mut core = Core::new(10, 3);
+            feed(&mut core, &stream[..split]);
+            feed(&mut core, &stream[split..]);
+            let shown = core
+                .frozen()
+                .unwrap_or_else(|| Arc::new(Snapshot::of(&mut core)));
+            assert_eq!(texts(&shown), ["A", "", ""], "split at {split}");
+            assert!(core.sync_deadline().is_some());
+        }
+    }
+
+    #[test]
+    fn an_update_over_a_rendered_screen_keeps_that_rendering() {
+        let mut core = Core::new(10, 3);
+        feed(&mut core, b"x");
+        let rendered = Snapshot::of(&mut core);
+        feed(&mut core, b"\x1b[?2026hy");
+        // Clients have the revision rendered: nothing is rendered again.
+        assert!(core.frozen().is_none());
+        assert_eq!(core.rev(), rendered.rev);
+        // A resize shows the update as it is.
+        core.resize(12, 3);
+        assert!(core.sync_deadline().is_none());
+        assert!(core.rev() > rendered.rev);
+    }
+
+    fn texts(snap: &Snapshot) -> Vec<String> {
+        snap.rows
+            .iter()
+            .map(|r| {
+                r.cells
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
     }
 
     #[test]
