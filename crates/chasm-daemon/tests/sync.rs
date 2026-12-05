@@ -259,7 +259,7 @@ fn a_store_under_random_resubscribes_matches_a_fresh_snapshot() {
     // bound, so slow-consumer resets happen.
     let live = Live::with_vars(
         &[&script(TURNS, 60, 4)],
-        &[("CHASM_PAGE_ROWS", "3"), ("CHASM_SUB_BYTES", "1500")],
+        &[("CHASM_PAGE_ROWS", "3"), ("CHASM_SUB_BYTES", "700")],
     );
     let (session, _) = live.new_session();
     let sid = sid_of(&session);

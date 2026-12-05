@@ -751,11 +751,14 @@ fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
     Some(chasm_claude::content_text(&block["content"]))
 }
 
-/// The session's outbox rows, oldest first.
+/// The session's outbox rows still on their way or needing the user,
+/// oldest first. Written rows stay in the database only: the transcript
+/// shows what they became, and a session's history of them would grow
+/// without bound.
 fn outbox_rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<OutboxRow>> {
     let mut stmt = db.prepare_cached(
         "SELECT intent_id, kind, status, created_at, payload, action_id FROM outbox \
-         WHERE session_id = ?1 AND retired_by IS NULL ORDER BY seq",
+         WHERE session_id = ?1 AND retired_by IS NULL AND status <> 'written' ORDER BY seq",
     )?;
     stmt.query_map([session], |r| {
         let status: String = r.get(2)?;

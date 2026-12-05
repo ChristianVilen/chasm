@@ -333,8 +333,10 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
         user_texts(&live.timeline(&session_id)),
         ["first", "steer", "queued one", "queued two"]
     );
-    app.wait("the queue to empty", |app| {
-        app.live(handle).is_some_and(|l| l.queued.is_empty())
+    // Written prompts leave Live: the transcript has them.
+    app.wait("the queue and outbox to empty", |app| {
+        app.live(handle)
+            .is_some_and(|l| l.queued.is_empty() && l.outbox.is_empty())
     });
     // One write each, and each prompt's user message is its action's.
     let writes = accepted(&live, &session_id, &run);

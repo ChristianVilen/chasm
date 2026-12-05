@@ -5,9 +5,14 @@
 //! chasmd queues it under that ID, its outbox row carries it, and the user
 //! message it becomes has [`ItemId::for_action`] of it. Until `Live` shows
 //! it queued, it is a pending bubble; while it waits in the queue `Live`'s
-//! own list shows it; once written it is a pending bubble again until the
-//! transcript shows it. A write whose delivery is uncertain shows from
-//! `Live`'s outbox, with Resend and Discard, instead.
+//! own list shows it; while its write is pending it is a pending bubble
+//! again. Once written `Live` leaves it out and the transcript shows it. A
+//! write whose delivery is uncertain shows from `Live`'s outbox, with
+//! Resend and Discard, instead.
+//!
+//! chasmd publishes an action's effect before its `Ack`, so once the `Send`
+//! is acknowledged the prompt's absence from `Live` means it was written or
+//! discarded, even if this client never saw it queued.
 //!
 //! [`ItemId::for_action`]: chasm_model::ItemId::for_action
 
@@ -21,7 +26,7 @@ pub struct Pending {
     pub id: ActionId,
     pub text: String,
     pub mode: SendMode,
-    /// `Live` showed it queued or written.
+    /// `Live` showed it, or chasmd acknowledged taking it.
     seen: bool,
 }
 
@@ -50,6 +55,16 @@ impl Prompts {
         });
     }
 
+    /// Notes that chasmd took the prompt `id`: from now on `Live` shows it
+    /// until it is written.
+    pub fn taken(&mut self, id: ActionId) {
+        for p in self.sessions.values_mut().flatten() {
+            if p.id == id {
+                p.seen = true;
+            }
+        }
+    }
+
     /// Forgets a prompt chasmd didn't take.
     pub fn remove(&mut self, session: SessionId, id: ActionId) {
         if let Some(list) = self.sessions.get_mut(&session) {
@@ -59,7 +74,7 @@ impl Prompts {
 
     /// Brings the session's prompts up to date with its `Live` and
     /// transcript, dropping those the transcript shows (`echoed`) and those
-    /// `Live` showed and no longer does, which were discarded.
+    /// `Live` showed and no longer does, which were written or discarded.
     pub fn reconcile(
         &mut self,
         session: SessionId,
@@ -157,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_shows_until_the_transcript_does() {
+    fn a_prompt_shows_until_it_is_written() {
         let mut p = Prompts::default();
         let id = chasm_client::new_action_id();
         p.add(session(), id, "t".into(), SendMode::Queue);
@@ -170,15 +185,38 @@ mod tests {
         assert!(shown(&p, &l).is_empty(), "Live's queue shows it");
 
         l.queued.clear();
-        l.outbox.push(row(id, OutboxStatus::Written));
+        l.outbox.push(row(id, OutboxStatus::Pending));
         p.reconcile(session(), &l, |_| false);
-        assert_eq!(shown(&p, &l), [id], "written, not yet echoed");
+        assert_eq!(shown(&p, &l), [id], "being written");
 
-        p.reconcile(session(), &l, |a| a == id);
-        assert!(shown(&p, &l).is_empty());
-        // Gone for good: an older transcript page doesn't bring it back.
+        // Written: Live leaves it out, and the transcript has it whether or
+        // not its page is loaded.
+        l.outbox.clear();
         p.reconcile(session(), &l, |_| false);
         assert!(shown(&p, &l).is_empty());
+        assert!(p.sessions.is_empty());
+    }
+
+    #[test]
+    fn an_echoed_prompt_is_dropped() {
+        let mut p = Prompts::default();
+        let id = chasm_client::new_action_id();
+        p.add(session(), id, "t".into(), SendMode::Queue);
+        let l = live();
+        p.reconcile(session(), &l, |a| a == id);
+        assert!(p.sessions.is_empty());
+    }
+
+    /// Taken, then written before this client saw it in `Live`: it isn't
+    /// left showing for an echo outside the loaded transcript.
+    #[test]
+    fn an_acknowledged_prompt_absent_from_live_is_dropped() {
+        let mut p = Prompts::default();
+        let id = chasm_client::new_action_id();
+        p.add(session(), id, "t".into(), SendMode::Queue);
+        p.taken(id);
+        p.reconcile(session(), &live(), |_| false);
+        assert!(p.sessions.is_empty());
     }
 
     #[test]
@@ -219,6 +257,6 @@ mod tests {
         let mut r = row(id, OutboxStatus::Uncertain);
         r.kind = "control".into();
         assert!(!needs_recovery(&r));
-        assert!(!needs_recovery(&row(id, OutboxStatus::Written)));
+        assert!(!needs_recovery(&row(id, OutboxStatus::Pending)));
     }
 }

@@ -279,6 +279,9 @@ impl Actions {
                 self.apply(session, effect, cx);
             }
         }
+        if matches!(acked.result, ActResult::Done { .. }) {
+            self.prompts.taken(acked.id);
+        }
         if let Some(what) = self.busy.remove(&acked.id)
             && let ActResult::Rejected { reason } = &acked.result
         {

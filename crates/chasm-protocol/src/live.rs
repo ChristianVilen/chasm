@@ -14,7 +14,8 @@ pub struct LiveSnapshot {
     /// Prompts waiting for the turn to end, oldest first.
     #[serde(default)]
     pub queued: Vec<QueuedPrompt>,
-    /// Writes to the agent and their delivery state.
+    /// Writes to the agent not yet written, and those whose delivery
+    /// failed or is uncertain. Written ones are left out.
     #[serde(default)]
     pub outbox: Vec<OutboxRow>,
 }
