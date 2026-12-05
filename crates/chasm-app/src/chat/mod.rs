@@ -137,6 +137,9 @@ impl ChatView {
             selection.set_scroller(Some(Scroller::List(list.clone())));
             selection
         });
+        // Its highlight is painted from the selection, which changes
+        // without the chat otherwise drawing again.
+        cx.observe(&selection, |_, _, cx| cx.notify()).detach();
         let mut view = Self {
             session,
             mode,
@@ -187,6 +190,10 @@ impl ChatView {
 
     /// Changes what the chat lets the user do. The transcript stays as it
     /// is; a composer that stops being typed into has its draft saved now.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.mode == mode {
             return;

@@ -1,5 +1,6 @@
 //! The sidebar as a view of its own, so a frame that changes nothing in it
-//! reuses its last layout and paint instead of building every row again.
+//! reuses its last layout and paint instead of building every row again,
+//! and a frame that scrolls it builds only the rows in view.
 //!
 //! GPUI redraws a cached view only when it is notified. Its own hover and
 //! scroll notify it; what it shows of the [`Shell`] is compared as
@@ -7,14 +8,15 @@
 //! it uncached in a frame whose render changed those inputs.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::Duration;
 
-use chasm_client::View;
+use chasm_client::{View, WorkspaceView};
 use chasm_model::{SessionId, TerminalId};
 use chasm_protocol::WorktreeRef;
 use gpui::{
-    AnyElement, App, Context, Entity, EntityId, IntoElement, Render, StyleRefinement, Subscription,
-    WeakEntity, Window, div, prelude::*, px, relative,
+    AnyElement, App, Context, Entity, EntityId, IntoElement, ListAlignment, ListState, Render,
+    StyleRefinement, Subscription, WeakEntity, Window, div, list, prelude::*, px, relative,
 };
 
 use super::Shell;
@@ -25,7 +27,7 @@ use crate::sidebar::focus::{FocusModel, Presentation};
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::MenuCtx;
 use crate::sidebar::peek::{self, HoverPeek};
-use crate::sidebar::{self, Mark};
+use crate::sidebar::{self, Item, ItemKey, Mark, SidebarModel};
 use crate::workspace::Selection;
 
 /// How often the sidebar redraws while nothing else changes it, so its
@@ -59,18 +61,33 @@ pub(super) struct SidebarInputs {
 /// What the sidebar shows of [`Actions`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct SidebarActions {
+    /// Sorted.
     pending: Vec<SessionId>,
+    /// Sorted.
     sending: Vec<SessionId>,
-    undo: Option<UndoOffer>,
+    pub undo: Option<UndoOffer>,
+}
+
+impl SidebarActions {
+    /// What besides its row decides what `session`'s menu offers.
+    pub fn menu_ctx(&self, session: SessionId, can_act: bool) -> MenuCtx {
+        MenuCtx {
+            can_act,
+            pending: self.pending.binary_search(&session).is_ok(),
+            sending: self.sending.binary_search(&session).is_ok(),
+        }
+    }
 }
 
 /// What the shell shows of [`Actions`]: the drafts' text, which changes
-/// with every key typed, isn't part of it.
+/// with every key typed, isn't part of it. The shell draws from it rather
+/// than from [`Actions`], so a change to nothing it shows, such as a draft
+/// saved in the background, draws no frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct ActionsShown {
     pub sidebar: SidebarActions,
-    notice: Option<String>,
-    close_held: Option<String>,
+    pub notice: Option<String>,
+    pub close_held: Option<String>,
 }
 
 impl ActionsShown {
@@ -100,11 +117,53 @@ pub(super) struct Peekable {
     sessions: HashSet<SessionId>,
 }
 
+/// What the sidebar lists is found from these.
+struct Sources {
+    model: Rc<SidebarModel>,
+    view: Option<WorkspaceView>,
+    folds: Folds,
+    worktree: Option<WorktreeRef>,
+}
+
+self_cell::self_cell!(
+    /// The sidebar's lines as found from their [`Sources`], kept with them
+    /// for the list's rows, which draw after the sidebar renders.
+    struct Listing {
+        owner: Sources,
+        #[covariant]
+        dependent: FocusModel,
+    }
+);
+
+/// The `Index` and `Workspace` revision, folds and worktree in view that
+/// what the sidebar lists is found from.
+type ListKey = (u64, Folds, Option<WorktreeRef>);
+
+/// What the sidebar lists, and the list's rows for it.
+struct Listed {
+    key: ListKey,
+    listing: Rc<Listing>,
+    keys: Vec<ItemKey>,
+    items: Rc<Vec<Item>>,
+}
+
+/// How far past its ends the list lays rows out, so they are measured
+/// before they scroll into view.
+const OVERDRAW: f32 = 200.;
+
+/// The height a row not yet laid out counts for, so the list scrolls as
+/// far as its rows are likely to reach before they are measured.
+const ROW_HINT: f32 = 60.;
+
 pub(super) struct SidebarView {
     shell: WeakEntity<Shell>,
     scope: EntityId,
     /// The inputs it was last notified or drawn for.
     inputs: Option<SidebarInputs>,
+    /// The inputs its rows were last measured for.
+    measured: Option<SidebarInputs>,
+    list: ListState,
+    listed: Option<Listed>,
     _observe: [Subscription; 3],
 }
 
@@ -133,6 +192,12 @@ impl SidebarView {
         ];
         cx.on_release(|this: &mut Self, cx| forget_spin_scope(this.scope, cx))
             .detach();
+        let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
+        let hover = peek.downgrade();
+        // Its card goes as the list scrolls.
+        list.set_scroll_handler(move |_, _, cx| {
+            let _ = hover.update(cx, |peek, cx| peek.dismiss(false, cx));
+        });
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(CLOCK).await;
@@ -151,6 +216,9 @@ impl SidebarView {
             shell: shell.downgrade(),
             scope: cx.entity_id(),
             inputs: None,
+            measured: None,
+            list,
+            listed: None,
             _observe: observe,
         }
     }
@@ -168,6 +236,63 @@ impl SidebarView {
     pub fn style() -> StyleRefinement {
         let mut frame = div().w(px(sidebar::WIDTH)).h(relative(1.)).flex_none();
         frame.style().clone()
+    }
+
+    /// Finds what the sidebar lists for `key` again, and tells the list
+    /// which of its rows changed: those kept keep their place under a
+    /// still scroll, and are measured again.
+    fn relist(&mut self, key: ListKey, shell: &Shell, cx: &App) {
+        #[cfg(test)]
+        tests::LISTINGS.with(|n| n.set(n.get() + 1));
+        let view = match shell.hub.read(cx).view(&shell.workspace) {
+            Some((View::Workspace(view), _)) => Some(view.clone()),
+            _ => None,
+        };
+        let sources = Sources {
+            model: shell.model.clone(),
+            view,
+            folds: key.1.clone(),
+            worktree: key.2.clone(),
+        };
+        let listing = Listing::new(sources, |s| {
+            let shown = Presentation {
+                folds: Some(&s.folds),
+                selected: s.worktree.as_ref(),
+            };
+            FocusModel::build(&s.model, s.view.as_ref(), shown)
+        });
+        let (keys, items): (Vec<_>, Vec<_>) = sidebar::items(listing.borrow_dependent())
+            .into_iter()
+            .unzip();
+        let old = self.listed.as_ref().map_or(&[][..], |l| &l.keys[..]);
+        let head = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
+        let (old_rest, new_rest) = (&old[head..], &keys[head..]);
+        let tail = (old_rest.iter().rev())
+            .zip(new_rest.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        // The row at the top stays there, unless the list is at its top.
+        let top = self.list.logical_scroll_top();
+        let kept = (top.item_ix > 0 || top.offset_in_item > px(0.))
+            .then(|| old.get(top.item_ix))
+            .flatten()
+            .and_then(|key| keys.iter().position(|k| k == key));
+        self.list
+            .splice(head..old.len() - tail, keys.len() - head - tail);
+        if let Some(item_ix) = kept {
+            self.list.scroll_to(gpui::ListOffset {
+                item_ix,
+                offset_in_item: top.offset_in_item,
+            });
+        }
+        self.list = self.list.clone().with_uniform_item_height(px(ROW_HINT));
+        self.measured = None;
+        self.listed = Some(Listed {
+            key,
+            listing: Rc::new(listing),
+            keys,
+            items: Rc::new(items),
+        });
     }
 }
 
@@ -213,12 +338,18 @@ impl Shell {
         self.peekable.sessions.contains(&session)
     }
 
-    pub(super) fn sidebar_inputs(&self, cx: &App) -> SidebarInputs {
+    /// The shells' marks other than none, in order.
+    pub(super) fn marks(&self) -> Vec<(TerminalId, Mark)> {
         let mut marks: Vec<_> = (self.seen.iter())
             .map(|(&id, seen)| (id, seen.mark))
             .filter(|&(_, mark)| mark != Mark::None)
             .collect();
         marks.sort_unstable();
+        marks
+    }
+
+    pub(super) fn sidebar_inputs(&self, cx: &App) -> SidebarInputs {
+        let marks = self.marks();
         SidebarInputs {
             rev: self.sidebar_rev,
             folds: self.folds.clone(),
@@ -247,7 +378,9 @@ impl Shell {
             None => {
                 let (shell, peek) = (cx.entity(), self.peek.clone());
                 let sidebar = cx.new(|cx| SidebarView::new(&shell, &peek, window, cx));
-                let spinners = cx.new(|_| Spinners::new(vec![sidebar.entity_id()]));
+                // The pane's spinners turn in the same layer.
+                let scopes = vec![sidebar.entity_id(), cx.entity_id()];
+                let spinners = cx.new(|_| Spinners::new(scopes));
                 self.sidebar = Some((sidebar.clone(), spinners.clone()));
                 (sidebar, spinners)
             }
@@ -261,47 +394,6 @@ impl Shell {
         };
         (element, layer)
     }
-
-    /// The sidebar's elements, for [`SidebarView`] to draw.
-    fn sidebar_element(&self, this: &WeakEntity<Self>, cx: &App) -> AnyElement {
-        let focus = self.focus_model(cx);
-        let selected = self.selected();
-        let peek = self.peek.read(cx);
-        let hooks = peek::Hooks {
-            peek: self.peek.downgrade(),
-            shown: peek.shown().map(|(session, preview)| peek::Shown {
-                session,
-                preview: preview.clone(),
-                branch: peek::branch(&focus, session),
-            }),
-        };
-        let actions = Actions::global(cx).read(cx);
-        let can_act = self.hub.read(cx).state().can_act();
-        let props = sidebar::Props {
-            loaded: self.loaded,
-            selected,
-            worktree: self.shown_worktree(),
-            can_act,
-            mark: &|id| self.mark(id),
-            menu_ctx: &|id| MenuCtx {
-                can_act,
-                pending: actions.focus().is_pending(id),
-                sending: actions.draft(id).is_some_and(|d| d.sending()),
-            },
-            peek: &hooks,
-            top: sidebar::TopRow {
-                fullscreen: self.fullscreen,
-                channel: cfg!(debug_assertions).then_some(self.paths.channel.as_str()),
-                drag: &self.drag,
-            },
-        };
-        let toast = Shell::undo_toast(this, cx);
-        let this = this.clone();
-        sidebar::render(&focus, &props, toast, move |event, _, cx| {
-            let _ = this.update(cx, |this, cx| this.sidebar_event(event, cx));
-        })
-        .into_any_element()
-    }
 }
 
 impl Render for SidebarView {
@@ -311,10 +403,89 @@ impl Render for SidebarView {
         let Some(shell) = self.shell.upgrade() else {
             return div().into_any_element();
         };
-        let scope = cx.entity_id();
-        let cx: &App = cx;
-        let sidebar = shell.read(cx).sidebar_element(&self.shell, cx);
-        spin_scope(scope, sidebar).into_any_element()
+        let shell = shell.read(cx);
+        let inputs = shell.sidebar_inputs(cx);
+        let key = (inputs.rev, inputs.folds.clone(), inputs.worktree.clone());
+        if self.listed.as_ref().is_none_or(|l| l.key != key) {
+            self.relist(key, shell, cx);
+        }
+        let Some(listed) = &self.listed else {
+            return div().into_any_element();
+        };
+        // What the rows show changed, which can change their heights.
+        if self.measured.as_ref() != Some(&inputs) {
+            self.list.remeasure_items(0..listed.keys.len());
+            self.measured = Some(inputs.clone());
+        }
+        let focus = listed.listing.borrow_dependent();
+        let peek = shell.peek.read(cx);
+        let hooks = peek::Hooks {
+            peek: shell.peek.downgrade(),
+            shown: peek.shown().map(|(session, preview)| peek::Shown {
+                session,
+                preview: preview.clone(),
+                branch: peek::branch(focus, session),
+            }),
+        };
+        let this = self.shell.clone();
+        let on_event: sidebar::OnEvent = Rc::new(move |event, _, cx| {
+            let _ = this.update(cx, |this, cx| this.sidebar_event(event, cx));
+        });
+        let rows = Rows {
+            listing: listed.listing.clone(),
+            items: listed.items.clone(),
+            hooks,
+            on_event: on_event.clone(),
+            now_ms: sidebar::now_ms(),
+            inputs: inputs.clone(),
+        };
+        let list = sidebar::list_style(list(self.list.clone(), move |ix, _, _| rows.row(ix)));
+        let top = sidebar::TopRow {
+            fullscreen: inputs.fullscreen,
+            channel: cfg!(debug_assertions).then_some(shell.paths.channel.as_str()),
+            drag: &shell.drag,
+            can_act: inputs.can_act,
+        };
+        let toast = Shell::undo_toast(&self.shell, inputs.actions.undo.as_ref(), cx);
+        let sidebar = sidebar::render(focus, &top, list.into_any_element(), toast, on_event);
+        spin_scope(self.scope, sidebar).into_any_element()
+    }
+}
+
+/// What the list's rows draw from, as of the sidebar's last render.
+struct Rows {
+    listing: Rc<Listing>,
+    items: Rc<Vec<Item>>,
+    hooks: peek::Hooks,
+    on_event: sidebar::OnEvent,
+    now_ms: i64,
+    inputs: SidebarInputs,
+}
+
+impl Rows {
+    fn row(&self, ix: usize) -> AnyElement {
+        #[cfg(test)]
+        tests::ROWS.with(|n| n.set(n.get() + 1));
+        let Some(&item) = self.items.get(ix) else {
+            return div().into_any_element();
+        };
+        let inputs = &self.inputs;
+        let mark = |id: TerminalId| {
+            (inputs.marks.binary_search_by_key(&id, |&(id, _)| id))
+                .map_or(Mark::None, |k| inputs.marks[k].1)
+        };
+        let menu_ctx = |id: SessionId| inputs.actions.menu_ctx(id, inputs.can_act);
+        let props = sidebar::Props {
+            loaded: inputs.loaded,
+            selected: inputs.selected,
+            worktree: inputs.worktree.as_ref(),
+            can_act: inputs.can_act,
+            mark: &mark,
+            menu_ctx: &menu_ctx,
+            peek: &self.hooks,
+        };
+        let focus = self.listing.borrow_dependent();
+        sidebar::item(focus, item, &props, self.on_event.clone(), self.now_ms)
     }
 }
 
@@ -332,6 +503,10 @@ pub(super) mod tests {
     thread_local! {
         /// How many times a sidebar rendered on this thread.
         pub static RENDERS: Cell<usize> = const { Cell::new(0) };
+        /// How many times a sidebar found what it lists on this thread.
+        pub static LISTINGS: Cell<usize> = const { Cell::new(0) };
+        /// How many of its list's rows a sidebar built on this thread.
+        pub static ROWS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub fn renders() -> usize {
@@ -347,8 +522,10 @@ pub(super) mod tests {
         });
         let channel = Channel::parse("test").unwrap();
         let paths = ChannelPaths::new(channel, Path::new("/nonexistent"), 0);
-        let (shell, cx) = cx.add_window_view(|window, cx| Shell::new(paths, window, cx));
+        let (root, cx) =
+            cx.add_window_view(|window, cx| super::super::Root::new(paths, window, cx));
         cx.run_until_parked();
+        let shell = cx.update(|_, cx| root.read(cx).shell().clone());
         (shell, cx)
     }
 
@@ -382,5 +559,271 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         assert!(renders() > drawn, "the sidebar didn't draw a changed fold");
+    }
+
+    /// One project of `worktrees` worktrees with two agents each, the
+    /// first `working` of them working.
+    fn rows(worktrees: u16, working: u16) -> Vec<chasm_protocol::Row> {
+        use chasm_protocol::{ProjectRow, Row, SessionStatus, SessionSummary, WorktreeRow};
+        let project = chasm_protocol::ProjectId("p".into());
+        let mut rows = vec![Row::Project(ProjectRow {
+            id: project.clone(),
+            name: "acme".into(),
+            root: "/w/0".into(),
+            common_git_dir: "/w/0/.git".into(),
+        })];
+        let mut n = 0;
+        for w in 0..worktrees {
+            let path = format!("/w/{w}");
+            rows.push(Row::Worktree(WorktreeRow {
+                project: project.clone(),
+                path: path.clone(),
+                branch: Some(format!("branch-{w:03}")),
+                head: None,
+                main: w == 0,
+                locked: false,
+                prunable: false,
+                diff: None,
+            }));
+            for _ in 0..2 {
+                let status = if n < working {
+                    SessionStatus::Working {}
+                } else {
+                    SessionStatus::Idle {}
+                };
+                rows.push(Row::Session(SessionSummary {
+                    id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap(),
+                    cwd: path.clone(),
+                    project: Some(project.clone()),
+                    title: Some(format!("agent {n}")),
+                    status,
+                    attention: None,
+                    effective_attention: None,
+                    disposition: None,
+                    unseen: false,
+                    draft_preview: None,
+                    queued: 0,
+                    open_request: None,
+                    stop: None,
+                    created_ms: i64::from(n),
+                    last_activity_ms: 1000 + i64::from(n),
+                }));
+                n += 1;
+            }
+        }
+        rows
+    }
+
+    /// Mounts a shell listing `rows`, and returns how many rows its
+    /// sidebar lists.
+    fn mount_listing(
+        cx: &mut TestAppContext,
+        rows: Vec<chasm_protocol::Row>,
+    ) -> (Entity<Shell>, &mut VisualTestContext, usize) {
+        let (shell, cx) = mount(cx);
+        shell.update(cx, |shell, cx| {
+            let model = SidebarModel::build(rows.iter(), |cwd| std::path::PathBuf::from(cwd));
+            shell.model = Rc::new(model);
+            shell.loaded = true;
+            shell.sidebar_rev += 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let listed = cx.update(|_, cx| {
+            let sidebar = shell.read(cx).sidebar.as_ref().unwrap().0.clone();
+            sidebar.read(cx).listed.as_ref().unwrap().keys.len()
+        });
+        (shell, cx, listed)
+    }
+
+    fn rows_built() -> usize {
+        ROWS.with(Cell::get)
+    }
+
+    fn listings() -> usize {
+        LISTINGS.with(Cell::get)
+    }
+
+    #[gpui::test]
+    fn the_sidebar_builds_only_the_rows_in_view(cx: &mut TestAppContext) {
+        let before = rows_built();
+        let (_, cx, listed) = mount_listing(cx, rows(150, 0));
+        let built = rows_built() - before;
+        assert!(listed > 150, "the sidebar lists {listed} rows");
+        assert!(built > 0, "the sidebar built no rows");
+        assert!(
+            built < listed / 3,
+            "the sidebar built {built} of its {listed} rows"
+        );
+
+        // Each scroll builds the rows in view, from what it already
+        // lists.
+        let (rows, listed_before) = (rows_built(), listings());
+        for _ in 0..5 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(100.), px(300.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-200.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+        let built = (rows_built() - rows) / 5;
+        assert!(built > 0, "scrolling built no rows");
+        assert!(
+            built < listed / 4,
+            "a scroll built {built} of its {listed} rows"
+        );
+        assert_eq!(listings(), listed_before, "scrolling listed the rows again");
+    }
+
+    fn scroll(cx: &mut VisualTestContext, dy: f32) {
+        cx.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(100.), px(300.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    /// The key of the row at the sidebar's top, and how far into it.
+    fn top(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (ItemKey, gpui::Pixels) {
+        cx.update(|_, cx| {
+            let sidebar = shell.read(cx).sidebar.as_ref().unwrap().0.clone();
+            let sidebar = sidebar.read(cx);
+            let top = sidebar.list.logical_scroll_top();
+            let keys = &sidebar.listed.as_ref().unwrap().keys;
+            (keys[top.item_ix].clone(), top.offset_in_item)
+        })
+    }
+
+    #[gpui::test]
+    fn one_long_scroll_reaches_rows_not_yet_laid_out(cx: &mut TestAppContext) {
+        let (shell, cx, _) = mount_listing(cx, rows(150, 0));
+        scroll(cx, -5000.);
+        let ix = cx.update(|_, cx| {
+            let sidebar = shell.read(cx).sidebar.as_ref().unwrap().0.clone();
+            sidebar.read(cx).list.logical_scroll_top().item_ix
+        });
+        assert!(ix > 30, "a long scroll stopped at row {ix}");
+    }
+
+    #[gpui::test]
+    fn rows_listed_above_and_below_keep_the_top_row_in_place(cx: &mut TestAppContext) {
+        let mut listed = rows(150, 0);
+        let (shell, cx, _) = mount_listing(cx, listed.clone());
+        scroll(cx, -2000.);
+        scroll(cx, -10.);
+        let before = top(&shell, cx);
+        assert!(
+            matches!(before.0, ItemKey::Card(_)),
+            "scrolled to {:?}",
+            before.0
+        );
+
+        // A worktree listed first and one listed last, each with an agent.
+        let chasm_protocol::Row::Worktree(worktree) = listed[1].clone() else {
+            panic!("the second row is no worktree");
+        };
+        let chasm_protocol::Row::Session(agent) = listed[2].clone() else {
+            panic!("the third row is no agent");
+        };
+        for (n, path, branch) in [(900, "/w/a", "a-first"), (901, "/w/z", "zz-last")] {
+            listed.push(chasm_protocol::Row::Worktree(chasm_protocol::WorktreeRow {
+                path: path.into(),
+                branch: Some(branch.into()),
+                main: false,
+                ..worktree.clone()
+            }));
+            listed.push(chasm_protocol::Row::Session(chasm_protocol::SessionSummary {
+                id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap(),
+                cwd: path.into(),
+                ..agent.clone()
+            }));
+        }
+        shell.update(cx, |shell, cx| {
+            let model = SidebarModel::build(listed.iter(), |cwd| std::path::PathBuf::from(cwd));
+            shell.model = Rc::new(model);
+            shell.sidebar_rev += 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(top(&shell, cx), before, "the top row moved");
+    }
+
+    #[gpui::test]
+    fn spinner_ticks_draw_neither_the_sidebar_nor_the_pane(cx: &mut TestAppContext) {
+        let (_, cx, _) = mount_listing(cx, rows(4, 3));
+        let painted = crate::icons::tests::layer_paints();
+        assert!(painted > 0, "the layer drew no spinner");
+        let spinners = cx.update(|_, cx| crate::icons::visible_spinners(cx));
+        assert_eq!(spinners, 3, "the sidebar shows {spinners} spinners");
+        let (sidebar, rows, panes) = (renders(), rows_built(), super::super::tests::panes());
+
+        for _ in 0..5 {
+            cx.executor().advance_clock(Duration::from_millis(34));
+            cx.run_until_parked();
+        }
+        assert!(
+            crate::icons::tests::layer_paints() >= painted + 5,
+            "the spinners stopped turning"
+        );
+        assert_eq!(renders(), sidebar, "a tick rendered the sidebar");
+        assert_eq!(rows_built(), rows, "a tick built the sidebar's rows");
+        assert_eq!(
+            super::super::tests::panes(),
+            panes,
+            "a tick rendered the pane"
+        );
+    }
+
+    #[gpui::test]
+    fn a_frame_draws_the_pane_again_for_what_changed_unnotified(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        let panes = super::super::tests::panes();
+
+        // A frame for the sidebar alone replays the pane.
+        let sidebar = cx.update(|_, cx| shell.read(cx).sidebar.as_ref().unwrap().0.clone());
+        sidebar.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(
+            super::super::tests::panes(),
+            panes,
+            "the pane drew for the sidebar"
+        );
+
+        // The pane's notice changed without the shell being notified.
+        shell.update(cx, |shell, _| shell.notice = Some("a notice".into()));
+        sidebar.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(
+            super::super::tests::panes() > panes,
+            "the pane kept showing a stale notice"
+        );
+    }
+
+    #[gpui::test]
+    fn a_change_the_window_doesnt_show_draws_no_frame(cx: &mut TestAppContext) {
+        let (_, cx) = mount(cx);
+        let frames = super::super::tests::frames();
+        assert!(frames > 0, "the window never drew");
+
+        // A draft saved in the background changes nothing on screen.
+        let session = "00000000000000000000000001".parse().unwrap();
+        cx.update(|_, cx| {
+            Actions::global(cx).update(cx, |a, cx| {
+                let empty = chasm_protocol::Draft {
+                    rev: chasm_protocol::DraftRev(1),
+                    text: String::new(),
+                };
+                a.live_draft(session, &empty, cx);
+                a.edited(session, "typed", cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            super::super::tests::frames(),
+            frames,
+            "a draft the window doesn't show drew a frame"
+        );
     }
 }

@@ -14,6 +14,7 @@ mod split;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use chasm_client::terminal::Status;
 use chasm_client::{ConnState, Incompatible, View};
@@ -28,22 +29,21 @@ use chasm_protocol::{
 use chasm_shim_protocol::{InputEvent, Key as TermKey, KeyKind, Mods, Rgb};
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    Pixels, Point, Render, SharedString, StyleRefinement, Subscription, Task, WeakEntity, Window,
-    actions, div, prelude::*, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EntityId, FocusHandle,
+    Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, SharedString, StyleRefinement, Subscription, Task,
+    WeakEntity, Window, actions, div, prelude::*, px,
 };
 
 use crate::actions::Actions;
 use crate::actions::draft::describe;
-use crate::actions::focus::{FocusOp, Undo};
-use crate::chat::ChatView;
-use crate::icons::{Icon, Spinners, icon};
+use crate::actions::focus::{FocusOp, Undo, UndoOffer};
+use crate::chat::{self, ChatView};
+use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
-use crate::sidebar::focus::FocusModel;
 use crate::sidebar::folds::Folds;
-use crate::sidebar::menu::{self, MenuCtx, MenuTarget};
+use crate::sidebar::menu::{self, MenuTarget};
 use crate::sidebar::model::{AgentRow, ShellRow};
 use crate::sidebar::peek::{self, HoverPeek};
 use crate::sidebar::traversal;
@@ -159,7 +159,9 @@ pub struct Shell {
     drag: titlebar::Drag,
     index: Lease,
     workspace: Lease,
-    model: SidebarModel,
+    /// Shared with what the sidebar lists, which keeps the model it was
+    /// found from.
+    model: Rc<SidebarModel>,
     /// The `Index` view arrived at least once.
     loaded: bool,
     /// The `Workspace` view arrived at least once.
@@ -242,6 +244,8 @@ pub struct Shell {
     /// first render, which has the shell's entity.
     sidebar: Option<(Entity<SidebarView>, Entity<Spinners>)>,
     peekable: Peekable,
+    /// What the pane was last rendered for.
+    pane_drawn: Option<PaneStamp>,
     /// Whether the window was fullscreen when last drawn.
     fullscreen: bool,
     /// Counts the `Index` and `Workspace` views taken in.
@@ -272,8 +276,13 @@ impl Shell {
             cx.notify()
         })
         .detach();
+        // The sidebar draws the frame again for the peek; the pane
+        // doesn't show it.
         let peek = cx.new(|cx| HoverPeek::new(hub.clone(), cx));
-        cx.observe(&peek, |_, _, cx| cx.notify()).detach();
+        // The pane's spinners are kept while the shell is.
+        let scope = cx.entity_id();
+        cx.on_release(move |_: &mut Self, cx| forget_spin_scope(scope, cx))
+            .detach();
         // Typing changes a draft, which only its chat shows.
         cx.observe(&Actions::global(cx), |this, actions, cx| {
             let shown = ActionsShown::of(actions.read(cx));
@@ -329,7 +338,7 @@ impl Shell {
             drag: titlebar::Drag::default(),
             index,
             workspace,
-            model: SidebarModel::default(),
+            model: Rc::default(),
             loaded: false,
             workspace_loaded: false,
             worktree: None,
@@ -375,6 +384,7 @@ impl Shell {
             refocus: None,
             sidebar: None,
             peekable: Peekable::default(),
+            pane_drawn: None,
             fullscreen: false,
             sidebar_rev: 0,
             actions_shown: ActionsShown::of(Actions::global(cx).read(cx)),
@@ -413,7 +423,7 @@ impl Shell {
         });
         // Only the cwds still in the index stay cached.
         self.canonical = resolved;
-        self.model = model;
+        self.model = Rc::new(model);
         self.loaded = true;
         if current {
             // Only chasmd's current word removes a shell: a stale view may
@@ -994,16 +1004,12 @@ impl Shell {
     fn menu_items(
         &self,
         menu: &OpenMenu,
-        focus: &FocusModel,
         cx: &Context<Self>,
     ) -> Option<Vec<chasm_ui::menu::MenuItem<menu::Pick>>> {
-        let actions = Actions::global(cx).read(cx);
         let can_act = self.hub.read(cx).state().can_act();
-        let ctx = |id: SessionId| MenuCtx {
-            can_act,
-            pending: actions.focus().is_pending(id),
-            sending: actions.draft(id).is_some_and(|d| d.sending()),
-        };
+        let ctx = |id: SessionId| self.actions_shown.sidebar.menu_ctx(id, can_act);
+        // Only the lists need the sidebar's lines, which take finding.
+        let focus = || self.focus_model(cx);
         match &menu.target {
             MenuTarget::Session(id) => {
                 let row = self.model.agent(*id).filter(|r| !r.settled())?;
@@ -1012,6 +1018,7 @@ impl Shell {
             MenuTarget::NeedsYou(project) => {
                 // The list belongs to the folded project's pill, and goes
                 // when the pill does.
+                let focus = focus();
                 let project = focus
                     .projects
                     .iter()
@@ -1019,10 +1026,10 @@ impl Shell {
                 let waiting = project.waiting();
                 (!waiting.is_empty()).then(|| menu::needs_menu(&project.group.name, &waiting))
             }
-            MenuTarget::Settled if focus.settled.is_empty() => None,
             MenuTarget::Settled => {
+                let focus = focus();
                 let now = chrono::Local::now().timestamp_millis();
-                Some(menu::settled_menu(&focus.settled, ctx, now))
+                (!focus.settled.is_empty()).then(|| menu::settled_menu(&focus.settled, ctx, now))
             }
         }
     }
@@ -1060,9 +1067,13 @@ impl Shell {
     }
 
     /// The toast undoing the last snooze or settle, while it can.
-    fn undo_toast(this: &WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
+    fn undo_toast(
+        this: &WeakEntity<Self>,
+        offer: Option<&UndoOffer>,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let offer = offer?.clone();
         let actions = Actions::global(cx);
-        let offer = actions.read(cx).focus().undo_offer()?.clone();
         let (undo, dismiss) = (actions.clone(), actions);
         let (session, offered) = (offer.session, offer.undo);
         let this = this.clone();
@@ -1809,9 +1820,8 @@ impl Shell {
     }
 
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let actions = Actions::global(cx).read(cx);
-        let held = actions.close_held().map(str::to_owned);
-        let notice = (self.notice.clone()).or_else(|| actions.focus().notice().map(str::to_owned));
+        let held = self.actions_shown.close_held.clone();
+        let notice = (self.notice.clone()).or_else(|| self.actions_shown.notice.clone());
         if held.is_none()
             && let Some(notice) = notice
         {
@@ -2124,8 +2134,78 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
         .child(label)
 }
 
-impl Render for Shell {
+/// The window's root view: the [`Shell`]'s frame, which holds its own
+/// pane as a cached view. GPUI renders the root on every frame, so a frame
+/// drawn for something outside the pane, as a spinner's tick or the
+/// sidebar's scroll, renders this and the frame but not the pane.
+pub struct Root {
+    shell: Entity<Shell>,
+}
+
+impl Root {
+    pub fn new(paths: ChannelPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let shell = cx.new(|cx| Shell::new(paths, window, cx));
+        Self { shell }
+    }
+
+    pub fn shell(&self) -> &Entity<Shell> {
+        &self.shell
+    }
+}
+
+impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.shell.update(cx, |shell, cx| shell.frame(window, cx))
+    }
+}
+
+/// What the pane shows that can change without the shell being notified
+/// for the frame drawing it: changes made while drawing, as reconciling
+/// the shell or moving focus, take effect for the next frame only. The
+/// pane draws from its cache only while this is as it was last rendered.
+#[derive(PartialEq)]
+struct PaneStamp {
+    slots: Vec<(PaneId, Option<(EntityId, chat::Mode)>)>,
+    loose_chat: Option<(EntityId, chat::Mode)>,
+    focused: Option<FocusHandle>,
+    terminals: Vec<(TerminalId, RunSeq)>,
+    marks: Vec<(TerminalId, Mark)>,
+    preview: bool,
+    popup: Option<Option<(TerminalId, RunSeq)>>,
+    notice: Option<String>,
+    fullscreen: bool,
+}
+
+impl Shell {
+    fn pane_stamp(&self, window: &Window, cx: &App) -> PaneStamp {
+        let chat = |chat: &Entity<ChatView>| (chat.entity_id(), chat.read(cx).mode());
+        let mut slots: Vec<_> = (self.slots.iter())
+            .map(|(&pane, slot)| (pane, slot.chat.as_ref().map(chat)))
+            .collect();
+        slots.sort_unstable_by_key(|&(pane, _)| pane);
+        let mut terminals: Vec<_> = (self.terminals.iter())
+            .map(|(&id, mounted)| (id, mounted.run))
+            .collect();
+        terminals.sort_unstable();
+        PaneStamp {
+            slots,
+            loose_chat: self.loose_chat.as_ref().map(chat),
+            focused: window.focused(cx),
+            terminals,
+            marks: self.marks(),
+            preview: self.preview.is_some(),
+            popup: self.popup.as_ref().map(|p| p.shown),
+            notice: self.notice.clone(),
+            fullscreen: self.fullscreen,
+        }
+    }
+
+    /// The window's frame: the sidebar, the pane, the spinners' layer and
+    /// what covers them, after bringing the shell up to date with the
+    /// window.
+    fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        #[cfg(test)]
+        tests::FRAMES.with(|n| n.set(n.get() + 1));
         // A popup that ended gives input back to the chat in this frame.
         self.reconcile_popup(window, cx);
         self.settle_preview(cx.has_active_drag());
@@ -2141,7 +2221,6 @@ impl Render for Shell {
             window.focus(&handle, cx);
         }
         self.focus_selection(window, cx);
-        let pane = self.pane(window, cx);
         let selected = self.selected();
         let state = self.hub.read(cx).state();
         let connection = state.connected().then(|| state.connection());
@@ -2160,10 +2239,7 @@ impl Render for Shell {
         self.peek.update(cx, |peek, _| {
             peek.reconcile(now, |id| peekable.contains(&Some(id)))
         });
-        let items = self.menu.as_ref().and_then(|m| {
-            let focus = self.focus_model(cx);
-            self.menu_items(m, &focus, cx)
-        });
+        let items = self.menu.as_ref().and_then(|m| self.menu_items(m, cx));
         // A menu whose target went, or whose choices changed under it,
         // closes rather than act on what it no longer shows.
         let still = match (&mut self.menu, &items) {
@@ -2182,6 +2258,14 @@ impl Render for Shell {
             .zip(items.filter(|_| still))
             .map(|(open, items)| self.menu_overlay(open, items, cx));
         let (sidebar, spinners) = self.sidebar_child(window, cx);
+        let stamp = self.pane_stamp(window, cx);
+        // A pane not yet rendered has no cache to replay.
+        let pane = if self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp) {
+            let mut style = div().flex_1().min_w_0().h_full();
+            cx.entity().cached(style.style().clone()).into_any_element()
+        } else {
+            cx.entity().into_any_element()
+        };
         self.drag
             .follow(div())
             .key_context("Shell")
@@ -2273,5 +2357,38 @@ impl Render for Shell {
                     .key_context(prefix::KEY_CONTEXT)
                     .on_key_down(cx.listener(Self::prefix_key)),
             )
+    }
+}
+
+impl Render for Shell {
+    /// The pane, which [`Root`] holds as a cached view: it renders when
+    /// the shell or a view in the pane was notified.
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        tests::PANES.with(|n| n.set(n.get() + 1));
+        self.pane_drawn = Some(self.pane_stamp(window, cx));
+        // Fills the frame [`Root`] gives it, which isn't a flex row:
+        // `flex_1` alone would leave it as narrow as what it shows.
+        spin_scope(cx.entity_id(), self.pane(window, cx).size_full())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many times a shell drew its frame on this thread.
+        pub static FRAMES: Cell<usize> = const { Cell::new(0) };
+        /// How many times a shell rendered its pane on this thread.
+        pub static PANES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn frames() -> usize {
+        FRAMES.with(Cell::get)
+    }
+
+    pub fn panes() -> usize {
+        PANES.with(Cell::get)
     }
 }

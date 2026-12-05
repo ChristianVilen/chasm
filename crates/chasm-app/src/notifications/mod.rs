@@ -25,7 +25,7 @@ use gpui::{
 };
 use policy::Policy;
 
-use crate::shell::{Quit, Shell};
+use crate::shell::{Quit, Root};
 use crate::sync::{AttentionEdges, Lease, SyncHub};
 use crate::workspace::Selection;
 
@@ -49,7 +49,7 @@ pub struct Notifier {
     badge: Option<usize>,
     /// The `Index` snapshot bursts were gathered against.
     index_snapshot: u64,
-    shell: Option<WindowHandle<Shell>>,
+    shell: Option<WindowHandle<Root>>,
     /// A clicked banner's session, until the views can show it.
     click: Option<SessionId>,
 }
@@ -127,7 +127,7 @@ impl Notifier {
 
     /// Gives the notifier the main window: what it shows suppresses
     /// banners, and clicks open their agent there.
-    pub fn attach(window: WindowHandle<Shell>, cx: &mut App) {
+    pub fn attach(window: WindowHandle<Root>, cx: &mut App) {
         let notifier = Self::global(cx);
         notifier.update(cx, |this, _| this.shell = Some(window));
         // Permission may have changed in System Settings meanwhile.
@@ -214,9 +214,9 @@ impl Notifier {
     fn post_due(&mut self, cx: &mut Context<Self>) {
         let visible: Vec<SessionId> = self
             .shell
-            .and_then(|shell| shell.read(cx).ok())
-            .map(|shell| {
-                (shell.visible_leaves().into_iter())
+            .and_then(|root| root.read(cx).ok())
+            .map(|root| {
+                (root.shell().read(cx).visible_leaves().into_iter())
                     .filter_map(Selection::agent)
                     .collect()
             })
@@ -295,8 +295,9 @@ impl Notifier {
                 return;
             };
             shell
-                .update(cx, |shell, window, cx| {
-                    shell.open_from_banner(session, window, cx)
+                .update(cx, |root, window, cx| {
+                    (root.shell().clone())
+                        .update(cx, |shell, cx| shell.open_from_banner(session, window, cx))
                 })
                 .ok();
         });
@@ -416,7 +417,11 @@ impl Notifier {
 
     fn say(&self, text: &'static str, cx: &mut App) {
         if let Some(shell) = self.shell {
-            shell.update(cx, |shell, _, cx| shell.say(text, cx)).ok();
+            shell
+                .update(cx, |root, _, cx| {
+                    (root.shell().clone()).update(cx, |shell, cx| shell.say(text, cx))
+                })
+                .ok();
         }
     }
 }

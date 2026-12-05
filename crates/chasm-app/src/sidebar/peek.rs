@@ -12,8 +12,8 @@ use chasm_model::SessionId;
 use chasm_protocol::{AttentionReason, FetchBody, FetchError, FetchId, FetchReq, PeekPreview};
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, MouseMoveEvent, Pixels, Point, SharedString,
-    Stateful, Subscription, Task, WeakEntity, Window, anchored, deferred, div, point, prelude::*,
-    px, relative,
+    Stateful, Subscription, Task, WeakEntity, anchored, deferred, div, point, prelude::*, px,
+    relative,
 };
 
 use super::focus::{AgentLine, FocusModel, LineKind};
@@ -389,14 +389,6 @@ pub fn branch(focus: &FocusModel, session: SessionId) -> Option<String> {
         })
         .filter(|c| !c.group.detached)
         .map(|c| c.group.label.clone())
-}
-
-/// Dismisses the hover's card as the sidebar's list scrolls.
-pub fn on_scroll(hooks: &Hooks) -> impl Fn(&gpui::ScrollEvent, &mut Window, &mut App) + 'static {
-    let peek = hooks.peek.clone();
-    move |_, _, cx| {
-        let _ = peek.update(cx, |peek, cx| peek.dismiss(false, cx));
-    }
 }
 
 /// Wires an agent's line to the hover, and shows its card beside it.

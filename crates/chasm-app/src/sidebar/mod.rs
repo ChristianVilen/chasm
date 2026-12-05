@@ -77,7 +77,6 @@ pub struct Props<'a> {
     /// What besides its row decides what a session's buttons offer.
     pub menu_ctx: &'a dyn Fn(SessionId) -> menu::MenuCtx,
     pub peek: &'a peek::Hooks,
-    pub top: TopRow<'a>,
 }
 
 /// The window's top left, which the sidebar's first row holds.
@@ -87,9 +86,12 @@ pub struct TopRow<'a> {
     /// Said faintly in the row, in debug builds.
     pub channel: Option<&'a str>,
     pub drag: &'a titlebar::Drag,
+    /// Agents can be started.
+    pub can_act: bool,
 }
 
-type OnEvent = std::rc::Rc<dyn Fn(SidebarEvent, &mut Window, &mut App)>;
+/// What a click in the sidebar does: [`SidebarEvent`]s go to it.
+pub type OnEvent = std::rc::Rc<dyn Fn(SidebarEvent, &mut Window, &mut App)>;
 
 struct Ctx<'a> {
     props: &'a Props<'a>,
@@ -109,67 +111,127 @@ pub fn status_tag(status: &SessionStatus) -> (&'static str, Rgba) {
     }
 }
 
-/// The sidebar: a heading per project over a card per worktree.
-pub fn render(
-    focus: &FocusModel,
-    props: &Props,
-    undo: Option<AnyElement>,
-    on_event: impl Fn(SidebarEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let cx = Ctx {
-        props,
-        on_event: std::rc::Rc::new(on_event),
-        now_ms: now_ms(),
+/// A row of the sidebar's scrolling list, which draws only the rows in
+/// view: a heading, or a part of what is under one, by its place in the
+/// [`FocusModel`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Item {
+    Heading(usize),
+    /// A part of project `project`'s body, along its rail.
+    Body {
+        project: usize,
+        part: Part,
+        edge: Edge,
+    },
+    OtherHeading,
+    /// The lines outside every project.
+    Other,
+    SnoozedHeading,
+    /// The `n`th snoozed session, while they show.
+    Snoozed {
+        n: usize,
+        edge: Edge,
+    },
+    /// What the list says while it has nothing to list.
+    Empty,
+}
+
+/// What of a project's body an [`Item::Body`] holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    Card(usize),
+    Quiet,
+    Elsewhere,
+}
+
+/// Where a part sits in its body, which spaces the first and last apart
+/// from what is around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    pub first: bool,
+    pub last: bool,
+}
+
+/// What a list row stands for, which stays while what is around it
+/// changes: the list keeps the rows it has measured by it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ItemKey {
+    Heading(ProjectId),
+    Card(WorktreeRef),
+    Quiet(ProjectId),
+    Elsewhere(ProjectId),
+    OtherHeading,
+    Other,
+    SnoozedHeading,
+    Snoozed(SessionId),
+    Empty,
+}
+
+/// The list's rows, in order, and what each stands for.
+pub fn items(focus: &FocusModel) -> Vec<(ItemKey, Item)> {
+    let mut items = Vec::new();
+    let edges = |n: usize| {
+        (0..n).map(move |k| Edge {
+            first: k == 0,
+            last: k + 1 == n,
+        })
     };
-    let mut list = div()
-        .id("sidebar-list")
-        .on_scroll(peek::on_scroll(props.peek))
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .px(px(8.))
-        .pt(px(2.))
-        .pb(px(12.));
-    for project in &focus.projects {
-        list = list.child(project_heading(project, &cx));
+    for (p, project) in focus.projects.iter().enumerate() {
+        let id = &project.group.id;
+        items.push((ItemKey::Heading(id.clone()), Item::Heading(p)));
         if project.folded {
             continue;
         }
-        list = list.child(
-            project_body()
-                .children(project.cards.iter().map(|c| card(c, &cx)))
-                .children(quiet_toggle(project, &cx))
-                .when(!project.elsewhere.is_empty(), |b| {
-                    b.child(loose_card("elsewhere", &project.elsewhere, &cx))
-                }),
-        );
+        let mut parts: Vec<(ItemKey, Part)> = (project.cards.iter().enumerate())
+            .map(|(k, c)| (ItemKey::Card(c.worktree.clone()), Part::Card(k)))
+            .collect();
+        if project.quiet_open || project.quiet_hidden > 0 {
+            parts.push((ItemKey::Quiet(id.clone()), Part::Quiet));
+        }
+        if !project.elsewhere.is_empty() {
+            parts.push((ItemKey::Elsewhere(id.clone()), Part::Elsewhere));
+        }
+        let n = parts.len();
+        for ((key, part), edge) in parts.into_iter().zip(edges(n)) {
+            items.push((
+                key,
+                Item::Body {
+                    project: p,
+                    part,
+                    edge,
+                },
+            ));
+        }
     }
     if !focus.other.is_empty() {
-        list = list
-            .child(heading("Other"))
-            .child(project_body().child(loose_card("outside projects", &focus.other, &cx)));
+        items.push((ItemKey::OtherHeading, Item::OtherHeading));
+        items.push((ItemKey::Other, Item::Other));
     }
     if !focus.snoozed.is_empty() {
-        list = list.child(snoozed(focus, &cx));
+        items.push((ItemKey::SnoozedHeading, Item::SnoozedHeading));
+        if focus.snoozed_open {
+            let n = focus.snoozed.len();
+            for ((k, row), edge) in focus.snoozed.iter().enumerate().zip(edges(n)) {
+                items.push((ItemKey::Snoozed(row.id), Item::Snoozed { n: k, edge }));
+            }
+        }
     }
-    if focus.projects.is_empty() && focus.other.is_empty() && focus.snoozed.is_empty() {
-        let text = if props.loaded {
-            "No projects yet. Add one with `chasm ctl project add <path>`."
-        } else {
-            "Loading…"
-        };
-        list = list.child(
-            div()
-                .px(px(14.))
-                .py(px(26.))
-                .text_center()
-                .text_size(style::size::S13)
-                .text_color(style::faint())
-                .child(text),
-        );
+    if items.is_empty() {
+        items.push((ItemKey::Empty, Item::Empty));
     }
+    items
+}
+
+/// The sidebar around its scrolling `list` of [`item`]s: the top row
+/// over it, the undo toast and settled sessions under it.
+pub fn render(
+    focus: &FocusModel,
+    top: &TopRow,
+    list: AnyElement,
+    undo: Option<AnyElement>,
+    on_event: OnEvent,
+) -> Stateful<Div> {
+    let settled = (!focus.settled.is_empty()).then(|| settled_footer(&focus.settled, &on_event));
     div()
         .id("sidebar")
         .w(px(WIDTH))
@@ -180,15 +242,89 @@ pub fn render(
         .bg(style::panel())
         .border_r_1()
         .border_color(style::border())
-        .child(top_row(&props.top, &cx))
+        .child(top_row(top, &on_event))
         .child(list)
         .children(undo)
-        .children((!focus.settled.is_empty()).then(|| settled_footer(&focus.settled, &cx)))
+        .children(settled)
+}
+
+/// How the list holding [`item`]s is spaced in the sidebar.
+pub fn list_style<E: Styled>(list: E) -> E {
+    list.flex_1().min_h_0().px(px(8.)).pt(px(2.)).pb(px(12.))
+}
+
+/// Row `item` of the list.
+pub fn item(
+    focus: &FocusModel,
+    item: Item,
+    props: &Props,
+    on_event: OnEvent,
+    now_ms: i64,
+) -> AnyElement {
+    let cx = Ctx {
+        props,
+        on_event,
+        now_ms,
+    };
+    let cx = &cx;
+    // A column, so the margins of what it holds count in its height, as
+    // wide as the list: a row is laid out on its own, not in the list.
+    let row = div().w_full().flex().flex_col();
+    match item {
+        Item::Heading(p) => row.child(project_heading(&focus.projects[p], cx)),
+        Item::Body {
+            project: p,
+            part,
+            edge,
+        } => {
+            let project = &focus.projects[p];
+            let part = match part {
+                Part::Card(k) => card(&project.cards[k], cx).into_any_element(),
+                Part::Quiet => match quiet_toggle(project, cx) {
+                    Some(toggle) => toggle.into_any_element(),
+                    None => div().into_any_element(),
+                },
+                Part::Elsewhere => {
+                    loose_card("elsewhere", &project.elsewhere, cx).into_any_element()
+                }
+            };
+            row.child(body_part(edge).child(part))
+        }
+        Item::OtherHeading => row.child(heading("Other")),
+        Item::Other => row.child(
+            body_part(Edge {
+                first: true,
+                last: true,
+            })
+            .child(loose_card("outside projects", &focus.other, cx)),
+        ),
+        Item::SnoozedHeading => row.child(snoozed_heading(focus, cx)),
+        Item::Snoozed { n, edge } => {
+            row.child(body_part(edge).child(snoozed_row(focus, focus.snoozed[n], cx)))
+        }
+        Item::Empty => {
+            let text = if props.loaded {
+                "No projects yet. Add one with `chasm ctl project add <path>`."
+            } else {
+                "Loading…"
+            };
+            row.child(
+                div()
+                    .px(px(14.))
+                    .py(px(26.))
+                    .text_center()
+                    .text_size(style::size::S13)
+                    .text_color(style::faint())
+                    .child(text),
+            )
+        }
+    }
+    .into_any_element()
 }
 
 /// The row at the window's top: the traffic lights, room for the profile
 /// switcher, and the `+`. Its empty space moves the window.
-fn top_row(top: &TopRow, cx: &Ctx) -> Div {
+fn top_row(top: &TopRow, on_event: &OnEvent) -> Div {
     let inset = if top.fullscreen {
         titlebar::PLAIN_INSET
     } else {
@@ -219,13 +355,12 @@ fn top_row(top: &TopRow, cx: &Ctx) -> Div {
                         .child(SharedString::from(channel.to_owned()))
                 })),
         )
-        .child(new_agent_button(cx))
+        .child(new_agent_button(top.can_act, on_event))
 }
 
 /// The top row's `+`, a new agent in a tab of the worktree in view.
-fn new_agent_button(cx: &Ctx) -> Stateful<Div> {
-    let can_act = cx.props.can_act;
-    let on_new = cx.on_event.clone();
+fn new_agent_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
+    let on_new = on_event.clone();
     div()
         .id("new-agent")
         .group("new-agent")
@@ -252,14 +387,14 @@ fn new_agent_button(cx: &Ctx) -> Stateful<Div> {
 
 /// The line under the list that opens the settled sessions, to restore
 /// one; it tells of their stops chasmd hasn't seen through.
-fn settled_footer(rows: &[&AgentRow], cx: &Ctx) -> Stateful<Div> {
+fn settled_footer(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
     let stop = rows
         .iter()
         .filter_map(|r| r.stop.as_ref())
         .map(menu::stop_tag)
         // A failed stop before one that is going on.
         .max_by_key(|(label, _)| *label == "stop failed");
-    let on_open = cx.on_event.clone();
+    let on_open = on_event.clone();
     div()
         .id("settled")
         .group("settled")
@@ -331,7 +466,7 @@ fn on_right_click(row: Stateful<Div>, id: SessionId, cx: &Ctx) -> Stateful<Div> 
     )
 }
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -633,13 +768,12 @@ fn fold_line(id: SharedString, chevron: Icon) -> Stateful<Div> {
         )
 }
 
-/// The channel's snoozed sessions, under the list: a click opens one,
-/// its buttons wake it or open its menu.
-fn snoozed(focus: &FocusModel, cx: &Ctx) -> Div {
-    let rows = &focus.snoozed;
+/// The line over the channel's snoozed sessions, which shows or hides
+/// them.
+fn snoozed_heading(focus: &FocusModel, cx: &Ctx) -> Stateful<Div> {
     let open = focus.snoozed_open;
     let on_toggle = cx.on_event.clone();
-    let header = fold_line(
+    fold_line(
         "snoozed".into(),
         if open {
             Icon::ChevronDown
@@ -654,118 +788,114 @@ fn snoozed(focus: &FocusModel, cx: &Ctx) -> Div {
         div()
             .text_size(style::size::S11)
             .font_family(style::mono())
-            .child(SharedString::from(rows.len().to_string())),
-    );
+            .child(SharedString::from(focus.snoozed.len().to_string())),
+    )
+}
+
+/// A snoozed session, under the list: a click opens it, its buttons wake
+/// it or open its menu.
+fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
     // The clock the short wake times read, so the two agree.
     let now = chrono::TimeZone::timestamp_millis_opt(&chrono::Local, cx.now_ms)
         .single()
         .unwrap_or_else(chrono::Local::now);
-    let rows = if open { rows.as_slice() } else { &[] };
-    let lines = rows.iter().map(|row| {
-        let selected = cx.props.selected == Some(Selection::Agent(row.id));
-        let id = row.id;
-        let on_select = cx.on_event.clone();
-        let on_wake = cx.on_event.clone();
-        let (until, tip) = match &row.disposition {
-            Some(Disposition::Snoozed { until, .. }) => (
-                match until {
-                    SnoozeUntil::Deadline { at_ms } => wakes_in(*at_ms, cx.now_ms),
-                    SnoozeUntil::UntilNeeded {} => "until needed".to_owned(),
-                },
-                menu::snoozed_until(until, &now),
-            ),
-            _ => ("until needed".to_owned(), "Snoozed".to_owned()),
-        };
-        let tip = SharedString::from(tip);
-        let group_name = SharedString::from(format!("zz-{id}"));
-        let actions = cx.props.can_act.then(|| {
-            let wake = row_button(SharedString::from(format!("wake-{id}")), Icon::Undo, "Wake")
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    on_wake(SidebarEvent::Act(id, FocusOp::Wake), window, cx)
-                });
-            row_actions(&group_name, selected, px(-4.))
-                .child(wake)
-                .child(menu_button(id, cx))
-        });
-        // The hover strip covers the row's end; what it covers hides.
-        let covered = |d: Div| {
-            d.when(cx.props.can_act, |d| {
-                d.group_hover(group_name.clone(), |s| s.invisible())
-            })
-        };
-        let stop = row.stop.as_ref().map(|s| {
-            let (label, color) = menu::stop_tag(s);
-            covered(time_label(label.to_owned(), color))
-        });
-        let branch = row
-            .worktree
-            .as_ref()
-            .and_then(|w| worktree_label(focus, w))
-            .unwrap_or_else(|| tilde(&row.cwd));
-        let l2 = div()
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .h(px(16.))
-            .pl(px(40.))
-            .min_w_0()
-            .text_color(style::muted())
-            .child(
-                div()
-                    .flex_initial()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(style::size::S11)
-                    .font_family(style::mono())
-                    .child(SharedString::from(branch)),
-            )
-            .child(div().flex_1())
-            .child(claude_mark(selected));
-        let frame = div()
-            .id(SharedString::from(format!("snoozed-{id}")))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(1.))
-            .pl(px(6.))
-            .pr(px(8.))
-            .pt(px(4.))
-            .pb(px(5.))
-            .rounded(style::radius::R6)
-            .cursor_pointer()
-            .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
-            // On the row, as its buttons cover the time on hover.
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into());
-        on_right_click(frame, id, cx)
-            .group(group_name.clone())
+    let selected = cx.props.selected == Some(Selection::Agent(row.id));
+    let id = row.id;
+    let on_select = cx.on_event.clone();
+    let on_wake = cx.on_event.clone();
+    let (until, tip) = match &row.disposition {
+        Some(Disposition::Snoozed { until, .. }) => (
+            match until {
+                SnoozeUntil::Deadline { at_ms } => wakes_in(*at_ms, cx.now_ms),
+                SnoozeUntil::UntilNeeded {} => "until needed".to_owned(),
+            },
+            menu::snoozed_until(until, &now),
+        ),
+        _ => ("until needed".to_owned(), "Snoozed".to_owned()),
+    };
+    let tip = SharedString::from(tip);
+    let group_name = SharedString::from(format!("zz-{id}"));
+    let actions = cx.props.can_act.then(|| {
+        let wake = row_button(SharedString::from(format!("wake-{id}")), Icon::Undo, "Wake")
             .on_click(move |_: &ClickEvent, window, cx| {
-                on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
-            })
-            .child(
-                l1().h(px(18.))
-                    .child(shortcut(None, selected))
-                    .child(tic(
-                        icon(Icon::Alarm, style::icon::I13).text_color(style::accent())
-                    ))
-                    .child(title(row.title.clone()).text_color(style::text()))
-                    .children(stop)
-                    .child(covered(
-                        time_label(until, style::faint()).text_size(style::size::S11),
-                    ))
-                    .children(actions),
-            )
-            .child(l2)
+                cx.stop_propagation();
+                on_wake(SidebarEvent::Act(id, FocusOp::Wake), window, cx)
+            });
+        row_actions(&group_name, selected, px(-4.))
+            .child(wake)
+            .child(menu_button(id, cx))
     });
-    div()
+    // The hover strip covers the row's end; what it covers hides.
+    let covered = |d: Div| {
+        d.when(cx.props.can_act, |d| {
+            d.group_hover(group_name.clone(), |s| s.invisible())
+        })
+    };
+    let stop = row.stop.as_ref().map(|s| {
+        let (label, color) = menu::stop_tag(s);
+        covered(time_label(label.to_owned(), color))
+    });
+    let branch = row
+        .worktree
+        .as_ref()
+        .and_then(|w| worktree_label(focus, w))
+        .unwrap_or_else(|| tilde(&row.cwd));
+    let l2 = div()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .h(px(16.))
+        .pl(px(40.))
+        .min_w_0()
+        .text_color(style::muted())
+        .child(
+            div()
+                .flex_initial()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(style::size::S11)
+                .font_family(style::mono())
+                .child(SharedString::from(branch)),
+        )
+        .child(div().flex_1())
+        .child(claude_mark(selected));
+    let frame = div()
+        .id(SharedString::from(format!("snoozed-{id}")))
         .flex_none()
         .flex()
         .flex_col()
-        .child(header)
-        .when(open, |d| d.child(project_body().children(lines)))
+        .gap(px(1.))
+        .pl(px(6.))
+        .pr(px(8.))
+        .pt(px(4.))
+        .pb(px(5.))
+        .rounded(style::radius::R6)
+        .cursor_pointer()
+        .when(selected, |d| d.bg(style::sel()))
+        .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+        // On the row, as its buttons cover the time on hover.
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into());
+    on_right_click(frame, id, cx)
+        .group(group_name.clone())
+        .on_click(move |_: &ClickEvent, window, cx| {
+            on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
+        })
+        .child(
+            l1().h(px(18.))
+                .child(shortcut(None, selected))
+                .child(tic(
+                    icon(Icon::Alarm, style::icon::I13).text_color(style::accent())
+                ))
+                .child(title(row.title.clone()).text_color(style::text()))
+                .children(stop)
+                .child(covered(
+                    time_label(until, style::faint()).text_size(style::size::S11),
+                ))
+                .children(actions),
+        )
+        .child(l2)
 }
 
 /// The branch of `worktree`, listed or not.
@@ -795,14 +925,17 @@ pub fn wakes_in(at_ms: i64, now_ms: i64) -> String {
     }
 }
 
-fn project_body() -> Div {
+/// A part of a body under a heading, along its rail: the body is spaced
+/// from the heading over it and from what follows, and its parts from one
+/// another, with the rail running through.
+fn body_part(edge: Edge) -> Div {
     div()
         .flex_none()
         .flex()
         .flex_col()
-        .gap(px(4.))
-        .mt(px(4.))
-        .mb(px(10.))
+        .when(edge.first, |d| d.mt(px(4.)))
+        .when(edge.last, |d| d.mb(px(10.)))
+        .when(!edge.last, |d| d.pb(px(4.)))
         .ml(px(12.))
         .pl(px(7.))
         .border_l_1()

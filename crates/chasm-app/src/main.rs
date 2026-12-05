@@ -100,7 +100,7 @@ fn run_shell() -> Result<()> {
                 .open_window(options, |window, cx| {
                     // Drafts are saved before the window goes.
                     window.on_window_should_close(cx, actions::Actions::window_should_close);
-                    cx.new(|cx| shell::Shell::new(paths.clone(), window, cx))
+                    cx.new(|cx| shell::Root::new(paths.clone(), window, cx))
                 })
                 .expect("open window");
             notifications::Notifier::attach(window, cx);
