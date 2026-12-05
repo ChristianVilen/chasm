@@ -364,7 +364,7 @@ fn probe(paths: &ChannelPaths) -> Result<Probe> {
     match ctl::request(paths, &ctl::Request::Status) {
         Ok(Response::Status(status)) => Ok(Probe::Running(status)),
         Ok(other) => bail!("unexpected response {other:?}"),
-        Err(e) if not_running(&e) => Ok(Probe::NotRunning),
+        Err(e) if gone(&e) => Ok(Probe::NotRunning),
         Err(e) if matches!(ctl::Refused::of(&e), Some(Refusal::Protocol { .. })) => {
             Ok(Probe::OtherProtocol(e))
         }
@@ -399,16 +399,31 @@ fn replace_older(paths: &ChannelPaths) -> Result<()> {
     match chasm_client::shutdown_older(paths, &config(paths).hello()) {
         Ok(Upgrade::Welcomed | Upgrade::Asked) => Ok(()),
         Ok(Upgrade::Refused(reason)) => bail!("chasmd refused to stop for this build: {reason:?}"),
-        Err(e) if not_running(&e) => Ok(()),
+        Err(e) if gone(&e) => Ok(()),
         Err(e) => Err(e).context("cannot reach chasmd"),
     }
 }
 
+/// Whether no chasmd listens on the channel's socket.
 fn not_running(e: &io::Error) -> bool {
     matches!(
         e.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
     )
+}
+
+/// Whether no chasmd answers: none listens, or the one there dropped the
+/// connection, as one that is exiting does. Only for requests that change
+/// nothing or that waiting on the lock confirms.
+fn gone(e: &io::Error) -> bool {
+    not_running(e)
+        || matches!(
+            e.kind(),
+            io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::NotConnected
+        )
 }
 
 /// Asks chasmd to stop and waits until it has released the channel's lock,
@@ -418,6 +433,14 @@ fn not_running(e: &io::Error) -> bool {
 /// A chasmd that refuses this build's protocol is asked once to exit for it
 /// with `ShutdownForUpgrade`.
 fn stop(paths: &ChannelPaths) -> Result<()> {
+    let stopped = stop_with(paths, || std::thread::sleep(Duration::from_millis(20)))?;
+    println!("{}", if stopped { "stopped" } else { "not running" });
+    Ok(())
+}
+
+/// [`stop`]'s loop, calling `between_polls` before each poll after the
+/// first. Returns whether a chasmd was there to stop.
+fn stop_with(paths: &ChannelPaths, mut between_polls: impl FnMut()) -> Result<bool> {
     let deadline = Instant::now() + START_TIMEOUT;
     let mut first = true;
     let mut asked = false;
@@ -435,21 +458,20 @@ fn stop(paths: &ChannelPaths) -> Result<()> {
             }
         };
         if current.is_none() && lock_free(paths)? {
-            println!("{}", if first { "not running" } else { "stopped" });
-            return Ok(());
+            return Ok(!first);
         }
         first = false;
         if current.is_some_and(|s| !s.stopping) {
             match ctl::request(paths, &ctl::Request::Shutdown) {
                 Ok(_) => {}
-                Err(e) if not_running(&e) => {}
+                Err(e) if gone(&e) => {}
                 Err(e) => return Err(e).context("cannot reach chasmd"),
             }
         }
         if Instant::now() >= deadline {
             bail!("chasmd did not exit");
         }
-        std::thread::sleep(Duration::from_millis(20));
+        between_polls();
     }
 }
 
@@ -530,5 +552,46 @@ fn blockers(status: Option<&ctl::Status>) -> String {
             format!(":\n  {}", status.blockers.join("\n  "))
         }
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+
+    use chasm_core::channel::Channel;
+    use chasm_daemon::singleton::DaemonLock;
+
+    use super::*;
+
+    #[test]
+    fn stop_waits_for_a_chasmd_that_holds_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let mut paths = ChannelPaths::new(Channel::parse("test").unwrap(), home.path(), 0);
+        paths.runtime_dir = home.path().join("run");
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::create_dir_all(&paths.runtime_dir).unwrap();
+        // A chasmd that is exiting: it drops the connection, unlinks its
+        // socket, and lets go of the lock last.
+        let mut lock = Some(DaemonLock::try_acquire(&paths.data_dir).unwrap().unwrap());
+        let socket = paths.socket_path(daemon::SOCKET).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut exiting = Some(std::thread::spawn(move || drop(listener.accept())));
+        let mut polls = 0;
+        let stopped = stop_with(&paths, || {
+            polls += 1;
+            assert!(lock.is_some(), "stop polled on after the lock was free");
+            if let Some(exiting) = exiting.take() {
+                exiting.join().unwrap();
+                std::fs::remove_file(&socket).unwrap();
+            }
+            // Released only after stop has seen it held twice.
+            if polls == 2 {
+                lock = None;
+            }
+        })
+        .unwrap();
+        assert!(stopped);
+        assert_eq!(polls, 2);
     }
 }

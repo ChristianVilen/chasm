@@ -92,9 +92,9 @@ pub fn shutdown_older(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<Upg
     stream.set_write_timeout(Some(UPGRADE_TIMEOUT))?;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
-    wire::write(&mut writer, hello).map_err(io::Error::other)?;
+    wire::write(&mut writer, hello).map_err(wire::io_error)?;
     let reply = loop {
-        match wire::read::<ServerMsg>(&mut reader).map_err(io::Error::other)? {
+        match wire::read::<ServerMsg>(&mut reader).map_err(wire::io_error)? {
             Some(ServerMsg::Welcome { .. }) => return Ok(Upgrade::Welcomed),
             Some(ServerMsg::Refused { reason }) => break reason,
             Some(_) => {}
@@ -107,7 +107,7 @@ pub fn shutdown_older(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<Upg
     let ask = ClientMsg::ShutdownForUpgrade {
         build_seq: *build_seq,
     };
-    wire::write(&mut writer, &ask).map_err(io::Error::other)?;
+    wire::write(&mut writer, &ask).map_err(wire::io_error)?;
     // chasmd refuses, or closes the connection as it starts to stop.
     match wire::read::<ServerMsg>(&mut reader) {
         Ok(Some(ServerMsg::Refused { reason })) => Ok(Upgrade::Refused(reason)),
@@ -116,7 +116,7 @@ pub fn shutdown_older(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<Upg
         Ok(Some(other)) => Err(io::Error::other(format!(
             "chasmd answered ShutdownForUpgrade with {other:?}"
         ))),
-        Err(e) => Err(io::Error::other(e)),
+        Err(e) => Err(wire::io_error(e)),
     }
 }
 

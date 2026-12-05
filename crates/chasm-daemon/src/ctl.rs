@@ -482,13 +482,20 @@ impl Refused {
 }
 
 /// Sends one request to the channel's chasmd. Fails with `NotFound` or
-/// `ConnectionRefused` if none is running, and with a [`Refused`] error if
-/// chasmd refuses the connection.
+/// `ConnectionRefused` if none is running, with `UnexpectedEof`,
+/// `BrokenPipe`, `ConnectionReset` or `NotConnected` if chasmd drops the
+/// connection, and
+/// with a [`Refused`] error if chasmd refuses the connection.
 pub fn request(paths: &ChannelPaths, request: &Request) -> io::Result<Response> {
     let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
     let stream = UnixStream::connect(path)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
+    // macOS refuses socket options once the peer has closed the connection.
+    let closed = |e: io::Error| match e.kind() {
+        io::ErrorKind::InvalidInput => io::Error::new(io::ErrorKind::ConnectionReset, e),
+        _ => e,
+    };
+    stream.set_read_timeout(Some(TIMEOUT)).map_err(closed)?;
+    stream.set_write_timeout(Some(TIMEOUT)).map_err(closed)?;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let req = FetchId(1);
@@ -506,10 +513,10 @@ pub fn request(paths: &ChannelPaths, request: &Request) -> io::Result<Response> 
             request: RawJson(serde_json::value::to_raw_value(request).map_err(io::Error::other)?),
         },
     ] {
-        wire::write(&mut writer, &msg).map_err(io::Error::other)?;
+        wire::write(&mut writer, &msg).map_err(wire::io_error)?;
     }
     loop {
-        let Some(msg) = wire::read::<ServerMsg>(&mut reader).map_err(io::Error::other)? else {
+        let Some(msg) = wire::read::<ServerMsg>(&mut reader).map_err(wire::io_error)? else {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "chasmd closed the connection",

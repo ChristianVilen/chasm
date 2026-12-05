@@ -173,47 +173,6 @@ fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
     let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
 }
 
-#[test]
-fn stop_waits_for_a_chasmd_that_holds_the_lock() {
-    let channel = format!("test-ctl-stopping-{}", std::process::id());
-    let home = tempfile::tempdir().unwrap();
-    let data_dir = home
-        .path()
-        .join("Library/Application Support/chasm")
-        .join(&channel);
-    std::fs::create_dir_all(&data_dir).unwrap();
-    // A chasmd that has unlinked its socket and not yet let go of the lock.
-    let lock = chasm_daemon::singleton::DaemonLock::try_acquire(&data_dir)
-        .unwrap()
-        .unwrap();
-    let mut stop = Command::new(env!("CARGO_BIN_EXE_chasm"))
-        .args(["ctl", "stop"])
-        .env("CHASM_CHANNEL", &channel)
-        .env("HOME", home.path())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    if stop.try_wait().unwrap().is_some() {
-        let out = stop.wait_with_output().unwrap();
-        panic!(
-            "stop returned early: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    drop(lock);
-    let out = stop.wait_with_output().unwrap();
-    assert!(out.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        "stopped\n",
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
 /// A chasmd of protocol 1, as builds before terminals were: it refuses this
 /// build's `Hello`, then takes only `ShutdownForUpgrade` on the connection.
 /// Returns whether it was asked, after holding its lock a while longer.

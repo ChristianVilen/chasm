@@ -5,7 +5,7 @@
 //! [`Error`], so a payload that isn't a known message is a non-fatal
 //! [`Error::Decode`] and the next frame can still be read.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 
 use chasm_model::ActionId;
 pub use chasm_shim_protocol::framing::{Error, MAX_FRAME_LEN};
@@ -14,6 +14,16 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::{FetchId, SubId};
+
+/// `e` as an I/O error of the same kind, so a caller can tell a peer that
+/// went away from one that sent something wrong.
+pub fn io_error(e: Error) -> io::Error {
+    match e {
+        Error::Io(e) => e,
+        Error::Truncated => io::Error::new(io::ErrorKind::UnexpectedEof, e),
+        e => io::Error::other(e),
+    }
+}
 
 /// Encodes `msg` as a complete frame, header included, so a writer can
 /// measure it before sending it with one `write_all`.
