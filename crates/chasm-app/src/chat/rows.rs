@@ -14,7 +14,7 @@ use std::hash::{Hash, Hasher};
 
 use super::ChatView;
 use super::model::{Gap, Row, RowKey};
-use super::{tasks, ui};
+use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
 use chasm_markup_view::SelectBody;
@@ -188,23 +188,16 @@ impl ChatView {
                             .pl(style::space::S2)
                             .text_color(style::muted())
                             .child("Tasks")
-                            .child(if done == todos.len() {
-                                icon(Icon::CheckCircle, style::icon::I12)
-                                    .text_color(style::faint())
-                                    .into_any_element()
-                            } else {
-                                tasks::ring(
-                                    style::icon::I12,
-                                    done as f32 / todos.len() as f32,
-                                    style::muted(),
-                                )
-                                .into_any_element()
-                            })
                             .child(
                                 div()
-                                    .font_family(style::mono())
                                     .text_size(style::size::S11)
-                                    .text_color(style::faint())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_features(style::tabular())
+                                    .text_color(if done == todos.len() {
+                                        style::run()
+                                    } else {
+                                        style::faint()
+                                    })
                                     .child(format!("{done}/{}", todos.len())),
                             ),
                     )

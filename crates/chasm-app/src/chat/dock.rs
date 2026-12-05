@@ -703,7 +703,7 @@ fn working_line(state: &LiveState) -> Option<AnyElement> {
 }
 
 /// `secs` as `42s`, `3m 05s` or `1h 02m`.
-fn duration(secs: i64) -> String {
+pub(super) fn duration(secs: i64) -> String {
     let secs = secs.max(0);
     match secs {
         0..60 => format!("{secs}s"),

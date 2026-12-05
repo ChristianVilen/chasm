@@ -1,135 +1,97 @@
-//! The task dock above the composer (`.tdock`): the session's latest task
-//! list while its work goes on, led by a progress ring. Opened, it lists
-//! every task, the done ones of a long list folded. It animates what
-//! changed since it last drew, in the chat whose session it is.
+//! The task dock above the composer (`.tdock`), after t3code's task
+//! section: a "Tasks" heading with the count and a chevron, then the
+//! current step, or every step when open. Steps show how long they took,
+//! timed from the transcript's task updates.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
 use std::time::{Duration, Instant};
 
 use chasm_model::{ItemBody, ItemStatus, LiveState, ScopeId, Todo, TodoStatus, TurnState};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Bounds, Context, Div, ElementId, PathBuilder, Pixels,
-    Rgba, ScrollHandle, SharedString, Transformation, Window, canvas, div, point, prelude::*, px,
-    radians, size,
+    Animation, AnimationExt, AnyElement, App, Context, Div, ElementId, FontWeight, Pixels,
+    SharedString, Transformation, div, prelude::*, px, radians,
 };
 
 use super::ChatView;
-use super::ui;
+use super::dock::duration;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::tabs::tip;
 
-/// A list longer than this folds the done tasks before the current one.
-const FOLD_OVER: usize = 8;
 /// An open list scrolls past this height.
-const LIST_MAX: Pixels = px(268.);
+const LIST_MAX: Pixels = px(192.);
 
 /// The dock's state in one chat.
 #[derive(Default)]
 pub(super) struct TaskDock {
     open: bool,
-    /// The folded done tasks show, until the list closes.
-    all: bool,
-    /// The list as last drawn.
-    seen: Option<Seen>,
-    /// What changed when it was last drawn differently, for its motion.
-    change: Change,
     /// When the chevron last turned.
     turned: Option<Instant>,
-    scroll: ScrollHandle,
-    /// The current task scrolls into view once the list has drawn.
-    focus: bool,
 }
 
-struct Seen {
-    done: usize,
-    current: Option<String>,
-    finished: Vec<String>,
-}
-
-#[derive(Default)]
-struct Change {
-    /// Names the animations of this change, so the next restarts them.
-    epoch: u64,
-    at: Option<Instant>,
-    /// The ring's done count before.
-    ring_from: Option<usize>,
-    /// The current task changed.
-    title: bool,
-    /// Tasks done since.
-    fresh: Vec<String>,
-}
-
-impl Change {
-    /// Its `motion` is still under way.
-    fn moving(&self, motion: Duration) -> bool {
-        self.at.is_some_and(|at| at.elapsed() < motion)
-    }
-
-    /// Names the animation `name` of item `k` in this change.
-    fn id(&self, name: &str, k: usize) -> ElementId {
-        ElementId::NamedInteger(format!("{name}-{}", self.epoch).into(), k as u64)
-    }
-}
-
-/// What the session is doing, which tints the ring and the current task.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Activity {
-    Running,
-    Waiting,
-    Idle,
-}
-
-impl Activity {
-    fn color(self) -> Rgba {
-        match self {
-            Activity::Running => style::run(),
-            Activity::Waiting => style::wait(),
-            Activity::Idle => style::muted(),
-        }
-    }
-}
-
-/// The latest whole task list, while the turn runs or a task is left.
+/// The latest whole task list, while the turn runs or a step is left.
 struct TaskList {
     todos: Vec<Todo>,
     done: usize,
-    current: Option<usize>,
-    activity: Activity,
+    spans: HashMap<String, Span>,
 }
 
-impl TaskList {
-    /// The done tasks folded into one line: on a long list, those before
-    /// the last one before the current task.
-    fn folded(&self, all: bool) -> usize {
-        let at = self.current.unwrap_or(self.done);
-        if all || self.todos.len() <= FOLD_OVER || at < 3 {
-            0
-        } else {
-            at - 1
+/// When a step started and, once done, ended, in Unix milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    start: i64,
+    end: Option<i64>,
+}
+
+/// Times each step by the task updates, `(at_ms, todos)` in order: from
+/// the first that shows it running to the first after that shows it
+/// done. A step never seen running has no time; one running again
+/// restarts, and one put back to pending loses its time.
+fn spans<'a>(updates: impl IntoIterator<Item = (i64, &'a [Todo])>) -> HashMap<String, Span> {
+    let mut spans: HashMap<String, Span> = HashMap::new();
+    for (at, todos) in updates {
+        for t in todos {
+            match t.status {
+                TodoStatus::InProgress => {
+                    if spans.get(&t.content).is_none_or(|s| s.end.is_some()) {
+                        let span = Span {
+                            start: at,
+                            end: None,
+                        };
+                        spans.insert(t.content.clone(), span);
+                    }
+                }
+                TodoStatus::Completed => {
+                    if let Some(span) = spans.get_mut(&t.content)
+                        && span.end.is_none()
+                    {
+                        span.end = Some(at);
+                    }
+                }
+                TodoStatus::Pending => {
+                    spans.remove(&t.content);
+                }
+            }
         }
     }
-
-    /// The current task's row in the open list.
-    fn current_row(&self, all: bool) -> Option<usize> {
-        let folded = self.folded(all);
-        self.current.map(|k| k - folded + usize::from(folded > 0))
-    }
+    spans
 }
 
 impl ChatView {
     fn task_list(&self, state: &LiveState, cx: &App) -> Option<TaskList> {
         let hub = self.hub.read(cx);
         let view = self.view(hub, &ScopeId::Main {})?;
-        let todos = view
+        let updates: Vec<(i64, &[Todo])> = view
             .rows
             .values()
-            .rev()
             .filter(|r| r.item.status == ItemStatus::Complete)
-            .find_map(|r| match &r.item.body {
-                ItemBody::TodoList { todos } => Some(todos),
+            .filter_map(|r| match &r.item.body {
+                ItemBody::TodoList { todos } => Some((r.item.at_ms, todos.as_slice())),
                 _ => None,
-            })?;
+            })
+            .collect();
+        let todos = updates.last()?.1;
         let running = matches!(state.turn, TurnState::Running { .. });
         let done = todos
             .iter()
@@ -139,87 +101,15 @@ impl ChatView {
             return None;
         }
         Some(TaskList {
-            current: todos
-                .iter()
-                .position(|t| t.status == TodoStatus::InProgress),
-            todos: todos.clone(),
+            todos: todos.to_vec(),
             done,
-            activity: match () {
-                _ if !state.open_requests.is_empty() => Activity::Waiting,
-                _ if running => Activity::Running,
-                _ => Activity::Idle,
-            },
+            spans: spans(updates),
         })
     }
 
-    /// Notes what changed in the list since it was last drawn, and once
-    /// the list has drawn, scrolls a new current task into view.
-    pub(super) fn track_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let list = self
-            .live_ref(cx)
-            .and_then(|live| self.task_list(&live.state, cx));
-        let dock = &mut self.tasks;
-        let Some(list) = list else {
-            dock.seen = None;
-            return;
-        };
-        let current = list.current.map(|k| list.todos[k].content.clone());
-        let finished: Vec<String> = list
-            .todos
-            .iter()
-            .filter(|t| t.status == TodoStatus::Completed)
-            .map(|t| t.content.clone())
-            .collect();
-        if let Some(seen) = &dock.seen {
-            let title = seen.current != current;
-            let ring_from = (seen.done < list.done).then_some(seen.done);
-            let fresh: Vec<String> = finished
-                .iter()
-                .filter(|t| !seen.finished.contains(t))
-                .cloned()
-                .collect();
-            if title || ring_from.is_some() || !fresh.is_empty() {
-                dock.change = Change {
-                    epoch: dock.change.epoch + 1,
-                    at: (!cx.reduce_motion()).then(Instant::now),
-                    ring_from,
-                    title,
-                    fresh,
-                };
-            }
-            dock.focus |= title;
-        }
-        dock.seen = Some(Seen {
-            done: list.done,
-            current,
-            finished,
-        });
-        if dock.open
-            && std::mem::take(&mut dock.focus)
-            && let Some(row) = list.current_row(dock.all)
-        {
-            cx.on_next_frame(window, move |this, _, cx| this.scroll_tasks_to(row, cx));
-        }
-    }
-
-    /// Scrolls the open list so `row` sits a third of the way down.
-    fn scroll_tasks_to(&mut self, row: usize, cx: &mut Context<Self>) {
-        let scroll = &self.tasks.scroll;
-        let Some(item) = scroll.bounds_for_item(row) else {
-            return;
-        };
-        let view = scroll.bounds();
-        let offset = scroll.offset();
-        let top = item.top() - view.top() - offset.y;
-        let y = (top - view.size.height / 3.)
-            .min(scroll.max_offset().y)
-            .max(px(0.));
-        scroll.set_offset(point(offset.x, -y));
-        cx.notify();
-    }
-
-    /// The dock: one line, and open, the list under it. An `inert` dock,
-    /// in another chat's preview, stays shut, still and takes no click.
+    /// The dock: the heading over the current step, or open, every step.
+    /// An `inert` dock, in another chat's preview, stays shut and takes
+    /// no click.
     pub(super) fn task_strip(
         &self,
         state: &LiveState,
@@ -227,64 +117,10 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let list = self.task_list(state, cx)?;
-        let dock = &self.tasks;
-        let change = if inert {
-            &Change::default()
-        } else {
-            &dock.change
-        };
         let n = list.todos.len();
-        let open = dock.open && !inert;
-        let glyph = if list.done == n {
-            icon(Icon::CheckCircle, style::icon::I14)
-                .text_color(style::run())
-                .into_any_element()
-        } else {
-            let color = list.activity.color();
-            match change.ring_from {
-                Some(from) if change.moving(style::motion::RING) => {
-                    let (from, to) = (from as f32 / n as f32, list.done as f32 / n as f32);
-                    ring_slot(14.)
-                        .with_animation(
-                            change.id("task-ring", 0),
-                            Animation::new(style::motion::RING).with_easing(gpui::ease_in_out),
-                            move |el, t| el.child(ring(14., from + (to - from) * t, color)),
-                        )
-                        .into_any_element()
-                }
-                _ => ring_slot(14.)
-                    .child(ring(14., list.done as f32 / n as f32, color))
-                    .into_any_element(),
-            }
-        };
-        let text = if open {
-            head_text("Tasks", style::text()).into_any_element()
-        } else {
-            let (line, color) = match list.current {
-                Some(k) => (list.todos[k].content.clone(), style::text()),
-                None if list.done == n => ("All tasks done".to_owned(), style::text()),
-                None => (
-                    list.todos
-                        .iter()
-                        .find(|t| t.status == TodoStatus::Pending)
-                        .map(|t| t.content.clone())
-                        .unwrap_or_default(),
-                    style::muted(),
-                ),
-            };
-            let text = head_text(line, color);
-            if change.title && change.moving(style::motion::TASK_TITLE) {
-                text.with_animation(
-                    change.id("task-title", 0),
-                    Animation::new(style::motion::TASK_TITLE).with_easing(ease_out),
-                    |el, t| el.relative().top(px(4. * (1. - t))).opacity(t),
-                )
-                .into_any_element()
-            } else {
-                text.into_any_element()
-            }
-        };
-        let turned = dock.turned.filter(|_| !inert);
+        let done = list.done;
+        let open = self.tasks.open && !inert;
+        let turned = self.tasks.turned.filter(|_| !inert);
         let chevron = div().flex_none().flex().with_animation(
             ElementId::NamedInteger("task-chevron".into(), u64::from(open)),
             Animation::new(style::motion::CHEVRON).with_easing(ease_out),
@@ -296,56 +132,89 @@ impl ChatView {
                 };
                 let angle = if open { t } else { 1. - t } * FRAC_PI_2;
                 el.child(
-                    icon(Icon::ChevronRight, style::icon::I11)
+                    icon(Icon::ChevronRight, style::icon::I12)
                         .text_color(style::faint())
-                        .group_hover("task-head", |s| s.text_color(style::muted()))
+                        .when(!inert, |i| {
+                            i.group_hover("task-head", |s| s.text_color(style::muted()))
+                        })
                         .with_transformation(Transformation::rotate(radians(angle))),
                 )
             },
         );
+        let count = div()
+            .text_size(style::size::S11)
+            .font_weight(FontWeight::MEDIUM)
+            .font_features(style::tabular())
+            .text_color(if done == n {
+                style::run()
+            } else {
+                style::muted()
+            })
+            .child(format!("{done}/{n}"));
         let header = div()
             .id("tasks")
             .group("task-head")
             .flex()
             .items_center()
             .gap(style::space::S8)
-            .h(px(30.))
-            .pl(style::space::S10)
-            .pr(style::space::S8)
-            .text_color(style::muted())
+            .min_h(px(30.))
+            .pl(style::space::S12)
+            .pr(style::space::S6)
             .when(!inert, |d| {
+                let verb = if open { "Collapse" } else { "Expand" };
+                let label = SharedString::from(format!("{verb} tasks, {done} of {n} completed"));
                 d.cursor_pointer()
-                    .tooltip(move |_, cx| {
-                        tip(
-                            if open {
-                                "Hide the task list"
-                            } else {
-                                "Show the task list"
-                            },
-                            cx,
-                        )
-                    })
+                    .tooltip(move |_, cx| tip(label.clone(), cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let dock = &mut this.tasks;
                         dock.open = !dock.open;
-                        dock.all &= dock.open;
-                        dock.focus = dock.open;
                         dock.turned = (!cx.reduce_motion()).then(Instant::now);
                         cx.notify();
                     }))
             })
-            .child(glyph)
-            .child(text)
             .child(
                 div()
-                    .flex_none()
-                    .font_family(style::mono())
+                    .flex_1()
                     .text_size(style::size::S11)
-                    .text_color(style::faint())
-                    .child(format!("{}/{n}", list.done)),
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::muted())
+                    .child("Tasks"),
             )
-            .child(chevron);
-        let rows = open.then(|| self.task_rows(&list, cx));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S4)
+                    .px(px(5.))
+                    .py(style::space::S2)
+                    .rounded(style::radius::R5)
+                    .when(!inert, |d| {
+                        d.group_hover("task-head", |s| s.bg(style::hover()))
+                    })
+                    .child(count)
+                    .child(chevron),
+            );
+        let rows: Vec<AnyElement> = if open {
+            list.todos
+                .iter()
+                .enumerate()
+                .map(|(k, t)| step(k, t, &list.spans))
+                .collect()
+        } else {
+            // The running step, else the next one.
+            let current = (list.todos.iter().enumerate())
+                .find(|(_, t)| t.status == TodoStatus::InProgress)
+                .or_else(|| {
+                    (list.todos.iter().enumerate()).find(|(_, t)| t.status == TodoStatus::Pending)
+                });
+            vec![match current {
+                Some((k, t)) => step(k, t, &list.spans),
+                None => row()
+                    .text_color(style::alpha(style::muted(), 0.6))
+                    .child("All done")
+                    .into_any_element(),
+            }]
+        };
         Some(
             div()
                 .flex()
@@ -355,201 +224,158 @@ impl ChatView {
                 .rounded(style::radius::R8)
                 .bg(style::panel())
                 .overflow_hidden()
-                .text_size(style::size::S12_5)
                 .child(header)
-                .children(rows)
+                .child(
+                    div()
+                        .id("task-list")
+                        .max_h(LIST_MAX)
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .pb(style::space::S6)
+                        .text_size(style::size::S12)
+                        .children(rows),
+                )
                 .into_any_element(),
         )
     }
-
-    /// The open list: a row per task, after a line for the folded ones.
-    fn task_rows(&self, list: &TaskList, cx: &Context<Self>) -> impl IntoElement {
-        let change = &self.tasks.change;
-        let folded = list.folded(self.tasks.all);
-        let fold = (folded > 0).then(|| {
-            task_row(
-                "task-fold".into(),
-                icon(Icon::Check, style::icon::I12)
-                    .text_color(style::faint())
-                    .into_any_element(),
-                format!("{folded} done"),
-                style::faint(),
-            )
-            .cursor_pointer()
-            .hover(|s| s.text_color(style::text2()))
-            .tooltip(|_, cx| tip("Show the done tasks", cx))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.tasks.all = true;
-                cx.notify();
-            }))
-        });
-        let rows = list.todos.iter().enumerate().skip(folded).map(|(k, t)| {
-            let id = ElementId::NamedInteger("task".into(), k as u64);
-            let title = t.content.clone();
-            match t.status {
-                TodoStatus::Completed => {
-                    let fresh = change.fresh.contains(&t.content);
-                    let check = icon(Icon::Check, style::icon::I12).text_color(style::muted());
-                    let glyph = if fresh && change.moving(style::motion::TASK_CHECK) {
-                        div()
-                            .flex()
-                            .with_animation(
-                                change.id("task-check", k),
-                                Animation::new(style::motion::TASK_CHECK).with_easing(ease_out),
-                                move |el, t| {
-                                    let s = 0.4 + 0.6 * t;
-                                    el.opacity(t).child(
-                                        icon(Icon::Check, style::icon::I12)
-                                            .text_color(style::muted())
-                                            .with_transformation(Transformation::scale(size(s, s))),
-                                    )
-                                },
-                            )
-                            .into_any_element()
-                    } else {
-                        check.into_any_element()
-                    };
-                    let row = task_row(id, glyph, t.content.clone(), style::faint())
-                        .tooltip(move |_, cx| tip(title.clone(), cx));
-                    if fresh && change.moving(style::motion::TASK_FADE) {
-                        row.with_animation(
-                            change.id("task-fade", k),
-                            Animation::new(style::motion::TASK_FADE).with_easing(ease_out),
-                            |el, t| el.text_color(style::mix(style::faint(), t, style::text2())),
-                        )
-                        .into_any_element()
-                    } else {
-                        row.into_any_element()
-                    }
-                }
-                TodoStatus::InProgress => {
-                    let glyph = match list.activity {
-                        Activity::Running => ui::spinner(10., style::run()),
-                        activity => icon(Icon::Dot, style::icon::I12)
-                            .text_color(activity.color())
-                            .into_any_element(),
-                    };
-                    task_row(id, glyph, t.content.clone(), style::strong())
-                        .bg(style::panel2())
-                        .into_any_element()
-                }
-                TodoStatus::Pending => task_row(
-                    id,
-                    icon(Icon::Circle, style::icon::I12)
-                        .text_color(style::faint())
-                        .into_any_element(),
-                    t.content.clone(),
-                    style::text2(),
-                )
-                .tooltip(move |_, cx| tip(title.clone(), cx))
-                .into_any_element(),
-            }
-        });
-        div()
-            .id("task-list")
-            .track_scroll(&self.tasks.scroll)
-            .max_h(LIST_MAX)
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_color(style::border())
-            .pt(px(3.))
-            .pb(style::space::S4)
-            .children(fold.map(IntoElement::into_any_element))
-            .children(rows)
-    }
 }
 
-/// A row of the open list (`.ti`): the glyph in a 14px slot, so its text
-/// lines up with the header's, then the text, cut short unless current.
-fn task_row(id: ElementId, glyph: AnyElement, text: String, color: Rgba) -> gpui::Stateful<Div> {
-    let wraps = color == style::strong();
-    div()
-        .id(id)
-        .flex()
-        .items_start()
-        .gap(style::space::S8)
-        .px(style::space::S10)
-        .py(style::space::S4)
-        .line_height(px(16.))
-        .text_color(color)
+/// A step's row (`.ti`): its glyph, its title, wrapped, and its time.
+fn step(k: usize, todo: &Todo, spans: &HashMap<String, Span>) -> AnyElement {
+    let span = spans.get(&todo.content);
+    let (glyph, glyph_color, color) = match todo.status {
+        TodoStatus::Completed => (Icon::Check, style::run(), style::alpha(style::muted(), 0.6)),
+        TodoStatus::InProgress => (
+            Icon::StepRunning,
+            style::accent(),
+            style::alpha(style::text(), 0.9),
+        ),
+        TodoStatus::Pending => (
+            Icon::StepPending,
+            style::alpha(style::muted(), 0.4),
+            style::muted(),
+        ),
+    };
+    let time = || {
+        div()
+            .flex_none()
+            .text_size(style::size::S10_5)
+            .font_features(style::tabular())
+    };
+    let time = match (todo.status, span) {
+        (
+            TodoStatus::Completed,
+            Some(&Span {
+                start,
+                end: Some(end),
+            }),
+        ) => Some(
+            time()
+                .child(duration((end - start) / 1000))
+                .text_color(style::alpha(style::muted(), 0.5))
+                .into_any_element(),
+        ),
+        // Counts up once a second, waiting on approval too.
+        (TodoStatus::InProgress, Some(&Span { start, .. })) => Some(
+            time()
+                .text_color(style::muted())
+                .with_animation(
+                    ElementId::NamedInteger("task-since".into(), k as u64),
+                    Animation::new(Duration::from_secs(1))
+                        .repeat()
+                        .with_max_fps(1.),
+                    move |el, _| el.child(duration((now_ms() - start) / 1000)),
+                )
+                .into_any_element(),
+        ),
+        _ => None,
+    };
+    row()
         .child(
             div()
                 .flex_none()
-                .w(px(14.))
                 .h(px(16.))
                 .flex()
                 .items_center()
-                .justify_center()
-                .child(glyph),
+                .child(icon(glyph, style::icon::I14).text_color(glyph_color)),
         )
         .child(
             div()
+                .flex_1()
                 .min_w_0()
-                .when(!wraps, |d| {
-                    d.overflow_hidden().text_ellipsis().whitespace_nowrap()
-                })
-                .child(SharedString::from(text)),
+                .text_color(color)
+                .child(SharedString::from(todo.content.clone())),
         )
+        .children(time)
+        .into_any_element()
 }
 
-/// The header's text, cut short to one line.
-fn head_text(text: impl Into<SharedString>, color: Rgba) -> Div {
+fn row() -> Div {
     div()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
-        .text_color(color)
-        .group_hover("task-head", |s| s.text_color(style::strong()))
-        .child(text.into())
+        .flex()
+        .items_start()
+        .gap(style::space::S8)
+        .px(style::space::S12)
+        .py(style::space::S4)
+        .line_height(px(16.))
 }
 
-fn ring_slot(size: f32) -> Div {
-    div().flex_none().size(px(size))
-}
-
-/// A progress ring (`.tring`), `size` px square: a track all round and,
-/// clockwise from twelve o'clock, an arc of `share` of it in `color`.
-pub(super) fn ring(size: f32, share: f32, color: Rgba) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| paint_ring(bounds, share, color, window),
-    )
-    .flex_none()
-    .size(px(size))
-}
-
-fn paint_ring(bounds: Bounds<Pixels>, share: f32, color: Rgba, window: &mut Window) {
-    // Drawn on the prototype's 14px grid.
-    let unit = bounds.size.width / 14.;
-    let center = bounds.center();
-    let r = unit * 5.5;
-    let at = |angle: f32| point(center.x + r * angle.sin(), center.y - r * angle.cos());
-    let arc = |share: f32| {
-        let mut path = PathBuilder::stroke(unit * 1.6);
-        path.move_to(at(0.));
-        // An arc can't end where it starts: a whole turn is two halves.
-        let angle = TAU * share.clamp(0., 1.);
-        if angle > PI {
-            path.arc_to(point(r, r), px(0.), false, true, at(PI));
-        }
-        path.arc_to(point(r, r), px(0.), false, true, at(angle));
-        path.build().ok()
-    };
-    if let Some(track) = arc(1.) {
-        window.paint_path(track, style::edge());
-    }
-    if share > 0.
-        && let Some(done) = arc(share)
-    {
-        window.paint_path(done, color);
-    }
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// CSS's `ease-out`, near enough.
 fn ease_out(t: f32) -> f32 {
     1. - (1. - t) * (1. - t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn todo(content: &str, status: TodoStatus) -> Todo {
+        Todo {
+            content: content.into(),
+            status,
+            active_form: None,
+        }
+    }
+
+    #[test]
+    fn times_steps_from_running_to_done() {
+        use TodoStatus::*;
+        let updates = [
+            (1_000, vec![todo("a", InProgress), todo("b", Pending)]),
+            (4_000, vec![todo("a", InProgress), todo("b", Pending)]),
+            (9_000, vec![todo("a", Completed), todo("b", InProgress)]),
+            (12_000, vec![todo("a", Completed), todo("b", Completed)]),
+        ];
+        let s = spans(updates.iter().map(|(at, t)| (*at, t.as_slice())));
+        let span = |start, end| Some(Span { start, end });
+        assert_eq!(s.get("a").copied(), span(1_000, Some(9_000)));
+        assert_eq!(s.get("b").copied(), span(9_000, Some(12_000)));
+    }
+
+    #[test]
+    fn untimed_without_a_running_update() {
+        use TodoStatus::*;
+        let updates = [
+            (1_000, vec![todo("a", Pending), todo("b", InProgress)]),
+            (2_000, vec![todo("a", Completed), todo("b", Pending)]),
+            (3_000, vec![todo("a", Completed), todo("b", InProgress)]),
+        ];
+        let s = spans(updates.iter().map(|(at, t)| (*at, t.as_slice())));
+        assert_eq!(s.get("a"), None);
+        // Put back, then running again: timed from the second start.
+        assert_eq!(
+            s.get("b").copied(),
+            Some(Span {
+                start: 3_000,
+                end: None
+            })
+        );
+    }
 }

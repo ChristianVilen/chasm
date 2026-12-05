@@ -251,6 +251,11 @@ pub mod font {
             .unwrap_or_else(|| editor::platform::MONO.into())
     }
 
+    /// Figures of one width, for counts and times that change in place.
+    pub fn tabular() -> gpui::FontFeatures {
+        gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -394,12 +399,4 @@ pub mod motion {
     pub const SHIMMER: Duration = Duration::from_millis(1600);
     /// A disclosure chevron turning (`transform .15s`).
     pub const CHEVRON: Duration = Duration::from_millis(150);
-    /// A progress ring's arc growing (`stroke-dasharray .45s ease`).
-    pub const RING: Duration = Duration::from_millis(450);
-    /// A new current task's title rising into place (`tcur .25s ease-out`).
-    pub const TASK_TITLE: Duration = Duration::from_millis(250);
-    /// A newly done task's check growing in (`tdone .4s ease-out`).
-    pub const TASK_CHECK: Duration = Duration::from_millis(400);
-    /// A newly done task's text receding (`tfade .6s ease-out`).
-    pub const TASK_FADE: Duration = Duration::from_millis(600);
 }

@@ -2,7 +2,7 @@
 //! style built from them.
 
 pub use chasm_ui::tokens::color::*;
-pub use chasm_ui::tokens::font::mono;
+pub use chasm_ui::tokens::font::{mono, tabular};
 pub use chasm_ui::tokens::{border, column, height, icon, motion, radius, space, text as size};
 
 /// Markdown in the chat: the prototype's 13.5 px body on its dark

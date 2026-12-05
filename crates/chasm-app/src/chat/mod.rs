@@ -424,9 +424,6 @@ impl Render for ChatView {
             self.sync(window, cx);
         }
         self.reconcile(window, cx);
-        if self.mode != Mode::ReadOnly {
-            self.track_tasks(window, cx);
-        }
         let transcript = list(
             self.list.clone(),
             cx.processor(|this, ix: usize, window, cx| this.render_row(ix, window, cx)),
