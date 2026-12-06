@@ -901,7 +901,9 @@ fn tool_arg(tool: ToolKind, input: &serde_json::Value) -> String {
         ToolKind::Glob | ToolKind::Grep => field("pattern"),
         ToolKind::WebFetch => field("url"),
         ToolKind::WebSearch => field("query"),
-        ToolKind::Mcp | ToolKind::Other => None,
+        ToolKind::Mcp | ToolKind::Other => {
+            tool_questions(input).map(|qs| questions_summary(qs.iter().map(|q| q.text.as_str())))
+        }
     };
     let arg = arg.unwrap_or_else(|| match input {
         serde_json::Value::Object(map) if map.is_empty() => String::new(),
@@ -916,6 +918,85 @@ fn tool_arg(tool: ToolKind, input: &serde_json::Value) -> String {
     });
     // Only the first line fits the header.
     arg.lines().next().unwrap_or("").to_owned()
+}
+
+/// One question a question tool asks: its text, its options' labels and
+/// whether it takes any number of them.
+struct ToolQuestion {
+    text: String,
+    options: Vec<String>,
+    multi: bool,
+}
+
+/// The questions of a question tool's input, `{"questions": [{"question",
+/// "options", …}]}`, its options labels or `{"label"}`s (agy's
+/// `ask_question`, Claude's `AskUserQuestion`); `None` for other input,
+/// including input with more than its questions.
+fn tool_questions(input: &serde_json::Value) -> Option<Vec<ToolQuestion>> {
+    let input = input.as_object().filter(|o| o.len() == 1)?;
+    let questions = input.get("questions")?.as_array()?;
+    let questions = questions
+        .iter()
+        .map(|q| {
+            Some(ToolQuestion {
+                text: q.get("question")?.as_str()?.to_owned(),
+                options: q
+                    .get("options")
+                    .and_then(|o| o.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| o.as_str().or_else(|| o.get("label")?.as_str()))
+                    .map(str::to_owned)
+                    .collect(),
+                multi: ["is_multi_select", "multiSelect"]
+                    .iter()
+                    .any(|k| q.get(k).and_then(|v| v.as_bool()) == Some(true)),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!questions.is_empty()).then_some(questions)
+}
+
+/// A one-line summary of questions: the question, or how many there are
+/// and the first.
+fn questions_summary<'a>(questions: impl IntoIterator<Item = &'a str>) -> String {
+    let questions: Vec<&str> = questions.into_iter().collect();
+    match questions.as_slice() {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [first, ..] => format!("{} questions · {first}", questions.len()),
+    }
+}
+
+/// A question tool's questions, numbered when there are several, each
+/// with its options.
+fn questions_list(questions: &[ToolQuestion]) -> Div {
+    let numbered = questions.len() > 1;
+    div()
+        .flex()
+        .flex_col()
+        .gap(style::space::S6)
+        .text_size(style::size::S12)
+        .children(questions.iter().enumerate().map(|(i, q)| {
+            let text = match numbered {
+                true => format!("{}. {}", i + 1, q.text),
+                false => q.text.clone(),
+            };
+            let mut options = q.options.join(" · ");
+            if q.multi {
+                options = match options.is_empty() {
+                    true => "Pick any".to_owned(),
+                    false => format!("{options} · pick any"),
+                };
+            }
+            div()
+                .flex()
+                .flex_col()
+                .child(div().text_color(style::soft()).child(text))
+                .when(!options.is_empty(), |d| {
+                    d.child(div().text_color(style::muted()).child(options))
+                })
+        }))
 }
 
 impl ChatView {
@@ -964,10 +1045,13 @@ impl ChatView {
             | ToolKind::Grep
             | ToolKind::WebFetch
             | ToolKind::WebSearch => None,
-            ToolKind::Mcp | ToolKind::Other => {
-                let json = serde_json::to_string_pretty(input).unwrap_or_default();
-                Some(well().child(pre(json).text_color(style::muted())))
-            }
+            ToolKind::Mcp | ToolKind::Other => match tool_questions(input) {
+                Some(questions) => Some(well().child(questions_list(&questions))),
+                None => {
+                    let json = serde_json::to_string_pretty(input).unwrap_or_default();
+                    Some(well().child(pre(json).text_color(style::muted())))
+                }
+            },
         };
         if let Some(input_well) = input_well {
             out.push(self.capped(key, Well::Input, input_well, false, cx));
@@ -1250,8 +1334,9 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
         )
 }
 
-/// A request's line in the transcript: waiting, or how it was answered.
-/// The card to answer it is in the dock while it is open.
+/// A request's line in the transcript: waiting, or how it was answered,
+/// a line for each question answered. The card to answer it is in the
+/// dock while it is open.
 fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
     let what = match req {
         Request::Approval { tool, input, .. } => {
@@ -1262,47 +1347,57 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
                 .map(|s| s.lines().next().unwrap_or("").to_owned());
             arg.map_or_else(|| tool.clone(), |a| format!("{tool} {a}"))
         }
-        Request::Question { questions } => questions
-            .first()
-            .map_or_else(String::new, |q| q.question.clone()),
+        Request::Question { questions } => {
+            questions_summary(questions.iter().map(|q| q.question.as_str()))
+        }
         Request::Unsupported { subtype, .. } => subtype.clone(),
     };
-    let question = matches!(req, Request::Question { .. });
-    let (glyph, label): (AnyElement, _) = match resolution {
-        None => {
-            let (tone, label) = if question {
-                (style::ask(), "Waiting for an answer")
-            } else {
-                (style::wait(), "Waiting for approval")
-            };
-            (
-                div()
-                    .flex_none()
-                    .w(px(style::icon::I13))
-                    .flex()
-                    .justify_center()
-                    .child(ui::halo_dot(tone))
-                    .into_any_element(),
-                label,
-            )
+    let whats = match (req, resolution) {
+        (Request::Question { questions }, Some(Resolution::Answered { .. }))
+            if !questions.is_empty() =>
+        {
+            questions.iter().map(|q| q.question.clone()).collect()
         }
-        Some(r) => {
-            let (glyph, tone, label) = match r {
-                Resolution::Approved { .. } => (Icon::Shield, style::run(), "Allowed"),
-                Resolution::Denied { .. } => (Icon::ShieldX, style::fail(), "Denied"),
-                Resolution::Answered { .. } => (Icon::Check, style::run(), "Answered"),
-                Resolution::Cancelled {} => (Icon::X, style::faint(), "Withdrawn"),
-                Resolution::Expired {} => {
-                    (Icon::X, style::faint(), "Unanswered when the run ended")
-                }
-                Resolution::Refused {} => (Icon::X, style::faint(), "Refused automatically"),
-            };
-            (
-                icon(glyph, style::icon::I13)
-                    .text_color(tone)
-                    .into_any_element(),
-                label,
-            )
+        _ => vec![what],
+    };
+    let question = matches!(req, Request::Question { .. });
+    let glyph = || -> (AnyElement, _) {
+        match resolution {
+            None => {
+                let (tone, label) = if question {
+                    (style::ask(), "Waiting for an answer")
+                } else {
+                    (style::wait(), "Waiting for approval")
+                };
+                (
+                    div()
+                        .flex_none()
+                        .w(px(style::icon::I13))
+                        .flex()
+                        .justify_center()
+                        .child(ui::halo_dot(tone))
+                        .into_any_element(),
+                    label,
+                )
+            }
+            Some(r) => {
+                let (glyph, tone, label) = match r {
+                    Resolution::Approved { .. } => (Icon::Shield, style::run(), "Allowed"),
+                    Resolution::Denied { .. } => (Icon::ShieldX, style::fail(), "Denied"),
+                    Resolution::Answered { .. } => (Icon::Check, style::run(), "Answered"),
+                    Resolution::Cancelled {} => (Icon::X, style::faint(), "Withdrawn"),
+                    Resolution::Expired {} => {
+                        (Icon::X, style::faint(), "Unanswered when the run ended")
+                    }
+                    Resolution::Refused {} => (Icon::X, style::faint(), "Refused automatically"),
+                };
+                (
+                    icon(glyph, style::icon::I13)
+                        .text_color(tone)
+                        .into_any_element(),
+                    label,
+                )
+            }
         }
     };
     let message = match resolution {
@@ -1311,23 +1406,37 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
         }) => Some(m.clone()),
         _ => None,
     };
+    let line = |what: String| {
+        let (glyph, label) = glyph();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(glyph)
+            .child(div().flex_none().text_color(style::faint()).child(label))
+            .child(
+                ellipsis(what)
+                    .font_family(style::mono())
+                    .text_size(style::size::S11_5)
+                    .text_color(style::soft()),
+            )
+    };
+    let mut lines: Vec<Div> = whats.into_iter().map(line).collect();
+    if let Some(m) = message
+        && let Some(last) = lines.pop()
+    {
+        lines.push(last.child(ellipsis(format!("· {m}")).text_color(style::faint())));
+    }
     div()
         .flex()
-        .items_center()
-        .gap_2()
+        .flex_col()
+        .gap(style::space::S4)
         .min_w_0()
         .pl(style::space::S2)
         .text_size(style::size::S12_5)
         .text_color(style::muted())
-        .child(glyph)
-        .child(div().flex_none().text_color(style::faint()).child(label))
-        .child(
-            ellipsis(what)
-                .font_family(style::mono())
-                .text_size(style::size::S11_5)
-                .text_color(style::soft()),
-        )
-        .children(message.map(|m| ellipsis(format!("· {m}")).text_color(style::faint())))
+        .children(lines)
 }
 
 fn notice_row(notice: &Notice) -> AnyElement {
@@ -1409,6 +1518,33 @@ mod tests {
     use chasm_protocol::{ItemRev, TimelinePos};
 
     use super::*;
+
+    /// A question tool's header names its questions rather than showing
+    /// its input, for agy's options as labels and Claude's as objects.
+    #[test]
+    fn a_question_tool_is_summarised_by_its_questions() {
+        let agy = serde_json::json!({"questions": [
+            {"is_multi_select": false, "options": ["Red", "Blue"], "question": "Red or blue?"},
+            {"is_multi_select": true, "options": ["Cats", "Dogs"], "question": "Which pets?"},
+        ]});
+        assert_eq!(
+            tool_arg(ToolKind::Other, &agy),
+            "2 questions · Red or blue?"
+        );
+        let questions = tool_questions(&agy).unwrap();
+        assert_eq!(questions[1].options, ["Cats", "Dogs"]);
+        assert!(questions[1].multi);
+        let claude = serde_json::json!({"questions": [{"question": "Ship it?",
+            "header": "Ship", "multiSelect": false,
+            "options": [{"label": "Yes", "description": "now"}, {"label": "No"}]}]});
+        assert_eq!(tool_arg(ToolKind::Other, &claude), "Ship it?");
+        assert_eq!(tool_questions(&claude).unwrap()[0].options, ["Yes", "No"]);
+        // Anything else shows as its input.
+        let other = serde_json::json!({"questions": "none"});
+        assert_eq!(tool_arg(ToolKind::Other, &other), other.to_string());
+        let more = serde_json::json!({"questions": [{"question": "Ship?"}], "publish": true});
+        assert_eq!(tool_arg(ToolKind::Other, &more), more.to_string());
+    }
 
     fn call(tool: ToolKind, name: &str, arg: &str) -> TimelineRow {
         let key = match tool {
