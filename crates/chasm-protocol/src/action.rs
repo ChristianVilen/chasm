@@ -1,7 +1,8 @@
 //! Commands and their results.
 
 use chasm_model::{
-    ActionId, Harness, PaneId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId, WindowId,
+    ActionId, Attachment, Harness, PaneId, RequestId, RunSeq, SessionId, TaskId, TerminalId,
+    TurnId, WindowId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,10 @@ pub enum Action {
     Send {
         session: SessionId,
         text: String,
+        /// Files sent with `text`, in the attachment store. A prompt may
+        /// be attachments alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
         mode: SendMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         consumes_draft_rev: Option<DraftRev>,
@@ -89,6 +94,8 @@ pub enum Action {
     SetDraft {
         session: SessionId,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
         base_rev: DraftRev,
     },
     /// Marks the session seen up to `turn`; marks only move forward.
@@ -321,6 +328,11 @@ pub enum Rejection {
     UnsupportedRequest {},
     /// chasmd doesn't implement this action.
     Unsupported {},
+    /// A prompt's attachment can't be sent, for `reason`: its file is
+    /// missing from the store, say.
+    BadAttachment {
+        reason: String,
+    },
     /// chasmd can't run sessions of `harness`, for `reason`.
     HarnessUnavailable {
         harness: Harness,

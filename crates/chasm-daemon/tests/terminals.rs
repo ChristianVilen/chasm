@@ -1277,6 +1277,7 @@ fn panes_create_and_close_their_resources() {
         .join(session.to_string());
     assert!(session_dir.join("runs").is_dir());
     let draft = app.act(Action::SetDraft {
+        attachments: Vec::new(),
         session,
         text: "keep me".into(),
         base_rev: chasm_protocol::DraftRev(0),

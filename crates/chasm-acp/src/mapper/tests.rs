@@ -240,7 +240,9 @@ fn a_written_prompt_starts_its_turn_with_its_message() {
     };
     assert_eq!(item.id, ItemId::user("1-5"));
     assert_eq!(item.turn, Some(turn(1)));
-    assert!(matches!(&item.body, ItemBody::UserMessage { text, action: None } if text == "hello"));
+    assert!(
+        matches!(&item.body, ItemBody::UserMessage { text, action: None, .. } if text == "hello")
+    );
 
     // chasm's own prompts carry their action.
     let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();

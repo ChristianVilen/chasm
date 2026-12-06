@@ -388,6 +388,7 @@ impl Mapper {
         }
         let id = ItemId::user(uuid);
         let body = ItemBody::UserMessage {
+            attachments: Vec::new(),
             text: command_prompt(text).unwrap_or_else(|| text.to_owned()),
             action: None,
         };

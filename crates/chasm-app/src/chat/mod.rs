@@ -13,6 +13,7 @@
 //! Constructing a chat never moves focus.
 
 mod activation;
+pub mod attachments;
 mod blank;
 pub mod composer;
 mod dock;
@@ -314,6 +315,7 @@ impl ChatView {
             self.actions
                 .update(cx, |a, cx| a.live_draft(session, &live.draft, cx));
             live.draft = chasm_protocol::Draft {
+                attachments: Vec::new(),
                 rev: chasm_protocol::DraftRev(0),
                 text: String::new(),
             };
@@ -788,6 +790,7 @@ pub(crate) mod tests {
             Actions::global(cx).update(cx, |a, cx| {
                 // chasmd's drafts, which edits are saved against.
                 let empty = chasm_protocol::Draft {
+                    attachments: Vec::new(),
                     rev: chasm_protocol::DraftRev(1),
                     text: String::new(),
                 };
@@ -834,6 +837,7 @@ pub(crate) mod tests {
         let chat = cx.update(|window, cx| {
             Actions::global(cx).update(cx, |a, cx| {
                 let empty = chasm_protocol::Draft {
+                    attachments: Vec::new(),
                     rev: chasm_protocol::DraftRev(1),
                     text: String::new(),
                 };
@@ -996,6 +1000,7 @@ pub(crate) mod tests {
         chasm_protocol::LiveSnapshot {
             state: chasm_model::LiveState::default(),
             draft: chasm_protocol::Draft {
+                attachments: Vec::new(),
                 rev: chasm_protocol::DraftRev(rev),
                 text: text.into(),
             },

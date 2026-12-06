@@ -9,10 +9,13 @@
 //! A draft changed elsewhere while this one has unsaved edits is a
 //! conflict: both texts are kept, and saving and sending stop until the
 //! user picks one. A rejected send puts its text back in the composer.
+//!
+//! A draft's attachments go with its text: saved, compared, sent and put
+//! back together.
 
 use std::time::{Duration, Instant};
 
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, Attachment, SessionId};
 use chasm_protocol::{ActResult, Action, Draft, DraftRev, Rejection, SendMode};
 
 /// How long edits wait before they are saved, so typing saves once.
@@ -24,8 +27,8 @@ pub struct DraftMachine {
     /// chasmd's draft as last heard: from `Live`, an ack or a conflict.
     server: Option<Draft>,
     /// What the composer shows.
-    text: String,
-    /// `text` differs from what is saved or being saved.
+    body: Body,
+    /// `body` differs from what is saved or being saved.
     dirty: bool,
     /// When the edits are saved.
     due: Option<Instant>,
@@ -48,8 +51,40 @@ struct Flight {
 
 #[derive(Debug)]
 enum FlightKind {
-    Save { text: String },
+    Save { body: Body },
     Send(Captured),
+}
+
+/// A draft's content: its text and attachments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Body {
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+}
+
+impl Body {
+    fn of(draft: &Draft) -> Self {
+        Self {
+            text: draft.text.clone(),
+            attachments: draft.attachments.clone(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.attachments.is_empty()
+    }
+
+    fn is(&self, draft: &Draft) -> bool {
+        self.text == draft.text && self.attachments == draft.attachments
+    }
+
+    fn draft(self, rev: DraftRev) -> Draft {
+        Draft {
+            rev,
+            text: self.text,
+            attachments: self.attachments,
+        }
+    }
 }
 
 /// A prompt as it was when the user sent it.
@@ -57,6 +92,7 @@ enum FlightKind {
 pub struct Captured {
     pub id: ActionId,
     pub text: String,
+    pub attachments: Vec<Attachment>,
     pub mode: SendMode,
 }
 
@@ -84,7 +120,7 @@ impl DraftMachine {
         Self {
             session,
             server: None,
-            text: String::new(),
+            body: Body::default(),
             dirty: false,
             due: None,
             flight: None,
@@ -95,7 +131,16 @@ impl DraftMachine {
     }
 
     pub fn text(&self) -> &str {
-        &self.text
+        &self.body.text
+    }
+
+    pub fn attachments(&self) -> &[Attachment] {
+        &self.body.attachments
+    }
+
+    /// Whether it has nothing to send.
+    pub fn is_blank(&self) -> bool {
+        self.body.text.trim().is_empty() && self.body.attachments.is_empty()
     }
 
     /// chasmd's draft that differs from the composer's unsaved text.
@@ -165,18 +210,18 @@ impl DraftMachine {
         self.due.filter(|_| self.can_save())
     }
 
-    /// The text that is saved, or will be once the action in flight is.
-    fn saved_text(&self) -> &str {
+    /// What is saved, or will be once the action in flight is.
+    fn saved(&self) -> Body {
         match &self.flight {
             Some(Flight {
-                kind: FlightKind::Save { text },
+                kind: FlightKind::Save { body },
                 ..
-            }) => text,
+            }) => body.clone(),
             Some(Flight {
                 kind: FlightKind::Send(_),
                 ..
-            }) => "",
-            None => self.server.as_ref().map_or("", |d| &d.text),
+            }) => Body::default(),
+            None => self.server.as_ref().map(Body::of).unwrap_or_default(),
         }
     }
 
@@ -189,7 +234,7 @@ impl DraftMachine {
     }
 
     fn update_dirty(&mut self, now: Instant) {
-        self.dirty = self.text != self.saved_text();
+        self.dirty = self.body != self.saved();
         if !self.dirty {
             self.due = None;
         } else if self.due.is_none() {
@@ -199,18 +244,32 @@ impl DraftMachine {
 
     /// The user changed the text.
     pub fn edited(&mut self, text: &str, now: Instant) {
-        if text == self.text {
+        if text == self.body.text {
             return;
         }
-        self.text = text.to_owned();
+        self.body.text = text.to_owned();
+        self.changed(now + SAVE_DELAY);
+    }
+
+    /// The user added or removed attachments: saved at once, as a whole.
+    pub fn set_attachments(&mut self, attachments: Vec<Attachment>, now: Instant) {
+        if attachments == self.body.attachments {
+            return;
+        }
+        self.body.attachments = attachments;
+        self.changed(now);
+    }
+
+    /// The body changed by the user; saved at `due`.
+    fn changed(&mut self, due: Instant) {
         self.error = None;
-        if self.conflict.as_ref().is_some_and(|c| c.text == self.text) {
+        if self.conflict.as_ref().is_some_and(|c| self.body.is(c)) {
             // Edited into the other draft: nothing competes any more.
             self.take_theirs();
             return;
         }
-        self.dirty = self.text != self.saved_text();
-        self.due = self.dirty.then_some(now + SAVE_DELAY);
+        self.dirty = self.body != self.saved();
+        self.due = self.dirty.then_some(due);
     }
 
     /// Takes `draft` as chasmd's, unless a newer one is known.
@@ -221,23 +280,23 @@ impl DraftMachine {
     }
 
     /// Settles the composer against chasmd's draft once an action is acked.
-    /// `saved` is the draft text the action left; `local` is the composer
-    /// text that counts as unedited since. Returns whether chasmd's draft
+    /// `saved` is the draft the action left; `local` is the composer's
+    /// body that counts as unedited since. Returns whether chasmd's draft
     /// changed elsewhere meanwhile.
-    fn settle(&mut self, saved: &str, local: &str, now: Instant) -> bool {
+    fn settle(&mut self, saved: &Body, local: &Body, now: Instant) -> bool {
         let Some(server) = self.server.clone() else {
             self.update_dirty(now);
             return false;
         };
-        let elsewhere = server.text != saved;
-        if self.text == server.text {
+        let elsewhere = !saved.is(&server);
+        if self.body.is(&server) {
             self.dirty = false;
             self.due = None;
             self.conflict = None;
         } else if !elsewhere {
             self.update_dirty(now);
-        } else if self.text == local {
-            self.text = server.text;
+        } else if self.body == *local {
+            self.body = Body::of(&server);
             self.dirty = false;
             self.due = None;
         } else {
@@ -274,13 +333,13 @@ impl DraftMachine {
             return;
         }
         if !self.dirty {
-            self.text = draft.text.clone();
+            self.body = Body::of(draft);
             self.conflict = None;
-        } else if self.text == draft.text {
+        } else if self.body.is(draft) {
             self.dirty = false;
             self.due = None;
             self.conflict = None;
-        } else if !(first && draft.text.is_empty()) {
+        } else if !(first && Body::of(draft).is_empty()) {
             // Typed before chasmd's draft was known, over an empty one,
             // the edits are saved; otherwise they compete with it.
             self.conflict = Some(draft.clone());
@@ -300,7 +359,7 @@ impl DraftMachine {
     /// Takes the conflicting draft into the composer.
     pub fn take_theirs(&mut self) {
         if let Some(theirs) = self.conflict.take() {
-            self.text = theirs.text.clone();
+            self.body = Body::of(&theirs);
             self.server = Some(theirs);
             self.dirty = false;
             self.due = None;
@@ -320,18 +379,19 @@ impl DraftMachine {
         }
         let base = self.server.as_ref()?.rev;
         let id = new_id();
-        let text = self.text.clone();
+        let body = self.body.clone();
         self.due = None;
         self.flight = Some(Flight {
             id,
-            kind: FlightKind::Save { text: text.clone() },
+            kind: FlightKind::Save { body: body.clone() },
             base: Some(base),
         });
         Some(Effect::Act(
             id,
             Action::SetDraft {
                 session: self.session,
-                text,
+                text: body.text,
+                attachments: body.attachments,
                 base_rev: base,
             },
         ))
@@ -346,12 +406,14 @@ impl DraftMachine {
         mode: SendMode,
         new_id: &mut dyn FnMut() -> ActionId,
     ) -> Option<(Captured, Option<Effect>)> {
-        if self.text.trim().is_empty() || self.sending() || self.conflict.is_some() {
+        if self.is_blank() || self.sending() || self.conflict.is_some() {
             return None;
         }
+        let body = std::mem::take(&mut self.body);
         let captured = Captured {
             id: new_id(),
-            text: std::mem::take(&mut self.text),
+            text: body.text,
+            attachments: body.attachments,
             mode,
         };
         self.error = None;
@@ -370,6 +432,7 @@ impl DraftMachine {
         let action = Action::Send {
             session: self.session,
             text: captured.text.clone(),
+            attachments: captured.attachments.clone(),
             mode: captured.mode,
             consumes_draft_rev: self.server.as_ref().filter(|_| consume).map(|d| d.rev),
         };
@@ -394,28 +457,29 @@ impl DraftMachine {
         // A send waiting on this save took the composer's text with it.
         let local_after_send = self.deferred.is_some();
         match (flight.kind, result) {
-            (FlightKind::Save { text }, ActResult::Done { draft_rev, .. }) => {
+            (FlightKind::Save { body }, ActResult::Done { draft_rev, .. }) => {
                 if let Some(rev) = draft_rev {
-                    self.adopt(Draft {
-                        rev: *rev,
-                        text: text.clone(),
-                    });
+                    self.adopt(body.clone().draft(*rev));
                 }
-                let local = if local_after_send { "" } else { &text };
-                seen = !self.settle(&text, local, now);
+                let local = if local_after_send {
+                    Body::default()
+                } else {
+                    body.clone()
+                };
+                seen = !self.settle(&body, &local, now);
             }
             (FlightKind::Save { .. }, ActResult::Rejected { reason }) => match reason {
                 Rejection::DraftConflict { current } => {
                     seen = false;
                     self.adopt(current.clone());
                     let theirs = self.server.clone().unwrap_or_else(|| current.clone());
-                    if self.text == theirs.text {
+                    if self.body.is(&theirs) {
                         self.dirty = false;
                         self.due = None;
-                    } else if local_after_send && self.text.is_empty() {
+                    } else if local_after_send && self.body.is_empty() {
                         // The send leaves chasmd's draft, so the composer
                         // shows it.
-                        self.text = theirs.text;
+                        self.body = Body::of(&theirs);
                         self.dirty = false;
                         self.due = None;
                     } else {
@@ -431,29 +495,31 @@ impl DraftMachine {
             },
             (FlightKind::Send(_), ActResult::Done { draft_rev, .. }) => {
                 if let Some(rev) = draft_rev {
-                    self.adopt(Draft {
-                        rev: *rev,
-                        text: String::new(),
-                    });
+                    self.adopt(Body::default().draft(*rev));
                 }
-                self.settle("", "", now);
+                self.settle(&Body::default(), &Body::default(), now);
             }
             (FlightKind::Send(captured), ActResult::Rejected { reason }) => {
                 if let Rejection::DraftConflict { current } = reason {
                     self.adopt(current.clone());
                 }
-                self.text = if self.text.is_empty() {
+                self.body.text = if self.body.text.is_empty() {
                     captured.text
+                } else if captured.text.is_empty() {
+                    std::mem::take(&mut self.body.text)
                 } else {
-                    format!("{}\n\n{}", captured.text, self.text)
+                    format!("{}\n\n{}", captured.text, self.body.text)
                 };
+                let mut attachments = captured.attachments;
+                attachments.append(&mut self.body.attachments);
+                self.body.attachments = attachments;
                 // chasmd's draft changed since the send: keep both rather
                 // than save the restored text over it.
                 match self.server.clone() {
                     Some(theirs)
                         if Some(theirs.rev) > flight.base
-                            && !theirs.text.is_empty()
-                            && theirs.text != self.text =>
+                            && !Body::of(&theirs).is_empty()
+                            && !self.body.is(&theirs) =>
                     {
                         self.dirty = true;
                         self.due = None;
@@ -492,6 +558,7 @@ pub fn describe(reason: &Rejection) -> String {
             "the agent is waiting on a request Chasm doesn't understand: deny it or interrupt".into()
         }
         Rejection::Unsupported {} => "chasmd doesn't support this".into(),
+        Rejection::BadAttachment { reason } => reason.clone(),
         Rejection::HarnessUnavailable { reason, .. } => reason.clone(),
         Rejection::LayoutConflict { .. } => "the layout changed elsewhere".into(),
         Rejection::AlreadyPlaced {} => "it is already shown in a pane".into(),
@@ -534,6 +601,7 @@ mod tests {
 
     fn draft(rev: u64, text: &str) -> Draft {
         Draft {
+            attachments: Vec::new(),
             rev: DraftRev(rev),
             text: text.into(),
         }
@@ -555,6 +623,7 @@ mod tests {
 
     fn set_draft(text: &str, base: u64) -> Action {
         Action::SetDraft {
+            attachments: Vec::new(),
             session: SESSION.parse().unwrap(),
             text: text.into(),
             base_rev: DraftRev(base),
@@ -777,6 +846,7 @@ mod tests {
             Some(Effect::Act(
                 captured.id,
                 Action::Send {
+                    attachments: Vec::new(),
                     session: SESSION.parse().unwrap(),
                     text: "do it".into(),
                     mode: SendMode::Queue,
@@ -810,6 +880,7 @@ mod tests {
             [Effect::Act(
                 captured.id,
                 Action::Send {
+                    attachments: Vec::new(),
                     session: SESSION.parse().unwrap(),
                     text: "draft more".into(),
                     mode: SendMode::Steer,
@@ -981,5 +1052,53 @@ mod tests {
         m.edited("  \n", Instant::now());
         assert!(m.send(SendMode::Queue, &mut || ids.next()).is_none());
         assert_eq!(m.text(), "  \n");
+    }
+
+    #[test]
+    fn attachments_save_send_and_come_back_with_the_text() {
+        let pasted = Attachment::Text {
+            blob: "a".repeat(64).parse().unwrap(),
+            bytes: 3,
+            lines: 1,
+        };
+        let (mut m, mut ids) = machine();
+        let t0 = Instant::now();
+        m.live(&draft(1, ""));
+        // Attaching saves at once, with the text.
+        m.set_attachments(vec![pasted.clone()], t0);
+        let (id, action) = poll(&mut m, &mut ids, t0).unwrap();
+        let Action::SetDraft {
+            attachments, text, ..
+        } = action
+        else {
+            panic!("{action:?}")
+        };
+        assert_eq!((attachments, text.as_str()), (vec![pasted.clone()], ""));
+        m.acked(id, &done(2), t0);
+
+        // An attachment alone sends.
+        let (captured, effect) = m.send(SendMode::Queue, &mut || ids.next()).unwrap();
+        assert_eq!(captured.attachments, std::slice::from_ref(&pasted));
+        assert!(m.attachments().is_empty());
+        assert!(matches!(
+            effect,
+            Some(Effect::Act(_, Action::Send { ref attachments, .. })) if attachments == &captured.attachments
+        ));
+        // Rejected, it comes back before what was attached meanwhile.
+        let other = Attachment::Text {
+            blob: "b".repeat(64).parse().unwrap(),
+            bytes: 3,
+            lines: 1,
+        };
+        m.set_attachments(vec![other.clone()], t0);
+        m.acked(
+            captured.id,
+            &ActResult::Rejected {
+                reason: Rejection::Expired {},
+            },
+            t0,
+        );
+        assert_eq!(m.attachments(), [pasted, other]);
+        assert_eq!(m.text(), "");
     }
 }

@@ -637,7 +637,13 @@ mod tests {
             fn valid_native_id(&self, _: &str) -> bool {
                 unimplemented!()
             }
-            fn prompt(&self, _: &str, _: ActionId, _: &str, _: Option<&str>) -> Option<Vec<u8>> {
+            fn prompt(
+                &self,
+                _: &str,
+                _: ActionId,
+                _: &[chasm_claude_rpc::protocol::Content],
+                _: Option<&str>,
+            ) -> Option<Vec<u8>> {
                 unimplemented!()
             }
             fn interrupt(&self, _: &str, _: &TurnCause, _: Option<&str>) -> Option<Vec<u8>> {

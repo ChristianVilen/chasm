@@ -1,0 +1,23 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FB",
+    "action": {
+      "SetDraft": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "text": "",
+        "attachments": [
+          {
+            "Image": {
+              "blob": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "media_type": "image/jpeg",
+              "width": 1568,
+              "height": 1024,
+              "bytes": 301822
+            }
+          }
+        ],
+        "base_rev": 13
+      }
+    }
+  }
+}

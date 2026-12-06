@@ -201,6 +201,7 @@ fn the_index_shows_each_cause_live_after_restart_and_without_a_cache() {
 
     // A draft and later activity leave the cause and its time alone.
     app.act(Action::SetDraft {
+        attachments: Vec::new(),
         session: sa,
         text: "later".into(),
         base_rev: DraftRev(0),
@@ -537,6 +538,7 @@ fn edges_follow_rows_and_stay_silent_for_what_a_restart_finds() {
     let b = start(&live, &blocked);
     assert_eq!(edges(&mut app, handle, 1), [Edge::Raised(req(b))]);
     app.act(Action::SetDraft {
+        attachments: Vec::new(),
         session: b,
         text: "later".into(),
         base_rev: DraftRev(0),

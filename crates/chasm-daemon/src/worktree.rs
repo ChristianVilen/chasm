@@ -196,7 +196,7 @@ fn admit(shared: &Shared, mut op: Op) -> Result<Op, ActResult> {
         && !crate::harness::prompt_fits(
             crate::harness::driver(Harness::Claude).map_err(internal)?,
             op.action_id,
-            text,
+            &[chasm_claude_rpc::protocol::Content::Text(text.clone())],
             MAX_WRITE,
         )
     {
@@ -447,6 +447,7 @@ fn store(
                 op.action_id,
                 &session.to_string(),
                 text,
+                &[],
                 SendMode::Queue,
                 now,
             )

@@ -7,6 +7,7 @@
 //! [`DEMO_AGY_ENV`] turns it on, and says what agy's install looks like:
 //! `ready`, `missing` or `old`. Any other value leaves agy's own driver.
 
+use chasm_claude_rpc::protocol::Content;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -165,10 +166,10 @@ impl HarnessDriver for DemoAgy {
         &self,
         intent: &str,
         action: ActionId,
-        text: &str,
+        content: &[Content],
         session: Option<&str>,
     ) -> Option<Vec<u8>> {
-        Claude.prompt(intent, action, text, session)
+        Claude.prompt(intent, action, content, session)
     }
 
     fn interrupt(&self, intent: &str, cause: &TurnCause, session: Option<&str>) -> Option<Vec<u8>> {

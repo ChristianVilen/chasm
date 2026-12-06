@@ -15,8 +15,8 @@ use gpui::{
     KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 
-use super::ChatView;
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
+use super::{ChatView, attachments};
 use crate::actions::prompts::needs_recovery;
 use crate::actions::{Actions, Busy};
 use crate::icons::{Icon, icon};
@@ -1053,9 +1053,10 @@ impl ChatView {
                     _ => "Not sent: its run ended first",
                 };
                 let text = row.text.clone().unwrap_or_default();
+                let attachments = row.attachments.clone();
                 let (resend_intent, discard_intent) =
                     (row.intent_id.clone(), row.intent_id.clone());
-                bubble(text.clone())
+                bubble(attachments::with_summary(&text, &attachments))
                     .border_color(style::alpha(style::fail(), 0.5))
                     .child(
                         div()
@@ -1068,10 +1069,13 @@ impl ChatView {
                                 text_button(format!("resend-{}", row.intent_id), "Resend", enabled)
                                     .when(enabled, |b| {
                                         b.on_click(cx.listener(move |this, _, _, cx| {
-                                            let (intent, text) =
-                                                (resend_intent.clone(), text.clone());
+                                            let (intent, text, attachments) = (
+                                                resend_intent.clone(),
+                                                text.clone(),
+                                                attachments.clone(),
+                                            );
                                             this.actions.update(cx, |a, cx| {
-                                                a.resend(session, intent, text, cx)
+                                                a.resend(session, intent, text, attachments, cx)
                                             });
                                         }))
                                     }),
@@ -1107,7 +1111,7 @@ impl ChatView {
                     SendMode::Steer => "Steering…",
                     SendMode::Queue => "Sending…",
                 };
-                bubble(p.text.clone())
+                bubble(attachments::with_summary(&p.text, &p.attachments))
                     .opacity(0.7)
                     .child(
                         div()
@@ -1190,7 +1194,10 @@ impl ChatView {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_color(style::text())
-                                .child(SharedString::from(first_line(&q.text))),
+                                .child(SharedString::from(attachments::with_summary(
+                                    &first_line(&q.text),
+                                    &q.attachments,
+                                ))),
                         )
                         .when(q.mode == SendMode::Steer, |d| {
                             d.child(

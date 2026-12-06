@@ -1271,6 +1271,7 @@ fn a_switch_notes_the_model_once_the_session_has_had_a_turn() {
 
 fn user(text: &str) -> ItemBody {
     ItemBody::UserMessage {
+        attachments: Vec::new(),
         text: text.into(),
         action: None,
     }

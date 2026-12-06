@@ -11,6 +11,8 @@ Usage:
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y
   scripts/demo-app click --state DIR X Y [right|double]
+  scripts/demo-app paste --state DIR FILE
+  scripts/demo-app drop --state DIR X Y FILE...
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
   scripts/demo-app back --state DIR
   scripts/demo-app down --state DIR
@@ -90,6 +92,11 @@ or the mouse from the app in front:
                window's content, so hover follows it. It must be in front.
   click        Move there, then click the left button, the right one, or
                the left one twice as a double click.
+  paste        Paste FILE into the focused view as ⌘V would: an image by
+               its extension, or else its text. The user's clipboard is
+               left alone.
+  drop         Drop the FILEs at X, Y as Finder would, without
+               activating the app.
   shot         Do what front does, then save a PNG of just the window,
                title bar included, to PATH, at N pixels per point if given
                (no more than the display's own).
@@ -116,7 +123,7 @@ unset CHASM_DEV_CONTROL
 
 command=run
 case "${1:-}" in
-  trigger | down | front | keys | move | click | shot | back)
+  trigger | down | front | keys | move | click | paste | drop | shot | back)
     command=$1
     shift
     ;;
@@ -250,9 +257,10 @@ control() {
 }
 
 case "$command" in
-  front | keys | move | click | shot | back)
+  front | keys | move | click | paste | drop | shot | back)
     case "$command:${#args[@]}" in
       front:0 | back:0 | keys:[1-9]* | shot:1 | move:2 | click:2 | click:3) ;;
+      paste:1 | drop:[3-9]* | drop:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
     [[ -n "$state" ]] || {
@@ -271,6 +279,20 @@ case "$command" in
           exit 2
         }
         control "$command ${args[*]}" >/dev/null
+        ;;
+      paste)
+        file="$(cd "$(dirname "${args[0]}")" && pwd)/$(basename "${args[0]}")"
+        [[ -f "$file" ]] || die "no file ${args[0]}"
+        control "paste $file" >/dev/null
+        ;;
+      drop)
+        files=()
+        for f in "${args[@]:2}"; do
+          [[ -e "$f" ]] || die "no file $f"
+          [[ "$f" != *[[:space:]]* ]] || die "$f: a path with spaces can't be sent"
+          files+=("$(cd "$(dirname "$f")" && pwd)/$(basename "$f")")
+        done
+        control "drop ${args[0]} ${args[1]} ${files[*]}" >/dev/null
         ;;
       back) control back >/dev/null ;;
       shot)

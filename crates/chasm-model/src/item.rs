@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::attachment::Attachment;
 use crate::event::{Request, Resolution};
 use crate::id::{ActionId, ItemId, RequestId, ScopeId, TaskId, TurnId};
 use crate::spool::SpoolPos;
@@ -56,6 +57,10 @@ pub enum ItemBody {
         /// The action that sent it, when chasm did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ActionId>,
+        /// What it carried beside `text`, when chasm sent it with any:
+        /// `text` is then the text typed, without the pasted texts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
     },
     AssistantText {
         text: String,

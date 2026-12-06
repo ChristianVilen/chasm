@@ -28,7 +28,7 @@ pub const CACHE_FILE: &str = "cache.sqlite";
 /// The projection's version. Raise it whenever the mapper, the reducer or
 /// the session engine would make other items or state from the same
 /// evidence: the cache of an older version is dropped and rebuilt.
-pub const PROJECTION_VERSION: u32 = 11;
+pub const PROJECTION_VERSION: u32 = 12;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -460,6 +460,7 @@ mod tests {
             status: ItemStatus::Complete,
             at_ms: n as i64,
             body: ItemBody::UserMessage {
+                attachments: Vec::new(),
                 text: format!("m{n}"),
                 action: None,
             },

@@ -314,6 +314,7 @@ mod tests {
 
     fn prompt(n: u64, text: &str) -> Item {
         let body = ItemBody::UserMessage {
+            attachments: Vec::new(),
             text: text.into(),
             action: None,
         };

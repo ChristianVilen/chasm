@@ -609,6 +609,7 @@ mod tests {
 
     fn send(n: u8) -> Action {
         Action::Send {
+            attachments: Vec::new(),
             session: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
             text: format!("prompt {n}"),
             mode: SendMode::Queue,
@@ -707,6 +708,7 @@ mod tests {
         assert_eq!(c.state(), &ConnState::Ready);
 
         let huge = Action::Send {
+            attachments: Vec::new(),
             session: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
             text: "x".repeat(wire::MAX_FRAME_LEN as usize),
             mode: SendMode::Queue,

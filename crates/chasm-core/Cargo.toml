@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 rustix = { version = "1", features = ["process"] }
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

@@ -815,18 +815,22 @@ fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
 /// shows what they became, and a session's history of them would grow
 /// without bound.
 fn outbox_rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<OutboxRow>> {
+    // A prompt's payload, which may hold its images, is read only for a
+    // row no prompt names.
     let mut stmt = db.prepare_cached(
-        "SELECT o.intent_id, o.kind, o.status, o.created_at, o.payload, o.action_id, \
-         (SELECT p.text FROM prompts p WHERE p.intent_id = o.intent_id) FROM outbox o \
+        "SELECT o.intent_id, o.kind, o.status, o.created_at, \
+         CASE WHEN p.intent_id IS NULL THEN o.payload END, o.action_id, p.text, p.attachments \
+         FROM outbox o LEFT JOIN prompts p ON p.intent_id = o.intent_id \
          WHERE o.session_id = ?1 AND o.retired_by IS NULL AND o.status <> 'written' \
          ORDER BY o.seq",
     )?;
     stmt.query_map([session], |r| {
         let status: String = r.get(2)?;
         let kind: String = r.get(1)?;
-        let payload: Vec<u8> = r.get(4)?;
+        let payload: Option<Vec<u8>> = r.get(4)?;
         let action: Option<String> = r.get(5)?;
         let prompt: Option<String> = r.get(6)?;
+        let attachments: Option<String> = r.get(7)?;
         Ok(OutboxRow {
             intent_id: r.get(0)?,
             status: match status.as_str() {
@@ -837,7 +841,10 @@ fn outbox_rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<OutboxRow
                 _ => OutboxStatus::Unsent,
             },
             created_ms: r.get(3)?,
-            text: prompt.or_else(|| prompt_text(&kind, &payload)),
+            text: prompt.or_else(|| prompt_text(&kind, payload.as_deref()?)),
+            attachments: attachments
+                .map(|a| crate::attach::from_json(&a))
+                .unwrap_or_default(),
             action: action.and_then(|a| a.parse().ok()),
             kind,
         })
@@ -988,6 +995,7 @@ mod tests {
         let row = Row::Live(Box::new(LiveSnapshot {
             state: live,
             draft: chasm_protocol::Draft {
+                attachments: Vec::new(),
                 rev: chasm_protocol::DraftRev(0),
                 text: String::new(),
             },

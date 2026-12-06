@@ -18,13 +18,14 @@
 
 use std::collections::HashMap;
 
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, Attachment, SessionId};
 use chasm_protocol::{LiveSnapshot, OutboxRow, OutboxStatus, SendMode};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub id: ActionId,
     pub text: String,
+    pub attachments: Vec<Attachment>,
     pub mode: SendMode,
     /// `Live` showed it, or chasmd acknowledged taking it.
     seen: bool,
@@ -46,10 +47,18 @@ pub fn needs_recovery(row: &OutboxRow) -> bool {
 }
 
 impl Prompts {
-    pub fn add(&mut self, session: SessionId, id: ActionId, text: String, mode: SendMode) {
+    pub fn add(
+        &mut self,
+        session: SessionId,
+        id: ActionId,
+        text: String,
+        attachments: Vec<Attachment>,
+        mode: SendMode,
+    ) {
         self.sessions.entry(session).or_default().push(Pending {
             id,
             text,
+            attachments,
             mode,
             seen: false,
         });
@@ -139,6 +148,7 @@ mod tests {
         LiveSnapshot {
             state: LiveState::default(),
             draft: Draft {
+                attachments: Vec::new(),
                 rev: DraftRev(0),
                 text: String::new(),
             },
@@ -149,6 +159,7 @@ mod tests {
 
     fn queued(id: ActionId) -> QueuedPrompt {
         QueuedPrompt {
+            attachments: Vec::new(),
             action: id,
             text: "t".into(),
             mode: SendMode::Queue,
@@ -158,6 +169,7 @@ mod tests {
 
     fn row(id: ActionId, status: OutboxStatus) -> OutboxRow {
         OutboxRow {
+            attachments: Vec::new(),
             intent_id: format!("dispatch:{id}"),
             kind: "user".into(),
             status,
@@ -175,7 +187,7 @@ mod tests {
     fn a_prompt_shows_until_it_is_written() {
         let mut p = Prompts::default();
         let id = chasm_client::new_action_id();
-        p.add(session(), id, "t".into(), SendMode::Queue);
+        p.add(session(), id, "t".into(), Vec::new(), SendMode::Queue);
         let mut l = live();
         p.reconcile(session(), &l, |_| false);
         assert_eq!(shown(&p, &l), [id], "sent, not yet in Live");
@@ -201,7 +213,7 @@ mod tests {
     fn an_echoed_prompt_is_dropped() {
         let mut p = Prompts::default();
         let id = chasm_client::new_action_id();
-        p.add(session(), id, "t".into(), SendMode::Queue);
+        p.add(session(), id, "t".into(), Vec::new(), SendMode::Queue);
         let l = live();
         p.reconcile(session(), &l, |a| a == id);
         assert!(p.sessions.is_empty());
@@ -213,7 +225,7 @@ mod tests {
     fn an_acknowledged_prompt_absent_from_live_is_dropped() {
         let mut p = Prompts::default();
         let id = chasm_client::new_action_id();
-        p.add(session(), id, "t".into(), SendMode::Queue);
+        p.add(session(), id, "t".into(), Vec::new(), SendMode::Queue);
         p.taken(id);
         p.reconcile(session(), &live(), |_| false);
         assert!(p.sessions.is_empty());
@@ -223,7 +235,7 @@ mod tests {
     fn an_uncertain_write_shows_for_recovery_instead() {
         let mut p = Prompts::default();
         let id = chasm_client::new_action_id();
-        p.add(session(), id, "t".into(), SendMode::Queue);
+        p.add(session(), id, "t".into(), Vec::new(), SendMode::Queue);
         let mut l = live();
         l.outbox.push(row(id, OutboxStatus::Uncertain));
         p.reconcile(session(), &l, |_| false);
@@ -241,8 +253,8 @@ mod tests {
     fn identical_texts_are_separate_prompts() {
         let mut p = Prompts::default();
         let (a, b) = (chasm_client::new_action_id(), chasm_client::new_action_id());
-        p.add(session(), a, "same".into(), SendMode::Queue);
-        p.add(session(), b, "same".into(), SendMode::Queue);
+        p.add(session(), a, "same".into(), Vec::new(), SendMode::Queue);
+        p.add(session(), b, "same".into(), Vec::new(), SendMode::Queue);
         let mut l = live();
         l.queued.push(queued(a));
         p.reconcile(session(), &l, |_| false);

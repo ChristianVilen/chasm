@@ -3,17 +3,18 @@
 //! steers the running turn; Esc in an empty composer interrupts it.
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_model::{ApprovalMode, Harness, LiveState};
+use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
 use chasm_protocol::{Action, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Div, Entity, Focusable, FontWeight, KeyBinding,
-    SharedString, Window, actions, anchored, deferred, div, font, point, prelude::*, px, relative,
+    AnyElement, App, BoxShadow, Context, Div, Entity, ExternalPaths, Focusable, FontWeight,
+    KeyBinding, SharedString, Window, actions, anchored, deferred, div, font, point, prelude::*,
+    px, relative,
 };
 
-use super::meta;
 use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
+use super::{attachments, meta};
 use crate::actions::{Actions, Busy};
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -103,6 +104,21 @@ impl ChatView {
             editor.select_range(end..end, cx);
             editor
         });
+        let chat = cx.entity().downgrade();
+        editor.update(cx, |editor, _| {
+            editor.set_paste_handler(move |item, window, cx| {
+                let Some(intakes) = attachments::pasted(item) else {
+                    return false;
+                };
+                let chat = chat.clone();
+                // The editor is being updated: take it in after.
+                window.defer(cx, move |window, cx| {
+                    chat.update(cx, |this, cx| this.take_in(intakes, window, cx))
+                        .ok();
+                });
+                true
+            });
+        });
         cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
             if *event == EditorEvent::Edited {
                 let text = editor.read(cx).text().to_owned();
@@ -125,6 +141,105 @@ impl ChatView {
         cx.on_focus(&handle, window, |_, _, cx| cx.notify())
             .detach();
         editor
+    }
+
+    /// Takes pasted or dropped `intakes` into the draft: text at the
+    /// cursor, and files as attachments once read and stored, off the main
+    /// thread.
+    pub(crate) fn take_in(
+        &mut self,
+        intakes: Vec<attachments::Intake>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode != Mode::Active {
+            return;
+        }
+        for intake in intakes {
+            match intake {
+                attachments::Intake::Text(text) => {
+                    self.editor
+                        .update(cx, |e, cx| e.paste_text(&text, window, cx));
+                }
+                // An answer to the open form stays text, however long.
+                attachments::Intake::Files(files)
+                    if self.own_answer_to(cx).is_some()
+                        && files
+                            .iter()
+                            .all(|f| matches!(f, attachments::Pending::Text(_))) =>
+                {
+                    for f in files {
+                        if let attachments::Pending::Text(text) = f {
+                            self.editor
+                                .update(cx, |e, cx| e.paste_text(&text, window, cx));
+                        }
+                    }
+                }
+                attachments::Intake::Files(files) => {
+                    let session = self.session;
+                    self.actions
+                        .update(cx, |a, cx| a.import(session, files, cx));
+                }
+            }
+        }
+    }
+
+    fn detach(&mut self, attachment: &Attachment, cx: &mut Context<Self>) {
+        let session = self.session;
+        let mut list = self.draft_attachments(cx);
+        if let Some(ix) = list.iter().position(|a| a == attachment) {
+            list.remove(ix);
+            self.actions
+                .update(cx, |a, cx| a.set_attachments(session, list, cx));
+        }
+    }
+
+    fn draft_attachments(&self, cx: &App) -> Vec<Attachment> {
+        self.actions
+            .read(cx)
+            .draft(self.session)
+            .map(|d| d.attachments().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// The draft's chips, removable.
+    fn chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let list = self.draft_attachments(cx);
+        let importing = self.actions.read(cx).importing(self.session);
+        if list.is_empty() && !importing {
+            return None;
+        }
+        let chat = cx.entity().downgrade();
+        let mut chips: Vec<_> = list
+            .iter()
+            .enumerate()
+            .map(|(ix, a)| {
+                let chat = chat.clone();
+                let attachment = a.clone();
+                attachments::chip(
+                    ix,
+                    a,
+                    move |cx| {
+                        chat.update(cx, |this, cx| this.detach(&attachment, cx))
+                            .ok();
+                    },
+                    cx,
+                )
+            })
+            .collect();
+        if importing {
+            chips.push(attachments::attaching());
+        }
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(style::space::S6)
+                .px(px(10.))
+                .pt(px(10.))
+                .children(chips)
+                .into_any_element(),
+        )
     }
 
     fn draft_text(&self, cx: &App) -> String {
@@ -157,7 +272,7 @@ impl ChatView {
             return;
         }
         // An open form takes the text as an answer.
-        if mode == SendMode::Queue {
+        if mode == SendMode::Queue && self.draft_attachments(cx).is_empty() {
             let text = self.draft_text(cx);
             if self.own_answer(&text, cx) {
                 return;
@@ -189,13 +304,15 @@ impl ChatView {
         });
     }
 
-    pub(super) fn composer(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let chips = self.chips(cx);
         let turn = Turn::of(self.live_ref(cx));
         let can_act = self.hub.read(cx).state().can_act();
         let actions = self.actions.read(cx);
         let draft = actions.draft(self.session);
-        let empty = draft.is_none_or(|d| d.text().trim().is_empty());
-        let sending = draft.is_some_and(|d| d.sending());
+        let empty = draft.is_none_or(|d| d.is_blank());
+        // Held until what is being attached is.
+        let sending = draft.is_some_and(|d| d.sending()) || actions.importing(self.session);
         let conflict = draft.is_some_and(|d| d.conflict().is_some());
         let stopping = actions.is_busy(&Busy::Interrupt(self.session));
         let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
@@ -287,9 +404,15 @@ impl ChatView {
         });
         let editor_box = composer_box(
             div()
-                .relative()
-                .child(self.editor.clone())
-                .children(placeholder)
+                .flex()
+                .flex_col()
+                .children(chips)
+                .child(
+                    div()
+                        .relative()
+                        .child(self.editor.clone())
+                        .children(placeholder),
+                )
                 .into_any_element(),
             foot(
                 self.live_ref(cx).map(|l| &l.state),
@@ -303,6 +426,12 @@ impl ChatView {
         )
         .when(focused, |b| {
             b.border_color(style::accent()).shadow(vec![ring()])
+        })
+        .when(self.mode == Mode::Active, |b| {
+            b.drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(style::accent()))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.take_in(attachments::dropped(paths.paths()), window, cx);
+                }))
         });
 
         div()
@@ -316,7 +445,9 @@ impl ChatView {
             }))
             .on_action(cx.listener(|this, _: &Stop, _, cx| {
                 let running = Turn::of(this.live_ref(cx)).running.is_some();
-                if running && this.draft_text(cx).trim().is_empty() {
+                let blank =
+                    (this.actions.read(cx).draft(this.session)).is_none_or(|d| d.is_blank());
+                if running && blank {
                     this.interrupt(cx);
                 } else {
                     // The editor's own Escape.
@@ -348,7 +479,7 @@ impl ChatView {
             .actions
             .read(cx)
             .draft(self.session)
-            .map(|d| d.text().trim().to_owned())
+            .map(|d| attachments::with_summary(d.text().trim(), d.attachments()))
             .filter(|t| !t.is_empty());
         let status = (waiting > 0).then(|| {
             hint_text(
@@ -724,7 +855,10 @@ impl ChatView {
         let actions = self.actions.read(cx);
         let session = self.session;
         if let Some(theirs) = actions.draft(session).and_then(|d| d.conflict()) {
-            let preview = theirs.text.lines().next().unwrap_or("").to_owned();
+            let preview = attachments::with_summary(
+                theirs.text.lines().next().unwrap_or(""),
+                &theirs.attachments,
+            );
             return Some(
                 bar(style::wait())
                     .child(

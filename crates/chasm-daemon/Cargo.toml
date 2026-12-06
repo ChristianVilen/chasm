@@ -13,12 +13,14 @@ chasm-agy = { path = "../chasm-agy" }
 chasm-build = { path = "../chasm-build" }
 chasm-catalog = { path = "../chasm-catalog" }
 chasm-claude = { path = "../chasm-claude" }
+chasm-claude-rpc = { path = "../chasm-claude-rpc" }
 chasm-core = { path = "../chasm-core" }
 chasm-history = { path = "../chasm-history" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
+base64 = "0.22"
 libc = "0.2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -32,7 +34,6 @@ path = "src/bin/chasmd.rs"
 test = false
 
 [dev-dependencies]
-chasm-claude-rpc = { path = "../chasm-claude-rpc" }
 chasm-client = { path = "../chasm-client" }
 proptest = "1"
 tempfile = "3"

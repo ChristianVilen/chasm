@@ -1,0 +1,32 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA",
+    "action": {
+      "Send": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "text": "what does this show?",
+        "attachments": [
+          {
+            "Image": {
+              "blob": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "media_type": "image/png",
+              "width": 640,
+              "height": 480,
+              "bytes": 48213,
+              "name": "screenshot.png"
+            }
+          },
+          {
+            "Text": {
+              "blob": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "bytes": 61234,
+              "lines": 1284
+            }
+          }
+        ],
+        "mode": "Queue",
+        "consumes_draft_rev": 13
+      }
+    }
+  }
+}

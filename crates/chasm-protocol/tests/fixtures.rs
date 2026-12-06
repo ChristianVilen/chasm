@@ -335,6 +335,7 @@ fn fixtures_cover_every_variant() {
         ("CanonicalEvent", variants::<CanonicalEvent>()),
         ("ItemBody", variants::<ItemBody>()),
         ("ItemKind", variants::<ItemKind>()),
+        ("Attachment", variants::<model::Attachment>()),
         ("Request", variants::<Request>()),
         ("AlwaysOffer", variants::<model::AlwaysOffer>()),
         ("Refusal", variants::<Refusal>()),

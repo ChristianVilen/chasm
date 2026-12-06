@@ -52,9 +52,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
 
+use chasm_claude_rpc::protocol::Content;
 use chasm_model::{
-    ActionId, Harness, LiveState, Request, RequestId, RunState, SessionId, TaskStatus, TerminalId,
-    TurnId, TurnState,
+    ActionId, Attachment, Harness, LiveState, Request, RequestId, RunState, SessionId, TaskStatus,
+    TerminalId, TurnId, TurnState,
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
@@ -65,6 +66,7 @@ use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+use crate::attach;
 use crate::ctl::RunState as RunPhase;
 use crate::harness::{HarnessDriver, Reply};
 use crate::launch::DEFAULT_PROFILE;
@@ -88,33 +90,32 @@ pub struct Control {
 
 impl Control {
     pub fn draft(&self) -> Draft {
-        self.draft.clone().unwrap_or(Draft {
-            rev: DraftRev(0),
-            text: String::new(),
-        })
+        self.draft.clone().unwrap_or(empty_draft())
     }
 }
 
 pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
     let draft = draft(db, session)?;
     let mut stmt = db.prepare_cached(
-        "SELECT action_id, text, mode, queued_at FROM prompts \
+        "SELECT action_id, text, mode, queued_at, attachments FROM prompts \
          WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
     )?;
     let queued = stmt
         .query_map([session], |r| {
             let action: String = r.get(0)?;
             let mode: String = r.get(2)?;
-            Ok((action, r.get(1)?, mode, r.get(3)?))
+            let attachments: String = r.get(4)?;
+            Ok((action, r.get(1)?, mode, r.get(3)?, attachments))
         })?
         .filter_map(|row| {
-            let (action, text, mode, queued_ms) = match row {
+            let (action, text, mode, queued_ms, attachments) = match row {
                 Ok(row) => row,
                 Err(e) => return Some(Err(e)),
             };
             Some(Ok(QueuedPrompt {
                 action: action.parse().ok()?,
                 text,
+                attachments: attach::from_json(&attachments),
                 mode: parse_mode(&mode),
                 queued_ms,
             }))
@@ -142,16 +143,25 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
 
 fn draft(db: &Connection, session: &str) -> rusqlite::Result<Option<Draft>> {
     db.query_row(
-        "SELECT rev, text FROM drafts WHERE session_id = ?1",
+        "SELECT rev, text, attachments FROM drafts WHERE session_id = ?1",
         [session],
         |r| {
             Ok(Draft {
                 rev: DraftRev(r.get::<_, i64>(0)? as u64),
                 text: r.get(1)?,
+                attachments: attach::from_json(&r.get::<_, String>(2)?),
             })
         },
     )
     .optional()
+}
+
+fn empty_draft() -> Draft {
+    Draft {
+        rev: DraftRev(0),
+        text: String::new(),
+        attachments: Vec::new(),
+    }
 }
 
 fn parse_mode(mode: &str) -> SendMode {
@@ -359,6 +369,8 @@ struct Prepared {
     /// A `Settle`'s session is being resumed, as seen under the database
     /// lock: a resume that starts later sees it settled.
     resuming: bool,
+    /// What a `Send` gives the agent, its attachments read from the store.
+    content: Option<Result<Vec<Content>, Rejection>>,
 }
 
 impl Prepared {
@@ -380,6 +392,17 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
     };
     let worktree = worktree.map(|w| terminal::resolve(shared, w)).transpose()?;
     let mut prepared = Prepared::default();
+    if let Action::Send {
+        text, attachments, ..
+    } = action
+    {
+        // Reads the attachments from the store.
+        prepared.content = Some(
+            attach::check(&shared.paths, attachments)
+                .map(|()| attach::content(&shared.paths, text, attachments))
+                .map_err(|reason| Rejection::BadAttachment { reason }),
+        );
+    }
     match action {
         Action::NewSession {
             cwd,
@@ -741,6 +764,7 @@ fn decide(
         fresh,
         reopen,
         resuming,
+        content,
     } = prepared;
     let target = target.as_ref();
     let default_live = LiveState::default();
@@ -814,18 +838,19 @@ fn decide(
         Action::SetDraft {
             session,
             text,
+            attachments,
             base_rev,
         } => {
+            if let Err(reason) = attach::check_refs(attachments) {
+                return Ok(rejected(Rejection::BadAttachment { reason }));
+            }
             let session = session.to_string();
-            let current = draft(tx, &session)?.unwrap_or(Draft {
-                rev: DraftRev(0),
-                text: String::new(),
-            });
+            let current = draft(tx, &session)?.unwrap_or(empty_draft());
             if current.rev != *base_rev {
                 return Ok(rejected(Rejection::DraftConflict { current }));
             }
             let rev = DraftRev(current.rev.0 + 1);
-            set_draft(tx, &session, rev, text)?;
+            set_draft(tx, &session, rev, text, attachments)?;
             ActResult::Done {
                 created: None,
                 draft_rev: Some(rev),
@@ -834,6 +859,7 @@ fn decide(
         Action::Send {
             session,
             text,
+            attachments,
             mode,
             consumes_draft_rev,
         } => {
@@ -855,23 +881,24 @@ fn decide(
             {
                 return Ok(rejected(unavailable.into()));
             }
-            if !crate::harness::prompt_fits(driver, action_id, text, MAX_WRITE) {
-                return Ok(internal(format!(
-                    "the prompt is over the {MAX_WRITE}-byte limit"
-                )));
+            let content = match content.expect("prepared before deciding") {
+                Ok(content) => content,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE) {
+                return Ok(rejected(Rejection::BadAttachment {
+                    reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
+                }));
             }
             let session = session.to_string();
             let mut draft_rev = None;
             if let Some(rev) = consumes_draft_rev {
-                let current = draft(tx, &session)?.unwrap_or(Draft {
-                    rev: DraftRev(0),
-                    text: String::new(),
-                });
+                let current = draft(tx, &session)?.unwrap_or(empty_draft());
                 if current.rev != *rev {
                     return Ok(rejected(Rejection::DraftConflict { current }));
                 }
                 let next = DraftRev(rev.0 + 1);
-                set_draft(tx, &session, next, "")?;
+                set_draft(tx, &session, next, "", &[])?;
                 draft_rev = Some(next);
             }
             if let Some(owner) = &owner
@@ -881,7 +908,7 @@ fn decide(
                 remember_harness(tx, &owner.project, harness)?;
                 fx.projects = true;
             }
-            queue(tx, action_id, &session, text, *mode, now)?;
+            queue(tx, action_id, &session, text, attachments, *mode, now)?;
             fx.poke = true;
             ActResult::Done {
                 created: None,
@@ -974,16 +1001,16 @@ fn decide(
         Action::Resend { session, intent_id } | Action::Discard { session, intent_id } => {
             let session = session.to_string();
             // Only prompts are sent again or discarded.
-            let row: Option<(String, Option<String>, String)> = tx
+            let row: Option<(String, Option<String>, String, String)> = tx
                 .query_row(
-                    "SELECT o.status, o.retired_by, p.text FROM outbox o \
+                    "SELECT o.status, o.retired_by, p.text, p.attachments FROM outbox o \
                      JOIN prompts p ON p.intent_id = o.intent_id \
                      WHERE o.intent_id = ?1 AND o.session_id = ?2",
                     [intent_id, &session],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let Some((status, retired, text)) = row else {
+            let Some((status, retired, text, attachments)) = row else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
             if retired.is_some() || !matches!(status.as_str(), "uncertain" | "failed" | "unsent") {
@@ -999,7 +1026,16 @@ fn decide(
                 params![action_id.to_string(), intent_id],
             )?;
             if matches!(action, Action::Resend { .. }) {
-                queue(tx, action_id, &session, &text, SendMode::Queue, now)?;
+                let attachments = attach::from_json(&attachments);
+                queue(
+                    tx,
+                    action_id,
+                    &session,
+                    &text,
+                    &attachments,
+                    SendMode::Queue,
+                    now,
+                )?;
                 fx.poke = true;
             }
             done()
@@ -1010,14 +1046,11 @@ fn decide(
             base_rev,
         } => {
             let session = session.to_string();
-            let text = match queued_text(tx, &session, *prompt)? {
-                Ok(text) => text,
+            let (text, attachments) = match queued_text(tx, &session, *prompt)? {
+                Ok(queued) => queued,
                 Err(reason) => return Ok(rejected(reason)),
             };
-            let current = draft(tx, &session)?.unwrap_or(Draft {
-                rev: DraftRev(0),
-                text: String::new(),
-            });
+            let current = draft(tx, &session)?.unwrap_or(empty_draft());
             if current.rev != *base_rev {
                 return Ok(rejected(Rejection::DraftConflict { current }));
             }
@@ -1027,7 +1060,12 @@ fn decide(
             } else {
                 format!("{}\n\n{text}", current.text)
             };
-            set_draft(tx, &session, rev, &text)?;
+            let mut merged = current.attachments;
+            merged.extend(attachments);
+            if let Err(reason) = attach::check_refs(&merged) {
+                return Ok(rejected(Rejection::BadAttachment { reason }));
+            }
+            set_draft(tx, &session, rev, &text, &merged)?;
             unqueue(tx, &session, *prompt)?;
             ActResult::Done {
                 created: None,
@@ -1308,23 +1346,26 @@ fn fenced(tx: &Connection, session: &str) -> rusqlite::Result<Option<Rejection>>
     })
 }
 
-/// The text of the prompt the `Send` action `prompt` queued, if it is still
-/// queued: else `AlreadyResolved` if it went to the agent, `NotFound` if it
-/// is gone.
+/// The text and attachments of the prompt the `Send` action `prompt`
+/// queued, if it is still queued: else `AlreadyResolved` if it went to the
+/// agent, `NotFound` if it is gone.
 fn queued_text(
     tx: &Connection,
     session: &str,
     prompt: ActionId,
-) -> rusqlite::Result<Result<String, Rejection>> {
-    let row: Option<(String, String)> = tx
+) -> rusqlite::Result<Result<(String, Vec<Attachment>), Rejection>> {
+    let row: Option<(String, String, String)> = tx
         .query_row(
-            "SELECT status, text FROM prompts WHERE session_id = ?1 AND action_id = ?2",
+            "SELECT status, text, attachments FROM prompts \
+             WHERE session_id = ?1 AND action_id = ?2",
             [session, &prompt.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     Ok(match row {
-        Some((status, text)) if status == "queued" => Ok(text),
+        Some((status, text, attachments)) if status == "queued" => {
+            Ok((text, attach::from_json(&attachments)))
+        }
         Some(_) => Err(Rejection::AlreadyResolved {}),
         None => Err(Rejection::NotFound {}),
     })
@@ -1471,11 +1512,18 @@ fn write(
     }
 }
 
-fn set_draft(tx: &Connection, session: &str, rev: DraftRev, text: &str) -> rusqlite::Result<()> {
+fn set_draft(
+    tx: &Connection,
+    session: &str,
+    rev: DraftRev,
+    text: &str,
+    attachments: &[Attachment],
+) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO drafts (session_id, rev, text) VALUES (?1, ?2, ?3) \
-         ON CONFLICT (session_id) DO UPDATE SET rev = excluded.rev, text = excluded.text",
-        params![session, rev.0 as i64, text],
+        "INSERT INTO drafts (session_id, rev, text, attachments) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT (session_id) DO UPDATE SET rev = excluded.rev, text = excluded.text, \
+         attachments = excluded.attachments",
+        params![session, rev.0 as i64, text, attach::to_json(attachments)],
     )
     .map(drop)
 }
@@ -1487,6 +1535,7 @@ pub(crate) fn queue(
     action_id: ActionId,
     session: &str,
     text: &str,
+    attachments: &[Attachment],
     mode: SendMode,
     now: i64,
 ) -> rusqlite::Result<()> {
@@ -1496,12 +1545,14 @@ pub(crate) fn queue(
         _ => None,
     };
     tx.execute(
-        "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, resume_from) \
-         VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6)",
+        "INSERT INTO prompts \
+         (action_id, session_id, text, attachments, mode, status, queued_at, resume_from) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7)",
         params![
             action_id.to_string(),
             session,
             text,
+            attach::to_json(attachments),
             mode_str(mode),
             now,
             resume_from

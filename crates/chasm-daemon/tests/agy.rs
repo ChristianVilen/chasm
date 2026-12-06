@@ -49,6 +49,7 @@ fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
 fn send(app: &mut App, session: SessionId, text: &str) -> ActionId {
     let id = chasm_client::new_action_id();
     let action = Action::Send {
+        attachments: Vec::new(),
         session,
         text: text.into(),
         mode: SendMode::Queue,

@@ -34,6 +34,12 @@
 //!   `scroll`, `type` and `moves` force no frames, so the window draws
 //!   only what the input changes; they answer `sent=<count>
 //!   max_late_ms=<latest an event went out after its time>`.
+//! - `paste PATH|text:TEXT` pastes into the focused view as ⌘V would: the
+//!   image file at PATH (by its extension) or the file's text, or TEXT,
+//!   read through the editor's clipboard override, so the user's clipboard
+//!   is left alone.
+//! - `drop X Y PATH...` drops the files at (X, Y) as Finder would, without
+//!   activating the app as a real drop does.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
 //! - `info` answers `window=<number> x=<left> y=<top> frame=<W>x<H>
@@ -297,6 +303,57 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             })
             .await
         }
+        (Some("paste"), [what, ..]) => {
+            if !window.update(cx, |_, window, _| window.is_visible())? {
+                bail!("the window is covered; run front first");
+            }
+            let rest = line.trim_start()["paste".len()..].trim_start();
+            let item = match what.strip_prefix("text:") {
+                Some(_) => gpui::ClipboardItem::new_string(rest["text:".len()..].to_owned()),
+                None => clipboard_file(std::path::Path::new(rest))?,
+            };
+            cx.update(|cx| {
+                cx.set_global(chasm_editor::ClipboardOverride(Some(item)));
+            });
+            let key = Keystroke::parse("cmd-v")?;
+            window.update(cx, |_, window, cx| {
+                window.dispatch_keystroke(key.clone(), cx);
+                release(key, window, cx);
+            })?;
+            // Unread, it isn't left for a later paste of the user's.
+            cx.update(|cx| cx.set_global(chasm_editor::ClipboardOverride(None)));
+            drawn(window, cx).await?;
+            Ok(String::new())
+        }
+        (Some("drop"), [x, y, files @ ..]) if !files.is_empty() => {
+            let at = parse_point(x, y)?;
+            visible_at(window, at, cx)?;
+            let paths = gpui::ExternalPaths(files.iter().map(std::path::PathBuf::from).collect());
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::FileDrop(gpui::FileDropEvent::Entered {
+                        position: at,
+                        paths,
+                    }),
+                    cx,
+                );
+            })?;
+            drawn(window, cx).await?;
+            // The release a real drop sends, without its activating the app.
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: at,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })?;
+            drawn(window, cx).await?;
+            Ok(String::new())
+        }
         (Some("mark"), text) if !text.is_empty() => {
             eprintln!("chasm-app: mark {}", text.join(" "));
             Ok(String::new())
@@ -306,7 +363,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             "unknown request {line:?}; one of: front [WxH] [passthrough] [corner], back, \
              keys KEY..., move X Y, click X Y [right|double], \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
-             moves INTERVAL_MS X Y [X Y]..., mark TEXT, info"
+             moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, drop X Y PATH..., \
+             mark TEXT, info"
         ),
     }
 }
@@ -373,6 +431,25 @@ async fn shown(
 
 /// Waits until a frame drawn after this call, which needs the window to be
 /// visible: GPUI draws nothing while it's covered.
+/// The clipboard as copying `path` in an app leaves it: an image's
+/// bytes, or the file's text.
+fn clipboard_file(path: &std::path::Path) -> Result<gpui::ClipboardItem> {
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    let format = match path.extension().and_then(|e| e.to_str()) {
+        Some("png") => Some(gpui::ImageFormat::Png),
+        Some("jpg" | "jpeg") => Some(gpui::ImageFormat::Jpeg),
+        Some("gif") => Some(gpui::ImageFormat::Gif),
+        Some("webp") => Some(gpui::ImageFormat::Webp),
+        Some("tif" | "tiff") => Some(gpui::ImageFormat::Tiff),
+        Some("bmp") => Some(gpui::ImageFormat::Bmp),
+        _ => None,
+    };
+    Ok(match format {
+        Some(format) => gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes)),
+        None => gpui::ClipboardItem::new_string(String::from_utf8(bytes)?),
+    })
+}
+
 async fn drawn(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
     // Next-frame callbacks run before that frame draws, so the second one
     // runs after the first's frame was drawn.

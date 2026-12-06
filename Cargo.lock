@@ -1937,10 +1937,12 @@ dependencies = [
  "chasm-ui",
  "gpui",
  "gpui_platform",
+ "image",
  "objc2 0.6.5",
  "raw-window-handle",
  "self_cell",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2001,6 +2003,7 @@ name = "chasm-core"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "sha2",
  "tempfile",
 ]
 
@@ -2008,6 +2011,7 @@ dependencies = [
 name = "chasm-daemon"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chasm-acp",
  "chasm-agy",
  "chasm-build",

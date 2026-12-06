@@ -12,7 +12,7 @@ use std::time::Duration;
 use chasm_claude_rpc::scenario;
 use chasm_client::View;
 use chasm_daemon::outbox;
-use chasm_model::{Item, ItemBody, RequestId, RunSeq, SessionId, TurnState};
+use chasm_model::{Attachment, Item, ItemBody, RequestId, RunSeq, SessionId, TurnState};
 use chasm_protocol::{
     ActResult, Action, Created, Draft, DraftRev, FetchBody, FetchReq, HistoryHit, HistoryResume,
     Rejection, SendMode, Topic,
@@ -52,6 +52,7 @@ fn project(live: &Live) -> PathBuf {
 
 fn send(session: SessionId, text: &str, mode: SendMode) -> Action {
     Action::Send {
+        attachments: Vec::new(),
         session,
         text: text.into(),
         mode,
@@ -121,6 +122,7 @@ fn receipts_drafts_and_marks() {
     // The draft is published, and previewed in the index, before the ack.
     let id = chasm_client::new_action_id();
     let set = |text: &str, base: u64| Action::SetDraft {
+        attachments: Vec::new(),
         session,
         text: text.into(),
         base_rev: DraftRev(base),
@@ -132,6 +134,7 @@ fn receipts_drafts_and_marks() {
     assert_eq!(
         snapshot.draft,
         Draft {
+            attachments: Vec::new(),
             rev: DraftRev(1),
             text: "hello".into()
         }
@@ -146,12 +149,14 @@ fn receipts_drafts_and_marks() {
     );
     let conflict = rejected(Rejection::DraftConflict {
         current: Draft {
+            attachments: Vec::new(),
             rev: DraftRev(1),
             text: "hello".into(),
         },
     });
     assert_eq!(app.act(set("other", 0)), conflict);
     let stale = Action::Send {
+        attachments: Vec::new(),
         session,
         text: "hello".into(),
         mode: SendMode::Queue,
@@ -198,6 +203,7 @@ fn receipts_drafts_and_marks() {
 
 fn set_draft(session: SessionId) -> Action {
     Action::SetDraft {
+        attachments: Vec::new(),
         session,
         text: "x".into(),
         base_rev: DraftRev(0),
@@ -1133,6 +1139,7 @@ fn queued_prompts_are_edited_sent_now_or_removed() {
     assert_eq!(
         snapshot.draft,
         Draft {
+            attachments: Vec::new(),
             rev: DraftRev(1),
             text: "three".into()
         }
@@ -1391,4 +1398,140 @@ fn a_model_choice_applies_from_the_next_turn() {
         .filter(|(_, p)| String::from_utf8_lossy(p).contains("set_model"))
         .count();
     assert_eq!(switches, 2);
+}
+
+/// A prompt queued behind a running turn keeps its attachments: the queue
+/// shows them, the agent gets the image and the pasted text before the
+/// typed text, and the transcript shows the typed text with them.
+#[test]
+fn a_queued_prompt_keeps_its_attachments() {
+    let gate = tempfile::tempdir().unwrap();
+    let go = gate.path().join("go");
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let png = b"\x89PNG\r\n\x1a\n-not-really";
+    let b64 = "iVBORw0KGgotbm90LXJlYWxseQ==";
+    let content = serde_json::json!([
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
+        {"type": "text", "text": "pasted\nlines"},
+        {"type": "text", "text": "what is it?"},
+    ]);
+    let line = |extra: serde_json::Value| {
+        let mut v = serde_json::json!({
+            "type": "user",
+            "session_id": "",
+            "parent_tool_use_id": null,
+            "uuid": u(2),
+            "message": {"role": "user", "content": content},
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v.to_string()
+    };
+    let script = [
+        format!(">>> {INIT}"),
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#.into(),
+        format!(">>> {}", user_line(&u(1), "first")),
+        system_init(),
+        replay(&u(1), "first"),
+        format!("### await {}", go.display()),
+        assistant("msg_1", "done"),
+        result(),
+        format!(">>> {}", line(serde_json::json!({}))),
+        line(serde_json::json!({"session_id": SID, "isReplay": true})),
+        assistant("msg_2", "a picture"),
+        result(),
+        "### eof".into(),
+    ]
+    .join("\n");
+    let live = Live::new(&[&script]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Live { session });
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+
+    let paths = &live.env.paths;
+    let image = chasm_core::attachments::store(paths, png).unwrap();
+    let paste = chasm_core::attachments::store(paths, b"pasted\nlines").unwrap();
+    let attachments = vec![
+        Attachment::Image {
+            blob: image.parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: png.len() as u64,
+            name: Some("shot.png".into()),
+        },
+        Attachment::Text {
+            blob: paste.parse().unwrap(),
+            bytes: 12,
+            lines: 2,
+        },
+    ];
+    let with = |text: &str, attachments: Vec<Attachment>| Action::Send {
+        session,
+        text: text.into(),
+        attachments,
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+    };
+    // A file the store doesn't have is refused before anything is queued.
+    let missing = Attachment::Text {
+        blob: "0".repeat(64).parse().unwrap(),
+        bytes: 1,
+        lines: 1,
+    };
+    assert!(matches!(
+        app.act(with("x", vec![missing])),
+        ActResult::Rejected {
+            reason: Rejection::BadAttachment { .. }
+        }
+    ));
+    assert_eq!(
+        app.act(with("what is it?", attachments.clone())),
+        done(None)
+    );
+    let queued = app.live(handle).unwrap().queued;
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].attachments, attachments);
+    // Taken into the draft, a queued prompt brings its attachments.
+    let edited = chasm_client::new_action_id();
+    assert_eq!(
+        app.act_as(edited, with("", attachments[1..].to_vec())),
+        done(None)
+    );
+    assert_eq!(
+        app.act(Action::EditQueued {
+            session,
+            prompt: edited,
+            base_rev: DraftRev(0),
+        }),
+        done(Some(1))
+    );
+    let snapshot = app.live(handle).unwrap();
+    assert_eq!(snapshot.draft.attachments, attachments[1..]);
+    assert_eq!(snapshot.queued.len(), 1);
+
+    // The script fails unless the write carries both attachments.
+    fs::write(&go, "").unwrap();
+    wait_until("the queued prompt to run", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 2)
+    });
+    let sent = live
+        .timeline(&session_id)
+        .into_iter()
+        .filter_map(|(_, item)| match item.body {
+            ItemBody::UserMessage {
+                text, attachments, ..
+            } if !attachments.is_empty() => Some((text, attachments)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sent, [("what is it?".to_owned(), attachments)]);
 }

@@ -299,6 +299,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
     done(app.act_as(
         set_draft,
         Action::SetDraft {
+            attachments: Vec::new(),
             session: id,
             text: "keep me".into(),
             base_rev: DraftRev(0),
@@ -328,6 +329,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
     assert_eq!(rejection(app.act(settle(id))), Rejection::Settled {});
     assert_eq!(
         rejection(app.act(Action::Send {
+            attachments: Vec::new(),
             session: id,
             text: "more".into(),
             mode: SendMode::Queue,

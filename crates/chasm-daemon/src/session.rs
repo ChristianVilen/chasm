@@ -67,13 +67,13 @@ use chasm_claude::LineSplitter;
 use chasm_core::channel::ChannelPaths;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
-    ActionId, CanonicalEvent, InterruptReason, Item, ItemBody, ItemStatus, LiveState, Resolution,
-    RunEvidence, RunOutcome, RunSeq, RunState, SessionId, TurnId, TurnState,
+    ActionId, Attachment, CanonicalEvent, InterruptReason, Item, ItemBody, ItemStatus, LiveState,
+    Resolution, RunEvidence, RunOutcome, RunSeq, RunState, SessionId, TurnId, TurnState,
 };
 use chasm_protocol::{FetchId, FetchReq, LiveSnapshot, PageCursor, SubId, Topic, TopicSnapshot};
 use chasm_run::session_dir::InRecord;
 use chasm_shim_protocol::ShimKind;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::cache::{self, Checkpoint};
 use crate::harness::Observer;
@@ -304,6 +304,7 @@ impl Engine {
                 live: Box::new(LiveSnapshot {
                     state: LiveState::default(),
                     draft: chasm_protocol::Draft {
+                        attachments: Vec::new(),
                         rev: chasm_protocol::DraftRev(0),
                         text: String::new(),
                     },
@@ -1574,8 +1575,56 @@ pub(crate) fn outcome(end: End) -> RunOutcome {
 
 /// Fills in the chasm action that wrote a user message or answered a
 /// request (see the module docs): the one behind write `via` if the event
-/// was decoded from it.
+/// was decoded from it. A user message chasm sent with attachments then
+/// shows them, and the text typed rather than the pasted texts the agent
+/// got with it.
 fn attribute(
+    event: &mut CanonicalEvent,
+    io: &mut RunIo,
+    source: &dyn RunSource,
+    session: &str,
+    db: &Connection,
+    via: Option<u128>,
+) {
+    attribute_action(event, io, source, session, db, via);
+    if let CanonicalEvent::ItemCompleted { item } = event
+        && let ItemBody::UserMessage {
+            text,
+            action: Some(action),
+            attachments,
+        } = &mut item.body
+        && attachments.is_empty()
+    {
+        match sent_attachments(db, session, *action) {
+            Ok(Some((sent_text, sent))) => {
+                *text = sent_text;
+                *attachments = sent;
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("chasmd: cannot look up the attachments of {action}: {e}"),
+        }
+    }
+}
+
+/// The text and attachments of the prompt `action` sent, if it had any
+/// attachments.
+fn sent_attachments(
+    db: &Connection,
+    session: &str,
+    action: ActionId,
+) -> rusqlite::Result<Option<(String, Vec<Attachment>)>> {
+    let row: Option<(String, String)> = db
+        .query_row(
+            "SELECT text, attachments FROM prompts \
+             WHERE session_id = ?1 AND action_id = ?2 AND attachments <> '[]'",
+            [session, &action.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(text, json)| (text, crate::attach::from_json(&json))))
+}
+
+fn attribute_action(
     event: &mut CanonicalEvent,
     io: &mut RunIo,
     source: &dyn RunSource,

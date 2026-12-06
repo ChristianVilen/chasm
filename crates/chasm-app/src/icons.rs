@@ -56,6 +56,8 @@ icons! {
     Compact => "compact.svg",
     Dot => "dot.svg",
     Info => "info.svg",
+    Image => "image.svg",
+    Paste => "paste.svg",
     Pencil => "pencil.svg",
     Pi => "pi.svg",
     Plus => "plus.svg",

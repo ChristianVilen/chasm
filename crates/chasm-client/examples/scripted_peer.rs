@@ -449,6 +449,7 @@ pub fn run(verbose: bool) -> Result<()> {
         handles.push(handle);
     }
     let action_id = client.act(Action::Send {
+        attachments: Vec::new(),
         session: session(),
         text: "hi".into(),
         mode: chasm_protocol::SendMode::Queue,
@@ -496,6 +497,7 @@ pub fn run(verbose: bool) -> Result<()> {
                 .is_some_and(|s| s.0 >= 5)
         {
             second = Some(client.act(Action::Send {
+                attachments: Vec::new(),
                 session: session(),
                 text: "again".into(),
                 mode: chasm_protocol::SendMode::Queue,

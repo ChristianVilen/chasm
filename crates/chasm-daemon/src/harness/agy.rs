@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use chasm_acp::wire::{self, Id};
 use chasm_agy::form;
+use chasm_claude_rpc::protocol::Content;
 use chasm_history::agy::LatestCall;
 use chasm_model::{
     ActionId, AlwaysOffer, ApprovalOptions, Handshake, LiveState, ModelCall, Request, RunHandshake,
@@ -132,11 +133,19 @@ impl HarnessDriver for Agy {
         &self,
         intent: &str,
         action: ActionId,
-        text: &str,
+        content: &[Content],
         session: Option<&str>,
     ) -> Option<Vec<u8>> {
         let id = Id::Str(rpc_id(intent));
-        Some(wire::prompt(id, session?, text, Some(action)).to_line())
+        // agy's `initialize` offers `promptCapabilities.image`.
+        let blocks = content
+            .iter()
+            .map(|part| match part {
+                Content::Text(text) => wire::text_block(text),
+                Content::Image { media_type, data } => wire::image_block(media_type, data),
+            })
+            .collect();
+        Some(wire::prompt_blocks(id, session?, blocks, Some(action)).to_line())
     }
 
     /// `session/cancel` stops whatever turn runs when agy reads it: ACP
@@ -445,14 +454,30 @@ mod tests {
     #[test]
     fn prompts_and_cancels_wait_for_the_session() {
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
-        assert_eq!(Agy.prompt("dispatch:a", action, "hi", None), None);
-        let prompt = parse(&Agy.prompt("dispatch:a", action, "hi", Some("S")).unwrap());
+        let hi = [Content::Text("hi".into())];
+        assert_eq!(Agy.prompt("dispatch:a", action, &hi, None), None);
+        let prompt = parse(&Agy.prompt("dispatch:a", action, &hi, Some("S")).unwrap());
         assert_eq!(prompt["method"], "session/prompt");
         assert_eq!(prompt["id"], rpc_id("dispatch:a"));
         assert_eq!(prompt["params"]["sessionId"], "S");
         assert_eq!(
             prompt["params"]["_meta"]["chasm"]["action"],
             action.to_string()
+        );
+        let image = Content::Image {
+            media_type: "image/png".into(),
+            data: "iVBORw==".into(),
+        };
+        let prompt = parse(
+            &Agy.prompt("dispatch:b", action, &[image, hi[0].clone()], Some("S"))
+                .unwrap(),
+        );
+        assert_eq!(
+            prompt["params"]["prompt"],
+            serde_json::json!([
+                {"type": "image", "mimeType": "image/png", "data": "iVBORw=="},
+                {"type": "text", "text": "hi"},
+            ])
         );
         assert_eq!(Agy.interrupt("i", &TurnCause::Resume {}, None), None);
         let cancel = parse(

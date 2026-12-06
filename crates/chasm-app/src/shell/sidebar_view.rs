@@ -540,6 +540,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             Actions::global(cx).update(cx, |a, cx| {
                 let empty = chasm_protocol::Draft {
+                    attachments: Vec::new(),
                     rev: chasm_protocol::DraftRev(1),
                     text: String::new(),
                 };
@@ -986,6 +987,7 @@ pub(super) mod tests {
         cx.update(|_, cx| {
             Actions::global(cx).update(cx, |a, cx| {
                 let empty = chasm_protocol::Draft {
+                    attachments: Vec::new(),
                     rev: chasm_protocol::DraftRev(1),
                     text: String::new(),
                 };

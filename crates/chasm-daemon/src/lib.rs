@@ -20,6 +20,7 @@
 //! into the [`sink::RunSink`] and stops the runs the user asked to
 //! ([`stop`]).
 
+pub mod attach;
 pub mod cache;
 pub mod claude_jsonl;
 pub mod command;

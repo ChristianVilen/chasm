@@ -162,7 +162,10 @@ impl State {
                     if item.scope == (ScopeId::Main {}) && item.status != ItemStatus::Streaming =>
                 {
                     match &item.body {
-                        ItemBody::UserMessage { text, .. } => crate::prompt_title(text),
+                        ItemBody::UserMessage {
+                            text, attachments, ..
+                        } => crate::prompt_title(text)
+                            .or_else(|| attachments.first().map(|a| a.label())),
                         _ => None,
                     }
                 }
@@ -829,6 +832,7 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
         ItemKind::UserMessage {} => ItemBody::UserMessage {
             text: String::new(),
             action: None,
+            attachments: Vec::new(),
         },
         ItemKind::AssistantText {} => ItemBody::AssistantText {
             text: String::new(),

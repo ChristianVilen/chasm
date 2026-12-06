@@ -11,6 +11,6 @@ mod movement;
 pub mod timing;
 
 pub use editor::{
-    ContextMenuItem, ContextMenuRenderer, DismissMenu, Editor, EditorEvent, EditorStyle, Ghost,
-    Redo, Right, TrackedId, Undo, flash_alpha, init,
+    ClipboardOverride, ContextMenuItem, ContextMenuRenderer, DismissMenu, Editor, EditorEvent,
+    EditorStyle, Ghost, Redo, Right, TrackedId, Undo, flash_alpha, init,
 };

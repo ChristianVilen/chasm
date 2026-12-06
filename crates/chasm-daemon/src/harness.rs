@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
+use chasm_claude_rpc::protocol::Content;
 use chasm_model::{
     ActionId, AlwaysOffer, Harness, LiveState, Question, Request, RunMapper, RunSeq, TaskId,
     TurnCause,
@@ -85,14 +86,15 @@ pub(crate) trait HarnessDriver: Sync {
         false
     }
 
-    /// The write of a prompt as outbox intent `intent`, carrying `action`;
-    /// `session` is the agent's session the run opened, if its handshake
-    /// names one. `None` if the run can't take one yet.
+    /// The write of a prompt of `content` (see [`crate::attach::content`])
+    /// as outbox intent `intent`, carrying `action`; `session` is the
+    /// agent's session the run opened, if its handshake names one. `None`
+    /// if the run can't take one yet.
     fn prompt(
         &self,
         intent: &str,
         action: ActionId,
-        text: &str,
+        content: &[Content],
         session: Option<&str>,
     ) -> Option<Vec<u8>>;
 
@@ -331,17 +333,17 @@ pub(crate) fn session_driver(
     driver(harness).map_err(|e| format!("session {session}: {e}"))
 }
 
-/// Whether `driver`'s write of prompt `text` takes at most `max` bytes,
-/// in an agent session with the longest ID chasm takes.
+/// Whether `driver`'s write of a prompt of `content` takes at most `max`
+/// bytes, in an agent session with the longest ID chasm takes.
 pub(crate) fn prompt_fits(
     driver: &dyn HarnessDriver,
     action: ActionId,
-    text: &str,
+    content: &[Content],
     max: usize,
 ) -> bool {
     let longest = "0".repeat(agy::MAX_SESSION_ID);
     driver
-        .prompt("", action, text, Some(&longest))
+        .prompt("", action, content, Some(&longest))
         .is_some_and(|w| w.len() <= max)
 }
 

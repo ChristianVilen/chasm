@@ -60,6 +60,7 @@
 //! fields are added only as optional or defaulted; unknown fields are ignored
 //! and unknown variants fail to decode.
 
+mod attachment;
 mod event;
 mod harness;
 mod id;
@@ -71,6 +72,7 @@ mod spool;
 
 use serde::{Deserialize, Serialize};
 
+pub use attachment::*;
 pub use event::*;
 pub use harness::*;
 pub use id::*;

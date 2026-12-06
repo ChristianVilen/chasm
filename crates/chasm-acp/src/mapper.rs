@@ -334,6 +334,7 @@ impl<D: Dialect> AcpMapper<D> {
                 status: ItemStatus::Complete,
                 at_ms,
                 body: ItemBody::UserMessage {
+                    attachments: Vec::new(),
                     text: wire::prompt_text(params),
                     action,
                 },

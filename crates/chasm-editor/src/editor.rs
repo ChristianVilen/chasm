@@ -13,6 +13,32 @@ use gpui::{
 };
 
 pub use crate::buffer::TrackedId;
+
+type PasteHandler = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
+
+/// What the next paste reads instead of the system clipboard, once: a
+/// test or a dev-control client pastes through it without touching the
+/// user's clipboard.
+#[derive(Default)]
+pub struct ClipboardOverride(pub Option<ClipboardItem>);
+
+impl gpui::Global for ClipboardOverride {}
+
+/// The clipboard as a paste reads it: [`ClipboardOverride`]'s item if set.
+fn peek_clipboard(cx: &App) -> Option<ClipboardItem> {
+    cx.try_global::<ClipboardOverride>()
+        .and_then(|o| o.0.clone())
+        .or_else(|| cx.read_from_clipboard())
+}
+
+/// What a paste reads, taking [`ClipboardOverride`]'s item.
+fn take_clipboard(cx: &mut App) -> Option<ClipboardItem> {
+    cx.try_global::<ClipboardOverride>()
+        .is_some_and(|o| o.0.is_some())
+        .then(|| cx.global_mut::<ClipboardOverride>().0.take())
+        .flatten()
+        .or_else(|| cx.read_from_clipboard())
+}
 use crate::buffer::{Affinity, Buffer, Selection, offset_from_utf16, offset_to_utf16};
 use crate::element::{EditorElement, Layout};
 use crate::highlight::{Styles, highlight};
@@ -378,6 +404,8 @@ pub struct Editor {
     blink_epoch: u64,
     /// Where the open context menu was requested, in window coordinates.
     context_menu: Option<Point<Pixels>>,
+    /// Sees each paste first; see [`Editor::set_paste_handler`].
+    paste_handler: Option<PasteHandler>,
     menu_renderer: Option<ContextMenuRenderer>,
     pub(crate) flash: Option<Flash>,
     pub(crate) found: Option<Found>,
@@ -457,6 +485,7 @@ impl Editor {
             drag_pointer: Point::default(),
             drag_scrolling: false,
             context_menu: None,
+            paste_handler: None,
             menu_renderer: None,
             reported_selection: 0..0,
             extra_selections: Vec::new(),
@@ -1083,13 +1112,34 @@ impl Editor {
         }
     }
 
+    /// Gives each paste to `handler` first, which returns whether it took
+    /// it; text it leaves is pasted as usual. The handler can't update the
+    /// editor, which is being updated.
+    pub fn set_paste_handler(
+        &mut self,
+        handler: impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static,
+    ) {
+        self.paste_handler = Some(Rc::new(handler));
+    }
+
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .filter(|text| !text.is_empty())
+        let Some(item) = take_clipboard(cx) else {
+            return;
+        };
+        if let Some(handler) = self.paste_handler.clone()
+            && handler(&item, window, cx)
         {
+            return;
+        }
+        if let Some(text) = item.text().filter(|text| !text.is_empty()) {
             self.user_edit(window, cx, |b| b.paste(&text));
+        }
+    }
+
+    /// Inserts `text` at the selection, as a paste of it would.
+    pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.read_only && !text.is_empty() {
+            self.user_edit(window, cx, |b| b.paste(text));
         }
     }
 
@@ -1203,10 +1253,11 @@ impl Editor {
         }
         items.push(item("Copy", Box::new(Copy), selected));
         if !self.read_only {
-            let can_paste = cx
-                .read_from_clipboard()
-                .and_then(|item| item.text())
-                .is_some_and(|text| !text.is_empty());
+            let handles = self.paste_handler.is_some();
+            let can_paste = peek_clipboard(cx).is_some_and(|item| {
+                handles && !item.entries().is_empty()
+                    || item.text().is_some_and(|text| !text.is_empty())
+            });
             items.push(item("Paste", Box::new(Paste), can_paste));
         }
         items.push(ContextMenuItem {

@@ -140,6 +140,7 @@ impl Publisher {
             live: LiveSnapshot {
                 state: LiveState::default(),
                 draft: Draft {
+                    attachments: Vec::new(),
                     rev: DraftRev(0),
                     text: String::new(),
                 },
@@ -330,6 +331,7 @@ impl Publisher {
                 }
                 let rev = DraftRev(base_rev.0 + 1);
                 self.live.draft = Draft {
+                    attachments: Vec::new(),
                     rev,
                     text: text.clone(),
                 };
@@ -341,6 +343,7 @@ impl Publisher {
             }
             Action::Send { text, .. } => {
                 let body = ItemBody::UserMessage {
+                    attachments: Vec::new(),
                     text: text.clone(),
                     action: Some(id),
                 };
@@ -674,6 +677,7 @@ impl Publisher {
     /// Records a write in the live outbox.
     pub fn outbox(&mut self, n: u64) -> Vec<Change> {
         self.live.outbox.push(OutboxRow {
+            attachments: Vec::new(),
             intent_id: format!("dispatch:{n}"),
             kind: "prompt".into(),
             status: OutboxStatus::Written,

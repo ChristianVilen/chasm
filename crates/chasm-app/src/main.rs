@@ -65,6 +65,7 @@ fn run_shell() -> Result<()> {
             chooser::init(cx);
             tabs::init(cx);
             shell::init(cx);
+            chat::attachments::init(paths.clone(), cx);
             sync::SyncHub::init(paths.clone(), cx);
             actions::Actions::init(cx);
             notifications::Notifier::init(&paths, cx);

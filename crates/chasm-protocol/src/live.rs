@@ -1,6 +1,6 @@
 //! The `Live` topic: a session's state beside its transcript.
 
-use chasm_model::{ActionId, LiveState};
+use chasm_model::{ActionId, Attachment, LiveState};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{DraftRev, SendMode};
@@ -24,6 +24,15 @@ pub struct LiveSnapshot {
 pub struct Draft {
     pub rev: DraftRev,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+impl Draft {
+    /// Whether it has nothing to send.
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty() && self.attachments.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +40,8 @@ pub struct QueuedPrompt {
     /// The `Send` that queued it.
     pub action: ActionId,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     pub mode: SendMode,
     pub queued_ms: i64,
 }
@@ -44,6 +55,9 @@ pub struct OutboxRow {
     /// A prompt's text, so an uncertain prompt can be shown and resent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// A prompt's attachments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     /// The action that caused the write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionId>,

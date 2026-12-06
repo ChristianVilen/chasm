@@ -16,10 +16,11 @@ pub mod prompts;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use chasm_model::{ActionId, RequestId, SessionId, TaskId, TurnId};
+use chasm_model::{ActionId, Attachment, MAX_ATTACHMENTS, RequestId, SessionId, TaskId, TurnId};
 use chasm_protocol::{ActResult, Action, Draft, SendMode};
 use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
 
+use crate::chat::attachments;
 use crate::sync::{Acked, SyncHub};
 use draft::{DraftMachine, Effect, Readiness, describe};
 use focus::{FocusActions, FocusOp, Undo};
@@ -62,6 +63,8 @@ impl Busy {
 #[derive(Debug, PartialEq)]
 pub struct ChatShown {
     text: Option<String>,
+    attachments: Vec<Attachment>,
+    importing: bool,
     sending: bool,
     conflict: Option<Draft>,
     error: Option<String>,
@@ -90,6 +93,16 @@ pub struct Actions {
     focus: FocusActions,
     /// Ends the undo offer when its time is up.
     undo_timer: Option<Task<()>>,
+    imports: HashMap<SessionId, Imports>,
+}
+
+/// A session's pastes and drops being read into the attachment store,
+/// each added to the draft in the order it came once those before it are.
+#[derive(Default)]
+struct Imports {
+    next: u64,
+    /// By intake, what each made once it's done.
+    slots: std::collections::BTreeMap<u64, Option<Vec<Result<Attachment, String>>>>,
 }
 
 struct GlobalActions(Entity<Actions>);
@@ -118,6 +131,7 @@ impl Actions {
                 close_held: None,
                 focus: FocusActions::default(),
                 undo_timer: None,
+                imports: HashMap::new(),
             }
         });
         cx.set_global(GlobalActions(actions));
@@ -163,6 +177,8 @@ impl Actions {
         busy.sort_unstable();
         ChatShown {
             text: draft.map(|d| d.text().to_owned()),
+            attachments: draft.map(|d| d.attachments().to_vec()).unwrap_or_default(),
+            importing: self.importing(session),
             sending: draft.is_some_and(DraftMachine::sending),
             conflict: draft.and_then(|d| d.conflict().cloned()),
             error: draft.and_then(|d| d.error().map(str::to_owned)),
@@ -205,10 +221,116 @@ impl Actions {
         cx.notify();
     }
 
+    /// The user changed the attachments of the session's draft.
+    pub fn set_attachments(
+        &mut self,
+        session: SessionId,
+        attachments: Vec<Attachment>,
+        cx: &mut Context<Self>,
+    ) {
+        self.machine(session)
+            .set_attachments(attachments, Instant::now());
+        self.close_held = None;
+        self.poll(cx);
+        cx.notify();
+    }
+
+    /// Reads `files` into the attachment store off the main thread, then
+    /// adds them to the session's draft after what earlier intakes add.
+    pub fn import(
+        &mut self,
+        session: SessionId,
+        files: Vec<attachments::Pending>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(paths) = attachments::paths(cx) else {
+            return;
+        };
+        let imports = self.imports.entry(session).or_default();
+        let seq = imports.next;
+        imports.next += 1;
+        imports.slots.insert(seq, None);
+        let task = cx.background_spawn(async move {
+            files
+                .into_iter()
+                .map(|f| attachments::import(&paths, f))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let made = task.await;
+            this.update(cx, |this, cx| this.imported(session, seq, made, cx))
+                .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn imported(
+        &mut self,
+        session: SessionId,
+        seq: u64,
+        made: Vec<Result<Attachment, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(imports) = self.imports.get_mut(&session) else {
+            return;
+        };
+        imports.slots.insert(seq, Some(made));
+        let mut ready = Vec::new();
+        while let Some(entry) = imports.slots.first_entry() {
+            if entry.get().is_none() {
+                break;
+            }
+            ready.extend(entry.remove().into_iter().flatten());
+        }
+        if imports.slots.is_empty() {
+            self.imports.remove(&session);
+        }
+        if ready.is_empty() {
+            cx.notify();
+            return;
+        }
+        let mut list = self
+            .drafts
+            .get(&session)
+            .map(|d| d.attachments().to_vec())
+            .unwrap_or_default();
+        let mut failed = Vec::new();
+        for result in ready {
+            match result {
+                Ok(_) if list.len() >= MAX_ATTACHMENTS => failed.push(format!(
+                    "a prompt takes at most {MAX_ATTACHMENTS} attachments"
+                )),
+                Ok(a) => list.push(a),
+                Err(e) => failed.push(e),
+            }
+        }
+        failed.dedup();
+        self.set_attachments(session, list, cx);
+        if !failed.is_empty() {
+            self.notices.insert(
+                session,
+                format!("Couldn't attach that: {}", failed.join("; ")),
+            );
+        }
+        cx.notify();
+    }
+
+    /// Whether pastes or drops into the session are still being read.
+    pub fn importing(&self, session: SessionId) -> bool {
+        self.imports.contains_key(&session)
+    }
+
     /// The draft `Live` published for the session.
     pub fn live_draft(&mut self, session: SessionId, draft: &Draft, cx: &mut Context<Self>) {
         let shown = |a: &Self| {
-            (a.drafts.get(&session)).map(|m| (m.text().to_owned(), m.conflict().cloned()))
+            (a.drafts.get(&session)).map(|m| {
+                (
+                    m.text().to_owned(),
+                    m.attachments().to_vec(),
+                    m.conflict().cloned(),
+                )
+            })
         };
         let before = shown(self);
         self.machine(session).live(draft);
@@ -254,6 +376,10 @@ impl Actions {
         if !self.can_act(cx) {
             return false;
         }
+        // Not without what is still being attached.
+        if self.importing(session) {
+            return false;
+        }
         let Some((captured, effect)) = self
             .machine(session)
             .send(mode, &mut chasm_client::new_action_id)
@@ -261,8 +387,13 @@ impl Actions {
             return false;
         };
         self.notices.remove(&session);
-        self.prompts
-            .add(session, captured.id, captured.text, captured.mode);
+        self.prompts.add(
+            session,
+            captured.id,
+            captured.text,
+            captured.attachments,
+            captured.mode,
+        );
         if let Some(effect) = effect {
             self.apply(session, effect, cx);
         }
@@ -359,13 +490,14 @@ impl Actions {
         Some(id)
     }
 
-    /// Sends the uncertain prompt `intent_id`, whose text is `text`, again
-    /// as a new prompt.
+    /// Sends the uncertain prompt `intent_id`, of `text` and
+    /// `attachments`, again as a new prompt.
     pub fn resend(
         &mut self,
         session: SessionId,
         intent_id: String,
         text: String,
+        attachments: Vec<Attachment>,
         cx: &mut Context<Self>,
     ) {
         if self.is_busy(&Busy::Outbox(session, intent_id.clone())) {
@@ -374,7 +506,8 @@ impl Actions {
         let what = Busy::Resend(session, intent_id.clone());
         if let Some(id) = self.act(what, Action::Resend { session, intent_id }, cx) {
             // Queued under the Resend's ID.
-            self.prompts.add(session, id, text, SendMode::Queue);
+            self.prompts
+                .add(session, id, text, attachments, SendMode::Queue);
         }
     }
 

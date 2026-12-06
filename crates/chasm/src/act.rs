@@ -282,6 +282,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             steer,
             draft_rev,
         } => Action::Send {
+            attachments: Vec::new(),
             session,
             text,
             mode: if steer {
@@ -356,6 +357,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             text,
             base_rev,
         } => Action::SetDraft {
+            attachments: Vec::new(),
             session,
             text,
             base_rev: DraftRev(base_rev),

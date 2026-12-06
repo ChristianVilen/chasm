@@ -219,9 +219,30 @@ pub fn resume_session(id: Id, session: &str, cwd: &str) -> Message {
 /// A prompt, carrying the chasm action that sent it in `_meta`, where
 /// [`prompt_action`] finds it.
 pub fn prompt(id: Id, session: &str, text: &str, action: Option<ActionId>) -> Message {
+    prompt_blocks(id, session, vec![text_block(text)], action)
+}
+
+/// A text content block.
+pub fn text_block(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+/// An image content block of base64 `data`, for an agent whose
+/// `promptCapabilities` take images.
+pub fn image_block(media_type: &str, data: &str) -> Value {
+    json!({"type": "image", "mimeType": media_type, "data": data})
+}
+
+/// `session/prompt` with content `blocks`, in order.
+pub fn prompt_blocks(
+    id: Id,
+    session: &str,
+    blocks: Vec<Value>,
+    action: Option<ActionId>,
+) -> Message {
     let mut params = json!({
         "sessionId": session,
-        "prompt": [{"type": "text", "text": text}],
+        "prompt": blocks,
     });
     if let Some(action) = action {
         params["_meta"] = json!({"chasm": {"action": action.to_string()}});

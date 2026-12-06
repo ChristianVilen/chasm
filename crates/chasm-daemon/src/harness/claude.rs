@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
+use chasm_claude_rpc::protocol::{Content, user_message};
 use chasm_model::AlwaysOffer;
 use chasm_model::{ActionId, Request, RunMapper, RunSeq, TaskId, TurnCause};
 use chasm_protocol::QuestionAnswer;
@@ -70,10 +71,10 @@ impl HarnessDriver for Claude {
         &self,
         _intent: &str,
         action: ActionId,
-        text: &str,
+        content: &[Content],
         _session: Option<&str>,
     ) -> Option<Vec<u8>> {
-        Some(user_line(action, text))
+        Some(user_message(content, Some(&action.user_uuid())).into_bytes())
     }
 
     fn interrupt(
@@ -225,16 +226,6 @@ fn plugin_args(data_dir: &Path) -> Vec<String> {
 }
 
 /// The stream-json line of a prompt, carrying `action`'s message UUID.
-fn user_line(action: ActionId, text: &str) -> Vec<u8> {
-    line(json!({
-        "type": "user",
-        "session_id": "",
-        "parent_tool_use_id": null,
-        "uuid": action.user_uuid(),
-        "message": {"role": "user", "content": text},
-    }))
-}
-
 fn line(value: Value) -> Vec<u8> {
     let mut line = value.to_string().into_bytes();
     line.push(b'\n');
@@ -429,11 +420,26 @@ mod tests {
     #[test]
     fn a_prompt_line_carries_its_actions_uuid() {
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
-        let line = user_line(action, "hi");
+        let line = Claude
+            .prompt("", action, &[Content::Text("hi".into())], None)
+            .unwrap();
         let v: Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(v["uuid"], action.user_uuid());
         assert_eq!(v["message"]["content"], "hi");
         assert!(line.ends_with(b"\n"));
+        let image = Content::Image {
+            media_type: "image/png".into(),
+            data: "iVBORw==".into(),
+        };
+        let line = Claude
+            .prompt("", action, &[image, Content::Text("what?".into())], None)
+            .unwrap();
+        let v: Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(
+            v["message"]["content"][0]["source"]["media_type"],
+            "image/png"
+        );
+        assert_eq!(v["message"]["content"][1]["text"], "what?");
     }
 
     #[test]

@@ -454,12 +454,14 @@ fn run(seed: u64, steps: usize) -> Stats {
                 next_action += 1;
                 let action = if rng.chance(50) {
                     Action::SetDraft {
+                        attachments: Vec::new(),
                         session: session(0),
                         text: rng.text(),
                         base_rev: client.draft_rev(),
                     }
                 } else {
                     Action::Send {
+                        attachments: Vec::new(),
                         session: session(0),
                         text: rng.text(),
                         mode: SendMode::Queue,

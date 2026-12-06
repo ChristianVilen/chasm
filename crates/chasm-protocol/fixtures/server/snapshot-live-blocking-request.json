@@ -156,12 +156,30 @@
           },
           "draft": {
             "rev": 12,
-            "text": ""
+            "text": "",
+            "attachments": [
+              {
+                "Text": {
+                  "blob": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "bytes": 4096,
+                  "lines": 120
+                }
+              }
+            ]
           },
           "queued": [
             {
               "action": "01JEB6QA00000000000000000A",
               "text": "then update the docs",
+              "attachments": [
+                {
+                  "Text": {
+                    "blob": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "bytes": 4096,
+                    "lines": 120
+                  }
+                }
+              ],
               "mode": "Queue",
               "queued_ms": 1764850095000
             }
@@ -193,6 +211,15 @@
               "status": "Failed",
               "created_ms": 2,
               "text": "retry me",
+              "attachments": [
+                {
+                  "Text": {
+                    "blob": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "bytes": 4096,
+                    "lines": 120
+                  }
+                }
+              ],
               "action": "01JEB6QA00000000000000000A"
             },
             {

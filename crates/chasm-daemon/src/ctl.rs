@@ -172,10 +172,20 @@ pub fn item_text(seq: u64, item: &Item) -> String {
         let _ = write!(out, " in {:?}", item.scope);
     }
     let body = match &item.body {
-        ItemBody::UserMessage { text, action } => match action {
-            Some(action) => format!("user ({action}): {text}"),
-            None => format!("user: {text}"),
-        },
+        ItemBody::UserMessage {
+            text,
+            action,
+            attachments,
+        } => {
+            let mut line = match action {
+                Some(action) => format!("user ({action}): {text}"),
+                None => format!("user: {text}"),
+            };
+            for a in attachments {
+                let _ = write!(line, " [{}: {}]", a.label(), a.blob());
+            }
+            line
+        }
         ItemBody::AssistantText { text } => format!("assistant: {text}"),
         ItemBody::Reasoning { text } => format!("reasoning: {text}"),
         ItemBody::ToolCall {

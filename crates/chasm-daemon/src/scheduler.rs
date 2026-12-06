@@ -134,12 +134,13 @@ struct Queued {
     seq: i64,
     action: ActionId,
     text: String,
+    attachments: String,
     steer: bool,
 }
 
 fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
     let mut stmt = db.prepare_cached(
-        "SELECT seq, action_id, text, mode FROM prompts \
+        "SELECT seq, action_id, text, mode, attachments FROM prompts \
          WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
     )?;
     let rows = stmt.query_map([session], |r| {
@@ -148,16 +149,18 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (seq, action, text, mode) = row?;
+        let (seq, action, text, mode, attachments) = row?;
         if let Ok(action) = action.parse() {
             out.push(Queued {
                 seq,
                 action,
                 text,
+                attachments,
                 steer: mode == "steer",
             });
         }
@@ -879,7 +882,11 @@ fn dispatch(
     }
     let driver = crate::harness::session_driver(&tx, session)?;
     let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
-    let Some(payload) = driver.prompt(&intent, prompt.action, &prompt.text, ready) else {
+    // The attachments were checked when the prompt was sent, and the store
+    // keeps every file: reading them is quick.
+    let attachments = crate::attach::from_json(&prompt.attachments);
+    let content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
+    let Some(payload) = driver.prompt(&intent, prompt.action, &content, ready) else {
         return Ok(false);
     };
     match outbox::enqueue_action(

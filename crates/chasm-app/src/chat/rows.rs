@@ -121,7 +121,9 @@ impl ChatView {
     fn item(&mut self, key: &RowKey, item: &Item, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let open = self.model.is_open(key);
         match &item.body {
-            ItemBody::UserMessage { text, .. } => self.user(key, text, open, ix, cx),
+            ItemBody::UserMessage {
+                text, attachments, ..
+            } => self.user(key, text, attachments, open, ix, cx),
             ItemBody::AssistantText { text } => self.text_part(item, text, 0, ix),
             ItemBody::Reasoning { text } => {
                 let streaming = item.status == ItemStatus::Streaming;
@@ -360,7 +362,7 @@ impl ChatView {
             .facts
             .as_ref()
             .and_then(|f| f.worktree.clone().map(|(w, _)| (w, f.cwd.clone())));
-        let retry = self.retry_text(notice, cx).filter(|_| can_act);
+        let retry = self.retry_prompt(notice, cx).filter(|_| can_act);
         let open = where_.filter(|_| can_act).map(|(worktree, cwd)| {
             ui::button(
                 "open-agy",
@@ -376,10 +378,14 @@ impl ChatView {
                 })
             }))
         });
-        let again = ui::text_button("retry", "Try again", retry.is_some())
-            .when_some(retry, |b, text| {
-                b.on_click(cx.listener(move |this, _, _, cx| this.retry(&text, cx)))
-            });
+        let again = ui::text_button("retry", "Try again", retry.is_some()).when_some(
+            retry,
+            |b, (text, attachments)| {
+                b.on_click(
+                    cx.listener(move |this, _, _, cx| this.retry(&text, attachments.clone(), cx)),
+                )
+            },
+        );
         div()
             .flex()
             .flex_col()
@@ -426,12 +432,13 @@ impl ChatView {
 
     /// The prompt the agent refused at `notice` for being signed out, while
     /// no prompt followed it and the composer is empty.
-    fn retry_text(&self, notice: &chasm_model::ItemId, cx: &App) -> Option<String> {
+    fn retry_prompt(
+        &self,
+        notice: &chasm_model::ItemId,
+        cx: &App,
+    ) -> Option<(String, Vec<chasm_model::Attachment>)> {
         let actions = self.actions.read(cx);
-        if actions
-            .draft(self.session)
-            .is_some_and(|d| !d.text().trim().is_empty())
-        {
+        if actions.draft(self.session).is_some_and(|d| !d.is_blank()) {
             return None;
         }
         let hub = self.hub.read(cx);
@@ -441,7 +448,9 @@ impl ChatView {
         for r in view.rows.values() {
             match &r.item.body {
                 ItemBody::UserMessage { .. } if seen => return None,
-                ItemBody::UserMessage { text, .. } => prompt = Some(text.clone()),
+                ItemBody::UserMessage {
+                    text, attachments, ..
+                } => prompt = Some((text.clone(), attachments.clone())),
                 _ if r.item.id == *notice => seen = true,
                 _ => {}
             }
@@ -449,12 +458,18 @@ impl ChatView {
         prompt.filter(|_| seen)
     }
 
-    fn retry(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn retry(
+        &mut self,
+        text: &str,
+        attachments: Vec<chasm_model::Attachment>,
+        cx: &mut Context<Self>,
+    ) {
         let session = self.session;
         self.editor
             .update(cx, |editor, cx| editor.set_text(text, cx));
         self.actions.update(cx, |a, cx| {
             a.edited(session, text, cx);
+            a.set_attachments(session, attachments, cx);
             a.send(session, chasm_protocol::SendMode::Queue, cx);
         });
     }
@@ -463,10 +478,12 @@ impl ChatView {
         &mut self,
         key: &RowKey,
         text: &str,
+        attachments: &[chasm_model::Attachment],
         open: bool,
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let thumbnails = super::attachments::thumbnails(attachments, cx);
         let lines = text.lines().count();
         let long = lines > USER_LINES;
         let shown: String = if long && !open {
@@ -516,7 +533,15 @@ impl ChatView {
                         format!("Show more · {lines} lines")
                     })
             }));
-        div().flex().justify_end().child(bubble).into_any_element()
+        let bubble = (!text.is_empty()).then_some(bubble);
+        div()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(style::space::S6)
+            .children(thumbnails)
+            .children(bubble)
+            .into_any_element()
     }
 
     /// Body `part` of row `ix` of the transcript's selection, numbered so

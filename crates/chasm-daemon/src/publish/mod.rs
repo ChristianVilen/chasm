@@ -161,11 +161,13 @@ impl SessionFacts {
             self.causes
                 .retain(|c| c.attention.reason != (AttentionReason::TurnCompleted {}));
         }
-        self.draft_preview = control
-            .draft
-            .as_ref()
-            .and_then(|d| d.text.lines().find(|l| !l.trim().is_empty()))
-            .map(|l| l.chars().take(DRAFT_PREVIEW).collect());
+        // A draft of attachments alone shows its first.
+        self.draft_preview = control.draft.as_ref().and_then(|d| {
+            let line = d.text.lines().find(|l| !l.trim().is_empty());
+            line.map(str::to_owned)
+                .or_else(|| d.attachments.first().map(|a| a.label()))
+                .map(|l| l.chars().take(DRAFT_PREVIEW).collect())
+        });
         self.queued = control.queued.len() as u32;
         self
     }
@@ -1031,6 +1033,7 @@ mod tests {
             SessionFacts::from_live(&session(), &live, 0).with_control(&live, &control(None));
         let mut busy = control(None);
         busy.draft = Some(Draft {
+            attachments: Vec::new(),
             rev: DraftRev(3),
             text: "half a thought".into(),
         });
