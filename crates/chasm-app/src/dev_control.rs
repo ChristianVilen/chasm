@@ -179,7 +179,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                     window.dispatch_keystroke(key.clone(), cx);
                     // The prefix ignores another press of a key it took
                     // until that key is released.
-                    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
+                    release(key, window, cx);
                 })?;
                 // What the key opened is focused once it's drawn.
                 drawn(window, cx).await?;
@@ -270,7 +270,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             paced(window, &count, interval, cx, |i, _, window, cx| {
                 let key = keys[i].clone();
                 window.dispatch_keystroke(key.clone(), cx);
-                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
+                release(key, window, cx);
             })
             .await
         }
@@ -452,6 +452,15 @@ fn parse_keys(keys: &[&str]) -> Result<Vec<Keystroke>> {
 /// Runs `send(i, count, ...)` for each i below `count`, at INTERVAL_MS
 /// steps from now, and answers how many went out and how late the latest
 /// was. Between events the app runs as it would between real ones.
+/// Releases `key` once what its press set off has run, as a key let go of
+/// after it went down: a view that heard the press and remembered the key
+/// as held (an event its subscribers handle later) sees it come up.
+fn release(key: Keystroke, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| {
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
+    });
+}
+
 async fn paced(
     window: AnyWindowHandle,
     count: &str,
