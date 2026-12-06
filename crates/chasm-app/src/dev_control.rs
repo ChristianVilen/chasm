@@ -21,9 +21,10 @@
 //!   `ctrl-f w`) as a press and a release, a frame apart.
 //! - `move X Y` moves the pointer to (X, Y) points in the window's
 //!   content, as a mouse move would, so hover state follows it.
-//! - `click X Y [right|double]` moves there, waits for a frame, then
+//! - `click X Y [right|double|triple]` moves there, waits for a frame, then
 //!   presses and releases the left (or right) button, or the left twice
-//!   as a double click. Points are inside the content.
+//!   as a double click, or three times as a triple click. Points are
+//!   inside the content.
 //! - `drag X Y X2 Y2` moves to (X, Y), waits for a frame, then presses
 //!   the left button there, moves to (X2, Y2) and releases it there, in
 //!   one turn, as a flick too quick for a frame between does.
@@ -201,7 +202,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 ("click", [x, y]) => (parse_point(x, y)?, Some(MouseButton::Left), 1),
                 ("click", [x, y, "right"]) => (parse_point(x, y)?, Some(MouseButton::Right), 1),
                 ("click", [x, y, "double"]) => (parse_point(x, y)?, Some(MouseButton::Left), 2),
-                _ => bail!("usage: move X Y, or click X Y [right|double]"),
+                ("click", [x, y, "triple"]) => (parse_point(x, y)?, Some(MouseButton::Left), 3),
+                _ => bail!("usage: move X Y, or click X Y [right|double|triple]"),
             };
             visible_at(window, at, cx)?;
             let modifiers = Modifiers::default();
@@ -413,7 +415,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         (Some("info"), []) => info(window, cx),
         _ => bail!(
             "unknown request {line:?}; one of: front [WxH] [passthrough] [corner], back, \
-             keys KEY..., move X Y, click X Y [right|double], \
+             keys KEY..., move X Y, click X Y [right|double|triple], \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
              moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, drop X Y PATH..., \
              mark TEXT, info"

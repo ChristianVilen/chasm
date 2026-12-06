@@ -10,7 +10,7 @@ Usage:
   scripts/demo-app front --state DIR [--size WxH]
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y
-  scripts/demo-app click --state DIR X Y [right|double]
+  scripts/demo-app click --state DIR X Y [right|double|triple]
   scripts/demo-app drag --state DIR X Y X2 Y2
   scripts/demo-app paste --state DIR FILE
   scripts/demo-app drop --state DIR X Y FILE...
@@ -108,7 +108,8 @@ or the mouse from the app in front:
   move         Move the pointer to X, Y points from the top left of the
                window's content, so hover follows it. It must be in front.
   click        Move there, then click the left button, the right one, or
-               the left one twice as a double click.
+               the left one twice as a double click, or three times as
+               a triple click.
   drag         Move to X, Y, then press the left button, move to X2, Y2
                and release it there, with no frame between, as a quick
                flick does.
@@ -508,7 +509,7 @@ case "$command" in
       move | click)
         point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
         [[ ${args[0]} =~ $point && ${args[1]} =~ $point &&
-          (${#args[@]} -eq 2 || "${args[2]}" == right || "${args[2]}" == double) ]] || {
+          (${#args[@]} -eq 2 || "${args[2]}" =~ ^(right|double|triple)$) ]] || {
           usage >&2
           exit 2
         }
