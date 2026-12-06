@@ -18,10 +18,11 @@
 //! Releases are sent only for keys whose press was sent, so keys an input
 //! method or an app binding took never release into the program.
 //!
-//! gpui names a key by what it types, without a physical key code, so a
-//! modifier released while a key is held renames the key's repeats and
-//! release (`!` becomes `1`). A repeat or release under a name that isn't
-//! down belongs to the one character key that is, when there is just one.
+//! gpui names a key by what it types, without a physical key code, so
+//! Shift pressed or released while a key is held renames the key's repeats
+//! and release (`!` becomes `1`). A repeat or release under a name that
+//! isn't down belongs to the one character key that is down and was
+//! pressed with Shift the other way, when there is just one.
 
 use chasm_shim_protocol::{Features, InputEvent, Key, KeyKind, Mods};
 use gpui::{App, KeyBinding, Keystroke, Modifiers, actions};
@@ -67,6 +68,8 @@ pub(crate) enum KeyDown {
 #[derive(Debug)]
 struct Pending {
     event: InputEvent,
+    /// Whether Shift was down for it.
+    shift: bool,
     /// The texts that are the keystroke's own: what it types, and gpui's
     /// `key_char`, which held keys insert and which ignores Caps Lock.
     texts: [String; 2],
@@ -86,8 +89,11 @@ pub(crate) struct Keyboard {
 #[derive(Debug)]
 struct Down {
     key: Key,
-    /// Its press went to the program; one an input method took didn't.
+    /// Its press went to the program; one an input method or the app
+    /// took didn't.
     sent: bool,
+    /// Whether Shift was down when it was pressed.
+    shift: bool,
 }
 
 impl Keyboard {
@@ -95,35 +101,42 @@ impl Keyboard {
     pub fn key_down(&mut self, keystroke: &Keystroke, is_held: bool, capslock: bool) -> KeyDown {
         self.pending = None;
         let m = keystroke.modifiers;
-        // Command and Globe chords are the app's and the system's.
-        if m.platform || m.function {
-            return KeyDown::Ignore;
-        }
         let Some(mut key) = key(keystroke) else {
             return KeyDown::Ignore;
         };
-        if is_held && let Some(i) = self.held(&key) {
-            key = self.down[i].key.clone();
+        // Command and Globe chords are the app's and the system's; their
+        // releases are too.
+        if m.platform || m.function {
+            self.hold(&key, m.shift);
+            return KeyDown::Ignore;
+        }
+        let mut sent = false;
+        if let Some(i) = self.held(&key, m.shift) {
+            if is_held {
+                key = self.down[i].key.clone();
+            }
+            sent = self.down[i].sent;
         }
         let mods = key_mods(keystroke);
         let Key::Char(c) = &key else {
             // macOS hands held named keys back through the text input as
             // fresh presses, so a key already down repeats.
-            let kind = if is_held || !self.press(&key) {
-                KeyKind::Repeat
-            } else {
+            let kind = if self.press(&key, m.shift) {
                 KeyKind::Press
+            } else {
+                KeyKind::Repeat
             };
             return KeyDown::Send(key_event(key, mods, None, kind, None, None));
         };
-        let kind = if is_held {
+        // A held key whose press the program never had presses now.
+        let kind = if is_held && sent {
             KeyKind::Repeat
         } else {
             KeyKind::Press
         };
         let (shifted, base) = alternates(keystroke, c);
         if m.control {
-            self.press(&key);
+            self.press(&key, m.shift);
             return KeyDown::Send(key_event(key, mods, None, kind, shifted, base));
         }
         if m.alt && self.option_as_meta {
@@ -132,10 +145,10 @@ impl Keyboard {
                 Some(s) if m.shift => s.to_string(),
                 _ => c.clone(),
             };
-            self.press(&key);
+            self.press(&key, m.shift);
             return KeyDown::Send(key_event(key, mods, Some(text), kind, shifted, base));
         }
-        self.hold(&key);
+        self.hold(&key, m.shift);
         // Option composing: whatever it types is an input method's.
         if !m.alt
             && let Some(key_char) = keystroke.key_char.clone()
@@ -146,6 +159,7 @@ impl Keyboard {
             };
             self.pending = Some(Pending {
                 event: key_event(key, mods, Some(text.clone()), kind, shifted, base),
+                shift: m.shift,
                 texts: [text, key_char],
             });
         }
@@ -155,8 +169,8 @@ impl Keyboard {
     /// The release of `keystroke`, if its press was sent.
     pub fn key_up(&mut self, keystroke: &Keystroke) -> Option<InputEvent> {
         self.pending = None;
-        let i = self.held(&key(keystroke)?)?;
-        let Down { key, sent } = self.down.swap_remove(i);
+        let i = self.held(&key(keystroke)?, keystroke.modifiers.shift)?;
+        let Down { key, sent, .. } = self.down.swap_remove(i);
         if !sent {
             return None;
         }
@@ -184,7 +198,7 @@ impl Keyboard {
         match pending {
             Some(pending) if pending.texts.iter().any(|t| t == text) => {
                 if let InputEvent::Key { key, .. } = &pending.event {
-                    self.press(key);
+                    self.press(key, pending.shift);
                 }
                 Some(pending.event)
             }
@@ -194,14 +208,16 @@ impl Keyboard {
         }
     }
 
-    /// Records `key` as down and sent; false if it already was.
-    fn press(&mut self, key: &Key) -> bool {
+    /// Records `key`, pressed with Shift down or not, as down and sent;
+    /// false if it already was.
+    fn press(&mut self, key: &Key, shift: bool) -> bool {
         match self.down.iter_mut().find(|d| d.key == *key) {
             Some(d) => !std::mem::replace(&mut d.sent, true),
             None => {
                 self.down.push(Down {
                     key: key.clone(),
                     sent: true,
+                    shift,
                 });
                 true
             }
@@ -209,19 +225,20 @@ impl Keyboard {
     }
 
     /// Records `key` as down without its press sent, unless it is down.
-    fn hold(&mut self, key: &Key) {
+    fn hold(&mut self, key: &Key, shift: bool) {
         if !self.down.iter().any(|d| d.key == *key) {
             self.down.push(Down {
                 key: key.clone(),
                 sent: false,
+                shift,
             });
         }
     }
 
-    /// The held key that `key`, a key's name now, refers to: itself, or
-    /// for a character key renamed by a modifier change, the only
-    /// character key down.
-    fn held(&self, key: &Key) -> Option<usize> {
+    /// The held key that `key`, a key's name now with Shift down or not,
+    /// refers to: itself, or for a character key renamed by Shift, the
+    /// only character key down that was pressed with Shift the other way.
+    fn held(&self, key: &Key, shift: bool) -> Option<usize> {
         if let Some(i) = self.down.iter().position(|d| d.key == *key) {
             return Some(i);
         }
@@ -229,7 +246,7 @@ impl Keyboard {
             return None;
         }
         let mut chars = (self.down.iter().enumerate())
-            .filter(|(_, d)| matches!(d.key, Key::Char(_)))
+            .filter(|(_, d)| matches!(d.key, Key::Char(_)) && d.shift != shift)
             .map(|(i, _)| i);
         chars.next().filter(|_| chars.next().is_none())
     }
@@ -736,11 +753,15 @@ mod tests {
         assert!(kb.key_up(&plain("ö", Some("ö"))).is_some());
     }
 
+    fn shifted(key: &str) -> Keystroke {
+        ks(key, Some(key), |m| m.shift = true)
+    }
+
     #[test]
     fn key_renamed_by_a_modifier_change_repeats_and_releases_as_pressed() {
         let mut kb = Keyboard::default();
         // Shift-1: gpui names it `!`.
-        kb.key_down(&plain("!", Some("!")), false, false);
+        kb.key_down(&shifted("!"), false, false);
         kb.insert("!").unwrap();
         // Shift released while it's held: it repeats and releases as `1`.
         kb.key_down(&plain("1", Some("1")), true, false);
@@ -757,22 +778,62 @@ mod tests {
 
     #[test]
     fn renamed_release_is_not_guessed_among_several_keys() {
+        // Two keys pressed with Shift: either could be the `1`.
         let mut kb = Keyboard::default();
-        for k in ["!", "a"] {
-            kb.key_down(&plain(k, Some(k)), false, false);
+        for k in ["!", "@"] {
+            kb.key_down(&shifted(k), false, false);
             kb.insert(k).unwrap();
         }
         assert_eq!(kb.key_up(&plain("1", Some("1"))), None);
+        // One pressed without Shift isn't renamed by releasing it.
+        let mut kb = Keyboard::default();
+        kb.key_down(&shifted("!"), false, false);
+        kb.insert("!").unwrap();
+        kb.key_down(&plain("a", Some("a")), false, false);
+        kb.insert("a").unwrap();
+        let Some(InputEvent::Key { key, .. }) = kb.key_up(&plain("1", Some("1"))) else {
+            panic!()
+        };
+        assert_eq!(key, char_key("!"));
         // A key an input method took counts as down, and doesn't release.
         let mut kb = Keyboard::default();
-        kb.key_down(&plain("!", Some("!")), false, false);
-        kb.insert("!").unwrap();
         let opt_e = ks("e", Some("´"), |m| m.alt = true);
         kb.key_down(&opt_e, false, false);
         kb.compose();
-        assert_eq!(kb.key_up(&plain("1", Some("1"))), None);
-        assert_eq!(kb.key_up(&opt_e), None);
-        assert!(kb.key_up(&plain("!", Some("!"))).is_some());
+        assert_eq!(kb.key_up(&shifted("E")), None);
+        assert!(kb.down.is_empty());
+    }
+
+    #[test]
+    fn an_app_chord_releases_nothing_held() {
+        let mut kb = Keyboard::default();
+        kb.key_down(&plain("a", Some("a")), false, false);
+        kb.insert("a").unwrap();
+        // ⌘C: the app's, down and up.
+        let cmd_c = ks("c", Some("c"), |m| m.platform = true);
+        assert!(matches!(kb.key_down(&cmd_c, false, false), KeyDown::Ignore));
+        assert_eq!(kb.key_up(&plain("c", Some("c"))), None);
+        // A binding that took the press: its release names no key down.
+        assert_eq!(kb.key_up(&plain("v", Some("v"))), None);
+        assert!(kb.key_up(&plain("a", Some("a"))).is_some());
+    }
+
+    #[test]
+    fn a_held_key_first_sent_presses() {
+        let mut kb = Keyboard::default();
+        // Option-e starts a composition; Option is let go and it repeats.
+        kb.key_down(&ks("e", Some("´"), |m| m.alt = true), false, false);
+        kb.compose();
+        kb.key_down(&plain("e", Some("e")), true, false);
+        let Some(InputEvent::Key { kind, .. }) = kb.insert("e") else {
+            panic!()
+        };
+        assert_eq!(kind, KeyKind::Press);
+        kb.key_down(&plain("e", Some("e")), true, false);
+        let Some(InputEvent::Key { kind, .. }) = kb.insert("e") else {
+            panic!()
+        };
+        assert_eq!(kind, KeyKind::Repeat);
     }
 
     #[test]
