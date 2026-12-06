@@ -282,6 +282,12 @@ fn word_at<'a>(
         return (Point { line, col }, Point { line, col: end });
     }
     let same = |line: LineId, col: usize| cell_at(line, col).is_some_and(|c| class(c) == kind);
+    // The cell left empty at the end of a row a wide grapheme wrapped from.
+    let padding = |line: LineId, col: usize| {
+        rows(line)
+            .and_then(|r| r.cells.get(col))
+            .is_some_and(|c| c.flags & Cell::FLAG_WRAP_PADDING != 0)
+    };
     // Backwards: to the previous cell, or the end of a row wrapping into
     // this one.
     let mut start = (line, col);
@@ -294,6 +300,16 @@ fn word_at<'a>(
                 .prev()
                 .filter(|&p| rows(p).is_some_and(|r| r.wrapped))
                 .map(|p| (p, cols - 1))
+                .map(|(p, c)| {
+                    (
+                        p,
+                        if padding(p, c) {
+                            c.saturating_sub(1)
+                        } else {
+                            c
+                        },
+                    )
+                })
         };
         match prev {
             Some((l, c)) if same(l, c) => start = (l, c),
@@ -302,7 +318,7 @@ fn word_at<'a>(
     }
     let mut end = (line, col);
     loop {
-        let next = if end.1 + 1 < cols {
+        let next = if end.1 + 1 < cols && !padding(end.0, end.1 + 1) {
             Some((end.0, end.1 + 1))
         } else if rows(end.0).is_some_and(|r| r.wrapped) {
             end.0.next().map(|n| (n, 0))
@@ -418,6 +434,17 @@ mod tests {
         let mut sel = Selection::new(Mode::Cells, p(100, 5), 5, 8, get);
         sel.extend(p(101, 3), 3, 8, get);
         assert_eq!(sel.text(8, get).unwrap(), "fg中x");
+    }
+
+    #[test]
+    fn a_word_runs_on_past_the_padding_before_a_wrapped_wide_grapheme() {
+        let mut rows = lines(&[("ab cdef", true), ("中x y", false)]);
+        rows.get_mut(&LineId::Primary(100)).unwrap().cells[7].flags = Cell::FLAG_WRAP_PADDING;
+        let get = |l| rows.get(&l);
+        for (at, col) in [(p(100, 4), 4), (p(101, 0), 0), (p(101, 2), 2)] {
+            let sel = Selection::new(Mode::Words, at, col, 8, get);
+            assert_eq!(sel.text(8, get).unwrap(), "cdef中x", "from {at:?}");
+        }
     }
 
     #[test]
