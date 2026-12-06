@@ -2042,7 +2042,7 @@ fn file_row(path: &str, hits: &[usize], change: Option<&crate::files::Changed>, 
                     .w(style::r(10.))
                     .text_center()
                     .ty(style::ty::CAPTION.mono())
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(color)
                     .child(letter),
             )

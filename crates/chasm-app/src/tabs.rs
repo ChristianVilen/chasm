@@ -342,7 +342,7 @@ fn tab_element(
             div()
                 .flex_none()
                 .ty(style::ty::CAPTION.mono())
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(if tab.active {
                     style::accent()
                 } else {

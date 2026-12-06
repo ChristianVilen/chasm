@@ -372,7 +372,7 @@ impl Render for UsageTip {
             .child(
                 div()
                     .text_color(style::strong())
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(self.name),
             )
             .children(self.windows.iter().map(|w| window_row(w, self.now, tick)))
@@ -448,7 +448,7 @@ fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl F
                         .flex()
                         .items_baseline()
                         .ty(style::ty::UI.mono())
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(level)
                         .child(used.to_string())
                         .child(

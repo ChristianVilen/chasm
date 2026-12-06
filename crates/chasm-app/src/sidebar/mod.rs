@@ -2035,9 +2035,10 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
                 ))
                 .child(
                     title(title_text)
-                        .when(cause.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .when(cause.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
                         .text_color(match () {
-                            _ if selected || cause.is_some() => style::text(),
+                            _ if cause.is_some() => style::strong(),
+                            _ if selected => style::text(),
                             _ if recede => style::muted(),
                             _ => style::text2(),
                         }),

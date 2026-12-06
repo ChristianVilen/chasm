@@ -1483,7 +1483,7 @@ fn tool_chip(tool: String) -> Div {
         .rounded(style::radius::R4)
         .bg(style::mix(style::wait(), 0.14, style::panel2()))
         .ty(style::ty::CODE)
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .text_color(style::wait())
         .child(SharedString::from(tool))
 }
