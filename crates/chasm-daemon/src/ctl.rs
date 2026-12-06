@@ -393,6 +393,9 @@ impl Status {
                 RunState::Starting => "starting".into(),
                 RunState::Attached { child_pid } => format!("attached child_pid={child_pid}"),
                 RunState::Blocked => "blocked".into(),
+                // A failed agent spawn pauses its session; a terminal has
+                // no pause.
+                RunState::SpawnFailed if run.kind == Some(ShimKind::Pty) => "spawn_failed".into(),
                 RunState::SpawnFailed => "spawn_failed paused=true".into(),
                 RunState::Interrupted { reason } => format!("interrupted reason={reason}"),
                 RunState::Exited { status, signal } => {
@@ -608,6 +611,42 @@ mod tests {
         };
         let back: Response = serde_json::from_str(response.0.get()).unwrap();
         assert_eq!(back, Response::Live(Box::new(live)));
+    }
+
+    #[test]
+    fn only_a_failed_agent_spawn_reads_as_paused() {
+        let run = |kind| RunStatus {
+            session_id: "s".into(),
+            run_id: "r".into(),
+            state: RunState::SpawnFailed,
+            signaled: Vec::new(),
+            detail: String::new(),
+            kind,
+            build_id: None,
+            title: None,
+            cwd: None,
+            fg: None,
+            spool_broken_at: None,
+        };
+        let status = Status {
+            pid: 1,
+            channel: "test".into(),
+            epoch: 1,
+            phase: Phase::Ready,
+            scheduler_enabled: true,
+            build_id: None,
+            blockers: Vec::new(),
+            blocked_sessions: Vec::new(),
+            stopping: false,
+            runs: vec![run(Some(ShimKind::Agent)), run(Some(ShimKind::Pty))],
+            outbox: Vec::new(),
+        };
+        let lines = status.to_lines();
+        assert!(
+            lines.contains("state=spawn_failed paused=true kind=agent"),
+            "{lines}"
+        );
+        assert!(lines.contains("state=spawn_failed kind=pty"), "{lines}");
     }
 
     #[test]
