@@ -12,11 +12,15 @@ pub const DEFAULT_BIN: &str = "agy";
 pub const ENV: &[(&str, &str)] = &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")];
 
 /// The arguments after the binary. With `skip_permissions`, agy runs tools
-/// without asking; it still asks its questions.
-pub fn args(skip_permissions: bool) -> Vec<String> {
+/// without asking; it still asks its questions. agy reads the skills in
+/// `guide`'s `.agents/skills`, as it does any workspace root's.
+pub fn args(skip_permissions: bool, guide: Option<String>) -> Vec<String> {
     let mut args = vec!["acp".to_owned(), "--disable-telemetry".to_owned()];
     if skip_permissions {
         args.push("--dangerously-skip-permissions".to_owned());
+    }
+    if let Some(guide) = guide {
+        args.extend(["--add-dir".to_owned(), guide]);
     }
     args
 }

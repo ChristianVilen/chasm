@@ -73,7 +73,7 @@ impl Harness {
                 context_split: false,
                 rate_limits: false,
                 resume: true,
-                terminal_skill: false,
+                terminal_skill: true,
                 model_picker: false,
                 approvals_mode: true,
             },
@@ -107,7 +107,7 @@ pub struct HarnessCaps {
     pub rate_limits: bool,
     /// An ended session continues in a new run.
     pub resume: bool,
-    /// The agent can open chasm terminals (chasm's Claude plugin).
+    /// The agent gets chasm's skill, so it can open chasm terminals.
     pub terminal_skill: bool,
     /// The model can be chosen.
     pub model_picker: bool,

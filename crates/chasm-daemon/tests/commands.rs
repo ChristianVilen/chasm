@@ -755,7 +755,11 @@ fn a_new_session_starts_its_run_on_its_first_send() {
 #[test]
 fn an_agent_started_without_the_plugin_shows_in_the_daemon_row() {
     let live = Live::new(&[&steer_script(false), &steer_script(false)]);
-    let plugin = live.env.paths.data_dir.join(chasm_daemon::plugin::DIR);
+    let plugin = live
+        .env
+        .paths
+        .data_dir
+        .join(chasm_daemon::plugin::CLAUDE.dir);
     let _ = fs::remove_dir_all(&plugin);
     fs::write(&plugin, "not a directory").unwrap();
     let mut app = App::new(&live);
@@ -822,7 +826,11 @@ fn a_send_to_an_ended_session_resumes_it() {
     // The resumed run loads chasm's plugin too.
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(live.fake.path().join("record-1")).unwrap()).unwrap();
-    let plugin = live.env.paths.data_dir.join(chasm_daemon::plugin::DIR);
+    let plugin = live
+        .env
+        .paths
+        .data_dir
+        .join(chasm_daemon::plugin::CLAUDE.dir);
     let args = record["args"].as_array().unwrap();
     assert!(
         args.windows(2)

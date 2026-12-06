@@ -133,7 +133,11 @@ fn session_new_send_raw_streams_to_the_sink_and_records_the_exit() {
     assert!(env.get(SENTINEL).is_none(), "{env}");
     assert_eq!(env["CHASM_CHANNEL"], live.env.paths.channel.as_str());
     // It loads chasm's plugin, which chasmd wrote, and ran what the intent says.
-    let plugin = live.env.paths.data_dir.join(chasm_daemon::plugin::DIR);
+    let plugin = live
+        .env
+        .paths
+        .data_dir
+        .join(chasm_daemon::plugin::CLAUDE.dir);
     let args: Vec<&str> = record["args"]
         .as_array()
         .unwrap()

@@ -1,9 +1,15 @@
-//! The Claude plugin chasmd gives the agents it runs: the `chasm:chasm` skill,
-//! [`crate::skill`], which teaches an agent the `chasm` command. It is built
-//! into chasmd and written to [`DIR`] in the channel's data directory, which
-//! each agent run loads with `--plugin-dir`, so neither the user's Claude
-//! configuration nor the session's repository holds it.
+//! The guide chasmd gives the agents it runs: the `chasm` skill,
+//! [`crate::skill`], which teaches an agent the `chasm` command. Each
+//! harness takes it as a [`Bundle`] of files chasmd writes to the channel's
+//! data directory and names on the agent's command line, so neither the
+//! user's agent configuration nor the session's repository holds it:
+//!
+//! - Claude loads [`CLAUDE`], a plugin, with `--plugin-dir`, as the
+//!   `chasm:chasm` skill.
+//! - agy loads [`AGY`] with `--add-dir`, which makes it a workspace root
+//!   whose `.agents/skills` agy reads.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,39 +17,81 @@ use std::sync::Mutex;
 
 use chasm_run::session_dir::write_atomic;
 
-/// The plugin's directory, in the channel's data directory.
-pub const DIR: &str = "claude-plugin";
+/// A directory of guide files for one harness.
+pub struct Bundle {
+    /// The directory, in the channel's data directory.
+    pub dir: &'static str,
+    /// What the harness calls it, for problems.
+    pub what: &'static str,
+    /// The directory, relative to [`Bundle::dir`], whose entries are
+    /// skills: [`ensure`] removes any it doesn't have.
+    skills: &'static str,
+    /// The files, by their path in [`Bundle::dir`].
+    files: &'static [(&'static str, &'static str)],
+}
 
-/// The plugin's files, by their path in [`DIR`].
-const FILES: &[(&str, &str)] = &[
-    (
-        ".claude-plugin/plugin.json",
-        include_str!("../claude-plugin/.claude-plugin/plugin.json"),
-    ),
-    ("skills/chasm/SKILL.md", crate::skill::SKILL_MD),
-];
+/// Claude's plugin.
+pub const CLAUDE: Bundle = Bundle {
+    dir: "claude-plugin",
+    what: "the claude plugin",
+    skills: "skills",
+    files: &[
+        (
+            ".claude-plugin/plugin.json",
+            include_str!("../claude-plugin/.claude-plugin/plugin.json"),
+        ),
+        ("skills/chasm/SKILL.md", crate::skill::SKILL_MD),
+    ],
+};
 
-/// Why the last agent that asked for the plugin started without it.
-static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
+/// agy's workspace root holding the skill.
+pub const AGY: Bundle = Bundle {
+    dir: "agy-guide",
+    what: "agy's chasm skill",
+    skills: ".agents/skills",
+    files: &[(".agents/skills/chasm/SKILL.md", crate::skill::SKILL_MD)],
+};
 
-/// Why the last agent that asked for the plugin started without it, if it
-/// did.
+/// Why the last agent that asked for each bundle started without it, by
+/// [`Bundle::dir`].
+static PROBLEMS: Mutex<BTreeMap<&str, String>> = Mutex::new(BTreeMap::new());
+
+/// Why the last agents that asked for their bundles started without them,
+/// if any did.
 pub fn problem() -> Option<String> {
-    PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    let problems = PROBLEMS.lock().unwrap_or_else(|e| e.into_inner());
+    (!problems.is_empty()).then(|| problems.values().cloned().collect::<Vec<_>>().join("; "))
 }
 
-/// Records whether the plugin given to an agent just now was written.
-pub(crate) fn note(problem: Option<String>) {
-    *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = problem;
+/// `bundle`'s directory, written to `data_dir` first, as an argument. An
+/// agent whose bundle can't be written starts without it, and
+/// [`problem`] says why until an agent gets that bundle again.
+pub(crate) fn arg(bundle: &Bundle, data_dir: &Path) -> Option<String> {
+    let dir = ensure(bundle, data_dir)
+        .map_err(|e| format!("cannot write {}: {e}", bundle.what))
+        .and_then(|dir| {
+            dir.into_os_string()
+                .into_string()
+                .map_err(|dir| format!("{}'s path {dir:?} is not UTF-8", bundle.what))
+        });
+    let mut problems = PROBLEMS.lock().unwrap_or_else(|e| e.into_inner());
+    match &dir {
+        Ok(_) => problems.remove(bundle.dir),
+        Err(e) => {
+            eprintln!("chasmd: {e}");
+            problems.insert(bundle.dir, e.clone())
+        }
+    };
+    dir.ok()
 }
 
-/// Makes [`DIR`] in `data_dir` hold this chasmd's plugin files, rewriting
-/// any that differ and removing skills it doesn't have, and returns its
-/// path. Each file is replaced atomically, so an agent starting meanwhile
-/// reads a whole file, old or new.
-pub fn ensure(data_dir: &Path) -> io::Result<PathBuf> {
-    let root = data_dir.join(DIR);
-    for (rel, content) in FILES {
+/// Makes `bundle`'s directory in `data_dir` hold this chasmd's files,
+/// rewriting any that differ and removing skills it doesn't have, and
+/// returns its path. Each file is replaced atomically, so an agent
+/// starting meanwhile reads a whole file, old or new.
+pub fn ensure(bundle: &Bundle, data_dir: &Path) -> io::Result<PathBuf> {
+    let root = data_dir.join(bundle.dir);
+    for (rel, content) in bundle.files {
         let path = root.join(rel);
         if fs::read(&path).is_ok_and(|old| old == content.as_bytes()) {
             continue;
@@ -55,16 +103,23 @@ pub fn ensure(data_dir: &Path) -> io::Result<PathBuf> {
         fs::create_dir_all(dir)?;
         write_atomic(dir, name, content.as_bytes())?;
     }
-    for entry in fs::read_dir(root.join("skills"))? {
+    for entry in fs::read_dir(root.join(bundle.skills))? {
         let entry = entry?;
-        let known = FILES.iter().any(|(rel, _)| {
-            Path::new(rel).starts_with(Path::new("skills").join(entry.file_name()))
+        let known = bundle.files.iter().any(|(rel, _)| {
+            Path::new(rel).starts_with(Path::new(bundle.skills).join(entry.file_name()))
         });
-        if !known {
-            match entry.file_type()?.is_dir() {
-                true => fs::remove_dir_all(entry.path())?,
-                false => fs::remove_file(entry.path())?,
-            }
+        if known {
+            continue;
+        }
+        // Another agent starting meanwhile may have removed it first.
+        let removed = match entry.file_type() {
+            Ok(t) if t.is_dir() => fs::remove_dir_all(entry.path()),
+            Ok(_) => fs::remove_file(entry.path()),
+            Err(e) => Err(e),
+        };
+        match removed {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
     }
     Ok(root)
@@ -77,8 +132,8 @@ mod tests {
     #[test]
     fn ensure_writes_the_plugin_and_repairs_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = ensure(tmp.path()).unwrap();
-        assert_eq!(root, tmp.path().join(DIR));
+        let root = ensure(&CLAUDE, tmp.path()).unwrap();
+        assert_eq!(root, tmp.path().join(CLAUDE.dir));
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join(".claude-plugin/plugin.json")).unwrap())
                 .unwrap();
@@ -93,19 +148,48 @@ mod tests {
         // skill chasm doesn't ship is removed.
         use std::os::unix::fs::MetadataExt;
         let ino = fs::metadata(&skill).unwrap().ino();
-        ensure(tmp.path()).unwrap();
+        ensure(&CLAUDE, tmp.path()).unwrap();
         assert_eq!(fs::metadata(&skill).unwrap().ino(), ino);
         fs::write(&skill, "edited").unwrap();
         let stale = root.join("skills/old");
         fs::create_dir(&stale).unwrap();
         fs::write(stale.join("SKILL.md"), "old").unwrap();
-        ensure(tmp.path()).unwrap();
+        ensure(&CLAUDE, tmp.path()).unwrap();
         assert_eq!(fs::read_to_string(&skill).unwrap(), text);
         assert!(!stale.exists());
 
         // Something else in the way is an error.
         let blocked = tempfile::tempdir().unwrap();
-        fs::write(blocked.path().join(DIR), "").unwrap();
-        assert!(ensure(blocked.path()).is_err());
+        fs::write(blocked.path().join(CLAUDE.dir), "").unwrap();
+        assert!(ensure(&CLAUDE, blocked.path()).is_err());
+    }
+
+    #[test]
+    fn each_bundles_problem_stands_until_that_bundle_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join(AGY.dir), "").unwrap();
+        assert_eq!(arg(&AGY, tmp.path()), None);
+        assert!(arg(&CLAUDE, tmp.path()).is_some());
+        assert!(problem().is_some_and(|p| p.starts_with("cannot write agy's chasm skill")));
+        fs::remove_file(tmp.path().join(AGY.dir)).unwrap();
+        assert!(arg(&AGY, tmp.path()).is_some());
+        assert_eq!(problem(), None);
+    }
+
+    #[test]
+    fn agys_bundle_is_a_workspace_with_the_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ensure(&AGY, tmp.path()).unwrap();
+        assert_eq!(root, tmp.path().join(AGY.dir));
+        assert_eq!(
+            fs::read_to_string(root.join(".agents/skills/chasm/SKILL.md")).unwrap(),
+            crate::skill::SKILL_MD
+        );
+        let stale = root.join(".agents/skills/old");
+        fs::create_dir(&stale).unwrap();
+        ensure(&AGY, tmp.path()).unwrap();
+        assert!(!stale.exists());
+        // The bundles don't share a directory.
+        assert_ne!(ensure(&CLAUDE, tmp.path()).unwrap(), root);
     }
 }

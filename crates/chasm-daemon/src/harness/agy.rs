@@ -47,12 +47,13 @@ impl HarnessDriver for Agy {
     fn argv(
         &self,
         env: &BTreeMap<String, String>,
-        _data_dir: &Path,
+        data_dir: &Path,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
         let program = bin(env)?;
         let mut argv = vec![program];
-        argv.extend(chasm_agy::launch::args(!launch.ask_approvals));
+        let guide = crate::plugin::arg(&crate::plugin::AGY, data_dir);
+        argv.extend(chasm_agy::launch::args(!launch.ask_approvals, guide));
         Ok(argv)
     }
 
@@ -662,11 +663,34 @@ mod tests {
             .join(" ")
         };
         let bin = bin.display();
+        let guide = tmp.path().join(crate::plugin::AGY.dir);
+        let guide = guide.display();
         assert_eq!(
             argv(false),
-            format!("{bin} acp --disable-telemetry --dangerously-skip-permissions")
+            format!(
+                "{bin} acp --disable-telemetry --dangerously-skip-permissions --add-dir {guide}"
+            )
         );
-        assert_eq!(argv(true), format!("{bin} acp --disable-telemetry"));
+        assert_eq!(
+            argv(true),
+            format!("{bin} acp --disable-telemetry --add-dir {guide}")
+        );
+        // An agy whose skill can't be written starts without it.
+        let blocked = tempfile::tempdir().unwrap();
+        std::fs::write(blocked.path().join(crate::plugin::AGY.dir), "").unwrap();
+        let argv = Agy
+            .argv(
+                &env,
+                blocked.path(),
+                Launch {
+                    resume: None,
+                    fork_at: None,
+                    ask_approvals: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(argv[1..], ["acp", "--disable-telemetry"]);
+        assert!(crate::plugin::problem().is_some_and(|p| p.contains("agy's chasm skill")));
         assert!(inherits("GEMINI_API_KEY") && inherits("GOOGLE_CLOUD_PROJECT"));
         assert!(!inherits("ANTHROPIC_API_KEY") && !inherits("CLAUDE_CONFIG_DIR"));
     }

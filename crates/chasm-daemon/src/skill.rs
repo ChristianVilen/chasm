@@ -1,11 +1,12 @@
 //! The guide for agents using chasm: `chasm skill` prints [`BODY`], and the
-//! Claude plugin carries it as the `chasm:chasm` skill, [`SKILL_MD`].
+//! agents chasm runs get it as the `chasm` skill, [`SKILL_MD`], through
+//! [`crate::plugin`].
 
 /// The guide.
 pub const BODY: &str = include_str!("skill.md");
 
-/// The guide as a Claude skill file: [`BODY`] under the frontmatter that
-/// tells Claude when to load it.
+/// The guide as a skill file: [`BODY`] under the frontmatter that tells
+/// an agent when to load it.
 pub const SKILL_MD: &str = concat!(
     "---\n",
     "name: chasm\n",

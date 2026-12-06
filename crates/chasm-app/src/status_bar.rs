@@ -275,8 +275,8 @@ impl Render for StatusBar {
         }
         if let Some(problem) = &s.plugin_problem {
             let tip = SharedString::from(format!(
-                "Claude agents start without Chasm's skill, so they can't open \
-                 terminals: {problem}"
+                "Agents start without Chasm's skill, so they don't know the \
+                 Chasm command: {problem}"
             ));
             bar = bar.child(sep()).child(
                 div()

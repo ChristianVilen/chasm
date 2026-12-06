@@ -24,6 +24,11 @@ fn scripts(name: &str) -> Vec<String> {
     scenario::scripts(name).unwrap()
 }
 
+/// The directory agy runs get chasm's skill from.
+fn guide_dir(live: &Live) -> PathBuf {
+    live.env.paths.data_dir.join(chasm_daemon::plugin::AGY.dir)
+}
+
 fn project(live: &Live) -> PathBuf {
     let cwd = live.env.home.path().join(format!("proj-{}", now_ns()));
     fs::create_dir(&cwd).unwrap();
@@ -180,7 +185,8 @@ fn a_send_opens_the_session_and_runs_a_turn() {
         .unwrap();
     assert_eq!(prompt, Some(sent), "the prompt names its send");
 
-    // agy runs with its provider's settings only, skipping permissions.
+    // agy runs with its provider's settings only, skipping permissions,
+    // and with chasm's skill.
     let record = live.agy_record(0);
     let args: Vec<&str> = record["args"]
         .as_array()
@@ -188,14 +194,19 @@ fn a_send_opens_the_session_and_runs_a_turn() {
         .iter()
         .map(|a| a.as_str().unwrap())
         .collect();
+    let guide = guide_dir(&live);
     assert_eq!(
         args,
         [
             "acp",
             "--disable-telemetry",
-            "--dangerously-skip-permissions"
+            "--dangerously-skip-permissions",
+            "--add-dir",
+            guide.to_str().unwrap()
         ]
     );
+    let skill = fs::read_to_string(guide.join(".agents/skills/chasm/SKILL.md")).unwrap();
+    assert_eq!(skill, chasm_daemon::skill::SKILL_MD);
     assert_eq!(record["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"], "true");
     assert!(record["env"].get(support::live::API_KEY.0).is_none());
 
@@ -394,6 +405,14 @@ fn a_send_after_agy_exits_resumes_its_session() {
             writes[1]["params"]["sessionId"].as_str(),
             resumed.as_deref(),
             "{name}"
+        );
+        // The resumed agy gets chasm's skill too.
+        let guide = guide_dir(&live);
+        let args = live.agy_record(1)["args"].as_array().unwrap().clone();
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--add-dir" && w[1] == guide.to_str().unwrap()),
+            "{name}: {args:?}"
         );
     }
 }
