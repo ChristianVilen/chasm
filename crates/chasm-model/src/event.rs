@@ -80,6 +80,20 @@ pub enum CanonicalEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<u64>,
     },
+    /// The provider's breakdown of the main context, measured between
+    /// turns.
+    ContextSplit {
+        /// The whole context, as `system` and the conversation.
+        tokens: u64,
+        /// Its system prompt, tools and other content beside the
+        /// conversation.
+        system: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<u64>,
+        /// Where it compacts by itself; `None` if it doesn't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compacts_at: Option<u64>,
+    },
     RateLimit {
         limit: RateLimitInfo,
     },
@@ -187,6 +201,10 @@ pub enum Request {
         /// The tool call item it gates, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<ItemId>,
+        /// The allow rules the provider offers to stop asking for calls
+        /// like this one; empty if it offers none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rules: Vec<PermissionRule>,
     },
     Question {
         questions: Vec<Question>,
@@ -197,6 +215,16 @@ pub enum Request {
         subtype: String,
         raw: RawJson,
     },
+}
+
+/// A permission rule: calls of `tool` matching `content`, or every call
+/// of `tool` if `content` is `None`. `content` is in the provider's rule
+/// syntax, such as a Bash command or a `prefix:*` pattern.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRule {
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

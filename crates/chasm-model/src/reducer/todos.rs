@@ -5,7 +5,8 @@
 //! from there to completed. One completed without being seen in progress
 //! has no time, one in progress again after completing restarts, and one
 //! put back to pending loses its time. A list written whole keeps the times
-//! of the steps it carries over, matched by their text.
+//! of the steps it carries over, matched by their text. A step's time
+//! leaves out the stretches no turn ran while it was in progress.
 
 use crate::event::TodoOp;
 use crate::item::{Todo, TodoStatus};
@@ -83,6 +84,26 @@ fn fresh(id: Option<String>, content: String, active_form: Option<String>) -> Li
         active_form,
         started_ms: None,
         ended_ms: None,
+        idle_ms: 0,
+        idle_since: None,
+    }
+}
+
+/// Opens an idle stretch on the steps in progress when no turn runs, and
+/// closes it once one does.
+pub(super) fn clock(list: &mut [LiveTodo], running: bool, at_ms: i64) {
+    for step in list
+        .iter_mut()
+        .filter(|s| s.status == TodoStatus::InProgress && s.started_ms.is_some())
+    {
+        match (running, step.idle_since) {
+            (false, None) => step.idle_since = Some(at_ms),
+            (true, Some(since)) => {
+                step.idle_ms += (at_ms - since).max(0);
+                step.idle_since = None;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -92,16 +113,23 @@ fn set_status(step: &mut LiveTodo, status: TodoStatus, at_ms: i64) {
             if step.started_ms.is_none() || step.ended_ms.is_some() {
                 step.started_ms = Some(at_ms);
                 step.ended_ms = None;
+                step.idle_ms = 0;
+                step.idle_since = None;
             }
         }
         TodoStatus::Completed => {
             if step.started_ms.is_some() && step.ended_ms.is_none() {
                 step.ended_ms = Some(at_ms);
+                if let Some(since) = step.idle_since.take() {
+                    step.idle_ms += (at_ms - since).max(0);
+                }
             }
         }
         TodoStatus::Pending => {
             step.started_ms = None;
             step.ended_ms = None;
+            step.idle_ms = 0;
+            step.idle_since = None;
         }
     }
     step.status = status;
@@ -142,6 +170,27 @@ mod tests {
             times(&list),
             [("a", Some(1), Some(5)), ("b", Some(5), Some(9))]
         );
+    }
+
+    #[test]
+    fn time_with_no_turn_running_is_left_out() {
+        let mut list = Vec::new();
+        replace(&mut list, 10, &[("a", InProgress)]);
+        clock(&mut list, true, 10);
+        // The turn ends at 30 and the next starts at 1000.
+        clock(&mut list, false, 30);
+        assert_eq!(list[0].worked_ms(5000), Some(20));
+        clock(&mut list, false, 40);
+        clock(&mut list, true, 1000);
+        assert_eq!(list[0].worked_ms(1005), Some(25));
+        replace(&mut list, 1010, &[("a", Completed)]);
+        clock(&mut list, true, 1010);
+        assert_eq!((list[0].idle_ms, list[0].worked_ms(9999)), (970, Some(30)));
+        // Done while idle, the open stretch closes at the end.
+        replace(&mut list, 2000, &[("b", InProgress)]);
+        clock(&mut list, false, 2000);
+        replace(&mut list, 2500, &[("b", Completed)]);
+        assert_eq!(list[0].worked_ms(9999), Some(0));
     }
 
     #[test]

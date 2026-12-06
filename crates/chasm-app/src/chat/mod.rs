@@ -67,6 +67,8 @@ pub struct ChatView {
     editor: Entity<Editor>,
     /// Options picked on open questions, until answered.
     picks: HashMap<RequestId, dock::Picks>,
+    /// Answers a question once its key-picked option has shown.
+    pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
     tasks: tasks::TaskDock,
     live: Held,
@@ -171,6 +173,7 @@ impl ChatView {
             live_shown: None,
             editor,
             picks: HashMap::new(),
+            pick_timer: None,
             tasks: tasks::TaskDock::default(),
             live,
             scopes: HashMap::from([(ScopeId::Main {}, main)]),
@@ -230,6 +233,8 @@ impl ChatView {
             self.sync_editor(cx);
         }
         self.mode = mode;
+        // A key's pick answers only in the chat it was made in.
+        self.pick_timer = None;
         self.editor.update(cx, |editor, cx| {
             editor.set_read_only(mode != Mode::Active, cx)
         });
@@ -549,6 +554,7 @@ impl Render for ChatView {
         );
         let pane = match self.mode {
             Mode::Active => pane
+                .capture_key_down(cx.listener(Self::pick_key))
                 .children(self.dock(cx))
                 .child(self.composer(window, cx)),
             // Shown as it was, but nothing under the overlay takes a click.
@@ -1083,4 +1089,155 @@ pub(crate) mod tests {
             "the third chat drew for code it doesn't show"
         );
     }
+
+    /// `session(1)`'s `Live` with an open question request for each of
+    /// `questions`, given as its options' count and whether several may
+    /// be chosen.
+    fn asking(questions: &[(usize, bool)]) -> chasm_protocol::LiveSnapshot {
+        let questions = questions
+            .iter()
+            .enumerate()
+            .map(|(qi, &(n, multi_select))| chasm_model::Question {
+                question: format!("q{qi}"),
+                header: None,
+                options: (0..n)
+                    .map(|oi| chasm_model::QuestionOption {
+                        label: format!("o{oi}"),
+                        description: None,
+                    })
+                    .collect(),
+                multi_select,
+            })
+            .collect();
+        let state = chasm_model::LiveState {
+            open_requests: vec![chasm_model::OpenRequest {
+                id: ask_id(),
+                req: chasm_model::Request::Question { questions },
+                opened_ms: 0,
+            }],
+            ..chasm_model::LiveState::default()
+        };
+        chasm_protocol::LiveSnapshot {
+            state,
+            ..live(1, "")
+        }
+    }
+
+    fn ask_id() -> RequestId {
+        RequestId {
+            run: chasm_model::RunSeq(1),
+            provider: "ask-1".into(),
+        }
+    }
+
+    /// The first chat, active, with its composer focused, showing `live`.
+    fn asked(
+        cx: &mut TestAppContext,
+        live: chasm_protocol::LiveSnapshot,
+    ) -> (Entity<ChatView>, &mut VisualTestContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(
+            cx,
+            vec![(1, live), (2, self::live(1, "")), (3, self::live(1, ""))],
+            0,
+        );
+        // Every view current, actions can go.
+        for n in 1..=3 {
+            serve_timeline(cx, n, Vec::new());
+        }
+        let chat = chats[0].clone();
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        (chat, cx)
+    }
+
+    fn answering(cx: &mut VisualTestContext) -> bool {
+        cx.update(|_, cx| {
+            Actions::global(cx)
+                .read(cx)
+                .request_busy(session(1), &ask_id())
+        })
+    }
+
+    fn picks(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> dock::Picks {
+        chat.read_with(cx, |chat, _| {
+            chat.picks.get(&ask_id()).cloned().unwrap_or_default()
+        })
+    }
+
+    #[gpui::test]
+    fn a_digit_picks_a_lone_question_s_option_then_answers(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, asking(&[(3, false)]));
+        // With a modifier, it picks nothing.
+        cx.simulate_keystrokes("cmd-2");
+        assert!(picks(&chat, cx).is_empty());
+        cx.simulate_keystrokes("2");
+        assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
+        assert!(!answering(cx), "answered before the pick showed");
+        cx.executor().advance_clock(KEY_PICK_TIME);
+        cx.run_until_parked();
+        assert!(answering(cx));
+        // The composer took none of it.
+        chat.read_with(cx, |chat, cx| assert_eq!(chat.editor.read(cx).text(), ""));
+    }
+
+    #[gpui::test]
+    fn digits_pick_through_several_questions(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, asking(&[(2, false), (3, true)]));
+        cx.simulate_keystrokes("2 1 3");
+        assert_eq!(
+            picks(&chat, cx),
+            [
+                vec!["o1".to_owned()],
+                vec!["o0".to_owned(), "o2".to_owned()]
+            ]
+        );
+        // The last question's pick toggles; Answer sends.
+        cx.simulate_keystrokes("3");
+        assert_eq!(picks(&chat, cx)[1], ["o0"]);
+        cx.executor().advance_clock(KEY_PICK_TIME);
+        cx.run_until_parked();
+        assert!(!answering(cx));
+    }
+
+    #[gpui::test]
+    fn a_digit_past_the_options_or_after_text_is_typed(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, asking(&[(3, false)]));
+        cx.simulate_keystrokes("4 1");
+        assert!(picks(&chat, cx).is_empty());
+        chat.read_with(cx, |chat, cx| assert_eq!(chat.editor.read(cx).text(), "41"));
+    }
+
+    #[gpui::test]
+    fn a_held_digit_picks_once(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, asking(&[(3, true)]));
+        cx.simulate_keystrokes("2");
+        for _ in 0..3 {
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("2").unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+        }
+        // Its repeats don't toggle it back and forth.
+        assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
+    }
+
+    #[gpui::test]
+    fn digits_answer_the_first_of_two_open_questions(cx: &mut TestAppContext) {
+        let mut live = asking(&[(2, true)]);
+        let mut second = live.state.open_requests[0].clone();
+        second.id.provider = "ask-2".into();
+        live.state.open_requests.push(second.clone());
+        let (chat, cx) = asked(cx, live);
+        cx.simulate_keystrokes("1");
+        assert_eq!(picks(&chat, cx), [vec!["o0".to_owned()]]);
+        chat.read_with(cx, |chat, _| assert!(!chat.picks.contains_key(&second.id)));
+    }
+
+    /// Longer than a key's pick shows before it answers.
+    const KEY_PICK_TIME: std::time::Duration = std::time::Duration::from_millis(250);
 }

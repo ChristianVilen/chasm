@@ -371,6 +371,7 @@ mod tests {
                 tool: "Write".into(),
                 input: serde_json::json!({ "content": input }),
                 item: None,
+                rules: Vec::new(),
             },
             resolution: None,
         };
@@ -567,6 +568,7 @@ mod tests {
                 tool: "Bash".into(),
                 input: serde_json::json!({}),
                 item: None,
+                rules: Vec::new(),
             },
             opened_ms: 0,
         };

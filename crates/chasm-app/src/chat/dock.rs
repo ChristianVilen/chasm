@@ -4,12 +4,15 @@
 //! discarded from here.
 
 use chasm_model::{
-    LiveState, OpenRequest, Question, Request, RequestId, RunState, TaskKind, TaskStatus, TurnState,
+    ActionId, LiveState, OpenRequest, PermissionRule, Question, Request, RequestId, RunState,
+    SessionId, TaskKind, TaskStatus, TurnState,
 };
 use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, SendMode};
+use std::time::Duration;
+
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, FontWeight, SharedString,
-    Stateful, div, prelude::*, px, relative,
+    Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, Focusable, FontWeight,
+    KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 
 use super::ChatView;
@@ -197,8 +200,40 @@ impl ChatView {
             .text_color(style::text());
         let deny = self.deny_button(&open.id, enabled, cx);
         match &open.req {
-            Request::Approval { tool, input, .. } => {
+            Request::Approval {
+                tool, input, rules, ..
+            } => {
                 let (verb, body) = approval_text(tool, input);
+                let always = always_label(rules).map(|label| {
+                    let request = open.id.clone();
+                    let on = enabled && !unsupported;
+                    button(
+                        format!("always-{}", open.id.provider),
+                        "Always allow",
+                        Tone::Secondary,
+                        on,
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(320.))
+                            .truncate()
+                            .font_family(style::mono())
+                            .text_size(style::size::S12)
+                            .child(SharedString::from(label)),
+                    )
+                    .when(on, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            let action = Action::ApproveAlways {
+                                session,
+                                request: request.clone(),
+                            };
+                            this.actions.update(cx, |a, cx| {
+                                a.act(Busy::Request(session, request.clone()), action, cx)
+                            });
+                        }))
+                    })
+                });
                 let request = open.id.clone();
                 let allow = button(
                     format!("allow-{}", open.id.provider),
@@ -231,7 +266,13 @@ impl ChatView {
                     ),
                 )
                 .children(body.map(|(shell, b)| well(shell, b).into_any_element()))
-                .child(buttons().child(allow).child(div().flex_1()).child(deny))
+                .child(
+                    buttons()
+                        .child(allow)
+                        .children(always)
+                        .child(div().flex_1())
+                        .child(deny),
+                )
                 .into_any_element()
             }
             Request::Question { questions } => {
@@ -256,9 +297,18 @@ impl ChatView {
                         }))
                     })
                 });
-                card.children(questions.iter().enumerate().map(|(qi, q)| {
-                    self.question(open, qi, q, single, enabled && !unsupported, busy, cx)
-                }))
+                let options = (questions.get(pick_target(questions, picks)))
+                    .map_or(0, |q| q.options.len().min(9));
+                let keyed = (self.live_ref(cx))
+                    .and_then(|l| key_target(&l.state.open_requests))
+                    .is_some_and(|k| k.id == open.id);
+                let keys = keyed && enabled && !unsupported && options > 0;
+                card.children(
+                    questions.iter().enumerate().map(|(qi, q)| {
+                        self.question(open, qi, q, enabled && !unsupported, busy, cx)
+                    }),
+                )
+                .children(keys.then(|| key_hint(options)))
                 .child(buttons().children(submit).child(div().flex_1()).child(deny))
                 .into_any_element()
             }
@@ -302,6 +352,7 @@ impl ChatView {
         )
         .when(enabled, |b| {
             b.on_click(cx.listener(move |this, _, _, cx| {
+                this.pick_timer = None;
                 let action = Action::Deny {
                     session,
                     request: request.clone(),
@@ -320,7 +371,6 @@ impl ChatView {
         open: &OpenRequest,
         qi: usize,
         q: &Question,
-        single: bool,
         enabled: bool,
         busy: bool,
         cx: &Context<Self>,
@@ -356,15 +406,10 @@ impl ChatView {
                     let on = picked.is_some_and(|p| p.contains(&o.label));
                     let request = open.id.clone();
                     let label = o.label.clone();
-                    let count = match &open.req {
-                        Request::Question { questions } => questions.len(),
-                        _ => 0,
-                    };
                     let questions = match &open.req {
                         Request::Question { questions } => questions.clone(),
                         _ => Vec::new(),
                     };
-                    let multi = q.multi_select;
                     let lit = style::mix(style::accent(), 0.07, style::bg());
                     let number = SharedString::from((oi + 1).to_string());
                     let group = SharedString::from(format!(
@@ -425,36 +470,127 @@ impl ChatView {
                         )
                         .when(enabled, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
-                                if single {
-                                    this.answer(
-                                        &request,
-                                        &questions,
-                                        vec![vec![label.clone()]],
-                                        cx,
-                                    );
-                                    return;
-                                }
-                                let picks = this
-                                    .picks
-                                    .entry(request.clone())
-                                    .or_insert_with(|| vec![Vec::new(); count]);
-                                let chosen = &mut picks[qi];
-                                if multi {
-                                    if let Some(ix) = chosen.iter().position(|l| *l == label) {
-                                        chosen.remove(ix);
-                                    } else {
-                                        chosen.push(label.clone());
-                                    }
-                                } else {
-                                    *chosen = vec![label.clone()];
-                                }
-                                cx.notify();
+                                this.pick(&request, &questions, qi, label.clone(), false, cx);
                             }))
                         })
                 }),
             ))
             .children(q.multi_select.then(|| hint("Several may be chosen.")))
             .into_any_element()
+    }
+
+    /// Picks option `label` of question `qi`. The only option of a lone
+    /// single-choice question answers it, at once from a click, or from a
+    /// key once the pick has shown; otherwise a single choice replaces the
+    /// question's pick and a multiple choice is toggled.
+    fn pick(
+        &mut self,
+        request: &RequestId,
+        questions: &[Question],
+        qi: usize,
+        label: String,
+        from_key: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // A newer pick replaces the one a key left to answer.
+        self.pick_timer = None;
+        let single = questions.len() == 1 && !questions[0].multi_select;
+        if single && !from_key {
+            self.answer(request, questions, vec![vec![label]], cx);
+            return;
+        }
+        let picks = self
+            .picks
+            .entry(request.clone())
+            .or_insert_with(|| vec![Vec::new(); questions.len()]);
+        let chosen = &mut picks[qi];
+        if questions[qi].multi_select {
+            if let Some(ix) = chosen.iter().position(|l| *l == label) {
+                chosen.remove(ix);
+            } else {
+                chosen.push(label.clone());
+            }
+        } else {
+            *chosen = vec![label.clone()];
+        }
+        if single {
+            let (request, questions) = (request.clone(), questions.to_vec());
+            self.pick_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(KEY_PICK_SHOWN).await;
+                this.update(cx, |this, cx| {
+                    if this.can_pick(&request, cx).is_some() {
+                        this.answer(&request, &questions, vec![vec![label]], cx);
+                    }
+                })
+                .ok();
+            }));
+        }
+        cx.notify();
+    }
+
+    /// A digit key picks that option of the first open question's
+    /// [`pick_target`], unless the composer has focus and text or a
+    /// modifier is held. Its repeats while held do nothing more.
+    pub(super) fn pick_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let Some(n) = (key.key.len() == 1)
+            .then(|| key.key.parse::<usize>().ok())
+            .flatten()
+            .filter(|n| (1..=9).contains(n))
+        else {
+            return;
+        };
+        if key.modifiers.modified() {
+            return;
+        }
+        let editor = self.editor.read(cx);
+        if editor.focus_handle(cx).is_focused(window) && !editor.text().is_empty() {
+            return;
+        }
+        let Some(request) = self
+            .live_ref(cx)
+            .and_then(|l| key_target(&l.state.open_requests).map(|open| open.id.clone()))
+        else {
+            return;
+        };
+        let Some(questions) = self.can_pick(&request, cx) else {
+            return;
+        };
+        let qi = pick_target(&questions, self.picks.get(&request));
+        let Some(option) = questions.get(qi).and_then(|q| q.options.get(n - 1)) else {
+            return;
+        };
+        let label = option.label.clone();
+        cx.stop_propagation();
+        // A held key's repeats are its first press's, not text.
+        if !event.is_held {
+            self.pick(&request, &questions, qi, label, true, cx);
+        }
+    }
+
+    /// The questions of `request` if it is open and can be answered now.
+    fn can_pick(&self, request: &RequestId, cx: &Context<Self>) -> Option<Vec<Question>> {
+        if !self.hub.read(cx).state().can_act()
+            || self.actions.read(cx).request_busy(self.session, request)
+        {
+            return None;
+        }
+        let open = &self.live_ref(cx)?.state.open_requests;
+        if open
+            .iter()
+            .any(|r| matches!(r.req, Request::Unsupported { .. }))
+        {
+            return None;
+        }
+        open.iter().find_map(|r| match &r.req {
+            Request::Question { questions } if r.id == *request => Some(questions.clone()),
+            _ => None,
+        })
     }
 
     fn answer(
@@ -594,13 +730,38 @@ impl ChatView {
                         ))),
                 )
                 .children(live.queued.iter().enumerate().map(|(i, q)| {
+                    let prompt = q.action;
+                    let enabled = can_act && !actions.is_busy(&Busy::Queued(session, prompt));
+                    let act =
+                        |name: &str, label, action: fn(SessionId, ActionId) -> Option<Action>| {
+                            text_button(format!("q{name}-{prompt}"), label, enabled).when(
+                                enabled,
+                                |b| {
+                                    b.on_click(cx.listener(move |this, _, window, cx| {
+                                        let Some(action) = action(session, prompt) else {
+                                            let edited = this.actions.update(cx, |a, cx| {
+                                                a.edit_queued(session, prompt, cx)
+                                            });
+                                            if edited {
+                                                let focus = this.editor.read(cx).focus_handle(cx);
+                                                focus.focus(window, cx);
+                                            }
+                                            return;
+                                        };
+                                        this.actions.update(cx, |a, cx| {
+                                            a.act(Busy::Queued(session, prompt), action, cx)
+                                        });
+                                    }))
+                                },
+                            )
+                        };
                     div()
                         .flex()
                         .items_center()
                         .gap(style::space::S2)
                         .h(style::height::H28)
                         .pl(style::space::S10)
-                        .pr(style::space::S10)
+                        .pr(style::space::S4)
                         .border_t_1()
                         .border_color(style::border())
                         .child(
@@ -631,10 +792,28 @@ impl ChatView {
                                     .gap(style::space::S5)
                                     .text_size(style::size::S11)
                                     .text_color(style::muted())
-                                    .child(icon(Icon::Steer, style::icon::I11))
+                                    .child(
+                                        icon(Icon::Steer, style::icon::I11)
+                                            .text_color(style::muted()),
+                                    )
                                     .child("Steer"),
                             )
                         })
+                        .child(act("edit", "Edit", |_, _| None))
+                        .when(q.mode == SendMode::Queue, |d| {
+                            d.child(act("send", "Send now", |session, prompt| {
+                                Some(Action::SendQueuedNow { session, prompt })
+                            }))
+                        })
+                        .child(
+                            act("rm", "", |session, prompt| {
+                                Some(Action::RemoveQueued { session, prompt })
+                            })
+                            .flex()
+                            .items_center()
+                            .py(px(4.))
+                            .child(icon(Icon::X, style::icon::I11).text_color(style::muted())),
+                        )
                 }))
                 .into_any_element()
         });
@@ -821,6 +1000,58 @@ fn approval_text(tool: &str, input: &serde_json::Value) -> (String, Option<(bool
         _ => ("to run?".into(), json()),
     };
     (verb, text.map(|t| (tool == "Bash", t)))
+}
+
+/// How long a key-picked option shows picked before it answers.
+const KEY_PICK_SHOWN: Duration = Duration::from_millis(200);
+
+/// The request digit keys answer: the first open question.
+fn key_target(open: &[OpenRequest]) -> Option<&OpenRequest> {
+    open.iter()
+        .find(|r| matches!(r.req, Request::Question { .. }))
+}
+
+/// The question digit keys pick for: the first with nothing picked, or
+/// once each has a pick, the last.
+fn pick_target(questions: &[Question], picks: Option<&Picks>) -> usize {
+    (0..questions.len())
+        .find(|&qi| picks.is_none_or(|p| p.get(qi).is_none_or(Vec::is_empty)))
+        .unwrap_or(questions.len().saturating_sub(1))
+}
+
+/// "Press 1–N to pick" for the question keys pick for (`.alt`).
+fn key_hint(n: usize) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(style::space::S5)
+        .pl(px(3.))
+        .text_size(style::size::S11_5)
+        .text_color(style::faint())
+        .child("Press")
+        .child(kbd("1", Cap::Outline))
+        .when(n > 1, |d| {
+            d.child("–")
+                .child(kbd(SharedString::from(n.to_string()), Cap::Outline))
+        })
+        .child("to pick")
+}
+
+/// What Always allow names: every rule it grants, each as the command or
+/// path it matches with a trailing wildcard dropped, or as its tool for a
+/// rule over all the tool's calls. `None` when the request offers no rule.
+fn always_label(rules: &[PermissionRule]) -> Option<String> {
+    if rules.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = rules
+        .iter()
+        .map(|rule| match &rule.content {
+            Some(content) => content.strip_suffix(":*").unwrap_or(content),
+            None => &rule.tool,
+        })
+        .collect();
+    Some(names.join(", "))
 }
 
 fn prefixed(prefix: &str, text: &str) -> String {

@@ -199,7 +199,7 @@ fn control_success(request: &str, response: Value) -> Vec<u8> {
 
 /// A control request chasm sends Claude. Its `request_id` derives from the
 /// intent, so writing the intent again is the same request.
-fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
+pub(crate) fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
     line(json!({
         "type": "control_request",
         "request_id": format!("chasm-{:032x}", outbox::req_id(intent_id)),
@@ -259,6 +259,7 @@ fn target(action: &Action) -> Option<SessionId> {
     match action {
         Action::Send { session, .. }
         | Action::Approve { session, .. }
+        | Action::ApproveAlways { session, .. }
         | Action::Deny { session, .. }
         | Action::Answer { session, .. }
         | Action::Interrupt { session, .. }
@@ -267,6 +268,9 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::MarkSeen { session, .. }
         | Action::Resend { session, .. }
         | Action::Discard { session, .. }
+        | Action::EditQueued { session, .. }
+        | Action::SendQueuedNow { session, .. }
+        | Action::RemoveQueued { session, .. }
         | Action::Snooze { session, .. }
         | Action::Wake { session }
         | Action::UndoSnooze { session, .. }
@@ -291,6 +295,8 @@ fn needs_live(action: &Action) -> bool {
         Action::SetDraft { .. }
             | Action::Resend { .. }
             | Action::Discard { .. }
+            | Action::EditQueued { .. }
+            | Action::RemoveQueued { .. }
             | Action::NewSession { .. }
             | Action::CreateWorktree { .. }
             | Action::SetUiState { .. }
@@ -832,6 +838,7 @@ fn decide(
             done()
         }
         Action::Approve { session, request }
+        | Action::ApproveAlways { session, request }
         | Action::Deny {
             session, request, ..
         }
@@ -920,6 +927,74 @@ fn decide(
                 queue(tx, action_id, &session, &text, SendMode::Queue, now)?;
                 fx.queued = true;
             }
+            done()
+        }
+        Action::EditQueued {
+            session,
+            prompt,
+            base_rev,
+        } => {
+            let session = session.to_string();
+            let text = match queued_text(tx, &session, *prompt)? {
+                Ok(text) => text,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            let current = draft(tx, &session)?.unwrap_or(Draft {
+                rev: DraftRev(0),
+                text: String::new(),
+            });
+            if current.rev != *base_rev {
+                return Ok(rejected(Rejection::DraftConflict { current }));
+            }
+            let rev = DraftRev(current.rev.0 + 1);
+            let text = if current.text.is_empty() {
+                text
+            } else {
+                format!("{}\n\n{text}", current.text)
+            };
+            set_draft(tx, &session, rev, &text)?;
+            unqueue(tx, &session, *prompt)?;
+            ActResult::Done {
+                created: None,
+                draft_rev: Some(rev),
+            }
+        }
+        Action::SendQueuedNow { session, prompt } => {
+            let session = session.to_string();
+            if let Err(reason) = queued_text(tx, &session, *prompt)? {
+                return Ok(rejected(reason));
+            }
+            if let Some(reason) = fenced(tx, &session)? {
+                return Ok(rejected(reason));
+            }
+            if unsupported(live) {
+                return Ok(rejected(Rejection::UnsupportedRequest {}));
+            }
+            // Sent while the current run has ended, it resumes the session
+            // as a new prompt would.
+            let current = session_row(tx, &session)?.and_then(|(_, run)| run);
+            let resume_from = match current {
+                Some(run) if seal::ended(tx, &session, &run)?.is_some() => Some(run),
+                _ => None,
+            };
+            // First in the queue, below every prompt's `seq`, and a steer.
+            tx.execute(
+                "UPDATE prompts SET mode = 'steer', resume_from = coalesce(?3, resume_from), \
+                 seq = (SELECT min(seq) - 1 FROM prompts) \
+                 WHERE session_id = ?1 AND action_id = ?2 AND status = 'queued'",
+                params![session, prompt.to_string(), resume_from],
+            )?;
+            fx.queued = true;
+            done()
+        }
+        Action::RemoveQueued { session, prompt } => {
+            let session = session.to_string();
+            if let Err(reason) = queued_text(tx, &session, *prompt)? {
+                return Ok(rejected(reason));
+            }
+            unqueue(tx, &session, *prompt)?;
+            // The rest of the queue may go now.
+            fx.queued = true;
             done()
         }
         Action::Snooze { session, until } => {
@@ -1066,6 +1141,37 @@ fn fenced(tx: &Connection, session: &str) -> rusqlite::Result<Option<Rejection>>
     })
 }
 
+/// The text of the prompt the `Send` action `prompt` queued, if it is still
+/// queued: else `AlreadyResolved` if it went to the agent, `NotFound` if it
+/// is gone.
+fn queued_text(
+    tx: &Connection,
+    session: &str,
+    prompt: ActionId,
+) -> rusqlite::Result<Result<String, Rejection>> {
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT status, text FROM prompts WHERE session_id = ?1 AND action_id = ?2",
+            [session, &prompt.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((status, text)) if status == "queued" => Ok(text),
+        Some(_) => Err(Rejection::AlreadyResolved {}),
+        None => Err(Rejection::NotFound {}),
+    })
+}
+
+/// Takes a queued prompt off the queue.
+fn unqueue(tx: &Connection, session: &str, prompt: ActionId) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM prompts WHERE session_id = ?1 AND action_id = ?2 AND status = 'queued'",
+        [session, &prompt.to_string()],
+    )
+    .map(drop)
+}
+
 /// Restores settled `session` once its stop has completed.
 fn restore(tx: &Connection, session: &str) -> rusqlite::Result<ActResult> {
     if stop::pending(tx, session)?.is_some() {
@@ -1136,6 +1242,19 @@ fn answer(
             &request.provider,
             json!({"behavior": "allow", "updatedInput": input}),
         ),
+        (Action::ApproveAlways { .. }, Request::Approval { input, rules, .. }) => {
+            if rules.is_empty() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            control_success(
+                &request.provider,
+                json!({
+                    "behavior": "allow",
+                    "updatedInput": input,
+                    "updatedPermissions": [session_rules(rules)],
+                }),
+            )
+        }
         (Action::Answer { answers, .. }, Request::Question { questions }) => control_success(
             &request.provider,
             json!({"behavior": "allow", "updatedInput": answer_input(questions, answers)}),
@@ -1166,6 +1285,20 @@ fn answer(
         Err(EnqueueError::Sqlite(e)) => Err(e),
         Err(e @ EnqueueError::TooLarge(_)) => Ok(internal(e)),
     }
+}
+
+/// A permission update adding `rules` as allow rules for the rest of the
+/// run, as Claude's own "don't ask again" adds them, but kept to the
+/// session rather than written to a settings file.
+fn session_rules(rules: &[chasm_model::PermissionRule]) -> Value {
+    let rules: Vec<Value> = rules
+        .iter()
+        .map(|r| match &r.content {
+            Some(content) => json!({"toolName": r.tool, "ruleContent": content}),
+            None => json!({"toolName": r.tool}),
+        })
+        .collect();
+    json!({"type": "addRules", "rules": rules, "behavior": "allow", "destination": "session"})
 }
 
 /// Commits a control write of this action's to `run`.

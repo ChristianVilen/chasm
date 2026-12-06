@@ -151,6 +151,15 @@ impl DraftMachine {
         }
     }
 
+    /// The revision of chasmd's draft, if it is also the composer's: an
+    /// action that changes the draft on chasmd's side names it, and the
+    /// composer then takes the result from `Live`.
+    pub fn base(&self) -> Option<DraftRev> {
+        (self.readiness() == Readiness::Ready)
+            .then(|| self.server.as_ref().map(|s| s.rev))
+            .flatten()
+    }
+
     /// When [`Self::poll`] has a save to make.
     pub fn due(&self) -> Option<Instant> {
         self.due.filter(|_| self.can_save())

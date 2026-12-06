@@ -64,8 +64,16 @@ fn rejected(reason: Rejection) -> ActResult {
     ActResult::Rejected { reason }
 }
 
-/// How many times each write was accepted into the run's `in.log`.
+/// The writes accepted into the run's `in.log`, but for the context
+/// probes chasmd sends between turns.
 fn accepted(live: &Live, session: &str, run: &str) -> Vec<(u128, Vec<u8>)> {
+    accepted_all(live, session, run)
+        .into_iter()
+        .filter(|(_, payload)| !is_probe(payload))
+        .collect()
+}
+
+fn accepted_all(live: &Live, session: &str, run: &str) -> Vec<(u128, Vec<u8>)> {
     let log = session_dir::scan_log::<InRecord>(&live.dir(session, run).join(IN_LOG)).unwrap();
     log.records
         .into_iter()
@@ -76,6 +84,10 @@ fn accepted(live: &Live, session: &str, run: &str) -> Vec<(u128, Vec<u8>)> {
             _ => None,
         })
         .collect()
+}
+
+fn is_probe(payload: &[u8]) -> bool {
+    String::from_utf8_lossy(payload).contains("get_context_usage")
 }
 
 fn user_texts(items: &[(u64, Item)]) -> Vec<String> {
@@ -338,6 +350,14 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
         app.live(handle)
             .is_some_and(|l| l.queued.is_empty() && l.outbox.is_empty())
     });
+    // Each turn's end asks once for the context's breakdown.
+    let probes = || {
+        accepted_all(&live, &session_id, &run)
+            .into_iter()
+            .filter(|(_, payload)| is_probe(payload))
+            .count()
+    };
+    wait_until("a probe per turn", || probes() == 3);
     // One write each, and each prompt's user message is its action's.
     let writes = accepted(&live, &session_id, &run);
     assert_eq!(writes.len(), 5, "{writes:?}");
@@ -359,9 +379,11 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
         )
         .unwrap();
     assert_eq!(marked, 0);
-    for row in outbox_rows(&live, &session_id) {
-        assert_eq!(row.status, outbox::Status::Written);
-    }
+    wait_until("every write settled", || {
+        outbox_rows(&live, &session_id)
+            .iter()
+            .all(|row| row.status == outbox::Status::Written)
+    });
 
     // Seen marks move only forward, and the index row is seen once the
     // latest turn is.
@@ -788,4 +810,210 @@ fn ui_state_is_stored_and_published() {
     app.wait("the snapshot", |app| {
         matches!(app.store.get(workspace).map(|t| &t.view), Some(View::Workspace(v)) if v.as_deref() == Some("two"))
     });
+}
+
+fn can_use_tool(id: &str, command: &str, suggestions: &str) -> String {
+    format!(
+        r#"{{"type":"control_request","request_id":"{id}","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"{command}"}},"permission_suggestions":{suggestions}}}}}"#
+    )
+}
+
+/// Always allow answers with the request's offered allow rules, kept to
+/// the session; a request that offers none takes Allow once only.
+#[test]
+fn always_allow_adds_the_offered_rules_for_the_session() {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let offered = r#"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cargo test"}],"behavior":"allow","destination":"localSettings"},{"type":"setMode","mode":"acceptEdits","destination":"session"}]"#;
+    let script = [
+        format!(">>> {INIT}"),
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#.into(),
+        format!(">>> {}", user_line(u, "test it")),
+        system_init(),
+        replay(u, "test it"),
+        can_use_tool("perm-1", "ls", "[]"),
+        r#">>> {"type":"control_response","response":{"subtype":"success","request_id":"perm-1","response":{"behavior":"allow","updatedInput":{"command":"ls"}}}}"#.into(),
+        can_use_tool("perm-2", "cargo test", offered),
+        r#">>> {"type":"control_response","response":{"subtype":"success","request_id":"perm-2","response":{"behavior":"allow","updatedInput":{"command":"cargo test"},"updatedPermissions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"cargo test"}],"behavior":"allow","destination":"session"}]}}}"#.into(),
+        result(),
+        "### eof".into(),
+    ]
+    .join("\n");
+    let live = Live::new(&[&script]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    assert_eq!(
+        app.act(send(session, "test it", SendMode::Queue)),
+        done(None)
+    );
+    let open = |provider: &str| {
+        wait_until("the approval request", || {
+            live.live_state(&session_id)
+                .open_requests
+                .iter()
+                .any(|r| r.id.provider == provider)
+        });
+        RequestId {
+            run: RunSeq(1),
+            provider: provider.into(),
+        }
+    };
+    let request = open("perm-1");
+    assert_eq!(
+        app.act(Action::ApproveAlways {
+            session,
+            request: request.clone()
+        }),
+        rejected(Rejection::NotFound {})
+    );
+    assert_eq!(app.act(Action::Approve { session, request }), done(None));
+    let request = open("perm-2");
+    assert_eq!(
+        app.act(Action::ApproveAlways {
+            session,
+            request: request.clone()
+        }),
+        done(None)
+    );
+    // One answer per request, whichever button.
+    assert_eq!(
+        app.act(Action::Approve { session, request }),
+        rejected(Rejection::AlreadyResolved {})
+    );
+    wait_until("the turn to end", || {
+        let state = live.live_state(&session_id);
+        state.last_turn.is_some() && state.turn == TurnState::Idle {}
+    });
+}
+
+/// A turn that runs until a steer lands in it, then one turn for the
+/// prompt left on the queue.
+fn queue_script() -> String {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    [
+        format!(">>> {INIT}"),
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#.into(),
+        format!(">>> {}", user_line(&u(1), "first")),
+        system_init(),
+        replay(&u(1), "first"),
+        assistant("msg_1", "working"),
+        format!(">>> {}", user_line(&u(2), "four")),
+        replay(&u(2), "four"),
+        assistant("msg_2", "steered"),
+        result(),
+        format!(">>> {}", user_line(&u(3), "one")),
+        replay(&u(3), "one"),
+        assistant("msg_3", "done"),
+        result(),
+        "### eof".into(),
+    ]
+    .join("\n")
+}
+
+/// Queued prompts are removed, taken into the draft, or sent now as a
+/// steer, each receipt-backed, until they go to the agent.
+#[test]
+fn queued_prompts_are_edited_sent_now_or_removed() {
+    let live = Live::new(&[&queue_script()]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Live { session });
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    let mut ids = Vec::new();
+    for text in ["one", "two", "three", "four"] {
+        let id = chasm_client::new_action_id();
+        assert_eq!(
+            app.act_as(id, send(session, text, SendMode::Queue)),
+            done(None)
+        );
+        ids.push(id);
+    }
+    let [one, two, three, four] = ids[..] else {
+        unreachable!()
+    };
+    let queued = |app: &App| -> Vec<String> {
+        app.live(handle)
+            .unwrap()
+            .queued
+            .into_iter()
+            .map(|q| q.text)
+            .collect()
+    };
+
+    // Removed, published before the ack; a retry gets its receipt, another
+    // action finds nothing.
+    let remove = chasm_client::new_action_id();
+    let action = Action::RemoveQueued {
+        session,
+        prompt: two,
+    };
+    assert_eq!(app.act_as(remove, action.clone()), done(None));
+    assert_eq!(queued(&app), ["one", "three", "four"]);
+    assert_eq!(app.act_as(remove, action.clone()), done(None));
+    assert_eq!(app.act(action), rejected(Rejection::NotFound {}));
+
+    // Edited: into the draft at its revision, in one step.
+    let edit = |prompt, base| Action::EditQueued {
+        session,
+        prompt,
+        base_rev: DraftRev(base),
+    };
+    assert_eq!(app.act(edit(three, 0)), done(Some(1)));
+    let snapshot = app.live(handle).unwrap();
+    assert_eq!(
+        snapshot.draft,
+        Draft {
+            rev: DraftRev(1),
+            text: "three".into()
+        }
+    );
+    assert_eq!(queued(&app), ["one", "four"]);
+    // A stale revision keeps both the prompt and the draft.
+    assert_eq!(
+        app.act(edit(four, 0)),
+        rejected(Rejection::DraftConflict {
+            current: snapshot.draft.clone()
+        })
+    );
+    assert_eq!(queued(&app), ["one", "four"]);
+
+    // Sent now: it steers the running turn ahead of the older prompt; the
+    // script fails on any other order.
+    assert_eq!(
+        app.act(Action::SendQueuedNow {
+            session,
+            prompt: four
+        }),
+        done(None)
+    );
+    wait_until("both prompts to run", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 2)
+    });
+    assert_eq!(
+        user_texts(&live.timeline(&session_id)),
+        ["first", "four", "one"]
+    );
+    // Gone to the agent, they are resolved.
+    for action in [
+        Action::SendQueuedNow {
+            session,
+            prompt: one,
+        },
+        Action::RemoveQueued {
+            session,
+            prompt: four,
+        },
+        edit(one, 1),
+    ] {
+        assert_eq!(app.act(action), rejected(Rejection::AlreadyResolved {}));
+    }
+    // The rejected edits left the draft alone.
+    assert_eq!(app.live(handle).unwrap().draft.text, "three");
 }

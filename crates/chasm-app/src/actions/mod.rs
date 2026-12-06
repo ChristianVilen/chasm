@@ -39,6 +39,8 @@ pub enum Busy {
     /// A Resend, whose prompt shows until it is queued.
     Resend(SessionId, String),
     Seen(SessionId),
+    /// An Edit, Send now or Remove of a queued prompt, by its `Send`.
+    Queued(SessionId, ActionId),
 }
 
 impl Busy {
@@ -49,7 +51,8 @@ impl Busy {
             | Self::Stop(s, _)
             | Self::Outbox(s, _)
             | Self::Resend(s, _)
-            | Self::Seen(s) => *s,
+            | Self::Seen(s)
+            | Self::Queued(s, _) => *s,
         }
     }
 }
@@ -373,6 +376,32 @@ impl Actions {
             // Queued under the Resend's ID.
             self.prompts.add(session, id, text, SendMode::Queue);
         }
+    }
+
+    /// Moves the queued prompt `prompt` into the session's draft, after the
+    /// draft's text. Waits for the composer's edits to be saved, as the
+    /// move names the draft's revision; whether it can go now.
+    pub fn edit_queued(
+        &mut self,
+        session: SessionId,
+        prompt: ActionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(base_rev) = self.draft(session).and_then(DraftMachine::base) else {
+            self.notices.insert(
+                session,
+                "The draft is still being saved; edit again in a moment.".into(),
+            );
+            cx.notify();
+            return false;
+        };
+        let action = Action::EditQueued {
+            session,
+            prompt,
+            base_rev,
+        };
+        self.act(Busy::Queued(session, prompt), action, cx)
+            .is_some()
     }
 
     /// Marks the session seen up to `turn`, once per turn.

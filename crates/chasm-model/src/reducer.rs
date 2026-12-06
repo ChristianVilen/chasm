@@ -155,6 +155,13 @@ impl State {
 
     /// Folds one event and returns the item changes it causes, in order.
     pub fn apply(&mut self, ev: &Evidence, event: CanonicalEvent) -> Vec<ItemChange> {
+        let out = self.fold(ev, event);
+        let running = matches!(self.live.turn, TurnState::Running { .. });
+        todos::clock(&mut self.live.todos, running, ev.at_ms);
+        out
+    }
+
+    fn fold(&mut self, ev: &Evidence, event: CanonicalEvent) -> Vec<ItemChange> {
         let mut out = Vec::new();
         if let CanonicalEvent::Raw { at, json } = event {
             if self.latest_run() == Some(ev.pos.run) {
@@ -307,18 +314,36 @@ impl State {
                 tokens,
                 window,
             } => self.context(model, tokens, window),
+            CanonicalEvent::ContextSplit {
+                tokens,
+                system,
+                window,
+                compacts_at,
+            } => {
+                // It measured the turn before; a turn running since has
+                // newer figures of its own.
+                if matches!(self.live.turn, TurnState::Running { .. }) {
+                    return out;
+                }
+                let context = self.live.context.get_or_insert_default();
+                context.tokens = Some(tokens);
+                context.system = Some(system);
+                context.compacts_at = compacts_at;
+                if window.is_some() {
+                    context.window = window;
+                }
+            }
             CanonicalEvent::RateLimit { limit } => self.rate_limit(ev, run, limit),
             CanonicalEvent::Compacted {
                 pre_tokens,
                 post_tokens,
             } => {
                 // What a compaction left is the context until the next call
-                // measures it; without a figure it's unknown.
-                if post_tokens.is_some() {
-                    self.live.context.get_or_insert_default().tokens = post_tokens;
-                } else if let Some(context) = &mut self.live.context {
-                    context.tokens = None;
-                }
+                // measures it; without a figure it's unknown. Its split
+                // isn't measured until the next turn ends.
+                let context = self.live.context.get_or_insert_default();
+                context.tokens = post_tokens;
+                context.system = None;
                 let notice = Notice::Compacted {
                     pre_tokens,
                     post_tokens,
@@ -515,11 +540,13 @@ impl State {
         if let Some(model) = model
             && self.live.model.as_ref() != Some(&model)
         {
-            // Another model's window doesn't apply; the context it holds
-            // still does.
+            // Another model's window and breakdown don't apply; the
+            // context it holds still does.
             self.live.model = Some(model);
             if let Some(context) = &mut self.live.context {
                 context.window = None;
+                context.system = None;
+                context.compacts_at = None;
             }
         }
         if tokens.is_none() && window.is_none() {

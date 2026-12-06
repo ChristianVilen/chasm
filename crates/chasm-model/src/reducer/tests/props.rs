@@ -317,6 +317,7 @@ impl Interp {
                         tool: "Bash".into(),
                         input: serde_json::json!({}),
                         item: None,
+                        rules: Vec::new(),
                     },
                 });
             }

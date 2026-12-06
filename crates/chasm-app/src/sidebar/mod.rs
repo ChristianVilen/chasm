@@ -9,6 +9,7 @@ pub mod model;
 pub mod peek;
 pub mod traversal;
 
+use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
 use chasm_model::{SessionId, TerminalId};
 use chasm_protocol::{
@@ -1134,7 +1135,7 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
 }
 
 /// What an agent that needs the user waits on, in one line.
-fn detail(row: &AgentRow) -> Option<String> {
+pub(crate) fn detail(row: &AgentRow) -> Option<String> {
     let cause = row.effective.as_ref().filter(|_| row.needs_attention())?;
     let request = || {
         row.open_request
@@ -1149,7 +1150,12 @@ fn detail(row: &AgentRow) -> Option<String> {
         AttentionReason::UnsupportedRequest { subtype } => {
             request().unwrap_or_else(|| format!("Waits on {subtype}"))
         }
-        AttentionReason::RateLimited { .. } => "Rate limited".into(),
+        AttentionReason::RateLimited { resets_at_ms } => {
+            match resets_at_ms.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single()) {
+                Some(at) => format!("Usage limit · resets {}", at.format("%-H:%M")),
+                None => "Usage limit".into(),
+            }
+        }
         AttentionReason::TurnFailed { message } | AttentionReason::SpawnFailed { message } => {
             message
                 .lines()

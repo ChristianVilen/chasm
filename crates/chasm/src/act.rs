@@ -55,6 +55,13 @@ enum Command {
         run: u32,
         request: String,
     },
+    /// Allow a tool call request, and calls the rules it offers match for
+    /// the rest of the run
+    ApproveAlways {
+        session: SessionId,
+        run: u32,
+        request: String,
+    },
     /// Deny a request
     Deny {
         session: SessionId,
@@ -102,6 +109,24 @@ enum Command {
     Resend { session: SessionId, intent: String },
     /// Drop an uncertain or failed prompt
     Discard { session: SessionId, intent: String },
+    /// Move a queued prompt, named by the action that queued it, into the
+    /// draft if its revision is still `--base-rev`
+    EditQueued {
+        session: SessionId,
+        prompt: ActionId,
+        #[arg(long)]
+        base_rev: u64,
+    },
+    /// Send a queued prompt next, steering the running turn
+    SendQueuedNow {
+        session: SessionId,
+        prompt: ActionId,
+    },
+    /// Take a prompt off the queue
+    RemoveQueued {
+        session: SessionId,
+        prompt: ActionId,
+    },
     /// Replace the app's stored UI state
     SetUiState { ui_state: String },
     /// Create a worktree on branch `name` with workmux, registering the
@@ -240,6 +265,14 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             session,
             request: request(run, r),
         },
+        Command::ApproveAlways {
+            session,
+            run,
+            request: r,
+        } => Action::ApproveAlways {
+            session,
+            request: request(run, r),
+        },
         Command::Deny {
             session,
             run,
@@ -308,6 +341,17 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             session,
             intent_id: intent,
         },
+        Command::EditQueued {
+            session,
+            prompt,
+            base_rev,
+        } => Action::EditQueued {
+            session,
+            prompt,
+            base_rev: DraftRev(base_rev),
+        },
+        Command::SendQueuedNow { session, prompt } => Action::SendQueuedNow { session, prompt },
+        Command::RemoveQueued { session, prompt } => Action::RemoveQueued { session, prompt },
         Command::SetUiState { ui_state } => Action::SetUiState { ui_state },
         Command::CreateShell(args) => Action::CreateShell {
             worktree: worktree(paths, args)?,

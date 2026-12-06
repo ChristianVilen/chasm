@@ -7,9 +7,7 @@
 
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use chasm_model::SessionId;
-use chasm_protocol::{
-    AttentionReason, Disposition, ProjectId, RunStop, SessionStatus, SnoozeUntil, StopState,
-};
+use chasm_protocol::{Disposition, ProjectId, RunStop, SessionStatus, SnoozeUntil, StopState};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
     AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, anchored, deferred,
@@ -151,6 +149,8 @@ fn item(
         detail: detail.map(Into::into),
         heading: false,
         icon: None,
+        icon_color: None,
+        subtitle: None,
     }
 }
 
@@ -251,7 +251,7 @@ pub fn settled_menu(
 
 /// The agents waiting on the user, to open one: `rows` the most pressing
 /// first, each with what it waits on.
-pub fn needs_menu(project: &str, rows: &[&AgentRow]) -> Vec<MenuItem<Pick>> {
+pub fn needs_menu(project: &str, rows: &[&AgentRow], now_ms: i64) -> Vec<MenuItem<Pick>> {
     let mut items = vec![heading(format!("Waiting on you in {project}"))];
     items.extend(rows.iter().map(|row| {
         let label = if rows.iter().filter(|r| r.title == row.title).count() > 1 {
@@ -259,23 +259,19 @@ pub fn needs_menu(project: &str, rows: &[&AgentRow]) -> Vec<MenuItem<Pick>> {
         } else {
             row.title.clone()
         };
-        item(label, waits_on(row), Some(Pick::Show(row.id)))
+        let (glyph, color) = super::agent_glyph(Some(row));
+        let age = row
+            .effective
+            .as_ref()
+            .map(|e| super::ago(e.cause_ms, now_ms));
+        MenuItem {
+            icon: Some((glyph.path().into(), 14.)),
+            icon_color: Some(color.into()),
+            subtitle: super::detail(row).map(Into::into),
+            ..item(label, age, Some(Pick::Show(row.id)))
+        }
     }));
     items
-}
-
-/// What `row` waits on, in a word or two.
-fn waits_on(row: &AgentRow) -> Option<String> {
-    let word = match &row.effective.as_ref()?.reason {
-        AttentionReason::Approval { .. } => "approval",
-        AttentionReason::Question {} => "question",
-        AttentionReason::UnsupportedRequest { .. } => "request",
-        AttentionReason::RateLimited { .. } => "rate limited",
-        AttentionReason::TurnFailed { .. } | AttentionReason::SpawnFailed { .. } => "failed",
-        AttentionReason::RunLost { .. } => "stopped",
-        AttentionReason::TurnCompleted {} => return None,
-    };
-    Some(word.to_owned())
 }
 
 /// What a snoozed session's time stands for: when it wakes, the day
@@ -411,6 +407,7 @@ pub fn toast(
 mod tests {
     use chrono::{FixedOffset, TimeZone, Timelike};
     use chasm_model::RunSeq;
+    use chasm_protocol::AttentionReason;
 
     use super::*;
 
@@ -522,15 +519,25 @@ mod tests {
             ),
         ];
         let refs: Vec<_> = rows.iter().collect();
-        let items = needs_menu("acme", &refs);
+        // Each row: what it waits on under its title, and since when.
+        let items = needs_menu("acme", &refs, 3 * 3_600_000);
         assert_eq!(
             shown(&items),
+            ["a · s9t001 (3h)", "a · s9t002 (3h)", "b (3h)"]
+        );
+        let subtitles: Vec<_> = items[1..]
+            .iter()
+            .map(|i| i.subtitle.as_ref().map(ToString::to_string))
+            .collect();
+        assert_eq!(
+            subtitles,
             [
-                "a · s9t001 (question)",
-                "a · s9t002 (approval)",
-                "b (failed)"
+                Some("Asks a question".into()),
+                Some("Run Bash?".into()),
+                Some("x".into())
             ]
         );
+        assert_eq!(items[2].icon_color, Some(style::wait().into()));
         assert_eq!(items[3].action, Some(Pick::Show(rows[2].id)));
     }
 

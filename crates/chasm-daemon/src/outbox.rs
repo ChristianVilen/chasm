@@ -82,6 +82,12 @@ impl IntentId {
         format!("approve:{session_id}:{run_id}:{request_id}")
     }
 
+    /// Asking run `run_id` of `session_id` for its context breakdown after
+    /// its turn `turn` ended.
+    pub fn context(session_id: &str, run_id: &str, turn: u32) -> String {
+        format!("context:{session_id}:{run_id}:{turn}")
+    }
+
     /// Writing a line given by `chasm ctl send-raw` to run `run_id` of
     /// `session_id`. The caller picks `nonce` once per request, so a retried
     /// request is the same intent.

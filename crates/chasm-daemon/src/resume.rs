@@ -204,6 +204,20 @@ fn resume_from(
         if moved == 0 {
             return Err(format!("session {session} moved on from run {from_run}"));
         }
+        // For a prompt, one edited or removed since leaves none to resume for.
+        if expected.is_some() {
+            let wanted: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 \
+                     AND status = 'queued' AND resume_from = ?2)",
+                    params![session, from_run],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if !wanted {
+                return Err(format!("session {session} has no prompt to resume for"));
+            }
+        }
         attempt(tx, Some(&run_id))
     };
     let cwd = PathBuf::from(cwd);

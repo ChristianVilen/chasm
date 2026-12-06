@@ -1,0 +1,8 @@
+{
+  "ContextSplit": {
+    "tokens": 20698,
+    "system": 15365,
+    "window": 1000000,
+    "compacts_at": 967000
+  }
+}

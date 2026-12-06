@@ -250,6 +250,7 @@ fn approval() -> Request {
         tool: "Bash".into(),
         input: json!({ "command": "rm -rf build" }),
         item: None,
+        rules: Vec::new(),
     }
 }
 
@@ -451,6 +452,78 @@ fn context_follows_calls_compactions_and_the_model() {
     f.ev_in(2, run_started(2));
     f.ev_in(2, context(Some("sonnet"), None, None));
     assert_eq!(seen(&f), (Some("sonnet".into()), Some(5_000), None));
+}
+
+#[test]
+fn a_context_split_stands_until_another_model() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(CanonicalEvent::Context {
+        model: Some("opus".into()),
+        tokens: Some(30_000),
+        window: Some(200_000),
+    });
+    f.ev(CanonicalEvent::ContextSplit {
+        tokens: 31_000,
+        system: 12_000,
+        window: None,
+        compacts_at: Some(167_000),
+    });
+    let seen = |f: &Fold| {
+        let c = f.live().context.clone().unwrap_or_default();
+        (c.tokens, c.window, c.system, c.compacts_at)
+    };
+    assert_eq!(
+        seen(&f),
+        (Some(31_000), Some(200_000), Some(12_000), Some(167_000))
+    );
+    // A later call moves the size; the split's system part still holds.
+    f.ev(CanonicalEvent::Context {
+        model: Some("opus".into()),
+        tokens: Some(40_000),
+        window: None,
+    });
+    assert_eq!(seen(&f).2, Some(12_000));
+    f.ev(CanonicalEvent::Context {
+        model: Some("sonnet".into()),
+        tokens: None,
+        window: None,
+    });
+    assert_eq!(seen(&f), (Some(40_000), None, None, None));
+}
+
+#[test]
+fn a_context_split_late_for_its_turn_or_before_a_compaction_is_dropped() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    let split = |tokens| CanonicalEvent::ContextSplit {
+        tokens,
+        system: 12_000,
+        window: Some(200_000),
+        compacts_at: Some(167_000),
+    };
+    let seen = |f: &Fold| {
+        let c = f.live().context.clone().unwrap_or_default();
+        (c.tokens, c.system)
+    };
+    // Answered after the next turn began, it measured the turn before.
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(CanonicalEvent::Context {
+        model: None,
+        tokens: Some(50_000),
+        window: None,
+    });
+    f.ev(split(30_000));
+    assert_eq!(seen(&f), (Some(50_000), None));
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    f.ev(split(50_000));
+    assert_eq!(seen(&f), (Some(50_000), Some(12_000)));
+    // A compaction's total isn't the split's.
+    f.ev(CanonicalEvent::Compacted {
+        pre_tokens: Some(50_000),
+        post_tokens: Some(4_000),
+    });
+    assert_eq!(seen(&f), (Some(4_000), None));
 }
 
 #[test]

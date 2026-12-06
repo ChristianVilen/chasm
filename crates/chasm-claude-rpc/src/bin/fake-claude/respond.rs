@@ -29,8 +29,9 @@
 //! growing with every message, and each result the model's context
 //! window. Open turns wait for what ends them: a request for its
 //! `control_response`, a `work` turn for an `interrupt`. An `interrupt`
-//! control request ends any open turn as interrupted; other control
-//! requests are acknowledged. A prompt during an open turn, a steer, is
+//! control request ends any open turn as interrupted; a
+//! `get_context_usage` one is answered with a breakdown of the context;
+//! other control requests are acknowledged. A prompt during an open turn, a steer, is
 //! replayed into it.
 
 use std::io::{BufRead, Write};
@@ -246,9 +247,14 @@ impl<W: Write> Agent<'_, W> {
 
     fn control_request(&mut self, frame: &Value) {
         let id = frame["request_id"].clone();
-        self.emit(json!({"type": "control_response",
-            "response": {"subtype": "success", "request_id": id, "response": {}}}));
         let request = &frame["request"];
+        let answer = if request["subtype"] == "get_context_usage" {
+            self.context_usage()
+        } else {
+            json!({})
+        };
+        self.emit(json!({"type": "control_response",
+            "response": {"subtype": "success", "request_id": id, "response": answer}}));
         if request["subtype"] != "interrupt" {
             return;
         }
@@ -281,6 +287,27 @@ impl<W: Write> Agent<'_, W> {
             json!({"subtype": "error_during_execution", "is_error": true,
             "terminal_reason": "aborted_tools"}),
         );
+    }
+
+    /// A `get_context_usage` answer, in claude's shape: a fixed system
+    /// part and the rest of the context as messages.
+    fn context_usage(&self) -> Value {
+        const SYSTEM: u64 = 12_400;
+        let total = self.context.max(SYSTEM);
+        let used = |id: &str, name: &str, tokens: u64| json!({"id": id, "name": name, "tokens": tokens, "kind": "used"});
+        json!({
+            "categories": [
+                used("system_prompt", "System prompt", 3_400),
+                used("system_tools", "System tools", SYSTEM - 3_400),
+                used("messages", "Messages", total - SYSTEM),
+                {"id": "free_space", "name": "Free space", "tokens": WINDOW - total,
+                 "kind": "free"},
+            ],
+            "totalTokens": total,
+            "maxTokens": WINDOW,
+            "autoCompactThreshold": WINDOW - 33_000,
+            "isAutoCompactEnabled": true,
+        })
     }
 
     fn control_response(&mut self, frame: &Value) {
@@ -318,9 +345,17 @@ impl<W: Write> Agent<'_, W> {
 
     fn request(&mut self, tool: String, name: &str, input: Value) {
         let id = format!("req-{}", self.next());
+        // A command's request offers a rule for that command, as claude's do.
+        let suggestions = match input["command"].as_str() {
+            Some(command) => json!([{"type": "addRules", "rules": [
+                {"toolName": name, "ruleContent": command},
+            ], "behavior": "allow", "destination": "localSettings"}]),
+            None => json!([]),
+        };
         self.emit(
             json!({"type": "control_request", "request_id": id, "request": {
                 "subtype": "can_use_tool", "tool_name": name, "input": input, "tool_use_id": tool,
+                "permission_suggestions": suggestions,
             }}),
         );
         self.open = Some(Open::Request { id, tool });

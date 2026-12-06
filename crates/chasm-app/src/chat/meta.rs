@@ -59,6 +59,7 @@ pub(super) fn model_pill(state: &LiveState, inert: bool) -> Option<AnyElement> {
 pub(super) fn context_ring(state: &LiveState, inert: bool) -> Option<AnyElement> {
     let context = state.context.as_ref()?;
     let (tokens, window) = (context.tokens?, context.window.filter(|w| *w > 0)?);
+    let (system, compacts_at) = (context.system, context.compacts_at);
     let pct = (tokens as f32 / window as f32).min(1.);
     let tone = tone(pct);
     Some(
@@ -78,6 +79,8 @@ pub(super) fn context_ring(state: &LiveState, inert: bool) -> Option<AnyElement>
                     cx.new(|_| ContextPop {
                         tokens,
                         window,
+                        system,
+                        compacts_at,
                         pct,
                         tone,
                     })
@@ -134,10 +137,15 @@ fn ring(pct: f32, tone: Rgba) -> impl IntoElement {
     .size(RING)
 }
 
-/// The ring's popover: the context's size against the window, and a bar.
+/// The ring's popover: the context's size against the window, a bar
+/// marked where it compacts, and what it holds once the agent said.
 struct ContextPop {
     tokens: u64,
     window: u64,
+    /// Of `tokens`, the system prompt, tools and the like.
+    system: Option<u64>,
+    /// The size it compacts at, if it does.
+    compacts_at: Option<u64>,
     pct: f32,
     tone: Rgba,
 }
@@ -159,7 +167,37 @@ impl Render for ContextPop {
                     .w(gpui::relative(self.pct))
                     .rounded(px(2.))
                     .bg(self.tone),
-            );
+            )
+            .children(self.compacts_at.map(|at| {
+                let at = (at as f32 / self.window as f32).min(1.);
+                div()
+                    .absolute()
+                    .top(px(-3.))
+                    .bottom(px(-3.))
+                    .left(gpui::relative(at))
+                    .w(px(1.5))
+                    .bg(style::wait())
+            }));
+        let figure = |n: u64| {
+            div()
+                .text_color(style::text())
+                .font_weight(FontWeight::MEDIUM)
+                .font_features(style::tabular())
+                .child(ktok(n))
+        };
+        let row = |label: &'static str, n: u64| {
+            div().flex().justify_between().child(label).child(figure(n))
+        };
+        let split = self.system.map(|system| {
+            [
+                row("Messages", self.tokens.saturating_sub(system)),
+                row("Tools and system", system.min(self.tokens)),
+            ]
+        });
+        let foot = match self.compacts_at {
+            Some(at) => SharedString::from(format!("Compacts automatically at about {}", ktok(at))),
+            None => "As of the agent's latest model call or compaction".into(),
+        };
         div()
             .w(px(250.))
             .flex()
@@ -183,11 +221,8 @@ impl Render for ContextPop {
                 ),
             )
             .child(bar)
-            .child(
-                div()
-                    .text_color(style::faint())
-                    .child("As of the agent's latest model call or compaction"),
-            )
+            .children(split.into_iter().flatten())
+            .child(div().text_color(style::faint()).child(foot))
     }
 }
 

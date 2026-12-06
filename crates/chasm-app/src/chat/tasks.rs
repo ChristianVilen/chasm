@@ -205,26 +205,39 @@ fn step(k: usize, todo: &LiveTodo) -> AnyElement {
             .text_size(style::size::S10_5)
             .font_features(style::tabular())
     };
-    let time = match (todo.status, todo.started_ms, todo.ended_ms) {
-        (TodoStatus::Completed, Some(start), Some(end)) => Some(
+    let worked = todo.worked_ms(now_ms());
+    let time = match (todo.status, worked) {
+        (TodoStatus::Completed, Some(ms)) if todo.ended_ms.is_some() => Some(
             time()
-                .child(duration((end - start) / 1000))
+                .child(duration(ms / 1000))
                 .text_color(style::alpha(style::muted(), 0.5))
                 .into_any_element(),
         ),
-        // Counts up once a second, waiting on approval too.
-        (TodoStatus::InProgress, Some(start), _) => Some(
+        // Stands while no turn runs.
+        (TodoStatus::InProgress, Some(ms)) if todo.idle_since.is_some() => Some(
             time()
                 .text_color(style::muted())
-                .with_animation(
-                    ElementId::NamedInteger("task-since".into(), k as u64),
-                    Animation::new(Duration::from_secs(1))
-                        .repeat()
-                        .with_max_fps(1.),
-                    move |el, _| el.child(duration((now_ms() - start) / 1000)),
-                )
+                .child(duration(ms / 1000))
                 .into_any_element(),
         ),
+        // Counts up once a second, waiting on approval too.
+        (TodoStatus::InProgress, Some(_)) => {
+            let todo = todo.clone();
+            Some(
+                time()
+                    .text_color(style::muted())
+                    .with_animation(
+                        ElementId::NamedInteger("task-since".into(), k as u64),
+                        Animation::new(Duration::from_secs(1))
+                            .repeat()
+                            .with_max_fps(1.),
+                        move |el, _| {
+                            el.child(duration(todo.worked_ms(now_ms()).unwrap_or(0) / 1000))
+                        },
+                    )
+                    .into_any_element(),
+            )
+        }
         _ => None,
     };
     row()

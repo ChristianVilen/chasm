@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, FocusHandle, FontWeight, IntoElement, RenderOnce, ScrollHandle, SharedString, Window,
-    anchored, div, ease_out_quint, point, prelude::*, px, svg,
+    App, FocusHandle, FontWeight, Hsla, IntoElement, RenderOnce, ScrollHandle, SharedString,
+    Window, anchored, div, ease_out_quint, point, prelude::*, px, svg,
 };
 
 use crate::shadow;
@@ -26,6 +26,10 @@ pub struct MenuItem<A> {
     pub heading: bool,
     /// An icon before the label: an asset path and its size in pixels.
     pub icon: Option<(SharedString, f32)>,
+    /// The icon's color, where it stands for a state; muted otherwise.
+    pub icon_color: Option<Hsla>,
+    /// A second, smaller line under the label, which makes the row tall.
+    pub subtitle: Option<SharedString>,
 }
 
 gpui::actions!(menu, [Previous, Next, Confirm, Cancel]);
@@ -80,6 +84,8 @@ fn next_enabled(enabled: &[bool], current: Option<usize>, backwards: bool) -> Op
 
 /// An item's height.
 const ROW_HEIGHT: f32 = 28.;
+/// An item's height with a subtitle (`.mrow.tall`).
+const TALL_ROW_HEIGHT: f32 = 40.;
 /// A heading's height: its line and the padding above and below it.
 const HEADING_HEIGHT: f32 = HEADING_LINE + 5. + 4.;
 const HEADING_LINE: f32 = 15.;
@@ -90,7 +96,9 @@ const MAX_HEIGHT: f32 = 308.;
 
 /// The height each row is drawn at, which places a popup's checked row.
 fn row_height<A>(item: &MenuItem<A>) -> f32 {
-    if item.action.is_some() {
+    if item.action.is_some() && item.subtitle.is_some() {
+        TALL_ROW_HEIGHT
+    } else if item.action.is_some() {
         ROW_HEIGHT
     } else if item.heading {
         HEADING_HEIGHT
@@ -308,7 +316,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .h(px(ROW_HEIGHT))
+                        .h(px(row_height(item)))
                         .px(px(8.))
                         .gap(px(9.))
                         .rounded(radius::R5)
@@ -327,7 +335,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         .children(item.icon.clone().map(|(path, size)| {
                             div().w(px(16.)).flex_none().flex().justify_center().child(
                                 svg().path(path).size(px(size)).text_color(if enabled {
-                                    c.muted
+                                    item.icon_color.unwrap_or(c.muted)
                                 } else {
                                     c.faint
                                 }),
@@ -337,8 +345,17 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .child(item.label.clone()),
+                                .flex()
+                                .flex_col()
+                                .child(div().truncate().child(item.label.clone()))
+                                .children(item.subtitle.clone().map(|subtitle| {
+                                    div()
+                                        .truncate()
+                                        .text_size(text::S11_5)
+                                        .line_height(px(15.))
+                                        .text_color(c.muted)
+                                        .child(subtitle)
+                                })),
                         )
                         .children(item.detail.clone().map(|detail| {
                             div()
@@ -389,8 +406,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HEADING_HEIGHT, INSET, MenuItem, ROW_HEIGHT, SEPARATOR_HEIGHT, next_enabled,
-        popup_geometry, row_height,
+        HEADING_HEIGHT, INSET, MenuItem, ROW_HEIGHT, SEPARATOR_HEIGHT, TALL_ROW_HEIGHT,
+        next_enabled, popup_geometry, row_height,
     };
 
     #[test]
@@ -415,8 +432,15 @@ mod tests {
             detail: None,
             heading,
             icon: None,
+            icon_color: None,
+            subtitle: None,
         };
         assert_eq!(row_height(&item(false, Some(()))), ROW_HEIGHT);
+        let tall = MenuItem {
+            subtitle: Some("b".into()),
+            ..item(false, Some(()))
+        };
+        assert_eq!(row_height(&tall), TALL_ROW_HEIGHT);
         assert_eq!(row_height(&item(true, None)), HEADING_HEIGHT);
         assert_eq!(row_height(&item(false, None)), SEPARATOR_HEIGHT);
         // A heading, an item and a separator before a checked item near

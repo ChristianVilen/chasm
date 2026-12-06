@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
-    CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus, RateLimitInfo, RawJson,
-    Request, RequestId, Resolution, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, TaskId,
-    TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus, PermissionRule,
+    RateLimitInfo, RawJson, Request, RequestId, Resolution, RunOutcome, RunSeq, ScopeId, SpoolFile,
+    SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
+    UsageSnapshot,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -653,6 +654,7 @@ impl Mapper {
                     tool: tool.to_owned(),
                     input: input.clone(),
                     item: request["tool_use_id"].as_str().map(ItemId::tool),
+                    rules: allow_rules(&request["permission_suggestions"]),
                 },
             ),
             _ => (
@@ -675,6 +677,13 @@ impl Mapper {
     fn control_response(&mut self, response: &Value, out: &mut Vec<CanonicalEvent>) {
         let id = response["request_id"].as_str().unwrap_or_default();
         let Some(&asked) = self.requests.get(id) else {
+            // chasm's own requests are named `chasm-…`.
+            if id.starts_with("chasm-")
+                && response["subtype"] == "success"
+                && let Some(split) = context_split(&response["response"])
+            {
+                out.push(split);
+            }
             return;
         };
         let answer = &response["response"];
@@ -1045,6 +1054,76 @@ fn raw_json(line: &[u8]) -> RawJson {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     let text = String::from_utf8(line.to_vec()).expect("serde_json parsed it, so it is UTF-8");
     RawJson(RawValue::from_string(text).expect("serde_json parsed it"))
+}
+
+/// The allow rules among a `can_use_tool` request's suggested permission
+/// updates. Its other suggestions, such as a mode or a directory, aren't
+/// rules for calls like this one. A rule that doesn't read as one voids
+/// them all: granting a part, or a tool without its constraint, would
+/// allow something other than what was offered.
+fn allow_rules(suggestions: &Value) -> Vec<PermissionRule> {
+    let Some(suggestions) = suggestions.as_array() else {
+        return Vec::new();
+    };
+    suggestions
+        .iter()
+        .filter(|s| s["type"] == "addRules" && s["behavior"] == "allow")
+        .map(|s| s["rules"].as_array().ok_or(()))
+        .flat_map(|rules| match rules {
+            Ok(rules) => rules.iter().map(allow_rule).collect::<Vec<_>>(),
+            Err(()) => vec![None],
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
+/// One suggested rule: a tool, and the constraint on its calls if it has
+/// one.
+fn allow_rule(rule: &Value) -> Option<PermissionRule> {
+    let tool = rule.get("toolName")?.as_str().filter(|t| !t.is_empty())?;
+    let content = match rule.get("ruleContent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(content)) if !content.is_empty() => Some(content.clone()),
+        Some(_) => return None,
+    };
+    Some(PermissionRule {
+        tool: tool.to_owned(),
+        content,
+    })
+}
+
+/// A `get_context_usage` answer as a [`CanonicalEvent::ContextSplit`]:
+/// the conversation is its `messages` category, and everything else in use
+/// (system prompt, tools, memory, skills, ...) is the system part. Free
+/// space, the compaction reserve and deferred tools take no room yet.
+fn context_split(answer: &Value) -> Option<CanonicalEvent> {
+    let categories = answer["categories"].as_array()?;
+    let tokens = answer["totalTokens"].as_u64()?;
+    let mut messages = 0;
+    for c in categories {
+        let id = c["id"].as_str().unwrap_or_default();
+        let name = c["name"].as_str().unwrap_or_default();
+        let used = match c["kind"].as_str() {
+            Some(kind) => kind == "used",
+            None => {
+                c["isDeferred"] != true
+                    && !matches!(id, "free_space" | "autocompact_buffer")
+                    && !matches!(name, "Free space" | "Autocompact buffer")
+            }
+        };
+        if used && (id == "messages" || name == "Messages") {
+            messages += c["tokens"].as_u64().unwrap_or(0);
+        }
+    }
+    let compacts_at = (answer["isAutoCompactEnabled"] == true)
+        .then(|| answer["autoCompactThreshold"].as_u64())
+        .flatten();
+    Some(CanonicalEvent::ContextSplit {
+        tokens,
+        system: tokens.saturating_sub(messages),
+        window: answer["maxTokens"].as_u64().filter(|w| *w > 0),
+        compacts_at,
+    })
 }
 
 #[cfg(test)]

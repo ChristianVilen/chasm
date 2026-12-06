@@ -172,6 +172,28 @@ pub struct LiveTodo {
     /// When the step went from in progress to completed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<i64>,
+    /// Time since `started_ms` that no turn ran, which the step's time
+    /// leaves out, not counting a stretch still open (`idle_since`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub idle_ms: i64,
+    /// Since when no turn has run while the step is in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_since: Option<i64>,
+}
+
+impl LiveTodo {
+    /// How long the step has been worked on, in ms: from `started_ms` to
+    /// its end, the start of the current idle stretch, or `now_ms`, less
+    /// the time no turn ran. `None` if it has no time.
+    pub fn worked_ms(&self, now_ms: i64) -> Option<i64> {
+        let start = self.started_ms?;
+        let end = self.ended_ms.or(self.idle_since).unwrap_or(now_ms);
+        Some((end - start - self.idle_ms).max(0))
+    }
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// The main context's size at the agent's latest model call.
@@ -186,6 +208,15 @@ pub struct ContextUsage {
     /// reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<u64>,
+    /// The system prompt, tools and other content beside the conversation,
+    /// as the provider's latest breakdown measured it; the rest of
+    /// `tokens` is the conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<u64>,
+    /// Where the provider compacts the context by itself, as its latest
+    /// breakdown said; `None` if unknown or it doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacts_at: Option<u64>,
 }
 
 /// Token usage of the latest turn, as the provider reported it: summed over

@@ -7,7 +7,9 @@
 //!
 //! - `>>> {json}`: read one stdin line and require it to equal `json`,
 //!   ignoring a control request's `request_id` and a user message's `uuid`.
-//!   The script's ids are mapped to the received ones.
+//!   The script's ids are mapped to the received ones. A
+//!   `get_context_usage` request chasmd sends between turns is skipped,
+//!   here and wherever a step reads stdin, unless the step expects one.
 //! - `{json}`: print it as written, with the script's uuids replaced by the
 //!   received ones and a control response's `request_id` rewritten through
 //!   the map.
@@ -56,6 +58,11 @@ use serde_json::{Value, json};
 #[path = "fake-claude/respond.rs"]
 mod respond;
 
+/// Whether a stdin line is chasmd's `get_context_usage` request.
+fn is_probe(line: &str) -> bool {
+    line.contains(r#""subtype":"get_context_usage""#)
+}
+
 fn main() {
     let dir = PathBuf::from(std::env::var_os("FAKE_CLAUDE_DIR").unwrap());
     let n = claim(&dir);
@@ -90,10 +97,17 @@ fn main() {
         !line.is_empty() && (!line.starts_with('#') || line.starts_with("### "))
     }) {
         if let Some(expected) = step.strip_prefix(">>> ") {
+            let probe = is_probe(expected);
             let mut expected: Value = serde_json::from_str(expected).unwrap();
             let mut line = String::new();
-            if stdin.read_line(&mut line).unwrap() == 0 {
-                fail(&format!("stdin closed, expected {expected}"));
+            loop {
+                line.clear();
+                if stdin.read_line(&mut line).unwrap() == 0 {
+                    fail(&format!("stdin closed, expected {expected}"));
+                }
+                if probe || !is_probe(&line) {
+                    break;
+                }
             }
             let mut received: Value = serde_json::from_str(&line).unwrap();
             if expected["type"] == "control_request" {
@@ -127,8 +141,11 @@ fn main() {
                 "eof" => {
                     std::fs::write(dir.join(format!("eof-{n}")), "").unwrap();
                     let mut rest = String::new();
-                    if stdin.read_line(&mut rest).unwrap() > 0 {
-                        fail(&format!("expected stdin to close, received {rest}"));
+                    while stdin.read_line(&mut rest).unwrap() > 0 {
+                        if !is_probe(&rest) {
+                            fail(&format!("expected stdin to close, received {rest}"));
+                        }
+                        rest.clear();
                     }
                     std::process::exit(0);
                 }
@@ -195,9 +212,17 @@ fn main() {
                 #[cfg(unix)]
                 "no-input" => {
                     let ms: i32 = arg.parse().unwrap();
-                    if !stdin.buffer().is_empty() || readable(ms) {
+                    let until = std::time::Instant::now() + Duration::from_millis(ms as u64);
+                    loop {
+                        let left = until.saturating_duration_since(std::time::Instant::now());
+                        if !(!stdin.buffer().is_empty() || readable(left.as_millis() as i32)) {
+                            break;
+                        }
                         let mut line = String::new();
-                        if stdin.read_line(&mut line).unwrap() > 0 {
+                        if stdin.read_line(&mut line).unwrap() == 0 {
+                            break;
+                        }
+                        if !is_probe(&line) {
                             fail(&format!("expected no input, received {line}"));
                         }
                     }

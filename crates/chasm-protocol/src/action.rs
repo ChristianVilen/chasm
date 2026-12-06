@@ -49,6 +49,13 @@ pub enum Action {
         session: SessionId,
         request: RequestId,
     },
+    /// Approves as `Approve` does, and has the agent allow the calls the
+    /// request's offered rules match for the rest of its run, without
+    /// asking. Rejected as `NotFound` for a request that offers none.
+    ApproveAlways {
+        session: SessionId,
+        request: RequestId,
+    },
     Deny {
         session: SessionId,
         request: RequestId,
@@ -85,6 +92,28 @@ pub enum Action {
     Discard {
         session: SessionId,
         intent_id: String,
+    },
+    /// Takes the queued prompt the `Send` action `prompt` queued off the
+    /// queue and into the draft, after the draft's text, if the draft's
+    /// revision is still `base_rev`. Rejected as `AlreadyResolved` once the
+    /// prompt has gone to the agent, and as `NotFound` once it is off the
+    /// queue otherwise.
+    EditQueued {
+        session: SessionId,
+        prompt: ActionId,
+        base_rev: DraftRev,
+    },
+    /// Sends a queued prompt next: into the running turn as a steer, or
+    /// ahead of the rest of the queue once no turn runs. Rejected as
+    /// `EditQueued` is.
+    SendQueuedNow {
+        session: SessionId,
+        prompt: ActionId,
+    },
+    /// Takes a queued prompt off the queue. Rejected as `EditQueued` is.
+    RemoveQueued {
+        session: SessionId,
+        prompt: ActionId,
     },
     /// Creates a worktree on branch `name` with workmux, optionally
     /// starting an agent in it. Its `Ack` comes once workmux and its hooks

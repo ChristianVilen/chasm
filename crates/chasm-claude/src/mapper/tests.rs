@@ -134,6 +134,7 @@ fn requests_open_and_resolve() {
                     tool: "Bash".into(),
                     input: json!({"command": "ls"}),
                     item: Some(ItemId::tool("toolu_1")),
+                    rules: Vec::new(),
                 },
             },
             CanonicalEvent::RequestOpened {
@@ -142,6 +143,7 @@ fn requests_open_and_resolve() {
                     tool: "Write".into(),
                     input: json!({}),
                     item: None,
+                    rules: Vec::new(),
                 },
             },
             CanonicalEvent::RequestResolved {
@@ -161,6 +163,133 @@ fn requests_open_and_resolve() {
                     action: None,
                     message: Some("not now".into()),
                 },
+            },
+        ]
+    );
+}
+
+#[test]
+fn approvals_carry_the_allow_rules_claude_offers() {
+    // As claude 2.1.325 asks for `touch denied.txt`.
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        json!({"type": "control_request", "request_id": "p1", "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash",
+        "input": {"command": "touch denied.txt"},
+        "permission_suggestions": [
+            {"type": "addRules", "rules": [{"toolName": "Bash",
+                "ruleContent": "touch denied.txt"}],
+             "behavior": "allow", "destination": "localSettings"},
+            {"type": "addDirectories", "directories": ["/tmp/x"],
+             "destination": "session"},
+            {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+            {"type": "addRules", "rules": [{"toolName": "Bash"}],
+             "behavior": "deny", "destination": "session"},
+        ]}}),
+    ]);
+    let Some(CanonicalEvent::RequestOpened {
+        req: Request::Approval { rules, .. },
+        ..
+    }) = events.last()
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(
+        rules,
+        &[PermissionRule {
+            tool: "Bash".into(),
+            content: Some("touch denied.txt".into()),
+        }]
+    );
+}
+
+#[test]
+fn a_malformed_allow_rule_voids_the_offer() {
+    let rules = |suggestions: Value| {
+        let events = decode(&[
+            init("claude-haiku-5-5"),
+            json!({"type": "control_request", "request_id": "p1", "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash",
+                "input": {"command": "ls"},
+                "permission_suggestions": suggestions}}),
+        ]);
+        let Some(CanonicalEvent::RequestOpened {
+            req: Request::Approval { rules, .. },
+            ..
+        }) = events.last()
+        else {
+            panic!("{events:?}");
+        };
+        rules.clone()
+    };
+    let offer = |rules: Value| {
+        json!([{"type": "addRules", "rules": rules,
+        "behavior": "allow", "destination": "localSettings"}])
+    };
+    // A rule without a constraint covers the whole tool.
+    assert_eq!(
+        rules(offer(json!([{"toolName": "Read"}]))),
+        [PermissionRule {
+            tool: "Read".into(),
+            content: None,
+        }]
+    );
+    for bad in [
+        json!([{"toolName": "Bash", "ruleContent": "ls"}, {"toolName": "Bash",
+            "ruleContent": {"prefix": "rm"}}]),
+        json!([{"toolName": "Bash", "ruleContent": ""}]),
+        json!([{"ruleContent": "ls"}]),
+        json!("Bash(ls)"),
+    ] {
+        assert_eq!(rules(offer(bad.clone())), [], "{bad}");
+    }
+}
+
+#[test]
+fn context_usage_answers_split_the_context() {
+    // Claude 2.1.325's `get_context_usage` summary, cut to what's read.
+    let answer = json!({
+        "categories": [
+            {"id": "system_prompt", "name": "System prompt", "tokens": 3560, "kind": "used"},
+            {"id": "system_tools", "name": "System tools", "tokens": 9492, "kind": "used"},
+            {"id": "system_tools_deferred", "name": "System tools (deferred)",
+             "tokens": 19807, "isDeferred": true, "kind": "deferred"},
+            {"id": "skills", "name": "Skills", "tokens": 2313, "kind": "used"},
+            {"id": "messages", "name": "Messages", "tokens": 5333, "kind": "used"},
+            {"id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33000,
+             "kind": "buffer"},
+            {"id": "free_space", "name": "Free space", "tokens": 946302, "kind": "free"},
+        ],
+        "totalTokens": 20698, "maxTokens": 1000000,
+        "autoCompactThreshold": 967000, "isAutoCompactEnabled": true,
+    });
+    let reply = |id: &str, answer: Value| {
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": id, "response": answer}})
+    };
+    let mut off = answer.clone();
+    off["isAutoCompactEnabled"] = json!(false);
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        reply("chasm-00ab", answer.clone()),
+        reply("chasm-00cd", off),
+        // Only chasm's requests are read so.
+        reply("other", answer),
+    ]);
+    assert_eq!(
+        &events[2..],
+        [
+            CanonicalEvent::ContextSplit {
+                tokens: 20698,
+                system: 15365,
+                window: Some(1_000_000),
+                compacts_at: Some(967_000),
+            },
+            CanonicalEvent::ContextSplit {
+                tokens: 20698,
+                system: 15365,
+                window: Some(1_000_000),
+                compacts_at: None,
             },
         ]
     );

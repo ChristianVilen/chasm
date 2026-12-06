@@ -1073,7 +1073,8 @@ impl Shell {
                     .iter()
                     .find(|p| p.group.id == *project && p.folded)?;
                 let waiting = project.waiting();
-                (!waiting.is_empty()).then(|| menu::needs_menu(&project.group.name, &waiting))
+                let now = chrono::Local::now().timestamp_millis();
+                (!waiting.is_empty()).then(|| menu::needs_menu(&project.group.name, &waiting, now))
             }
             MenuTarget::Settled => {
                 let focus = focus();

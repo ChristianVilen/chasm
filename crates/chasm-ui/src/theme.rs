@@ -129,6 +129,8 @@ fn context_menu(items: Vec<ContextMenuItem>, _: &mut Window, cx: &mut App) -> An
                 detail: None,
                 heading: false,
                 icon: None,
+                icon_color: None,
+                subtitle: None,
             };
             (menu_item, item.action)
         })
