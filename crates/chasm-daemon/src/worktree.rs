@@ -1379,6 +1379,9 @@ fn steps(
             match plan.run(&token.git, now_ms(), &mut ctx, &mut on_step) {
                 Ok(removed) => {
                     on_step(plan.steps.len());
+                    if let Err(e) = expire(shared, tools, &plan.main_root) {
+                        (ctx.on_line)(&format!("expiring old snapshots failed: {e}"));
+                    }
                     Outcome::Removed(removed)
                 }
                 Err(RemoveError::Changed {
@@ -1918,7 +1921,8 @@ fn name_branch(
 /// at its step and stores the result of the action that ran it. An
 /// interrupted removal is forgotten instead: its token may no longer
 /// match, or its worktree may be gone, so removing it starts again with
-/// a new inspection. Returns what it couldn't do.
+/// a new inspection; its snapshot is dropped if the worktree is still as
+/// the snapshot holds it. Returns what it couldn't do.
 pub fn reconcile(shared: &Shared) -> Vec<String> {
     type Row = (
         String,
@@ -1973,6 +1977,11 @@ pub fn reconcile(shared: &Shared) -> Vec<String> {
             message,
             None,
         )));
+        // Before the row goes, so a stop meanwhile leaves the removal to
+        // drop it again.
+        if let Some(Ok(stored)) = shared.with_db(|db| read_op(db, id)).ok().flatten() {
+            forget_unremoved(&stored);
+        }
         let stored = (|| {
             let mut db = shared.db();
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -2012,6 +2021,61 @@ pub fn reconcile(shared: &Shared) -> Vec<String> {
         }
     }
     errors
+}
+
+/// The removals in the project at `root` running now: their plans and
+/// when each started.
+fn running_removals(shared: &Shared, root: &Path) -> Result<Vec<(RemovePlan, i64)>, String> {
+    shared
+        .with_db(|db| {
+            let ids: Vec<String> = db
+                .prepare(
+                    "SELECT op_id FROM worktree_ops WHERE kind = 'remove' AND state = 'running'",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut removals = Vec::new();
+            for id in ids.iter().filter_map(|id| id.parse::<ActionId>().ok()) {
+                if let Some(Ok(stored)) = read_op(db, id)?
+                    && let Plan::Remove(plan) = stored.op.plan
+                    && plan.main_root == root
+                {
+                    removals.push((plan, stored.op.started_ms));
+                }
+            }
+            Ok(removals)
+        })
+        .map_err(|e: rusqlite::Error| e.to_string())
+}
+
+/// Whether `snapshot` may be one a removal of `running` took: until it
+/// ends, the worktree isn't removed.
+fn taken_by(running: &[(RemovePlan, i64)], snapshot: &chasm_worktree::snapshot::Snapshot) -> bool {
+    running
+        .iter()
+        .any(|(plan, since)| plan.took(snapshot, *since))
+}
+
+/// Deletes the project's expired snapshots, but those of removals running
+/// now.
+fn expire(shared: &Shared, tools: &Tools, root: &Path) -> Result<Vec<String>, String> {
+    let running = running_removals(shared, root)?;
+    chasm_worktree::snapshot::expire(tools, root, now_ms(), |s| taken_by(&running, s))
+}
+
+/// Deletes the snapshot an interrupted removal took, if its worktree is
+/// still as the snapshot holds it, as a failed one does.
+fn forget_unremoved(stored: &Stored) {
+    let Plan::Remove(plan) = &stored.op.plan else {
+        return;
+    };
+    let forgotten = tools().and_then(|tools| plan.forget_unremoved(&tools, stored.op.started_ms));
+    if let Err(e) = forgotten {
+        eprintln!(
+            "chasmd: cannot drop the snapshot of the removal of {}: {e}",
+            plan.path.display()
+        );
+    }
 }
 
 /// Stops the process group of a hook a previous chasmd started, if `pid`
@@ -2060,12 +2124,18 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
             })
         }
         FetchReq::RemovedWorktrees { .. } => {
-            let snapshot = chasm_worktree::snapshot::expire(&tools, &project.root, now_ms())
-                .and_then(|_| chasm_worktree::snapshot::list(&tools, &project.root))
-                .map_err(internal)?;
+            expire(shared, &tools, &project.root).map_err(internal)?;
+            let listed = chasm_worktree::snapshot::list(&tools, &project.root).map_err(internal)?;
+            // Read after the list: a removal whose snapshot is listed
+            // started before it, so it is here unless it has ended.
+            let running = running_removals(shared, &project.root).map_err(internal)?;
+            // One that ended meanwhile without removing its worktree
+            // deleted its snapshot first: what is still there is kept.
+            let still = chasm_worktree::snapshot::list(&tools, &project.root).map_err(internal)?;
             Ok(FetchBody::RemovedWorktrees {
-                snapshots: snapshot
+                snapshots: listed
                     .into_iter()
+                    .filter(|s| !taken_by(&running, s) && still.contains(s))
                     .map(|s| RemovedWorktree {
                         snapshot: s.reference,
                         path: s.path.to_string_lossy().into_owned(),

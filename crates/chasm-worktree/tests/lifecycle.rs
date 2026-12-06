@@ -571,12 +571,12 @@ fn a_snapshot_restores_staged_unstaged_untracked_and_unpushed_work() {
     assert_eq!(again.branch, "topic-restored");
 
     assert!(
-        snapshot::expire(&sb.tools, &sb.root, NOW + EXPIRY_MS)
+        snapshot::expire(&sb.tools, &sb.root, NOW + EXPIRY_MS, |_| false)
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        snapshot::expire(&sb.tools, &sb.root, NOW + EXPIRY_MS + 1).unwrap(),
+        snapshot::expire(&sb.tools, &sb.root, NOW + EXPIRY_MS + 1, |_| false).unwrap(),
         std::slice::from_ref(&snap.reference)
     );
     assert!(snapshot::list(&sb.tools, &sb.root).unwrap().is_empty());

@@ -193,6 +193,17 @@ impl Fixture {
             .unwrap()
     }
 
+    /// The snapshot refs in the repository.
+    fn snapshot_refs(&self) -> Vec<String> {
+        git(
+            &self.root,
+            &["for-each-ref", "--format=%(refname)", "refs/chasm/removed/"],
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
+    }
+
     /// The prompts the stand-in namer was asked about.
     fn named(&self) -> String {
         fs::read_to_string(self.dir.join("named")).unwrap_or_default()
@@ -617,6 +628,18 @@ fn an_interrupted_operation_keeps_its_result_past_the_receipt_window() {
     assert_eq!(interrupted.stage, WorktreeStage::Interrupted);
 }
 
+/// The snapshots "Recently removed" lists.
+fn removed_list(app: &mut App, fx: &Fixture) -> Vec<String> {
+    match app.fetch(FetchReq::RemovedWorktrees {
+        project: fx.project.clone(),
+    }) {
+        Ok(FetchBody::RemovedWorktrees { snapshots }) => {
+            snapshots.into_iter().map(|s| s.snapshot).collect()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
     let mut fx = Fixture::new(30_000);
@@ -634,6 +657,9 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
         };
         app.client.act_with_id(id, action.clone());
         let pid = wait_for_pid("the pre_remove hook to start", &fx.dir.join("remove.pid"));
+        // Its snapshot is taken, but the worktree isn't removed yet.
+        assert_eq!(fx.snapshot_refs().len(), 1);
+        assert!(removed_list(&mut app, &fx).is_empty());
         (action, pid)
     };
     fx.live.kill9();
@@ -650,6 +676,9 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
     wait_until("the orphaned hook to stop", || !alive(pid));
     assert_eq!(op_row(&app, index, id), None, "nothing to retry");
     assert!(wt.exists());
+    // The worktree is as its snapshot holds it, so the snapshot is gone.
+    assert!(fx.snapshot_refs().is_empty());
+    assert!(removed_list(&mut app, &fx).is_empty());
 
     // Removing it again starts from a new inspection.
     fs::write(fx.dir.join("release"), "").unwrap();

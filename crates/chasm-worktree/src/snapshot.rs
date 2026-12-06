@@ -191,12 +191,18 @@ pub fn delete(tools: &Tools, root: &Path, snapshot: &Snapshot) -> Result<(), Str
     .map(drop)
 }
 
-/// Deletes the snapshots older than [`EXPIRY_MS`] at `now_ms`, each only
-/// if its ref still names the snapshot read. Returns the refs deleted.
-pub fn expire(tools: &Tools, root: &Path, now_ms: i64) -> Result<Vec<String>, String> {
+/// Deletes the snapshots older than [`EXPIRY_MS`] at `now_ms` but those
+/// `keep` keeps, each only if its ref still names the snapshot read.
+/// Returns the refs deleted.
+pub fn expire(
+    tools: &Tools,
+    root: &Path,
+    now_ms: i64,
+    keep: impl Fn(&Snapshot) -> bool,
+) -> Result<Vec<String>, String> {
     let mut deleted = Vec::new();
     for snapshot in list(tools, root)? {
-        if now_ms - snapshot.removed_ms > EXPIRY_MS {
+        if now_ms - snapshot.removed_ms > EXPIRY_MS && !keep(&snapshot) {
             let gone = git::run(
                 tools,
                 root,

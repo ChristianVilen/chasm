@@ -207,6 +207,27 @@ impl RemovePlan {
         }
     }
 
+    /// Deletes the snapshots a removal of this plan that started at
+    /// `since_ms` and didn't finish took, if the worktree still matches
+    /// them: nothing is lost that it doesn't hold, and kept, they would
+    /// show as removed. Returns the refs deleted.
+    pub fn forget_unremoved(&self, tools: &Tools, since_ms: i64) -> Result<Vec<String>, String> {
+        let mut deleted = Vec::new();
+        for kept in snapshot::list(tools, &self.main_root)? {
+            if self.took(&kept, since_ms) && self.matches(tools, &kept) {
+                snapshot::delete(tools, &self.main_root, &kept)?;
+                deleted.push(kept.reference);
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Whether `kept` may be the snapshot of a run of this plan that
+    /// started at `since_ms`.
+    pub fn took(&self, kept: &Snapshot, since_ms: i64) -> bool {
+        kept.path == self.path && kept.removed_ms >= since_ms
+    }
+
     /// Whether the worktree is as `kept` holds it, on the same branch.
     fn matches(&self, tools: &Tools, kept: &Snapshot) -> bool {
         inspect::inspect(tools, &self.project(), &self.path).is_ok_and(|now| {
@@ -386,9 +407,6 @@ impl RemovePlan {
                     }
                 }
             }
-        }
-        if let Err(e) = snapshot::expire(tools, &self.main_root, now_ms) {
-            (ctx.on_line)(&format!("expiring old snapshots failed: {e}"));
         }
         Ok(Removed {
             snapshot: snapshot.expect("taken"),
