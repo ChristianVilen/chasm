@@ -1,0 +1,185 @@
+//! Pull requests on worktree rows end to end: a real chasmd running a stub
+//! `gh` against a repository with a GitHub remote.
+
+mod support;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use chasm_client::{ChannelConnector, Client, Config, Events, Store, View};
+use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_daemon::publish::pr::GH_BIN_ENV;
+use chasm_protocol::{Checks, ClientKind, PrState, Row, Topic, WorktreeRow};
+use support::TIMEOUT;
+use support::live::Live;
+
+/// Logs its arguments and prints `$DIR/answer`, or fails if there is none:
+/// signed out with `$DIR/signed-out`, else offline.
+const STUB: &str = r#"
+echo "$@" >> "$DIR/calls"
+[ -e "$DIR/signed-out" ] && { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
+[ -e "$DIR/answer" ] || { echo "gh: offline" >&2; exit 1; }
+cat "$DIR/answer"
+"#;
+
+fn answer(dir: &Path, number: u64, state: &str, draft: bool, checks: &str) {
+    let json = format!(
+        r#"{{"data":{{"r0":{{"b0":{{"nodes":[{{"number":{number},"url":"https://github.com/acme/widget/pull/{number}","state":"{state}","isDraft":{draft},"reviewDecision":null,"headRepository":{{"nameWithOwner":"acme/widget"}},"statusCheckRollup":{{"state":"{checks}"}}}}]}}}}}}}}"#
+    );
+    fs::write(dir.join("answer.tmp"), json).unwrap();
+    fs::rename(dir.join("answer.tmp"), dir.join("answer")).unwrap();
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Rows of the Index topic, waited on.
+struct Index {
+    client: Client,
+    events: Events,
+    store: Store,
+    handle: chasm_client::TopicHandle,
+}
+
+impl Index {
+    fn new(live: &Live) -> Self {
+        let (client, events) = Client::start(
+            Config {
+                channel: live.env.paths.channel.to_string(),
+                kind: ClientKind::App,
+                build_id: chasm_build::BUILD_ID.to_owned(),
+                build_seq: chasm_build::BUILD_SEQ,
+            },
+            ChannelConnector::new(live.env.paths.clone(), false),
+        );
+        let handle = client.subscribe(Topic::Index {});
+        let mut store = Store::new();
+        store.track(handle, Topic::Index {});
+        Self {
+            client,
+            events,
+            store,
+            handle,
+        }
+    }
+
+    /// Waits until the linked worktree's row satisfies `cond`.
+    fn wait(&mut self, what: &str, cond: impl Fn(&WorktreeRow) -> bool) -> WorktreeRow {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(View::Index(rows)) = self.store.get(self.handle).map(|s| &s.view)
+                && let Some(w) = rows.iter().find_map(|(_, r)| match r {
+                    Row::Worktree(w) if !w.main && cond(w) => Some(w.clone()),
+                    _ => None,
+                })
+            {
+                return w;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self
+                .events
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+            self.store
+                .apply(event)
+                .unwrap_or_else(|d| panic!("{what}: desync {d:?}"));
+        }
+    }
+}
+
+/// A branch's pull request shows on its worktree, follows a push, and is
+/// shown from the database after a restart before `gh` answers. Once `gh`
+/// is signed out, it isn't shown.
+#[test]
+fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
+    let stub = tempfile::tempdir().unwrap();
+    let gh = stub.path().join("gh");
+    fs::write(
+        &gh,
+        format!("#!/bin/sh\nDIR='{}'\n{STUB}", stub.path().display()),
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    answer(stub.path(), 7, "OPEN", false, "SUCCESS");
+    let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
+    let mut live = Live::with_vars(&[], &[(GH_BIN_ENV, gh)]);
+
+    let repo = live.env.home.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", "git@github.com:Acme/widget.git"],
+    );
+    git(
+        &repo,
+        &["worktree", "add", "-q", "../repo-wt", "-b", "feature"],
+    );
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/feature", &head]);
+
+    let mut index = Index::new(&live);
+    let Response::ProjectAdded { .. } = live.ctl(Ctl::ProjectAdd { path: repo.clone() }) else {
+        panic!("not added");
+    };
+    let row = index.wait("the open pull request", |w| w.pr.is_some());
+    let pr = row.pr.unwrap();
+    assert_eq!(row.branch.as_deref(), Some("feature"));
+    assert_eq!(
+        (pr.number, pr.state, pr.checks),
+        (7, PrState::Open, Some(Checks::Passing))
+    );
+    assert_eq!(pr.url, "https://github.com/acme/widget/pull/7");
+    let calls = fs::read_to_string(stub.path().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1, "{calls}");
+    // Only reads, with the branch and repository as variables.
+    assert!(calls.starts_with("api graphql --hostname github.com -f query=query("));
+    assert!(calls.contains("-f b0=feature") && calls.contains("-f o0=acme"));
+
+    // A push moves the tracking ref: noticed when a window becomes active,
+    // once the refs weren't read for a few seconds.
+    answer(stub.path(), 7, "OPEN", true, "PENDING");
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "y"]);
+    let pushed = git(&repo, &["rev-parse", "HEAD"]);
+    git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/feature", &pushed],
+    );
+    std::thread::sleep(Duration::from_secs(5));
+    index.client.focused();
+    let row = index.wait("the draft after the push", |w| {
+        w.pr.as_ref().is_some_and(|p| p.state == PrState::Draft)
+    });
+    assert_eq!(row.pr.unwrap().checks, Some(Checks::Pending));
+
+    // After a restart, with gh failing, the stored answer shows.
+    fs::remove_file(stub.path().join("answer")).unwrap();
+    drop(index);
+    live.kill9();
+    live.start();
+    let mut index = Index::new(&live);
+    live.ctl(Ctl::ProjectAdd { path: repo });
+    index.wait("the stored pull request", |w| {
+        w.pr.as_ref().is_some_and(|p| p.state == PrState::Draft)
+    });
+
+    // Pending checks are read again within 30 seconds, signed out.
+    fs::write(stub.path().join("signed-out"), "").unwrap();
+    index.wait("no pull request when signed out", |w| w.pr.is_none());
+}

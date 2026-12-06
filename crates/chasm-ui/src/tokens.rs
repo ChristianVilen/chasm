@@ -352,6 +352,7 @@ pub mod border {
 pub mod height {
     use gpui::{Pixels, px};
 
+    pub const H16: Pixels = px(16.);
     pub const H18: Pixels = px(18.);
     pub const H20: Pixels = px(20.);
     pub const H22: Pixels = px(22.);

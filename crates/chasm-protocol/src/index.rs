@@ -309,6 +309,46 @@ pub struct WorktreeRow {
     /// couldn't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffStat>,
+    /// The branch's pull request on GitHub; absent when it has none, or
+    /// chasmd can't tell (no GitHub remote, no `gh`, not signed in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PullRequest>,
+}
+
+/// A worktree branch's pull request, as chasmd last read it from GitHub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub state: PrState,
+    /// The rollup of its head commit's checks; absent when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Checks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Checks {
+    Passing,
+    Failing,
+    Pending,
+}
+
+/// What reviews the pull request needs or got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Review {
+    Approved,
+    ChangesRequested,
+    Required,
 }
 
 /// A worktree's changes, committed, staged, unstaged, and untracked files

@@ -15,11 +15,11 @@ use chasm_protocol::layout::{
 };
 use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
-    ActResult, Action, AttentionLevel, AttentionRank, AttentionReason, BusyReason, ClientKind,
-    ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError, FetchReq, Harness,
-    HistoryResume, Key, Op, OutboxStatus, Refusal, Rejection, ResetReason, Row, SendMode,
-    ServerMsg, SessionStatus, SnoozeUntil, StopState, TerminalKind, TerminalLifecycle, Topic,
-    TopicSnapshot, WorktreeStage, model,
+    ActResult, Action, AttentionLevel, AttentionRank, AttentionReason, BusyReason, Checks,
+    ClientKind, ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError, FetchReq,
+    Harness, HistoryResume, Key, Op, OutboxStatus, PrState, Refusal, Rejection, ResetReason,
+    Review, Row, SendMode, ServerMsg, SessionStatus, SnoozeUntil, StopState, TerminalKind,
+    TerminalLifecycle, Topic, TopicSnapshot, WorktreeStage, model,
 };
 use chasm_shim_protocol::framing::{read_frame, write_frame};
 use serde::Serialize;
@@ -386,6 +386,9 @@ fn fixtures_cover_every_variant() {
         ("Side", variants::<Side>()),
         ("Binding", variants::<Binding>()),
         ("Node", variants::<Node>()),
+        ("PrState", variants::<PrState>()),
+        ("Checks", variants::<Checks>()),
+        ("Review", variants::<Review>()),
         ("Result", &["Ok", "Err"][..]),
     ]);
     let unlisted: Vec<_> = seen

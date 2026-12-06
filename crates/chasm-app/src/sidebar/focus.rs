@@ -641,6 +641,7 @@ mod tests {
             locked: false,
             prunable: false,
             diff: None,
+            pr: None,
         })
     }
 
@@ -1165,6 +1166,7 @@ mod tests {
                 locked: false,
                 prunable: false,
                 diff: None,
+                pr: None,
             }),
             session(1, "/a", SessionStatus::Idle {}),
             session(2, "/b", SessionStatus::Blocked {}),

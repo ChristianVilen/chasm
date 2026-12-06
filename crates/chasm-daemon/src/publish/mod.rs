@@ -24,6 +24,7 @@ pub mod ctl;
 pub mod global;
 pub mod out;
 mod peek;
+pub mod pr;
 pub mod session;
 
 use std::collections::HashMap;
@@ -348,6 +349,7 @@ fn request_line(req: &chasm_model::Request) -> String {
 pub struct Publisher {
     pub global: Sender<GlobalMsg>,
     pub catalog: Sender<catalog::Load>,
+    pub prs: Sender<pr::PrMsg>,
     pub meta: Arc<global::MetaInbox>,
 }
 
@@ -357,7 +359,8 @@ impl Publisher {
         let db_path = shared.paths.data_dir.join(crate::db::DB_FILE);
         let db = crate::db::open(&db_path).map_err(|e| e.to_string())?;
         let (tx, rx) = mpsc::channel();
-        let catalog = catalog::spawn(db_path, tx.clone());
+        let prs = pr::spawn(db_path.clone(), tx.clone());
+        let catalog = catalog::spawn(db_path, tx.clone(), prs.clone());
         let meta = Arc::new(global::MetaInbox::default());
         let setup = global::Setup {
             shared: Arc::downgrade(shared),
@@ -377,6 +380,7 @@ impl Publisher {
         Ok(Self {
             global: tx,
             catalog,
+            prs,
             meta,
         })
     }
@@ -593,6 +597,7 @@ fn handle(
         ClientMsg::Ctl { req, request } => {
             ctl::spawn(shared.clone(), conn.clone(), req, request, shutdown.clone());
         }
+        ClientMsg::Focused {} => shared.focused(),
     }
     true
 }

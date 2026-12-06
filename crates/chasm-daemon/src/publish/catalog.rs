@@ -12,7 +12,9 @@
 //!
 //! Worktree diff stats are read on a thread of their own after each load,
 //! so a caller waiting on a load never waits on them. A project loaded again
-//! before its stats are read has them read once, from the newer load.
+//! before its stats are read has them read once, from the newer load. Its
+//! worktrees then go to the [`pr`](super::pr) thread for their pull
+//! requests.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -73,7 +75,11 @@ impl Load {
 /// Starts the catalog thread, which reads `chasm.sqlite` at `db_path`.
 /// Paths are loaded in order, so a later load's rows are never overtaken
 /// by an earlier one's.
-pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
+pub fn spawn(
+    db_path: PathBuf,
+    global: Sender<GlobalMsg>,
+    prs: Sender<super::pr::PrMsg>,
+) -> Sender<Load> {
     let (tx, rx) = mpsc::channel::<Load>();
     thread::spawn(move || {
         let db = match crate::db::open(&db_path) {
@@ -113,7 +119,17 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<Load> {
                     if global.send(msg).is_err() {
                         return;
                     }
-                    // After the rows, so their stats find them.
+                    // After the rows, so their stats and pull requests find
+                    // them.
+                    let _ = prs.send(super::pr::PrMsg::Worktrees {
+                        project: row.id.clone(),
+                        root: catalog.project.root.clone(),
+                        worktrees: worktrees
+                            .iter()
+                            .filter(|w| !w.prunable)
+                            .map(|w| (w.path.clone(), w.branch.clone()))
+                            .collect(),
+                    });
                     let _ = diffs.send((row.id.clone(), catalog));
                     Ok((row, worktrees))
                 }
@@ -250,6 +266,7 @@ fn register(
             locked: w.locked.is_some(),
             prunable: w.prunable.is_some(),
             diff: None,
+            pr: None,
         })
         .collect();
     Ok((row, worktrees, catalog))

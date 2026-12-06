@@ -377,6 +377,13 @@ impl Shared {
         }
     }
 
+    /// An app window became active: stale pull requests are read again.
+    pub fn focused(&self) {
+        if let Some(publisher) = self.publisher.get() {
+            let _ = publisher.prs.send(publish::pr::PrMsg::Focused);
+        }
+    }
+
     /// Whether a resume of `session` is under way.
     pub(crate) fn resuming(&self, session: &str) -> bool {
         self.resuming

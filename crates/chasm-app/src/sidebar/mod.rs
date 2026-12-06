@@ -13,8 +13,8 @@ use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
 use chasm_model::{Harness, SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionRank, AttentionReason, Disposition, ProjectId, SessionStatus, SnoozeUntil, StopState,
-    TerminalLifecycle, WorktreeRef,
+    AttentionRank, AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, Review,
+    SessionStatus, SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
@@ -950,6 +950,92 @@ impl Render for Tip {
     }
 }
 
+/// A pull request's colour: its state's, or failing checks' while it is
+/// open or a draft.
+fn pr_color(pr: &PullRequest) -> Rgba {
+    match pr.state {
+        PrState::Merged => style::merged(),
+        _ if pr.checks == Some(Checks::Failing) => style::fail(),
+        PrState::Closed => style::faint(),
+        PrState::Open => style::run(),
+        PrState::Draft => style::draft(),
+    }
+}
+
+/// A pull request's badge, "#482" with a mark for its checks unless it is
+/// merged, which opens it in the browser. `pill` is the chat header's: tinted in its state's
+/// colour. Otherwise it is the sidebar card's, plain, coloured only when
+/// merged or failing.
+pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> Stateful<Div> {
+    let state = match pr.state {
+        PrState::Open => "open",
+        PrState::Draft => "draft",
+        PrState::Merged => "merged",
+        PrState::Closed => "closed",
+    };
+    let mut tip = state.to_owned();
+    if let Some(checks) = pr.checks {
+        tip += match checks {
+            Checks::Passing => " · checks passing",
+            Checks::Failing => " · checks failing",
+            Checks::Pending => " · checks running",
+        };
+    }
+    if let Some(review) = pr.review {
+        tip += match review {
+            Review::Approved => " · approved",
+            Review::ChangesRequested => " · changes requested",
+            Review::Required => " · review required",
+        };
+    }
+    let tip = SharedString::from(tip);
+    let merged = pr.state == PrState::Merged;
+    let mark = pr.checks.filter(|_| !merged).map(|checks| {
+        let (glyph, color) = match checks {
+            Checks::Passing => (Icon::ChecksPassing, style::run()),
+            Checks::Failing => (Icon::ChecksFailing, style::fail()),
+            Checks::Pending => (Icon::ChecksPending, style::wait()),
+        };
+        icon(glyph, style::icon::I9).text_color(color)
+    });
+    let state_color = match pr.state {
+        PrState::Open => style::run(),
+        PrState::Draft => style::draft(),
+        PrState::Merged => style::merged(),
+        PrState::Closed => style::faint(),
+    };
+    let color = match () {
+        _ if pill => state_color,
+        _ if merged || pr.checks == Some(Checks::Failing) => pr_color(pr),
+        _ => style::muted(),
+    };
+    let url = pr.url.clone();
+    div()
+        .id(id.into())
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S4)
+        .font_family(style::mono())
+        .text_color(color)
+        .cursor_pointer()
+        .when(pill, |d| {
+            d.h(style::height::H16)
+                .px(style::space::S5)
+                .rounded(style::radius::R4)
+                .text_size(style::size::S10_5)
+                .bg(style::alpha(state_color, 0.11))
+        })
+        .when(!pill, |d| d.text_size(style::size::S11))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .on_click(move |_: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            cx.open_url(&url);
+        })
+        .child(SharedString::from(format!("#{}", pr.number)))
+        .children(mark)
+}
+
 fn card_frame(on: bool, quiet: bool) -> Div {
     div()
         .flex_none()
@@ -1050,9 +1136,19 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             on_select(event, window, cx)
         })
         .child(
-            icon(Icon::Branch, style::icon::I13)
-                .flex_none()
-                .text_color(style::alpha(style::faint(), if quiet { 0.7 } else { 1. })),
+            icon(
+                if group.pr.is_some() {
+                    Icon::Pr
+                } else {
+                    Icon::Branch
+                },
+                style::icon::I13,
+            )
+            .flex_none()
+            .text_color(style::alpha(
+                group.pr.as_ref().map_or(style::faint(), pr_color),
+                if quiet { 0.7 } else { 1. },
+            )),
         )
         .child(
             div()
@@ -1070,6 +1166,12 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 } else {
                     group.label.clone()
                 })),
+        )
+        .children(
+            group
+                .pr
+                .as_ref()
+                .map(|pr| pr_badge(format!("pr-{}", group.path), pr, false)),
         )
         .children(diff)
         .children(add);

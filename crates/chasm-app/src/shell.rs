@@ -324,7 +324,11 @@ impl Shell {
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            let was_active = this.window_active;
             this.window_active = window.is_window_active();
+            if this.window_active && !was_active {
+                this.hub.update(cx, |hub, _| hub.focused());
+            }
             if !this.window_active {
                 this.cancel_prefix(window, cx);
                 this.prefix.held = None;

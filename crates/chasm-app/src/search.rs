@@ -683,6 +683,7 @@ mod tests {
                 locked: false,
                 prunable: false,
                 diff: None,
+                pr: None,
             })
         };
         let rows = [

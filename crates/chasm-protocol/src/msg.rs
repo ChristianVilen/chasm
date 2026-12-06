@@ -58,6 +58,10 @@ pub enum ClientMsg {
         req: FetchId,
         request: RawJson,
     },
+    /// A window of the app became active: a hint to refresh what chasmd
+    /// reads from elsewhere, such as pull requests, if it is stale. Not
+    /// answered.
+    Focused {},
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

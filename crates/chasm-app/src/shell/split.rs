@@ -932,7 +932,7 @@ impl Shell {
 
     /// An agent pane's header: its session's title, with the pane's
     /// controls, over what it is doing, which agent and model run it, and
-    /// where. A PR badge belongs after the place.
+    /// where, with the worktree branch's pull request.
     fn agent_header(
         &self,
         id: chasm_model::SessionId,
@@ -1007,6 +1007,9 @@ impl Shell {
                             .child(SharedString::from(at)),
                     )
             });
+        let pr = agent
+            .and_then(|a| self.model.pr(a))
+            .map(|pr| sidebar::pr_badge(format!("header-pr-{id}"), pr, true));
         let meta = div()
             .h(style::height::H18)
             .min_w_0()
@@ -1018,7 +1021,8 @@ impl Shell {
             .text_color(style::muted())
             .child(status)
             .when_some(harness, |m, h| m.child(sep()).child(h))
-            .when_some(place, |m, p| m.child(sep()).child(p));
+            .when_some(place, |m, p| m.child(sep()).child(p))
+            .children(pr);
         let top = div()
             .min_w_0()
             .flex()

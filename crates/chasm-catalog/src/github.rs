@@ -1,0 +1,931 @@
+//! Pull requests of worktree branches, read from GitHub with `gh`.
+//!
+//! A branch's pull request is looked up by the branch it pushes to: the
+//! remote branch of its push or upstream ref, unless that is the remote's
+//! default branch, else the branch of the same name on `origin`, or on the
+//! only GitHub remote. A remote's default branch is the one its `HEAD` ref
+//! names, or `main` or `master` when git has no such ref. A pull request
+//! counts only if it comes from the repository the remote pushes to, so a
+//! fork's branch of the same name never matches. It may target that
+//! repository, the one the remote fetches from, `origin`'s or `upstream`'s.
+//!
+//! One `gh api graphql` request reads the pull requests of many branches.
+//! It only reads: nothing here writes to GitHub.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::Tools;
+use crate::proc::Run;
+
+/// gh's answer for a batch is a few hundred bytes per branch.
+const STDOUT_CAP: usize = 4 * 1024 * 1024;
+/// Pull requests read per branch and repository; a branch name reused
+/// across forks may have several.
+const PER_BRANCH: usize = 10;
+/// gh's exit status when it has no credentials.
+const GH_NO_AUTH: i32 = 4;
+
+/// A GitHub repository, lowercased: GitHub names are case-insensitive.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Repo {
+    pub owner: String,
+    pub name: String,
+}
+
+impl fmt::Display for Repo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
+
+impl Repo {
+    /// The github.com repository a remote URL names: HTTPS, `ssh://` or
+    /// scp-like `git@github.com:owner/name`, with or without `.git`.
+    pub fn from_url(url: &str) -> Option<Self> {
+        let url = url.trim();
+        let rest = if let Some((scheme, rest)) = url.split_once("://") {
+            if !matches!(scheme, "https" | "http" | "ssh" | "git" | "git+ssh") {
+                return None;
+            }
+            let (authority, path) = rest.split_once('/')?;
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            let host = host.split_once(':').map_or(host, |(h, _)| h);
+            if !host.eq_ignore_ascii_case("github.com") {
+                return None;
+            }
+            path
+        } else {
+            let (authority, path) = url.split_once(':')?;
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            if !host.eq_ignore_ascii_case("github.com") || path.starts_with('/') {
+                return None;
+            }
+            path
+        };
+        let path = rest.trim_end_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        let (owner, name) = path.split_once('/')?;
+        let valid = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        (valid(owner) && valid(name)).then(|| Self {
+            owner: owner.to_ascii_lowercase(),
+            name: name.to_ascii_lowercase(),
+        })
+    }
+}
+
+/// What to look up for a branch: its pull requests from `head`'s `branch`
+/// into any of `bases`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Lookup {
+    pub head: Repo,
+    pub branch: String,
+    /// `head` among them.
+    pub bases: Vec<Repo>,
+}
+
+/// A local branch's lookup and the remote-tracking ref that moves when it
+/// is pushed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub lookup: Lookup,
+    /// `refs/remotes/<remote>/<branch>`.
+    pub tracking: String,
+}
+
+/// A repository's GitHub remotes and branch refs, as git has them locally.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Refs {
+    /// GitHub remotes by name, as fetched from.
+    remotes: BTreeMap<String, Repo>,
+    /// Push URLs that differ from the fetch URL, by remote name: `None`
+    /// when not on GitHub.
+    pushes: HashMap<String, Option<Repo>>,
+    /// Local branches by name.
+    branches: HashMap<String, BranchRefs>,
+    /// Object IDs of remote-tracking refs, by full name.
+    oids: HashMap<String, String>,
+    /// Each remote's default branch, from `refs/remotes/<remote>/HEAD`.
+    defaults: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct BranchRefs {
+    push_remote: String,
+    push: String,
+    upstream_remote: String,
+    upstream: String,
+}
+
+/// `git for-each-ref`'s format for [`Refs::parse`].
+const REFS_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(push:remotename)%00%(push)%00%(upstream:remotename)%00%(upstream)%00%(symref)";
+
+impl Refs {
+    /// Reads the remotes and refs of the repository at `dir`.
+    pub fn read(tools: &Tools, dir: &Path, timeout: Duration) -> Result<Self, String> {
+        let deadline = Instant::now() + timeout;
+        let remotes = crate::diff::git(tools, dir, &["remote", "-v"], &[], deadline)?;
+        let refs = crate::diff::git(
+            tools,
+            dir,
+            &["for-each-ref", REFS_FORMAT, "refs/heads", "refs/remotes"],
+            &[],
+            deadline,
+        )?;
+        Ok(Self::parse(
+            &String::from_utf8_lossy(&remotes),
+            &String::from_utf8_lossy(&refs),
+        ))
+    }
+
+    /// Parses `git remote -v` and `git for-each-ref` in [`REFS_FORMAT`].
+    pub fn parse(remotes: &str, refs: &str) -> Self {
+        let mut out = Self::default();
+        let mut fetches = HashMap::new();
+        let mut pushes = Vec::new();
+        for line in remotes.lines() {
+            let mut fields = line.split_whitespace();
+            match (fields.next(), fields.next(), fields.next()) {
+                (Some(name), Some(url), Some("(fetch)")) => {
+                    fetches.insert(name, url);
+                    if let Some(repo) = Repo::from_url(url) {
+                        out.remotes.insert(name.to_owned(), repo);
+                    }
+                }
+                (Some(name), Some(url), Some("(push)")) => pushes.push((name, url)),
+                _ => {}
+            }
+        }
+        for (name, url) in pushes {
+            if fetches.get(name) != Some(&url) {
+                out.pushes.insert(name.to_owned(), Repo::from_url(url));
+            }
+        }
+        for line in refs.lines() {
+            let f: Vec<&str> = line.split('\0').collect();
+            let [
+                name,
+                oid,
+                push_remote,
+                push,
+                upstream_remote,
+                upstream,
+                symref,
+            ] = f[..]
+            else {
+                continue;
+            };
+            if let Some(branch) = name.strip_prefix("refs/heads/") {
+                out.branches.insert(
+                    branch.to_owned(),
+                    BranchRefs {
+                        push_remote: push_remote.to_owned(),
+                        push: push.to_owned(),
+                        upstream_remote: upstream_remote.to_owned(),
+                        upstream: upstream.to_owned(),
+                    },
+                );
+            } else if let Some(remote) = name
+                .strip_prefix("refs/remotes/")
+                .and_then(|r| r.strip_suffix("/HEAD"))
+            {
+                let default = symref.strip_prefix(&format!("refs/remotes/{remote}/"));
+                if let Some(default) = default {
+                    out.defaults.insert(remote.to_owned(), default.to_owned());
+                }
+            } else {
+                out.oids.insert(name.to_owned(), oid.to_owned());
+            }
+        }
+        out
+    }
+
+    /// Whether the repository has a GitHub remote.
+    pub fn on_github(&self) -> bool {
+        !self.remotes.is_empty()
+    }
+
+    /// The object ID of a remote-tracking ref, if it exists.
+    pub fn oid(&self, tracking: &str) -> Option<&str> {
+        self.oids.get(tracking).map(String::as_str)
+    }
+
+    /// Whether `branch` is `remote`'s default branch.
+    fn is_default(&self, remote: &str, branch: &str) -> bool {
+        match self.defaults.get(remote) {
+            Some(default) => default == branch,
+            None => matches!(branch, "main" | "master"),
+        }
+    }
+
+    /// What local `branch` pushes to on GitHub, if anywhere but a remote's
+    /// default branch.
+    pub fn target(&self, branch: &str) -> Option<Target> {
+        let refs = self.branches.get(branch).cloned().unwrap_or_default();
+        // A tracked remote branch, unless it is the base the branch was
+        // made from.
+        let tracked = [
+            (&refs.push_remote, &refs.push),
+            (&refs.upstream_remote, &refs.upstream),
+        ]
+        .into_iter()
+        .find_map(|(remote, tracking)| {
+            self.remotes.get(remote.as_str())?;
+            let name = tracking.strip_prefix(&format!("refs/remotes/{remote}/"))?;
+            (!self.is_default(remote, name)).then(|| (remote.clone(), name.to_owned()))
+        });
+        let (remote, name) = match tracked {
+            Some(tracked) => tracked,
+            None => {
+                let remote = [refs.push_remote.as_str(), "origin"]
+                    .into_iter()
+                    .find(|r| self.remotes.contains_key(*r))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let mut all = self.remotes.keys();
+                        match (all.next(), all.next()) {
+                            (Some(only), None) => Some(only.clone()),
+                            _ => None,
+                        }
+                    })?;
+                (remote, branch.to_owned())
+            }
+        };
+        if self.is_default(&remote, &name) {
+            return None;
+        }
+        let fetched = &self.remotes[&remote];
+        let head = match self.pushes.get(&remote) {
+            Some(pushed) => pushed.clone()?,
+            None => fetched.clone(),
+        };
+        let mut bases = vec![head.clone()];
+        if !bases.contains(fetched) {
+            bases.push(fetched.clone());
+        }
+        for base in ["upstream", "origin"] {
+            if let Some(repo) = self.remotes.get(base)
+                && !bases.contains(repo)
+            {
+                bases.push(repo.clone());
+            }
+        }
+        Some(Target {
+            tracking: format!("refs/remotes/{remote}/{name}"),
+            lookup: Lookup {
+                head,
+                branch: name,
+                bases,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+/// The rollup of a pull request's head commit's checks and statuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Checks {
+    Passing,
+    Failing,
+    Pending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Review {
+    Approved,
+    ChangesRequested,
+    Required,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub state: PrState,
+    /// `None` when it has no checks.
+    pub checks: Option<Checks>,
+    pub review: Option<Review>,
+}
+
+/// Why `gh` gave no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GhError {
+    /// No `gh` to run.
+    Missing,
+    /// `gh` has no credentials for github.com, or they were refused.
+    Unauthenticated,
+    /// Anything else: the network, a timeout, a rate limit, bad output.
+    Failed(String),
+}
+
+impl fmt::Display for GhError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("gh is not installed"),
+            Self::Unauthenticated => f.write_str("gh is not signed in to github.com"),
+            Self::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+/// Each lookup's answer: its pull request, `Some(None)` when it has none,
+/// and `None` when GitHub's answer for it is incomplete.
+pub type Answers = Vec<Option<Option<PullRequest>>>;
+
+/// Looks up `lookups` with one `gh api graphql` run, which gets SIGTERM
+/// after `timeout`.
+pub fn pull_requests(
+    tools: &Tools,
+    gh: &Path,
+    lookups: &[Lookup],
+    timeout: Duration,
+) -> Result<Answers, GhError> {
+    if lookups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (query, vars) = query(lookups);
+    let mut cmd = tools.command(gh);
+    cmd.args(["api", "graphql", "--hostname", "github.com", "-f"])
+        .arg(format!("query={query}"));
+    for (key, value) in &vars {
+        cmd.arg("-f").arg(format!("{key}={value}"));
+    }
+    cmd.env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
+        .env("GH_SPINNER_DISABLED", "1")
+        .env("NO_COLOR", "1");
+    let mut run = match Run::spawn(&mut cmd, STDOUT_CAP) {
+        Ok(run) => run,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(GhError::Missing),
+        Err(e) => return Err(GhError::Failed(format!("run {}: {e}", gh.display()))),
+    };
+    let status = run
+        .wait(timeout)
+        .map_err(|e| GhError::Failed(e.to_string()))?;
+    let Some(status) = status else {
+        return Err(GhError::Failed("gh timed out".into()));
+    };
+    let stderr = run.log().text;
+    if run.stdout_truncated || !run.stdout_eof {
+        return Err(GhError::Failed("gh's output is incomplete".into()));
+    }
+    // A partial answer exits 1 too: what came back still counts.
+    let parsed = parse(&run.stdout, lookups);
+    if status.success() {
+        return parsed;
+    }
+    match parsed {
+        Ok(answers) if answers.iter().any(Option::is_some) => Ok(answers),
+        _ if status.code() == Some(GH_NO_AUTH) || stderr.contains("HTTP 401") => {
+            Err(GhError::Unauthenticated)
+        }
+        _ => Err(GhError::Failed(format!(
+            "gh failed ({status}): {}",
+            stderr.trim()
+        ))),
+    }
+}
+
+/// The GraphQL document and its variables: per base repository `rI`, one
+/// `pullRequests` connection `bJ` per lookup `J` into it. Names and
+/// branches go only in variables.
+pub fn query(lookups: &[Lookup]) -> (String, Vec<(String, String)>) {
+    let mut bases: Vec<&Repo> = Vec::new();
+    for base in lookups.iter().flat_map(|l| &l.bases) {
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    }
+    let mut params = Vec::new();
+    let mut vars = Vec::new();
+    let mut body = String::new();
+    for (j, lookup) in lookups.iter().enumerate() {
+        params.push(format!("$b{j}:String!"));
+        vars.push((format!("b{j}"), lookup.branch.clone()));
+    }
+    for (i, base) in bases.iter().enumerate() {
+        params.push(format!("$o{i}:String!,$n{i}:String!"));
+        vars.push((format!("o{i}"), base.owner.clone()));
+        vars.push((format!("n{i}"), base.name.clone()));
+        body.push_str(&format!("r{i}:repository(owner:$o{i},name:$n{i}){{"));
+        for (j, lookup) in lookups.iter().enumerate() {
+            if lookup.bases.contains(base) {
+                body.push_str(&format!(
+                    "b{j}:pullRequests(headRefName:$b{j},first:{PER_BRANCH},\
+                     orderBy:{{field:CREATED_AT,direction:DESC}}){{nodes{{...P}}}}"
+                ));
+            }
+        }
+        body.push('}');
+    }
+    let query = format!(
+        "query({}){{{body}}}fragment P on PullRequest{{number url state isDraft createdAt \
+         reviewDecision headRepository{{nameWithOwner}} statusCheckRollup{{state}}}}",
+        params.join(",")
+    );
+    (query, vars)
+}
+
+#[derive(Deserialize)]
+struct Response {
+    #[serde(default)]
+    data: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    errors: Vec<GraphError>,
+}
+
+#[derive(Deserialize)]
+struct GraphError {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    path: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Node {
+    number: u64,
+    url: String,
+    state: String,
+    #[serde(default)]
+    is_draft: bool,
+    /// ISO 8601 in UTC, so it sorts as text.
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    review_decision: Option<String>,
+    #[serde(default)]
+    head_repository: Option<HeadRepo>,
+    #[serde(default)]
+    status_check_rollup: Option<Rollup>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeadRepo {
+    name_with_owner: String,
+}
+
+#[derive(Deserialize)]
+struct Rollup {
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct Connection {
+    nodes: Vec<Option<Node>>,
+}
+
+/// Reads gh's answer to [`query`]`(lookups)`.
+pub fn parse(stdout: &[u8], lookups: &[Lookup]) -> Result<Answers, GhError> {
+    let response: Response = serde_json::from_slice(stdout)
+        .map_err(|e| GhError::Failed(format!("gh printed unreadable JSON: {e}")))?;
+    let Some(data) = response.data else {
+        return Err(GhError::Failed("gh's answer has no data".into()));
+    };
+    let mut bases: Vec<&Repo> = Vec::new();
+    for base in lookups.iter().flat_map(|l| &l.bases) {
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    }
+    // A repository GitHub says doesn't exist, or that the user can't see,
+    // has no pull requests to find; any other error leaves it unknown.
+    let missing = |alias: &str| {
+        response.errors.iter().any(|e| {
+            e.kind.as_deref() == Some("NOT_FOUND")
+                && e.path.first().and_then(|p| p.as_str()) == Some(alias)
+                && e.path.len() == 1
+        })
+    };
+    // An error inside a lookup's connection, such as on a field of one of
+    // its pull requests, leaves that lookup unknown.
+    let failed = |alias: &str, branch: &str| {
+        response.errors.iter().any(|e| {
+            e.path.first().and_then(|p| p.as_str()) == Some(alias)
+                && e.path.get(1).and_then(|p| p.as_str()) == Some(branch)
+        })
+    };
+    let answers = lookups
+        .iter()
+        .enumerate()
+        .map(|(j, lookup)| {
+            let mut nodes = Vec::new();
+            for base in &lookup.bases {
+                let i = bases.iter().position(|b| b == &base)?;
+                let alias = format!("r{i}");
+                match data.get(&alias) {
+                    Some(serde_json::Value::Null) if missing(&alias) => continue,
+                    Some(repo) => {
+                        let branch = format!("b{j}");
+                        if failed(&alias, &branch) {
+                            return None;
+                        }
+                        let conn = repo.get(&branch)?;
+                        let conn: Connection = serde_json::from_value(conn.clone()).ok()?;
+                        nodes.extend(conn.nodes.into_iter().flatten());
+                    }
+                    None => return None,
+                }
+            }
+            Some(choose(lookup, nodes))
+        })
+        .collect();
+    Ok(answers)
+}
+
+/// The pull request from the lookup's head repository: the newest open
+/// one, else the newest. Its URL is on github.com, to be opened safely.
+fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
+    let head = lookup.head.to_string();
+    nodes
+        .into_iter()
+        .filter(|n| {
+            n.head_repository
+                .as_ref()
+                .is_some_and(|r| r.name_with_owner.eq_ignore_ascii_case(&head))
+                && n.url.starts_with("https://github.com/")
+        })
+        .filter_map(|n| {
+            let state = match (n.state.as_str(), n.is_draft) {
+                ("OPEN", true) => PrState::Draft,
+                ("OPEN", false) => PrState::Open,
+                ("MERGED", _) => PrState::Merged,
+                ("CLOSED", _) => PrState::Closed,
+                _ => return None,
+            };
+            let checks = n.status_check_rollup.and_then(|r| match r.state.as_str() {
+                "SUCCESS" => Some(Checks::Passing),
+                "FAILURE" | "ERROR" => Some(Checks::Failing),
+                "PENDING" | "EXPECTED" => Some(Checks::Pending),
+                _ => None,
+            });
+            let review = n.review_decision.as_deref().and_then(|r| match r {
+                "APPROVED" => Some(Review::Approved),
+                "CHANGES_REQUESTED" => Some(Review::ChangesRequested),
+                "REVIEW_REQUIRED" => Some(Review::Required),
+                _ => None,
+            });
+            let open = matches!(state, PrState::Open | PrState::Draft);
+            let pr = PullRequest {
+                number: n.number,
+                url: n.url,
+                state,
+                checks,
+                review,
+            };
+            Some(((open, n.created_at, n.number), pr))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, pr)| pr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repo(s: &str) -> Repo {
+        let (owner, name) = s.split_once('/').unwrap();
+        Repo {
+            owner: owner.into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn remote_urls_name_github_repositories() {
+        for url in [
+            "git@github.com:Acme/Widget.git",
+            "https://github.com/acme/widget",
+            "https://github.com/acme/widget.git/",
+            "https://token@github.com/acme/widget.git",
+            "ssh://git@github.com/acme/widget.git",
+            "ssh://git@github.com:22/acme/widget",
+            "git://github.com/acme/widget.git",
+        ] {
+            assert_eq!(Repo::from_url(url), Some(repo("acme/widget")), "{url}");
+        }
+        for url in [
+            "git@gitlab.com:acme/widget.git",
+            "https://github.example.com/acme/widget",
+            "/srv/git/widget.git",
+            "../widget",
+            "file:///srv/git/widget.git",
+            "https://github.com/acme",
+        ] {
+            assert_eq!(Repo::from_url(url), None, "{url}");
+        }
+    }
+
+    const REMOTES: &str = "\
+origin\tgit@github.com:acme/widget.git (fetch)
+origin\tgit@github.com:acme/widget.git (push)
+contrib\thttps://github.com/contrib/widget.git (fetch)
+contrib\thttps://github.com/contrib/widget.git (push)
+local\t/srv/git/widget.git (fetch)
+";
+
+    fn refs_line(fields: [&str; 7]) -> String {
+        fields.join("\0")
+    }
+
+    fn sample_refs() -> Refs {
+        let refs = [
+            // Pushes to its own name on origin.
+            refs_line([
+                "refs/heads/feat/a",
+                "a1",
+                "origin",
+                "refs/remotes/origin/feat/a",
+                "origin",
+                "refs/remotes/origin/feat/a",
+                "",
+            ]),
+            // Made from origin/main, which it tracks.
+            refs_line([
+                "refs/heads/fix-b",
+                "b1",
+                "origin",
+                "refs/remotes/origin/main",
+                "origin",
+                "refs/remotes/origin/main",
+                "",
+            ]),
+            // A contributor's branch, checked out under another name.
+            refs_line([
+                "refs/heads/review-c",
+                "c1",
+                "contrib",
+                "refs/remotes/contrib/c",
+                "contrib",
+                "refs/remotes/contrib/c",
+                "",
+            ]),
+            refs_line(["refs/heads/main", "m1", "", "", "", "", ""]),
+            refs_line([
+                "refs/remotes/origin/HEAD",
+                "m1",
+                "",
+                "",
+                "",
+                "",
+                "refs/remotes/origin/main",
+            ]),
+            refs_line(["refs/remotes/origin/feat/a", "a0", "", "", "", "", ""]),
+        ]
+        .join("\n");
+        Refs::parse(REMOTES, &refs)
+    }
+
+    #[test]
+    fn a_branch_is_looked_up_where_it_pushes() {
+        let refs = sample_refs();
+        assert!(refs.on_github());
+        let a = refs.target("feat/a").unwrap();
+        assert_eq!(a.tracking, "refs/remotes/origin/feat/a");
+        assert_eq!(a.lookup.head, repo("acme/widget"));
+        assert_eq!(a.lookup.branch, "feat/a");
+        assert_eq!(a.lookup.bases, vec![repo("acme/widget")]);
+        assert_eq!(refs.oid(&a.tracking), Some("a0"));
+        // Tracking the base it was made from: its own name on origin.
+        let b = refs.target("fix-b").unwrap();
+        assert_eq!(b.lookup.branch, "fix-b");
+        assert_eq!(b.tracking, "refs/remotes/origin/fix-b");
+        assert_eq!(refs.oid(&b.tracking), None);
+        // A fork's branch, into origin.
+        let c = refs.target("review-c").unwrap();
+        assert_eq!(c.lookup.head, repo("contrib/widget"));
+        assert_eq!(c.lookup.branch, "c");
+        assert_eq!(
+            c.lookup.bases,
+            vec![repo("contrib/widget"), repo("acme/widget")]
+        );
+        // Unknown to git's refs: origin, by its own name.
+        assert_eq!(refs.target("new").unwrap().lookup.branch, "new");
+        // The default branch has no pull request of its own.
+        assert_eq!(refs.target("main"), None);
+    }
+
+    #[test]
+    fn without_origin_only_a_sole_github_remote_is_assumed() {
+        let one = Refs::parse("fork\tgit@github.com:me/widget (fetch)\n", "");
+        assert_eq!(one.target("x").unwrap().lookup.head, repo("me/widget"));
+        let two = Refs::parse(
+            "a\tgit@github.com:a/w (fetch)\nb\tgit@github.com:b/w (fetch)\n",
+            "",
+        );
+        assert_eq!(two.target("x"), None);
+        let none = Refs::parse("origin\t/srv/w.git (fetch)\n", "");
+        assert!(!none.on_github());
+        assert_eq!(none.target("x"), None);
+    }
+
+    #[test]
+    fn without_a_remote_head_main_or_master_is_the_default_branch() {
+        let refs = Refs::parse(
+            REMOTES,
+            &[
+                refs_line(["refs/heads/main", "m1", "", "", "", "", ""]),
+                refs_line([
+                    "refs/heads/fix-b",
+                    "b1",
+                    "origin",
+                    "refs/remotes/origin/main",
+                    "origin",
+                    "refs/remotes/origin/main",
+                    "",
+                ]),
+            ]
+            .join("\n"),
+        );
+        assert_eq!(refs.target("main"), None);
+        assert_eq!(refs.target("master"), None);
+        assert_eq!(refs.target("fix-b").unwrap().lookup.branch, "fix-b");
+    }
+
+    #[test]
+    fn a_remote_pushing_elsewhere_is_looked_up_where_it_pushes() {
+        let refs = Refs::parse(
+            "origin\thttps://github.com/acme/widget (fetch)\n\
+             origin\tgit@github.com:me/widget.git (push)\n",
+            "",
+        );
+        let lookup = refs.target("x").unwrap().lookup;
+        assert_eq!(lookup.head, repo("me/widget"));
+        assert_eq!(lookup.bases, vec![repo("me/widget"), repo("acme/widget")]);
+        let mirror = Refs::parse(
+            "origin\thttps://github.com/acme/widget (fetch)\n\
+             origin\tgit@git.example.com:acme/widget.git (push)\n",
+            "",
+        );
+        assert_eq!(mirror.target("x"), None);
+    }
+
+    fn lookup(head: &str, branch: &str, bases: &[&str]) -> Lookup {
+        Lookup {
+            head: repo(head),
+            branch: branch.into(),
+            bases: bases.iter().map(|b| repo(b)).collect(),
+        }
+    }
+
+    #[test]
+    fn the_query_batches_lookups_by_base_repository() {
+        let lookups = [
+            lookup("acme/widget", "feat/a", &["acme/widget"]),
+            lookup("contrib/widget", "c", &["contrib/widget", "acme/widget"]),
+        ];
+        let (query, vars) = query(&lookups);
+        assert!(query.starts_with(
+            "query($b0:String!,$b1:String!,$o0:String!,$n0:String!,$o1:String!,$n1:String!){"
+        ));
+        assert!(
+            query.contains("r0:repository(owner:$o0,name:$n0){b0:pullRequests(headRefName:$b0,")
+        );
+        assert!(
+            query.contains("r1:repository(owner:$o1,name:$n1){b1:pullRequests(headRefName:$b1,")
+        );
+        // Into acme/widget, both; into contrib/widget, only its own.
+        assert_eq!(query.matches("b1:pullRequests").count(), 2);
+        assert_eq!(query.matches("b0:pullRequests").count(), 1);
+        let vars: BTreeMap<_, _> = vars.into_iter().collect();
+        assert_eq!(vars["b0"], "feat/a");
+        assert_eq!(vars["o0"], "acme");
+        assert_eq!(vars["o1"], "contrib");
+    }
+
+    // Shapes of `gh api graphql` answers to `query`, recorded from GitHub
+    // with names replaced.
+    const ANSWER: &str = r#"{"data":{"r0":{
+        "b0":{"nodes":[{"number":381,"url":"https://github.com/acme/widget/pull/381","state":"MERGED","isDraft":false,"reviewDecision":null,"headRepository":{"nameWithOwner":"acme/widget"},"statusCheckRollup":{"state":"SUCCESS"}}]},
+        "b1":{"nodes":[{"number":374,"url":"https://github.com/acme/widget/pull/374","state":"OPEN","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","headRepository":{"nameWithOwner":"Acme/Widget"},"statusCheckRollup":null}]},
+        "b2":{"nodes":[]},
+        "b3":{"nodes":[
+            {"number":368,"url":"https://github.com/acme/widget/pull/368","state":"MERGED","isDraft":false,"reviewDecision":null,"headRepository":{"nameWithOwner":"someone/widget"},"statusCheckRollup":{"state":"SUCCESS"}},
+            {"number":332,"url":"https://github.com/acme/widget/pull/332","state":"OPEN","isDraft":false,"reviewDecision":null,"headRepository":null,"statusCheckRollup":null}]},
+        "b4":{"nodes":[
+            {"number":490,"url":"https://github.com/acme/widget/pull/490","state":"CLOSED","isDraft":false,"reviewDecision":null,"headRepository":{"nameWithOwner":"acme/widget"},"statusCheckRollup":{"state":"FAILURE"}},
+            {"number":482,"url":"https://github.com/acme/widget/pull/482","state":"OPEN","isDraft":true,"reviewDecision":"CHANGES_REQUESTED","headRepository":{"nameWithOwner":"acme/widget"},"statusCheckRollup":{"state":"PENDING"}},
+            {"number":470,"url":"https://github.com/acme/widget/pull/470","state":"MERGED","isDraft":false,"reviewDecision":"APPROVED","headRepository":{"nameWithOwner":"acme/widget"},"statusCheckRollup":{"state":"ERROR"}}]}
+    }}}"#;
+
+    #[test]
+    fn answers_pick_the_head_repositorys_newest_open_pull_request() {
+        let lookups: Vec<Lookup> = ["merged", "open", "none", "main", "several"]
+            .into_iter()
+            .map(|b| lookup("acme/widget", b, &["acme/widget"]))
+            .collect();
+        let answers = parse(ANSWER.as_bytes(), &lookups).unwrap();
+        let pr = |n: usize| answers[n].clone().unwrap();
+        let merged = pr(0).unwrap();
+        assert_eq!(
+            (merged.number, merged.state, merged.checks, merged.review),
+            (381, PrState::Merged, Some(Checks::Passing), None)
+        );
+        assert_eq!(merged.url, "https://github.com/acme/widget/pull/381");
+        let open = pr(1).unwrap();
+        assert_eq!(
+            (open.number, open.state, open.checks, open.review),
+            (374, PrState::Open, None, Some(Review::Required))
+        );
+        assert_eq!(pr(2), None);
+        // Other forks' branches of the same name, and a deleted fork's.
+        assert_eq!(pr(3), None);
+        // Open beats a newer closed one.
+        let several = pr(4).unwrap();
+        assert_eq!(
+            (
+                several.number,
+                several.state,
+                several.checks,
+                several.review
+            ),
+            (
+                482,
+                PrState::Draft,
+                Some(Checks::Pending),
+                Some(Review::ChangesRequested)
+            )
+        );
+    }
+
+    #[test]
+    fn a_partial_answer_leaves_only_the_failed_lookups_unknown() {
+        // As GitHub answers a repository that doesn't exist, beside one
+        // that does, and a connection it couldn't read.
+        let answer = r#"{"data":{"r0":{"b0":{"nodes":[]},"b1":null},"r1":null},
+            "errors":[{"type":"NOT_FOUND","path":["r1"],"locations":[{"line":1,"column":160}],
+            "message":"Could not resolve to a Repository with the name 'gone/widget'."}]}"#;
+        let lookups = [
+            lookup("acme/widget", "a", &["acme/widget", "gone/widget"]),
+            lookup("acme/widget", "b", &["acme/widget"]),
+        ];
+        let answers = parse(answer.as_bytes(), &lookups).unwrap();
+        assert_eq!(answers, vec![Some(None), None]);
+        // A repository missing for another reason is unknown.
+        let answer = r#"{"data":{"r0":null},"errors":[{"type":"FORBIDDEN","path":["r0"]}]}"#;
+        let one = [lookup("acme/widget", "a", &["acme/widget"])];
+        assert_eq!(parse(answer.as_bytes(), &one).unwrap(), vec![None]);
+    }
+
+    #[test]
+    fn the_newest_pull_request_wins_across_repositories() {
+        // Numbers count per repository: the fork's #12 is newer than #500.
+        let answer = r#"{"data":{"r0":{"b0":{"nodes":[
+            {"number":12,"url":"https://github.com/me/widget/pull/12","state":"CLOSED","isDraft":false,"createdAt":"2026-11-02T10:00:00Z","headRepository":{"nameWithOwner":"me/widget"}},
+            null]}},
+            "r1":{"b0":{"nodes":[
+            {"number":500,"url":"https://github.com/acme/widget/pull/500","state":"CLOSED","isDraft":false,"createdAt":"2026-10-01T10:00:00Z","headRepository":{"nameWithOwner":"me/widget"}},
+            {"number":501,"url":"javascript:alert(1)","state":"CLOSED","isDraft":false,"createdAt":"2026-12-01T10:00:00Z","headRepository":{"nameWithOwner":"me/widget"}}]}}}}"#;
+        let one = [lookup("me/widget", "x", &["me/widget", "acme/widget"])];
+        let answers = parse(answer.as_bytes(), &one).unwrap();
+        assert_eq!(answers[0].clone().unwrap().unwrap().number, 12);
+    }
+
+    #[test]
+    fn an_error_inside_a_lookup_leaves_it_unknown() {
+        let answer = r#"{"data":{"r0":{"b0":{"nodes":[{"number":7,"url":"https://github.com/acme/widget/pull/7","state":"OPEN","isDraft":false,"headRepository":{"nameWithOwner":"acme/widget"},"statusCheckRollup":null}]},"b1":{"nodes":[]}}},
+            "errors":[{"type":"INTERNAL","path":["r0","b0","nodes",0,"statusCheckRollup"]}]}"#;
+        let two = [
+            lookup("acme/widget", "a", &["acme/widget"]),
+            lookup("acme/widget", "b", &["acme/widget"]),
+        ];
+        assert_eq!(
+            parse(answer.as_bytes(), &two).unwrap(),
+            vec![None, Some(None)]
+        );
+    }
+
+    #[test]
+    fn an_answer_without_data_is_a_failure() {
+        let one = [lookup("acme/widget", "a", &["acme/widget"])];
+        for answer in [
+            r#"{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest","status":"401"}"#,
+            r#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#,
+            r#"{"data":{"r0":{"b0":{"nodes":["#,
+            "",
+        ] {
+            assert!(
+                matches!(parse(answer.as_bytes(), &one), Err(GhError::Failed(_))),
+                "{answer}"
+            );
+        }
+    }
+}

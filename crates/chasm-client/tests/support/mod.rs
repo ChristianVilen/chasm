@@ -312,7 +312,8 @@ impl Publisher {
             }
             ClientMsg::Fetch { .. }
             | ClientMsg::ShutdownForUpgrade { .. }
-            | ClientMsg::Ctl { .. } => Ok(()),
+            | ClientMsg::Ctl { .. }
+            | ClientMsg::Focused {} => Ok(()),
         }
     }
 

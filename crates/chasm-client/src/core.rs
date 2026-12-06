@@ -521,6 +521,15 @@ impl ClientCore {
         (req, fx)
     }
 
+    /// Tells chasmd a window became active; dropped while not connected.
+    pub fn focused(&mut self) -> Effects {
+        let mut fx = Effects::default();
+        if self.is_welcomed() {
+            fx.send.push(ClientMsg::Focused {});
+        }
+        fx
+    }
+
     /// Whether chasmd welcomed the current connection.
     pub fn is_welcomed(&self) -> bool {
         matches!(self.state, ConnState::Synchronizing | ConnState::Ready)

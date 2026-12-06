@@ -1,0 +1,86 @@
+{
+  "Delta": {
+    "sub": 1,
+    "seq": 4,
+    "ops": [
+      {
+        "Upsert": {
+          "Worktree": {
+            "project": "p-acme",
+            "path": "/Users/me/code/acme__worktrees/feature-login",
+            "branch": "feature/login",
+            "head": "177e110a",
+            "main": false,
+            "locked": false,
+            "prunable": false,
+            "pr": {
+              "number": 482,
+              "url": "https://github.com/acme/acme/pull/482",
+              "state": "Open",
+              "checks": "Failing",
+              "review": "ChangesRequested"
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Worktree": {
+            "project": "p-acme",
+            "path": "/Users/me/code/acme__worktrees/fix-sidebar",
+            "branch": "fix/sidebar",
+            "head": "177e110a",
+            "main": false,
+            "locked": false,
+            "prunable": false,
+            "pr": {
+              "number": 479,
+              "url": "https://github.com/acme/acme/pull/479",
+              "state": "Draft",
+              "checks": "Pending",
+              "review": "Required"
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Worktree": {
+            "project": "p-acme",
+            "path": "/Users/me/code/acme__worktrees/chore-jobs",
+            "branch": "chore/jobs",
+            "head": "177e110a",
+            "main": false,
+            "locked": false,
+            "prunable": false,
+            "pr": {
+              "number": 471,
+              "url": "https://github.com/acme/acme/pull/471",
+              "state": "Merged",
+              "checks": "Passing",
+              "review": "Approved"
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Worktree": {
+            "project": "p-acme",
+            "path": "/Users/me/code/acme__worktrees/quiet-docs",
+            "branch": "quiet/docs",
+            "head": "177e110a",
+            "main": false,
+            "locked": false,
+            "prunable": false,
+            "pr": {
+              "number": 455,
+              "url": "https://github.com/acme/acme/pull/455",
+              "state": "Closed"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

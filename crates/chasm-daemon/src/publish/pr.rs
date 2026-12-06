@@ -1,0 +1,845 @@
+//! Pull requests of worktree branches, read from GitHub with `gh` on a
+//! thread of its own and published on their worktree rows.
+//!
+//! The catalog hands over each project's worktrees as it lists them. A
+//! branch that pushes to GitHub (see [`chasm_catalog::github`]) is looked up
+//! at once, unless the stored answer of an earlier chasmd is fresh: stored
+//! answers are published first, before `gh` runs. Lookups due together are
+//! read with one `gh` run per project.
+//!
+//! A lookup is read again after an interval set by what it found: soon
+//! while checks are pending, more slowly for an open pull request, and
+//! slowly for none, a merged or a closed one. Each answer that changes
+//! nothing doubles the interval, up to a cap. Every [`PROBE`] the
+//! repository's refs are read locally; a remote-tracking ref that moved, as
+//! a push moves it, makes its lookup due. So does an app window becoming
+//! active, for lookups not tried for a while that aren't backing off.
+//!
+//! A failed read keeps the last answer and is retried with backoff. With no
+//! `gh`, or `gh` not signed in, no lookup runs for a while and worktrees
+//! show no pull request, which is not an error, until `gh` answers again.
+
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_catalog::Tools;
+use chasm_catalog::github::{self, GhError, Lookup, Refs};
+use chasm_protocol::{Checks, PrState, ProjectId, PullRequest, Review};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::global::GlobalMsg;
+
+/// Overrides the `gh` chasmd runs; by default it is the first on `PATH`.
+pub const GH_BIN_ENV: &str = "CHASM_GH_BIN";
+/// How often a project's refs are read to notice pushes.
+const PROBE: Duration = Duration::from_secs(20);
+const REFS_TIMEOUT: Duration = Duration::from_secs(5);
+const GH_TIMEOUT: Duration = Duration::from_secs(20);
+/// Lookups per `gh` run.
+const BATCH: usize = 20;
+/// A lookup due this soon joins a run for its project.
+const PIGGYBACK: Duration = Duration::from_secs(60);
+/// A push takes GitHub a moment to show on the pull request.
+const PUSH_DELAY: Duration = Duration::from_secs(5);
+/// A window becoming active makes due the lookups not tried for this long.
+const FOCUS_STALE: Duration = Duration::from_secs(60);
+/// A window becoming active reads refs not read for this long.
+const FOCUS_PROBE: Duration = Duration::from_secs(5);
+/// How long no lookup runs once `gh` is missing or not signed in.
+const PAUSE: Duration = Duration::from_secs(10 * 60);
+const FIRST_RETRY: Duration = Duration::from_secs(60);
+const MAX_RETRY: Duration = Duration::from_secs(30 * 60);
+/// Stored answers older than this are dropped when chasmd starts.
+const FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
+
+/// The first interval and the cap of a lookup that found `pr`.
+fn intervals(pr: Option<&PullRequest>) -> (Duration, Duration) {
+    let min = |m: u64| Duration::from_secs(m * 60);
+    match pr {
+        Some(pr) if matches!(pr.state, PrState::Open | PrState::Draft) => {
+            if pr.checks == Some(Checks::Pending) {
+                (Duration::from_secs(30), Duration::from_secs(30))
+            } else {
+                (min(2), min(15))
+            }
+        }
+        _ => (min(10), min(60)),
+    }
+}
+
+/// When each lookup is read next, and its last answer.
+pub struct Schedule<K> {
+    entries: HashMap<K, Entry>,
+    paused_until: Option<Instant>,
+}
+
+struct Entry {
+    due: Instant,
+    interval: Duration,
+    /// The last answer: `Some(None)` for no pull request.
+    known: Option<Option<PullRequest>>,
+    failures: u32,
+    tried: Option<Instant>,
+    /// Not read before this, even with other lookups: a push takes GitHub
+    /// a moment to show.
+    hold: Option<Instant>,
+}
+
+impl<K: Clone + Eq + Hash> Default for Schedule<K> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            paused_until: None,
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash> Schedule<K> {
+    /// Starts scheduling `key`, due now unless `stored` gives an answer and
+    /// its age fresher than its interval. Does nothing to a known key.
+    pub fn track(
+        &mut self,
+        key: K,
+        now: Instant,
+        stored: impl FnOnce() -> Option<(Option<PullRequest>, Duration)>,
+    ) {
+        self.entries.entry(key).or_insert_with(|| match stored() {
+            Some((pr, age)) => {
+                let interval = intervals(pr.as_ref()).0;
+                Entry {
+                    due: now + interval.saturating_sub(age),
+                    interval,
+                    known: Some(pr),
+                    failures: 0,
+                    tried: now.checked_sub(age),
+                    hold: None,
+                }
+            }
+            None => Entry {
+                due: now,
+                interval: intervals(None).0,
+                known: None,
+                failures: 0,
+                tried: None,
+                hold: None,
+            },
+        });
+    }
+
+    /// Stops scheduling the keys `keep` rejects.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
+        self.entries.retain(|k, _| keep(k));
+    }
+
+    /// The last answer for `key`.
+    pub fn known(&self, key: &K) -> Option<&Option<PullRequest>> {
+        self.entries.get(key)?.known.as_ref()
+    }
+
+    /// The keys due by `by`; none while paused at `now`.
+    pub fn due(&self, now: Instant, by: Instant) -> Vec<K> {
+        if self.paused_until.is_some_and(|t| t > now) {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .filter(|(_, e)| e.due <= by && e.hold.is_none_or(|h| h <= now))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// When the next key falls due.
+    pub fn next(&self) -> Option<Instant> {
+        let due = self
+            .entries
+            .values()
+            .map(|e| e.hold.map_or(e.due, |h| h.max(e.due)))
+            .min()?;
+        Some(self.paused_until.map_or(due, |p| p.max(due)))
+    }
+
+    /// Records an answer; returns whether it differs from the last one.
+    pub fn answered(&mut self, key: &K, pr: Option<PullRequest>, now: Instant) -> bool {
+        let Some(e) = self.entries.get_mut(key) else {
+            return false;
+        };
+        let (first, cap) = intervals(pr.as_ref());
+        let changed = e.known.as_ref() != Some(&pr);
+        e.interval = if changed || e.tried.is_none() {
+            first
+        } else {
+            (e.interval * 2).clamp(first, cap)
+        };
+        e.due = now + e.interval;
+        e.known = Some(pr);
+        e.failures = 0;
+        e.tried = Some(now);
+        e.hold = None;
+        self.paused_until = None;
+        changed
+    }
+
+    /// A read of `key` failed: it is retried with backoff.
+    pub fn failed(&mut self, key: &K, now: Instant) {
+        if let Some(e) = self.entries.get_mut(key) {
+            e.failures += 1;
+            let backoff = FIRST_RETRY.saturating_mul(1 << (e.failures - 1).min(10));
+            e.due = now + backoff.min(MAX_RETRY);
+            e.tried = Some(now);
+        }
+    }
+
+    /// No key is read before `PAUSE` from `now`.
+    pub fn pause(&mut self, now: Instant) {
+        self.paused_until = Some(now + PAUSE);
+        for e in self.entries.values_mut() {
+            e.tried = Some(now);
+        }
+    }
+
+    /// `key`'s branch was pushed: it is read shortly, at its first interval
+    /// again.
+    pub fn pushed(&mut self, key: &K, now: Instant) {
+        if let Some(e) = self.entries.get_mut(key) {
+            e.interval = intervals(e.known.as_ref().and_then(Option::as_ref)).0;
+            e.due = e.due.min(now + PUSH_DELAY);
+            e.hold = Some(now + PUSH_DELAY);
+        }
+    }
+
+    /// A window became active: keys not tried for [`FOCUS_STALE`] are due,
+    /// unless they are backing off from failures.
+    pub fn focused(&mut self, now: Instant) {
+        for e in self.entries.values_mut() {
+            if e.failures == 0 && e.tried.is_none_or(|t| now.duration_since(t) >= FOCUS_STALE) {
+                e.due = e.due.min(now);
+            }
+        }
+    }
+}
+
+/// What the PR thread is told.
+pub enum PrMsg {
+    /// A project's worktrees as the catalog listed them: path and branch.
+    Worktrees {
+        project: ProjectId,
+        root: PathBuf,
+        worktrees: Vec<(String, Option<String>)>,
+    },
+    /// An app window became active.
+    Focused,
+}
+
+/// A lookup, for one project.
+type Key = (ProjectId, Lookup);
+
+struct Project {
+    root: PathBuf,
+    worktrees: Vec<(String, Option<String>)>,
+    /// Each worktree's target, by path.
+    targets: HashMap<String, (String, github::Target)>,
+    /// Object IDs of the targets' tracking refs as last read.
+    oids: HashMap<String, Option<String>>,
+    on_github: bool,
+    probed: Instant,
+}
+
+struct Worker {
+    tools: Tools,
+    gh: PathBuf,
+    db: Connection,
+    global: Sender<GlobalMsg>,
+    schedule: Schedule<Key>,
+    projects: HashMap<ProjectId, Project>,
+    /// The last failure logged, so a repeated one isn't.
+    logged: Option<String>,
+    /// `gh` is missing or not signed in: no worktree shows a pull request.
+    unavailable: bool,
+}
+
+/// Starts the PR thread, which reads and writes `chasm.sqlite` at `db_path`.
+pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<PrMsg> {
+    let (tx, rx) = mpsc::channel::<PrMsg>();
+    thread::spawn(move || {
+        let db = match crate::db::open(&db_path) {
+            Ok(db) => db,
+            Err(e) => {
+                eprintln!("chasmd: the pull request reader cannot open the database: {e}");
+                return;
+            }
+        };
+        if let Err(e) = db.execute(
+            "DELETE FROM pull_requests WHERE checked_at < ?1",
+            [crate::now_ms() - FORGET_MS],
+        ) {
+            eprintln!("chasmd: cannot forget old pull requests: {e}");
+        }
+        let mut worker = Worker {
+            tools: Tools::inherit(),
+            gh: std::env::var_os(GH_BIN_ENV).map_or_else(|| "gh".into(), PathBuf::from),
+            db,
+            global,
+            schedule: Schedule::default(),
+            projects: HashMap::new(),
+            logged: None,
+            unavailable: false,
+        };
+        loop {
+            let now = Instant::now();
+            let wake = worker
+                .projects
+                .values()
+                .filter(|p| p.on_github)
+                .map(|p| p.probed + PROBE)
+                .chain(worker.schedule.next())
+                .min();
+            let msg = match wake {
+                Some(at) => rx.recv_timeout(at.saturating_duration_since(now)),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match msg {
+                Ok(msg) => worker.handle(msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            while let Ok(msg) = rx.try_recv() {
+                worker.handle(msg);
+            }
+            worker.probe_due();
+            worker.read_due();
+        }
+    });
+    tx
+}
+
+impl Worker {
+    fn handle(&mut self, msg: PrMsg) {
+        match msg {
+            PrMsg::Worktrees {
+                project,
+                root,
+                worktrees,
+            } => {
+                let now = Instant::now();
+                let entry = self.projects.entry(project.clone()).or_insert(Project {
+                    root: root.clone(),
+                    worktrees: Vec::new(),
+                    targets: HashMap::new(),
+                    oids: HashMap::new(),
+                    on_github: false,
+                    probed: now,
+                });
+                entry.root = root;
+                entry.worktrees = worktrees;
+                self.probe(&project, true);
+            }
+            PrMsg::Focused => {
+                let now = Instant::now();
+                self.schedule.focused(now);
+                let ids: Vec<ProjectId> = self
+                    .projects
+                    .iter()
+                    .filter(|(_, p)| p.on_github && now.duration_since(p.probed) >= FOCUS_PROBE)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in ids {
+                    self.probe(&id, false);
+                }
+            }
+        }
+    }
+
+    fn probe_due(&mut self) {
+        let now = Instant::now();
+        let due: Vec<ProjectId> = self
+            .projects
+            .iter()
+            .filter(|(_, p)| p.on_github && p.probed + PROBE <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            self.probe(&id, false);
+        }
+    }
+
+    /// Reads `id`'s refs: its worktrees' targets, and the pushes since the
+    /// last probe. Publishes every worktree's known pull request when
+    /// `publish`, else those whose target changed.
+    fn probe(&mut self, id: &ProjectId, publish: bool) {
+        let now = Instant::now();
+        let Some(project) = self.projects.get_mut(id) else {
+            return;
+        };
+        project.probed = now;
+        let refs = match Refs::read(&self.tools, &project.root, REFS_TIMEOUT) {
+            Ok(refs) => refs,
+            Err(e) => {
+                // A project that can't be read keeps what it showed.
+                eprintln!(
+                    "chasmd: cannot read the refs of {}: {e}",
+                    project.root.display()
+                );
+                return;
+            }
+        };
+        project.on_github = refs.on_github();
+        let mut targets = HashMap::new();
+        for (path, branch) in &project.worktrees {
+            if let Some(branch) = branch
+                && let Some(target) = refs.target(branch)
+            {
+                targets.insert(path.clone(), (branch.clone(), target));
+            }
+        }
+        let mut pushed = Vec::new();
+        let mut oids = HashMap::new();
+        for (_, target) in targets.values() {
+            let oid = refs.oid(&target.tracking).map(str::to_owned);
+            if let Some(old) = project.oids.get(&target.tracking)
+                && *old != oid
+            {
+                pushed.push(target.lookup.clone());
+            }
+            oids.insert(target.tracking.clone(), oid);
+        }
+        let changed: Vec<String> = project
+            .worktrees
+            .iter()
+            .map(|(path, _)| path)
+            .filter(|path| {
+                publish
+                    || project.targets.get(*path).map(|(b, t)| (b, &t.lookup))
+                        != targets.get(*path).map(|(b, t)| (b, &t.lookup))
+            })
+            .cloned()
+            .collect();
+        project.targets = targets;
+        project.oids = oids;
+        for (_, target) in project.targets.values() {
+            let key = (id.clone(), target.lookup.clone());
+            let oid = project.oids.get(&target.tracking).cloned().flatten();
+            let db = &self.db;
+            self.schedule.track(key.clone(), now, || {
+                let (pr, age, stored_oid) = stored(db, &key)?;
+                // Pushed since it was read: read again now.
+                Some((
+                    pr,
+                    if stored_oid == oid {
+                        age
+                    } else {
+                        Duration::MAX
+                    },
+                ))
+            });
+        }
+        for lookup in pushed {
+            self.schedule.pushed(&(id.clone(), lookup), now);
+        }
+        let projects = &self.projects;
+        self.schedule.retain(|(p, lookup)| {
+            projects
+                .get(p)
+                .is_some_and(|p| p.targets.values().any(|(_, t)| &t.lookup == lookup))
+        });
+        self.publish(id, |path| changed.contains(&path.to_owned()));
+    }
+
+    /// Sends the known pull request of `id`'s worktrees `which` accepts:
+    /// none for one with no target, or no answer yet, or while `gh` is
+    /// unavailable.
+    fn publish(&self, id: &ProjectId, which: impl Fn(&str) -> bool) {
+        let Some(project) = self.projects.get(id) else {
+            return;
+        };
+        let prs: Vec<_> = project
+            .worktrees
+            .iter()
+            .filter(|(path, _)| which(path))
+            .map(|(path, branch)| {
+                let pr = project.targets.get(path).filter(|_| !self.unavailable);
+                let pr = pr.and_then(|(_, t)| {
+                    self.schedule
+                        .known(&(id.clone(), t.lookup.clone()))
+                        .cloned()
+                        .flatten()
+                });
+                (path.clone(), branch.clone(), pr)
+            })
+            .collect();
+        if !prs.is_empty() {
+            let _ = self.global.send(GlobalMsg::Prs {
+                project: id.clone(),
+                prs,
+            });
+        }
+    }
+
+    /// Publishes every project's worktrees.
+    fn publish_all(&self) {
+        for id in self.projects.keys() {
+            self.publish(id, |_| true);
+        }
+    }
+
+    /// The object ID of `lookup`'s tracking ref in `id`, as last probed.
+    fn oid(&self, id: &ProjectId, lookup: &Lookup) -> Option<String> {
+        let project = self.projects.get(id)?;
+        let (_, target) = project
+            .targets
+            .values()
+            .find(|(_, t)| &t.lookup == lookup)?;
+        project.oids.get(&target.tracking).cloned().flatten()
+    }
+
+    /// Reads the due lookups, one `gh` run per project and batch.
+    fn read_due(&mut self) {
+        let now = Instant::now();
+        let due = self.schedule.due(now, now);
+        if due.is_empty() {
+            return;
+        }
+        let soon = self.schedule.due(now, now + PIGGYBACK);
+        let mut by_project: HashMap<ProjectId, Vec<Lookup>> = HashMap::new();
+        for (project, lookup) in soon {
+            if due.iter().any(|(p, _)| *p == project) {
+                by_project.entry(project).or_default().push(lookup);
+            }
+        }
+        for (project, mut lookups) in by_project {
+            lookups.sort();
+            for batch in lookups.chunks(BATCH) {
+                let answers = github::pull_requests(&self.tools, &self.gh, batch, GH_TIMEOUT);
+                let now = Instant::now();
+                let answers = match answers {
+                    Ok(answers) => answers,
+                    Err(e) => {
+                        self.log(&e.to_string());
+                        if matches!(e, GhError::Missing | GhError::Unauthenticated) {
+                            self.schedule.pause(now);
+                            if !self.unavailable {
+                                self.unavailable = true;
+                                self.publish_all();
+                            }
+                            return;
+                        }
+                        for lookup in batch {
+                            self.schedule
+                                .failed(&(project.clone(), lookup.clone()), now);
+                        }
+                        continue;
+                    }
+                };
+                self.logged = None;
+                let recovered = std::mem::take(&mut self.unavailable);
+                let mut changed = Vec::new();
+                for (lookup, answer) in batch.iter().zip(answers) {
+                    let key = (project.clone(), lookup.clone());
+                    let Some(pr) = answer else {
+                        self.schedule.failed(&key, now);
+                        continue;
+                    };
+                    let pr = pr.map(convert);
+                    let oid = self.oid(&project, lookup);
+                    if let Err(e) = store(&self.db, &key, pr.as_ref(), oid.as_deref()) {
+                        eprintln!("chasmd: cannot store a pull request: {e}");
+                    }
+                    if self.schedule.answered(&key, pr, now) {
+                        changed.push(lookup.clone());
+                    }
+                }
+                if recovered {
+                    self.publish_all();
+                } else if !changed.is_empty() {
+                    let Some(p) = self.projects.get(&project) else {
+                        continue;
+                    };
+                    let paths: Vec<String> = p
+                        .targets
+                        .iter()
+                        .filter(|(_, (_, t))| changed.contains(&t.lookup))
+                        .map(|(path, _)| path.clone())
+                        .collect();
+                    self.publish(&project, |path| paths.iter().any(|p| p == path));
+                }
+            }
+        }
+    }
+
+    fn log(&mut self, e: &str) {
+        if self.logged.as_deref() != Some(e) {
+            eprintln!("chasmd: no pull requests from GitHub: {e}");
+            self.logged = Some(e.to_owned());
+        }
+    }
+}
+
+fn convert(pr: github::PullRequest) -> PullRequest {
+    PullRequest {
+        number: pr.number,
+        url: pr.url,
+        state: match pr.state {
+            github::PrState::Open => PrState::Open,
+            github::PrState::Draft => PrState::Draft,
+            github::PrState::Merged => PrState::Merged,
+            github::PrState::Closed => PrState::Closed,
+        },
+        checks: pr.checks.map(|c| match c {
+            github::Checks::Passing => Checks::Passing,
+            github::Checks::Failing => Checks::Failing,
+            github::Checks::Pending => Checks::Pending,
+        }),
+        review: pr.review.map(|r| match r {
+            github::Review::Approved => Review::Approved,
+            github::Review::ChangesRequested => Review::ChangesRequested,
+            github::Review::Required => Review::Required,
+        }),
+    }
+}
+
+/// `lookup`'s bases as stored.
+fn bases(lookup: &Lookup) -> String {
+    let bases: Vec<String> = lookup.bases.iter().map(ToString::to_string).collect();
+    bases.join(" ")
+}
+
+/// The stored answer for `key`, its age and the tracking ref's object ID
+/// it was read at.
+fn stored(db: &Connection, key: &Key) -> Option<(Option<PullRequest>, Duration, Option<String>)> {
+    let (project, lookup) = key;
+    let row: Option<(Option<String>, i64, Option<String>)> = db
+        .query_row(
+            "SELECT pr, checked_at, oid FROM pull_requests \
+             WHERE project_id = ?1 AND head = ?2 AND branch = ?3 AND bases = ?4",
+            params![
+                project.0,
+                lookup.head.to_string(),
+                lookup.branch,
+                bases(lookup)
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .unwrap_or_else(|e| {
+            eprintln!("chasmd: cannot read a stored pull request: {e}");
+            None
+        });
+    let (pr, checked_at, oid) = row?;
+    let pr = match pr {
+        Some(json) => Some(serde_json::from_str(&json).ok()?),
+        None => None,
+    };
+    let age = Duration::from_millis((crate::now_ms() - checked_at).max(0) as u64);
+    Some((pr, age, oid))
+}
+
+fn store(
+    db: &Connection,
+    key: &Key,
+    pr: Option<&PullRequest>,
+    oid: Option<&str>,
+) -> rusqlite::Result<()> {
+    let (project, lookup) = key;
+    let json = pr.map(|pr| serde_json::to_string(pr).expect("a pull request serializes"));
+    db.execute(
+        "INSERT INTO pull_requests (project_id, head, branch, bases, pr, oid, checked_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT (project_id, head, branch, bases) \
+         DO UPDATE SET pr = excluded.pr, oid = excluded.oid, checked_at = excluded.checked_at",
+        params![
+            project.0,
+            lookup.head.to_string(),
+            lookup.branch,
+            bases(lookup),
+            json,
+            oid,
+            crate::now_ms()
+        ],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pr(state: PrState, checks: Option<Checks>) -> PullRequest {
+        PullRequest {
+            number: 7,
+            url: "https://github.com/acme/widget/pull/7".into(),
+            state,
+            checks,
+            review: None,
+        }
+    }
+
+    const S: fn(u64) -> Duration = Duration::from_secs;
+
+    #[test]
+    fn a_new_lookup_is_due_now_unless_its_stored_answer_is_fresh() {
+        let t0 = Instant::now();
+        let mut s = Schedule::default();
+        s.track("new", t0, || None);
+        s.track("fresh", t0, || Some((None, S(60))));
+        s.track("stale", t0, || Some((None, S(3600))));
+        let mut due = s.due(t0, t0);
+        due.sort();
+        assert_eq!(due, vec!["new", "stale"]);
+        // No pull request: read again 10 minutes after it was stored.
+        assert!(!s.due(t0, t0 + S(539)).contains(&"fresh"));
+        assert!(s.due(t0, t0 + S(540)).contains(&"fresh"));
+        assert_eq!(s.known(&"fresh"), Some(&None));
+        assert_eq!(s.known(&"new"), None);
+    }
+
+    #[test]
+    fn unchanged_answers_back_off_to_a_cap_and_a_change_resets() {
+        let mut t = Instant::now();
+        let mut s = Schedule::default();
+        s.track("k", t, || None);
+        let open = pr(PrState::Open, Some(Checks::Passing));
+        assert!(s.answered(&"k", Some(open.clone()), t));
+        let mut gaps = Vec::new();
+        for _ in 0..5 {
+            let next = s.next().unwrap();
+            gaps.push(next - t);
+            t = next;
+            assert!(!s.answered(&"k", Some(open.clone()), t));
+        }
+        assert_eq!(gaps, vec![S(120), S(240), S(480), S(900), S(900)]);
+        // Checks start: read every 30 seconds while they run.
+        let pending = pr(PrState::Open, Some(Checks::Pending));
+        assert!(s.answered(&"k", Some(pending.clone()), t));
+        assert_eq!(s.next().unwrap() - t, S(30));
+        assert!(!s.answered(&"k", Some(pending), t));
+        assert_eq!(s.next().unwrap() - t, S(30));
+        // Merged: idle, up to an hour apart.
+        assert!(s.answered(&"k", Some(pr(PrState::Merged, None)), t));
+        assert_eq!(s.next().unwrap() - t, S(600));
+        for _ in 0..4 {
+            assert!(!s.answered(&"k", Some(pr(PrState::Merged, None)), t));
+        }
+        assert_eq!(s.next().unwrap() - t, S(3600));
+    }
+
+    #[test]
+    fn failures_back_off_and_keep_the_last_answer() {
+        let t = Instant::now();
+        let mut s = Schedule::default();
+        s.track("k", t, || Some((Some(pr(PrState::Draft, None)), S(9999))));
+        let mut gaps = Vec::new();
+        for _ in 0..7 {
+            s.failed(&"k", t);
+            gaps.push(s.next().unwrap() - t);
+        }
+        assert_eq!(
+            gaps,
+            vec![S(60), S(120), S(240), S(480), S(960), S(1800), S(1800)]
+        );
+        assert_eq!(s.known(&"k"), Some(&Some(pr(PrState::Draft, None))));
+    }
+
+    #[test]
+    fn missing_gh_pauses_every_lookup() {
+        let t = Instant::now();
+        let mut s = Schedule::default();
+        s.track("a", t, || None);
+        s.track("b", t, || None);
+        s.pause(t);
+        assert!(s.due(t, t).is_empty());
+        assert!(s.due(t + S(599), t + S(599)).is_empty());
+        assert_eq!(s.next(), Some(t + S(600)));
+        // A window becoming active doesn't end the pause.
+        s.focused(t + S(120));
+        assert!(s.due(t + S(120), t + S(120)).is_empty());
+        assert_eq!(s.due(t + S(600), t + S(600)).len(), 2);
+    }
+
+    #[test]
+    fn a_push_or_a_focused_window_makes_a_lookup_due_soon() {
+        let t = Instant::now();
+        let mut s = Schedule::default();
+        s.track("pushed", t, || None);
+        s.track("recent", t, || None);
+        s.track("old", t, || None);
+        for k in ["pushed", "recent", "old"] {
+            s.answered(&k, None, t);
+        }
+        s.pushed(&"pushed", t + S(10));
+        assert_eq!(s.due(t + S(15), t + S(15)), vec!["pushed"]);
+        s.answered(&"recent", None, t + S(100));
+        // Tried 20s ago: left alone; the others weren't tried for 2 minutes.
+        s.focused(t + S(120));
+        let mut due = s.due(t + S(120), t + S(120));
+        due.sort();
+        assert_eq!(due, vec!["old", "pushed"]);
+    }
+
+    #[test]
+    fn a_pushed_lookup_waits_even_when_others_are_read() {
+        let t = Instant::now();
+        let mut s = Schedule::default();
+        s.track("pushed", t, || None);
+        s.track("other", t, || None);
+        s.answered(&"pushed", None, t);
+        s.pushed(&"pushed", t + S(30));
+        // A run for "other" now doesn't take it along, nor does focus.
+        s.focused(t + S(90));
+        assert_eq!(s.due(t + S(30), t + S(90)), vec!["other"]);
+        assert_eq!(s.next(), Some(t));
+        s.answered(&"other", None, t + S(30));
+        assert_eq!(s.next(), Some(t + S(35)));
+    }
+
+    #[test]
+    fn focus_leaves_failing_and_freshly_stored_lookups_alone() {
+        let t = Instant::now();
+        let mut s = Schedule::default();
+        s.track("failing", t, || None);
+        s.track("stored", t, || Some((None, S(10))));
+        s.failed(&"failing", t);
+        s.failed(&"failing", t);
+        // Stored 40s before.
+        s.focused(t + S(30));
+        assert!(s.due(t + S(30), t + S(30)).is_empty());
+        // Stored 70s before: read again; the failing one keeps backing off.
+        s.focused(t + S(60));
+        assert_eq!(s.due(t + S(60), t + S(60)), vec!["stored"]);
+    }
+
+    #[test]
+    fn answers_are_stored_for_the_next_chasmd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        let key = (
+            ProjectId("p".into()),
+            Lookup {
+                head: github::Repo {
+                    owner: "acme".into(),
+                    name: "widget".into(),
+                },
+                branch: "feat/a".into(),
+                bases: Vec::new(),
+            },
+        );
+        assert_eq!(stored(&db, &key), None);
+        let open = pr(PrState::Open, Some(Checks::Failing));
+        store(&db, &key, Some(&open), Some("a1")).unwrap();
+        let (got, age, oid) = stored(&db, &key).unwrap();
+        assert_eq!(got, Some(open));
+        assert!(age < S(5));
+        assert_eq!(oid.as_deref(), Some("a1"));
+        store(&db, &key, None, None).unwrap();
+        assert_eq!(stored(&db, &key).map(|s| (s.0, s.2)), Some((None, None)));
+        // Searched in other repositories: a different lookup.
+        let mut upstream = key.clone();
+        upstream.1.bases.push(github::Repo {
+            owner: "upstream".into(),
+            name: "widget".into(),
+        });
+        assert_eq!(stored(&db, &upstream), None);
+    }
+}

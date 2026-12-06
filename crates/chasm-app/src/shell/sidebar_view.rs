@@ -585,6 +585,7 @@ pub(super) mod tests {
                 locked: false,
                 prunable: false,
                 diff: None,
+                pr: None,
             }));
             for _ in 0..2 {
                 let status = if n < working {

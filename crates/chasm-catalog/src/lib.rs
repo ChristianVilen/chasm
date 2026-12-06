@@ -4,11 +4,12 @@
 //! so every path inside it, including paths in linked worktrees, resolves to
 //! the same project. Worktrees are read from `git worktree list --porcelain
 //! -z` on each call, and new ones are created with `workmux add --headless
-//! --json`. Worktrees' diff stats are read on request. Nothing is cached or
-//! persisted here.
+//! --json`. Worktrees' diff stats and their branches' pull requests are read
+//! on request. Nothing is cached or persisted here.
 
 mod diff;
 mod git;
+pub mod github;
 mod proc;
 mod workmux;
 

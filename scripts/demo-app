@@ -21,7 +21,11 @@ agents, then runs chasm-app.
   acme    main and four linked worktrees with scripted agents: idle after
           a long conversation, streaming a reply, waiting for an approval,
           a command left running in the background, and killed mid-turn.
-          Six more linked worktrees have no agents (quiet).
+          Six more linked worktrees have no agents (quiet). Its origin is
+          on GitHub, where a fake gh gives branches pull requests: open
+          with failing checks (feature/login), a draft with pending checks
+          (fix/sidebar), merged (chore/jobs), open and passing (fix/flaky),
+          closed (quiet/docs) and a draft with no checks (quiet/deps).
   beacon  one worktree per cause below, beacon-<cause>, each with an
           idle agent that answers prompts.
   atlas   Antigravity (agy) agents, played by fake claude: idle after a
@@ -362,6 +366,42 @@ export CHASM_CLAUDE_BIN="$fixture/claude"
 export CHASM_DEMO_AGY="${CHASM_DEMO_AGY:-ready}"
 # Where fake-claude would keep transcripts, away from the real ones.
 export CLAUDE_CONFIG_DIR="$fake"
+# chasmd finds the fake gh first.
+export PATH="$fixture/bin:$PATH"
+unset CHASM_GH_BIN
+
+# Writes the fake gh, which answers chasmd's pull request query with the
+# pull requests of the acme branches the usage lists.
+write_fake_gh() {
+  mkdir -p "$fixture/bin"
+  cat >"$fixture/bin/gh" <<'GH'
+#!/usr/bin/env bash
+# Reads `-f bN=BRANCH` variables; every lookup is into acme/acme.
+pr() {
+  local n s d c
+  case "$1" in
+    feature/login) n=482 s=OPEN d=false c='{"state":"FAILURE"}' ;;
+    fix/sidebar) n=479 s=OPEN d=true c='{"state":"PENDING"}' ;;
+    chore/jobs) n=471 s=MERGED d=false c='{"state":"SUCCESS"}' ;;
+    fix/flaky) n=485 s=OPEN d=false c='{"state":"SUCCESS"}' ;;
+    quiet/docs) n=455 s=CLOSED d=false c='{"state":"FAILURE"}' ;;
+    quiet/deps) n=488 s=OPEN d=true c=null ;;
+    *) return ;;
+  esac
+  printf '{"number":%s,"url":"https://github.com/acme/acme/pull/%s","state":"%s","isDraft":%s,"reviewDecision":null,"headRepository":{"nameWithOwner":"acme/acme"},"statusCheckRollup":%s}' \
+    "$n" "$n" "$s" "$d" "$c"
+}
+[[ "$1 $2" == "api graphql" ]] || { echo "fake gh: only api graphql" >&2; exit 1; }
+out='' sep=''
+for arg; do
+  [[ $arg =~ ^(b[0-9]+)=(.*)$ ]] || continue
+  out+="$sep\"${BASH_REMATCH[1]}\":{\"nodes\":[$(pr "${BASH_REMATCH[2]}")]}"
+  sep=,
+done
+printf '{"data":{"r0":{%s}}}\n' "$out"
+GH
+  chmod +x "$fixture/bin/gh"
+}
 
 # Sets up the fixture in the empty directory $fixture and starts its
 # agents, writing demo.env last.
@@ -392,6 +432,8 @@ setup() {
     git -C "$r" -c user.name=demo -c user.email=demo@example.invalid \
       commit -q -m "initial commit"
   done
+  git -C "$repo" remote add origin git@github.com:acme/acme.git
+  write_fake_gh
   git -C "$repo" worktree add -q -b feature/login "$fixture/acme-login"
   git -C "$repo" worktree add -q -b fix/sidebar "$fixture/acme-sidebar"
   git -C "$repo" worktree add -q -b chore/jobs "$fixture/acme-jobs"

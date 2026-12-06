@@ -369,6 +369,12 @@ impl SyncHub {
         self.client.fetch(what)
     }
 
+    /// Tells chasmd a window became active, so it can refresh what it
+    /// reads from elsewhere.
+    pub fn focused(&mut self) {
+        self.client.focused();
+    }
+
     /// [`Self::act`] under a chosen ID.
     pub fn act_with_id(&mut self, id: ActionId, action: Action) {
         self.client.act_with_id(id, action);

@@ -222,7 +222,7 @@ fn trim_newline(bytes: &[u8]) -> &[u8] {
 }
 
 /// Runs git in `dir` until `deadline` and returns all of its stdout.
-fn git(
+pub(crate) fn git(
     tools: &Tools,
     dir: &Path,
     args: &[&str],

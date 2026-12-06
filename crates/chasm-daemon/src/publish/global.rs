@@ -64,7 +64,7 @@ use chasm_model::{ApprovalMode, Harness, InstanceId, LiveState, RunSeq, SessionI
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, HarnessRow,
-    Key, Op, ProjectId, ProjectRow, Row, RunStop, ServerMsg, SessionSummary, SubId,
+    Key, Op, ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg, SessionSummary, SubId,
     TerminalCommand, TerminalKind, TerminalLifecycle, TerminalRow, Topic, TopicSnapshot,
     WorktreeRef, WorktreeRow,
 };
@@ -126,6 +126,12 @@ pub enum GlobalMsg {
     Diffs {
         project: ProjectId,
         diffs: Vec<(String, Option<DiffStat>)>,
+    },
+    /// Pull requests of a project's worktrees, by worktree path, for the
+    /// branch it had when they were read.
+    Prs {
+        project: ProjectId,
+        prs: Vec<(String, Option<String>, Option<PullRequest>)>,
     },
     /// Reload every project's worktrees.
     Refresh,
@@ -791,6 +797,7 @@ impl Actor {
                 Err(e) => eprintln!("chasmd: cannot read projects: {e}"),
             },
             GlobalMsg::Diffs { project, diffs } => self.diffs(project, diffs),
+            GlobalMsg::Prs { project, prs } => self.prs(project, prs),
             GlobalMsg::Refresh => {
                 let roots: Vec<String> = self
                     .index
@@ -1172,6 +1179,12 @@ impl Actor {
             fresh.values().find_map(main_head) == self.index.worktrees.values().find_map(main_head);
         for (key, mut worktree) in fresh {
             let old = self.index.worktrees.get(&key);
+            // Nor pull requests: the last stands while the branch does.
+            if let Some(old) = old
+                && old.branch == worktree.branch
+            {
+                worktree.pr.clone_from(&old.pr);
+            }
             if worktree.diff.is_none()
                 && let Some(old) = old
                 && old.head == worktree.head
@@ -1198,6 +1211,20 @@ impl Actor {
                 && worktree.diff != diff
             {
                 worktree.diff = diff;
+                ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
+            }
+        }
+        self.push(ops);
+    }
+
+    fn prs(&mut self, project: ProjectId, prs: Vec<(String, Option<String>, Option<PullRequest>)>) {
+        let mut ops = Vec::new();
+        for (path, branch, pr) in prs {
+            if let Some(worktree) = self.index.worktrees.get_mut(&(project.clone(), path))
+                && worktree.branch == branch
+                && worktree.pr != pr
+            {
+                worktree.pr = pr;
                 ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
             }
         }

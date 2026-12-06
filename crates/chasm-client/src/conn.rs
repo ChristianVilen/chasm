@@ -520,6 +520,11 @@ impl Client {
         self.inner.lock().core.discard(id)
     }
 
+    /// See [`ClientCore::focused`].
+    pub fn focused(&self) {
+        self.call(ClientCore::focused);
+    }
+
     pub fn fetch(&self, what: FetchReq) -> FetchId {
         let mut req = None;
         self.call(|core| {

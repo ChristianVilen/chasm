@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use chasm_model::{ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     Attention, AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow,
-    ProjectId, Row, RunStop, SessionStatus, SessionSummary, TerminalKind, TerminalLifecycle,
-    TerminalRow, WorktreeRef, WorktreeRow,
+    ProjectId, PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind,
+    TerminalLifecycle, TerminalRow, WorktreeRef, WorktreeRow,
 };
 
 use crate::workspace::Selection;
@@ -57,6 +57,7 @@ pub struct WorktreeGroup {
     pub detached: bool,
     pub main: bool,
     pub diff: Option<DiffStat>,
+    pub pr: Option<PullRequest>,
     pub agents: Vec<AgentRow>,
     /// The shells created in it, wherever they `cd` to.
     pub shells: Vec<ShellRow>,
@@ -270,6 +271,7 @@ impl SidebarModel {
                     detached: w.branch.is_none(),
                     main: w.main,
                     diff: w.diff,
+                    pr: w.pr.clone(),
                     agents: Vec::new(),
                     shells: Vec::new(),
                 });
@@ -390,6 +392,19 @@ impl SidebarModel {
                 .map(|g| g.label.clone())
         });
         Some((&project.name, at.unwrap_or_else(|| basename(&agent.cwd))))
+    }
+
+    /// The pull request of the listed worktree `agent` works in.
+    pub fn pr(&self, agent: &AgentRow) -> Option<&PullRequest> {
+        let at = agent.worktree.as_ref()?;
+        self.projects
+            .iter()
+            .find(|p| p.id == at.project)?
+            .worktrees
+            .iter()
+            .find(|g| g.path == at.path)?
+            .pr
+            .as_ref()
     }
 
     /// Every shell row, in display order.
@@ -541,6 +556,7 @@ mod tests {
             locked: false,
             prunable: false,
             diff: None,
+            pr: None,
         })
     }
 
