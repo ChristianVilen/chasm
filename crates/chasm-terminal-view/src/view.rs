@@ -262,7 +262,12 @@ impl TerminalView {
         let Some(screen) = &self.screen else {
             return;
         };
-        let pin = self.selection.as_ref().and_then(Selection::primary_lines);
+        // A copy holds the selection's rows until it has them all; a
+        // selection alone holds none, its rows being fetched again to copy.
+        let pin = self
+            .copy_pending
+            .then(|| self.selection.as_ref().and_then(Selection::primary_lines))
+            .flatten();
         let synced = self.scroll.sync(screen, pages, changed, pin);
         // A selection starting on a row the shim no longer has can't be
         // copied.
@@ -279,8 +284,12 @@ impl TerminalView {
         if synced.rows_arrived || synced.renumbered || gone {
             cx.notify();
         }
-        if self.copy_pending {
-            self.finish_copy(cx);
+        // The rows the copy held go once it is done.
+        if self.copy_pending
+            && self.finish_copy(cx)
+            && let Some(screen) = &self.screen
+        {
+            self.scroll.evict(screen);
         }
     }
 
@@ -299,12 +308,12 @@ impl TerminalView {
 
     /// Keeps the screen and where the view is, but lets go of what is
     /// held only to paint: prepared rows, shapes and, showing the live
-    /// screen with no selection to copy, history rows. For a view its
-    /// host stopped showing.
+    /// screen with no copy waiting, history rows. For a view its host
+    /// stopped showing.
     pub fn park(&mut self) {
         self.grid.clear();
         self.shaped_with = None;
-        if self.selection.is_none() && !self.copy_pending {
+        if !self.copy_pending {
             self.scroll.trim();
         }
     }

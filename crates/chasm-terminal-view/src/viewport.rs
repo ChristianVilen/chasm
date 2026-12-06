@@ -151,9 +151,14 @@ impl Scrollback {
         }
     }
 
+    /// Drops rows over the cache budget, none held.
+    pub fn evict(&mut self, screen: &Screen) {
+        self.evict_over_budget(screen, None);
+    }
+
     /// Brings the view up to date with `screen` and takes `pages`.
     /// `changed`: the screen changed since the last sync. Rows inside
-    /// `pin` (a selection) are kept over others.
+    /// `pin` (a selection being copied) are kept over others.
     pub fn sync(
         &mut self,
         screen: &Screen,
