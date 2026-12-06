@@ -1410,6 +1410,7 @@ impl Actor {
                 .filter(|_| !set_aside)
                 .cloned(),
             unseen: entry.facts.unseen,
+            completed: entry.facts.completed,
             disposition: entry.disposition.disposition(),
             stop: entry.stop.clone(),
             draft_preview: entry.facts.draft_preview.clone(),

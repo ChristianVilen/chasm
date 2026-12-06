@@ -195,6 +195,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::StopTask { session, .. }
         | Action::SetDraft { session, .. }
         | Action::MarkSeen { session, .. }
+        | Action::MarkUnread { session }
         | Action::Resend { session, .. }
         | Action::Discard { session, .. }
         | Action::EditQueued { session, .. }
@@ -1006,7 +1007,13 @@ fn decide(
             }
         }
         Action::MarkSeen { session, turn } => {
-            if turn.run.0 == 0 || turn.n == 0 || live.last_turn.is_none_or(|last| *turn > last) {
+            // Unnamed, the latest ended turn: never one still running, whose
+            // finish the user hasn't seen.
+            let latest = live.last_turn_end.as_ref().map(|end| end.turn);
+            let Some(turn) = turn.or(latest) else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            if turn.run.0 == 0 || turn.n == 0 || live.last_turn.is_none_or(|last| turn > last) {
                 return Ok(rejected(Rejection::NotFound {}));
             }
             tx.execute(
@@ -1014,6 +1021,17 @@ fn decide(
                  ON CONFLICT (session_id) DO UPDATE SET run = excluded.run, turn = excluded.turn \
                  WHERE (excluded.run, excluded.turn) > (seen_marks.run, seen_marks.turn)",
                 params![session.to_string(), turn.run.0, turn.n],
+            )?;
+            done()
+        }
+        Action::MarkUnread { session } => {
+            if !crate::publish::completed(live) {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            // With no seen mark, the latest turn is unseen.
+            tx.execute(
+                "DELETE FROM seen_marks WHERE session_id = ?1",
+                [session.to_string()],
             )?;
             done()
         }

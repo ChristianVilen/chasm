@@ -118,6 +118,8 @@ enum Command {
         run: u32,
         n: u32,
     },
+    /// Mark the session's latest, completed turn unseen again
+    MarkUnread { session: SessionId },
     /// Send an uncertain or failed prompt again
     Resend { session: SessionId, intent: String },
     /// Drop an uncertain or failed prompt
@@ -427,11 +429,12 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::MarkSeen { session, run, n } => Action::MarkSeen {
             session,
-            turn: TurnId {
+            turn: Some(TurnId {
                 run: RunSeq(run),
                 n,
-            },
+            }),
         },
+        Command::MarkUnread { session } => Action::MarkUnread { session },
         Command::Resend { session, intent } => Action::Resend {
             session,
             intent_id: intent,

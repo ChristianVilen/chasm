@@ -128,6 +128,8 @@ pub struct AgentRow {
     /// The oldest open request, in one line.
     pub open_request: Option<String>,
     pub unseen: bool,
+    /// Its latest turn completed and no other has started.
+    pub completed: bool,
     /// It can't go on without the user.
     pub needs_you: bool,
     /// What it needs from the user, if anything; `None` while snoozed.
@@ -173,6 +175,7 @@ impl AgentRow {
             attention: s.attention.clone(),
             open_request: s.open_request.clone(),
             unseen: s.unseen,
+            completed: s.completed,
             needs_you: s
                 .effective_attention
                 .as_ref()
@@ -582,6 +585,7 @@ pub(crate) mod tests {
             disposition: None,
             stop: None,
             unseen: false,
+            completed: false,
             draft_preview: None,
             queued: 0,
             open_request: None,

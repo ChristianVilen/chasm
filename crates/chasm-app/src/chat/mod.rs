@@ -181,6 +181,9 @@ impl ChatView {
     ) -> Self {
         let hub = SyncHub::global(cx);
         let actions = Actions::global(cx);
+        if mode != Mode::ReadOnly {
+            actions.update(cx, |a, _| a.rearm_seen(session));
+        }
         cx.observe(&actions, |this, actions, cx| {
             let shown = actions.read(cx).chat_shown(this.session);
             if shown == this.actions_shown {
@@ -358,6 +361,8 @@ impl ChatView {
         }
         if self.mode == Mode::ReadOnly {
             self.sync_editor(cx);
+            let session = self.session;
+            self.actions.update(cx, |a, _| a.rearm_seen(session));
         }
         self.mode = mode;
         // A key's pick answers only in the chat it was made in.

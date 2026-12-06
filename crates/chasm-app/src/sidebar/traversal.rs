@@ -139,6 +139,7 @@ mod tests {
             attention: None,
             open_request: None,
             unseen: false,
+            completed: false,
             needs_you: rank == Some(AttentionRank::NeedsYou),
             effective: rank.map(|rank| EffectiveAttention {
                 rank,

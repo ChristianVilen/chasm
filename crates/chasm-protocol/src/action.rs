@@ -98,8 +98,18 @@ pub enum Action {
         attachments: Vec<Attachment>,
         base_rev: DraftRev,
     },
-    /// Marks the session seen up to `turn`; marks only move forward.
-    MarkSeen { session: SessionId, turn: TurnId },
+    /// Marks the session seen up to `turn`, or if `None` its latest turn
+    /// to have ended, never one still running; marks only move forward,
+    /// except by `MarkUnread`.
+    MarkSeen {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<TurnId>,
+    },
+    /// Marks the session's latest turn unseen, as when it completed: it
+    /// shows finished and unread again. Rejected as `AlreadyResolved`
+    /// unless the session is idle after a completed turn.
+    MarkUnread { session: SessionId },
     /// Sends an uncertain or failed prompt's text again as a new prompt,
     /// retiring `intent_id`.
     Resend {

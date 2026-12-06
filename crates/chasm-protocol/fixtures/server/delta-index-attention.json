@@ -23,6 +23,7 @@
               "cause_ms": 1764850000000
             },
             "unseen": false,
+            "completed": false,
             "queued": 0,
             "created_ms": 1764840000000,
             "last_activity_ms": 1764850100000
@@ -47,6 +48,7 @@
               "cause_ms": 1764850000001
             },
             "unseen": false,
+            "completed": false,
             "queued": 0,
             "created_ms": 1764840000000,
             "last_activity_ms": 1764850100000
@@ -73,6 +75,7 @@
               "cause_ms": 1764850000002
             },
             "unseen": false,
+            "completed": false,
             "queued": 0,
             "created_ms": 1764840000000,
             "last_activity_ms": 1764850100000
@@ -99,6 +102,7 @@
               "cause_ms": 1764850000003
             },
             "unseen": false,
+            "completed": false,
             "queued": 0,
             "created_ms": 1764840000000,
             "last_activity_ms": 1764850100000
@@ -125,6 +129,7 @@
               "cause_ms": 1764850000004
             },
             "unseen": false,
+            "completed": false,
             "queued": 0,
             "created_ms": 1764840000000,
             "last_activity_ms": 1764850100000
@@ -151,6 +156,7 @@
               "cause_ms": 1764850000005
             },
             "unseen": false,
+            "completed": false,
             "queued": 0,
             "created_ms": 1764840000000,
             "last_activity_ms": 1764850100000
@@ -177,6 +183,7 @@
               "cause_ms": 1764850000006
             },
             "unseen": false,
+            "completed": false,
             "queued": 0,
             "created_ms": 1764840000000,
             "last_activity_ms": 1764850100000
@@ -201,6 +208,7 @@
               "cause_ms": 1764850000007
             },
             "unseen": false,
+            "completed": false,
             "queued": 0,
             "created_ms": 1764840000000,
             "last_activity_ms": 1764850100000

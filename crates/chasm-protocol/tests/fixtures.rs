@@ -576,6 +576,7 @@ fn defaulted_fields_may_be_absent() {
         let record = record.as_object_mut().unwrap();
         for field in [
             "unseen",
+            "completed",
             "queued",
             "draft_preview",
             "title",
@@ -600,7 +601,7 @@ fn defaulted_fields_may_be_absent() {
     let Some(Row::Session(s)) = rows.iter().find(|r| matches!(r, Row::Session(_))) else {
         panic!()
     };
-    assert!(!s.unseen && s.queued == 0 && s.title.is_none());
+    assert!(!s.unseen && !s.completed && s.queued == 0 && s.title.is_none());
 
     let mut v = value("server", "snapshot-index-terminals");
     let rows = v["Snapshot"]["body"]["Index"]["rows"]

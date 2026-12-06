@@ -178,7 +178,10 @@ fn receipts_drafts_and_marks() {
         n: 1,
     };
     assert_eq!(
-        app.act(Action::MarkSeen { session, turn }),
+        app.act(Action::MarkSeen {
+            session,
+            turn: Some(turn)
+        }),
         rejected(Rejection::NotFound {})
     );
     let request = RequestId {
@@ -410,13 +413,13 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
     let index = app.subscribe(Topic::Index {});
     app.wait("the session unseen", |app| {
         app.summary(index, session)
-            .is_some_and(|s| s.unseen && s.queued == 0)
+            .is_some_and(|s| s.unseen && s.completed && s.queued == 0)
     });
     let turn = |n| chasm_model::TurnId { run: RunSeq(1), n };
     assert_eq!(
         app.act(Action::MarkSeen {
             session,
-            turn: turn(3)
+            turn: Some(turn(3))
         }),
         done(None)
     );
@@ -424,7 +427,7 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
     assert_eq!(
         app.act(Action::MarkSeen {
             session,
-            turn: turn(1)
+            turn: Some(turn(1))
         }),
         done(None)
     );
@@ -439,10 +442,32 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
     assert_eq!(
         app.act(Action::MarkSeen {
             session,
-            turn: turn(4)
+            turn: Some(turn(4))
         }),
         rejected(Rejection::NotFound {})
     );
+
+    // Marked unread, the latest turn shows unseen, and finished, again;
+    // marked seen with no turn named, it is seen up to the latest.
+    assert_eq!(app.act(Action::MarkUnread { session }), done(None));
+    app.wait("the session unread again", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.unseen
+                && s.effective_attention.as_ref().map(|a| a.rank)
+                    == Some(chasm_protocol::AttentionRank::FinishedUnread)
+        })
+    });
+    assert_eq!(
+        app.act(Action::MarkSeen {
+            session,
+            turn: None
+        }),
+        done(None)
+    );
+    app.wait("the session seen again", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| !s.unseen && s.effective_attention.is_none())
+    });
 }
 
 fn outbox_rows(live: &Live, session: &str) -> Vec<outbox::Summary> {

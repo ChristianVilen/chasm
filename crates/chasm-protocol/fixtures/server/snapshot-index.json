@@ -56,6 +56,7 @@
                 "cause_id": "req:01JEB6Q8Z3M4N5P6Q7R8S9T0VW:1:perm-1"
               },
               "unseen": true,
+              "completed": false,
               "queued": 1,
               "open_request": "Bash: cargo test -p chasm-protocol",
               "created_ms": 1764840000000,
@@ -72,6 +73,7 @@
                 "New": {}
               },
               "unseen": false,
+              "completed": false,
               "draft_preview": "look at the flaky test",
               "queued": 0,
               "created_ms": 1764850000000,
@@ -87,6 +89,7 @@
                 "Idle": {}
               },
               "unseen": false,
+              "completed": true,
               "queued": 0,
               "created_ms": 1,
               "last_activity_ms": 2
@@ -101,6 +104,7 @@
                 "Working": {}
               },
               "unseen": false,
+              "completed": false,
               "queued": 0,
               "created_ms": 1,
               "last_activity_ms": 2
@@ -115,6 +119,7 @@
                 "Ended": {}
               },
               "unseen": false,
+              "completed": false,
               "queued": 0,
               "created_ms": 1,
               "last_activity_ms": 2
@@ -131,6 +136,7 @@
                 }
               },
               "unseen": false,
+              "completed": false,
               "queued": 0,
               "created_ms": 1,
               "last_activity_ms": 2

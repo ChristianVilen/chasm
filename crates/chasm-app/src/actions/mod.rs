@@ -537,15 +537,26 @@ impl Actions {
             .is_some()
     }
 
-    /// Marks the session seen up to `turn`, once per turn.
+    /// Lets [`Self::mark_seen`] mark a turn it marked before again: the
+    /// session is selected anew, after it may have been marked unread.
+    /// While it stays selected, a turn marked unread isn't marked seen
+    /// again.
+    pub fn rearm_seen(&mut self, session: SessionId) {
+        self.seen.remove(&session);
+    }
+
+    /// Marks the session seen up to `turn`, once per selection and turn.
     pub fn mark_seen(&mut self, session: SessionId, turn: TurnId, cx: &mut Context<Self>) {
         if self.seen.get(&session).is_some_and(|t| *t >= turn) || !self.can_act(cx) {
             return;
         }
         self.seen.insert(session, turn);
-        let id = self
-            .hub
-            .update(cx, |hub, _| hub.act(Action::MarkSeen { session, turn }));
+        let id = self.hub.update(cx, |hub, _| {
+            hub.act(Action::MarkSeen {
+                session,
+                turn: Some(turn),
+            })
+        });
         self.busy.insert(id, Busy::Seen(session));
     }
 

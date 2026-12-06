@@ -13,6 +13,7 @@
               "Blocked": {}
             },
             "unseen": false,
+            "completed": false,
             "disposition": {
               "Snoozed": {
                 "until": {
@@ -40,6 +41,7 @@
               "Blocked": {}
             },
             "unseen": false,
+            "completed": false,
             "disposition": {
               "Snoozed": {
                 "until": {

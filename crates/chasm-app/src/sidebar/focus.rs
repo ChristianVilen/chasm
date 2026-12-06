@@ -698,6 +698,7 @@ mod tests {
             effective_attention: None,
             disposition: None,
             unseen: false,
+            completed: false,
             draft_preview: None,
             queued: 0,
             open_request: None,

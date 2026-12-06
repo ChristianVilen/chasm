@@ -13,6 +13,7 @@
               "Idle": {}
             },
             "unseen": false,
+            "completed": false,
             "disposition": {
               "Settled": {
                 "since_ms": 1764850400000
@@ -41,6 +42,7 @@
               "Idle": {}
             },
             "unseen": false,
+            "completed": false,
             "disposition": {
               "Settled": {
                 "since_ms": 1764850400000

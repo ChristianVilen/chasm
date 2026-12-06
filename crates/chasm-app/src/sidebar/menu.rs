@@ -9,7 +9,8 @@
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use chasm_model::SessionId;
 use chasm_protocol::{
-    Disposition, ProjectId, RunStop, SessionStatus, SnoozeUntil, StopState, WorktreeRef,
+    AttentionRank, Disposition, ProjectId, RunStop, SessionStatus, SnoozeUntil, StopState,
+    WorktreeRef,
 };
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
@@ -201,7 +202,8 @@ fn separator() -> MenuItem<Pick> {
     item("", None, None)
 }
 
-/// An agent's menu: snoozes, wake while snoozed, and settle.
+/// An agent's menu: mark its finished turn read or unread, snoozes,
+/// wake while snoozed, and settle.
 pub fn session_menu<Tz: TimeZone>(
     row: &AgentRow,
     cx: MenuCtx,
@@ -213,11 +215,23 @@ pub fn session_menu<Tz: TimeZone>(
         None => item(label, detail, Some(Pick::Act(id, op))),
         Some(_) => disabled(label, detail, Pick::Act(id, op)),
     };
-    let mut items = vec![heading(if row.snoozed() {
+    let mut items = Vec::new();
+    // Not for one set aside: its finish shows when it is back.
+    if row.disposition.is_none() {
+        let unread = row.effective.as_ref().map(|e| e.rank) == Some(AttentionRank::FinishedUnread);
+        if unread {
+            items.push(entry("Mark as read", None, FocusOp::MarkRead));
+            items.push(separator());
+        } else if row.completed && row.effective.is_none() {
+            items.push(entry("Mark as unread", None, FocusOp::MarkUnread));
+            items.push(separator());
+        }
+    }
+    items.push(heading(if row.snoozed() {
         "Snooze again until"
     } else {
         "Snooze until"
-    })];
+    }));
     items.extend(presets(now).into_iter().map(|p| {
         let until = SnoozeUntil::Deadline { at_ms: p.at_ms };
         entry(p.label, Some(p.when), FocusOp::Snooze(until))
@@ -496,6 +510,7 @@ mod tests {
             attention: None,
             open_request: None,
             unseen: false,
+            completed: false,
             needs_you: false,
             effective: None,
             disposition: None,
@@ -727,8 +742,62 @@ mod tests {
     }
 
     #[test]
+    fn a_read_agent_is_marked_unread_and_a_finished_one_read() {
+        let first = |row: &AgentRow| session_menu(row, ctx(), &now())[0].clone();
+        let idle = AgentRow {
+            completed: true,
+            ..row(SessionStatus::Idle {})
+        };
+        let item = first(&idle);
+        assert_eq!(item.label.as_ref(), "Mark as unread");
+        assert_eq!(item.action, Some(Pick::Act(idle.id, FocusOp::MarkUnread)));
+        let finished = AgentRow {
+            effective: Some(chasm_protocol::EffectiveAttention {
+                rank: AttentionRank::FinishedUnread,
+                reason: chasm_protocol::AttentionReason::TurnCompleted {},
+                cause_id: "turn".into(),
+                cause_ms: 0,
+            }),
+            ..row(SessionStatus::Idle {})
+        };
+        let item = first(&finished);
+        assert_eq!(item.label.as_ref(), "Mark as read");
+        assert_eq!(item.action, Some(Pick::Act(finished.id, FocusOp::MarkRead)));
+        // Not while it works, waits on the user or is set aside.
+        let neither = |row: &AgentRow| {
+            !shown(&session_menu(row, ctx(), &now()))
+                .iter()
+                .any(|l| l.starts_with("Mark as"))
+        };
+        assert!(neither(&row(SessionStatus::Working {})));
+        assert!(neither(&row(SessionStatus::Blocked {})));
+        // Nor before a turn of it completed: none yet, or one interrupted.
+        assert!(neither(&row(SessionStatus::Idle {})));
+        let failed = AgentRow {
+            effective: Some(chasm_protocol::EffectiveAttention {
+                rank: AttentionRank::NeedsYou,
+                reason: chasm_protocol::AttentionReason::TurnFailed {
+                    message: "x".into(),
+                },
+                cause_id: "turn".into(),
+                cause_ms: 0,
+            }),
+            ..row(SessionStatus::Idle {})
+        };
+        assert!(neither(&failed));
+        let settled = AgentRow {
+            disposition: Some(Disposition::Settled { since_ms: 0 }),
+            ..finished.clone()
+        };
+        assert!(neither(&settled));
+    }
+
+    #[test]
     fn nothing_can_be_picked_while_chasmd_is_away_or_one_is_on_its_way() {
-        let idle = row(SessionStatus::Idle {});
+        let idle = AgentRow {
+            completed: true,
+            ..row(SessionStatus::Idle {})
+        };
         for cx in [
             MenuCtx {
                 can_act: false,
@@ -742,7 +811,7 @@ mod tests {
             let items = session_menu(&idle, cx, &now());
             assert!(items.iter().all(|i| !i.enabled));
             // Disabled items stay items, not separators.
-            assert_eq!(shown(&items).len(), 6);
+            assert_eq!(shown(&items).len(), 7);
         }
     }
 

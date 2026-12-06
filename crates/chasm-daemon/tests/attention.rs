@@ -160,7 +160,10 @@ fn the_index_shows_each_cause_live_after_restart_and_without_a_cache() {
         "{done:?}"
     );
     let turn = live.live_state(&a).last_turn.unwrap();
-    app.act(Action::MarkSeen { session: sa, turn });
+    app.act(Action::MarkSeen {
+        session: sa,
+        turn: Some(turn),
+    });
     row(&mut app, handle, sa, "the completion seen", |s| {
         s.effective_attention.is_none()
     });
@@ -556,7 +559,7 @@ fn edges_follow_rows_and_stay_silent_for_what_a_restart_finds() {
         &app,
         Action::MarkSeen {
             session: c,
-            turn: first,
+            turn: Some(first),
         },
     );
     assert_eq!(edges(&mut app, handle, 1), [Edge::Cleared(turn(c))]);

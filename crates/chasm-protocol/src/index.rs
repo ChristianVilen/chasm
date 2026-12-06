@@ -60,6 +60,10 @@ pub struct SessionSummary {
     /// Activity the user hasn't seen.
     #[serde(default)]
     pub unseen: bool,
+    /// Its latest turn completed and no other has started: the user can
+    /// mark it unread ([`Action::MarkUnread`](crate::Action::MarkUnread)).
+    #[serde(default)]
+    pub completed: bool,
     /// What the user set aside the session as, if anything. A snoozed or
     /// settled session shows no attention: [`Self::attention`] and
     /// [`Self::effective_attention`] are `None` and it raises no edges.

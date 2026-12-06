@@ -1,5 +1,5 @@
-//! Snoozing, waking, settling and restoring sessions, and undoing a snooze
-//! or settle, without GPUI.
+//! Snoozing, waking, settling and restoring sessions, marking them read
+//! or unread, and undoing a snooze or settle, without GPUI.
 //!
 //! A session has at most one of these on its way. A snooze or settle waits
 //! until chasmd has the session's draft as the composer shows it, so what
@@ -26,6 +26,10 @@ pub enum FocusOp {
     Wake,
     Settle,
     Restore,
+    /// Marks its latest, completed turn unseen.
+    MarkUnread,
+    /// Marks it seen up to its latest turn.
+    MarkRead,
     Undo(Undo),
 }
 
@@ -43,6 +47,11 @@ impl FocusOp {
             Self::Wake => Action::Wake { session },
             Self::Settle => Action::Settle { session },
             Self::Restore => Action::Restore { session },
+            Self::MarkUnread => Action::MarkUnread { session },
+            Self::MarkRead => Action::MarkSeen {
+                session,
+                turn: None,
+            },
             Self::Undo(Undo::Snooze(snooze)) => Action::UndoSnooze { session, snooze },
             Self::Undo(Undo::Settle(settle)) => Action::UndoSettle { session, settle },
         }
@@ -59,6 +68,8 @@ impl FocusOp {
             Self::Wake => "wake",
             Self::Settle => "settle",
             Self::Restore => "restore",
+            Self::MarkUnread => "mark unread",
+            Self::MarkRead => "mark read",
             Self::Undo(_) => "undo",
         }
     }
@@ -250,6 +261,7 @@ impl FocusActions {
             (FocusOp::Wake | FocusOp::Restore, ActResult::Done { .. }) => {
                 self.undo.take_if(|o| o.session == session);
             }
+            (FocusOp::MarkUnread | FocusOp::MarkRead, ActResult::Done { .. }) => {}
             (FocusOp::Undo(undo), ActResult::Rejected { reason }) => {
                 let gone = matches!(
                     reason,
@@ -280,6 +292,9 @@ impl FocusActions {
                     }
                     (FocusOp::Snooze(_), Rejection::Expired {}) => {
                         "that time has passed".to_owned()
+                    }
+                    (FocusOp::MarkUnread, Rejection::AlreadyResolved {}) => {
+                        "its last turn didn't finish".to_owned()
                     }
                     _ => describe(reason),
                 };

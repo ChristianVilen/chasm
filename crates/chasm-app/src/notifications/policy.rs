@@ -191,6 +191,7 @@ mod tests {
                 cause_ms: 1,
             }),
             unseen: false,
+            completed: false,
             disposition: None,
             stop: None,
             draft_preview: None,

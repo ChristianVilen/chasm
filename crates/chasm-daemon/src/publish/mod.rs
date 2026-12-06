@@ -82,6 +82,8 @@ pub struct SessionFacts {
     pub last_activity_ms: i64,
     /// A turn ended after the latest one the user has seen.
     pub unseen: bool,
+    /// Its latest turn completed and no other has started ([`completed`]).
+    pub completed: bool,
     pub draft_preview: Option<String>,
     pub queued: u32,
     /// The session's name as its agent keeps it ([`LiveState::title`]).
@@ -133,6 +135,7 @@ impl SessionFacts {
             open_request: request.map(|r| request_line(&r.req)),
             last_activity_ms: at_ms,
             unseen: false,
+            completed: completed(live),
             draft_preview: None,
             queued: 0,
             title: live.title.clone(),
@@ -205,6 +208,7 @@ impl SessionFacts {
             && self.causes == other.causes
             && self.open_request == other.open_request
             && self.unseen == other.unseen
+            && self.completed == other.completed
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
             && self.title == other.title
@@ -306,6 +310,16 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
 }
 
 /// The legacy attention of `causes`: the first that isn't a rate limit.
+/// Whether the latest turn of `live` completed and no other has started:
+/// one the user can mark unread.
+pub fn completed(live: &LiveState) -> bool {
+    matches!(live.turn, TurnState::Idle {})
+        && live
+            .last_turn_end
+            .as_ref()
+            .is_some_and(|end| matches!(end.outcome, chasm_model::TurnOutcome::Completed {}))
+}
+
 fn legacy_of(causes: &[Cause]) -> Option<Attention> {
     causes
         .iter()

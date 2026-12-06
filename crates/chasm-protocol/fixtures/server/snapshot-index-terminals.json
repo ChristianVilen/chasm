@@ -15,6 +15,7 @@
                 "Idle": {}
               },
               "unseen": false,
+              "completed": false,
               "queued": 0,
               "created_ms": 1764840000000,
               "last_activity_ms": 1764850100000
