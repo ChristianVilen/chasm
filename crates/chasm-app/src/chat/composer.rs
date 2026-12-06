@@ -295,6 +295,7 @@ impl ChatView {
                 self.live_ref(cx).map(|l| &l.state),
                 harness,
                 false,
+                self.model_pill(can_act, false, cx),
                 self.approvals_pill(self.run_alive(cx), can_act, cx),
                 hint,
                 foot_action,
@@ -399,6 +400,7 @@ impl ChatView {
                     live.map(|l| &l.state),
                     self.harness(),
                     true,
+                    self.model_pill(false, true, cx),
                     self.approvals_pill(self.run_alive(cx), false, cx),
                     status,
                     action.into_any_element(),
@@ -567,6 +569,133 @@ impl ChatView {
         )
     }
 
+    /// The session's model, with a menu to choose the one its next turns
+    /// use if `enabled` and the harness has a choice; the choice the agent
+    /// hasn't taken yet follows it. Nothing for a harness that reports no
+    /// model and has no choice.
+    fn model_pill(&self, enabled: bool, inert: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let harness = self.harness();
+        let choosable = harness.caps().model_picker && self.facts.is_some();
+        let state = self.live_ref(cx).map(|l| &l.state);
+        let reported = state.and_then(|s| s.model.clone());
+        let ran = state
+            .and_then(|s| s.model_call.as_ref())
+            .and_then(|c| c.model.clone());
+        let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
+        let view = meta::ModelView::of(harness, reported.as_deref(), chosen.as_deref());
+        if view.now.is_none() && !choosable {
+            return None;
+        }
+        let enabled = enabled && choosable;
+        let pill = meta::model_pill(harness, view.now, ran.as_deref(), choosable, inert).when(
+            enabled,
+            |p| {
+                p.cursor_pointer()
+                    .hover(|s| s.bg(style::hover()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.model_menu = !this.model_menu;
+                        cx.notify();
+                    }))
+            },
+        );
+        let menu = (enabled && self.model_menu).then(|| {
+            let heading = MenuItem {
+                label: harness.display_name().into(),
+                checked: false,
+                enabled: false,
+                action: None,
+                detail: None,
+                heading: true,
+                icon: (harness == Harness::Claude)
+                    .then(|| (crate::icons::Icon::Claude.path().into(), 13.)),
+                icon_color: Some(style::claude().into()),
+                subtitle: None,
+            };
+            let items: Vec<_> = std::iter::once(heading)
+                .chain(harness.models().iter().map(|m| MenuItem {
+                    label: m.name.into(),
+                    checked: view.checked == Some(m.id),
+                    enabled: true,
+                    action: Some(m.id),
+                    detail: None,
+                    heading: false,
+                    icon: None,
+                    icon_color: None,
+                    subtitle: Some(m.description.into()),
+                }))
+                .collect();
+            let this = cx.entity().downgrade();
+            let dismiss = this.clone();
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div().id("model-menu").mb(px(4.)).child(
+                            menu_panel(
+                                &chasm_ui::theme::Palette::dark(),
+                                &items,
+                                move |model: &'static str, _, cx| {
+                                    this.update(cx, |this, cx| this.set_model(model, cx)).ok();
+                                },
+                                move |_, cx| {
+                                    dismiss
+                                        .update(cx, |this, cx| {
+                                            this.model_menu = false;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                },
+                            )
+                            .described(96.),
+                        ),
+                    ),
+            )
+            .with_priority(1)
+        });
+        let next = view.next.map(|next| {
+            div()
+                .flex_none()
+                .text_size(style::size::S11_5)
+                .text_color(style::faint())
+                .child(format!("→ {next} from the next turn"))
+        });
+        Some(
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(style::space::S6)
+                .child(
+                    div()
+                        .relative()
+                        .min_w_0()
+                        .child(pill)
+                        .children(menu.map(|m| div().absolute().top_0().left_0().child(m))),
+                )
+                .children(next)
+                .into_any_element(),
+        )
+    }
+
+    /// The session's model as the pill names it, for the pane's header.
+    pub fn model_name(&self, cx: &App) -> Option<String> {
+        let reported = self.live_ref(cx).and_then(|l| l.state.model.clone());
+        let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
+        meta::ModelView::of(self.harness(), reported.as_deref(), chosen.as_deref()).now
+    }
+
+    /// Asks chasmd to make the agent use `model` from its next turn on.
+    fn set_model(&mut self, model: &str, cx: &mut Context<Self>) {
+        self.model_menu = false;
+        let action = Action::SetModel {
+            session: self.session,
+            model: model.to_owned(),
+        };
+        self.hub.update(cx, |hub, _| hub.act(action));
+        cx.notify();
+    }
+
     /// Asks chasmd to make the agent ask for approvals, or not; while the
     /// agent runs, the pill keeps the mode in force until it stops.
     fn set_approvals(&mut self, mode: ApprovalMode, cx: &mut Context<Self>) {
@@ -681,10 +810,12 @@ fn composer_box(body: AnyElement, foot: Div) -> Div {
 
 /// The composer's foot (`.cfoot`): the session's model and approvals, its
 /// context, a hint, then its button. An `inert` foot opens no tooltips.
+#[allow(clippy::too_many_arguments)]
 fn foot(
     state: Option<&LiveState>,
     harness: Harness,
     inert: bool,
+    model: Option<AnyElement>,
     approvals: Option<AnyElement>,
     hint: Option<AnyElement>,
     action: AnyElement,
@@ -707,7 +838,7 @@ fn foot(
                 .flex()
                 .items_center()
                 .gap(style::space::S4)
-                .children(state.and_then(|s| meta::model_pill(s, harness, inert)))
+                .children(model)
                 .children(approvals),
         )
         .children(state.and_then(|s| meta::context_ring(s, harness, inert)))

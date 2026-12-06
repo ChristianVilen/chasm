@@ -74,6 +74,8 @@ pub struct ChatView {
     forms: HashMap<RequestId, dock::Form>,
     /// The approvals menu is open.
     approvals_menu: bool,
+    /// The model menu is open.
+    model_menu: bool,
     /// A change of approvals made while the agent runs: the mode in force,
     /// then the one it takes from its next start.
     approvals_next: Option<(chasm_model::ApprovalMode, chasm_model::ApprovalMode)>,
@@ -204,6 +206,7 @@ impl ChatView {
             picks: HashMap::new(),
             forms: HashMap::new(),
             approvals_menu: false,
+            model_menu: false,
             approvals_next: None,
             pick_timer: None,
             tasks: tasks::TaskDock::default(),

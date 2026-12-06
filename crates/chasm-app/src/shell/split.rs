@@ -777,12 +777,14 @@ impl Shell {
                     .child(tag)
                     .into_any_element(),
             })
-            // A harness other than Claude is named after the status.
+            // A harness other than Claude is named after the status, with
+            // its model.
             .children(
                 agent
                     .map(|a| a.harness)
                     .filter(|h| *h != chasm_model::Harness::Claude)
                     .map(|h| {
+                        let model = chat.as_ref().and_then(|c| c.read(cx).model_name(cx));
                         div()
                             .flex_none()
                             .flex()
@@ -798,6 +800,12 @@ impl Shell {
                                 1.,
                             ))
                             .child(h.display_name())
+                            .children(model.map(|m| {
+                                div()
+                                    .ml(style::space::S2)
+                                    .text_color(style::faint())
+                                    .child(m)
+                            }))
                     }),
             )
             .child(div().flex_1())

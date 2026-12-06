@@ -314,6 +314,18 @@ impl State {
                 tokens,
                 window,
             } => self.context(model, tokens, window),
+            CanonicalEvent::ModelSwitched { model } => {
+                // A switch before the session's first turn, or to the
+                // model it had, changes nothing it said.
+                let changed = self.live.model.as_ref().is_some_and(|was| *was != model);
+                if changed && self.live.last_turn.is_some() {
+                    let notice = Notice::ModelChanged {
+                        model: model.clone(),
+                    };
+                    self.notice(ev, notice, self.current_turn(), &mut out);
+                }
+                self.context(Some(model), None, None);
+            }
             CanonicalEvent::ContextSplit {
                 tokens,
                 system,

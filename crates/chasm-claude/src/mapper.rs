@@ -699,12 +699,18 @@ impl Mapper {
     fn control_response(&mut self, response: &Value, out: &mut Vec<CanonicalEvent>) {
         let id = response["request_id"].as_str().unwrap_or_default();
         let Some(&asked) = self.requests.get(id) else {
-            // chasm's own requests are named `chasm-…`.
-            if id.starts_with("chasm-")
-                && response["subtype"] == "success"
-                && let Some(split) = context_split(&response["response"])
-            {
-                out.push(split);
+            // chasm's own requests are named `chasm-…`: a context probe, or
+            // a `set_model`, answered with the model it resolved to.
+            if id.starts_with("chasm-") && response["subtype"] == "success" {
+                let answer = &response["response"];
+                if let Some(split) = context_split(answer) {
+                    out.push(split);
+                } else if let Some(model) = answer["model"].as_str().filter(|m| !m.is_empty()) {
+                    out.push(CanonicalEvent::ModelSwitched {
+                        model: model.to_owned(),
+                    });
+                    self.set_model(model, out);
+                }
             }
             return;
         };

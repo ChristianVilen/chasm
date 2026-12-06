@@ -306,6 +306,32 @@ fn context_usage_answers_split_the_context() {
 }
 
 #[test]
+fn a_model_switch_reports_the_model_claude_resolved() {
+    // Claude 2.1.325's answers to `set_model`.
+    let events = decode(&[
+        init("claude-opus-5-5"),
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "chasm-00ab", "response": {"model": "claude-haiku-5-5"}}}),
+        json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": "chasm-00cd", "error": "Model 'nope' not found",
+            "error_code": "not_found", "model": "claude-haiku-5-5"}}),
+    ]);
+    assert_eq!(
+        &events[2..],
+        [
+            CanonicalEvent::ModelSwitched {
+                model: "claude-haiku-5-5".into()
+            },
+            CanonicalEvent::Context {
+                model: Some("claude-haiku-5-5".into()),
+                tokens: None,
+                window: None,
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_run_that_fails_before_a_turn_reports_it_in_one() {
     let events = decode(&[
         json!({"type": "result", "subtype": "error_during_execution",

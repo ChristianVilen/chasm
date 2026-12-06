@@ -88,6 +88,11 @@ impl IntentId {
         format!("context:{session_id}:{run_id}:{turn}")
     }
 
+    /// Switching run `run_id` of `session_id` to the model `action` chose.
+    pub fn model(session_id: &str, run_id: &str, action: &str) -> String {
+        format!("model:{session_id}:{run_id}:{action}")
+    }
+
     /// Writing a line given by `chasm ctl send-raw` to run `run_id` of
     /// `session_id`. The caller picks `nonce` once per request, so a retried
     /// request is the same intent.

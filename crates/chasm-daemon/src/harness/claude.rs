@@ -97,6 +97,15 @@ impl HarnessDriver for Claude {
         ))
     }
 
+    /// Claude answers with the model the alias resolved to, which its
+    /// next turn uses.
+    fn set_model(&self, intent: &str, model: &str) -> Option<Vec<u8>> {
+        Some(control_request(
+            intent,
+            json!({"subtype": "set_model", "model": model}),
+        ))
+    }
+
     fn reply(&self, provider: &str, _req: &Request, reply: Reply<'_>) -> Option<Vec<u8>> {
         Some(match reply {
             Reply::Refuse => line(json!({

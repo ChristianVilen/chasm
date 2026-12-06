@@ -1345,6 +1345,10 @@ fn notice_row(notice: &Notice) -> AnyElement {
             (text, style::faint())
         }
         Notice::Interrupted {} => ("Interrupted".to_owned(), style::wait()),
+        Notice::ModelChanged { model } => (
+            format!("Model changed to {}", chasm_model::model_short_name(model)),
+            style::faint(),
+        ),
         Notice::RunEnded { outcome } => (run_ended(outcome), style::faint()),
         Notice::Error { message } => (format!("Error · {message}"), style::fail()),
         Notice::SignedOut {} => ("Signed out".to_owned(), style::fail()),

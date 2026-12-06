@@ -110,6 +110,13 @@ pub(crate) trait HarnessDriver: Sync {
     /// the harness can't tell.
     fn probe_context(&self, intent: &str) -> Option<Vec<u8>>;
 
+    /// The write switching the agent to `model`, one of the harness's
+    /// [`models`](Harness::models), for its next turn; `None` if chasm
+    /// can't switch its model.
+    fn set_model(&self, _intent: &str, _model: &str) -> Option<Vec<u8>> {
+        None
+    }
+
     /// The write answering the agent's request `req`, `provider` by its
     /// own ID, with `reply`; `None` if `reply` isn't one the request
     /// takes, such as another harness's always-allow offer.

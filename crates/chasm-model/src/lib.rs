@@ -65,6 +65,7 @@ mod harness;
 mod id;
 mod item;
 mod live;
+mod model_name;
 pub mod reducer;
 mod spool;
 
@@ -75,6 +76,7 @@ pub use harness::*;
 pub use id::*;
 pub use item::*;
 pub use live::*;
+pub use model_name::*;
 pub use spool::*;
 
 /// A point in a session's history, such as where a resume or fork starts.

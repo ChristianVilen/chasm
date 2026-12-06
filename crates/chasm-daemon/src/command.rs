@@ -197,7 +197,8 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::UndoSettle { session, .. }
         | Action::Restore { session }
         | Action::SetHarness { session, .. }
-        | Action::SetApprovals { session, .. } => Some(*session),
+        | Action::SetApprovals { session, .. }
+        | Action::SetModel { session, .. } => Some(*session),
         Action::NewSession { .. }
         | Action::CreateWorktree { .. }
         | Action::SetUiState { .. }
@@ -221,6 +222,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::NewSession { .. }
             | Action::SetHarness { .. }
             | Action::SetApprovals { .. }
+            | Action::SetModel { .. }
             | Action::CreateWorktree { .. }
             | Action::SetUiState { .. }
             | Action::CreateShell { .. }
@@ -284,7 +286,8 @@ pub(crate) fn receipt(
 struct Effects {
     /// A run whose outbox got a row.
     kick: Option<(String, String)>,
-    /// A prompt was queued: the scheduler looks at the session.
+    /// A prompt was queued, or a model chosen: the scheduler looks at the
+    /// session.
     queued: bool,
     /// Terminal runs to start or end.
     terminals: Vec<terminal::Effect>,
@@ -1151,6 +1154,12 @@ fn decide(
             if let Err(unavailable) = crate::harness::startable(*harness) {
                 return Ok(rejected(unavailable.into()));
             }
+            // Another harness's model choice means nothing to it.
+            tx.execute(
+                "UPDATE sessions SET model = NULL, model_action = NULL \
+                 WHERE session_id = ?2 AND harness != ?1",
+                params![harness.as_str(), id],
+            )?;
             tx.execute(
                 "UPDATE sessions SET harness = ?1 WHERE session_id = ?2",
                 params![harness.as_str(), id],
@@ -1176,6 +1185,26 @@ fn decide(
                 "UPDATE sessions SET ask_approvals = ?1 WHERE session_id = ?2",
                 params![*mode == chasm_model::ApprovalMode::Ask, id],
             )?;
+            done()
+        }
+        // The scheduler gives the choice to the session's run between
+        // turns ([`crate::scheduler`]).
+        Action::SetModel { session, model } => {
+            let id = session.to_string();
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            let harness = crate::harness::session_harness(tx, &id)?;
+            if !harness.caps().model_picker || !harness.models().iter().any(|m| m.id == model) {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            // The choice already made stands: its run was given it, or will be.
+            let changed = tx.execute(
+                "UPDATE sessions SET model = ?1, model_action = ?2 \
+                 WHERE session_id = ?3 AND model IS NOT ?1",
+                params![model, action_id.to_string(), id],
+            )?;
+            fx.queued = changed > 0;
             done()
         }
     })
@@ -1549,7 +1578,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         shared.publish(GlobalMsg::Session(*session));
     }
     if let (
-        Action::SetHarness { session, .. } | Action::SetApprovals { session, .. },
+        Action::SetHarness { session, .. }
+        | Action::SetApprovals { session, .. }
+        | Action::SetModel { session, .. },
         ActResult::Done { .. },
     ) = (action, &result)
     {

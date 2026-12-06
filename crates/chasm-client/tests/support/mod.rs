@@ -503,6 +503,7 @@ impl Publisher {
         let row = Row::Session(SessionSummary {
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
+            model: None,
             id,
             cwd: format!("/tmp/s{n}"),
             project: None,

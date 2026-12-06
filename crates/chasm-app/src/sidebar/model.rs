@@ -530,6 +530,7 @@ mod tests {
         Row::Session(SessionSummary {
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
+            model: None,
             id: id(n),
             cwd: cwd.into(),
             project: project.map(|p| ProjectId(p.into())),

@@ -89,6 +89,7 @@ fn agent() -> Row {
     Row::Session(SessionSummary {
         harness: chasm_protocol::Harness::Claude,
         approvals: Default::default(),
+        model: None,
         id: session(),
         cwd: "/w/feature".into(),
         project: Some(ProjectId("p".into())),

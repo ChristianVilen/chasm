@@ -11,6 +11,8 @@ use chasm_protocol::{Availability, HarnessRow, Key, ProjectId, Row, SessionStatu
 pub(super) struct Facts {
     pub harness: Harness,
     pub approvals: ApprovalMode,
+    /// The model chosen for its next turns, if any.
+    pub model: Option<String>,
     /// Its first run hasn't started, so its harness can still change.
     pub blank: bool,
     /// Whether chasmd can start each harness's agents.
@@ -59,6 +61,7 @@ impl Facts {
         Some(Self {
             harness: s.harness,
             approvals: s.approvals,
+            model: s.model.clone(),
             blank: s.status == SessionStatus::New {},
             harnesses: daemon,
             last_harness: project.and_then(|p| p.last_harness),

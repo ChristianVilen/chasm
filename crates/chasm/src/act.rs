@@ -214,6 +214,9 @@ enum Command {
         #[arg(value_parser = ["ask", "skip"])]
         mode: String,
     },
+    /// The model the session's agent uses from its next turn on, such as
+    /// opus
+    SetModel { session: SessionId, model: String },
 }
 
 #[derive(Args)]
@@ -421,6 +424,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             session,
             mode: chasm_model::ApprovalMode::parse(&mode).expect("checked by clap"),
         },
+        Command::SetModel { session, model } => Action::SetModel { session, model },
         Command::NewWorktree {
             project,
             name,

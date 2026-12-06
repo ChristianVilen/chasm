@@ -1,29 +1,67 @@
 //! The session's model and context in the composer's foot: the model pill
 //! (`.mpill`) and the context ring (`.ctxr`), with its popover (`.cpop`)
-//! on hover, from the live snapshot.
+//! on hover.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use chasm_model::{Harness, LiveState};
+use chasm_model::{Harness, LiveState, model_short_name};
 use gpui::{
-    AnyElement, App, Bounds, FontWeight, PathBuilder, Pixels, Rgba, SharedString, Window, canvas,
-    div, point, prelude::*, px,
+    AnyElement, App, Bounds, Div, FontWeight, PathBuilder, Pixels, Rgba, SharedString, Stateful,
+    Window, canvas, div, point, prelude::*, px,
 };
 
+use crate::icons::{Icon, icon};
 use crate::style;
 
 /// The ring's size and stroke (`ringSvg`: r 5.5 in 14, 2 wide).
 const RING: Pixels = px(14.);
 const RING_STROKE: f32 = 2.;
 
-/// The model pill: the harness's mark and the model's name, cut short to
-/// fit, and the model's ID in its tooltip unless `inert`. A harness whose
-/// model Chasm doesn't choose says so instead. The tooltip names the model
-/// the latest call ran on, when the agent's own record says.
-pub(super) fn model_pill(state: &LiveState, harness: Harness, inert: bool) -> Option<AnyElement> {
-    let model = SharedString::from(state.model.clone()?);
+/// What the session's model pill and menu show.
+#[derive(Debug, PartialEq)]
+pub(super) struct ModelView {
+    /// The model's short name: the one the agent last reported, else the
+    /// one chosen for its first turn; `None` while neither is known.
+    pub now: Option<String>,
+    /// The chosen model, when the agent hasn't taken it yet: it applies
+    /// from the next turn.
+    pub next: Option<String>,
+    /// The menu's checked choice: the model the next turn takes.
+    pub checked: Option<&'static str>,
+}
+
+impl ModelView {
+    /// From the model the agent `reported` and the one `chosen` for the
+    /// session's next turns, one of `harness`'s models.
+    pub fn of(harness: Harness, reported: Option<&str>, chosen: Option<&str>) -> Self {
+        let reported_choice = reported.and_then(|m| harness.model_choice(m));
+        let next =
+            chosen.filter(|c| reported.is_some() && reported_choice.is_none_or(|r| r.id != *c));
+        Self {
+            now: reported.or(chosen).map(model_short_name),
+            next: next.map(model_short_name),
+            checked: chosen
+                .and_then(|c| harness.model_choice(c))
+                .or(reported_choice)
+                .map(|c| c.id),
+        }
+    }
+}
+
+/// The model pill (`.mpill`): the harness's mark and the model's name, cut
+/// short to fit, with a chevron when it opens a menu. A harness whose
+/// model Chasm doesn't choose says so in its tooltip unless `inert`. The
+/// tooltip names the model the latest call `ran` on, when the agent's own
+/// record says.
+pub(super) fn model_pill(
+    harness: Harness,
+    name: Option<String>,
+    ran: Option<&str>,
+    menu: bool,
+    inert: bool,
+) -> Stateful<Div> {
     let mut tip = if harness.caps().model_picker {
-        model.to_string()
+        "Model for this session's next turns".to_owned()
     } else {
         format!(
             "{}'s default model. Chasm doesn't choose {} models yet.",
@@ -31,41 +69,41 @@ pub(super) fn model_pill(state: &LiveState, harness: Harness, inert: bool) -> Op
             harness.as_str()
         )
     };
-    if let Some(ran) = state.model_call.as_ref().and_then(|c| c.model.as_deref()) {
+    if let Some(ran) = ran {
         tip.push_str(&format!("\nLast call ran on {ran}."));
     }
     let tip = SharedString::from(tip);
-    Some(
-        div()
-            .id("model")
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(style::space::S5)
-            .h(style::height::H22)
-            .ml(px(-6.))
-            .px(style::space::S6)
-            .rounded(style::radius::R5)
-            .text_size(style::size::S12)
-            .text_color(style::muted())
-            .child(crate::harness::mark(
-                harness,
-                style::icon::I14,
-                style::muted(),
-                1.,
-            ))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(model_name(&model)),
-            )
-            .when(!inert, |pill| {
-                pill.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
-            })
-            .into_any_element(),
-    )
+    div()
+        .id("model")
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(style::space::S5)
+        .h(style::height::H22)
+        .ml(px(-6.))
+        .px(style::space::S6)
+        .rounded(style::radius::R5)
+        .text_size(style::size::S12)
+        .text_color(style::muted())
+        .child(crate::harness::mark(
+            harness,
+            style::icon::I14,
+            style::muted(),
+            1.,
+        ))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(name.unwrap_or_else(|| "Model".to_owned())),
+        )
+        .when(menu, |pill| {
+            pill.child(icon(Icon::ChevronDown, 10.).text_color(style::faint()))
+        })
+        .when(!inert, |pill| {
+            pill.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        })
 }
 
 /// How full the context is, as a ring and a percentage, once both its size
@@ -272,55 +310,54 @@ fn ktok(n: u64) -> String {
     }
 }
 
-/// A Claude model ID as people say it: `claude-opus-5-5` is `Opus 5.5`,
-/// with a dated snapshot's date left out and a `[1m]` window kept as
-/// `1M`. Any other ID shows as it is.
-fn model_name(id: &str) -> String {
-    let (base, window) = match id.split_once('[') {
-        Some((base, tag)) => (base, Some(tag.trim_end_matches(']').to_uppercase())),
-        None => (id, None),
-    };
-    let named = base.strip_prefix("claude-").and_then(|rest| {
-        let mut parts: Vec<&str> = rest.split('-').collect();
-        if parts
-            .last()
-            .is_some_and(|p| p.len() == 8 && p.bytes().all(|b| b.is_ascii_digit()))
-        {
-            parts.pop();
-        }
-        let (family, version) = parts.split_first()?;
-        let numeric = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
-        if version.is_empty()
-            || !version.iter().all(numeric)
-            || !family.bytes().all(|b| b.is_ascii_alphabetic())
-        {
-            return None;
-        }
-        let mut chars = family.chars();
-        let first = chars.next()?.to_uppercase();
-        Some(format!("{first}{} {}", chars.as_str(), version.join(".")))
-    });
-    let name = named.unwrap_or_else(|| base.to_owned());
-    match window {
-        Some(window) => format!("{name} {window}"),
-        None => name,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn model_ids_read_as_names() {
-        assert_eq!(model_name("claude-opus-5-5"), "Opus 5.5");
-        assert_eq!(model_name("claude-haiku-4-5-20251001"), "Haiku 4.5");
-        assert_eq!(model_name("claude-sonnet-4-5[1m]"), "Sonnet 4.5 1M");
+    fn the_pill_shows_the_model_now_and_the_next_turns() {
+        let view = |reported, chosen| ModelView::of(Harness::Claude, reported, chosen);
+        let names = |v: ModelView| (v.now, v.next, v.checked);
+        let s = |s: &str| Some(s.to_owned());
+        // Nothing known yet; then a choice before the first turn.
+        assert_eq!(names(view(None, None)), (None, None, None));
         assert_eq!(
-            model_name("claude-3-5-sonnet-20241022"),
-            "claude-3-5-sonnet-20241022"
+            names(view(None, Some("haiku"))),
+            (s("Haiku 5.5"), None, Some("haiku"))
         );
-        assert_eq!(model_name("gpt-5.2"), "gpt-5.2");
+        // The agent's own default, and a choice it has taken.
+        assert_eq!(
+            names(view(Some("claude-opus-5-5"), None)),
+            (s("Opus 5.5"), None, Some("opus"))
+        );
+        assert_eq!(
+            names(view(Some("claude-sonnet-5-5"), Some("sonnet"))),
+            (s("Sonnet 5.5"), None, Some("sonnet"))
+        );
+        // A choice it hasn't taken yet applies from the next turn.
+        assert_eq!(
+            names(view(Some("claude-opus-5-5"), Some("haiku"))),
+            (s("Opus 5.5"), s("Haiku 5.5"), Some("haiku"))
+        );
+        // An alias names a family, whichever version it resolved to.
+        assert_eq!(
+            names(view(Some("claude-opus-5-5[1m]"), Some("opus"))),
+            (s("Opus 5.5 1M"), None, Some("opus"))
+        );
+        // A model that isn't a choice checks nothing.
+        assert_eq!(
+            names(view(Some("claude-3-5-sonnet-20241022"), None)),
+            (s("claude-3-5-sonnet-20241022"), None, None)
+        );
+        // agy's own name.
+        assert_eq!(
+            names(ModelView::of(
+                Harness::Agy,
+                Some("Gemini 4 Neon (High)"),
+                None
+            )),
+            (s("Gemini 4 Neon (High)"), None, None)
+        );
     }
 
     #[test]

@@ -248,6 +248,8 @@ pub struct Setup {
 struct SessionEntry {
     harness: Harness,
     approvals: ApprovalMode,
+    /// The model chosen for its next turns (`sessions.model`).
+    model: Option<String>,
     cwd: String,
     /// `cwd` with symlinks resolved, as git reports worktree paths.
     real_cwd: PathBuf,
@@ -283,6 +285,7 @@ impl SessionEntry {
         Self {
             harness,
             approvals: ApprovalMode::default(),
+            model: None,
             cwd,
             real_cwd,
             created_ms,
@@ -552,7 +555,8 @@ impl Actor {
     fn load_sessions(&mut self) -> rusqlite::Result<()> {
         let cache = cache::open_reader(&self.setup.cache_path)?;
         let mut stmt = self.setup.db.prepare(
-            "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals FROM sessions \
+            "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals, model \
+             FROM sessions \
              ORDER BY session_id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -563,12 +567,13 @@ impl Actor {
                 r.get::<_, i64>(3)?,
                 crate::harness::column(r, 4)?,
                 approvals(r, 5)?,
+                r.get::<_, Option<String>>(6)?,
             ))
         })?;
         // agy's titles, read once for every agy session.
         let mut agy_titles: Option<HashMap<String, String>> = None;
         for row in rows {
-            let (id, cwd, run, created_ms, harness, approvals) = row?;
+            let (id, cwd, run, created_ms, harness, approvals, model) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
             };
@@ -612,6 +617,7 @@ impl Actor {
             let disposition = disposition::read(&self.setup.db, &id)?;
             let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
             entry.approvals = approvals;
+            entry.model = model;
             entry.fresh = whole;
             entry.stop = crate::stop::pending(&self.setup.db, &id)?;
             self.sessions.insert(session, entry);
@@ -676,14 +682,22 @@ impl Actor {
                         .setup
                         .db
                         .query_row(
-                            "SELECT harness, ask_approvals FROM sessions WHERE session_id = ?1",
+                            "SELECT harness, ask_approvals, model FROM sessions \
+                             WHERE session_id = ?1",
                             [session.to_string()],
-                            |r| Ok((crate::harness::column(r, 0)?, approvals(r, 1)?)),
+                            |r| {
+                                Ok((
+                                    crate::harness::column(r, 0)?,
+                                    approvals(r, 1)?,
+                                    r.get::<_, Option<String>>(2)?,
+                                ))
+                            },
                         )
                         .optional();
+                    let current = (entry.harness, entry.approvals, entry.model.clone());
                     match row {
-                        Ok(Some(choice)) if choice != (entry.harness, entry.approvals) => {
-                            (entry.harness, entry.approvals) = choice;
+                        Ok(Some(choice)) if choice != current => {
+                            (entry.harness, entry.approvals, entry.model) = choice;
                             self.publish_session(session);
                         }
                         Ok(_) => {}
@@ -1054,7 +1068,8 @@ impl Actor {
             .setup
             .db
             .query_row(
-                "SELECT cwd, created_at, harness, ask_approvals FROM sessions WHERE session_id = ?1",
+                "SELECT cwd, created_at, harness, ask_approvals, model FROM sessions \
+                 WHERE session_id = ?1",
                 [session.to_string()],
                 |r| {
                     Ok((
@@ -1062,11 +1077,12 @@ impl Actor {
                         r.get::<_, i64>(1)?,
                         crate::harness::column(r, 2)?,
                         approvals(r, 3)?,
+                        r.get::<_, Option<String>>(4)?,
                     ))
                 },
             )
             .optional();
-        let Ok(Some((cwd, created_ms, harness, approvals))) = row else {
+        let Ok(Some((cwd, created_ms, harness, approvals, model))) = row else {
             return false;
         };
         let disposition = match disposition::read(&self.setup.db, &session.to_string()) {
@@ -1079,6 +1095,7 @@ impl Actor {
         self.catalog(&cwd);
         let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
         entry.approvals = approvals;
+        entry.model = model;
         entry.stop = self.read_stop(session);
         self.sessions.insert(session, entry);
         true
@@ -1245,6 +1262,7 @@ impl Actor {
             id,
             harness: entry.harness,
             approvals: entry.approvals,
+            model: entry.model.clone(),
             cwd: entry.cwd.clone(),
             project,
             title: entry.facts.title.clone(),

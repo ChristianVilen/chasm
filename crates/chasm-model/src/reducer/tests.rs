@@ -1197,3 +1197,35 @@ fn rate_limit_rejections_form_episodes_of_their_run() {
     f.ev_in(1, rate_limit("rejected", None));
     assert_eq!(f.live().rate_limit_rejection, None);
 }
+
+#[test]
+fn a_switch_notes_the_model_once_the_session_has_had_a_turn() {
+    let mut f = Fold::new();
+    let switched = |m: &str| CanonicalEvent::ModelSwitched {
+        model: m.to_owned(),
+    };
+    let model = |m: &str| CanonicalEvent::Context {
+        model: Some(m.to_owned()),
+        tokens: None,
+        window: None,
+    };
+    f.ev(run_started(1));
+    // Before the first turn: nothing to note.
+    f.ev(switched("claude-haiku-5-5"));
+    assert_eq!(f.live().model.as_deref(), Some("claude-haiku-5-5"));
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    // The model it has already, and a model a call reports, aren't switches.
+    f.ev(switched("claude-haiku-5-5"));
+    f.ev(model("claude-opus-5-5"));
+    f.ev(model("claude-haiku-5-5"));
+    assert!(notices(&f.view).is_empty());
+    f.ev(switched("claude-sonnet-5-5"));
+    assert_eq!(
+        notices(&f.view),
+        [Notice::ModelChanged {
+            model: "claude-sonnet-5-5".into()
+        }]
+    );
+    assert_eq!(f.live().model.as_deref(), Some("claude-sonnet-5-5"));
+}

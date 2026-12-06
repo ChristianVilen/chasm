@@ -1250,3 +1250,145 @@ fn a_projects_last_harness_is_its_last_prompted_sessions() {
         project_row(app, index).and_then(|p| p.last_harness) == Some(chasm_model::Harness::Claude)
     });
 }
+
+#[test]
+fn choosing_the_same_harness_keeps_the_model_choice() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    assert_eq!(app.act(set_model(session, "haiku")), done(None));
+    let harness = Action::SetHarness {
+        session,
+        harness: chasm_model::Harness::Claude,
+    };
+    assert_eq!(app.act(harness), done(None));
+    app.wait("the choice published", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.model.as_deref() == Some("haiku"))
+    });
+    // Choosing it again changes nothing.
+    assert_eq!(app.act(set_model(session, "haiku")), done(None));
+    assert_eq!(
+        app.summary(index, session).and_then(|s| s.model),
+        Some("haiku".into())
+    );
+}
+
+fn set_model(session: SessionId, model: &str) -> Action {
+    Action::SetModel {
+        session,
+        model: model.into(),
+    }
+}
+
+fn set_model_line(model: &str) -> String {
+    format!(
+        r#"{{"type":"control_request","request_id":"m","request":{{"subtype":"set_model","model":"{model}"}}}}"#
+    )
+}
+
+fn model_switched(model: &str) -> String {
+    format!(
+        r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"m","response":{{"model":"{model}"}}}}}}"#
+    )
+}
+
+fn init_with(model: &str) -> String {
+    system_init().replace(r#""model":"m""#, &format!(r#""model":"{model}""#))
+}
+
+fn notes(items: &[(u64, Item)]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|(_, item)| match &item.body {
+            ItemBody::UserMessage { text, .. } => Some(text.clone()),
+            ItemBody::Notice {
+                notice: chasm_model::Notice::ModelChanged { model },
+            } => Some(format!("model {model}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A model chosen while a turn runs goes to Claude once that turn ends,
+/// ahead of the next prompt, which runs with it; the transcript notes the
+/// change between the two turns. One chosen before the first prompt goes
+/// first, unnoted.
+#[test]
+fn a_model_choice_applies_from_the_next_turn() {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let mut s = String::new();
+    s += &format!(">>> {}\n", set_model_line("haiku"));
+    s += &format!("{}\n", model_switched("claude-haiku-5-5"));
+    s += &format!(">>> {}\n", user_line(&u(1), "first"));
+    s += &format!(
+        "{}\n{}\n",
+        init_with("claude-haiku-5-5"),
+        replay(&u(1), "first")
+    );
+    s += &format!("{}\n", assistant("msg_1", "working"));
+    s += "### await $FAKE_CLAUDE_DIR/chosen\n";
+    // Nothing reaches the running turn.
+    s += "### no-input 500\n";
+    s += &format!("{}\n", result());
+    s += &format!(">>> {}\n", set_model_line("sonnet"));
+    s += &format!("{}\n", model_switched("claude-sonnet-5-5"));
+    s += &format!(">>> {}\n", user_line(&u(2), "second"));
+    s += &format!(
+        "{}\n{}\n",
+        init_with("claude-sonnet-5-5"),
+        replay(&u(2), "second")
+    );
+    s += &format!("{}\n{}\n", assistant("msg_2", "done"), result());
+    s += "### eof\n";
+    let live = Live::new(&[&s]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+
+    assert_eq!(app.act(set_model(session, "haiku")), done(None));
+    assert_eq!(
+        app.summary(index, session).and_then(|s| s.model),
+        Some("haiku".into())
+    );
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    assert_eq!(app.act(set_model(session, "sonnet")), done(None));
+    assert_eq!(
+        app.act(send(session, "second", SendMode::Queue)),
+        done(None)
+    );
+    // Only listed models are taken, and a replay is answered as before.
+    assert_eq!(
+        app.act(set_model(session, "claude-opus-5-5")),
+        rejected(Rejection::Unsupported {})
+    );
+    let id = chasm_client::new_action_id();
+    assert_eq!(app.act_as(id, set_model(session, "opus")), done(None));
+    assert_eq!(app.act_as(id, set_model(session, "opus")), done(None));
+    assert_eq!(app.act(set_model(session, "sonnet")), done(None));
+    app.wait("the choice published", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.model.as_deref() == Some("sonnet"))
+    });
+    fs::write(live.fake.path().join("chosen"), "").unwrap();
+
+    wait_until("the second turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 2)
+    });
+    assert_eq!(
+        notes(&live.timeline(&session_id)),
+        ["first", "model claude-sonnet-5-5", "second"]
+    );
+    // Each choice went to the run once, the latest only.
+    let switches = accepted(&live, &session_id, "1")
+        .into_iter()
+        .filter(|(_, p)| String::from_utf8_lossy(p).contains("set_model"))
+        .count();
+    assert_eq!(switches, 2);
+}

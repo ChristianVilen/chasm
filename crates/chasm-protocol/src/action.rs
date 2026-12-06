@@ -223,6 +223,11 @@ pub enum Action {
         session: SessionId,
         mode: chasm_model::ApprovalMode,
     },
+    /// Makes the session's agent use `model`, one of its harness's
+    /// [`models`](Harness::models), from its next turn on: a turn that
+    /// runs keeps the model it started with. Rejected as `Unsupported`
+    /// for a harness without a model picker or a model it doesn't list.
+    SetModel { session: SessionId, model: String },
 }
 
 /// When a snooze ends by itself.

@@ -80,6 +80,11 @@ pub enum CanonicalEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<u64>,
     },
+    /// The agent switched to `model` because chasm asked it to: the
+    /// model its next turns use.
+    ModelSwitched {
+        model: String,
+    },
     /// The provider's breakdown of the main context, measured between
     /// turns.
     ContextSplit {

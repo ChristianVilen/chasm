@@ -185,6 +185,11 @@ pub enum Notice {
     },
     /// The user interrupted the turn.
     Interrupted {},
+    /// The session switched to `model`, as the agent reported it, from
+    /// its next turn on.
+    ModelChanged {
+        model: String,
+    },
     /// A run ended; shown on the boundary to the next run.
     RunEnded {
         outcome: crate::event::RunOutcome,

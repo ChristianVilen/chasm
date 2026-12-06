@@ -23,6 +23,11 @@ pub struct SessionSummary {
     /// choice.
     #[serde(default, skip_serializing_if = "is_default")]
     pub approvals: ApprovalMode,
+    /// The model the user chose for its turns from the next one on, one
+    /// of its harness's [`models`](Harness::models); `None` until one is
+    /// chosen, which leaves the agent's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,

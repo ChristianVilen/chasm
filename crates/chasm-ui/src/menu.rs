@@ -95,8 +95,9 @@ const SEPARATOR_HEIGHT: f32 = 1. + 2. * 4.;
 const MAX_HEIGHT: f32 = 308.;
 
 /// The height each row is drawn at, which places a popup's checked row.
-fn row_height<A>(item: &MenuItem<A>) -> f32 {
-    if item.action.is_some() && item.subtitle.is_some() {
+/// A described menu draws a subtitle on its item's line.
+fn row_height<A>(item: &MenuItem<A>, described: bool) -> f32 {
+    if item.action.is_some() && item.subtitle.is_some() && !described {
         TALL_ROW_HEIGHT
     } else if item.action.is_some() {
         ROW_HEIGHT
@@ -126,11 +127,22 @@ pub struct MenuPanel<A: Clone + 'static> {
     on_pick: Pick<A>,
     on_dismiss: Dismiss,
     popup: bool,
+    /// One line per item, its label in a column this wide (`.mrow.mm`).
+    described: Option<f32>,
 }
 
 impl<A: Clone + 'static> MenuPanel<A> {
     pub fn popup(mut self) -> Self {
         self.popup = true;
+        self
+    }
+
+    /// Draws each item on one line (`.mrow.mm`): its label in a column
+    /// `name_width` px wide, its subtitle after it, faint until the row
+    /// is selected or checked, and a check at the end in the accent
+    /// colour. Headings keep their case and show their icon (`.mmh`).
+    pub fn described(mut self, name_width: f32) -> Self {
+        self.described = Some(name_width);
         self
     }
 }
@@ -148,6 +160,7 @@ pub fn menu_panel<A: Clone + 'static>(
         on_pick: Rc::new(on_pick),
         on_dismiss: Rc::new(on_dismiss),
         popup: false,
+        described: None,
     }
 }
 
@@ -159,8 +172,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .iter()
             .map(|item| item.enabled && item.action.is_some())
             .collect();
-        // A column for the check mark only in a menu that has one.
-        let checks = self.popup || self.items.iter().any(|item| item.checked);
+        let described = self.described;
+        // A column for the check mark only in a menu that has one; a
+        // described menu has it at the end.
+        let checks =
+            described.is_none() && (self.popup || self.items.iter().any(|item| item.checked));
         let checked = self
             .items
             .iter()
@@ -169,7 +185,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .items
             .iter()
             .take(checked.unwrap_or(0))
-            .map(row_height)
+            .map(|item| row_height(item, described.is_some()))
             .sum();
         let (height, visible_top, scroll_offset) =
             popup_geometry(checked_top, window.viewport_size().height.into());
@@ -274,6 +290,27 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .on_key_down(|_, _, cx| cx.stop_propagation());
         for (ix, item) in self.items.iter().enumerate() {
             panel = panel.child(match &item.action {
+                None if item.heading && described.is_some() => div()
+                    .id(("menu-heading", ix))
+                    .flex_none()
+                    .h(px(HEADING_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .pt(px(1.))
+                    .text_size(text::S11_5)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c.muted)
+                    .children(item.icon.clone().map(|(path, size)| {
+                        svg()
+                            .flex_none()
+                            .path(path)
+                            .size(px(size))
+                            .text_color(item.icon_color.unwrap_or(c.muted))
+                    }))
+                    .child(div().truncate().child(item.label.clone()))
+                    .into_any_element(),
                 None if item.heading => div()
                     .id(("menu-heading", ix))
                     .flex_none()
@@ -311,61 +348,16 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     let pick = pick.clone();
                     let state = state.clone();
                     let enabled = item.enabled;
-                    div()
+                    let row = div()
                         .id(("menu-item", ix))
                         .flex_none()
                         .flex()
                         .items_center()
-                        .h(px(row_height(item)))
                         .px(px(8.))
-                        .gap(px(9.))
                         .rounded(radius::R5)
                         .text_color(if enabled { c.text } else { c.faint })
                         .when(enabled, |row| row.active(|style| style.opacity(0.8)))
                         .when(selected == Some(ix), |row| row.bg(c.menu_selected))
-                        .when(checks, |row| {
-                            row.child(
-                                div()
-                                    .w(px(12.))
-                                    .flex_none()
-                                    .text_center()
-                                    .child(if item.checked { "✓" } else { "" }),
-                            )
-                        })
-                        .children(item.icon.clone().map(|(path, size)| {
-                            div().w(px(16.)).flex_none().flex().justify_center().child(
-                                svg().path(path).size(px(size)).text_color(if enabled {
-                                    item.icon_color.unwrap_or(c.muted)
-                                } else {
-                                    c.faint
-                                }),
-                            )
-                        }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(div().truncate().child(item.label.clone()))
-                                .children(item.subtitle.clone().map(|subtitle| {
-                                    div()
-                                        .truncate()
-                                        .text_size(text::S11_5)
-                                        .line_height(px(15.))
-                                        .text_color(c.muted)
-                                        .child(subtitle)
-                                })),
-                        )
-                        .children(item.detail.clone().map(|detail| {
-                            div()
-                                .flex_none()
-                                .ml_auto()
-                                .pl(px(14.))
-                                .text_size(text::S11_5)
-                                .text_color(c.faint)
-                                .child(detail)
-                        }))
                         .on_mouse_move(move |_, _, cx| {
                             state.update(cx, |state, cx| {
                                 let selected = enabled.then_some(ix);
@@ -380,8 +372,84 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             if enabled {
                                 pick(action.clone(), window, cx);
                             }
-                        })
-                        .into_any_element()
+                        });
+                    if let Some(name_width) = described {
+                        let lit = item.checked || selected == Some(ix);
+                        row.h(px(ROW_HEIGHT))
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(name_width))
+                                    .truncate()
+                                    .child(item.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text::S11_5)
+                                    .text_color(if lit { c.muted } else { c.faint })
+                                    .children(item.subtitle.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(26.))
+                                    .pl(px(8.))
+                                    .text_color(c.accent)
+                                    .child(if item.checked { "✓" } else { "" }),
+                            )
+                            .into_any_element()
+                    } else {
+                        row.h(px(row_height(item, false)))
+                            .gap(px(9.))
+                            .when(checks, |row| {
+                                row.child(
+                                    div()
+                                        .w(px(12.))
+                                        .flex_none()
+                                        .text_center()
+                                        .child(if item.checked { "✓" } else { "" }),
+                                )
+                            })
+                            .children(item.icon.clone().map(|(path, size)| {
+                                div().w(px(16.)).flex_none().flex().justify_center().child(
+                                    svg().path(path).size(px(size)).text_color(if enabled {
+                                        item.icon_color.unwrap_or(c.muted)
+                                    } else {
+                                        c.faint
+                                    }),
+                                )
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().truncate().child(item.label.clone()))
+                                    .children(item.subtitle.clone().map(|subtitle| {
+                                        div()
+                                            .truncate()
+                                            .text_size(text::S11_5)
+                                            .line_height(px(15.))
+                                            .text_color(c.muted)
+                                            .child(subtitle)
+                                    })),
+                            )
+                            .children(item.detail.clone().map(|detail| {
+                                div()
+                                    .flex_none()
+                                    .ml_auto()
+                                    .pl(px(14.))
+                                    .text_size(text::S11_5)
+                                    .text_color(c.faint)
+                                    .child(detail)
+                            }))
+                            .into_any_element()
+                    }
                 }
             });
         }
@@ -435,14 +503,15 @@ mod tests {
             icon_color: None,
             subtitle: None,
         };
-        assert_eq!(row_height(&item(false, Some(()))), ROW_HEIGHT);
+        assert_eq!(row_height(&item(false, Some(())), false), ROW_HEIGHT);
         let tall = MenuItem {
             subtitle: Some("b".into()),
             ..item(false, Some(()))
         };
-        assert_eq!(row_height(&tall), TALL_ROW_HEIGHT);
-        assert_eq!(row_height(&item(true, None)), HEADING_HEIGHT);
-        assert_eq!(row_height(&item(false, None)), SEPARATOR_HEIGHT);
+        assert_eq!(row_height(&tall, false), TALL_ROW_HEIGHT);
+        assert_eq!(row_height(&tall, true), ROW_HEIGHT);
+        assert_eq!(row_height(&item(true, None), false), HEADING_HEIGHT);
+        assert_eq!(row_height(&item(false, None), false), SEPARATOR_HEIGHT);
         // A heading, an item and a separator before a checked item near
         // the end of a short window: it shows whole, where it is drawn.
         let top = HEADING_HEIGHT + ROW_HEIGHT + SEPARATOR_HEIGHT;

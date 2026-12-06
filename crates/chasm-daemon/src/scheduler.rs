@@ -32,6 +32,15 @@
 //! breakdown (`get_context_usage`), once per turn, before the next prompt
 //! goes out; the answer comes back on the run's stdout like any other.
 //!
+//! A model the user chose ([`SetModel`](chasm_protocol::Action::SetModel)) goes to the session's
+//! run once, between turns: when no turn runs and no prompt is on its way
+//! to start one, ahead of the next prompt, so the turn running when it
+//! was chosen keeps its model and the next one starts with the new one.
+//! Each run of the session takes it as it starts, before its first
+//! prompt. The write is an outbox intent of the run and the choosing
+//! action, `model:<session>:<run>:<action>`, so a run is asked once per
+//! choice.
+//!
 //! The scheduler is told to look at a session (`poke`) when a prompt is
 //! queued, a run is attached, a write is settled, a session actor sees its
 //! run, turn or open requests change, and a resume of it finishes. It is
@@ -101,7 +110,11 @@ fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
         "SELECT session_id FROM prompts WHERE status = 'queued' \
          UNION SELECT s.session_id FROM sessions s WHERE s.current_run IS NOT NULL \
          AND s.harness != 'claude' AND NOT EXISTS (SELECT 1 FROM runs r \
-         WHERE r.session_id = s.session_id AND r.run_id = s.current_run)",
+         WHERE r.session_id = s.session_id AND r.run_id = s.current_run) \
+         UNION SELECT s.session_id FROM sessions s WHERE s.model IS NOT NULL \
+         AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox o \
+         WHERE o.intent_id = 'model:' || s.session_id || ':' || s.current_run || ':' \
+         || s.model_action)",
     )?;
     stmt.query_map([], |r| r.get(0))?.collect()
 }
@@ -169,6 +182,7 @@ pub(crate) fn in_flight(
 fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     prepare_run(shared, session)?;
     probe_context(shared, session)?;
+    give_model(shared, session)?;
     loop {
         if !shared.state().session_blockers(session).is_empty() {
             return Ok(());
@@ -296,6 +310,109 @@ fn probe_context(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     shared.engine().control_changed(session);
     crate::live::kick(shared, &(session.to_owned(), run_id));
     Ok(())
+}
+
+/// Writes the model the user chose for the session to its current run, if
+/// the run wasn't given that choice yet and is between turns.
+fn give_model(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
+    if !shared.state().session_blockers(session).is_empty() {
+        return Ok(());
+    }
+    let row: Option<(Option<String>, Option<String>, Option<String>)> = shared
+        .db()
+        .query_row(
+            "SELECT current_run, model, model_action FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((Some(run_id), Some(_), Some(action))) = row else {
+        return Ok(());
+    };
+    let mut db = shared.db();
+    if outbox::get(&db, &IntentId::model(session, &run_id, &action))
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let run = crate::source::parse_run(&run_id).ok_or_else(|| format!("bad run {run_id}"))?;
+    let live = shared.engine().live(session)?;
+    // Between turns of this run, or before its first: a run shows in the
+    // evidence from its first line on.
+    let current = match live.run {
+        RunState::Running { run: r } => r == run,
+        RunState::NotStarted {} => true,
+        RunState::Ended { run: r, .. } => r < run,
+    };
+    if !current
+        || !matches!(live.turn, TurnState::Idle {})
+        || live
+            .open_requests
+            .iter()
+            .any(|r| matches!(r.req, Request::Unsupported { .. }))
+        || in_flight(&db, session, &run_id, &live).map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let st = shared.state();
+    if !matches!(
+        writable(&tx, &st, session, run).map_err(|e| e.to_string())?,
+        Writable::Yes(_)
+    ) || !enqueue_model(&tx, session, &run_id)?
+    {
+        return Ok(());
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    drop(st);
+    drop(db);
+    shared.engine().control_changed(session);
+    crate::live::kick(shared, &(session.to_owned(), run_id));
+    Ok(())
+}
+
+/// Writes the session's model choice to `run` in `tx`, unless the run was
+/// given it already or its driver can't switch models. Whether it wrote.
+fn enqueue_model(tx: &Connection, session: &str, run: &str) -> Result<bool, String> {
+    let row: Option<(Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT model, model_action FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some((Some(model), Some(action))) = row else {
+        return Ok(false);
+    };
+    let intent = IntentId::model(session, run, &action);
+    if outbox::get(tx, &intent)
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    let driver = crate::harness::session_driver(tx, session)?;
+    let Some(payload) = driver.set_model(&intent, &model) else {
+        return Ok(false);
+    };
+    match outbox::enqueue_action(
+        tx,
+        &intent,
+        session,
+        run,
+        "control",
+        &payload,
+        None,
+        now_ms(),
+    ) {
+        Ok(_) | Err(EnqueueError::Conflict(_)) => Ok(true),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Moves the session's current run on towards taking prompts: refuses
@@ -585,6 +702,10 @@ fn dispatch(
     let Some(prompt) = next else {
         return Ok(false);
     };
+    // A turn starts on the latest model choice, however recently made.
+    if !steer_only {
+        enqueue_model(&tx, session, run)?;
+    }
     let driver = crate::harness::session_driver(&tx, session)?;
     let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
     let Some(payload) = driver.prompt(&intent, prompt.action, &prompt.text, ready) else {

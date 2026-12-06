@@ -31,7 +31,9 @@
 //! `control_response`, a `work` turn for an `interrupt`. An `interrupt`
 //! control request ends any open turn as interrupted; a
 //! `get_context_usage` one is answered with a breakdown of the context;
-//! other control requests are acknowledged. A prompt during an open turn, a steer, is
+//! a `set_model` one switches the model later turns report, `opus` to
+//! `claude-opus-5-5` (`fable` to `claude-fable-5-2`), and answers with
+//! it; other control requests are acknowledged. A prompt during an open turn, a steer, is
 //! replayed into it.
 
 use std::io::{BufRead, Write};
@@ -60,6 +62,8 @@ struct Agent<'a, W: Write> {
     rejected: bool,
     /// Input tokens of the next model call.
     context: u64,
+    /// The model turns report.
+    model: String,
 }
 
 /// The fake model's context window.
@@ -78,6 +82,7 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         open: None,
         prompt: None,
         rejected: false,
+        model: "claude-haiku-5-5".to_owned(),
         context: 18_000,
     };
     let mut line = String::new();
@@ -142,7 +147,7 @@ impl<W: Write> Agent<'_, W> {
         self.emit(json!({
             "type": "system", "subtype": "init", "cwd": self.cwd, "session_id": self.sid,
             "tools": ["Bash", "Read", "Edit", "Grep", "AskUserQuestion"],
-            "model": "claude-haiku-5-5", "permissionMode": "default",
+            "model": self.model, "permissionMode": "default",
         }));
         self.emit(replay);
         self.prompt = frame.get("uuid").cloned();
@@ -250,6 +255,12 @@ impl<W: Write> Agent<'_, W> {
         let request = &frame["request"];
         let answer = if request["subtype"] == "get_context_usage" {
             self.context_usage()
+        } else if let Some(alias) = request["model"].as_str()
+            && request["subtype"] == "set_model"
+        {
+            let version = if alias == "fable" { "5-2" } else { "5-5" };
+            self.model = format!("claude-{alias}-{version}");
+            json!({"model": self.model})
         } else {
             json!({})
         };
@@ -406,7 +417,7 @@ impl<W: Write> Agent<'_, W> {
         self.emit(event(json!({"type": "content_block_stop", "index": 0})));
         let usage = self.usage();
         self.emit(json!({"type": "assistant", "message": {
-            "model": "claude-haiku-5-5", "id": id, "type": "message",
+            "model": self.model, "id": id, "type": "message",
             "role": "assistant", "content": [{"type": "text", "text": text}], "usage": usage,
         }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("{id}-u")}));
         self.emit(event(json!({"type": "message_stop"})));
@@ -416,7 +427,7 @@ impl<W: Write> Agent<'_, W> {
         let n = self.next();
         let usage = self.usage();
         self.emit(json!({"type": "assistant", "message": {
-            "model": "claude-haiku-5-5", "id": format!("msg_{n}"), "type": "message",
+            "model": self.model, "id": format!("msg_{n}"), "type": "message",
             "role": "assistant", "content": content, "usage": usage,
         }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("msg_{n}-u")}));
     }
@@ -439,7 +450,7 @@ impl<W: Write> Agent<'_, W> {
         self.open = None;
         let mut result = json!({"type": "result", "subtype": "success", "stop_reason": "end_turn",
             "num_turns": 1, "session_id": self.sid,
-            "modelUsage": {"claude-haiku-5-5": {"contextWindow": WINDOW}}});
+            "modelUsage": {self.model.clone(): {"contextWindow": WINDOW}}});
         for (key, value) in fields.as_object().unwrap() {
             result[key] = value.clone();
         }
