@@ -263,7 +263,7 @@ pub struct Shell {
     /// Why the last new agent wasn't created.
     notice: Option<String>,
     /// The config file's problems whose banner was dismissed.
-    config_dismissed: Option<Vec<chasm_config::Diagnostic>>,
+    config_dismissed: config_banner::Dismissed,
     sheet: Option<(gpui::AnyView, Subscription)>,
     /// A sheet a menu asked for, opened at the next render, which has the
     /// window.
@@ -446,7 +446,7 @@ impl Shell {
             creating: None,
             opening: None,
             notice: None,
-            config_dismissed: None,
+            config_dismissed: config_banner::Dismissed::default(),
             sheet: None,
             pending_sheet: None,
             chooser: None,
@@ -752,6 +752,9 @@ impl Shell {
         // those the app couldn't store in it.
         let mut text_size = self.text_size;
         text_size.base = (view.config.as_ref()).map_or(Ui::DEFAULT_TEXT_SIZE, |c| c.text_size);
+        if let Some(config) = &view.config {
+            self.config_dismissed.read(&config.diagnostics);
+        }
         if self.ui_state_seen.as_ref() != Some(&view.ui_state) {
             let first = self.ui_state_seen.is_none();
             self.ui_state_seen = Some(view.ui_state.clone());
