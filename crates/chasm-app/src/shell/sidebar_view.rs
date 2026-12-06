@@ -59,6 +59,8 @@ pub(super) struct SidebarInputs {
     pub fullscreen: bool,
     /// The text size, which changes every row's height.
     pub text_size: TextSize,
+    /// The sidebar's width, in design px.
+    pub width: f32,
 }
 
 /// What the sidebar shows of [`Actions`].
@@ -236,11 +238,8 @@ impl SidebarView {
     }
 
     /// How a cached sidebar is laid out: it isn't measured from its rows.
-    pub fn style() -> StyleRefinement {
-        let mut frame = div()
-            .w(crate::style::r(sidebar::WIDTH))
-            .h(relative(1.))
-            .flex_none();
+    pub fn style(width: f32) -> StyleRefinement {
+        let mut frame = div().w(crate::style::r(width)).h(relative(1.)).flex_none();
         frame.style().clone()
     }
 
@@ -387,6 +386,7 @@ impl Shell {
             covered: self.covered() || self.chooser.is_some(),
             fullscreen: self.fullscreen,
             text_size: self.text_size,
+            width: self.sidebar_width,
         }
     }
 
@@ -412,10 +412,11 @@ impl Shell {
         };
         let layer = spinners.into_any_element();
         let inputs = self.sidebar_inputs(cx);
+        let width = inputs.width;
         let element = if sidebar.update(cx, |sidebar, _| sidebar.changed(inputs)) {
             sidebar.into_any_element()
         } else {
-            sidebar.cached(SidebarView::style()).into_any_element()
+            sidebar.cached(SidebarView::style(width)).into_any_element()
         };
         (element, layer)
     }
@@ -480,7 +481,14 @@ impl Render for SidebarView {
             can_act: inputs.can_act,
         };
         let toast = Shell::undo_toast(&self.shell, inputs.actions.undo.as_ref(), cx);
-        let sidebar = sidebar::render(focus, &top, list.into_any_element(), toast, on_event);
+        let sidebar = sidebar::render(
+            focus,
+            &top,
+            list.into_any_element(),
+            toast,
+            on_event,
+            inputs.width,
+        );
         spin_scope(self.scope, sidebar).into_any_element()
     }
 }
@@ -516,6 +524,7 @@ impl Rows {
             mark: &mark,
             menu_ctx: &menu_ctx,
             peek: &self.hooks,
+            width: inputs.width,
         };
         let focus = self.listing.borrow_dependent();
         sidebar::item(

@@ -31,7 +31,22 @@ use crate::style;
 use crate::titlebar;
 use crate::workspace::Selection;
 
+/// The sidebar's width at the design's text size, in design px.
 pub const WIDTH: f32 = 336.;
+
+/// The most of the window's width a sidebar widened by a larger text size
+/// takes.
+const WINDOW_SHARE: f32 = 0.4;
+
+/// The sidebar's width in design px, at `zoom` times the design's text
+/// size in a window `window_px` wide. A larger text widens it, short of
+/// [`WINDOW_SHARE`] of the window, but never draws it narrower than
+/// [`WIDTH`] px, its width at the design's size; a smaller text narrows
+/// it with the text.
+pub fn width(zoom: f32, window_px: f32) -> f32 {
+    let cap = (WINDOW_SHARE * window_px).max(WIDTH);
+    (WIDTH * zoom).min(cap) / zoom
+}
 
 /// What a click in the sidebar asks for.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +104,8 @@ pub struct Props<'a> {
     /// What besides its row decides what a session's buttons offer.
     pub menu_ctx: &'a dyn Fn(SessionId) -> menu::MenuCtx,
     pub peek: &'a peek::Hooks,
+    /// The sidebar's [`width`].
+    pub width: f32,
 }
 
 /// The window's top left, which the sidebar's first row holds.
@@ -233,10 +250,11 @@ pub fn render(
     list: AnyElement,
     undo: Option<AnyElement>,
     on_event: OnEvent,
+    width: f32,
 ) -> Stateful<Div> {
     div()
         .id("sidebar")
-        .w(style::r(WIDTH))
+        .w(style::r(width))
         .flex_none()
         .h_full()
         .flex()
@@ -724,9 +742,11 @@ fn tic(child: impl IntoElement) -> Div {
         .child(child)
 }
 
-/// The width of the heading's content: the sidebar's, less its border,
-/// the list's sides and the heading's own.
-const HEADING_ROOM: f32 = WIDTH - 1. - 16. - 6. - 8.;
+/// The width of the heading's content in a sidebar `width` wide: less
+/// its border, the list's sides and the heading's own.
+fn heading_room(width: f32) -> f32 {
+    width - 1. - 16. - 6. - 8.
+}
 /// A pip's side, and the gap between pips.
 const PIP: f32 = 20.;
 const PIP_GAP: f32 = 3.;
@@ -859,8 +879,8 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
             .collect();
         // Shaped as one line, as the name shows.
         let one_line = project.group.name.replace(['\n', '\r'], " ");
-        let name =
-            text_width(window, &one_line, style::size::S13, weight, None).min(HEADING_ROOM / 2.);
+        let name = text_width(window, &one_line, style::size::S13, weight, None)
+            .min(heading_room(cx.props.width) / 2.);
         let summary = match &summary {
             Some(HeadingSummary::NeedsYou(n)) => {
                 // The pill's sides, glyph and gap.
@@ -882,7 +902,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
         };
         // The chevron, and the gaps between it, the name, the pips and
         // the summary; a pixel spare for rounding.
-        let room = HEADING_ROOM - 14. - name - summary - 3. * 8. - 1.;
+        let room = heading_room(cx.props.width) - 14. - name - summary - 3. * 8. - 1.;
         let marker = |hidden: usize| {
             2. * MORE_PAD
                 + text_width(
@@ -2259,6 +2279,22 @@ pub fn tilde(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_sidebar_grows_with_the_text_within_its_share_of_the_window() {
+        use super::{WIDTH, width};
+        // Drawn px, as the window has them.
+        let drawn = |zoom: f32, window: f32| width(zoom, window) * zoom;
+        // At the design's size, or smaller, it keeps its width anywhere.
+        assert_eq!(width(1., 600.), WIDTH);
+        assert_eq!(width(0.79, 600.), WIDTH);
+        // Larger, it grows with the text in a wide window...
+        assert!((drawn(1.57, 1600.) - WIDTH * 1.57).abs() < 0.01);
+        // ...up to its share of a narrower one...
+        assert!((drawn(1.57, 1000.) - 400.).abs() < 0.01);
+        // ...and is never drawn narrower than at the design's size.
+        assert!((drawn(1.57, 700.) - WIDTH).abs() < 0.01);
+    }
+
     #[test]
     fn wakes_in_is_brief() {
         let now = 10 * 86_400_000;

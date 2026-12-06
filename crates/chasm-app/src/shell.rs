@@ -323,6 +323,8 @@ pub struct Shell {
     pane_drawn: Option<PaneStamp>,
     /// Whether the window was fullscreen when last drawn.
     fullscreen: bool,
+    /// The sidebar's width as last drawn, in design px.
+    sidebar_width: f32,
     /// Counts the `Index` and `Workspace` views taken in.
     sidebar_rev: u64,
     /// The window's bottom bar, drawn only when what it shows changes.
@@ -487,6 +489,7 @@ impl Shell {
             peekable: Peekable::default(),
             pane_drawn: None,
             fullscreen: false,
+            sidebar_width: sidebar::WIDTH,
             sidebar_rev: 0,
             status_bar: cx.new(|_| StatusBar::new()),
             status_reset: None,
@@ -2919,6 +2922,10 @@ impl Shell {
         let state = self.hub.read(cx).state();
         let connection = state.connected().then(|| state.connection());
         self.fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
+        self.sidebar_width = sidebar::width(
+            window.rem_size() / chasm_ui::tokens::REM,
+            f32::from(window.viewport_size().width),
+        );
         let now = peek::Surroundings {
             selected,
             connection,
