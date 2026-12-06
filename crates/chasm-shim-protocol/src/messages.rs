@@ -728,6 +728,9 @@ impl Cell {
     pub const FLAG_INVERSE: u16 = 1 << 8;
     pub const FLAG_HIDDEN: u16 = 1 << 9;
     pub const FLAG_STRIKEOUT: u16 = 1 << 10;
+    /// Padding at the end of a soft-wrapped row, left where a wide
+    /// grapheme didn't fit and moved to the next row; not part of the text.
+    pub const FLAG_WRAP_PADDING: u16 = 1 << 11;
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {

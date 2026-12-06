@@ -891,7 +891,7 @@ fn render_cell<F: FnMut(&TermHyperlink) -> u32>(cell: &TermCell, links: &mut Lin
         (Flags::HIDDEN, Cell::FLAG_HIDDEN),
         (Flags::STRIKEOUT, Cell::FLAG_STRIKEOUT),
     ];
-    let bits = if flags.is_empty() {
+    let mut bits = if flags.is_empty() {
         0
     } else {
         FLAGS
@@ -899,6 +899,9 @@ fn render_cell<F: FnMut(&TermHyperlink) -> u32>(cell: &TermCell, links: &mut Lin
             .filter(|(f, _)| flags.contains(*f))
             .fold(0, |acc, (_, bit)| acc | bit)
     };
+    if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+        bits |= Cell::FLAG_WRAP_PADDING;
+    }
     Cell {
         text,
         width,
@@ -1413,6 +1416,20 @@ mod tests {
         assert_eq!(screen.row_text(2), "   X");
         // Leaving the alternate screen restores the main screen's flags.
         assert_eq!(probe(&core)[0], b"\x1b");
+    }
+
+    #[test]
+    fn padding_before_a_wrapped_wide_grapheme_is_marked() {
+        let mut core = Core::new(5, 3);
+        core.feed("abcd中".as_bytes(), &mut Vec::new());
+        let mut frames = ClientFrames::new(Features::EMPTY);
+        let full = frames.frame(&Snapshot::of(&mut core), || 1).unwrap();
+        let row = |i: u16| &full.rows.iter().find(|(n, _)| *n == i).unwrap().1;
+        let pad = &row(0).cells[4];
+        assert!(row(0).wrapped);
+        assert_ne!(pad.flags & Cell::FLAG_WRAP_PADDING, 0);
+        assert_eq!(row(1).cells[0].text, "中");
+        assert_eq!(row(0).cells[3].flags & Cell::FLAG_WRAP_PADDING, 0);
     }
 
     #[test]
