@@ -548,7 +548,7 @@ impl TerminalPane {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        if let Some(text) = chasm_editor::take_clipboard(cx).and_then(|item| item.text()) {
             self.paste_text(text, cx);
         }
     }

@@ -32,7 +32,7 @@ fn peek_clipboard(cx: &App) -> Option<ClipboardItem> {
 }
 
 /// What a paste reads, taking [`ClipboardOverride`]'s item.
-fn take_clipboard(cx: &mut App) -> Option<ClipboardItem> {
+pub fn take_clipboard(cx: &mut App) -> Option<ClipboardItem> {
     cx.try_global::<ClipboardOverride>()
         .is_some_and(|o| o.0.is_some())
         .then(|| cx.global_mut::<ClipboardOverride>().0.take())
