@@ -107,11 +107,14 @@ impl ShellRow {
             .unwrap_or("shell")
     }
 
-    /// Whether its shell is still running or about to.
+    /// Whether its shell is still running or about to, or may be: a
+    /// blocked shell chasmd can't reach can still serve its viewers.
     pub fn is_live(&self) -> bool {
         matches!(
             self.lifecycle,
-            TerminalLifecycle::Starting {} | TerminalLifecycle::Running {}
+            TerminalLifecycle::Starting {}
+                | TerminalLifecycle::Running {}
+                | TerminalLifecycle::Blocked { .. }
         )
     }
 }

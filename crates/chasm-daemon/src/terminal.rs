@@ -34,7 +34,8 @@
 //! A run whose shim recorded its exit has ended, though chasmd may not have
 //! heard yet: a viewer can see the exit first, and asks for the next run
 //! because of it ([`prepare_popup`]). A popup whose run chasmd can't attach
-//! to is closed, and a new popup takes its place.
+//! to, and has stopped trying to, is closed, and a new popup takes its
+//! place; one recovery still retries is named, as it may yet attach.
 //! `CloseTerminal`, and closing the pane or tab that shows a terminal,
 //! close it for good ([`mark_closed`]) and hang up its current run through
 //! chasmd's controller connection, killing it if it is still running after
@@ -103,7 +104,7 @@ pub(crate) enum PopupRun {
         end: seal::End,
         spool_broken_at: Option<u64>,
     },
-    /// chasmd can't attach to its shim.
+    /// chasmd can't attach to its shim, and has stopped trying.
     Blocked { terminal: String, run: String },
 }
 
@@ -145,11 +146,11 @@ pub(crate) fn prepare_popup(
             spool_broken_at,
         }));
     }
+    // A run recovery still tries to attach may yet be reachable: it is
+    // only replaced once recovery has given up on it.
     let key = (terminal, run);
-    let blocked = matches!(
-        shared.state().runs.get(&key).map(|s| &s.state),
-        Some(RunState::Blocked)
-    );
+    let blocked = (shared.state().runs.get(&key))
+        .is_some_and(|s| s.state == RunState::Blocked && !s.retrying);
     let (terminal, run) = key;
     Ok(blocked.then_some(PopupRun::Blocked { terminal, run }))
 }

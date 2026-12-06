@@ -292,6 +292,7 @@ pub(crate) fn status(session: &str, run: &str, state: RunState) -> RunStatus {
         cwd: None,
         fg: None,
         spool_broken_at: None,
+        retrying: false,
     }
 }
 
@@ -299,6 +300,14 @@ fn blocked(session: &str, run: &str, detail: impl Into<String>) -> RunStatus {
     RunStatus {
         detail: detail.into(),
         ..status(session, run, RunState::Blocked)
+    }
+}
+
+/// Blocked while a background thread keeps trying to attach.
+fn retrying(session: &str, run: &str, last: &str) -> RunStatus {
+    RunStatus {
+        retrying: true,
+        ..blocked(session, run, format!("retrying attach: {last}"))
     }
 }
 
@@ -317,7 +326,7 @@ fn recover_run(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) {
     let Some(last) = recover_once(shared, session, run, dir) else {
         return;
     };
-    shared.set_run(blocked(session, run, format!("retrying attach: {last}")));
+    shared.set_run(retrying(session, run, &last));
     let (shared, session, run, dir) = (
         shared.clone(),
         session.to_owned(),
@@ -331,9 +340,7 @@ fn recover_run(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) {
             delay = (delay * 2).min(MAX_RETRY);
             match recover_once(&shared, &session, &run, &dir) {
                 None => return,
-                Some(last) => {
-                    shared.set_run(blocked(&session, &run, format!("retrying attach: {last}")))
-                }
+                Some(last) => shared.set_run(retrying(&session, &run, &last)),
             }
         }
     });
@@ -433,6 +440,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         kind: Some(kind),
         build_id: Some(build_id),
         spool_broken_at: read_spool_broken(dir).map_err(Fatal)?,
+        retrying: false,
         ..status(session, run, RunState::Attached { child_pid })
     };
     let link = Arc::new(Link::new(kind, writer).map_err(io_err)?);
@@ -692,7 +700,7 @@ fn follow(
     // Until the run is attached again or recorded as ended, its rows can't
     // be acknowledged. The shim may live on, or be exiting: recovery tells.
     if !exited {
-        shared.set_run(blocked(session, run, "the controller connection closed"));
+        shared.set_run(retrying(session, run, "the controller connection closed"));
         return recover_run(shared, session, run, dir);
     }
     // A shim closes its controller connection when it exits, then keeps

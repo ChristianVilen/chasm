@@ -1984,7 +1984,10 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                let after = row.map(|r| (r.id, r.run));
+                // A blocked run may recover and be the popup chasmd names.
+                let after = row
+                    .filter(|r| !matches!(r.lifecycle, TerminalLifecycle::Blocked { .. }))
+                    .map(|r| (r.id, r.run));
                 let action = Action::EnsurePopup {
                     worktree: worktree.clone(),
                 };
@@ -2087,6 +2090,9 @@ impl Shell {
                         popup.shown = Some((id, run));
                     }
                 }
+                // chasmd recovers it or replaces it.
+                Some((_, _, TerminalLifecycle::Blocked { .. }))
+                    if self.ensuring.contains_key(&popup.worktree) => {}
                 // Toggled again, it is replaced.
                 Some((_, _, TerminalLifecycle::Blocked { message })) => {
                     let notice = format!("chasmd can't reach the popup shell: {message}");

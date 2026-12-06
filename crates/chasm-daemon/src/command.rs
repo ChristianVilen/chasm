@@ -1787,13 +1787,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         return open_project(shared, conn, action_id, path);
     }
     let (result, fx) = execute(shared, action_id, action);
-    // The terminal's row goes out before the states its effect gives its
-    // run, and both before the `Ack`. A replay reads the rows again too:
-    // a pane or tab closed names no terminal, so every row is checked.
-    if let Some(terminal) = terminal_changed(action, &result) {
-        shared.publish(GlobalMsg::Terminal(terminal));
-    }
-    // A pane closed, or a popup replaced, closes terminals.
+    // A pane closed, or a popup replaced, closes terminals: a replaced
+    // popup's row goes before its replacement's, so a worktree never
+    // shows two.
     let replaced = matches!(action, Action::EnsurePopup { .. })
         && fx
             .terminals
@@ -1801,6 +1797,12 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             .any(|e| matches!(e, terminal::Effect::Close { .. }));
     if closes_panes(action, &result) || replaced {
         shared.publish(GlobalMsg::ClosedTerminals);
+    }
+    // The terminal's row goes out before the states its effect gives its
+    // run, and both before the `Ack`. A replay reads the rows again too:
+    // a pane or tab closed names no terminal, so every row is checked.
+    if let Some(terminal) = terminal_changed(action, &result) {
+        shared.publish(GlobalMsg::Terminal(terminal));
     }
     for effect in fx.terminals {
         terminal::apply(shared, effect);

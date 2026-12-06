@@ -352,6 +352,10 @@ pub struct RunStatus {
     /// stdout because its spool broke: the spool is not the whole run.
     #[serde(default)]
     pub spool_broken_at: Option<u64>,
+    /// A blocked run's recovery keeps trying to attach: the shim holds its
+    /// lock and may yet answer.
+    #[serde(default)]
+    pub retrying: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -652,6 +656,7 @@ mod tests {
             cwd: None,
             fg: None,
             spool_broken_at: None,
+            retrying: false,
         };
         let status = Status {
             pid: 1,
