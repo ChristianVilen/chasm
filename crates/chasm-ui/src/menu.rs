@@ -111,6 +111,10 @@ fn row_height<A>(item: &MenuItem<A>, described: bool) -> f32 {
 /// How far the first row sits inside the panel: its padding and edge.
 const INSET: f32 = 4. + 1.;
 
+/// The widest a described menu's label column grows, in design px,
+/// leaving its subtitles room in a menu of the widest.
+const NAME_MAX: f32 = 180.;
+
 fn popup_geometry(checked_top: f32, window_height: f32) -> (f32, f32, f32) {
     let height = (window_height - 16.).clamp(ROW_HEIGHT + 2. * INSET, MAX_HEIGHT);
     let visible_top = checked_top.min(height - ROW_HEIGHT - 2. * INSET);
@@ -127,7 +131,8 @@ pub struct MenuPanel<A: Clone + 'static> {
     on_pick: Pick<A>,
     on_dismiss: Dismiss,
     popup: bool,
-    /// One line per item, its label in a column this wide (`.mrow.mm`).
+    /// One line per item, its label in a column at least this wide
+    /// (`.mrow.mm`).
     described: Option<f32>,
 }
 
@@ -138,9 +143,11 @@ impl<A: Clone + 'static> MenuPanel<A> {
     }
 
     /// Draws each item on one line (`.mrow.mm`): its label in a column
-    /// `name_width` px wide, its subtitle after it, faint until the row
-    /// is selected or checked, and a check at the end in the accent
-    /// colour. Headings keep their case and show their icon (`.mmh`).
+    /// `name_width` px wide, or as wide as the widest label up to
+    /// [`NAME_MAX`], its subtitle after it, faint until the row is
+    /// selected or checked, and a check at the end in the accent colour.
+    /// A label cut short shows whole in a tooltip. Headings keep their
+    /// case and show their icon (`.mmh`).
     pub fn described(mut self, name_width: f32) -> Self {
         self.described = Some(name_width);
         self
@@ -192,7 +199,35 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .iter()
             .map(|item| item.enabled && item.action.is_some())
             .collect();
-        let described = self.described;
+        let zoom = window.rem_size() / REM;
+        // A described menu's labels, measured as drawn, in design px:
+        // its label column fits the widest.
+        let label_widths: Vec<f32> = match self.described {
+            Some(_) => {
+                let size = text::S12_5.to_pixels(window.rem_size());
+                let style = window.text_style();
+                (self.items.iter())
+                    .map(|item| {
+                        if item.action.is_none() {
+                            return 0.;
+                        }
+                        // Shaped as one line, which a line break can't be.
+                        let label = item.label.replace(['\n', '\r'], " ");
+                        let run = style.to_run(label.len());
+                        let line =
+                            (window.text_system()).shape_line(label.into(), size, &[run], None);
+                        (f32::from(line.width) / zoom).ceil()
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        let described = self.described.map(|min| {
+            let labels = (self.items.iter().zip(&label_widths))
+                .filter(|(item, _)| item.action.is_some())
+                .map(|(_, w)| *w);
+            label_column(min, labels)
+        });
         // A column for the check mark only in a menu that has one; a
         // described menu has it at the end.
         let checks =
@@ -208,7 +243,6 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .map(|item| row_height(item, described.is_some()))
             .sum();
         // The rows' heights are the design's, scaled with the window's rem.
-        let zoom = window.rem_size() / REM;
         let (height, visible_top, scroll_offset) =
             popup_geometry(checked_top, f32::from(window.viewport_size().height) / zoom);
         let initialize = |window: &mut Window, cx: &mut gpui::Context<MenuState>| {
@@ -383,14 +417,23 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         });
                     if let Some(name_width) = described {
                         let lit = item.checked || selected == Some(ix);
+                        let cut = label_widths[ix] > name_width;
+                        let palette = c;
+                        let label = item.label.clone();
                         row.h(r(ROW_HEIGHT))
                             .gap(r(12.))
                             .child(
                                 div()
+                                    .id(("menu-label", ix))
                                     .flex_none()
                                     .w(r(name_width))
                                     .truncate()
-                                    .child(item.label.clone()),
+                                    .child(item.label.clone())
+                                    .when(cut, |name| {
+                                        name.tooltip(move |_, cx| {
+                                            cx.new(|_| Tip(label.clone(), palette)).into()
+                                        })
+                                    }),
                             )
                             .child(
                                 div()
@@ -479,12 +522,46 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
     }
 }
 
+/// A described menu's label column, for labels this wide: as wide as
+/// the widest, from `min` to [`NAME_MAX`].
+fn label_column(min: f32, labels: impl Iterator<Item = f32>) -> f32 {
+    labels.fold(min, f32::max).min(NAME_MAX.max(min))
+}
+
+/// A described menu's label, whole, where its column cuts it short.
+struct Tip(SharedString, Palette);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let c = self.1;
+        panel(&c)
+            .px(r(8.))
+            .py(r(4.))
+            .text_size(text::S11_5)
+            .text_color(c.text)
+            .child(self.0.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        HEADING_HEIGHT, INSET, MenuItem, ROW_HEIGHT, SEPARATOR_HEIGHT, TALL_ROW_HEIGHT,
-        next_enabled, popup_geometry, row_height,
+        HEADING_HEIGHT, INSET, MenuItem, NAME_MAX, ROW_HEIGHT, SEPARATOR_HEIGHT, TALL_ROW_HEIGHT,
+        label_column, next_enabled, popup_geometry, row_height,
     };
+
+    #[test]
+    fn the_label_column_fits_the_widest_label_within_bounds() {
+        // Short labels keep the design's column.
+        assert_eq!(label_column(96., [40., 80.].into_iter()), 96.);
+        // A longer one widens it.
+        assert_eq!(label_column(96., [40., 130.].into_iter()), 130.);
+        // Past the cap, the label is cut short instead.
+        assert_eq!(label_column(96., [400.].into_iter()), NAME_MAX);
+        // A column asked wider than the cap keeps its width.
+        assert_eq!(label_column(200., [400.].into_iter()), 200.);
+        assert_eq!(label_column(96., std::iter::empty()), 96.);
+    }
 
     #[test]
     fn popup_keeps_checked_row_visible_and_aligned() {
