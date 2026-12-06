@@ -308,6 +308,42 @@ pub fn signal_leftovers(
     Ok(signaled)
 }
 
+/// The pids of the processes of the run whose child the shim recorded as
+/// `child`, on this boot: the child while it is the process recorded, its
+/// descendants, the processes in its session while it lives, and those
+/// carrying the run's token, as [`signal_leftovers`] finds them. Signals
+/// nothing.
+pub fn run_members(child: &crate::session_dir::ChildInfo) -> io::Result<Vec<i32>> {
+    if child.pid <= 1 || boot_session_uuid()? != child.boot_uuid {
+        return Ok(Vec::new());
+    }
+    // Without its start time, a pid may name another process by now.
+    let alive = child.start_us != 0
+        && proc_info(child.pid).is_some_and(|p| !p.zombie && p.start_us == child.start_us);
+    let mut pids = Vec::new();
+    let mut session = None;
+    if alive {
+        pids.push(child.pid);
+        pids.extend(descendants(child.pid)?.into_iter().map(|p| p.pid));
+        // SAFETY: no preconditions.
+        let sid = unsafe { libc::getsid(child.pid) };
+        session = (sid > 1).then_some(sid);
+    }
+    if child.run_token.is_empty() {
+        return Ok(pids);
+    }
+    pids.extend(signal_leftovers(
+        &child.run_token,
+        session,
+        child.start_us,
+        &child.boot_uuid,
+        0,
+    )?);
+    pids.sort_unstable();
+    pids.dedup();
+    Ok(pids)
+}
+
 /// SIGTERMs the child's process group if its leader is alive with the pid,
 /// group, owner and start time the shim recorded, so a reused pid or
 /// group is never signaled.

@@ -256,6 +256,13 @@ impl RemovePlan {
                             changes.push(format!("process {} started in it", process.0));
                         }
                     }
+                    // The snapshot keeps no ignored file: one a hook made
+                    // would be lost unshown.
+                    for path in &now.token.ignored {
+                        if !token.ignored.contains(path) {
+                            changes.push(format!("ignored {path} appeared"));
+                        }
+                    }
                     let trees = [kept.work_tree.as_str(), kept.index_tree.as_str()];
                     for (tree, what) in [
                         (&now.token.work_tree, "files"),

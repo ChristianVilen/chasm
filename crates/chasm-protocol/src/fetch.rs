@@ -1,6 +1,6 @@
 //! One-shot requests, outside any subscription.
 
-use chasm_model::{Harness, ItemId, SessionId};
+use chasm_model::{Harness, ItemId, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{ProjectId, WorktreeRef};
@@ -112,7 +112,16 @@ pub struct WorktreeInspection {
     #[serde(default)]
     pub unpushed_count: u64,
     pub upstream: WorktreeUpstream,
-    /// Processes of this user working inside it, chasm's own included.
+    /// chasm's agents in it that removing it settles, and what each is
+    /// doing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<WorktreeAgent>,
+    /// chasm's open terminals of it, which removing it closes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminals: Vec<WorktreeTerminal>,
+    /// Processes of this user working inside it that aren't of its agents
+    /// or terminals, which removing it leaves running: a removal with any
+    /// needs `allow_processes`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<WorktreeProcess>,
     /// Some process couldn't be read.
@@ -148,6 +157,36 @@ pub struct WorktreeProcess {
     pub pid: i32,
     pub name: String,
     pub cwd: String,
+}
+
+/// A chasm agent whose directory is in a worktree being inspected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeAgent {
+    pub session: SessionId,
+    pub state: WorktreeAgentState,
+    /// Its background tasks still running, by description.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorktreeAgentState {
+    /// No turn runs, and nothing waits on the user.
+    Idle {},
+    /// A turn runs.
+    Working {},
+    /// A request waits for the user.
+    Waiting {},
+}
+
+/// An open chasm terminal of a worktree being inspected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeTerminal {
+    pub terminal: TerminalId,
+    /// What runs in it besides its shell, by process name; empty for an
+    /// idle shell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub running: Vec<String>,
 }
 
 /// A snapshot of a removed worktree.

@@ -1,0 +1,1127 @@
+//! The sheet that removes a worktree: it shows what exists only there and
+//! what runs there, chasmd's inspection, before the user confirms, and the
+//! sheet listing a project's removed worktrees to restore one.
+
+use std::collections::HashMap;
+
+use chasm_client::View;
+use chasm_model::{ActionId, SessionId};
+use chasm_protocol::{
+    ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, Key, ProjectId,
+    Rejection, RemovedBranch, RemovedWorktree, Row, Topic, WorktreeAgentState, WorktreeFailure,
+    WorktreeInspection, WorktreeOpRow, WorktreeRef, WorktreeStage, WorktreeUpstream,
+};
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
+    SharedString, Window, actions, div, prelude::*, px,
+};
+
+use crate::actions::draft::describe;
+use crate::icons::{Icon, icon};
+use crate::new_worktree::modal_shadow;
+use crate::style;
+use crate::sync::{Acked, Fetched, Lease, SyncHub};
+
+/// Paths of each kind the loss list shows before summing up the rest.
+const PATHS_SHOWN: usize = 6;
+
+actions!(remove_worktree, [Dismiss]);
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some("RemoveSheet"))]);
+}
+
+/// What a sheet asks of the shell.
+pub enum RemoveEvent {
+    Dismissed,
+    /// The worktree was removed.
+    /// `kept` says why what was asked to go along with it stayed.
+    Removed {
+        name: String,
+        kept: Option<String>,
+    },
+    /// Open a shell in the worktree, to deal with what is there first.
+    OpenTerminal(WorktreeRef),
+    /// A removed worktree was restored at this path.
+    Restored(WorktreeRef),
+}
+
+enum Stage {
+    Checking(FetchId),
+    /// The inspection, and what changed since the one shown before it.
+    Review {
+        inspection: Box<WorktreeInspection>,
+        changed: Vec<String>,
+        error: Option<String>,
+    },
+    Removing(ActionId),
+    Failed(ActionId, WorktreeFailure),
+    /// It couldn't be inspected.
+    Unavailable(String),
+}
+
+pub struct RemoveWorktree {
+    hub: Entity<SyncHub>,
+    /// The index, for the operation's row while it runs.
+    index: Lease,
+    worktree: WorktreeRef,
+    name: String,
+    /// The titles of agents, which the inspection lists by ID.
+    titles: HashMap<SessionId, String>,
+    delete_branch: bool,
+    /// Remove it with processes Chasm didn't start still running there.
+    allow_processes: bool,
+    stage: Stage,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<RemoveEvent> for RemoveWorktree {}
+
+impl Focusable for RemoveWorktree {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl RemoveWorktree {
+    pub fn new(
+        worktree: WorktreeRef,
+        name: String,
+        titles: HashMap<SessionId, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hub = SyncHub::global(cx);
+        cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
+            this.acked(acked, cx)
+        })
+        .detach();
+        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
+            this.fetched(fetched, cx)
+        })
+        .detach();
+        cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
+        cx.observe(index.cell(), |_, _, cx| cx.notify()).detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut this = Self {
+            hub,
+            index,
+            worktree,
+            name,
+            titles,
+            delete_branch: false,
+            allow_processes: false,
+            stage: Stage::Unavailable(String::new()),
+            focus,
+        };
+        this.check(cx);
+        this
+    }
+
+    /// Inspects the worktree again.
+    fn check(&mut self, cx: &mut Context<Self>) {
+        let what = FetchReq::InspectWorktree {
+            worktree: self.worktree.clone(),
+        };
+        self.stage = Stage::Checking(self.hub.update(cx, |hub, _| hub.fetch(what)));
+        cx.notify();
+    }
+
+    fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        let Stage::Checking(req) = self.stage else {
+            return;
+        };
+        if fetched.req != req {
+            return;
+        }
+        self.stage = match &fetched.body {
+            Ok(FetchBody::InspectWorktree { inspection }) => Stage::Review {
+                inspection: inspection.clone(),
+                changed: Vec::new(),
+                error: None,
+            },
+            Ok(_) => Stage::Unavailable("chasmd answered something else.".into()),
+            Err(e) => Stage::Unavailable(format!("It can't be inspected: {}", fetch_error(e))),
+        };
+        cx.notify();
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        let Stage::Review { inspection, .. } = &self.stage else {
+            return;
+        };
+        if inspection.locked.is_some()
+            || (!inspection.processes.is_empty() && !self.allow_processes)
+        {
+            return;
+        }
+        if !self.hub.read(cx).state().can_act() {
+            if let Stage::Review { error, .. } = &mut self.stage {
+                *error = Some("chasmd isn't connected.".into());
+            }
+            cx.notify();
+            return;
+        }
+        let action = Action::RemoveWorktree {
+            worktree: self.worktree.clone(),
+            token: inspection.token.clone(),
+            delete_branch: self.delete_branch,
+            allow_processes: self.allow_processes,
+        };
+        self.stage = Stage::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
+        cx.notify();
+    }
+
+    fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        let Stage::Removing(id) = self.stage else {
+            return;
+        };
+        if acked.id != id {
+            return;
+        }
+        match &acked.result {
+            ActResult::Done { created, .. } => {
+                let kept = match created {
+                    Some(Created::Removed {
+                        branch: RemovedBranch::NotDeleted { name, reason },
+                        ..
+                    }) => Some(format!("its branch {name} wasn't deleted: {reason}")),
+                    _ => None,
+                };
+                cx.emit(RemoveEvent::Removed {
+                    name: self.name.clone(),
+                    kept,
+                });
+                return;
+            }
+            // What is there now goes before the user again: nothing was
+            // deleted or stopped past what the new inspection shows.
+            ActResult::Rejected {
+                reason:
+                    Rejection::WorktreeChanged {
+                        changes,
+                        inspection: Some(inspection),
+                        ..
+                    },
+            } => {
+                self.allow_processes = false;
+                self.stage = Stage::Review {
+                    inspection: inspection.clone(),
+                    changed: changes.clone(),
+                    error: None,
+                };
+            }
+            ActResult::Rejected {
+                reason: Rejection::WorktreeChanged { .. },
+            } => self.check(cx),
+            ActResult::Rejected {
+                reason: Rejection::WorktreeFailed(failure),
+            } => self.stage = Stage::Failed(id, failure.clone()),
+            ActResult::Rejected { reason } => {
+                self.stage = Stage::Unavailable(format!("Not removed: {}", describe(reason)));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Forgets a failed removal the sheet showed. What was settled and
+    /// closed stays so; the worktree stays as it is.
+    fn forget_failed(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Failed(id, _) = self.stage
+            && self.op_row(id, cx).is_some()
+        {
+            self.hub
+                .update(cx, |hub, _| hub.act(Action::DismissWorktreeOp { op: id }));
+        }
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.forget_failed(cx);
+        cx.emit(RemoveEvent::Dismissed);
+    }
+
+    fn op_row(&self, id: ActionId, cx: &App) -> Option<WorktreeOpRow> {
+        match self.hub.read(cx).view(&self.index) {
+            Some((View::Index(rows), _)) => match rows.get(&Key::WorktreeOp { id }) {
+                Some(Row::WorktreeOp(row)) => Some((**row).clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// What the removal stops: agents mid-turn or waiting, what agents
+    /// left running, and commands running in its terminals.
+    fn running(&self, inspection: &WorktreeInspection) -> Vec<(String, String)> {
+        let agent = |id: &SessionId| {
+            self.titles
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| "agent".into())
+        };
+        let mut rows = Vec::new();
+        for a in &inspection.agents {
+            match a.state {
+                WorktreeAgentState::Working {} => {
+                    rows.push((agent(&a.session), "agent, mid-turn".into()))
+                }
+                WorktreeAgentState::Waiting {} => {
+                    rows.push((agent(&a.session), "agent, waiting for you".into()))
+                }
+                WorktreeAgentState::Idle {} => {}
+            }
+            for task in &a.tasks {
+                rows.push((task.clone(), "started by an agent".into()));
+            }
+        }
+        for t in &inspection.terminals {
+            if !t.running.is_empty() {
+                rows.push((t.running.join(", "), "in a shell".into()));
+            }
+        }
+        rows
+    }
+
+    fn body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let col = || div().flex().flex_col().gap(px(10.));
+        match &self.stage {
+            Stage::Checking(_) => checking("Checking for work that exists only here…"),
+            Stage::Removing(id) => {
+                let step = self.op_row(*id, cx).map_or_else(
+                    || "Removing…".to_owned(),
+                    |row| match row.steps.get(row.step as usize) {
+                        Some(label) => {
+                            format!("Step {} of {}: {label}", row.step + 1, row.steps.len())
+                        }
+                        None => "Finishing…".to_owned(),
+                    },
+                );
+                checking(&step)
+            }
+            Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
+            Stage::Failed(_, failure) => {
+                let what = match failure.stage {
+                    WorktreeStage::Settle => "Its agents and terminals didn't stop",
+                    WorktreeStage::Hook | WorktreeStage::Timeout => "A pre-remove hook failed",
+                    WorktreeStage::Stopped => "The removal was stopped",
+                    WorktreeStage::Interrupted => "chasmd stopped during the removal",
+                    WorktreeStage::Snapshot => "Keeping a snapshot of it failed",
+                    _ => "Removing the worktree failed",
+                };
+                col()
+                    .child(note(what, style::fail()))
+                    .child(note(&failure.message, style::text2()))
+                    .when(!failure.output.trim().is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("remove-log")
+                                .max_h(px(132.))
+                                .overflow_y_scroll()
+                                .px(px(10.))
+                                .py(px(8.))
+                                .rounded(style::radius::R6)
+                                .bg(style::well())
+                                .border_1()
+                                .border_color(style::border())
+                                .font_family(style::mono())
+                                .text_size(style::size::S11_5)
+                                .text_color(style::muted())
+                                .child(SharedString::from(failure.output.clone())),
+                        )
+                    })
+                    .into_any_element()
+            }
+            Stage::Review {
+                inspection,
+                changed,
+                error,
+            } => {
+                let running = self.running(inspection);
+                let mut c = col();
+                if !changed.is_empty() {
+                    c = c.child(note(
+                        &format!(
+                            "It changed since you looked ({}). This is what is there now.",
+                            changed.join("; ")
+                        ),
+                        style::wait(),
+                    ));
+                }
+                if let Some(reason) = &inspection.locked {
+                    let why = if reason.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({reason})")
+                    };
+                    c = c.child(note(
+                        &format!(
+                            "It is locked{why}. Unlock it with git worktree unlock to remove it."
+                        ),
+                        style::fail(),
+                    ));
+                }
+                c = c.child(loss(inspection));
+                if !running.is_empty() {
+                    c = c.child(block(
+                        Icon::Warn,
+                        format!(
+                            "Running here: {} will be stopped",
+                            plural(running.len(), "process", "processes")
+                        ),
+                        style::wait(),
+                        running
+                            .into_iter()
+                            .map(|(what, how)| line("▶", style::wait(), what, how))
+                            .collect(),
+                    ));
+                }
+                if !inspection.processes.is_empty() {
+                    let rows = inspection
+                        .processes
+                        .iter()
+                        .map(|p| {
+                            let rel = p
+                                .cwd
+                                .strip_prefix(&inspection.path)
+                                .unwrap_or(&p.cwd)
+                                .trim_start_matches('/');
+                            let at = if rel.is_empty() { "." } else { rel };
+                            line(
+                                "▶",
+                                style::ask(),
+                                p.name.clone(),
+                                format!("pid {} · {at}", p.pid),
+                            )
+                        })
+                        .collect();
+                    c = c.child(block(
+                        Icon::Warn,
+                        "Not started by chasm: these keep running".into(),
+                        style::ask(),
+                        rows,
+                    ));
+                    c = c.child(
+                        checkbox(
+                            "remove-allow",
+                            "Remove it with these still running",
+                            self.allow_processes,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.allow_processes = !this.allow_processes;
+                            cx.notify();
+                        })),
+                    );
+                }
+                if inspection.processes_incomplete {
+                    c = c.child(note(
+                        "Some processes couldn't be looked at, so others may run here too.",
+                        style::muted(),
+                    ));
+                }
+                let agents = inspection.agents.len();
+                if agents > 0 {
+                    c = c.child(note(
+                        &format!(
+                            "{} in this worktree will be settled. Transcripts stay in History.",
+                            plural(agents, "live agent", "live agents")
+                        ),
+                        style::muted(),
+                    ));
+                }
+                let terminals = inspection.terminals.len();
+                if terminals > 0 {
+                    c = c.child(note(
+                        &format!(
+                            "{} in this worktree will be closed.",
+                            plural(terminals, "open terminal", "open terminals")
+                        ),
+                        style::muted(),
+                    ));
+                }
+                c.when(inspection.branch.is_some(), |c| {
+                    c.child(
+                        checkbox(
+                            "remove-branch",
+                            "Also delete the branch",
+                            self.delete_branch,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.delete_branch = !this.delete_branch;
+                            cx.notify();
+                        })),
+                    )
+                })
+                .when_some(error.clone(), |c, e| c.child(note(&e, style::fail())))
+                .into_any_element()
+            }
+        }
+    }
+}
+
+/// Whether removing it loses something only it has.
+fn risky(i: &WorktreeInspection) -> bool {
+    !i.changed.is_empty()
+        || !i.untracked.is_empty()
+        || !i.ignored.is_empty()
+        || i.unpushed_count > 0
+}
+
+/// What exists only in the worktree, or that nothing does.
+fn loss(i: &WorktreeInspection) -> gpui::AnyElement {
+    if !risky(i) {
+        return block(
+            Icon::Check,
+            "Nothing to lose: no local changes, and every commit is pushed.".into(),
+            style::text2(),
+            Vec::new(),
+        );
+    }
+    let mut parts = Vec::new();
+    if !i.changed.is_empty() {
+        parts.push(format!("{} uncommitted", i.changed.len()));
+    }
+    if !i.untracked.is_empty() {
+        parts.push(format!("{} untracked", i.untracked.len()));
+    }
+    if !i.ignored.is_empty() {
+        parts.push(plural(i.ignored.len(), "ignored file", "ignored files"));
+    }
+    if i.unpushed_count > 0 {
+        parts.push(plural(
+            i.unpushed_count as usize,
+            "unpushed commit",
+            "unpushed commits",
+        ));
+    }
+    let mut rows = Vec::new();
+    for (paths, key, color, what) in [
+        (&i.changed, "M", style::wait(), "uncommitted"),
+        (&i.untracked, "?", style::run(), "untracked"),
+        (&i.ignored, "!", style::ask(), "ignored, only here"),
+    ] {
+        for path in paths.iter().take(PATHS_SHOWN) {
+            rows.push(line(key, color, path.clone(), what.into()));
+        }
+        if paths.len() > PATHS_SHOWN {
+            rows.push(line(
+                key,
+                color,
+                format!("and {} more", paths.len() - PATHS_SHOWN),
+                String::new(),
+            ));
+        }
+    }
+    if i.unpushed_count > 0 {
+        let to = match &i.upstream {
+            WorktreeUpstream::Tracking { name, .. } => format!("not on {name}"),
+            _ => "on no remote".into(),
+        };
+        let oids = i
+            .unpushed
+            .iter()
+            .map(|c| c.oid.chars().take(7).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(", ");
+        rows.push(line(
+            "↑",
+            style::muted(),
+            format!(
+                "{} {to}",
+                plural(i.unpushed_count as usize, "commit", "commits")
+            ),
+            oids,
+        ));
+    }
+    let mut el = block(Icon::Warn, parts.join(" · "), style::wait(), rows);
+    if !i.ignored.is_empty() {
+        el = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(el)
+            .child(note(
+                "Ignored files aren't kept: restoring it brings back its commits, uncommitted changes and untracked files only.",
+                style::faint(),
+            ))
+            .into_any_element();
+    }
+    el
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn checking(what: &str) -> gpui::AnyElement {
+    div()
+        .h(px(36.))
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .text_size(style::size::S12_5)
+        .text_color(style::muted())
+        .child(icon(Icon::StatusRunning, style::icon::I12).text_color(style::run()))
+        .child(SharedString::from(what.to_owned()))
+        .into_any_element()
+}
+
+fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
+    div()
+        .text_size(style::size::S12_5)
+        .line_height(gpui::relative(1.5))
+        .text_color(color)
+        .child(SharedString::from(text.to_owned()))
+}
+
+/// A bordered list under a tinted heading.
+fn block(
+    glyph: Icon,
+    heading: String,
+    color: gpui::Rgba,
+    rows: Vec<gpui::Div>,
+) -> gpui::AnyElement {
+    let ok = matches!(glyph, Icon::Check);
+    div()
+        .flex()
+        .flex_col()
+        .rounded(style::radius::R8)
+        .border_1()
+        .border_color(style::border())
+        .overflow_hidden()
+        .text_size(style::size::S12_5)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(11.))
+                .py(px(8.))
+                .bg(if ok {
+                    style::panel2()
+                } else {
+                    style::mix(color, 0.08, style::panel())
+                })
+                .text_color(color)
+                .child(icon(glyph, style::icon::I13).text_color(if ok {
+                    style::run()
+                } else {
+                    color
+                }))
+                .child(SharedString::from(heading)),
+        )
+        .children(rows)
+        .into_any_element()
+}
+
+/// A row of a [`block`]: a one-character kind, what, and a note on the
+/// right.
+fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -> gpui::Div {
+    div()
+        .h(px(27.))
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .px(px(11.))
+        .border_t_1()
+        .border_color(style::border())
+        .child(
+            div()
+                .w(px(12.))
+                .flex_none()
+                .text_center()
+                .font_family(style::mono())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(style::size::S11_5)
+                .text_color(color)
+                .child(SharedString::from(key.to_owned())),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_family(style::mono())
+                .text_size(style::size::S11_5)
+                .text_color(style::text2())
+                .child(SharedString::from(what)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(style::size::S11_5)
+                .text_color(style::faint())
+                .child(SharedString::from(detail)),
+        )
+}
+
+fn checkbox(id: &'static str, label: &'static str, checked: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .text_size(style::size::S12_5)
+        .text_color(style::muted())
+        .hover(|s| s.text_color(style::text()))
+        .child(
+            div()
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(style::radius::R4)
+                .border_1()
+                .map(|b| {
+                    if checked {
+                        b.border_color(style::accent()).bg(style::accent()).child(
+                            icon(Icon::Check, style::icon::I10).text_color(style::on_accent()),
+                        )
+                    } else {
+                        b.border_color(style::edge()).bg(style::bg())
+                    }
+                }),
+        )
+        .child(label)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Quiet,
+    Plain,
+    Danger,
+}
+
+fn button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    look: Look,
+) -> gpui::Stateful<gpui::Div> {
+    let (bg, border, fg) = match look {
+        Look::Quiet => (style::panel(), style::panel(), style::muted()),
+        Look::Plain => (style::panel2(), style::edge(), style::text()),
+        Look::Danger => (style::fail(), style::fail(), style::bg()),
+    };
+    div()
+        .id(id)
+        .h(px(26.))
+        .px(px(11.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(style::radius::R6)
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_color(fg)
+        .text_size(style::size::S12_5)
+        .font_weight(if look == Look::Danger {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+        .child(label.into())
+}
+
+/// The scrim and centered panel of a sheet.
+fn sheet(
+    key_context: &'static str,
+    focus: &FocusHandle,
+    window: &Window,
+    content: impl IntoElement,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("remove-backdrop")
+        .key_context(key_context)
+        .track_focus(focus)
+        .occlude()
+        .absolute()
+        .inset_0()
+        .flex()
+        .justify_center()
+        .items_start()
+        .pt(window.viewport_size().height * 0.13)
+        .bg(style::modal_scrim())
+        .child(
+            div()
+                .id("remove-panel")
+                .w(px(520.))
+                .max_w(window.viewport_size().width - px(48.))
+                .max_h(window.viewport_size().height * 0.8)
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .px(px(18.))
+                .py(px(16.))
+                .rounded(style::radius::R12)
+                .border_1()
+                .border_color(style::edge())
+                .bg(style::panel())
+                .shadow(modal_shadow())
+                .child(content),
+        )
+}
+
+fn title(prefix: &str, name: &str) -> gpui::Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(6.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(style::size::S14)
+        .text_color(style::strong())
+        .child(SharedString::from(prefix.to_owned()))
+        .when(!name.is_empty(), |d| {
+            d.child(
+                div()
+                    .font_family(style::mono())
+                    .text_size(style::size::S13)
+                    .child(SharedString::from(format!("{name}?"))),
+            )
+        })
+}
+
+impl Render for RemoveWorktree {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let review = match &self.stage {
+            Stage::Review { inspection, .. } => Some((
+                risky(inspection),
+                self.running(inspection).len(),
+                !inspection.processes.is_empty(),
+                inspection.locked.is_some(),
+            )),
+            _ => None,
+        };
+        let removing = matches!(self.stage, Stage::Removing(_));
+        let retry = matches!(self.stage, Stage::Failed(..) | Stage::Unavailable(_));
+        let mut buttons = div().flex().gap(px(8.)).justify_end().child(
+            button(
+                "remove-cancel",
+                if removing { "Close" } else { "Cancel" },
+                Look::Quiet,
+            )
+            .child(
+                div()
+                    .text_size(style::size::S10_5)
+                    .text_color(style::faint())
+                    .child("esc"),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
+        );
+        if let Some((risky, running, outside, locked)) = review {
+            if risky || outside {
+                buttons = buttons.child(
+                    button("remove-terminal", "", Look::Plain)
+                        .child(icon(Icon::Terminal, style::icon::I13).text_color(style::muted()))
+                        .child("Open terminal")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.emit(RemoveEvent::OpenTerminal(this.worktree.clone()))
+                        })),
+                );
+            }
+            let label = if running > 0 {
+                format!("Stop {running} and remove")
+            } else if risky {
+                "Remove anyway".into()
+            } else {
+                "Remove".into()
+            };
+            let blocked = locked || (outside && !self.allow_processes);
+            buttons = buttons.child(
+                button("remove-confirm", label, Look::Danger)
+                    .when(blocked, |b| b.opacity(0.45).cursor_default())
+                    .when(!blocked, |b| {
+                        b.on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
+                    }),
+            );
+        } else if retry {
+            buttons = buttons.child(button("remove-again", "Check again", Look::Plain).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.forget_failed(cx);
+                    this.check(cx);
+                }),
+            ));
+        }
+        let branch = if self.delete_branch {
+            "The branch is deleted too."
+        } else {
+            "The branch is kept."
+        };
+        let body = self.body(cx);
+        sheet(
+            "RemoveSheet",
+            &self.focus,
+            window,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(title("Remove worktree", &self.name))
+                .child(note(
+                    &format!(
+                        "The worktree directory is deleted. {branch} Its changes and \
+                         commits are kept for 30 days in Recently removed."
+                    ),
+                    style::muted(),
+                ))
+                .child(body)
+                .child(buttons),
+        )
+        .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+    }
+}
+
+/// The project's removed worktrees, newest first, each with Restore.
+pub struct RecentlyRemoved {
+    hub: Entity<SyncHub>,
+    project: ProjectId,
+    project_name: String,
+    list: List,
+    /// The restore running, by snapshot.
+    restoring: Option<(ActionId, String)>,
+    error: Option<String>,
+    focus: FocusHandle,
+}
+
+enum List {
+    Loading(FetchId),
+    Shown(Vec<RemovedWorktree>),
+    Failed(String),
+}
+
+impl EventEmitter<RemoveEvent> for RecentlyRemoved {}
+
+impl Focusable for RecentlyRemoved {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl RecentlyRemoved {
+    pub fn new(
+        project: ProjectId,
+        project_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let hub = SyncHub::global(cx);
+        cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
+            this.acked(acked, cx)
+        })
+        .detach();
+        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
+            if let List::Loading(req) = this.list
+                && fetched.req == req
+            {
+                this.list = match &fetched.body {
+                    Ok(FetchBody::RemovedWorktrees { snapshots }) => List::Shown(snapshots.clone()),
+                    Ok(_) => List::Failed("chasmd answered something else.".into()),
+                    Err(e) => List::Failed(fetch_error(e)),
+                };
+                cx.notify();
+            }
+        })
+        .detach();
+        let what = FetchReq::RemovedWorktrees {
+            project: project.clone(),
+        };
+        let req = hub.update(cx, |hub, _| hub.fetch(what));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self {
+            hub,
+            project,
+            project_name,
+            list: List::Loading(req),
+            restoring: None,
+            error: None,
+            focus,
+        }
+    }
+
+    fn restore(&mut self, snapshot: String, cx: &mut Context<Self>) {
+        if self.restoring.is_some() {
+            return;
+        }
+        if !self.hub.read(cx).state().can_act() {
+            self.error = Some("chasmd isn't connected.".into());
+            cx.notify();
+            return;
+        }
+        let action = Action::RestoreWorktree {
+            project: self.project.clone(),
+            snapshot: snapshot.clone(),
+        };
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.restoring = Some((id, snapshot));
+        self.error = None;
+        cx.notify();
+    }
+
+    fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        let Some((id, _)) = &self.restoring else {
+            return;
+        };
+        if acked.id != *id {
+            return;
+        }
+        self.restoring = None;
+        match &acked.result {
+            ActResult::Done {
+                created: Some(Created::Worktree { path, .. }),
+                ..
+            } => cx.emit(RemoveEvent::Restored(WorktreeRef {
+                project: self.project.clone(),
+                path: path.clone(),
+            })),
+            ActResult::Done { .. } => cx.emit(RemoveEvent::Dismissed),
+            ActResult::Rejected { reason } => {
+                self.error = Some(format!("Not restored: {}", describe(reason)));
+            }
+        }
+        cx.notify();
+    }
+}
+
+impl Render for RecentlyRemoved {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = chrono::Local::now().timestamp_millis();
+        let body = match &self.list {
+            List::Loading(_) => checking("Loading…"),
+            List::Failed(e) => note(e, style::fail()).into_any_element(),
+            List::Shown(list) if list.is_empty() => note(
+                "No worktree of this project was removed in the last 30 days.",
+                style::muted(),
+            )
+            .into_any_element(),
+            List::Shown(list) => {
+                let mut rows = div()
+                    .flex()
+                    .flex_col()
+                    .rounded(style::radius::R8)
+                    .border_1()
+                    .border_color(style::border())
+                    .overflow_hidden();
+                for (n, s) in list.iter().enumerate() {
+                    let name = s.path.rsplit('/').next().unwrap_or(&s.path).to_owned();
+                    let branch = s.branch.clone().unwrap_or_else(|| "detached".into());
+                    let busy = self
+                        .restoring
+                        .as_ref()
+                        .is_some_and(|(_, r)| *r == s.snapshot);
+                    let snapshot = s.snapshot.clone();
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(11.))
+                            .py(px(7.))
+                            .when(n > 0, |d| d.border_t_1().border_color(style::border()))
+                            .child(icon(Icon::Branch, style::icon::I13).text_color(style::muted()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .font_family(style::mono())
+                                            .text_size(style::size::S12_5)
+                                            .text_color(style::text())
+                                            .child(SharedString::from(name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(style::size::S11_5)
+                                            .text_color(style::faint())
+                                            .child(SharedString::from(format!(
+                                                "{branch} · removed {}",
+                                                ago(now - s.removed_ms)
+                                            ))),
+                                    ),
+                            )
+                            .child(
+                                button(
+                                    "restore",
+                                    if busy { "Restoring…" } else { "Restore" },
+                                    Look::Plain,
+                                )
+                                .id(("restore", n))
+                                .when(self.restoring.is_some(), |b| {
+                                    b.opacity(0.6).cursor_default()
+                                })
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.restore(snapshot.clone(), cx),
+                                )),
+                            ),
+                    );
+                }
+                rows.into_any_element()
+            }
+        };
+        sheet(
+            "RemoveSheet",
+            &self.focus,
+            window,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_baseline()
+                        .child(title("Recently removed", ""))
+                        .child(
+                            div()
+                                .text_size(style::size::S12)
+                                .text_color(style::muted())
+                                .child(SharedString::from(format!("in {}", self.project_name))),
+                        ),
+                )
+                .child(note(
+                    "Restoring brings a worktree back with the changes and commits it had, \
+                     as a new worktree.",
+                    style::muted(),
+                ))
+                .child(body)
+                .when_some(self.error.clone(), |d, e| d.child(note(&e, style::fail())))
+                .child(
+                    div().flex().justify_end().child(
+                        button("removed-close", "Close", Look::Quiet)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveEvent::Dismissed))),
+                    ),
+                ),
+        )
+        .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(RemoveEvent::Dismissed)))
+    }
+}
+
+fn fetch_error(e: &FetchError) -> String {
+    match e {
+        FetchError::NotFound {} => "it isn't there any more".into(),
+        FetchError::Superseded {} => "another request replaced it".into(),
+        FetchError::Internal { message } => message.clone(),
+    }
+}
+
+/// `ms` as a rough age.
+fn ago(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    match minutes {
+        0 => "just now".to_owned(),
+        1..60 => format!("{minutes}m ago"),
+        60..1440 => format!("{}h ago", minutes / 60),
+        _ => format!("{}d ago", minutes / 1440),
+    }
+}

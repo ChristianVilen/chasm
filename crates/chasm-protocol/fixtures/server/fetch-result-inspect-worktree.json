@@ -32,6 +32,40 @@
                 "behind": 0
               }
             },
+            "agents": [
+              {
+                "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA",
+                "state": {
+                  "Working": {}
+                },
+                "tasks": [
+                  "npm run dev"
+                ]
+              },
+              {
+                "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8FB",
+                "state": {
+                  "Waiting": {}
+                }
+              },
+              {
+                "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8FC",
+                "state": {
+                  "Idle": {}
+                }
+              }
+            ],
+            "terminals": [
+              {
+                "terminal": "01JEB6Q9X1Y2Z3A4B5C6D7E8FD",
+                "running": [
+                  "cargo"
+                ]
+              },
+              {
+                "terminal": "01JEB6Q9X1Y2Z3A4B5C6D7E8FE"
+              }
+            ],
             "processes": [
               {
                 "pid": 4242,

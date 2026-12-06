@@ -29,6 +29,10 @@ pub enum Pick {
     Show(SessionId),
     /// Opens the menu's worktree elsewhere.
     OpenIn(OpenIn),
+    /// Asks to remove the menu's worktree.
+    RemoveWorktree,
+    /// Lists the removed worktrees of the menu's worktree's project.
+    RecentlyRemoved,
 }
 
 /// Where a worktree opens outside Chasm.
@@ -289,11 +293,22 @@ pub fn needs_menu(project: &str, rows: &[&AgentRow], now_ms: i64) -> Vec<MenuIte
 
 /// A worktree's menu: open it in the editor or reveal it in Finder. Both
 /// are the app's own, so they don't wait for chasmd.
-pub fn worktree_menu(path: &str) -> Vec<MenuItem<Pick>> {
+pub fn worktree_menu(path: &str, main: bool) -> Vec<MenuItem<Pick>> {
     vec![
         heading(super::tilde(path)),
         item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
         item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
+        separator(),
+        if main {
+            disabled(
+                "Remove worktree…",
+                Some("main".into()),
+                Pick::RemoveWorktree,
+            )
+        } else {
+            item("Remove worktree…", None, Some(Pick::RemoveWorktree))
+        },
+        item("Recently removed…", None, Some(Pick::RecentlyRemoved)),
     ]
 }
 

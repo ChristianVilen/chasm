@@ -8,6 +8,19 @@
             "changes": [
               "new untracked files: notes.md"
             ],
+            "inspection": {
+              "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
+              "branch": "fix-sidebar",
+              "head": "2303b1b0c4d5e6f708192a3b4c5d6e7f80912a3b",
+              "untracked": [
+                "notes.md"
+              ],
+              "unpushed_count": 0,
+              "upstream": {
+                "None": {}
+              },
+              "token": "eyJoZWFkIjoiMjMwM2IxYjAifQ"
+            },
             "snapshot": "refs/chasm/removed/fix-sidebar-20261206T133045Z"
           }
         }

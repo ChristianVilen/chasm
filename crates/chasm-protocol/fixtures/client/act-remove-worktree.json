@@ -8,7 +8,8 @@
           "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
         },
         "token": "eyJoZWFkIjoiMjMwM2IxYjAifQ",
-        "delete_branch": true
+        "delete_branch": true,
+        "allow_processes": true
       }
     }
   }

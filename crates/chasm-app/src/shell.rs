@@ -43,6 +43,7 @@ use crate::chat::{self, ChatView};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
+use crate::remove_worktree::{RecentlyRemoved, RemoveEvent, RemoveWorktree};
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::{self, MenuTarget};
 use crate::sidebar::model::{AgentRow, ShellRow};
@@ -145,6 +146,12 @@ struct Renaming {
     _blur: Subscription,
 }
 
+/// A sheet a menu asked for.
+enum PendingSheet {
+    Remove(WorktreeRef),
+    RecentlyRemoved(ProjectId),
+}
+
 /// A session menu open in the window.
 struct OpenMenu {
     target: MenuTarget,
@@ -221,7 +228,10 @@ pub struct Shell {
     creating: Option<ActionId>,
     /// Why the last new agent wasn't created.
     notice: Option<String>,
-    sheet: Option<(Entity<NewWorktree>, Subscription)>,
+    sheet: Option<(gpui::AnyView, Subscription)>,
+    /// A sheet a menu asked for, opened at the next render, which has the
+    /// window.
+    pending_sheet: Option<PendingSheet>,
     chooser: Option<keys::Open>,
     /// A brief word shown in the prefix bar's place, until its task ends.
     hint: Option<(SharedString, Task<()>)>,
@@ -395,6 +405,7 @@ impl Shell {
             creating: None,
             notice: None,
             sheet: None,
+            pending_sheet: None,
             chooser: None,
             hint: None,
             traversal: None,
@@ -1149,7 +1160,15 @@ impl Shell {
                 let now = chrono::Local::now().timestamp_millis();
                 (!focus.settled.is_empty()).then(|| menu::settled_menu(&focus.settled, ctx, now))
             }
-            MenuTarget::Worktree(worktree) => Some(menu::worktree_menu(&worktree.path)),
+            MenuTarget::Worktree(worktree) => {
+                let main = self
+                    .model
+                    .projects
+                    .iter()
+                    .flat_map(|p| &p.worktrees)
+                    .any(|w| w.main && w.path == worktree.path);
+                Some(menu::worktree_menu(&worktree.path, main))
+            }
         }
     }
 
@@ -1175,6 +1194,17 @@ impl Shell {
                         menu::Pick::OpenIn(how) => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
                                 this.open_worktree(&worktree.path, how, cx);
+                            }
+                        }
+                        menu::Pick::RemoveWorktree => {
+                            if let Some(MenuTarget::Worktree(worktree)) = target {
+                                this.pending_sheet = Some(PendingSheet::Remove(worktree));
+                            }
+                        }
+                        menu::Pick::RecentlyRemoved => {
+                            if let Some(MenuTarget::Worktree(worktree)) = target {
+                                this.pending_sheet =
+                                    Some(PendingSheet::RecentlyRemoved(worktree.project));
                             }
                         }
                     }
@@ -1339,7 +1369,81 @@ impl Shell {
             this.focus_selected = true;
             cx.notify();
         });
-        self.sheet = Some((sheet, subscription));
+        self.sheet = Some((sheet.into(), subscription));
+        cx.notify();
+    }
+
+    /// Opens the sheet a menu asked for.
+    fn open_pending_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_sheet.take() else {
+            return;
+        };
+        if self.sheet.is_some() || self.popup.is_some() || self.chooser.is_some() {
+            return;
+        }
+        let on_event = |this: &mut Self, event: &RemoveEvent, cx: &mut Context<Self>| {
+            match event {
+                RemoveEvent::Dismissed => {}
+                RemoveEvent::Removed { name, kept } => {
+                    this.notice = Some(match kept {
+                        Some(kept) => format!(
+                            "Removed {name}, but {kept}. Restore it from Recently removed in a \
+                             worktree's menu."
+                        ),
+                        None => format!(
+                            "Removed {name}. Restore it from Recently removed in a worktree's menu."
+                        ),
+                    });
+                }
+                RemoveEvent::OpenTerminal(worktree) => this.new_shell(worktree.clone(), cx),
+                RemoveEvent::Restored(worktree) => this.select_worktree(worktree.clone(), cx),
+            }
+            this.sheet = None;
+            this.focus_selected = true;
+            cx.notify();
+        };
+        let sheet: (gpui::AnyView, Subscription) = match pending {
+            PendingSheet::Remove(worktree) => {
+                let group = self
+                    .model
+                    .projects
+                    .iter()
+                    .flat_map(|p| &p.worktrees)
+                    .find(|w| w.path == worktree.path);
+                if group.is_some_and(|w| w.main) {
+                    return;
+                }
+                let name = group.map_or_else(
+                    || worktree.path.rsplit('/').next().unwrap_or("").to_owned(),
+                    |w| w.label.clone(),
+                );
+                let titles = self
+                    .model
+                    .agents()
+                    .map(|a| (a.id, a.title.clone()))
+                    .collect();
+                let view = cx.new(|cx| RemoveWorktree::new(worktree, name, titles, window, cx));
+                let sub = cx.subscribe_in(&view, window, move |this, _, e, _, cx| {
+                    on_event(this, e, cx)
+                });
+                (view.into(), sub)
+            }
+            PendingSheet::RecentlyRemoved(project) => {
+                let name = self
+                    .model
+                    .projects
+                    .iter()
+                    .find(|p| p.id == project)
+                    .map_or_else(String::new, |p| p.name.clone());
+                let view = cx.new(|cx| RecentlyRemoved::new(project, name, window, cx));
+                let sub = cx.subscribe_in(&view, window, move |this, _, e, _, cx| {
+                    on_event(this, e, cx)
+                });
+                (view.into(), sub)
+            }
+        };
+        self.commit_rename(cx);
+        self.sheet = Some(sheet);
         cx.notify();
     }
 
@@ -2365,6 +2469,7 @@ impl Shell {
     /// what covers them, after bringing the shell up to date with the
     /// window.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.open_pending_sheet(window, cx);
         #[cfg(test)]
         tests::FRAMES.with(|n| n.set(n.get() + 1));
         // A popup that ended gives input back to the chat in this frame.

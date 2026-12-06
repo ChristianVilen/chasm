@@ -376,6 +376,12 @@ fn reserve(
     cwd: &str,
     command: Option<&TerminalCommand>,
 ) -> rusqlite::Result<()> {
+    // Nothing starts in a worktree being removed, whatever asked.
+    if crate::removal::fenced(tx, Path::new(cwd))? {
+        return Err(rusqlite::Error::InvalidParameterName(format!(
+            "{cwd} is being removed"
+        )));
+    }
     tx.execute(
         "INSERT INTO terminal_runs (terminal_id, run_id, launch_cwd, command, command_name) \
          VALUES (?1, ?2, ?3, ?4, ?5)",

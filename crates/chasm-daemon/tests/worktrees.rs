@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use chasm_client::{TopicHandle, View};
 use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_daemon::terminal::SHELL_BIN_ENV;
 use chasm_daemon::worktree::{NAMING_BIN_ENV, TIMEOUT_ENV};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, Action, ClientKind, Created, FetchBody, FetchReq, ProjectId, Rejection,
-    RemovedBranch, Row, Topic, WorktreeFailure, WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
-    WorktreeRef, WorktreeStage,
+    RemovedBranch, Row, SendMode, Topic, WorktreeAgentState, WorktreeFailure, WorktreeOpKind,
+    WorktreeOpRow, WorktreeOpState, WorktreeRef, WorktreeStage,
 };
 use support::app::App;
 use support::live::Live;
@@ -78,11 +79,20 @@ cat "$dir/name"
 
 impl Fixture {
     fn new(timeout_ms: u64) -> Self {
-        Self::with_config(timeout_ms, "")
+        Self::with(timeout_ms, "", &[])
     }
 
     /// With `extra` added to the project's `.workmux.yaml`.
     fn with_config(timeout_ms: u64, extra: &str) -> Self {
+        Self::with(timeout_ms, extra, &[])
+    }
+
+    /// Agents play `scripts`, one per run started; shells are `/bin/sh`.
+    fn with_scripts(timeout_ms: u64, scripts: &[&str]) -> Self {
+        Self::with(timeout_ms, "", scripts)
+    }
+
+    fn with(timeout_ms: u64, extra: &str, scripts: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
         let recorder = dir.join("recorder");
@@ -105,10 +115,11 @@ impl Fixture {
         git(&root, &["commit", "-q", "-m", "init"]);
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
         let live = Live::with_vars(
-            &[],
+            scripts,
             &[
                 (TIMEOUT_ENV, leak(timeout_ms.to_string())),
                 (NAMING_BIN_ENV, leak(namer.to_string_lossy().into_owned())),
+                (SHELL_BIN_ENV, "/bin/sh"),
             ],
         );
         let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
@@ -357,6 +368,7 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
             worktree: fx.worktree("fail-a"),
             token: shown.token,
             delete_branch: false,
+            allow_processes: false,
         }),
         ActResult::Rejected {
             reason: Rejection::WorktreeBusy {}
@@ -568,6 +580,7 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
             worktree: worktree.clone(),
             token: shown.token,
             delete_branch: false,
+            allow_processes: false,
         };
         app.client.act_with_id(id, action.clone());
         wait_until("the pre_remove hook to start", || {
@@ -602,6 +615,7 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
         worktree,
         token: shown.token,
         delete_branch: false,
+        allow_processes: false,
     });
     assert!(
         matches!(
@@ -639,19 +653,27 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
         worktree: fx.worktree("topic"),
         token,
         delete_branch: true,
+        allow_processes: false,
     };
-    match app.act(remove(shown.token.clone())) {
+    // The stale removal answers with a new inspection to confirm instead.
+    let shown = match app.act(remove(shown.token.clone())) {
         ActResult::Rejected {
-            reason: Rejection::WorktreeChanged { changes, snapshot },
+            reason:
+                Rejection::WorktreeChanged {
+                    changes,
+                    inspection: Some(inspection),
+                    snapshot,
+                },
         } => {
             assert_eq!(changes, ["files changed"]);
             assert_eq!(snapshot, None);
+            assert_eq!(inspection.untracked, ["late.txt", "notes.md"]);
+            *inspection
         }
         other => panic!("{other:?}"),
-    }
+    };
     assert!(wt.join("late.txt").exists());
 
-    let shown = inspect(&mut app, fx.worktree("topic"));
     let id = chasm_client::new_action_id();
     let removed = app.act_as(id, remove(shown.token));
     let ActResult::Done {
@@ -839,4 +861,315 @@ fn the_configs_panes_lay_out_the_new_worktrees_tab_once_setup_ends() {
         .query_row("SELECT count(*) FROM terminals", [], |r| r.get(0))
         .unwrap();
     assert_eq!(terminals, 2);
+}
+
+const SYSTEM: &str = r#"{"type":"system","subtype":"init","cwd":"/tmp/project","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","tools":["Bash"],"model":"claude-haiku-5-5","permissionMode":"default","uuid":"0e7d9a51-3b6f-4c22-8f14-6a0b9d2c7e31"}"#;
+const USER: &str = r#"{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-000000000001","message":{"role":"user","content":"one"}}"#;
+const ECHO: &str = r#"{"type":"user","message":{"role":"user","content":"one"},"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-000000000001","isReplay":true}"#;
+
+/// An agent that takes the prompt "one", starts a `sleep` in its group
+/// and works on it until killed.
+fn mid_turn() -> String {
+    [
+        format!(">>> {USER}"),
+        SYSTEM.to_owned(),
+        ECHO.to_owned(),
+        "### spawn-child".to_owned(),
+        "### hang".to_owned(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn removed(result: &ActResult) {
+    assert!(
+        matches!(
+            result,
+            ActResult::Done {
+                created: Some(Created::Removed { .. }),
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+}
+
+fn changed(result: ActResult) -> (Vec<String>, chasm_protocol::WorktreeInspection) {
+    match result {
+        ActResult::Rejected {
+            reason:
+                Rejection::WorktreeChanged {
+                    changes,
+                    inspection: Some(inspection),
+                    ..
+                },
+        } => (changes, *inspection),
+        other => panic!("not a changed worktree: {other:?}"),
+    }
+}
+
+fn settled(fx: &Fixture, session: SessionId) -> bool {
+    fx.live
+        .env
+        .db()
+        .query_row(
+            "SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'settled'",
+            [session.to_string()],
+            |_| Ok(()),
+        )
+        .is_ok()
+}
+
+#[test]
+fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
+    let script = mid_turn();
+    let fx = Fixture::with_scripts(30_000, &[&script]);
+    let mut app = App::new(&fx.live);
+    let made = app.act(Action::CreateWorktree {
+        project: fx.project.clone(),
+        name: "hold-agent".into(),
+        base: None,
+        prompt: Some("one".into()),
+        agent: true,
+    });
+    let (path, session) = created(&made);
+    let session = session.expect("an agent");
+    let wt = PathBuf::from(&path);
+    let worktree = fx.worktree("hold-agent");
+    fs::write(wt.join("README"), "dirty\n").unwrap();
+    let mut shown = inspect(&mut app, worktree.clone());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !matches!(
+        shown.agents.first().map(|a| a.state),
+        Some(WorktreeAgentState::Working {})
+    ) {
+        if Instant::now() >= deadline {
+            let tail = fx.live.tail(&session.to_string());
+            panic!("the agent never worked: {shown:?}\n{tail:?}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        shown = inspect(&mut app, worktree.clone());
+    }
+    assert_eq!(shown.agents.len(), 1);
+    assert_eq!(shown.agents[0].session, session);
+    assert!(shown.terminals.is_empty());
+    // The agent and its sleep are its own, not left running.
+    assert_eq!(shown.processes, [], "{shown:?}");
+    assert_eq!(shown.changed, ["README"]);
+
+    // A terminal opened after the inspection asks again, before anything
+    // is stopped.
+    let terminal = match app.act(Action::CreateShell {
+        worktree: worktree.clone(),
+    }) {
+        ActResult::Done {
+            created: Some(Created::Terminal { terminal }),
+            ..
+        } => terminal,
+        other => panic!("{other:?}"),
+    };
+    let remove = |token: String| Action::RemoveWorktree {
+        worktree: worktree.clone(),
+        token,
+        delete_branch: false,
+        allow_processes: false,
+    };
+    let (changes, shown) = changed(app.act(remove(shown.token)));
+    assert_eq!(changes, ["a terminal opened in it"]);
+    assert!(!settled(&fx, session), "nothing was stopped");
+    assert_eq!(shown.terminals.len(), 1);
+    assert_eq!(shown.terminals[0].terminal, terminal);
+    assert_eq!(
+        shown.processes,
+        [],
+        "the shell is the terminal's: {shown:?}"
+    );
+
+    let id = chasm_client::new_action_id();
+    app.client.act_with_id(id, remove(shown.token));
+    wait_until("the pre_remove hook to hold the removal", || {
+        fx.dir.join("remove.pid").exists()
+    });
+    assert!(settled(&fx, session), "settled before the hooks");
+    let closed: Option<i64> = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT closed_at FROM terminals WHERE terminal_id = ?1",
+            [terminal.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(closed.is_some(), "the terminal is closed");
+    let hook: i32 = fs::read_to_string(fx.dir.join("remove.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // Only the hook, and what it forks to `sleep` with, work there now.
+    let left: Vec<_> = chasm_worktree::procs::working_in(&wt)
+        .0
+        .into_iter()
+        .filter(|p| {
+            p.pid != hook
+                && p.name != "sleep"
+                && chasm_run::procs::proc_info(p.pid).is_some_and(|i| i.ppid != hook)
+        })
+        .collect();
+    assert_eq!(left, [], "the agent and the shell are gone");
+    let agent_sleep: i32 = fs::read_to_string(fx.live.fake.path().join("child-0"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(!alive(agent_sleep), "the agent's sleep is gone");
+
+    // Nothing new starts there while it is removed.
+    let busy = |result: ActResult| {
+        assert!(
+            matches!(
+                result,
+                ActResult::Rejected {
+                    reason: Rejection::WorktreeBusy {}
+                }
+            ),
+            "{result:?}"
+        )
+    };
+    busy(app.act(Action::NewSession {
+        cwd: path.clone(),
+        harness: chasm_model::Harness::Claude,
+        project: None,
+        resume: None,
+        ask_approvals: false,
+    }));
+    busy(app.act(Action::CreateShell {
+        worktree: worktree.clone(),
+    }));
+    busy(app.act(Action::Send {
+        session,
+        text: "two".into(),
+        attachments: Vec::new(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+    }));
+    busy(app.act(Action::Restore { session }));
+
+    fs::write(fx.dir.join("release"), "").unwrap();
+    removed(&app.ack(id));
+    assert!(!wt.exists());
+
+    // Restored from the list, with the dirty file.
+    let listed = match app.fetch(FetchReq::RemovedWorktrees {
+        project: fx.project.clone(),
+    }) {
+        Ok(FetchBody::RemovedWorktrees { snapshots }) => snapshots,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(listed.len(), 1);
+    let (back, _) = created(&app.act(Action::RestoreWorktree {
+        project: fx.project.clone(),
+        snapshot: listed[0].snapshot.clone(),
+    }));
+    // The kept branch takes the name, so it comes back beside it.
+    assert_eq!(Path::new(&back), fx.path("hold-agent-restored"));
+    assert_eq!(
+        fs::read_to_string(Path::new(&back).join("README")).unwrap(),
+        "dirty\n"
+    );
+}
+
+#[test]
+fn processes_chasm_did_not_start_are_left_running_only_when_allowed() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("outside", false)));
+    let wt = fx.path("outside");
+    // Not chasmd's child: the shell's is handed to launchd.
+    let out = Command::new("sh")
+        .current_dir(&wt)
+        .args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"])
+        .output()
+        .unwrap();
+    let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+    let worktree = fx.worktree("outside");
+    let mut shown = inspect(&mut app, worktree.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !shown
+        .processes
+        .iter()
+        .any(|p| p.pid == pid && p.name == "sleep")
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the sleep isn't found: {shown:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        shown = inspect(&mut app, worktree.clone());
+    }
+    let remove = |token: String, allow_processes| Action::RemoveWorktree {
+        worktree: worktree.clone(),
+        token,
+        delete_branch: false,
+        allow_processes,
+    };
+    let (changes, shown) = changed(app.act(remove(shown.token, false)));
+    assert_eq!(changes, ["processes chasm didn't start are running in it"]);
+    assert!(wt.exists());
+    removed(&app.act(remove(shown.token, true)));
+    assert!(!wt.exists());
+    assert!(alive(pid), "left running");
+    // SAFETY: the sleep this test started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+#[test]
+fn a_locked_worktree_fails_before_its_terminals_are_closed() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("locked", false)));
+    let wt = fx.path("locked");
+    git(
+        &wt,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "on a stick",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let worktree = fx.worktree("locked");
+    let terminal = match app.act(Action::CreateShell {
+        worktree: worktree.clone(),
+    }) {
+        ActResult::Done {
+            created: Some(Created::Terminal { terminal }),
+            ..
+        } => terminal,
+        other => panic!("{other:?}"),
+    };
+    let shown = inspect(&mut app, worktree.clone());
+    assert_eq!(shown.locked.as_deref(), Some("on a stick"));
+    let failed = failure(app.act(Action::RemoveWorktree {
+        worktree,
+        token: shown.token,
+        delete_branch: false,
+        allow_processes: false,
+    }));
+    assert_eq!(failed.stage, WorktreeStage::Check, "{failed:?}");
+    assert!(failed.message.contains("locked"), "{failed:?}");
+    let closed: Option<i64> = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT closed_at FROM terminals WHERE terminal_id = ?1",
+            [terminal.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(closed, None, "left open");
+    assert!(wt.exists());
 }

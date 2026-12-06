@@ -571,7 +571,7 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::WorktreeChanged { changes, .. } => {
             format!("the worktree changed: {}", changes.join("; "))
         }
-        Rejection::WorktreeBusy {} => "another worktree operation is running".into(),
+        Rejection::WorktreeBusy {} => "the worktree is busy being created or removed".into(),
         Rejection::Settled {} => "the session is settled; restore it first".into(),
         Rejection::Busy { reason } => match reason {
             chasm_protocol::BusyReason::Turn {} => "a turn is running".into(),

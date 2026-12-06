@@ -445,7 +445,7 @@ fn running(shared: &Shared, key: &RunKey, sent: &str) -> String {
 /// Kills what is left of ended run `run` on this boot: its recorded
 /// process group while its leader lives, and processes carrying its run
 /// token. Whether nothing was.
-fn leftovers(shared: &Shared, session: &str, run: &str) -> Result<bool, String> {
+pub(crate) fn leftovers(shared: &Shared, session: &str, run: &str) -> Result<bool, String> {
     let dir = run_dir(&shared.paths, session, run);
     let child: Option<ChildInfo> = session_dir::read_json(&dir, CHILD)
         .map_err(|e| format!("cannot read {CHILD} of run {run}: {e}"))?;

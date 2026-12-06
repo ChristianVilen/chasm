@@ -49,14 +49,13 @@ use chasm_catalog::{Catalog, Project, Tools};
 use chasm_model::{ActionId, Harness, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,
-    RemovedBranch, RemovedWorktree, SendMode, ServerMsg, UnpushedCommit, WorktreeFailure,
-    WorktreeInspection, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeProcess,
-    WorktreeStage, WorktreeUpstream,
+    RemovedBranch, RemovedWorktree, SendMode, ServerMsg, WorktreeFailure, WorktreeInspection,
+    WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeStage,
 };
 use chasm_shim_protocol::MAX_WRITE;
-use chasm_worktree::inspect::{self, Inspection, Upstream};
+use chasm_worktree::inspect;
 use chasm_worktree::remove::{self, BranchOutcome, RemoveError, RemovePlan, RemoveStep};
-use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, StepError, Token, create};
+use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, StepError, create};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +64,7 @@ use crate::launch::{DEFAULT_PROFILE, child_env, shell_inherits};
 use crate::publish::catalog::{Load, Loaded};
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
+use crate::removal::RemoveToken;
 use crate::{Shared, now_ms};
 
 /// Overrides how long one hook may run, in milliseconds.
@@ -85,6 +85,9 @@ const ORPHAN_GRACE: Duration = Duration::from_secs(3);
 pub const NAMING_BIN_ENV: &str = "CHASM_NAMING_BIN";
 /// How long naming a branch may take.
 const NAMING_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A removal's first step, before [`RemovePlan`]'s.
+const SETTLE_LABEL: &str = "Stop agents and terminals";
 
 /// Operations running now, by operation ID.
 #[derive(Default)]
@@ -116,7 +119,10 @@ struct Request {
     agent: bool,
     /// The inspection a removal is checked against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    token: Option<Token>,
+    token: Option<RemoveToken>,
+    /// A removal leaves processes chasm didn't start running.
+    #[serde(default)]
+    allow_processes: bool,
 }
 
 /// An operation as a run of it sees it.
@@ -161,8 +167,13 @@ impl Op {
             ),
             Plan::Remove(p) => (
                 &p.path,
-                self.request.token.as_ref().and_then(|t| t.branch.clone()),
-                p.steps.iter().map(RemoveStep::label).collect(),
+                self.request
+                    .token
+                    .as_ref()
+                    .and_then(|t| t.git.branch.clone()),
+                std::iter::once(SETTLE_LABEL.to_owned())
+                    .chain(p.steps.iter().map(RemoveStep::label))
+                    .collect(),
             ),
         };
         let can_continue = matches!(
@@ -578,18 +589,20 @@ fn plan(
             worktree,
             token,
             delete_branch,
+            allow_processes,
         } => {
-            let token = Token::decode(token).map_err(fail)?;
+            let token = RemoveToken::decode(token).map_err(fail)?;
             let plan = remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
                 .map_err(fail)?;
-            if plan.path != token.path {
+            if plan.path != token.git.path {
                 return Err(fail(format!(
                     "the token is of {}, not {}",
-                    token.path.display(),
+                    token.git.path.display(),
                     plan.path.display()
                 )));
             }
             request.token = Some(token);
+            request.allow_processes = *allow_processes;
             Plan::Remove(plan)
         }
         _ => unreachable!(),
@@ -644,8 +657,8 @@ fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Resul
     decided(&tx, shared, action_id, hash)?;
     tx.execute(
         "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
-         pending_action, pending_hash, started_at, updated_at) \
-         VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0, ?1, ?6, ?7, ?7)",
+         pending_action, pending_hash, started_at, updated_at, path) \
+         VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0, ?1, ?6, ?7, ?7, ?8)",
         params![
             action_id.to_string(),
             kind_name(kind),
@@ -653,7 +666,8 @@ fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Resul
             serde_json::to_string(&op.plan).expect("a plan encodes"),
             serde_json::to_string(&op.request).expect("a request encodes"),
             hash,
-            op.started_ms
+            op.started_ms,
+            op.path().to_string_lossy()
         ],
     )
     .map_err(internal)?;
@@ -1009,6 +1023,7 @@ enum Outcome {
     /// A removal found the worktree changed: nothing was deleted.
     Changed {
         changes: Vec<String>,
+        inspection: Option<Box<WorktreeInspection>>,
         snapshot: Option<String>,
     },
     Failed {
@@ -1108,7 +1123,7 @@ fn step_failure(stage: WorktreeStage, e: StepError) -> WorktreeFailure {
 }
 
 fn steps(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     op: &Op,
     tools: &Tools,
     stop: &AtomicBool,
@@ -1209,19 +1224,73 @@ fn steps(
         }
         Plan::Remove(plan) => {
             let token = op.request.token.as_ref().expect("a removal has its token");
-            let mut on_step = on_step;
-            match plan.run(token, now_ms(), &mut ctx, &mut on_step) {
+            let project = Project {
+                git_dir: plan.git_dir.clone(),
+                root: plan.main_root.clone(),
+            };
+            // Before stopping anything: what runs there is what was shown.
+            on_step(0);
+            let now = inspect::inspect(tools, &project, &plan.path)
+                .and_then(|found| crate::removal::inspection(shared, found));
+            let now = match now {
+                Ok(now) => now,
+                Err(e) => {
+                    return Outcome::Failed {
+                        step: 0,
+                        failure: failure(WorktreeStage::Check, e, None),
+                    };
+                }
+            };
+            match crate::removal::changes_before_stop(token, &now, op.request.allow_processes) {
+                Ok(changes) if changes.is_empty() => {}
+                Ok(changes) => {
+                    return Outcome::Changed {
+                        changes,
+                        inspection: Some(Box::new(now)),
+                        snapshot: None,
+                    };
+                }
+                Err(e) => {
+                    return Outcome::Failed {
+                        step: 0,
+                        failure: failure(WorktreeStage::Check, e, None),
+                    };
+                }
+            }
+            if let Err(e) =
+                crate::removal::settle_and_close(shared, op.id, &plan.path, stop, ctx.on_line)
+            {
+                return Outcome::Failed {
+                    step: 0,
+                    // Their not stopping in time is this stage's failure.
+                    failure: match e.kind {
+                        FailKind::Stopped => step_failure(WorktreeStage::Settle, e),
+                        _ => failure(WorktreeStage::Settle, e.message, e.exit_code),
+                    },
+                };
+            }
+            let mut on_step = |index: usize| on_step(index + 1);
+            match plan.run(&token.git, now_ms(), &mut ctx, &mut on_step) {
                 Ok(removed) => {
                     on_step(plan.steps.len());
                     Outcome::Removed(removed)
                 }
                 Err(RemoveError::Changed {
-                    changes, snapshot, ..
+                    changes,
+                    inspection,
+                    snapshot,
                 }) => Outcome::Changed {
                     changes,
+                    inspection: crate::removal::inspection(shared, *inspection)
+                        .inspect_err(|e| {
+                            eprintln!("chasmd: cannot inspect {}: {e}", plan.path.display())
+                        })
+                        .ok()
+                        .map(Box::new),
                     snapshot: snapshot.map(|s| s.reference),
                 },
                 Err(RemoveError::Failed { step, error, .. }) => {
+                    let step_index = step + 1;
                     let stage = match plan.steps[step] {
                         RemoveStep::Check | RemoveStep::Recheck => WorktreeStage::Check,
                         RemoveStep::Snapshot => WorktreeStage::Snapshot,
@@ -1229,7 +1298,7 @@ fn steps(
                         RemoveStep::Checkout | RemoveStep::Branch => WorktreeStage::Remove,
                     };
                     Outcome::Failed {
-                        step,
+                        step: step_index,
                         failure: step_failure(stage, error),
                     }
                 }
@@ -1301,8 +1370,16 @@ fn conclude(
             };
             (result, None)
         }
-        Outcome::Changed { changes, snapshot } => (
-            rejected(Rejection::WorktreeChanged { changes, snapshot }),
+        Outcome::Changed {
+            changes,
+            inspection,
+            snapshot,
+        } => (
+            rejected(Rejection::WorktreeChanged {
+                changes,
+                inspection,
+                snapshot,
+            }),
             None,
         ),
         Outcome::Failed { step, failure } => {
@@ -1737,7 +1814,7 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
             let found =
                 inspect::inspect(&tools, &project, Path::new(&worktree.path)).map_err(internal)?;
             Ok(FetchBody::InspectWorktree {
-                inspection: Box::new(inspection(found)),
+                inspection: Box::new(crate::removal::inspection(shared, found).map_err(internal)?),
             })
         }
         FetchReq::RemovedWorktrees { .. } => {
@@ -1757,52 +1834,5 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
             })
         }
         _ => unreachable!(),
-    }
-}
-
-fn inspection(found: Inspection) -> WorktreeInspection {
-    WorktreeInspection {
-        path: found.path.to_string_lossy().into_owned(),
-        branch: found.branch,
-        head: found.head,
-        main: found.main,
-        locked: found.locked,
-        changed: found.changed,
-        untracked: found.untracked,
-        ignored: found.ignored,
-        unpushed: found
-            .unpushed
-            .into_iter()
-            .map(|c| UnpushedCommit {
-                oid: c.oid,
-                subject: c.subject,
-            })
-            .collect(),
-        unpushed_count: found.unpushed_count,
-        upstream: match found.upstream {
-            Upstream::Detached => WorktreeUpstream::Detached {},
-            Upstream::None => WorktreeUpstream::None {},
-            Upstream::Gone { name } => WorktreeUpstream::Gone { name },
-            Upstream::Tracking {
-                name,
-                ahead,
-                behind,
-            } => WorktreeUpstream::Tracking {
-                name,
-                ahead,
-                behind,
-            },
-        },
-        processes: found
-            .processes
-            .into_iter()
-            .map(|p| WorktreeProcess {
-                pid: p.pid,
-                name: p.name,
-                cwd: p.cwd.to_string_lossy().into_owned(),
-            })
-            .collect(),
-        processes_incomplete: !found.processes_complete,
-        token: found.token.encode(),
     }
 }

@@ -162,16 +162,25 @@ pub enum Action {
     },
     /// Removes `worktree` if it still matches `token`, the token of an
     /// [`InspectWorktree`](crate::FetchReq::InspectWorktree) shown to the
-    /// user: snapshots what removing it would lose, runs `pre_remove`, then
-    /// removes the checkout and, with `delete_branch`, its branch. Runs as
-    /// a worktree operation, as `CreateWorktree` does. A change since the
-    /// inspection is rejected as [`Rejection::WorktreeChanged`] before
-    /// anything is deleted. Done with [`Created::Removed`].
+    /// user. While it runs, nothing new starts in the worktree: actions
+    /// that would start or wake an agent or terminal there are rejected as
+    /// [`Rejection::WorktreeBusy`]. It settles the worktree's agents, even
+    /// mid-turn, and closes its terminals, and waits for their processes
+    /// to end; then it snapshots what removing it would lose, runs
+    /// `pre_remove`, and removes the checkout and, with `delete_branch`,
+    /// its branch. Runs as a worktree operation, as `CreateWorktree` does.
+    /// Processes in it that aren't chasm's are left running, and only with
+    /// `allow_processes`. A change since the inspection (a new agent,
+    /// terminal or process, an agent that got busy, a file) is rejected as
+    /// [`Rejection::WorktreeChanged`] before anything is deleted. Done with
+    /// [`Created::Removed`].
     RemoveWorktree {
         worktree: WorktreeRef,
         token: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         delete_branch: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_processes: bool,
     },
     /// Restores the snapshot `snapshot` names (its ref, or the ref's name
     /// under `refs/chasm/removed/`) as a new worktree: its branch, or
@@ -439,10 +448,13 @@ pub enum Rejection {
     },
     WorktreeFailed(WorktreeFailure),
     /// The worktree changed since the inspection the removal named, so
-    /// nothing was deleted: `changes` says how. `snapshot` is the ref of
-    /// a snapshot taken before a `pre_remove` hook changed it.
+    /// nothing was deleted: `changes` says how, and `inspection` is a new
+    /// one to show, if chasmd could make it. `snapshot` is the ref of a
+    /// snapshot taken before a `pre_remove` hook changed it.
     WorktreeChanged {
         changes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inspection: Option<Box<crate::WorktreeInspection>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snapshot: Option<String>,
     },
@@ -525,6 +537,9 @@ pub enum WorktreeStage {
     Interrupted,
     /// Inspecting the worktree again failed.
     Check,
+    /// Settling the worktree's agents and closing its terminals failed, or
+    /// they didn't end in time.
+    Settle,
     Snapshot,
     /// `git worktree remove` failed.
     Remove,

@@ -166,6 +166,9 @@ enum Command {
         /// Delete its branch too
         #[arg(long)]
         delete_branch: bool,
+        /// Leave processes chasm didn't start running in it
+        #[arg(long)]
+        allow_processes: bool,
     },
     /// Restore a removed worktree's snapshot as a new worktree
     RestoreWorktree {
@@ -499,10 +502,12 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             worktree: args,
             token,
             delete_branch,
+            allow_processes,
         } => Action::RemoveWorktree {
             worktree: worktree(paths, args)?,
             token,
             delete_branch,
+            allow_processes,
         },
         Command::RestoreWorktree { project, snapshot } => Action::RestoreWorktree {
             project: project_id(paths, &project)?,

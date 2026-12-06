@@ -19,8 +19,8 @@ use chasm_protocol::{
     ClientKind, ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError, FetchReq,
     Harness, HistoryResume, Key, Op, OutboxStatus, PrState, Refusal, Rejection, RemovedBranch,
     ResetReason, Review, Row, SendMode, ServerMsg, SessionStatus, SnoozeUntil, StopState,
-    TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeOpKind, WorktreeOpState,
-    WorktreeStage, WorktreeUpstream, model,
+    TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeAgentState, WorktreeOpKind,
+    WorktreeOpState, WorktreeStage, WorktreeUpstream, model,
 };
 use chasm_shim_protocol::framing::{read_frame, write_frame};
 use serde::Serialize;
@@ -354,6 +354,7 @@ fn fixtures_cover_every_variant() {
         ("WorktreeStage", variants::<WorktreeStage>()),
         ("RemovedBranch", variants::<RemovedBranch>()),
         ("WorktreeUpstream", variants::<WorktreeUpstream>()),
+        ("WorktreeAgentState", variants::<WorktreeAgentState>()),
         ("WorktreeOpKind", variants::<WorktreeOpKind>()),
         ("WorktreeOpState", variants::<WorktreeOpState>()),
         ("OutboxStatus", variants::<OutboxStatus>()),

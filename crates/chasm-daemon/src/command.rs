@@ -523,6 +523,36 @@ fn execute_with(
         Ok(None) => {}
         Err(e) => return (internal(e), fx),
     }
+    // Nothing starts in a worktree being removed.
+    let starts_in = crate::removal::starts_in(
+        &tx,
+        action,
+        match &prepared.allocated {
+            Some(Ok((_, cwd))) => Some(cwd.as_str()),
+            _ => None,
+        },
+        match &prepared.worktree {
+            Some(terminal::Target::Worktree(path)) => Some(path.as_str()),
+            _ => None,
+        },
+        matches!(prepared.fresh, Some(Ok(_))),
+    )
+    .and_then(|dir| match dir {
+        Some(dir) => crate::removal::fenced(&tx, &dir),
+        None => Ok(false),
+    });
+    match starts_in {
+        Ok(true) => {
+            let result = rejected(Rejection::WorktreeBusy {});
+            if let Err(e) = store_receipt(&tx, action_id, hash, &result).and_then(|()| tx.commit())
+            {
+                return (internal(e), Effects::default());
+            }
+            return (result, Effects::default());
+        }
+        Ok(false) => {}
+        Err(e) => return (internal(e), fx),
+    }
     let st = shared.state();
     let mut prepared = prepared;
     if let Action::Settle { session } = action {

@@ -42,6 +42,7 @@ pub mod prompts;
 pub mod prune;
 pub mod publish;
 pub mod recovery;
+mod removal;
 pub mod resume;
 pub mod scheduler;
 pub mod seal;

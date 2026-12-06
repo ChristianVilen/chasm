@@ -1,0 +1,17 @@
+{
+  "Ack": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "result": {
+      "Rejected": {
+        "reason": {
+          "WorktreeFailed": {
+            "stage": "Settle",
+            "message": "agent 01JEB6R2A1B2C3D4E5F6G7H8J9 didn't stop in 60s",
+            "output": "",
+            "truncated": false
+          }
+        }
+      }
+    }
+  }
+}

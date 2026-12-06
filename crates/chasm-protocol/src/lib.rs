@@ -92,5 +92,6 @@ pub use topic::*;
 /// harness choice and approval modes, version 10 pull requests and
 /// `Focused`, version 11 plan usage, version 12 prompt attachments,
 /// version 13 worktree operations, version 14 a new worktree's session
-/// made before its setup and branches named in the background.
-pub const PROTOCOL: u16 = 14;
+/// made before its setup and branches named in the background, version 15
+/// settling and fencing a worktree being removed.
+pub const PROTOCOL: u16 = 15;

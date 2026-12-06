@@ -1,12 +1,16 @@
 //! `chasm ctl worktree`: inspects a worktree, lists a project's removed
 //! worktrees, and removes one after inspecting it, as the app does.
+//!
+//! `chasm worktree`: lists a project's removed worktrees and restores one,
+//! for people.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::Subcommand;
 use chasm_core::channel::ChannelPaths;
-use chasm_protocol::{Action, FetchBody, FetchError, FetchReq};
+use chasm_protocol::{ActResult, Action, Created, FetchBody, FetchError, FetchReq, Rejection};
 
 use crate::act::{self, Conn, WorktreeArgs};
 
@@ -34,7 +38,94 @@ pub enum Worktree {
         /// Remove it without stopping to show what it would lose
         #[arg(long)]
         yes: bool,
+        /// Leave processes chasm didn't start running in it
+        #[arg(long)]
+        allow_processes: bool,
     },
+}
+
+/// `chasm worktree`.
+#[derive(Subcommand)]
+pub enum UserWorktree {
+    /// List the project's removed worktrees that can be restored, newest
+    /// first; each is kept for 30 days
+    Removed {
+        /// Any path in the project's repository; the current directory by
+        /// default
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Restore a removed worktree as a new worktree, with the files and
+    /// commits it had, and print its path
+    Restore {
+        /// Its name as `chasm worktree removed` lists it, or its ref
+        snapshot: String,
+        /// Any path in the project's repository; the current directory by
+        /// default
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+}
+
+/// Runs `chasm worktree`; `false` if it failed in a way chasmd reported.
+pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
+    match command {
+        UserWorktree::Removed { project } => {
+            let project = act::project_id(paths, &project)?;
+            let conn = Conn::start(paths);
+            let snapshots = match fetch(&conn, FetchReq::RemovedWorktrees { project })? {
+                Some(FetchBody::RemovedWorktrees { snapshots }) => snapshots,
+                Some(other) => bail!("unexpected fetch result {other:?}"),
+                None => return Ok(false),
+            };
+            if snapshots.is_empty() {
+                eprintln!("chasm: no removed worktrees in the last 30 days");
+            }
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            for s in snapshots {
+                let name = s.snapshot.trim_start_matches(SNAPSHOT_PREFIX);
+                let branch = s.branch.as_deref().unwrap_or("(detached)");
+                let ago = ago(now_ms - s.removed_ms);
+                println!("{name}\t{branch}\t{ago}\t{}", s.path);
+            }
+        }
+        UserWorktree::Restore { snapshot, project } => {
+            let project = act::project_id(paths, &project)?;
+            let conn = Conn::start(paths);
+            let action = Action::RestoreWorktree { project, snapshot };
+            match conn.ack(chasm_client::new_action_id(), action)? {
+                ActResult::Done {
+                    created: Some(Created::Worktree { path, .. }),
+                    ..
+                } => println!("{path}"),
+                ActResult::Done { .. } => {}
+                ActResult::Rejected { reason } => {
+                    let message = match reason {
+                        Rejection::WorktreeFailed(f) => f.message,
+                        other => format!("{other:?}"),
+                    };
+                    eprintln!("chasm: not restored: {message}");
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+const SNAPSHOT_PREFIX: &str = "refs/chasm/removed/";
+
+/// `ms` as a rough age: "5m ago", "3h ago", "2d ago".
+fn ago(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    match minutes {
+        0 => "just now".to_owned(),
+        1..60 => format!("{minutes}m ago"),
+        60..1440 => format!("{}h ago", minutes / 60),
+        _ => format!("{}d ago", minutes / 1440),
+    }
 }
 
 /// Runs the command; `false` if it failed in a way chasmd reported.
@@ -65,6 +156,7 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
             worktree,
             delete_branch,
             yes,
+            allow_processes,
         } => {
             let worktree = act::worktree(paths, worktree)?;
             let conn = Conn::start(paths);
@@ -87,6 +179,7 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
                 worktree,
                 token: inspection.token,
                 delete_branch,
+                allow_processes,
             };
             return conn.send(chasm_client::new_action_id(), action);
         }

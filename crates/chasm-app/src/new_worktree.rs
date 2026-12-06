@@ -339,9 +339,10 @@ impl NewWorktree {
                     WorktreeStage::Stopped => "Setup was stopped",
                     WorktreeStage::Interrupted => "chasmd stopped during setup",
                     WorktreeStage::Session => "The agent didn't start",
-                    WorktreeStage::Check | WorktreeStage::Snapshot | WorktreeStage::Remove => {
-                        "Creating the worktree failed"
-                    }
+                    WorktreeStage::Check
+                    | WorktreeStage::Settle
+                    | WorktreeStage::Snapshot
+                    | WorktreeStage::Remove => "Creating the worktree failed",
                 };
                 let exit = failure
                     .exit_code

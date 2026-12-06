@@ -10,6 +10,7 @@ mod new_worktree;
 mod notifications;
 mod open_in;
 mod prefix;
+mod remove_worktree;
 mod search;
 mod shell;
 mod sidebar;
@@ -64,6 +65,7 @@ fn run_shell() -> Result<()> {
             chasm_editor::init(cx);
             chat::composer::init(cx);
             new_worktree::init(cx);
+            remove_worktree::init(cx);
             chooser::init(cx);
             tabs::init(cx);
             shell::init(cx);

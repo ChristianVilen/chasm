@@ -37,6 +37,9 @@ enum Commands {
     Ctl(Ctl),
     /// Run commands in terminals of their own, in tabs of a worktree
     Terminal(terminal::Terminal),
+    /// List and restore removed worktrees
+    #[command(subcommand)]
+    Worktree(worktree::UserWorktree),
 }
 
 #[derive(Subcommand)]
@@ -159,6 +162,12 @@ fn main() -> Result<ExitCode> {
         Commands::Ctl(ctl) => ctl,
         Commands::Terminal(t) => {
             return Ok(match terminal::run(&paths, t)? {
+                true => ExitCode::SUCCESS,
+                false => ExitCode::FAILURE,
+            });
+        }
+        Commands::Worktree(w) => {
+            return Ok(match worktree::run_user(&paths, w)? {
                 true => ExitCode::SUCCESS,
                 false => ExitCode::FAILURE,
             });

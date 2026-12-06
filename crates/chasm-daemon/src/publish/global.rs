@@ -164,6 +164,9 @@ pub enum GlobalMsg {
     /// A stop of a run of the session was asked for, failed or completed
     /// ([`crate::stop`]).
     Stop(SessionId),
+    /// The session's disposition changed other than by an action's `Ack`:
+    /// a removal settled it.
+    Disposition(SessionId),
     /// Records the directory run `run` of terminal `terminal` last
     /// reported, if it isn't recorded yet, without waiting out
     /// [`META_INTERVAL`]; answers whether nothing is left unrecorded. A
@@ -902,6 +905,7 @@ impl Actor {
                 ack.conn.push_global(ack.msg);
                 let _ = ack.done.send(());
             }
+            GlobalMsg::Disposition(session) => self.reload_disposition(session),
             GlobalMsg::Terminal(id) => self.reload_terminal(id),
             GlobalMsg::ClosedTerminals => self.drop_closed_terminals(),
             GlobalMsg::RunState {

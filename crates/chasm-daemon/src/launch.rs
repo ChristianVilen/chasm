@@ -398,6 +398,7 @@ pub(crate) fn launch_run(
     let run = run.to_string();
 
     let dir = run_dir(&shared.paths, session, &run);
+    let fence = cwd.clone();
     let intent = Intent {
         session_id: session.to_owned(),
         run_id: run.clone(),
@@ -421,7 +422,7 @@ pub(crate) fn launch_run(
     let recorded = (|| {
         let mut db = shared.db();
         // Under the write lock, which shutdown may take meanwhile.
-        commit_run(&mut db, session, &run, |tx| {
+        commit_run(&mut db, session, &run, &fence, |tx| {
             gate()?;
             record(tx)?;
             // The mode its argv has, whatever the session's is by now.
@@ -448,12 +449,14 @@ pub(crate) fn launch_run(
     Ok(run)
 }
 
-/// Records run `run` of `session` with `record` in a transaction of its
-/// own, unless the session is settled.
+/// Records run `run` of `session`, which starts in `cwd`, with `record` in
+/// a transaction of its own, unless the session is settled or a removal
+/// holds `cwd`.
 fn commit_run(
     db: &mut rusqlite::Connection,
     session: &str,
     run: &str,
+    cwd: &Path,
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
 ) -> Result<(), String> {
     // Immediate: a deferred transaction that reads before it writes fails
@@ -464,6 +467,10 @@ fn commit_run(
     // Settling it commits first, or sees the run starting and waits.
     if crate::disposition::is_settled(&tx, session).map_err(|e| e.to_string())? {
         return Err(format!("session {session} is settled"));
+    }
+    // Nothing starts in a worktree being removed, whatever asked.
+    if crate::removal::fenced(&tx, cwd).map_err(|e| e.to_string())? {
+        return Err(format!("{} is being removed", cwd.display()));
     }
     record(&tx)?;
     tx.commit()
@@ -578,7 +585,7 @@ mod tests {
         // Committed after the settled check has read, a write from another
         // connection would leave the run a stale snapshot to write from.
         let writer = crate::db::commit_after(&path, Duration::from_millis(300));
-        commit_run(&mut db, "s", "1", |tx| {
+        commit_run(&mut db, "s", "1", Path::new("/"), |tx| {
             tx.execute(
                 "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
                  VALUES ('s', 'default', '/', '1', 0)",
@@ -597,6 +604,35 @@ mod tests {
             )
             .unwrap();
         assert_eq!(run, "1");
+    }
+
+    #[test]
+    fn no_run_starts_under_a_worktree_being_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        db.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+             started_at, updated_at, path) \
+             VALUES ('op', 'remove', 'p', 'running', '{}', '{}', 0, 0, 0, '/w/gone')",
+            [],
+        )
+        .unwrap();
+        let record = |tx: &rusqlite::Transaction| {
+            tx.execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+                 VALUES ('s', 'default', '/', '1', 0)",
+                [],
+            )
+            .map(drop)
+            .map_err(|e| e.to_string())
+        };
+        let refused = commit_run(&mut db, "s", "1", Path::new("/w/gone/src"), record);
+        assert_eq!(refused, Err("/w/gone/src is being removed".into()));
+        // Nor is a worktree whose path merely starts the same way fenced.
+        commit_run(&mut db, "s", "1", Path::new("/w/gone-too"), record).unwrap();
+        // Or a terminal's.
+        let fenced = crate::terminal::create(&db, "p", "/w/gone", "shell", "/w/gone", None, 0);
+        assert!(fenced.is_err());
     }
 
     #[test]
