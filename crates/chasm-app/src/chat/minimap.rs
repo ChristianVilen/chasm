@@ -33,6 +33,7 @@ use super::ChatView;
 use super::model::RowKey;
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 
 actions!(
     chat,
@@ -757,7 +758,7 @@ impl ChatView {
                 .border_color(style::edge())
                 .rounded(style::radius::R8)
                 .shadow(popup_shadow())
-                .text_size(style::size::S12)
+                .ty(style::ty::LABEL)
                 .line_height(style::r(18.))
                 .child(
                     div()
@@ -772,7 +773,7 @@ impl ChatView {
                 .child(
                     div()
                         .text_color(style::faint())
-                        .text_size(style::size::S11)
+                        .ty(style::ty::CAPTION)
                         .child(place),
                 ),
         )
@@ -864,8 +865,7 @@ impl ChatView {
                     div()
                         .flex_none()
                         .text_color(style::faint())
-                        .text_size(style::size::S11)
-                        .font_features(style::tabular())
+                        .ty(style::ty::CAPTION)
                         .child(super::dock::duration(secs))
                 }))
         });
@@ -906,13 +906,7 @@ impl ChatView {
                     .children(placeholder)
                     .child(list.filter.clone()),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(style::size::S11)
-                    .font_features(style::tabular())
-                    .child(count),
-            );
+            .child(div().flex_none().ty(style::ty::CAPTION).child(count));
         let none = shown.is_empty().then(|| {
             div()
                 .pt(style::r(6.))
@@ -945,7 +939,7 @@ impl ChatView {
                 .border_color(style::edge())
                 .rounded(style::radius::R8)
                 .shadow(popup_shadow())
-                .text_size(style::size::S12)
+                .ty(style::ty::LABEL)
                 .child(field)
                 .child(
                     div()

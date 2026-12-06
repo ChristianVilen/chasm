@@ -3,23 +3,26 @@
 
 pub use chasm_ui::tokens::color::*;
 pub use chasm_ui::tokens::font::{mono, tabular};
-pub use chasm_ui::tokens::{
-    border, column, design_px, height, icon, motion, r, radius, space, text as size,
-};
+pub use chasm_ui::tokens::ty::{self, Typed};
+pub use chasm_ui::tokens::{border, column, design_px, height, icon, motion, r, radius, space};
 
-/// Markdown in the chat: the prototype's 13.5 px body on its dark
+/// Markdown in the chat: the body role's prose on the prototype's dark
 /// palette, scaled by the text `zoom`. Without `syntax`, code stays
 /// uncolored, as a block that is still streaming does.
 pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
-    let mut s = chasm_markup_view::MarkupStyle::github(true).zoomed(13.5 / 14.);
+    let body = ty::BODY;
+    let mut s = chasm_markup_view::MarkupStyle::github(true);
+    s.text_size = design_px(body.size);
     s.background = bg().into();
-    s.line_height = size::BODY_LINE_HEIGHT;
-    s.heading_scale = [1.2, 1.15, 1., 1., 0.93, 0.9];
+    s.line_height = body.line.0 / body.size.0;
+    // h1 18 px and h2 16 px; the rest at the body's size, set apart by
+    // weight and colour, so no heading reads smaller than its text.
+    s.heading_scale = [18. / 14., 16. / 14., 1., 1., 1., 1.];
     s.heading_rule_max_level = 0;
-    s.heading_line_height = 1.35;
+    s.heading_line_height = 1.3;
     s.block_gap = design_px(space::S12);
     s.text_gap = design_px(space::S9);
-    s.heading_gap = gpui::px(18.);
+    s.heading_gap = gpui::px(22.);
     s.heading_color = Some(strong().into());
     s.strong_color = Some(strong().into());
     s.tight_item_gap = design_px(space::S4);
@@ -44,11 +47,13 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     s.code_header = Some(chasm_markup_view::CodeHeader {
         height: design_px(height::H26),
         padding_x: design_px(space::S14),
-        text_size: design_px(size::S10_5),
+        text_size: design_px(ty::MICRO.size),
         color: faint().into(),
     });
-    s.code_text_size = design_px(size::S12);
-    s.code_line_height = 1.55;
+    s.mono_features = chasm_ui::tokens::font::code();
+    s.inline_code.scale = 0.9;
+    s.code_text_size = design_px(ty::CODE.size);
+    s.code_line_height = ty::CODE.line.0 / ty::CODE.size.0;
     s.radius = radius::R8;
     s.quote_bar_width = border::RULE;
     s.quote_bar_color = edge().into();

@@ -29,6 +29,7 @@ use crate::chat::{self, ChatView};
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar::{self, SidebarEvent, menu::MenuTarget};
 use crate::style;
+use crate::style::Typed as _;
 use crate::tabs::tip;
 use crate::workspace::{self, Selection};
 
@@ -839,8 +840,7 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
-                    .text_size(style::size::S12)
-                    .font_family(style::mono())
+                    .ty(style::ty::CODE)
                     // The selected pane's is brightest.
                     .text_color(if at.as_ref().is_none_or(|a| a.selected) {
                         style::strong()
@@ -855,15 +855,14 @@ impl Shell {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(style::size::S11)
-                    .font_family(style::mono())
+                    .ty(style::ty::CAPTION.mono())
                     .text_color(style::faint())
                     .child(SharedString::from(path)),
             )
             .children(tag.map(|(tag, color)| {
                 div()
                     .flex_none()
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .text_color(color)
                     .child(SharedString::from(tag))
             }));
@@ -1090,8 +1089,7 @@ impl Shell {
                             .min_w_0()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .font_family(style::mono())
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION.mono())
                             .text_color(style::soft())
                             .child(SharedString::from(at)),
                     )
@@ -1119,7 +1117,7 @@ impl Shell {
             .items_center()
             .gap(style::space::S10)
             .overflow_hidden()
-            .text_size(style::size::S12)
+            .ty(style::ty::LABEL)
             .text_color(style::muted())
             .child(status)
             .when_some(harness, |m, h| m.child(sep()).child(h))
@@ -1136,7 +1134,7 @@ impl Shell {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(style::size::S15)
+                    .ty(style::ty::TITLE)
                     .line_height(style::height::H26)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::strong())
@@ -1243,7 +1241,7 @@ impl Shell {
                         .border_1()
                         .border_color(style::edge())
                         .rounded(style::radius::R10)
-                        .text_size(style::size::S11)
+                        .ty(style::ty::CAPTION)
                         .text_color(style::soft())
                         .cursor_pointer()
                         .hover(|s| s.bg(style::hover()).text_color(style::text()))
@@ -1311,8 +1309,7 @@ fn ended_line(reason: &str, next: &str) -> Div {
     };
     div()
         .flex_none()
-        .font_family(style::mono())
-        .text_size(style::size::S12)
+        .ty(style::ty::CODE)
         .line_height(style::r(18.))
         .text_color(style::wait())
         .child(text)

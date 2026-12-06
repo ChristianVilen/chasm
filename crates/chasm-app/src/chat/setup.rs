@@ -14,6 +14,7 @@ use super::ui::{self, Tone};
 use super::{ChatView, Mode, OpenCommand};
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 
 /// Lines of output shown while a step runs, and once it failed.
 const RUNNING_LINES: usize = 4;
@@ -59,9 +60,8 @@ impl ChatView {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .font_family(style::mono())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION.mono())
                     .text_color(style::soft())
                     .child(SharedString::from(name)),
             )
@@ -69,9 +69,8 @@ impl ChatView {
             .child(
                 div()
                     .flex_none()
-                    .font_family(style::mono())
                     .font_weight(FontWeight::NORMAL)
-                    .text_size(style::size::S11)
+                    .ty(style::ty::CAPTION.mono())
                     .text_color(style::faint())
                     .child(SharedString::from(format!(
                         "{} of {}",
@@ -163,7 +162,7 @@ impl ChatView {
         let why = failure.map(|f| {
             div()
                 .mt(style::space::S4)
-                .text_size(style::size::S12)
+                .ty(style::ty::LABEL)
                 .text_color(style::text2())
                 .child(SharedString::from(f.message.clone()))
         });
@@ -183,7 +182,7 @@ impl ChatView {
             .map(|why| {
                 div()
                     .mt(style::r(9.))
-                    .text_size(style::size::S12)
+                    .ty(style::ty::LABEL)
                     .text_color(style::fail())
                     .debug_selector(|| "setup-refused".into())
                     .child(SharedString::from(why))
@@ -275,7 +274,7 @@ impl ChatView {
             })
             .rounded(style::radius::R10)
             .bg(style::panel())
-            .text_size(style::size::S12_5)
+            .ty(style::ty::LABEL)
             .child(header)
             .child(bar)
             // A long list scrolls; its buttons stay in view.
@@ -370,9 +369,7 @@ fn log_well(log: &[String], lines: usize, cut: bool) -> Div {
         .bg(style::well())
         .border_1()
         .border_color(style::border())
-        .font_family(style::mono())
-        .text_size(style::size::S11_5)
-        .line_height(relative(1.55))
+        .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
         .when(cut, |d| d.child("…"))
         .children(log.iter().map(|line| {

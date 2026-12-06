@@ -19,6 +19,7 @@ use super::model::{Gap, Row, RowKey};
 use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 use chasm_markup_view::SelectBody;
 use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::selectable::Select;
@@ -167,8 +168,7 @@ impl ChatView {
                         div()
                             .pl(style::r(22.))
                             .pt(style::r(2.))
-                            .text_size(style::size::S12_5)
-                            .line_height(relative(1.55))
+                            .ty(style::ty::LABEL)
                             .text_color(style::faint())
                             .child(SharedString::from(text.trim().to_owned())),
                     );
@@ -192,7 +192,7 @@ impl ChatView {
                     div()
                         .id("subagent-hidden")
                         .flex_none()
-                        .text_size(style::size::S11_5)
+                        .ty(style::ty::CAPTION)
                         .text_color(style::faint())
                         .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                         .child(format!("Details not shown for {}", harness.as_str()))
@@ -209,7 +209,7 @@ impl ChatView {
                     .border_1()
                     .border_color(style::border())
                     .rounded(style::radius::R8)
-                    .text_size(style::size::S12_5)
+                    .ty(style::ty::LABEL)
                     .text_color(style::text2())
                     .child(icon(Icon::Agent, style::icon::I13).text_color(style::faint()))
                     .child(chip("agent"))
@@ -218,7 +218,7 @@ impl ChatView {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION)
                             .text_color(status.color())
                             .when(opens, |d| d.group_hover("subagent", |s| s.invisible()))
                             .child(status.element(&item.id)),
@@ -236,7 +236,7 @@ impl ChatView {
                         .gap(style::space::S2)
                         .pl(style::space::S8)
                         .bg(style::panel())
-                        .text_size(style::size::S11_5)
+                        .ty(style::ty::CAPTION)
                         .text_color(style::accent())
                         .invisible()
                         .group_hover("subagent", |s| s.visible())
@@ -268,7 +268,7 @@ impl ChatView {
                     .flex()
                     .flex_col()
                     .gap(px(1.))
-                    .text_size(style::size::S12_5)
+                    .ty(style::ty::LABEL)
                     .child(
                         div()
                             .flex()
@@ -280,9 +280,8 @@ impl ChatView {
                             .child("Tasks")
                             .child(
                                 div()
-                                    .text_size(style::size::S11)
+                                    .ty(style::ty::CAPTION)
                                     .font_weight(FontWeight::MEDIUM)
-                                    .font_features(style::tabular())
                                     .text_color(if done == todos.len() {
                                         style::run()
                                     } else {
@@ -320,7 +319,7 @@ impl ChatView {
                 .bg(style::panel())
                 .child(
                     div()
-                        .text_size(style::size::S11_5)
+                        .ty(style::ty::CAPTION)
                         .text_color(style::faint())
                         .child("Plan"),
                 )
@@ -382,7 +381,7 @@ impl ChatView {
                         .gap_2()
                         .h(style::r(28.))
                         .px(style::r(10.))
-                        .text_size(style::size::S12_5)
+                        .ty(style::ty::LABEL)
                         .text_color(style::muted())
                         .child("Unrecognized event"),
                 )
@@ -446,7 +445,7 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(style::space::S8)
-                    .text_size(style::size::S13)
+                    .ty(style::ty::UI)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::strong())
                     .child(icon(Icon::Warn, style::icon::I13).text_color(style::fail()))
@@ -455,7 +454,7 @@ impl ChatView {
             .child(
                 div()
                     .pl(style::r(21.))
-                    .text_size(style::size::S12_5)
+                    .ty(style::ty::LABEL)
                     .text_color(style::text2())
                     .child(format!(
                         "The turn didn't start. Run {name} in a terminal once to sign in, then \
@@ -556,7 +555,7 @@ impl ChatView {
                 div()
                     .id("more")
                     .mt(style::r(3.))
-                    .text_size(style::size::S12)
+                    .ty(style::ty::LABEL)
                     .text_color(style::accent())
                     .cursor_pointer()
                     .on_click(cx.listener(toggle(key)))
@@ -570,7 +569,7 @@ impl ChatView {
         let sender = from.map(|session| {
             div()
                 .id("from")
-                .text_size(style::size::S12)
+                .ty(style::ty::LABEL)
                 .text_color(style::accent())
                 .cursor_pointer()
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
@@ -589,7 +588,7 @@ impl ChatView {
                 .h(px(20.))
                 .px(px(7.))
                 .rounded(style::radius::R5)
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION)
                 .text_color(style::muted())
                 .cursor_pointer()
                 .hover(|s| s.bg(style::hover()).text_color(style::text()))
@@ -860,7 +859,7 @@ impl ChatView {
             .h(style::r(20.))
             .px(style::r(7.))
             .rounded(style::radius::R5)
-            .text_size(style::size::S11_5)
+            .ty(style::ty::CAPTION)
             .text_color(style::muted())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()).text_color(style::text()))
@@ -952,7 +951,7 @@ impl ChatView {
             .child(
                 annotation
                     .flex_none()
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .font_features(style::tabular()),
             );
         let mut card = div()
@@ -1019,7 +1018,7 @@ pub(crate) fn tool_name(name: &str) -> Div {
     div()
         .flex_none()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(style::size::S12)
+        .ty(style::ty::LABEL)
         .text_color(style::soft())
         .child(SharedString::from(name.to_owned()))
 }
@@ -1029,8 +1028,7 @@ pub(crate) fn tool_name(name: &str) -> Div {
 pub(crate) fn tool_summary(tool: ToolKind, input: &serde_json::Value) -> Div {
     ellipsis(tool_arg(tool, input))
         .flex_1()
-        .font_family(style::mono())
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
 }
 
@@ -1051,8 +1049,7 @@ pub(crate) fn prompt_bubble(accent: bool) -> Div {
         .rounded_tr(px(12.))
         .rounded_bl(px(12.))
         .rounded_br(px(4.))
-        .text_size(style::size::S13_5)
-        .line_height(relative(1.55))
+        .ty(style::ty::BODY)
 }
 
 /// What a prompt too long to show whole shows while folded.
@@ -1075,7 +1072,7 @@ fn text_end(mut body: Div, item: &Item, caret: bool) -> Div {
         body = body.child(
             div()
                 .mt(style::r(4.))
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION)
                 .text_color(style::wait())
                 .child("The reply was cut off when the turn ended."),
         );
@@ -1144,7 +1141,7 @@ fn faint_line(text: &'static str) -> Div {
         .justify_center()
         .h(style::r(24.))
         .items_center()
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .child(text)
 }
@@ -1159,7 +1156,7 @@ fn fold_row(glyph: impl IntoElement) -> Div {
         .min_h(style::height::H24)
         .pl(style::space::S2)
         .max_w_full()
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .text_color(style::muted())
         .child(glyph)
 }
@@ -1189,8 +1186,7 @@ fn chip(text: &'static str) -> Div {
         .px(style::r(5.))
         .rounded(style::radius::R4)
         .bg(style::panel2())
-        .font_family(style::mono())
-        .text_size(style::size::S10_5)
+        .ty(style::ty::MICRO.mono())
         .text_color(style::muted())
         .child(text)
 }
@@ -1205,11 +1201,7 @@ pub(crate) fn ellipsis(text: impl Into<SharedString>) -> Div {
 }
 
 fn pre(text: impl Into<SharedString>) -> Div {
-    div()
-        .font_family(style::mono())
-        .text_size(style::size::S11_5)
-        .line_height(relative(1.55))
-        .child(text.into())
+    div().ty(style::ty::CAPTION.mono()).child(text.into())
 }
 
 /// The last `n` lines of `text`, and how many came before them.
@@ -1322,7 +1314,7 @@ fn questions_list(questions: &[ToolQuestion]) -> Div {
         .flex()
         .flex_col()
         .gap(style::space::S6)
-        .text_size(style::size::S12)
+        .ty(style::ty::LABEL)
         .children(questions.iter().enumerate().map(|(i, q)| {
             let text = match numbered {
                 true => format!("{}. {}", i + 1, q.text),
@@ -1406,7 +1398,7 @@ impl ChatView {
         let text = result.map_or("", |r| r.preview.trim_end_matches('\n'));
         let note = |text: &'static str, color| {
             well()
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION)
                 .text_color(color)
                 .child(text)
                 .into_any_element()
@@ -1436,7 +1428,7 @@ impl ChatView {
                 bare()
                     .px(style::space::S10)
                     .py(style::space::S5)
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child("Later output not shown · chasmd keeps the full output")
                     .into_any_element(),
@@ -1631,7 +1623,7 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
         .border_dashed()
         .border_color(style::edge())
         .rounded(style::radius::R8)
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .text_color(style::muted())
         .child(icon(Icon::Info, style::icon::I13).text_color(style::faint()))
         .child(ellipsis(format!("{} {what}", harness.as_str())))
@@ -1641,8 +1633,7 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
                 .px(style::r(5.))
                 .rounded(style::radius::R4)
                 .bg(style::panel2())
-                .font_family(style::mono())
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION.mono())
                 .text_color(style::soft())
                 .child(SharedString::from(method.clone())),
         )
@@ -1746,8 +1737,7 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
             .child(div().flex_none().text_color(style::faint()).child(label))
             .child(
                 ellipsis(what)
-                    .font_family(style::mono())
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION.mono())
                     .text_color(style::soft()),
             )
     };
@@ -1763,7 +1753,7 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
         .gap(style::space::S4)
         .min_w_0()
         .pl(style::space::S2)
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .text_color(style::muted())
         .children(lines)
 }
@@ -1938,7 +1928,7 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
         .flex()
         .items_center()
         .gap_3()
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .text_color(color)
         .child(
             div()

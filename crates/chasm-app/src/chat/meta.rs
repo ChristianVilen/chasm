@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 
 /// The ring's size and stroke (`ringSvg`: r 5.5 in 14, 2 wide).
 const RING: gpui::Rems = style::icon::I14;
@@ -107,7 +108,7 @@ pub(super) fn model_pill(
         .ml(style::r(-6.))
         .px(style::space::S6)
         .rounded(style::radius::R5)
-        .text_size(style::size::S12)
+        .ty(style::ty::LABEL)
         .text_color(style::muted())
         .child(div().flex_none().flex().child(crate::harness::mark(
             harness,
@@ -156,8 +157,7 @@ pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> 
             .flex()
             .items_center()
             .gap(style::space::S5)
-            .text_size(style::size::S11)
-            .font_features(style::tabular())
+            .ty(style::ty::CAPTION)
             .text_color(style::faint())
             .child(ring(pct, tone))
             .child(format!("{}%", (pct * 100.).round()))
@@ -363,7 +363,7 @@ impl Render for ContextPop {
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())
-            .text_size(style::size::S12)
+            .ty(style::ty::LABEL)
             .text_color(style::muted())
             .child(
                 div().flex().justify_between().child("Context").child(

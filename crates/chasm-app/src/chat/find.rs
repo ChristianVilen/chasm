@@ -32,6 +32,7 @@ use super::ChatView;
 use super::model::{Row, RowKey};
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 
 actions!(
     chat,
@@ -579,7 +580,7 @@ impl ChatView {
                         .flex_none()
                         .whitespace_nowrap()
                         .text_right()
-                        .text_size(style::size::S11)
+                        .ty(style::ty::CAPTION)
                         .children(find.count().map(|(label, none)| {
                             if none {
                                 div().text_color(style::fail()).child(label)
@@ -655,8 +656,8 @@ pub(super) fn query_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: style::design_px(style::size::S12_5),
-        line_height: px(18.),
+        font_size: style::ty::LABEL.design_size(),
+        line_height: style::ty::LABEL.design_line(),
         padding_x: px(0.),
         padding_top: px(0.),
         padding_bottom: px(0.),

@@ -56,6 +56,7 @@ use crate::sidebar::traversal;
 use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::status_bar::{self, StatusBar};
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::{Acked, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TextSize};
@@ -2440,8 +2441,7 @@ impl Shell {
             .child(
                 div()
                     .flex_none()
-                    .text_size(style::size::S12)
-                    .font_family(style::mono())
+                    .ty(style::ty::CODE)
                     .text_color(style::strong())
                     .child(SharedString::from(name)),
             )
@@ -2451,8 +2451,7 @@ impl Shell {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_size(style::size::S11)
-                    .font_family(style::mono())
+                    .ty(style::ty::CAPTION.mono())
                     .text_color(style::faint())
                     .child(SharedString::from(sidebar::tilde(&path))),
             )
@@ -2794,7 +2793,7 @@ fn theme() -> TerminalTheme {
 
 fn placeholder(text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(style::size::S13)
+        .ty(style::ty::UI)
         .text_color(style::faint())
         .child(text.into())
 }
@@ -2807,7 +2806,7 @@ fn read_only() -> Div {
         .rounded(style::radius::R9)
         .border_1()
         .border_color(style::edge())
-        .text_size(style::size::S10_5)
+        .ty(style::ty::MICRO)
         .text_color(style::muted())
         .child("read-only")
 }
@@ -2839,7 +2838,7 @@ fn strip(tone: gpui::Rgba, message: String, detail: Option<SharedString>) -> gpu
                 .gap_1()
                 .child(
                     div()
-                        .text_size(style::size::S13)
+                        .ty(style::ty::UI)
                         .text_color(style::text())
                         .child(message),
                 )
@@ -2848,8 +2847,7 @@ fn strip(tone: gpui::Rgba, message: String, detail: Option<SharedString>) -> gpu
                         .id("banner-detail")
                         .max_h(style::r(160.))
                         .overflow_y_scroll()
-                        .text_size(style::size::S11)
-                        .font_family(style::mono())
+                        .ty(style::ty::CAPTION.mono())
                         .text_color(style::muted())
                         .child(d)
                 })),
@@ -2861,8 +2859,8 @@ fn rename_style() -> chasm_editor::EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     chasm_editor::EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: style::design_px(style::size::S12_5),
-        line_height: px(17.),
+        font_size: style::ty::LABEL.design_size(),
+        line_height: style::ty::LABEL.design_line(),
         padding_x: px(0.),
         padding_top: px(0.),
         padding_bottom: px(0.),
@@ -2883,7 +2881,7 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
         .rounded(style::radius::R6)
         .border_1()
         .border_color(style::edge())
-        .text_size(style::size::S12)
+        .ty(style::ty::LABEL)
         .text_color(style::text())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
@@ -3108,6 +3106,7 @@ impl Shell {
             .flex_col()
             .bg(style::bg())
             .text_color(style::text())
+            .ty(style::ty::UI)
             .child(
                 div()
                     .relative()

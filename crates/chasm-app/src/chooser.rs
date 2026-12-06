@@ -28,6 +28,7 @@ use gpui::{
 use crate::icons::{Icon, icon};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::{Fetched, SyncHub};
 use crate::workspace;
 
@@ -698,8 +699,7 @@ impl Chooser {
                         .w(style::r(10.))
                         .flex()
                         .justify_end()
-                        .text_size(style::size::S11)
-                        .font_family(style::mono())
+                        .ty(style::ty::CAPTION.mono())
                         .text_color(style::muted())
                         .child(SharedString::from(
                             row.number.map(|n| n.to_string()).unwrap_or_default(),
@@ -725,12 +725,11 @@ impl Chooser {
                         // A worktree is named by its branch, a shell's tab
                         // by what it runs.
                         if project {
-                            d.text_size(style::size::S13)
-                                .font_weight(FontWeight::SEMIBOLD)
+                            d.ty(style::ty::UI).font_weight(FontWeight::SEMIBOLD)
                         } else if !tab || row.glyph.is_none() || picker {
-                            d.font_family(style::mono()).text_size(style::size::S12)
+                            d.ty(style::ty::CODE)
                         } else {
-                            d.text_size(style::size::S13)
+                            d.ty(style::ty::UI)
                         }
                     })
                     .child(SharedString::from(row.title.clone())),
@@ -742,8 +741,7 @@ impl Chooser {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(style::size::S11_5)
-                    .font_family(style::mono())
+                    .ty(style::ty::CAPTION.mono())
                     .text_color(style::faint())
                     .when(!tab, |d| d.child(SharedString::from(row.path.clone())))
                     .when(orphan, |d| d.child(SharedString::from(row.detail.clone()))),
@@ -759,14 +757,14 @@ impl Chooser {
             .children(count.map(|c| {
                 div()
                     .flex_none()
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child(SharedString::from(c))
             }))
             .children(row.tag.clone().map(|t| {
                 div()
                     .flex_none()
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .text_color(if row.live {
                         style::run()
                     } else {
@@ -784,7 +782,7 @@ impl Chooser {
                     .px(style::r(10.))
                     .pt(style::r(if first { 4. } else { 8. }))
                     .pb(style::r(4.))
-                    .text_size(style::size::S10_5)
+                    .ty(style::ty::MICRO)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::faint())
                     .child(SharedString::from(if picker {
@@ -808,7 +806,7 @@ pub(crate) fn tag(text: &'static str) -> impl IntoElement {
         .rounded(style::radius::R9)
         .border_1()
         .border_color(style::edge())
-        .text_size(style::size::S10_5)
+        .ty(style::ty::MICRO)
         .text_color(style::muted())
         .child(text)
 }
@@ -817,8 +815,8 @@ pub(crate) fn query_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
-        font_size: style::design_px(style::size::S14_5),
-        line_height: px(20.),
+        font_size: style::ty::TITLE.design_size(),
+        line_height: style::ty::TITLE.design_line(),
         padding_x: px(0.),
         padding_top: px(0.),
         padding_bottom: px(0.),
@@ -847,7 +845,7 @@ pub(crate) fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoEl
                 .border_1()
                 .border_color(style::edge())
                 .bg(style::panel2())
-                .text_size(style::size::S10_5)
+                .ty(style::ty::MICRO)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(style::muted())
                 .child(*key)
@@ -953,7 +951,7 @@ impl Render for Chooser {
                                                 .absolute()
                                                 .top_0()
                                                 .left_0()
-                                                .text_size(style::size::S14_5)
+                                                .ty(style::ty::TITLE)
                                                 .text_color(style::faint())
                                                 .child(placeholder),
                                         )
@@ -977,7 +975,7 @@ impl Render for Chooser {
                                     div()
                                         .px(style::r(14.))
                                         .py(style::r(18.))
-                                        .text_size(style::size::S12_5)
+                                        .ty(style::ty::LABEL)
                                         .text_color(style::faint())
                                         .child(empty),
                                 )
@@ -987,7 +985,7 @@ impl Render for Chooser {
                                 div()
                                     .px(style::r(10.))
                                     .py(style::r(8.))
-                                    .text_size(style::size::S11_5)
+                                    .ty(style::ty::CAPTION)
                                     .text_color(style::faint())
                                     .child(SharedString::from(format!(
                                         "Repositories under the project roots aren't listed: {e}"
@@ -1005,7 +1003,7 @@ impl Render for Chooser {
                             .border_t_1()
                             .border_color(style::border())
                             .bg(style::panel_low())
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .child(key_hint(&["↑", "↓"], "choose"))
                             .child(key_hint(&["↵"], enter))

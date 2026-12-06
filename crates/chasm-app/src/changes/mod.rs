@@ -38,6 +38,7 @@ use crate::actions::Actions;
 use crate::chat::diff::{self, Prepared, Row};
 use crate::remove_worktree::{Look, button, fetch_error};
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, SyncHub};
 
 /// The key context of the panel, and of its comment's editor.
@@ -778,7 +779,7 @@ impl ChangesView {
                 .flex()
                 .items_center()
                 .rounded(style::radius::R4)
-                .text_size(style::size::S12)
+                .ty(style::ty::LABEL)
                 .text_color(if on { style::strong() } else { style::muted() })
                 .when(on, |d| d.bg(style::panel2()))
                 .when(!on, |d| d.hover(|d| d.bg(style::hover())).cursor_pointer())
@@ -820,7 +821,7 @@ impl ChangesView {
         let reload = div()
             .id("changes-reload")
             .px(style::space::S6)
-            .text_size(style::size::S13)
+            .ty(style::ty::UI)
             .text_color(style::faint())
             .cursor_pointer()
             .hover(|d| d.text_color(style::text()))
@@ -829,7 +830,7 @@ impl ChangesView {
         let close = div()
             .id("changes-close")
             .px(style::space::S6)
-            .text_size(style::size::S13)
+            .ty(style::ty::UI)
             .text_color(style::faint())
             .cursor_pointer()
             .hover(|d| d.text_color(style::text()))
@@ -850,7 +851,7 @@ impl ChangesView {
                     .gap(style::space::S8)
                     .child(
                         div()
-                            .text_size(style::size::S13)
+                            .ty(style::ty::UI)
                             .text_color(style::strong())
                             .child("Changes"),
                     )
@@ -871,7 +872,7 @@ impl ChangesView {
             div()
                 .id(id)
                 .px(style::space::S6)
-                .text_size(style::size::S13)
+                .ty(style::ty::UI)
                 .text_color(if to.is_some() {
                     style::text()
                 } else {
@@ -890,7 +891,7 @@ impl ChangesView {
                 .flex()
                 .items_center()
                 .gap(style::space::S4)
-                .text_size(style::size::S12)
+                .ty(style::ty::LABEL)
                 .text_color(style::muted())
                 .child(step("changes-older", "‹", older).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -952,7 +953,7 @@ impl ChangesView {
                     .px(style::space::S12)
                     .pt(style::space::S6)
                     .pb(style::space::S4)
-                    .text_size(style::size::S11)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child(summary),
             )
@@ -980,7 +981,7 @@ impl ChangesView {
             .items_center()
             .gap(style::space::S6)
             .pr(style::space::S12)
-            .text_size(style::size::S12)
+            .ty(style::ty::LABEL)
             .whitespace_nowrap();
         match &self.rows[i] {
             TreeRow::Dir { name, depth } => base
@@ -1011,7 +1012,7 @@ impl ChangesView {
                     .child(
                         div()
                             .w(style::r(10.))
-                            .text_size(style::size::S11)
+                            .ty(style::ty::CAPTION)
                             .text_color(color)
                             .child(letter),
                     )
@@ -1027,7 +1028,7 @@ impl ChangesView {
                     .when(commented > 0, |d| {
                         d.child(
                             div()
-                                .text_size(style::size::S11)
+                                .ty(style::ty::CAPTION)
                                 .text_color(style::accent())
                                 .child(format!("● {commented}")),
                         )
@@ -1036,8 +1037,7 @@ impl ChangesView {
                         div()
                             .flex()
                             .gap(style::space::S4)
-                            .font_family(style::mono())
-                            .text_size(style::size::S11)
+                            .ty(style::ty::CAPTION.mono())
                             .child(
                                 div()
                                     .text_color(style::diff_added())
@@ -1072,9 +1072,8 @@ impl ChangesView {
                 div()
                     .px(style::space::S12)
                     .py(style::space::S6)
-                    .text_size(style::size::S12)
+                    .ty(style::ty::CODE)
                     .text_color(style::text2())
-                    .font_family(style::mono())
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -1115,7 +1114,7 @@ impl ChangesView {
                 if i >= rows {
                     return div()
                         .pl(style::space::S12)
-                        .text_size(style::size::S11_5)
+                        .ty(style::ty::CAPTION)
                         .text_color(style::faint())
                         .child(match hidden {
                             1 => "Later lines not shown".to_owned(),
@@ -1145,7 +1144,7 @@ impl ChangesView {
                         div()
                             .w(px(14.))
                             .flex_none()
-                            .text_size(style::size::S11)
+                            .ty(style::ty::CAPTION)
                             .text_color(style::accent())
                             .when(marked, |d| d.child("●")),
                     )
@@ -1192,7 +1191,7 @@ impl ChangesView {
             footer = footer
                 .child(
                     div()
-                        .text_size(style::size::S11_5)
+                        .ty(style::ty::CAPTION)
                         .text_color(style::muted())
                         .child(format!("Comment on {place} · ⏎ adds, esc drops")),
                 )
@@ -1224,7 +1223,7 @@ impl ChangesView {
                 div()
                     .flex()
                     .gap(style::space::S8)
-                    .text_size(style::size::S12)
+                    .ty(style::ty::LABEL)
                     .child(
                         div()
                             .flex_none()
@@ -1290,7 +1289,7 @@ impl ChangesView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(style::size::S12)
+                        .ty(style::ty::LABEL)
                         .text_color(if *ok { style::done() } else { style::fail() })
                         .child(SharedString::from(text.clone()))
                 })),
@@ -1304,7 +1303,7 @@ fn comment_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: style::design_px(style::size::S13),
+        font_size: style::ty::UI.design_size(),
         line_height: px(18.),
         padding_x: px(9.),
         padding_top: px(6.),
@@ -1321,7 +1320,7 @@ fn message(text: &str) -> AnyElement {
     div()
         .px(style::space::S12)
         .py(style::space::S12)
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .text_color(style::muted())
         .child(SharedString::from(text.to_owned()))
         .into_any_element()

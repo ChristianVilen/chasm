@@ -146,7 +146,7 @@ impl ChatView {
         let mut savings = [0.; 6];
         let mut note = |note: Option<&str>, need: &mut f32| {
             if let Some(note) = note {
-                let w = NOTE_GAP + width(note, style::size::S11_5);
+                let w = NOTE_GAP + width(note, style::ty::CAPTION.size);
                 *need += w;
                 savings[0] += w;
             }
@@ -154,7 +154,7 @@ impl ChatView {
         if let Some((view, menu)) = self.model_view(cx) {
             pills += 1;
             let name = view.now.as_deref().unwrap_or("Model");
-            need += MODEL_CHROME + width(name, style::size::S12);
+            need += MODEL_CHROME + width(name, style::ty::LABEL.size);
             if menu {
                 need += MODEL_MENU;
             }
@@ -170,8 +170,8 @@ impl ChatView {
         for (step, hide, text, chrome) in settings {
             let Some(text) = text else { continue };
             pills += 1;
-            let label = width(&text.label, style::size::S12);
-            let short = width(&text.short, style::size::S12);
+            let label = width(&text.label, style::ty::LABEL.size);
+            let short = width(&text.short, style::ty::LABEL.size);
             need += chrome + label;
             shorter[step] = label - short;
             if let Some(hide) = hide {

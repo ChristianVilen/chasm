@@ -26,7 +26,7 @@ use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
     AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FontWeight, HighlightStyle,
     Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, StyledText, Task, Window, actions,
-    anchored, deferred, div, font, prelude::*, px, relative,
+    anchored, deferred, div, font, prelude::*, px,
 };
 
 use super::completion::{self, Choice, Entry, Kind, Trigger};
@@ -40,6 +40,7 @@ use crate::actions::{Actions, Busy};
 use crate::files::FileIndex;
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 
 actions!(
     composer,
@@ -154,8 +155,8 @@ fn editor_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
-        font_size: style::design_px(style::size::S13_5),
-        line_height: style::design_px(style::size::S13_5) * style::size::LINE_HEIGHT,
+        font_size: style::ty::BODY.design_size(),
+        line_height: style::ty::BODY.design_line(),
         padding_x: px(14.),
         padding_top: px(11.),
         padding_bottom: px(4.),
@@ -726,7 +727,7 @@ impl ChatView {
                     .child(title)
                     .child(
                         div()
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .child(hint),
                     ),
@@ -776,7 +777,7 @@ impl ChatView {
             .border_color(style::border())
             .bg(style::mix(style::bg(), 0.35, style::panel2()))
             .text_color(style::faint())
-            .text_size(style::size::S11_5)
+            .ty(style::ty::CAPTION)
             .whitespace_nowrap()
             .child(div().flex_1().min_w_0().overflow_hidden().children(source))
             .children(keys);
@@ -1110,7 +1111,7 @@ impl ChatView {
                 .absolute()
                 .top(style::r(11.))
                 .left(style::space::S14)
-                .text_size(style::size::S13_5)
+                .ty(style::ty::BODY)
                 .text_color(style::faint())
                 .child(match (turn.running, self.own_answer_to(cx)) {
                     _ if held => {
@@ -1282,8 +1283,7 @@ impl ChatView {
             .px(style::space::S14)
             .pb(style::space::S4)
             .overflow_hidden()
-            .text_size(style::size::S13_5)
-            .line_height(relative(style::size::LINE_HEIGHT))
+            .ty(style::ty::BODY)
             .text_color(if draft.is_some() {
                 style::text()
             } else {
@@ -1375,7 +1375,7 @@ impl ChatView {
             .h(style::height::H22)
             .px(style::space::S6)
             .rounded(style::radius::R5)
-            .text_size(style::size::S12)
+            .ty(style::ty::LABEL)
             .text_color(style::muted())
             .child(icon(glyph, style::icon::I12).text_color(style::muted()))
             .child(label)
@@ -1477,7 +1477,7 @@ impl ChatView {
         let note = text.note(squeeze).map(|note| {
             div()
                 .flex_none()
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION)
                 .text_color(style::faint())
                 .child(note.to_owned())
         });
@@ -1646,7 +1646,7 @@ impl ChatView {
             .map(|next| {
                 div()
                     .flex_none()
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child(foot::next_note(next))
             });
@@ -1775,7 +1775,7 @@ fn bar(tone: gpui::Rgba) -> Div {
         .border_1()
         .border_color(style::alpha(tone, 0.4))
         .bg(style::alpha(tone, 0.08))
-        .text_size(style::size::S12)
+        .ty(style::ty::LABEL)
         .text_color(style::text2())
 }
 
@@ -1827,7 +1827,7 @@ fn foot(
         .flex()
         .items_center()
         .gap(style::space::S14)
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .whitespace_nowrap()
         .child(
@@ -1923,7 +1923,7 @@ fn send_button(
         })
         .rounded(style::radius::R6)
         .border_1()
-        .text_size(style::size::S12)
+        .ty(style::ty::LABEL)
         .map(|b| {
             if primary {
                 let lit = style::mix(style::strong(), 0.08, style::accent());
@@ -1963,14 +1963,13 @@ fn command_row(command: &chasm_model::AgentCommand, hits: &[usize], lit: bool) -
                 .flex()
                 .items_baseline()
                 .min_w(style::r(150.))
-                .font_family(style::mono())
-                .text_size(style::size::S12)
+                .ty(style::ty::CODE)
                 .text_color(style::text())
                 .child(marked(&name, &shown, &[]))
                 .children(command.argument_hint.clone().map(|hint| {
                     div()
                         .ml(style::r(7.))
-                        .text_size(style::size::S11)
+                        .ty(style::ty::CAPTION)
                         .text_color(style::faint())
                         .child(hint)
                 })),
@@ -1991,7 +1990,7 @@ fn command_row(command: &chasm_model::AgentCommand, hits: &[usize], lit: bool) -
                 .border_1()
                 .border_color(color.map_or(style::edge(), |c| style::mix(c, 0.35, style::edge())))
                 .rounded(style::radius::R9)
-                .text_size(style::size::S10_5)
+                .ty(style::ty::MICRO)
                 .line_height(style::r(15.))
                 .text_color(color.unwrap_or(style::faint()))
                 .child(tag)
@@ -2025,8 +2024,7 @@ fn file_row(path: &str, hits: &[usize], change: Option<&crate::files::Changed>, 
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .font_family(style::mono())
-                .text_size(style::size::S12)
+                .ty(style::ty::CODE)
                 .text_color(style::text())
                 .child(marked(
                     path,
@@ -2043,8 +2041,7 @@ fn file_row(path: &str, hits: &[usize], change: Option<&crate::files::Changed>, 
                     .flex_none()
                     .w(style::r(10.))
                     .text_center()
-                    .font_family(style::mono())
-                    .text_size(style::size::S11)
+                    .ty(style::ty::CAPTION.mono())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .child(letter),
@@ -2054,7 +2051,7 @@ fn file_row(path: &str, hits: &[usize], change: Option<&crate::files::Changed>, 
                     .flex_none()
                     .min_w(style::r(22.))
                     .text_right()
-                    .text_size(style::size::S11)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .children(ago.map(since)),
             )
@@ -2123,11 +2120,11 @@ fn menu_heading(text: &str, code: bool, first: bool) -> Div {
         .px(style::space::S8)
         .pt(if first { style::r(3.) } else { style::r(7.) })
         .pb(style::space::S4)
-        .text_size(style::size::S10_5)
+        .ty(style::ty::MICRO)
         .text_color(style::faint());
     if code {
         heading
-            .font_family(style::mono())
+            .ty(style::ty::MICRO.mono())
             .font_weight(FontWeight::MEDIUM)
             .opacity(0.8)
             .child(text.to_owned())
@@ -2150,8 +2147,7 @@ fn empty_title(before: &str, code: &str, after: &str) -> Div {
         .when(!code.is_empty(), |d| {
             d.child(
                 div()
-                    .font_family(style::mono())
-                    .text_size(style::size::S12)
+                    .ty(style::ty::CODE)
                     .text_color(style::text())
                     .child(code.to_owned()),
             )
@@ -2163,8 +2159,7 @@ fn empty_title(before: &str, code: &str, after: &str) -> Div {
 fn code_text(text: &str) -> Div {
     div()
         .flex_none()
-        .font_family(style::mono())
-        .text_size(style::size::S11)
+        .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
         .child(text.to_owned())
 }

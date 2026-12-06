@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::icons::{Icon, icon, status_icon};
 use crate::style;
+use crate::style::Typed as _;
 
 /// How a key cap sits on what holds it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,7 +34,7 @@ pub fn kbd(label: impl Into<SharedString>, cap: Cap) -> Div {
         .h(style::r(17.))
         .px(style::space::S4)
         .rounded(style::radius::R4)
-        .text_size(style::size::S10_5)
+        .ty(style::ty::MICRO)
         .font_weight(FontWeight::MEDIUM)
         .line_height(style::r(17.));
     match cap {
@@ -78,7 +79,7 @@ pub fn button(
         .gap(style::space::S7)
         .rounded(style::radius::R6)
         .border_1()
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .whitespace_nowrap();
     let label: SharedString = label.into();
     let b = if label.is_empty() { b } else { b.child(label) };
@@ -118,7 +119,7 @@ pub fn text_button(
         .px(style::space::S7)
         .py(style::r(3.))
         .rounded(style::radius::R5)
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .text_color(style::muted())
         .when(!enabled, |b| b.opacity(0.5))
         .when(enabled, |b| {

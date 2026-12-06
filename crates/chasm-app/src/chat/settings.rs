@@ -13,6 +13,7 @@ use super::ChatView;
 use super::foot::{PillText, Squeeze, next_note};
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 
 /// Which of the two settings a pill or menu is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -268,7 +269,7 @@ impl ChatView {
             .h(style::height::H22)
             .px(style::space::S6)
             .rounded(style::radius::R5)
-            .text_size(style::size::S12)
+            .ty(style::ty::LABEL)
             .text_color(style::muted())
             .child(label)
             .child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
@@ -325,7 +326,7 @@ impl ChatView {
         let note = note.map(|note| {
             div()
                 .flex_none()
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION)
                 .text_color(style::faint())
                 .child(note)
         });

@@ -12,6 +12,7 @@ use super::ui::{Cap, kbd};
 use crate::harness::{CHOICES, mark, next_choice, unavailable};
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 
 impl ChatView {
     /// The form over a session that never ran and shows nothing yet.
@@ -95,7 +96,7 @@ impl ChatView {
                 .justify_center()
                 .gap(style::space::S8)
                 .px(style::column::GUTTER)
-                .text_size(style::size::S12_5)
+                .ty(style::ty::LABEL)
                 .child(
                     div()
                         .size(style::r(40.))
@@ -111,7 +112,7 @@ impl ChatView {
                 .child(
                     div()
                         .mt(style::space::S8)
-                        .text_size(style::size::S14)
+                        .ty(style::ty::BODY)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(style::strong())
                         .child("New session"),
@@ -141,8 +142,7 @@ impl ChatView {
                                     .flex()
                                     .items_center()
                                     .gap(style::space::S6)
-                                    .font_family(style::mono())
-                                    .text_size(style::size::S12)
+                                    .ty(style::ty::CODE)
                                     .text_color(style::text())
                                     .child(
                                         icon(Icon::Branch, style::icon::I12)
@@ -175,7 +175,7 @@ impl ChatView {
                         .flex()
                         .items_center()
                         .gap(style::space::S6)
-                        .text_size(style::size::S11_5)
+                        .ty(style::ty::CAPTION)
                         .text_color(style::faint())
                         .child(kbd("⇧⇥", Cap::Outline))
                         .child("switches the agent. No worktree is created."),
@@ -335,7 +335,7 @@ fn note_row() -> Div {
         .py(style::space::S6)
         .border_color(style::border())
         .bg(style::mix(style::wait(), 0.05, style::panel()))
-        .text_size(style::size::S12)
+        .ty(style::ty::LABEL)
         .text_color(style::wait())
         .child(
             icon(Icon::Warn, style::icon::I13)

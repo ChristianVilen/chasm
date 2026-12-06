@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use chasm_client::terminal::{FindMatch, FindQuery, Found, MAX_FIND_QUERY, SendError, Viewer};
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_ui::tokens::{border, color, font, height, r, radius, space, text};
+use chasm_ui::tokens::ty::{self, Typed};
+use chasm_ui::tokens::{border, color, font, height, r, radius, space};
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -514,12 +515,12 @@ impl TerminalPane {
                         .whitespace_nowrap()
                         .text_ellipsis()
                         .text_right()
-                        .text_size(text::S11)
+                        .ty(ty::CAPTION)
                         .children(count.map(|(label, bad)| {
                             if bad {
                                 div().text_color(color::fail()).child(label)
                             } else {
-                                div().font_family(font::mono()).child(label)
+                                div().ty(ty::CAPTION.mono()).child(label)
                             }
                         })),
                 )
@@ -564,7 +565,7 @@ fn button(id: &'static str, label: &'static str, tip: &'static str) -> gpui::Sta
         .items_center()
         .justify_center()
         .rounded(radius::R5)
-        .text_size(text::S12)
+        .ty(ty::LABEL)
         .text_color(color::muted())
         .cursor_pointer()
         .hover(|s| s.bg(color::hover()).text_color(color::text()))
@@ -583,7 +584,7 @@ impl gpui::Render for Tip {
             .bg(color::panel2())
             .border(border::HAIRLINE)
             .border_color(color::edge())
-            .text_size(text::S11_5)
+            .ty(ty::CAPTION)
             .text_color(color::text())
             .child(self.0.clone())
     }
@@ -593,8 +594,8 @@ fn query_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: chasm_ui::tokens::design_px(text::S12_5),
-        line_height: px(18.),
+        font_size: ty::LABEL.design_size(),
+        line_height: ty::LABEL.design_line(),
         padding_x: px(0.),
         padding_top: px(0.),
         padding_bottom: px(0.),

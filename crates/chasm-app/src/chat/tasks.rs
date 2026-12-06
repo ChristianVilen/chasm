@@ -16,6 +16,7 @@ use super::ChatView;
 use super::dock::duration;
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 use crate::tabs::tip;
 
 /// An open list scrolls past this height.
@@ -85,9 +86,8 @@ impl ChatView {
             },
         );
         let count = div()
-            .text_size(style::size::S11)
+            .ty(style::ty::CAPTION)
             .font_weight(FontWeight::MEDIUM)
-            .font_features(style::tabular())
             .text_color(if done == n {
                 style::run()
             } else {
@@ -118,7 +118,7 @@ impl ChatView {
             .child(
                 div()
                     .flex_1()
-                    .text_size(style::size::S11)
+                    .ty(style::ty::CAPTION)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(style::muted())
                     .child("Tasks"),
@@ -176,7 +176,7 @@ impl ChatView {
                         .flex()
                         .flex_col()
                         .pb(style::space::S6)
-                        .text_size(style::size::S12)
+                        .ty(style::ty::LABEL)
                         .children(rows),
                 )
                 .into_any_element(),
@@ -199,12 +199,7 @@ fn step(k: usize, todo: &LiveTodo) -> AnyElement {
             style::muted(),
         ),
     };
-    let time = || {
-        div()
-            .flex_none()
-            .text_size(style::size::S10_5)
-            .font_features(style::tabular())
-    };
+    let time = || div().flex_none().ty(style::ty::MICRO);
     let worked = todo.worked_ms(now_ms());
     let time = match (todo.status, worked) {
         (TodoStatus::Completed, Some(ms)) if todo.ended_ms.is_some() => Some(

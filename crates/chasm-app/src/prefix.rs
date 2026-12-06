@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::style;
+use crate::style::Typed as _;
 
 actions!(
     prefix,
@@ -472,7 +473,7 @@ fn strip() -> Div {
         .border_color(style::border())
         .bg(style::panel2())
         .text_color(style::muted())
-        .text_size(style::size::S11)
+        .ty(style::ty::CAPTION)
         .whitespace_nowrap()
         .overflow_hidden()
 }
@@ -492,8 +493,7 @@ fn kbd(label: &'static str) -> Div {
         .rounded(style::radius::R4)
         .bg(style::wash())
         .text_color(style::text2())
-        .font_family(style::mono())
-        .text_size(style::size::S10_5)
+        .ty(style::ty::MICRO.mono())
         .child(SharedString::from(label))
 }
 

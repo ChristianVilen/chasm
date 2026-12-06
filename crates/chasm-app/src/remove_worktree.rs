@@ -20,6 +20,7 @@ use crate::actions::draft::describe;
 use crate::icons::{Icon, icon};
 use crate::new_worktree::modal_shadow;
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, Lease, SyncHub};
 
 /// Paths of each kind the loss list shows before summing up the rest.
@@ -330,8 +331,7 @@ impl RemoveWorktree {
                                 .bg(style::well())
                                 .border_1()
                                 .border_color(style::border())
-                                .font_family(style::mono())
-                                .text_size(style::size::S11_5)
+                                .ty(style::ty::CAPTION.mono())
                                 .text_color(style::muted())
                                 .child(SharedString::from(failure.output.clone())),
                         )
@@ -565,7 +565,7 @@ pub(crate) fn checking(what: &str) -> gpui::AnyElement {
         .flex()
         .items_center()
         .gap(style::r(9.))
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .text_color(style::muted())
         .child(icon(Icon::StatusRunning, style::icon::I12).text_color(style::run()))
         .child(SharedString::from(what.to_owned()))
@@ -574,8 +574,7 @@ pub(crate) fn checking(what: &str) -> gpui::AnyElement {
 
 pub(crate) fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
     div()
-        .text_size(style::size::S12_5)
-        .line_height(gpui::relative(1.5))
+        .ty(style::ty::LABEL)
         .text_color(color)
         .child(SharedString::from(text.to_owned()))
 }
@@ -595,7 +594,7 @@ pub(crate) fn block(
         .border_1()
         .border_color(style::border())
         .overflow_hidden()
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .child(
             div()
                 .flex()
@@ -636,9 +635,8 @@ pub(crate) fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -
                 .w(style::r(12.))
                 .flex_none()
                 .text_center()
-                .font_family(style::mono())
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION.mono())
                 .text_color(color)
                 .child(SharedString::from(key.to_owned())),
         )
@@ -649,15 +647,14 @@ pub(crate) fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .font_family(style::mono())
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION.mono())
                 .text_color(style::text2())
                 .child(SharedString::from(what)),
         )
         .child(
             div()
                 .flex_none()
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION)
                 .text_color(style::faint())
                 .child(SharedString::from(detail)),
         )
@@ -674,7 +671,7 @@ pub(crate) fn checkbox(
         .items_center()
         .gap(style::r(8.))
         .cursor_pointer()
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .text_color(style::muted())
         .hover(|s| s.text_color(style::text()))
         .child(
@@ -727,7 +724,7 @@ pub(crate) fn button(
         .border_color(border)
         .bg(bg)
         .text_color(fg)
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .font_weight(if look == Look::Danger {
             FontWeight::SEMIBOLD
         } else {
@@ -784,14 +781,13 @@ pub(crate) fn title(prefix: &str, name: &str) -> gpui::Div {
         .items_baseline()
         .gap(style::r(6.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(style::size::S14)
+        .ty(style::ty::BODY)
         .text_color(style::strong())
         .child(SharedString::from(prefix.to_owned()))
         .when(!name.is_empty(), |d| {
             d.child(
                 div()
-                    .font_family(style::mono())
-                    .text_size(style::size::S13)
+                    .ty(style::ty::UI.mono())
                     .child(SharedString::from(format!("{name}?"))),
             )
         })
@@ -818,7 +814,7 @@ impl Render for RemoveWorktree {
             )
             .child(
                 div()
-                    .text_size(style::size::S10_5)
+                    .ty(style::ty::MICRO)
                     .text_color(style::faint())
                     .child("esc"),
             )
@@ -1043,14 +1039,13 @@ impl Render for RecentlyRemoved {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .font_family(style::mono())
-                                            .text_size(style::size::S12_5)
+                                            .ty(style::ty::CODE)
                                             .text_color(style::text())
                                             .child(SharedString::from(name)),
                                     )
                                     .child(
                                         div()
-                                            .text_size(style::size::S11_5)
+                                            .ty(style::ty::CAPTION)
                                             .text_color(style::faint())
                                             .child(SharedString::from(format!(
                                                 "{branch} · removed {}",
@@ -1093,7 +1088,7 @@ impl Render for RecentlyRemoved {
                         .child(title("Recently removed", ""))
                         .child(
                             div()
-                                .text_size(style::size::S12)
+                                .ty(style::ty::LABEL)
                                 .text_color(style::muted())
                                 .child(SharedString::from(format!("in {}", self.project_name))),
                         ),

@@ -42,6 +42,7 @@ use crate::icons::{Icon, icon};
 use crate::search::{self, harness_name, matched, place, valid};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::{Fetched, SyncHub};
 use filter::{Filters, Group, Kind, Place, When};
 
@@ -820,7 +821,7 @@ impl HistoryBrowser {
                     .gap(style::r(2.))
                     .child(
                         line(div())
-                            .text_size(style::size::S13)
+                            .ty(style::ty::UI)
                             .text_color(if hit.title.is_empty() {
                                 style::faint()
                             } else {
@@ -834,13 +835,12 @@ impl HistoryBrowser {
                             .flex()
                             .items_center()
                             .gap(style::r(6.))
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .when(!place.is_empty(), |d| {
                                 d.child(
                                     line(div())
-                                        .font_family(style::mono())
-                                        .text_size(style::size::S11)
+                                        .ty(style::ty::CAPTION.mono())
                                         .child(SharedString::from(place)),
                                 )
                             })
@@ -850,7 +850,7 @@ impl HistoryBrowser {
                     )
                     .children(snippet.map(|s| {
                         line(div())
-                            .text_size(style::size::S12)
+                            .ty(style::ty::LABEL)
                             .text_color(style::muted())
                             .child(s)
                     })),
@@ -859,8 +859,7 @@ impl HistoryBrowser {
                 div()
                     .flex_none()
                     .pt(style::r(2.))
-                    .text_size(style::size::S11_5)
-                    .font_features(style::tabular())
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child(SharedString::from(sidebar::ago(
                         hit.last_ms,
@@ -940,7 +939,7 @@ impl HistoryBrowser {
                     .border_1()
                     .border_color(if on { style::accent() } else { style::border() })
                     .when(on, |d| d.bg(style::alpha(style::accent(), 0.12)))
-                    .text_size(style::size::S12)
+                    .ty(style::ty::LABEL)
                     .text_color(if on { style::text() } else { style::muted() })
                     .cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
@@ -980,7 +979,7 @@ impl HistoryBrowser {
                 .flex()
                 .items_center()
                 .rounded(style::radius::R5)
-                .text_size(style::size::S12)
+                .ty(style::ty::LABEL)
                 .text_color(if on { style::text() } else { style::faint() })
                 .when(on, |d| d.bg(style::panel2()))
                 .cursor_pointer()
@@ -1016,7 +1015,7 @@ impl HistoryBrowser {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(style::size::S15)
+                            .ty(style::ty::TITLE)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(style::strong())
                             .child("History"),
@@ -1047,7 +1046,7 @@ impl HistoryBrowser {
                                                 .absolute()
                                                 .top_0()
                                                 .left_0()
-                                                .text_size(style::size::S14_5)
+                                                .ty(style::ty::TITLE)
                                                 .text_color(style::faint())
                                                 .child("Search titles, folders and messages"),
                                         )
@@ -1059,7 +1058,7 @@ impl HistoryBrowser {
                             .id("history-close")
                             .flex_none()
                             .cursor_pointer()
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close)))
                             .child(key_hint(&["esc"], "close")),
@@ -1089,7 +1088,7 @@ impl HistoryBrowser {
                             div()
                                 .id("history-clear")
                                 .px(style::r(6.))
-                                .text_size(style::size::S12)
+                                .ty(style::ty::LABEL)
                                 .text_color(style::faint())
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(style::text()))
@@ -1106,7 +1105,7 @@ impl HistoryBrowser {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .child("Group by"),
                     )
@@ -1146,7 +1145,7 @@ impl HistoryBrowser {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(style::size::S13)
+                .ty(style::ty::UI)
                 .text_color(style::faint())
                 .child("Select a session to read it")
                 .into_any_element();
@@ -1169,7 +1168,7 @@ impl HistoryBrowser {
                 .gap(style::r(6.))
                 .rounded(style::radius::R6)
                 .border_1()
-                .text_size(style::size::S12)
+                .ty(style::ty::LABEL)
                 .map(|d| match (enabled, primary) {
                     (false, _) => d
                         .border_color(style::border())
@@ -1242,7 +1241,7 @@ impl HistoryBrowser {
             .border_color(style::border())
             .child(
                 div()
-                    .text_size(style::size::S15)
+                    .ty(style::ty::TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if hit.title.is_empty() {
                         style::faint()
@@ -1262,7 +1261,7 @@ impl HistoryBrowser {
                     .flex()
                     .items_center()
                     .gap(style::r(6.))
-                    .text_size(style::size::S12)
+                    .ty(style::ty::LABEL)
                     .text_color(style::faint())
                     .child(harness::mark(
                         hit.harness,
@@ -1278,8 +1277,7 @@ impl HistoryBrowser {
                     .when(!place.is_empty(), |d| {
                         d.child("·").child(
                             div()
-                                .font_family(style::mono())
-                                .text_size(style::size::S11_5)
+                                .ty(style::ty::CAPTION.mono())
                                 .child(SharedString::from(place)),
                         )
                     })
@@ -1326,7 +1324,7 @@ impl HistoryBrowser {
                     .py(style::r(6.))
                     .border_t_1()
                     .border_color(style::border())
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child("Tool calls show what they worked on; their output isn't kept."),
             )
@@ -1354,7 +1352,7 @@ impl HistoryBrowser {
                     .py(style::r(10.))
                     .flex()
                     .justify_center()
-                    .text_size(style::size::S12)
+                    .ty(style::ty::LABEL)
                     .text_color(style::accent())
                     .cursor_pointer()
                     .hover(|s| s.text_color(style::strong()))
@@ -1372,7 +1370,7 @@ impl HistoryBrowser {
                     .py(style::r(10.))
                     .flex()
                     .justify_center()
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child("Start of the session")
                     .into_any_element(),
@@ -1462,7 +1460,7 @@ impl HistoryBrowser {
                     d.child(
                         div()
                             .id(ElementId::Name(format!("history-unfold-{id}").into()))
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .cursor_pointer()
                             .hover(|s| s.text_color(style::text()))
@@ -1512,7 +1510,7 @@ fn heading(label: SharedString) -> impl IntoElement {
         .px(style::r(16.))
         .pt(style::r(12.))
         .pb(style::r(4.))
-        .text_size(style::size::S10_5)
+        .ty(style::ty::MICRO)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::faint())
         .child(SharedString::from(label.to_uppercase()))
@@ -1523,7 +1521,7 @@ fn note(text: String) -> AnyElement {
         .flex_1()
         .px(style::r(20.))
         .py(style::r(18.))
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .text_color(style::faint())
         .child(SharedString::from(text))
         .into_any_element()

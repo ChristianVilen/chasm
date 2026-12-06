@@ -10,7 +10,8 @@ use gpui::{
 
 use crate::shadow;
 use crate::theme::Palette;
-use crate::tokens::{REM, border, motion, r, radius, text};
+use crate::tokens::ty::{self, Typed};
+use crate::tokens::{REM, border, motion, r, radius};
 
 #[derive(Clone)]
 pub struct MenuItem<A> {
@@ -163,7 +164,7 @@ pub fn panel(c: &Palette) -> gpui::Div {
         .flex_col()
         .p(r(INSET - 1.))
         .rounded(radius::R8)
-        .text_size(text::S12_5)
+        .ty(ty::LABEL)
         .line_height(r(16.))
         .bg(c.menu)
         .border_1()
@@ -204,7 +205,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         // its label column fits the widest.
         let label_widths: Vec<f32> = match self.described {
             Some(_) => {
-                let size = text::S12_5.to_pixels(window.rem_size());
+                let size = ty::LABEL.size.to_pixels(window.rem_size());
                 let style = window.text_style();
                 (self.items.iter())
                     .map(|item| {
@@ -341,7 +342,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .gap(r(6.))
                     .px(r(8.))
                     .pt(px(1.))
-                    .text_size(text::S11_5)
+                    .ty(ty::CAPTION)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(c.muted)
                     .children(item.icon.clone().map(|(path, size)| {
@@ -360,8 +361,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .px(r(8.))
                     .pt(r(5.))
                     .pb(r(4.))
+                    .ty(ty::MICRO)
                     .line_height(r(HEADING_LINE))
-                    .text_size(text::S10_5)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.faint)
                     .truncate()
@@ -440,7 +441,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(text::S11_5)
+                                    .ty(ty::CAPTION)
                                     .text_color(if lit { c.muted } else { c.faint })
                                     .children(item.subtitle.clone()),
                             )
@@ -484,7 +485,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .children(item.subtitle.clone().map(|subtitle| {
                                         div()
                                             .truncate()
-                                            .text_size(text::S11_5)
+                                            .ty(ty::CAPTION)
                                             .line_height(r(15.))
                                             .text_color(c.muted)
                                             .child(subtitle)
@@ -495,7 +496,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .flex_none()
                                     .ml_auto()
                                     .pl(r(14.))
-                                    .text_size(text::S11_5)
+                                    .ty(ty::CAPTION)
                                     .text_color(c.faint)
                                     .child(detail)
                             }))
@@ -537,7 +538,7 @@ impl gpui::Render for Tip {
         panel(&c)
             .px(r(8.))
             .py(r(4.))
-            .text_size(text::S11_5)
+            .ty(ty::CAPTION)
             .text_color(c.text)
             .child(self.0.clone())
     }

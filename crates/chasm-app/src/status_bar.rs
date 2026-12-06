@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::state::SyncState;
 
 /// What the bar shows.
@@ -238,8 +239,7 @@ impl Render for StatusBar {
             .children(s.channel.as_ref().map(|c| {
                 div()
                     .text_color(style::faint())
-                    .font_family(style::mono())
-                    .text_size(style::size::S10_5)
+                    .ty(style::ty::MICRO.mono())
                     .child(SharedString::from(c.clone()))
             }));
         let mut bar = div()
@@ -253,7 +253,7 @@ impl Render for StatusBar {
             .border_color(style::border())
             .bg(style::panel())
             .text_color(style::faint())
-            .text_size(style::size::S11)
+            .ty(style::ty::CAPTION)
             .whitespace_nowrap()
             .overflow_hidden()
             .child(conn);
@@ -367,8 +367,7 @@ impl Render for UsageTip {
             .border_color(style::edge())
             .bg(style::panel2())
             .shadow(vec![chasm_ui::shadow(style::shadow().into(), 12., 32., 0.)])
-            .text_size(style::size::S12)
-            .line_height(style::r(18.))
+            .ty(style::ty::LABEL)
             .text_color(style::muted())
             .child(
                 div()
@@ -382,7 +381,7 @@ impl Render for UsageTip {
                     .flex()
                     .items_center()
                     .gap(style::space::S7)
-                    .text_size(style::size::S11)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child(tick().h(style::r(9.)))
                     .child("time passed in the window"),
@@ -415,7 +414,7 @@ fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl F
         let when = |ms: i64| at(&(now + chrono::Duration::milliseconds(ms - now_ms)));
         let foot = div()
             .flex()
-            .text_size(style::size::S11_5)
+            .ty(style::ty::CAPTION)
             .text_color(style::faint())
             .whitespace_nowrap();
         if ahead {
@@ -448,14 +447,13 @@ fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl F
                     div()
                         .flex()
                         .items_baseline()
-                        .font_family(style::mono())
-                        .text_size(style::size::S13)
+                        .ty(style::ty::UI.mono())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(level)
                         .child(used.to_string())
                         .child(
                             div()
-                                .text_size(style::size::S11)
+                                .ty(style::ty::CAPTION)
                                 .text_color(style::faint())
                                 .font_weight(FontWeight::NORMAL)
                                 .child("%"),

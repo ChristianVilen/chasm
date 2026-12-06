@@ -18,6 +18,7 @@ use image::{GenericImageView, ImageDecoder, ImageFormat as Format, ImageReader};
 
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 
 /// A paste longer than this many characters becomes a chip rather than
 /// text in the composer, as the prototype's does.
@@ -394,7 +395,7 @@ pub fn chip(
         .border_color(style::border())
         .rounded(style::radius::R6)
         .bg(style::panel())
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .text_color(style::text2())
         .child(lead)
         .child(
@@ -435,7 +436,7 @@ pub fn attaching() -> Div {
         .border_1()
         .border_color(style::border())
         .rounded(style::radius::R6)
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .child("Attaching…")
 }
@@ -474,7 +475,7 @@ pub fn thumbnails(attachments: &[Attachment], cx: &mut App) -> Option<AnyElement
                 .border_color(style::border())
                 .rounded(style::radius::R6)
                 .bg(style::panel())
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION)
                 .text_color(style::text2())
                 .child(icon(Icon::Paste, style::icon::I12).text_color(style::faint()))
                 .child("Pasted text")

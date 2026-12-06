@@ -23,6 +23,7 @@ use super::model::AgentRow;
 use crate::actions::focus::{FocusOp, UndoOffer};
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 
 /// What a menu item does, to which session or project.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -579,7 +580,7 @@ pub fn toast(
             18.,
             0.,
         )])
-        .text_size(style::size::S12)
+        .ty(style::ty::LABEL)
         .text_color(style::text2())
         .child(
             div()

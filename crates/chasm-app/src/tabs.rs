@@ -13,6 +13,7 @@ use gpui::{
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar::{self, Mark};
 use crate::style;
+use crate::style::Typed as _;
 use crate::titlebar;
 use crate::workspace::Tab;
 
@@ -143,7 +144,7 @@ pub fn render(
                 .border_1()
                 .border_color(style::border())
                 .rounded(style::radius::R5)
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION)
                 .text_color(style::muted())
                 .whitespace_nowrap()
                 .cursor_pointer()
@@ -248,7 +249,7 @@ fn tab_element(
             .border_1()
             .border_color(style::border())
             .rounded(style::radius::R3)
-            .text_size(style::size::S10)
+            .ty(style::ty::MICRO)
             .text_color(style::faint())
             .child(SharedString::from(tab.panes.len().to_string()))
     });
@@ -299,7 +300,7 @@ fn tab_element(
         .pr(style::r(10.))
         .border_r_1()
         .border_color(style::border())
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .whitespace_nowrap()
         .cursor_pointer()
         .text_color(fg)
@@ -340,8 +341,7 @@ fn tab_element(
         .child(
             div()
                 .flex_none()
-                .text_size(style::size::S11)
-                .font_family(style::mono())
+                .ty(style::ty::CAPTION.mono())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if tab.active {
                     style::accent()
@@ -376,7 +376,7 @@ impl Render for Tip {
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())
-            .text_size(style::size::S11_5)
+            .ty(style::ty::CAPTION)
             .text_color(style::text2())
             .child(self.0.clone())
     }

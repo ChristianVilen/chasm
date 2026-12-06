@@ -27,7 +27,6 @@ use chasm_protocol::{ItemRev, TimelineRow};
 use chasm_ui::inline_text::{InlineText, Segment};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, EntityId, Rgba, SharedString, div, prelude::*,
-    relative,
 };
 use serde_json::Value;
 
@@ -36,6 +35,7 @@ use super::model::{RowKey, edit_path};
 use super::rows::Well;
 use super::ui;
 use crate::style;
+use crate::style::Typed as _;
 
 /// Rows of one edit shown; the rest are counted.
 pub(super) const DIFF_ROWS: usize = 500;
@@ -481,7 +481,7 @@ impl DiffCache {
                 div()
                     .pl(style::space::S10)
                     .pt(style::space::S4)
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child(format!("{} more lines not shown", prepared.hidden))
                     .into_any_element(),
@@ -534,9 +534,7 @@ pub(crate) fn draw_row(row: &Row, code: &[Segment]) -> AnyElement {
         .border_color(bar)
         .bg(bg)
         .text_color(style::text2())
-        .font_family(style::mono())
-        .text_size(style::size::S11_5)
-        .line_height(relative(1.55))
+        .ty(style::ty::CAPTION.mono())
         .whitespace_nowrap()
         .child(InlineText::new(segments))
         .into_any_element()
@@ -727,7 +725,7 @@ impl ChatView {
                     .px(style::space::S7)
                     .py(style::r(3.))
                     .rounded(style::radius::R5)
-                    .text_size(style::size::S11_5)
+                    .ty(style::ty::CAPTION)
                     .text_color(style::muted())
                     .cursor_pointer()
                     .hover(|s| s.bg(style::hover()).text_color(style::text()))
@@ -744,7 +742,7 @@ impl ChatView {
             .border_color(style::border())
             .rounded(style::radius::R8)
             .overflow_hidden()
-            .text_size(style::size::S12_5)
+            .ty(style::ty::LABEL)
             .child(header);
         for (i, (path, edits)) in files.iter().enumerate() {
             let open = self.model.is_file_open(turn, path);
@@ -787,8 +785,7 @@ impl ChatView {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .font_family(style::mono())
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION.mono())
                             .text_color(style::faint())
                             .child(dir.to_owned()),
                     )
@@ -847,8 +844,7 @@ fn change_counts((added, removed): (usize, usize)) -> gpui::Div {
         .flex()
         .flex_none()
         .gap(style::space::S6)
-        .font_family(style::mono())
-        .text_size(style::size::S11)
+        .ty(style::ty::CAPTION.mono())
         .child(div().text_color(style::run()).child(format!("+{added}")))
         .child(div().text_color(style::fail()).child(format!("−{removed}")))
 }

@@ -25,6 +25,7 @@ use gpui::{
 use crate::actions::draft::describe;
 use crate::icons::{Icon, icon};
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, Lease, SyncHub};
 
 /// Lines of a running operation's output the sheet shows.
@@ -425,7 +426,7 @@ impl NewWorktree {
                 ))
                 .child(
                     div()
-                        .text_size(style::size::S11_5)
+                        .ty(style::ty::CAPTION)
                         .text_color(if error.is_some() {
                             style::fail()
                         } else {
@@ -467,7 +468,7 @@ impl NewWorktree {
                     .gap(style::r(8.))
                     .child(
                         div()
-                            .text_size(style::size::S12_5)
+                            .ty(style::ty::LABEL)
                             .text_color(style::muted())
                             .child(SharedString::from(step)),
                     )
@@ -508,13 +509,13 @@ impl NewWorktree {
                     .gap(style::r(8.))
                     .child(
                         div()
-                            .text_size(style::size::S12_5)
+                            .ty(style::ty::LABEL)
                             .text_color(style::fail())
                             .child(SharedString::from(format!("{stage}{exit}"))),
                     )
                     .child(
                         div()
-                            .text_size(style::size::S12)
+                            .ty(style::ty::LABEL)
                             .text_color(style::text2())
                             .child(SharedString::from(failure.message.clone())),
                     )
@@ -673,7 +674,7 @@ impl NewWorktree {
                 .flex()
                 .items_center()
                 .rounded(style::radius::R6)
-                .text_size(style::size::S12_5)
+                .ty(style::ty::LABEL)
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .when(on, |d| d.bg(style::panel2()).text_color(style::strong()))
@@ -705,7 +706,7 @@ impl NewWorktree {
                 .flex()
                 .items_center()
                 .px(style::r(10.))
-                .text_size(style::size::S12)
+                .ty(style::ty::LABEL)
                 .text_color(if fail { style::fail() } else { style::faint() })
                 .child(SharedString::from(text))
                 .into_any_element()
@@ -772,7 +773,7 @@ impl NewWorktree {
             .gap(style::r(8.))
             .rounded(style::radius::R4)
             .cursor_pointer()
-            .text_size(style::size::S12_5)
+            .ty(style::ty::LABEL)
             .when(selected, |d| d.bg(style::sel()))
             .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
             .on_mouse_down(
@@ -822,7 +823,7 @@ impl NewWorktree {
                         .px(style::r(6.))
                         .rounded(style::radius::R4)
                         .bg(style::alpha(style::accent(), 0.16))
-                        .text_size(style::size::S11_5)
+                        .ty(style::ty::CAPTION)
                         .text_color(style::accent())
                         .child("Review"),
                 )
@@ -830,7 +831,7 @@ impl NewWorktree {
             .child(
                 div()
                     .flex_none()
-                    .text_size(style::size::S12)
+                    .ty(style::ty::LABEL)
                     .text_color(style::faint())
                     .child(SharedString::from(pull.author.clone())),
             )
@@ -853,7 +854,7 @@ impl NewWorktree {
             .gap(style::r(5.))
             .child(
                 div()
-                    .text_size(style::size::S12)
+                    .ty(style::ty::LABEL)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(style::text2())
                     .child(label),
@@ -886,7 +887,7 @@ impl NewWorktree {
                                 .absolute()
                                 .top(style::r(6.))
                                 .left(style::r(10.))
-                                .text_size(style::size::S13)
+                                .ty(style::ty::UI)
                                 .text_color(style::faint())
                                 .child(placeholder),
                         )
@@ -923,9 +924,7 @@ fn well<E: Styled>(el: E) -> E {
         .bg(style::well())
         .border_1()
         .border_color(style::border())
-        .font_family(style::mono())
-        .text_size(style::size::S11_5)
-        .line_height(gpui::relative(1.55))
+        .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
 }
 
@@ -941,11 +940,11 @@ fn field_style(rows: (usize, usize)) -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
-        font_size: style::design_px(style::size::S13),
-        line_height: px(18.),
+        font_size: style::ty::UI.design_size(),
+        line_height: style::ty::UI.design_line(),
         padding_x: px(9.),
-        padding_top: px(5.),
-        padding_bottom: px(5.),
+        padding_top: px(4.),
+        padding_bottom: px(4.),
         text: style::text().into(),
         heading: style::text().into(),
         caret: style::accent().into(),
@@ -975,7 +974,7 @@ fn sheet_button(id: &'static str, label: &'static str, primary: bool) -> gpui::S
         })
         .bg(bg)
         .text_color(fg)
-        .text_size(style::size::S12_5)
+        .ty(style::ty::LABEL)
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
@@ -1091,13 +1090,13 @@ impl Render for NewWorktree {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(style::size::S14)
+                                    .ty(style::ty::BODY)
                                     .text_color(style::strong())
                                     .child("New worktree"),
                             )
                             .child(
                                 div()
-                                    .text_size(style::size::S12)
+                                    .ty(style::ty::LABEL)
                                     .text_color(style::muted())
                                     .child(SharedString::from(format!("in {}", self.project_name))),
                             ),

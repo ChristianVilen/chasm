@@ -28,6 +28,7 @@ pub use model::SidebarModel;
 use crate::actions::focus::FocusOp;
 use crate::icons::{Icon, icon, status_icon};
 use crate::style;
+use crate::style::Typed as _;
 use crate::titlebar;
 use crate::workspace::Selection;
 
@@ -290,7 +291,7 @@ fn search_field(on_event: &OnEvent) -> Stateful<Div> {
         .border_1()
         .border_color(style::border())
         .bg(style::bg())
-        .text_size(style::size::S13)
+        .ty(style::ty::UI)
         .text_color(style::faint())
         .cursor_text()
         .hover(|s| s.border_color(style::edge()))
@@ -317,7 +318,7 @@ fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
         .rounded(style::radius::R7)
         .border_1()
         .border_color(style::border())
-        .text_size(style::size::S13)
+        .ty(style::ty::UI)
         .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
@@ -405,7 +406,7 @@ pub fn item(
                 .px(style::r(14.))
                 .py(style::r(26.))
                 .text_center()
-                .text_size(style::size::S13)
+                .ty(style::ty::UI)
                 .text_color(style::faint())
                 .child("Loading…"),
         ),
@@ -443,7 +444,7 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(style::size::S12)
+                        .ty(style::ty::LABEL)
                         .text_color(style::faint())
                         .child(SharedString::from(channel.to_owned()))
                 })),
@@ -532,8 +533,7 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
             .rounded(style::radius::R4)
             .bg(style::wash())
             .text_color(style::text2())
-            .font_family(style::mono())
-            .text_size(style::size::S10_5)
+            .ty(style::ty::MICRO.mono())
             .child(label)
     };
     div()
@@ -546,15 +546,14 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
         .text_center()
         .child(
             div()
-                .text_size(style::size::S13)
+                .ty(style::ty::UI)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(style::text2())
                 .child("Nothing open"),
         )
         .child(
             div()
-                .text_size(style::size::S12)
-                .line_height(relative(1.5))
+                .ty(style::ty::LABEL)
                 .text_color(style::faint())
                 .child("Projects show here while they have agents or terminals."),
         )
@@ -570,7 +569,7 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
                 .rounded(style::radius::R6)
                 .border_1()
                 .border_color(style::border())
-                .text_size(style::size::S12_5)
+                .ty(style::ty::LABEL)
                 .text_color(style::text())
                 .when(can_act, |d| {
                     d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
@@ -613,7 +612,7 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .rounded(style::radius::R7)
         .border_1()
         .border_color(style::border())
-        .text_size(style::size::S12)
+        .ty(style::ty::LABEL)
         .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
@@ -637,8 +636,7 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .child("Settled")
         .child(
             div()
-                .font_family(style::mono())
-                .text_size(style::size::S10_5)
+                .ty(style::ty::MICRO.mono())
                 .text_color(style::faint())
                 .child(SharedString::from(rows.len().to_string())),
         )
@@ -724,7 +722,7 @@ fn heading_name(name: &str, color: Rgba, weight: FontWeight) -> Div {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(style::size::S13)
+        .ty(style::ty::UI)
         .font_weight(weight)
         .text_color(color)
         .child(SharedString::from(name.to_owned()))
@@ -879,7 +877,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
             .collect();
         // Shaped as one line, as the name shows.
         let one_line = project.group.name.replace(['\n', '\r'], " ");
-        let name = text_width(window, &one_line, style::size::S13, weight, None)
+        let name = text_width(window, &one_line, style::ty::UI.size, weight, None)
             .min(heading_room(cx.props.width) / 2.);
         let summary = match &summary {
             Some(HeadingSummary::NeedsYou(n)) => {
@@ -890,14 +888,18 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
                     + text_width(
                         window,
                         &needs_text(*n),
-                        style::size::S11_5,
+                        style::ty::CAPTION.size,
                         FontWeight::SEMIBOLD,
                         None,
                     )
             }
-            Some(HeadingSummary::Text(text, _)) => {
-                text_width(window, text, style::size::S11_5, FontWeight::NORMAL, None)
-            }
+            Some(HeadingSummary::Text(text, _)) => text_width(
+                window,
+                text,
+                style::ty::CAPTION.size,
+                FontWeight::NORMAL,
+                None,
+            ),
             None => 0.,
         };
         // The chevron, and the gaps between it, the name, the pips and
@@ -908,7 +910,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
                 + text_width(
                     window,
                     &format!("+{hidden}"),
-                    style::size::S11,
+                    style::ty::CAPTION.mono().size,
                     FontWeight::NORMAL,
                     Some(style::mono()),
                 )
@@ -940,7 +942,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
         HeadingSummary::Text(text, color) => div()
             .ml_auto()
             .flex_none()
-            .text_size(style::size::S11_5)
+            .ty(style::ty::CAPTION)
             .text_color(color)
             .child(SharedString::from(text))
             .into_any_element(),
@@ -1022,7 +1024,7 @@ fn focused_heading(focus: &FocusModel, project: &FocusProject, cx: &Ctx) -> Stat
         .items_center()
         .rounded(style::radius::R11)
         .cursor_pointer()
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .text_color(style::muted())
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
         .tooltip(|_, cx| cx.new(|_| Tip("Show every project (⌃F F)".into())).into())
@@ -1068,8 +1070,7 @@ fn more_pips(project: &FocusProject, hidden: usize) -> Stateful<Div> {
         .px(style::r(MORE_PAD))
         .flex()
         .items_center()
-        .text_size(style::size::S11)
-        .font_family(style::mono())
+        .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         .child(SharedString::from(format!("+{hidden}")))
@@ -1178,7 +1179,7 @@ fn wait_pill(id: SharedString, text: String) -> Stateful<Div> {
         .bg(style::alpha(style::wait(), 0.14))
         .hover(|s| s.bg(style::alpha(style::wait(), 0.24)))
         .cursor_pointer()
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::wait())
         .child(icon(Icon::StatusApproval, style::icon::I11).text_color(style::wait()))
@@ -1228,7 +1229,7 @@ fn fold_line(id: SharedString, chevron: Icon) -> Stateful<Div> {
         .h(style::r(24.))
         .px(style::r(8.))
         .rounded(style::radius::R6)
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
@@ -1257,8 +1258,7 @@ fn snoozed_heading(focus: &FocusModel, cx: &Ctx) -> Stateful<Div> {
     .child("Snoozed")
     .child(
         div()
-            .text_size(style::size::S11)
-            .font_family(style::mono())
+            .ty(style::ty::CAPTION.mono())
             .child(SharedString::from(focus.snoozed.len().to_string())),
     )
 }
@@ -1326,8 +1326,7 @@ fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(style::size::S11)
-                .font_family(style::mono())
+                .ty(style::ty::CAPTION.mono())
                 .child(SharedString::from(branch)),
         )
         .child(div().flex_1())
@@ -1362,7 +1361,7 @@ fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
                 .child(title(row.title.clone()).text_color(style::text()))
                 .children(stop)
                 .child(covered(
-                    time_label(until, style::faint()).text_size(style::size::S11),
+                    time_label(until, style::faint()).ty(style::ty::CAPTION),
                 ))
                 .children(actions),
         )
@@ -1425,8 +1424,7 @@ impl Render for Tip {
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())
-            .text_size(style::size::S11_5)
-            .font_family(style::mono())
+            .ty(style::ty::CAPTION.mono())
             .text_color(style::text2())
             .child(self.0.clone())
     }
@@ -1505,10 +1503,10 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
             d.h(style::height::H16)
                 .px(style::space::S5)
                 .rounded(style::radius::R4)
-                .text_size(style::size::S10_5)
+                .ty(style::ty::MICRO)
                 .bg(style::alpha(state_color, 0.11))
         })
-        .when(!pill, |d| d.text_size(style::size::S11))
+        .when(!pill, |d| d.ty(style::ty::CAPTION.mono()))
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         // Before a row that acts on the press, such as the chooser's.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1561,7 +1559,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             .flex_none()
             .flex()
             .gap(style::r(6.))
-            .text_size(style::size::S11)
+            .ty(style::ty::CAPTION)
             .font_family(style::mono());
         if d.added == 0 && d.deleted == 0 {
             // Binary or mode changes only.
@@ -1672,8 +1670,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_size(style::size::S11_5)
-                .font_family(style::mono())
+                .ty(style::ty::CAPTION.mono())
                 .text_color(name_color)
                 .group_hover(group_name, |s| s.text_color(style::text()))
                 .child(SharedString::from(if group.detached {
@@ -1704,7 +1701,7 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
                 .items_center()
                 .h(style::r(24.))
                 .pl(style::r(7.))
-                .text_size(style::size::S11_5)
+                .ty(style::ty::CAPTION)
                 .text_color(style::faint())
                 .child(SharedString::from(label.to_owned())),
         )
@@ -1873,8 +1870,7 @@ fn shortcut(n: Option<usize>, selected: bool) -> Div {
         .w(style::r(10.))
         .flex()
         .justify_end()
-        .text_size(style::size::S11)
-        .font_family(style::mono())
+        .ty(style::ty::CAPTION.mono())
         .text_color(if selected {
             style::text2()
         } else {
@@ -1886,7 +1882,7 @@ fn shortcut(n: Option<usize>, selected: bool) -> Div {
 fn time_label(text: String, color: Rgba) -> Div {
     div()
         .flex_none()
-        .text_size(style::size::S11_5)
+        .ty(style::ty::CAPTION)
         .text_color(color)
         .child(SharedString::from(text))
 }
@@ -2019,7 +2015,7 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
             .border_1()
             .border_color(style::border())
             .rounded(style::radius::R4)
-            .text_size(style::size::S10_5)
+            .ty(style::ty::MICRO)
             .text_color(style::faint())
             .child("no window")
     });
@@ -2062,7 +2058,7 @@ fn title(text: String) -> Div {
         .overflow_hidden()
         .whitespace_nowrap()
         .text_ellipsis()
-        .text_size(style::size::S13)
+        .ty(style::ty::UI)
         .child(SharedString::from(text))
 }
 
@@ -2133,8 +2129,7 @@ fn terminal_line(
             .child(div().flex_none().w(style::r(14.)))
             .child(
                 title(name)
-                    .text_size(style::size::S11_5)
-                    .font_family(style::mono())
+                    .ty(style::ty::CAPTION.mono())
                     .text_color(match () {
                         _ if selected || mark == Mark::Bell => style::text(),
                         _ => style::muted(),

@@ -23,6 +23,7 @@ use crate::chooser::{self, Confirm, Dismiss, Next, Previous, key_hint, query_sty
 use crate::icons::{Icon, icon};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::{Fetched, SyncHub};
 
 /// Hits asked for per search.
@@ -468,7 +469,7 @@ impl SearchPalette {
                     .gap(style::r(2.))
                     .child(
                         line(div())
-                            .text_size(style::size::S13)
+                            .ty(style::ty::UI)
                             .text_color(if hit.title.is_empty() {
                                 style::faint()
                             } else {
@@ -482,7 +483,7 @@ impl SearchPalette {
                             .flex()
                             .items_center()
                             .gap(style::r(6.))
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .child(
                                 div()
@@ -493,8 +494,7 @@ impl SearchPalette {
                             .when(!place.is_empty(), |d| {
                                 d.child("·").child(
                                     line(div())
-                                        .font_family(style::mono())
-                                        .text_size(style::size::S11)
+                                        .ty(style::ty::CAPTION.mono())
                                         .child(SharedString::from(place)),
                                 )
                             })
@@ -504,7 +504,7 @@ impl SearchPalette {
                     )
                     .children(snippet.map(|s| {
                         line(div())
-                            .text_size(style::size::S12)
+                            .ty(style::ty::LABEL)
                             .text_color(style::muted())
                             .child(s)
                     })),
@@ -513,8 +513,7 @@ impl SearchPalette {
                 div()
                     .flex_none()
                     .pt(style::r(2.))
-                    .text_size(style::size::S11_5)
-                    .font_features(style::tabular())
+                    .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child(SharedString::from(sidebar::ago(hit.last_ms, self.now_ms))),
             )
@@ -540,7 +539,7 @@ fn section(text: &str) -> gpui::Div {
         .px(style::r(10.))
         .pt(style::r(8.))
         .pb(style::r(4.))
-        .text_size(style::size::S10_5)
+        .ty(style::ty::MICRO)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::faint())
         .child(SharedString::from(text.to_uppercase()))
@@ -644,7 +643,7 @@ impl Render for SearchPalette {
                                                 .absolute()
                                                 .top_0()
                                                 .left_0()
-                                                .text_size(style::size::S14_5)
+                                                .ty(style::ty::TITLE)
                                                 .text_color(style::faint())
                                                 .child("Search every agent's past sessions"),
                                         )
@@ -674,7 +673,7 @@ impl Render for SearchPalette {
                                 div()
                                     .px(style::r(14.))
                                     .py(style::r(18.))
-                                    .text_size(style::size::S12_5)
+                                    .ty(style::ty::LABEL)
                                     .text_color(style::faint())
                                     .child(SharedString::from(s))
                             }))
@@ -691,7 +690,7 @@ impl Render for SearchPalette {
                             .border_t_1()
                             .border_color(style::border())
                             .bg(style::panel_low())
-                            .text_size(style::size::S11_5)
+                            .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .child(key_hint(&["↑", "↓"], "choose"))
                             .child(key_hint(&["↵"], "continue"))

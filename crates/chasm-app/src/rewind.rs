@@ -16,6 +16,7 @@ use crate::remove_worktree::{
     Look, block, button, checkbox, checking, fetch_error, line, note, plural, sheet, title,
 };
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, SyncHub};
 
 /// Paths the sheet lists before summing up the rest.
@@ -331,7 +332,7 @@ impl Render for Rewind {
             button("rewind-cancel", "Cancel", Look::Quiet)
                 .child(
                     div()
-                        .text_size(style::size::S10_5)
+                        .ty(style::ty::MICRO)
                         .text_color(style::faint())
                         .child("esc"),
                 )

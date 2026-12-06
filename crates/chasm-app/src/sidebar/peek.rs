@@ -13,12 +13,12 @@ use chasm_protocol::{AttentionReason, FetchBody, FetchError, FetchId, FetchReq, 
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, MouseMoveEvent, Pixels, Point, SharedString,
     Stateful, Subscription, Task, WeakEntity, anchored, deferred, div, point, prelude::*, px,
-    relative,
 };
 
 use super::focus::{AgentLine, FocusModel, LineKind};
 use super::model::AgentRow;
 use crate::style;
+use crate::style::Typed as _;
 use crate::sync::{Fetched, SyncHub};
 use crate::workspace::Selection;
 
@@ -448,7 +448,7 @@ pub fn hook(
 fn label(text: &'static str) -> Div {
     div()
         .mb(px(1.))
-        .text_size(style::size::S10_5)
+        .ty(style::ty::MICRO)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::faint())
         .child(text)
@@ -505,12 +505,11 @@ fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
                 style::panel()
             })
             .text_color(color)
-            .text_size(if mono {
-                style::size::S11_5
+            .ty(if mono {
+                style::ty::CAPTION.mono()
             } else {
-                style::size::S12
+                style::ty::LABEL
             })
-            .when(mono, |d| d.font_family(style::mono()))
             .line_clamp(3)
             .child(SharedString::from(text))
             .into_any_element(),
@@ -562,7 +561,7 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
     let meta = div()
         .flex()
         .gap(style::r(12.))
-        .text_size(style::size::S11)
+        .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .children(shown.branch.clone().map(|b| {
             div()
@@ -590,8 +589,7 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
             chasm_ui::shadow(style::shadow().into(), 0., 0., 1.),
             chasm_ui::shadow(style::alpha(style::shadow(), 0.55).into(), 16., 40., 0.),
         ])
-        .text_size(style::size::S12_5)
-        .line_height(relative(style::size::LINE_HEIGHT))
+        .ty(style::ty::LABEL)
         .children(prompt)
         .children(reply)
         .children(loading)

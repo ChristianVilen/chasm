@@ -10,8 +10,8 @@ use std::rc::Rc;
 pub use highlight::{Lookup, lookup as highlight_lookup, stats as highlight_stats};
 
 use gpui::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Window, div,
-    prelude::*, px, relative, rgba, svg,
+    AnyElement, App, Div, ElementId, Entity, FontFeatures, FontWeight, Hsla, Pixels, SharedString,
+    Window, div, prelude::*, px, relative, rgba, svg,
 };
 use markup::highlight::Token;
 use markup::{AlertKind, Alignment, Block, Document, List, Span, Table};
@@ -29,6 +29,8 @@ pub struct MarkupStyle {
     pub background: Hsla,
     pub font_family: SharedString,
     pub mono_family: SharedString,
+    /// OpenType features of code blocks' mono text.
+    pub mono_features: FontFeatures,
     pub text_size: Pixels,
     /// Relative to `text_size`.
     pub line_height: f32,
@@ -307,6 +309,7 @@ impl MarkupStyle {
             background: c(0xffffffff, 0x0d1117ff),
             font_family: editor::platform::ui_font(),
             mono_family: chasm_ui::tokens::font::mono(),
+            mono_features: FontFeatures::default(),
             text_size: px(14.),
             line_height: 1.5,
             heading_scale: [2., 1.5, 1.25, 1., 0.875, 0.85],
@@ -780,6 +783,7 @@ impl<'a> Renderer<'a> {
                 let body = if style.code_wraps {
                     self.code_inset(div())
                         .font_family(style.mono_family.clone())
+                        .font_features(style.mono_features.clone())
                         .text_size(style.code_text_size)
                         .line_height(relative(style.code_line_height))
                         .child(code)
@@ -797,6 +801,7 @@ impl<'a> Renderer<'a> {
                                 .flex_none()
                                 .whitespace_nowrap()
                                 .font_family(style.mono_family.clone())
+                                .font_features(style.mono_features.clone())
                                 .text_size(style.code_text_size)
                                 .line_height(relative(style.code_line_height))
                                 .child(code),
@@ -837,6 +842,7 @@ impl<'a> Renderer<'a> {
             Block::Html(html) => div()
                 .text_color(style.muted_color)
                 .font_family(style.mono_family.clone())
+                .font_features(style.mono_features.clone())
                 .text_size(style.code_text_size)
                 .child(self.plain(html))
                 .into_any_element(),

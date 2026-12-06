@@ -1,11 +1,13 @@
 //! The app's design tokens, from the HTML prototype's dark theme: colours,
-//! font families, the type scale, radii, spacing, borders, row heights,
-//! icon sizes and timings.
+//! font families, text roles, radii, spacing, borders, row heights, icon
+//! sizes and timings.
 //!
 //! Surfaces take values from here rather than writing literals, so the
 //! prototype's CSS has one counterpart. The scales are named by their pixel
-//! values (`text::S11_5` is 11.5 px), as the prototype writes them; a
-//! surface picks the step its CSS rule uses.
+//! values (`space::S12` is 12 px), as the prototype writes them; a surface
+//! picks the step its CSS rule uses. Text is styled by role instead
+//! ([`ty`]), as the prototype's dozen half-pixel font sizes don't say
+//! which text is alike.
 //!
 //! The sizes that follow the text size (type, spacing, row heights, icons
 //! and the chat's column) are rems, of [`REM`] at the design's size, so
@@ -278,6 +280,15 @@ pub mod font {
         gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
     }
 
+    /// Mono text as typed: no contextual ligatures, so `==`, `->` and
+    /// `!=` show the characters a command or diff holds.
+    pub fn code() -> gpui::FontFeatures {
+        gpui::FontFeatures(std::sync::Arc::new(vec![
+            ("calt".into(), 0),
+            ("liga".into(), 0),
+        ]))
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -291,27 +302,102 @@ pub mod font {
     }
 }
 
-/// Text sizes, the prototype's `font-size` steps.
+/// Line heights outside the roles.
 pub mod text {
-    use super::r;
-    use gpui::Rems;
-
-    pub const S10: Rems = r(10.);
-    pub const S10_5: Rems = r(10.5);
-    pub const S11: Rems = r(11.);
-    pub const S11_5: Rems = r(11.5);
-    pub const S12: Rems = r(12.);
-    pub const S12_5: Rems = r(12.5);
-    pub const S13: Rems = r(13.);
-    pub const S13_5: Rems = r(13.5);
-    pub const S14: Rems = r(14.);
-    pub const S14_5: Rems = r(14.5);
-    pub const S15: Rems = r(15.);
-    pub const S15_5: Rems = r(15.5);
-    /// Chat prose's line height, as a multiple of its size.
-    pub const BODY_LINE_HEIGHT: f32 = 1.62;
-    /// Most other multi-line text's line height.
+    /// A terminal's line height, as a multiple of its size.
     pub const LINE_HEIGHT: f32 = 1.5;
+}
+
+/// Text roles: what a piece of text is, each a size on a line of whole
+/// design pixels. Surfaces style text by role with [`Typed::ty`] rather
+/// than picking a size, so similar text gets the same size everywhere and
+/// mixed rows share a baseline. Weight and colour stay with the surface.
+///
+/// The UI roles take tabular figures, since chrome's digits are counts,
+/// times and ids that line up or change in place; chat prose keeps
+/// proportional ones. [`Type::mono`] is the same role in the mono family,
+/// half a pixel smaller, as mono runs wider and darker than the UI font
+/// at a size, on the same line.
+pub mod ty {
+    use super::r;
+    use gpui::{Rems, Styled};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Type {
+        pub size: Rems,
+        pub line: Rems,
+        pub tabular: bool,
+        pub mono: bool,
+    }
+
+    impl Type {
+        const fn ui(size: f32, line: f32) -> Self {
+            Self {
+                size: r(size),
+                line: r(line),
+                tabular: true,
+                mono: false,
+            }
+        }
+
+        /// The size in pixels at the design's text size, for styles that
+        /// take pixels and scale themselves, such as an editor's.
+        pub fn design_size(self) -> gpui::Pixels {
+            super::design_px(self.size)
+        }
+
+        /// The line height in pixels at the design's text size.
+        pub fn design_line(self) -> gpui::Pixels {
+            super::design_px(self.line)
+        }
+
+        /// The role in the mono family, half a pixel smaller.
+        pub const fn mono(self) -> Self {
+            Self {
+                size: Rems(self.size.0 - r(0.5).0),
+                mono: true,
+                ..self
+            }
+        }
+    }
+
+    /// Key caps, badges and counters in pills.
+    pub const MICRO: Type = Type::ui(10.5, 14.);
+    /// What annotates something else: times, counts, paths, hints, the
+    /// status bar, tooltips, section labels.
+    pub const CAPTION: Type = Type::ui(11.5, 16.);
+    /// Controls and compact rows: menus, buttons, tabs, pickers, tool and
+    /// task rows, the chat header's details.
+    pub const LABEL: Type = Type::ui(12.5, 18.);
+    /// Lists to scan: sidebar sessions, palette results, fields, dialog
+    /// text.
+    pub const UI: Type = Type::ui(13., 20.);
+    /// Reading: chat prose, the user's messages, the composer.
+    pub const BODY: Type = Type {
+        tabular: false,
+        ..Type::ui(14., 22.)
+    };
+    /// The chat header's title, dialog and sheet titles.
+    pub const TITLE: Type = Type::ui(15., 22.);
+    /// Code, diffs, tool output and commands.
+    pub const CODE: Type = LABEL.mono();
+
+    /// Styles text by its role.
+    pub trait Typed: Styled + Sized {
+        fn ty(self, t: Type) -> Self {
+            let this = self.text_size(t.size).line_height(t.line);
+            if t.mono {
+                this.font_family(super::font::mono())
+                    .font_features(super::font::code())
+            } else if t.tabular {
+                this.font_features(super::font::tabular())
+            } else {
+                this.font_features(gpui::FontFeatures::default())
+            }
+        }
+    }
+
+    impl<T: Styled> Typed for T {}
 }
 
 /// Corner radii, the prototype's `border-radius` steps.

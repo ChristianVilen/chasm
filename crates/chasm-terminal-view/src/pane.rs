@@ -28,7 +28,8 @@ use chasm_client::terminal::{SendError, Status, Viewer};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
 use chasm_shim_protocol::{Effect, InputEvent, MAX_CELLS, MAX_COLS, MAX_ROWS};
-use chasm_ui::tokens::{border, color, text};
+use chasm_ui::tokens::ty::{self, Typed};
+use chasm_ui::tokens::{border, color};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
     IntoElement, KeyDownEvent, KeyUpEvent, ParentElement, Render, SharedString, Styled, Task,
@@ -604,7 +605,7 @@ impl TerminalPane {
                 .bg(color::alpha(color::panel(), 0.94))
                 .border_t(border::HAIRLINE)
                 .border_color(color::edge())
-                .text_size(text::S12)
+                .ty(ty::LABEL)
                 .text_color(color)
                 .child(text),
         )
