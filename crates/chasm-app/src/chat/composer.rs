@@ -21,9 +21,9 @@ use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
 use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Div, Entity, ExternalPaths, Focusable, FontWeight,
-    KeyBinding, MouseButton, ScrollHandle, SharedString, Task, Window, actions, anchored, deferred,
-    div, font, point, prelude::*, px, relative,
+    AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FontWeight, KeyBinding,
+    MouseButton, ScrollHandle, SharedString, Task, Window, actions, anchored, deferred, div, font,
+    prelude::*, px, relative,
 };
 
 use super::completion::{self, Choice, Kind, Trigger};
@@ -908,7 +908,11 @@ impl ChatView {
             ),
         )
         .when(focused, |b| {
-            b.border_color(style::accent()).shadow(vec![ring()])
+            b.border_color(style::accent()).child(chasm_ui::focus_ring(
+                style::radius::R10,
+                px(3.),
+                style::ring().into(),
+            ))
         })
         .relative()
         .children(self.completion_menu(focused, cx))
@@ -1455,6 +1459,7 @@ fn composer_box(body: AnyElement, foot: Div) -> Div {
         .max_w(style::column::MAX_WIDTH)
         .flex()
         .flex_col()
+        .relative()
         .border_1()
         .border_color(style::edge())
         .rounded(style::radius::R10)
@@ -1510,17 +1515,6 @@ fn hint_text(text: impl Into<SharedString>, tone: gpui::Rgba) -> AnyElement {
         .text_color(tone)
         .child(text.into())
         .into_any_element()
-}
-
-/// The glow around the focused composer (`--ring`, 3 px).
-fn ring() -> BoxShadow {
-    BoxShadow {
-        color: style::ring().into(),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(3.),
-        inset: false,
-    }
 }
 
 /// Stop's square (`.sendb .sq`).

@@ -411,12 +411,11 @@ impl NewWorktree {
                         if focused {
                             field
                                 .border_color(style::accent())
-                                .shadow(vec![chasm_ui::shadow(
+                                .child(chasm_ui::focus_ring(
+                                    style::radius::R6,
+                                    px(3.),
                                     style::alpha(style::accent(), 0.22).into(),
-                                    0.,
-                                    0.,
-                                    3.,
-                                )])
+                                ))
                         } else {
                             field
                                 .border_color(style::border())
