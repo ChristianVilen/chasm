@@ -934,11 +934,6 @@ fn body_part(edge: Edge) -> Div {
 /// A tooltip of one line of text.
 struct Tip(SharedString);
 
-/// A tooltip of `text`, as the sidebar's.
-pub fn tip(text: SharedString, cx: &mut App) -> gpui::AnyView {
-    cx.new(|_| Tip(text)).into()
-}
-
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         div()

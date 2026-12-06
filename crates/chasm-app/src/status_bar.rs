@@ -4,11 +4,11 @@
 //! the shell's inputs when they change; the bar draws only when it does.
 
 use chasm_client::ConnState;
-use chasm_model::{Harness, PlanWindow};
+use chasm_model::{Harness, PlanSpan, PlanWindow};
 use chasm_protocol::{HarnessUsage, PullRequest, WorktreeRef};
 use gpui::{
-    Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Rgba, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
 use crate::sidebar::{self, SidebarModel};
@@ -286,25 +286,6 @@ fn sep() -> Div {
 fn meter_view(m: &Meter) -> impl IntoElement {
     let name = crate::harness::short_name(m.harness);
     let windows = m.windows.clone();
-    // Read when shown, so the time to each reset is current.
-    let tip = move || -> SharedString {
-        let now_ms = sidebar::now_ms();
-        (windows.iter())
-            .map(|w| {
-                let span = match w.span {
-                    chasm_model::PlanSpan::FiveHours => "5-hour",
-                    chasm_model::PlanSpan::SevenDays => "Weekly",
-                };
-                let mut line = format!("{span} limit: {}% used", w.used_pct);
-                if let Some(resets) = w.resets_at_ms {
-                    line += &format!(", resets in {}", until(resets - now_ms));
-                }
-                line
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            .into()
-    };
     div()
         .id(SharedString::from(format!("usage-{name}")))
         .flex_none()
@@ -312,7 +293,15 @@ fn meter_view(m: &Meter) -> impl IntoElement {
         .items_center()
         .gap(style::space::S5)
         .text_color(style::muted())
-        .tooltip(move |_, cx| sidebar::tip(tip(), cx))
+        // Built when shown, so each window's pace is current.
+        .tooltip(move |_, cx| {
+            let tip = UsageTip {
+                name,
+                windows: windows.clone(),
+                now: chrono::Local::now(),
+            };
+            cx.new(|_| tip).into()
+        })
         .child(name)
         .child(
             div()
@@ -325,15 +314,161 @@ fn meter_view(m: &Meter) -> impl IntoElement {
         )
 }
 
-/// `ms` from now, to the minute: `4d 3h`, `2h 5m`, `12m`.
-fn until(ms: i64) -> String {
-    let minutes = (ms.max(0) + 59_999) / 60_000;
-    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
-    match (days, hours) {
-        (0, 0) => format!("{minutes}m"),
-        (0, _) => format!("{hours}h {minutes}m"),
-        _ => format!("{days}d {hours}h"),
+/// A provider's plan usage (`.utip`): each window's use, a bar whose tick
+/// marks how much of the window has passed, and how it ends at this pace.
+struct UsageTip {
+    name: &'static str,
+    windows: Vec<PlanWindow>,
+    now: chrono::DateTime<chrono::Local>,
+}
+
+impl Render for UsageTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tick = || {
+            div()
+                .w(px(2.))
+                .rounded(style::radius::R1)
+                .bg(style::strong())
+        };
+        div()
+            .w(px(290.))
+            .flex()
+            .flex_col()
+            .gap(style::space::S12)
+            .pt(style::space::S10)
+            .px(style::space::S12)
+            .pb(px(11.))
+            .rounded(style::radius::R8)
+            .border_1()
+            .border_color(style::edge())
+            .bg(style::panel2())
+            .shadow(vec![chasm_ui::shadow(style::shadow().into(), 12., 32., 0.)])
+            .text_size(style::size::S12)
+            .line_height(px(18.))
+            .text_color(style::muted())
+            .child(
+                div()
+                    .text_color(style::strong())
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.name),
+            )
+            .children(self.windows.iter().map(|w| window_row(w, self.now, tick)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S7)
+                    .text_size(style::size::S11)
+                    .text_color(style::faint())
+                    .child(tick().h(px(9.)))
+                    .child("time passed in the window"),
+            )
     }
+}
+
+/// One window of a [`UsageTip`] at `now`.
+fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl Fn() -> Div) -> Div {
+    let (name, at): (_, fn(&chrono::DateTime<chrono::Local>) -> String) = match w.span {
+        PlanSpan::FiveHours => ("5-hour window", |t| t.format("%-H:%M").to_string()),
+        PlanSpan::SevenDays => ("Weekly", |t| t.format("%a %-H:%M").to_string()),
+    };
+    let used = u32::from(w.used_pct);
+    let span = w.span.duration_ms();
+    let now_ms = now.timestamp_millis();
+    let reset = w.resets_at_ms.map(|r| r.max(now_ms));
+    // How long the window has run.
+    let elapsed = reset.map(|r| (span - (r - now_ms)).clamp(0, span));
+    let gone = elapsed.map(|e| (e * 100 / span) as u32);
+    let ahead = gone.is_some_and(|g| used > g);
+    let level = if used >= 90 {
+        style::fail()
+    } else if ahead {
+        style::wait()
+    } else {
+        style::text()
+    };
+    let foot = reset.zip(elapsed).map(|(r, elapsed)| {
+        let when = |ms: i64| at(&(now + chrono::Duration::milliseconds(ms - now_ms)));
+        let foot = div()
+            .flex()
+            .text_size(style::size::S11_5)
+            .text_color(style::faint())
+            .whitespace_nowrap();
+        if ahead {
+            // At this pace, the allowance is spent this long into the window.
+            let out = r - span + elapsed * 100 / i64::from(used);
+            foot.child(
+                div()
+                    .text_color(style::wait())
+                    .child(format!("Runs out ~{}", when(out))),
+            )
+            .child(format!("\u{a0}· resets {}", when(r)))
+        } else {
+            let at_reset = (i64::from(used) * span + elapsed / 2)
+                .checked_div(elapsed)
+                .unwrap_or(0);
+            let left = 100 - at_reset.min(100);
+            foot.child(format!("~{left}% left at reset · {}", when(r)))
+        }
+    });
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .justify_between()
+                .child(name)
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .font_family(style::mono())
+                        .text_size(style::size::S13)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(level)
+                        .child(used.to_string())
+                        .child(
+                            div()
+                                .text_size(style::size::S11)
+                                .text_color(style::faint())
+                                .font_weight(FontWeight::NORMAL)
+                                .child("%"),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .h(px(5.))
+                .my(style::space::S5)
+                .rounded(style::radius::R3)
+                .bg(gpui::rgba(0xffffff12))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(relative(used.min(100) as f32 / 100.))
+                        .rounded(style::radius::R3)
+                        .bg(if level == style::text() {
+                            style::muted()
+                        } else {
+                            level
+                        }),
+                )
+                .children(gone.map(|g| {
+                    tick()
+                        .absolute()
+                        .top(px(-3.))
+                        .h(px(11.))
+                        .left(relative(g as f32 / 100.))
+                        .ml(px(-1.))
+                })),
+        )
+        .children(foot)
 }
 
 #[cfg(test)]
@@ -410,15 +545,6 @@ pub(crate) mod tests {
         );
         assert!(!sync.can_act());
         assert_eq!(Conn::of(&sync), Conn::Connected);
-    }
-
-    #[test]
-    fn the_time_to_a_reset_reads_to_the_minute() {
-        const MINUTE: i64 = 60_000;
-        assert_eq!(until(-5), "0m");
-        assert_eq!(until(MINUTE / 2), "1m");
-        assert_eq!(until(2 * HOUR + 5 * MINUTE), "2h 5m");
-        assert_eq!(until(4 * 24 * HOUR + 3 * HOUR), "4d 3h");
     }
 
     #[test]
