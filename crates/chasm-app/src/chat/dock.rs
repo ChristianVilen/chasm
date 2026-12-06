@@ -83,7 +83,8 @@ impl ChatView {
                 .flex()
                 .justify_center()
                 .px(style::column::GUTTER)
-                .pb(style::space::S6)
+                // The cards' gap, clear of the composer's 3px focus ring.
+                .pb(style::space::S9)
                 .child(
                     div()
                         .w_full()
