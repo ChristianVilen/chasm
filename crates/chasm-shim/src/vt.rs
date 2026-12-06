@@ -358,9 +358,10 @@ impl Core {
         for event in events {
             match event {
                 TermEvent::PtyWrite(text) => out.push(Output::Reply(text.into_bytes())),
+                // The terminal answers colors the program set itself, in
+                // order; a request is for one at its default.
                 TermEvent::ColorRequest(index, format) => {
-                    let color =
-                        self.term.colors()[index].unwrap_or_else(|| self.default_color(index));
+                    let color = self.default_color(index);
                     let color = ansi::Rgb {
                         r: color.r,
                         g: color.g,
@@ -642,6 +643,32 @@ mod tests {
         feed(&mut core, b"\xc3");
         let out = feed(&mut core, b"\xa9\x1b\xff[16t");
         assert_eq!(replies(&out), "\x1b[6;17;9t");
+    }
+
+    #[test]
+    fn color_queries_answer_the_color_at_their_place_in_the_output() {
+        let mut core = Core::new(20, 5);
+        // Query, then set, in one read.
+        let out = feed(
+            &mut core,
+            b"\x1b]4;1;?\x07\x1b]4;1;#010203\x07\x1b]4;1;?\x07",
+        );
+        assert_eq!(
+            replies(&out),
+            "\x1b]4;1;rgb:cdcd/0000/0000\x07\x1b]4;1;rgb:0101/0202/0303\x07"
+        );
+        // Query, then reset, in one read.
+        let out = feed(&mut core, b"\x1b]4;1;?\x07\x1b]104;1\x07\x1b]4;1;?\x07");
+        assert_eq!(
+            replies(&out),
+            "\x1b]4;1;rgb:0101/0202/0303\x07\x1b]4;1;rgb:cdcd/0000/0000\x07"
+        );
+        // Replies keep their order with other answers.
+        let out = feed(
+            &mut core,
+            b"\x1b]11;#ffffff\x07\x1b]11;?\x07\x1b[5n\x1b]111\x07",
+        );
+        assert_eq!(replies(&out), "\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[0n");
     }
 
     #[test]

@@ -54,6 +54,11 @@ workspace's `Cargo.lock` pins the dependencies.
   shim), and `Term` answers `CSI 16 t` with the cell size in pixels. Both
   implement handler hooks of the patched `vte` in `vendor/vte`, so the shim
   reads these sequences in the terminal's own parse.
+- `src/term/mod.rs`: a color query (OSC 4, 10, 11, 12) for a color the
+  program set is answered at once with `Event::PtyWrite`; only a color at
+  its default becomes `Event::ColorRequest`, which then means "answer with
+  your default". Upstream resolves every query after the parse, so a set
+  or reset later in the same read changed the reply.
 - `Cargo.toml` drops the `ref` test target, whose fixtures aren't copied,
   and adds a `cargo-machete` ignore for `rustix`, a dependency listed only to
   set its features.
