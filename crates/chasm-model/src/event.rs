@@ -359,6 +359,9 @@ pub enum RunOutcome {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signal: Option<i32>,
     },
+    /// The agent process exited because chasm stopped it to start it again
+    /// in a new run, to apply a change of the session's approvals mode.
+    Restarted {},
     /// chasm lost the run without seeing it exit.
     Interrupted {
         reason: InterruptReason,

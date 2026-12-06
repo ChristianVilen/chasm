@@ -282,7 +282,7 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             {
                 Some((AttentionReason::RunLost { interrupt: None }, "lost"))
             }
-            RunOutcome::Exited { .. } => None,
+            RunOutcome::Exited { .. } | RunOutcome::Restarted {} => None,
         };
         if let Some((reason, what)) = failed {
             causes.push(cause(reason, format!("run:{session}:{run}:{what}"), *at_ms));

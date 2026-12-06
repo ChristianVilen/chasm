@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use chasm_agy::scenario;
 use chasm_model::{
-    ActionId, ApprovalMode, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState,
-    SessionId, TurnState,
+    ActionId, ApprovalMode, Handshake, Harness, Item, ItemBody, Notice, Request, RunOutcome,
+    RunSeq, RunState, SessionId, TurnState,
 };
 use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
@@ -411,12 +411,26 @@ fn set_approvals(app: &mut App, session: SessionId, mode: ApprovalMode) {
     assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
 }
 
+/// How each of the session's runs ended, as its transcript tells.
+fn run_ends(live: &Live, session: &str) -> Vec<RunOutcome> {
+    live.timeline(session)
+        .into_iter()
+        .filter_map(|(_, item)| match item.body {
+            ItemBody::Notice {
+                notice: Notice::RunEnded { outcome },
+            } => Some(outcome),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Switching the approvals mode of an idle agy restarts it at once, with
 /// no prompt waiting: the new run resumes its agy session with the new
-/// mode.
+/// mode, and the transcript says the old one was restarted, also once the
+/// cache is rebuilt.
 #[test]
 fn an_approvals_switch_restarts_an_idle_agy() {
-    let live = Live::agy(&scripts("resume"));
+    let mut live = Live::agy(&scripts("resume"));
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app, false);
     let session_id = session.to_string();
@@ -444,6 +458,18 @@ fn an_approvals_switch_restarts_an_idle_agy() {
         methods(&written(&live, &session_id, "2")),
         ["initialize", "session/resume", "session/prompt"]
     );
+    assert_eq!(run_ends(&live, &session_id), [RunOutcome::Restarted {}]);
+
+    drop(app);
+    live.kill9();
+    lose_cache(&live);
+    live.start();
+    wait_until("the rebuilt transcript to reach run 2", || {
+        live.live_state(&session_id)
+            .last_turn
+            .is_some_and(|t| t.run == RunSeq(2))
+    });
+    assert_eq!(run_ends(&live, &session_id), [RunOutcome::Restarted {}]);
 }
 
 /// Switching the approvals mode while agy runs a turn lets the turn

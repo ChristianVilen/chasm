@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use chasm_model::{
-    ActionId, CanonicalEvent, RawJson, Request, RequestId, RunEvidence, RunMapper, RunOutcome,
-    RunSeq, TaskId, TurnCause, TurnOutcome,
+    ActionId, CanonicalEvent, Handshake, RawJson, Request, RequestId, RunEvidence, RunMapper,
+    RunOutcome, RunSeq, TaskId, TurnCause, TurnOutcome,
 };
 use chasm_protocol::Availability;
 use rusqlite::Connection;
@@ -103,13 +103,28 @@ impl RunMapper for Mapper {
                 }
             };
         }
-        let mut events = self.inner.evidence(ev);
-        for event in &mut events {
-            if let CanonicalEvent::TurnEnded { outcome, .. } = event
+        let mut events = Vec::new();
+        for mut event in self.inner.evidence(ev) {
+            if let CanonicalEvent::TurnEnded { outcome, .. } = &mut event
                 && std::mem::take(&mut self.signed_out)
             {
                 *outcome = TurnOutcome::SignedOut {}
             }
+            // agy's handshake opens its session; Claude's init frame,
+            // which names it, stands for that.
+            let ready = match &event {
+                CanonicalEvent::RunStarted {
+                    provider_session: Some(session),
+                    ..
+                } => Some(CanonicalEvent::Handshake {
+                    stage: Handshake::Ready {
+                        session: session.clone(),
+                    },
+                }),
+                _ => None,
+            };
+            events.push(event);
+            events.extend(ready);
         }
         events
     }

@@ -1760,6 +1760,9 @@ fn run_ended(outcome: &RunOutcome) -> String {
             signal: Some(s), ..
         } => format!("Agent ended by signal {s}"),
         RunOutcome::Exited { .. } => "Agent exited".to_owned(),
+        RunOutcome::Restarted {} => {
+            "Agent stopped to restart with the new approvals mode".to_owned()
+        }
         RunOutcome::Interrupted {
             reason: InterruptReason::HostRestart,
         } => "Run lost when the machine restarted".to_owned(),

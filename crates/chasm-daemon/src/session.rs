@@ -1237,13 +1237,15 @@ impl Actor {
         let ended_ms = seal::ended_ms(self.db()?, &session, &run.to_string())
             .map_err(|e| e.to_string())?
             .unwrap_or(0);
+        let restarted =
+            seal::restarted(self.db()?, &session, &run.to_string()).map_err(|e| e.to_string())?;
         let at_ms = last_ms.max(ended_ms);
         self.waiting = false;
         let changes = self
             .projector
             .as_mut()
             .expect("loaded")
-            .end(outcome(end), at_ms);
+            .end(outcome(end, restarted), at_ms);
         self.collect(changes);
         self.dirty = true;
         self.commit();
@@ -1565,8 +1567,16 @@ impl Actor {
     }
 }
 
-pub(crate) fn outcome(end: End) -> RunOutcome {
+/// How a run ended, from its recorded end and whether chasm stopped it to
+/// restart it ([`seal::restarted`]). A run killed by a signal the stop
+/// doesn't send died of something else on the way.
+pub(crate) fn outcome(end: End, restarted: bool) -> RunOutcome {
     match end {
+        End::Exited { signal, .. }
+            if restarted && signal.is_none_or(|s| s == libc::SIGTERM || s == libc::SIGKILL) =>
+        {
+            RunOutcome::Restarted {}
+        }
         End::Exited { status, signal } => RunOutcome::Exited { status, signal },
         End::Interrupted(reason) => RunOutcome::Interrupted {
             reason: match reason {
@@ -1740,3 +1750,36 @@ impl std::fmt::Display for Waits {
 }
 
 impl std::error::Error for Waits {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run chasm stopped to restart reads as restarted, unless a signal
+    /// the stop doesn't send ended it, or chasm never meant to restart it.
+    #[test]
+    fn a_restarted_run_reads_as_restarted_unless_something_else_killed_it() {
+        let exited = |status, signal| End::Exited { status, signal };
+        for end in [
+            exited(None, Some(libc::SIGTERM)),
+            exited(None, Some(libc::SIGKILL)),
+            exited(Some(0), None),
+        ] {
+            assert_eq!(outcome(end, true), RunOutcome::Restarted {}, "{end:?}");
+        }
+        assert_eq!(
+            outcome(exited(None, Some(libc::SIGSEGV)), true),
+            RunOutcome::Exited {
+                status: None,
+                signal: Some(libc::SIGSEGV)
+            }
+        );
+        assert_eq!(
+            outcome(exited(None, Some(libc::SIGTERM)), false),
+            RunOutcome::Exited {
+                status: None,
+                signal: Some(libc::SIGTERM)
+            }
+        );
+    }
+}

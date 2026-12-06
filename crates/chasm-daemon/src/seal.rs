@@ -35,7 +35,8 @@ impl End {
 }
 
 /// Records that a run ended, and the `out.bin` offset after which its
-/// stdout was dropped if its spool broke. A run's first record stands;
+/// stdout was dropped if its spool broke, and whether chasm was stopping it
+/// to restart it (see [`restarted`]). A run's first record stands;
 /// recording it again changes nothing.
 pub fn record_end(
     conn: &Connection,
@@ -51,7 +52,8 @@ pub fn record_end(
     };
     conn.execute(
         "INSERT OR IGNORE INTO runs (session_id, run_id, end_reason, exit_status, exit_signal, \
-         spool_broken_at, ended_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+         spool_broken_at, ended_at, restarted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
+         COALESCE((SELECT restart FROM stop_intents WHERE session_id = ?1 AND run_id = ?2), 0))",
         params![
             session_id,
             run_id,
@@ -63,6 +65,19 @@ pub fn record_end(
         ],
     )?;
     Ok(())
+}
+
+/// Whether an ended run ended in a stop chasm made to restart it in a new
+/// run, as its stop intent said when its end was recorded: the intent's
+/// own flag is cleared once the restart is taken.
+pub fn restarted(conn: &Connection, session_id: &str, run_id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT restarted FROM runs WHERE session_id = ?1 AND run_id = ?2",
+        [session_id, run_id],
+        |r| r.get::<_, bool>(0),
+    )
+    .optional()
+    .map(|r| r.unwrap_or(false))
 }
 
 /// The recorded `spool_broken_at` of an ended run.
