@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Prints the bundle id of a channel's bundle; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/bundle-id PREFIX CHANNEL
+
+Prints PREFIX.CHANNEL, or PREFIX.x.<hex of CHANNEL> when CHANNEL holds an
+underscore: bundle ids allow letters, digits, hyphens and dots, and a
+channel can't hold a dot, so the hex form can't collide with a plain one.
+USAGE
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+esac
+(($# == 2)) || { usage >&2; exit 2; }
+prefix=$1
+channel=$2
+[[ "$channel" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || {
+  echo "bundle-id: invalid channel: $channel" >&2
+  exit 1
+}
+if [[ "$channel" == *_* ]]; then
+  # -v: od would print a repeated row as "*".
+  printf '%s.x.%s\n' "$prefix" "$(printf '%s' "$channel" | od -v -An -tx1 | tr -d ' \n')"
+else
+  printf '%s.%s\n' "$prefix" "$channel"
+fi

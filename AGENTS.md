@@ -35,6 +35,11 @@ explicitly asked:
   the workspace was built from; set `CHASM_CHANNEL` to override it
   (`just dev-app` ignores it).
   `chasm ctl channel` prints the resolved channel and its directories.
+- `just package` builds the release `Chasm.app` (a release gpui build, so
+  slow; `--channel NAME` for a throwaway channel) and `just upgrade-test`
+  upgrades live sessions from the previous chasmd protocol's binaries. Run
+  both when a change touches upgrades, channels or the bundle;
+  `docs/compatibility.md` is the policy they check.
 - `just demo-app` runs chasm-app against a demo fixture. A window launched
   from a background shell opens behind other windows, and GPUI doesn't draw
   a covered window, so captures show its first frame ("Connecting to

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Exchanges two paths on one volume in a single rename; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/swap-paths A B
+
+Exchanges A and B with renamex_np(RENAME_SWAP): each name points at the
+other's file or directory at once, so neither path ever goes missing. Both
+must exist on the same volume. This is how a bundle is replaced while
+processes run from it: they keep the old tree's files, and a fresh launch
+at the path gets the new one.
+USAGE
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+esac
+(($# == 2)) || { usage >&2; exit 2; }
+
+/usr/bin/python3 -I - "$1" "$2" <<'PY'
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+RENAME_SWAP = 0x2
+a, b = (os.fsencode(p) for p in sys.argv[1:3])
+if libc.renamex_np(a, b, RENAME_SWAP) != 0:
+    err = ctypes.get_errno()
+    sys.exit(f"swap-paths: {sys.argv[1]} and {sys.argv[2]}: {os.strerror(err)}")
+PY

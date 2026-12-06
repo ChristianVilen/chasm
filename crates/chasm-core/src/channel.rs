@@ -1,9 +1,15 @@
 //! Channels keep separate chasm installations apart on one machine.
 //!
-//! Release builds use the `stable` channel. Debug builds use
-//! `dev-<checkout>`, where `<checkout>` is the basename of the workspace
-//! directory the binary was built from, so each worktree gets its own data,
-//! runtime directory and sockets. `CHASM_CHANNEL` overrides both.
+//! A process takes the first of:
+//!
+//! 1. `CHASM_CHANNEL`, which chasmd also sets for the processes it starts;
+//! 2. the `ChasmChannel` string in the `Info.plist` of the `.app` bundle
+//!    whose `Contents/MacOS` holds the executable, so a packaged bundle
+//!    names its own channel and every binary inside it agrees;
+//! 3. the build default: `stable` for release builds, `dev-<checkout>` for
+//!    debug builds, where `<checkout>` is the basename of the workspace
+//!    directory the binary was built from, so each worktree gets its own
+//!    data, runtime directory and sockets.
 //!
 //! Per channel:
 //! - data: `~/Library/Application Support/chasm/<channel>/`
@@ -20,6 +26,9 @@ use std::path::{Component, Path, PathBuf};
 
 /// Environment variable that overrides the build's default channel.
 pub const CHANNEL_ENV: &str = "CHASM_CHANNEL";
+
+/// The `Info.plist` key naming a bundle's channel.
+pub const BUNDLE_CHANNEL_KEY: &str = "ChasmChannel";
 
 /// Size of `sockaddr_un.sun_path` on macOS, including the trailing NUL, so a
 /// socket path must be shorter than this many bytes.
@@ -50,10 +59,17 @@ impl Channel {
         }
     }
 
-    /// Resolves the channel for this process from `CHASM_CHANNEL` and the
-    /// build profile.
+    /// Resolves the channel for this process from `CHASM_CHANNEL`, the
+    /// enclosing bundle's `Info.plist` and the build profile.
     pub fn current() -> Result<Self, ChannelError> {
-        resolve(std::env::var_os(CHANNEL_ENV), build_default())
+        let plist = std::env::current_exe()
+            .ok()
+            .and_then(|exe| bundle_info_plist(&exe));
+        resolve(
+            std::env::var_os(CHANNEL_ENV),
+            plist.as_deref(),
+            build_default(),
+        )
     }
 
     pub fn as_str(&self) -> &str {
@@ -84,6 +100,7 @@ fn build_default() -> BuildDefault<'static> {
 
 fn resolve(
     env_override: Option<OsString>,
+    info_plist: Option<&Path>,
     default: BuildDefault<'_>,
 ) -> Result<Channel, ChannelError> {
     if let Some(value) = env_override {
@@ -91,6 +108,11 @@ fn resolve(
             .into_string()
             .map_err(|value| ChannelError::InvalidName(value.to_string_lossy().into_owned()))?;
         return Channel::parse(&value);
+    }
+    if let Some(path) = info_plist
+        && let Some(name) = plist_string(path, BUNDLE_CHANNEL_KEY)?
+    {
+        return Channel::parse(&name);
     }
     match default {
         BuildDefault::Stable => Ok(Channel("stable".to_owned())),
@@ -105,6 +127,47 @@ fn resolve(
             Ok(dev_channel(&checkout))
         }
     }
+}
+
+/// `Contents/Info.plist` of the `.app` bundle whose `Contents/MacOS` holds
+/// `exe`, after resolving symlinks, if it exists.
+fn bundle_info_plist(exe: &Path) -> Option<PathBuf> {
+    let exe = fs::canonicalize(exe).ok()?;
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    let is_bundle = macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app";
+    let plist = contents.join("Info.plist");
+    (is_bundle && plist.is_file()).then_some(plist)
+}
+
+/// The string under `key` in the XML property list at `path`, `None` if the
+/// key is absent. Only the `<key>K</key><string>V</string>` form that chasm's
+/// bundle scripts write is understood, with no entities in `V`; a binary
+/// plist, or `key` holding anything else, is an error rather than a silent
+/// fallback to the build's default channel.
+fn plist_string(path: &Path, key: &str) -> Result<Option<String>, ChannelError> {
+    let error = |reason: &str| ChannelError::InfoPlist {
+        path: path.to_owned(),
+        reason: reason.to_owned(),
+    };
+    let text = fs::read(path).map_err(|e| error(&e.to_string()))?;
+    if text.starts_with(b"bplist") {
+        return Err(error(
+            "is a binary plist; convert it with plutil -convert xml1",
+        ));
+    }
+    let text = String::from_utf8(text).map_err(|_| error("is not UTF-8"))?;
+    let Some((_, rest)) = text.split_once(&format!("<key>{key}</key>")) else {
+        return Ok(None);
+    };
+    rest.trim_start()
+        .strip_prefix("<string>")
+        .and_then(|value| value.split_once("</string>"))
+        .map(|(value, _)| Some(value.to_owned()))
+        .ok_or_else(|| error(&format!("{key} is not followed by a <string>")))
 }
 
 /// Maps a checkout directory name to a valid `dev-` channel. A name that
@@ -179,6 +242,11 @@ impl ChannelPaths {
             runtime_dir,
             uid,
         }
+    }
+
+    /// The uid the paths belong to.
+    pub fn uid(&self) -> u32 {
+        self.uid
     }
 
     /// Paths for this process's channel, home directory and effective uid.
@@ -292,7 +360,15 @@ pub enum ChannelError {
     InvalidName(String),
     NoHome,
     InvalidSocketName(String),
-    SocketPathTooLong { path: PathBuf, len: usize },
+    SocketPathTooLong {
+        path: PathBuf,
+        len: usize,
+    },
+    /// The bundle's `Info.plist` can't be read for its channel.
+    InfoPlist {
+        path: PathBuf,
+        reason: String,
+    },
 }
 
 impl fmt::Display for ChannelError {
@@ -314,6 +390,9 @@ impl fmt::Display for ChannelError {
                 "socket path {} is {len} bytes, must be under {SOCKET_PATH_MAX}",
                 path.display()
             ),
+            Self::InfoPlist { path, reason } => {
+                write!(f, "bundle channel: {} {reason}", path.display())
+            }
         }
     }
 }
@@ -350,13 +429,16 @@ mod tests {
 
     #[test]
     fn release_default_is_stable() {
-        assert_eq!(resolve(None, BuildDefault::Stable), Ok(channel("stable")));
+        assert_eq!(
+            resolve(None, None, BuildDefault::Stable),
+            Ok(channel("stable"))
+        );
     }
 
     #[test]
     fn debug_default_uses_checkout_basename() {
         let default = BuildDefault::Dev("/src/chasm__worktrees/scaffold/crates/chasm-core");
-        assert_eq!(resolve(None, default), Ok(channel("dev-scaffold")));
+        assert_eq!(resolve(None, None, default), Ok(channel("dev-scaffold")));
     }
 
     #[test]
@@ -378,14 +460,81 @@ mod tests {
     fn override_wins_and_is_validated() {
         let default = BuildDefault::Dev("/src/chasm/crates/chasm-core");
         assert_eq!(
-            resolve(Some("test-1".into()), default),
+            resolve(Some("test-1".into()), None, default),
             Ok(channel("test-1"))
         );
         assert_eq!(
-            resolve(Some("".into()), BuildDefault::Stable),
+            resolve(Some("".into()), None, BuildDefault::Stable),
             Err(ChannelError::InvalidName(String::new()))
         );
-        assert!(resolve(Some("../x".into()), BuildDefault::Stable).is_err());
+        assert!(resolve(Some("../x".into()), None, BuildDefault::Stable).is_err());
+    }
+
+    /// A bundle at `dir/g.app` with `plist` as its `Info.plist` and an
+    /// executable `bin`; returns the executable's path.
+    fn bundle(dir: &Path, plist: &str) -> PathBuf {
+        let macos = dir.join("g.app/Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        fs::write(dir.join("g.app/Contents/Info.plist"), plist).unwrap();
+        fs::write(macos.join("bin"), "").unwrap();
+        macos.join("bin")
+    }
+
+    const PLIST: &str = "<plist version=\"1.0\">\n<dict>\n  <key>CFBundleName</key>\n  \
+        <string>chasm</string>\n  <key>ChasmChannel</key>\n  <string>pkg-1</string>\n</dict>\n</plist>\n";
+
+    #[test]
+    fn bundle_plist_beats_default_and_loses_to_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = bundle(tmp.path(), PLIST);
+        let plist = bundle_info_plist(&exe).unwrap();
+        assert_eq!(
+            resolve(None, Some(&plist), BuildDefault::Stable),
+            Ok(channel("pkg-1"))
+        );
+        assert_eq!(
+            resolve(Some("test-1".into()), Some(&plist), BuildDefault::Stable),
+            Ok(channel("test-1"))
+        );
+        // Through a symlink, as a `chasm` linked onto PATH runs.
+        let link = tmp.path().join("chasm");
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        assert_eq!(bundle_info_plist(&link), Some(plist));
+        // Outside a bundle.
+        let loose = tmp.path().join("loose");
+        fs::write(&loose, "").unwrap();
+        assert_eq!(bundle_info_plist(&loose), None);
+    }
+
+    #[test]
+    fn bundle_without_the_key_keeps_the_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = bundle(tmp.path(), "<plist><dict></dict></plist>");
+        let plist = bundle_info_plist(&exe).unwrap();
+        assert_eq!(
+            resolve(None, Some(&plist), BuildDefault::Stable),
+            Ok(channel("stable"))
+        );
+    }
+
+    #[test]
+    fn bad_bundle_channel_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (i, plist) in [
+            PLIST.replace("pkg-1", "Pkg 1"),
+            "<key>ChasmChannel</key><true/>".to_owned(),
+            "bplist00".to_owned(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let exe = bundle(&tmp.path().join(i.to_string()), plist);
+            let plist = bundle_info_plist(&exe).unwrap();
+            assert!(
+                resolve(None, Some(&plist), BuildDefault::Stable).is_err(),
+                "{i}"
+            );
+        }
     }
 
     #[test]

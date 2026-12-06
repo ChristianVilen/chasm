@@ -7,9 +7,9 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/dev-bundle [--no-build] [--no-open] app|notify-example
 
-Builds this checkout's debug binaries, copies them into an app bundle under
-target/dev-bundle/, signs it ad hoc, registers it with LaunchServices and
-opens it with `open`.
+Builds this checkout's debug binaries, puts them in an app bundle under
+target/dev-bundle/ with scripts/assemble-bundle, which signs it ad hoc,
+registers it with LaunchServices and opens it with `open`.
 
   app             chasm-app with chasmd, chasm-shim and chasm beside it, where
                   it finds them: "Chasm (<channel>).app", bundle id
@@ -18,8 +18,8 @@ opens it with `open`.
                   (<channel>).app", bundle id dev.chasm.notify.<id>
 
 <channel> is the checkout's dev channel, which the binaries resolve on
-their own, so a notification click that relaunches the bundle lands on the
-same channel. <id> is the channel, or x.<hex of the channel> when it holds
+their own and the bundle's Info.plist names too, so a notification click
+that relaunches the bundle lands on the same channel. <id> is the channel, or x.<hex of the channel> when it holds
 an underscore, which bundle ids don't allow. A running copy of the bundle
 is asked to quit, then terminated, before it is replaced.
 
@@ -66,24 +66,16 @@ fi
 
 channel="$(env -u CHASM_CHANNEL "$debug/chasm" ctl channel | sed -n 's/^channel=//p')"
 [[ -n "$channel" ]] || { echo "error: cannot resolve the channel" >&2; exit 1; }
-# Bundle ids allow letters, digits, hyphens and dots; a channel can't hold
-# a dot, so the hex form can't collide with a plain one.
-if [[ "$channel" == *_* ]]; then
-  id_suffix="x.$(printf '%s' "$channel" | od -An -tx1 | tr -d ' \n')"
-else
-  id_suffix=$channel
-fi
-
 case "$kind" in
   app)
     name="Chasm ($channel)"
-    id="dev.Chasm.app.$id_suffix"
+    id="$("$root/scripts/bundle-id" dev.Chasm.app "$channel")"
     executable=chasm-app
     files=("$debug/chasm-app" "$debug/chasmd" "$debug/chasm-shim" "$debug/chasm")
     ;;
   notify-example)
     name="chasm notify ($channel)"
-    id="dev.chasm.notify.$id_suffix"
+    id="$("$root/scripts/bundle-id" dev.chasm.notify "$channel")"
     executable=notify_mac
     files=("$debug/examples/notify_mac")
     ;;
@@ -116,49 +108,8 @@ if [[ -n "$(running)" ]]; then
   fi
 fi
 
-rm -rf "$bundle"
-mkdir -p "$contents/MacOS"
-for file in "${files[@]}"; do
-  # A clone on APFS, a copy elsewhere.
-  cp -c "$file" "$contents/MacOS/" 2>/dev/null || cp "$file" "$contents/MacOS/"
-done
-
-cat >"$contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
-  <key>CFBundleExecutable</key>
-  <string>$executable</string>
-  <key>CFBundleIdentifier</key>
-  <string>$id</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>$name</string>
-  <key>CFBundleDisplayName</key>
-  <string>$name</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
-  <key>CFBundleVersion</key>
-  <string>1</string>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-</dict>
-</plist>
-PLIST
-plutil -lint -s "$contents/Info.plist"
-
-# Helpers first, then the bundle, which seals Info.plist and the main
-# executable.
-for file in "${files[@]:1}"; do
-  codesign --force --sign - "$contents/MacOS/$(basename "$file")"
-done
-codesign --force --sign - "$bundle"
+"$root/scripts/assemble-bundle" --out "$bundle" --id "$id" --name "$name" \
+  --channel "$channel" "${files[@]}" >/dev/null
 
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 "$lsregister" -f "$bundle"

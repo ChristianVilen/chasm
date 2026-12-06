@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Builds the release Chasm.app; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/package [--channel CHANNEL] [--out DIR] [--no-build]
+
+Builds chasm-app, chasmd, chasm-shim and the chasm CLI in release mode and puts
+them in an ad hoc signed bundle with scripts/assemble-bundle, which
+replaces an existing bundle at the same path in one rename, so sessions
+started from it keep running. Prints the bundle's path. Nothing is
+installed, registered or opened.
+
+The bundle's Info.plist stores the channel as ChasmChannel; every binary in
+it runs on that channel unless CHASM_CHANNEL overrides it.
+
+  --channel CHANNEL  default stable: DIR/Chasm.app, bundle id dev.Chasm.app.
+                     Any other: DIR/Chasm (CHANNEL).app, with the bundle id
+                     `scripts/bundle-id dev.Chasm.app CHANNEL` prints, as
+                     scripts/dev-bundle names a channel's bundle.
+  --out DIR          default target/package
+  --no-build         use the binaries already in target/release
+
+CHASM_BUILD_SEQ orders builds, so that a newer chasm replaces an older chasmd
+and never the reverse; it defaults to the commit time of HEAD. CHASM_BUILD_ID
+overrides the build ID, which defaults to the version and a hash of the
+sources.
+USAGE
+}
+
+die() {
+  echo "package: $*" >&2
+  exit 1
+}
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+channel=stable
+out="$root/target/package"
+build=true
+while (($#)); do
+  case "$1" in
+    --channel | --out)
+      (($# >= 2)) || { usage >&2; exit 2; }
+      if [[ "$1" == --channel ]]; then channel=$2; else out=$2; fi
+      shift
+      ;;
+    --no-build) build=false ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ "$channel" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || die "invalid channel: $channel"
+
+export CARGO_TARGET_DIR="$root/target"
+release="$CARGO_TARGET_DIR/release"
+# One value for both builds below, so every binary in the bundle agrees.
+CHASM_BUILD_SEQ="${CHASM_BUILD_SEQ:-$(git -C "$root" log -1 --format=%ct)}"
+export CHASM_BUILD_SEQ
+[[ "$CHASM_BUILD_SEQ" =~ ^[0-9]+$ ]] || die "invalid CHASM_BUILD_SEQ: $CHASM_BUILD_SEQ"
+
+if $build; then
+  cargo_build() {
+    cargo build --release --locked -j 2 --manifest-path "$root/Cargo.toml" "$@"
+  }
+  # Separate invocations keep gpui's features from unifying into chasmd.
+  cargo_build -p chasm -p chasm-daemon -p chasm-shim
+  cargo_build -p chasm-app
+fi
+
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/crates/chasm-app/Cargo.toml" | head -1)"
+if [[ "$channel" == stable ]]; then
+  name=chasm
+  id=dev.Chasm.app
+else
+  name="Chasm ($channel)"
+  id="$("$root/scripts/bundle-id" dev.Chasm.app "$channel")"
+fi
+
+"$root/scripts/assemble-bundle" --out "$out/$name.app" --id "$id" --name "$name" \
+  --channel "$channel" --version "$version" --build "$CHASM_BUILD_SEQ" \
+  "$release/chasm-app" "$release/chasmd" "$release/chasm-shim" "$release/chasm"

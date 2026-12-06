@@ -2,13 +2,15 @@
 //! build's default. `chasm ctl start` runs it detached.
 //!
 //! Exits 0 after a `Shutdown` request, SIGTERM or SIGINT, and 3 if another
-//! chasmd already runs on the channel.
+//! chasmd already runs on the channel, or 0 then too when started for the
+//! LaunchAgent ([`LAUNCH_AGENT_ENV`]).
 
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
 
 use chasm_core::channel::ChannelPaths;
+use chasm_core::daemon::LAUNCH_AGENT_ENV;
 use chasm_daemon::{Daemon, StartError};
 
 const ALREADY_RUNNING: u8 = 3;
@@ -37,6 +39,9 @@ fn main() -> ExitCode {
         Ok(daemon) => daemon,
         Err(e @ StartError::AlreadyRunning) => {
             eprintln!("chasmd: {e} ({channel})");
+            if std::env::var_os(LAUNCH_AGENT_ENV).is_some_and(|v| v == "1") {
+                return ExitCode::SUCCESS;
+            }
             return ExitCode::from(ALREADY_RUNNING);
         }
         Err(e) => {

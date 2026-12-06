@@ -1,0 +1,304 @@
+//! `chasm ctl launch-agent`: a per-user LaunchAgent that runs the channel's
+//! chasmd under launchd, from login on.
+//!
+//! The job runs the chasmd next to this `chasm` (or `CHASMD_BIN`) by its
+//! resolved path, so replacing the bundle at that path in one rename
+//! upgrades the job with no new registration. It is a plist in
+//! `~/Library/LaunchAgents` loaded with `launchctl bootstrap`, which works
+//! for an ad hoc signed bundle without a Login Items approval.
+//!
+//! While the job is loaded, the app and `chasm ctl start` start chasmd with
+//! `launchctl kickstart` ([`daemon::kickstart_launch_agent`]) rather than
+//! as their own child, so a chasmd that replaced an older one stays under
+//! launchd too; without the job they start it themselves. `chasmd.lock`
+//! decides who serves the channel either way.
+//!
+//! `KeepAlive` has launchd restart chasmd after any unsuccessful exit: a
+//! crash, a panic, `kill -9`, or a start that fails, which it retries
+//! every ten seconds. A clean exit leaves it stopped until a client starts
+//! it again: after `chasm ctl stop`, after `ShutdownForUpgrade`, and when
+//! the job starts while another chasmd holds the channel, which a chasmd with
+//! [`LAUNCH_AGENT_ENV`] in its environment treats as success.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use clap::Subcommand;
+use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
+use chasm_core::daemon::{self, LAUNCH_AGENT_ENV};
+
+#[derive(Subcommand)]
+pub enum LaunchAgent {
+    /// Write the channel's LaunchAgent plist for the chasmd next to this
+    /// chasm and load it, replacing a loaded one; chasmd starts now if the
+    /// channel has none running
+    Install,
+    /// Unload the channel's LaunchAgent and delete its plist; a chasmd it
+    /// started stops, leaving its shims running
+    Uninstall,
+    /// Print the channel's label and plist and whether launchd has the job
+    Status,
+}
+
+/// How long `install` waits for launchd to let go of a job it unloads.
+const UNLOAD_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `launchctl print`'s exit status for a service the domain doesn't have.
+const LAUNCHCTL_NOT_FOUND: i32 = 113;
+
+pub fn run(paths: &ChannelPaths, command: LaunchAgent) -> Result<()> {
+    let home = std::env::home_dir().context("cannot determine the home directory")?;
+    let agent = Agent::new(paths, &home);
+    match command {
+        LaunchAgent::Install => {
+            let chasmd = daemon::chasmd_bin()?;
+            let chasmd = fs::canonicalize(&chasmd)
+                .with_context(|| format!("cannot find chasmd at {}", chasmd.display()))?;
+            fs::create_dir_all(&paths.data_dir)?;
+            let dir = agent.plist.parent().expect("the plist has a directory");
+            fs::create_dir_all(dir)?;
+            let path = std::env::var("PATH").unwrap_or_default();
+            let plist = render(paths, &agent.label, &chasmd, &path);
+            let tmp = agent
+                .plist
+                .with_extension(format!("plist.{}.tmp", std::process::id()));
+            write_new(&tmp, &plist)?;
+            let installed = agent.unload().and_then(|()| {
+                fs::rename(&tmp, &agent.plist)
+                    .with_context(|| format!("cannot write {}", agent.plist.display()))
+            });
+            if installed.is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+            installed?;
+            let out = launchctl(&["bootstrap", &agent.domain, &path_str(&agent.plist)?])?;
+            if !out.status.success() {
+                bail!(
+                    "launchctl bootstrap {}: {}",
+                    agent.plist.display(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            agent.print();
+            println!("chasmd={}", chasmd.display());
+        }
+        LaunchAgent::Uninstall => {
+            agent.unload()?;
+            match fs::remove_file(&agent.plist) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(e).context(format!("cannot remove {}", agent.plist.display()));
+                }
+            }
+            agent.print();
+        }
+        LaunchAgent::Status => agent.print(),
+    }
+    Ok(())
+}
+
+struct Agent {
+    label: String,
+    plist: PathBuf,
+    /// `gui/<uid>`
+    domain: String,
+}
+
+impl Agent {
+    fn new(paths: &ChannelPaths, home: &Path) -> Self {
+        let label = daemon::launch_agent_label(paths);
+        Self {
+            plist: home
+                .join("Library/LaunchAgents")
+                .join(format!("{label}.plist")),
+            domain: format!("gui/{}", paths.uid()),
+            label,
+        }
+    }
+
+    fn target(&self) -> String {
+        format!("{}/{}", self.domain, self.label)
+    }
+
+    /// The job's PID if launchd has it loaded: `Some(None)` when loaded but
+    /// not running. Any failure other than launchd not finding the job is
+    /// an error.
+    fn loaded(&self) -> Result<Option<Option<u32>>> {
+        let out = launchctl(&["print", &self.target()])?;
+        if out.status.code() == Some(LAUNCHCTL_NOT_FOUND) {
+            return Ok(None);
+        }
+        if !out.status.success() {
+            bail!(
+                "launchctl print {}: {}",
+                self.target(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let pid = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("pid = "))
+            .and_then(|pid| pid.parse().ok());
+        Ok(Some(pid))
+    }
+
+    /// Unloads the job if loaded and waits until launchd has let go of it,
+    /// since a `bootstrap` right after a `bootout` can otherwise fail.
+    fn unload(&self) -> Result<()> {
+        if self.loaded()?.is_none() {
+            return Ok(());
+        }
+        let out = launchctl(&["bootout", &self.target()])?;
+        let deadline = Instant::now() + UNLOAD_TIMEOUT;
+        while self.loaded()?.is_some() {
+            if Instant::now() >= deadline {
+                bail!(
+                    "launchctl bootout {} did not unload it: {}",
+                    self.target(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
+    fn print(&self) {
+        println!("label={}", self.label);
+        println!("plist={}", self.plist.display());
+        println!("plist_exists={}", self.plist.exists());
+        match self.loaded() {
+            Ok(Some(pid)) => {
+                println!("loaded=true");
+                if let Some(pid) = pid {
+                    println!("pid={pid}");
+                }
+            }
+            Ok(None) => println!("loaded=false"),
+            Err(e) => println!("loaded=unknown ({e:#})"),
+        }
+    }
+}
+
+fn launchctl(args: &[&str]) -> Result<Output> {
+    Command::new("/bin/launchctl")
+        .args(args)
+        .output()
+        .context("cannot run launchctl")
+}
+
+/// Writes `contents` to a file that must not exist yet, so a leftover file
+/// or a symlink at `path` is never followed or truncated.
+fn write_new(path: &Path, contents: &str) -> Result<()> {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("cannot create {}", path.display()))?;
+    file.write_all(contents.as_bytes())
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
+fn path_str(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(str::to_owned)
+        .with_context(|| format!("{} is not UTF-8", path.display()))
+}
+
+/// The job's plist: chasmd on the channel, with `path` as its `PATH` so it
+/// finds `claude` and the tools agents run where the installing shell
+/// does, logging where a chasmd the app starts does.
+fn render(paths: &ChannelPaths, label: &str, chasmd: &Path, path: &str) -> String {
+    let log = paths.data_dir.join(daemon::LOG_FILE);
+    let s = |value: &str| format!("<string>{}</string>", escape(value));
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  {label}
+  <key>ProgramArguments</key>
+  <array>
+    {chasmd}
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>{channel_env}</key>
+    {channel}
+    <key>{agent_env}</key>
+    <string>1</string>
+    <key>PATH</key>
+    {path}
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>StandardOutPath</key>
+  {log}
+  <key>StandardErrorPath</key>
+  {log}
+</dict>
+</plist>
+"#,
+        label = s(label),
+        chasmd = s(&chasmd.to_string_lossy()),
+        channel_env = CHANNEL_ENV,
+        agent_env = LAUNCH_AGENT_ENV,
+        channel = s(paths.channel.as_str()),
+        path = s(path),
+        log = s(&log.to_string_lossy()),
+    )
+}
+
+fn escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_core::channel::Channel;
+
+    use super::*;
+
+    #[test]
+    fn plist_names_the_channel_and_escapes_paths() {
+        let paths = ChannelPaths::new(Channel::parse("pkg-1").unwrap(), Path::new("/Users/u"), 501);
+        let agent = Agent::new(&paths, Path::new("/Users/u"));
+        assert_eq!(agent.label, "dev.chasm.chasmd.pkg-1");
+        assert_eq!(
+            agent.plist,
+            Path::new("/Users/u/Library/LaunchAgents/dev.chasm.chasmd.pkg-1.plist")
+        );
+        assert_eq!(agent.target(), "gui/501/dev.chasm.chasmd.pkg-1");
+        let plist = render(
+            &paths,
+            &agent.label,
+            Path::new("/Apps/a&b <1>.app/Contents/MacOS/chasmd"),
+            "/usr/bin:/bin",
+        );
+        assert!(
+            plist.contains("<string>/Apps/a&amp;b &lt;1&gt;.app/Contents/MacOS/chasmd</string>")
+        );
+        assert!(plist.contains("<key>CHASM_CHANNEL</key>\n    <string>pkg-1</string>"));
+        assert!(plist.contains("<key>CHASM_LAUNCH_AGENT</key>\n    <string>1</string>"));
+        assert!(plist.contains(
+            "<string>/Users/u/Library/Application Support/chasm/pkg-1/chasmd.log</string>"
+        ));
+    }
+}

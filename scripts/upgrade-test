@@ -1,0 +1,383 @@
+#!/usr/bin/env bash
+# Upgrades live sessions from the previous protocol's binaries to this
+# checkout's; see usage below.
+set -euo pipefail
+
+# The last commit on chasm-protocol 5 (the parent of the bump to 6), with
+# shim protocol 1.
+default_old=4c779c955a7ae81b5beeaab8c4ba0595c0751511
+
+usage() {
+  cat <<USAGE
+Usage: scripts/upgrade-test [--old REV] [--keep] | --dry-run-cleanup DIR
+
+Builds chasm, chasmd and chasm-shim at REV (default $default_old,
+the last commit on chasm-protocol 5) in a temporary git worktree, and at
+this checkout. On a throwaway channel it starts an agent session (fake-claude)
+and a terminal with the old binaries, swaps the new ones into their place in
+one rename, and runs the new \`chasm ctl start\`, which asks the old chasmd to
+exit for it as the compatibility policy says. Then it checks:
+
+- the old chasmd is gone and the new one serves the channel at a later epoch;
+- both runs are attached to the new chasmd with the same shim and child
+  processes, still running the old shim build;
+- a prompt sent through the new chasmd gets a fresh answer from the old
+  agent's child, and the terminal's child is still running;
+- a new session gets the new shim build;
+- the old chasm can't take the channel back.
+
+Everything it starts and the channel's directories are removed on exit;
+--keep keeps the temporary directory (binaries, logs) for a look.
+--dry-run-cleanup DIR prints the processes cleanup would signal if DIR,
+a /private/tmp/chasm-upgrade.XXXXXX directory, were the test's, and exits.
+The builds go to target/upgrade-test.
+USAGE
+}
+
+die() {
+  echo "upgrade-test: $*" >&2
+  exit 1
+}
+
+old_rev=$default_old
+keep=false
+dry_run=false
+dry_run_dir=""
+while (($#)); do
+  case "$1" in
+    --dry-run-cleanup)
+      (($# >= 2)) && [[ -n "$2" ]] || { usage >&2; exit 2; }
+      dry_run=true
+      dry_run_dir=$2
+      shift
+      ;;
+    --old)
+      (($# >= 2)) || { usage >&2; exit 2; }
+      old_rev=$2
+      shift
+      ;;
+    --keep) keep=true ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+uid="$(id -u)"
+# PIDs the test recorded: each chasmd, shim and child once known.
+pids=()
+
+# Fails unless $1 is a directory name mktemp gave this test, the only
+# needle process selection accepts.
+check_work() {
+  [[ "$1" =~ ^/private/tmp/chasm-upgrade\.[A-Za-z0-9]{6}$ ]]
+}
+
+# PIDs of the test's processes still running: the recorded ones whose
+# command still names $work/, and any of this user's processes whose
+# executable lies under $work/ (chasmd, shims and fake-claude all run from
+# there), such as a shim started before its PID was recorded. Matching is
+# done here in bash; never this script or its parent.
+ours() {
+  local needle="$work/" pid cmd table
+  check_work "$work" || return 1
+  table="$(ps -x -U "$uid" -o pid=,command=)" || return 1
+  while read -r pid cmd; do
+    [[ "$pid" == "$$" || "$pid" == "$PPID" ]] && continue
+    if [[ "$cmd" == "$needle"* ]]; then
+      echo "$pid"
+    elif ((${#pids[@]})) && [[ " ${pids[*]} " == *" $pid "* && "$cmd" == *"$needle"* ]]; then
+      echo "$pid"
+    fi
+  done <<<"$table"
+  return 0
+}
+
+# Most processes a run has: two chasmds, three shims and their children.
+max_ours=20
+
+# Prints the test's processes, one PID per line; fails, printing none, if
+# ps fails or more than $max_ours match, which only a selection bug would
+# give.
+select_ours() {
+  local list
+  list="$(ours)" || return 1
+  [[ -n "$list" ]] || return 0
+  if (($(wc -l <<<"$list") > max_ours)); then
+    echo "upgrade-test: $(wc -l <<<"$list" | tr -d ' ') processes match; refusing to signal any" >&2
+    return 1
+  fi
+  echo "$list"
+}
+
+# Sends signal $1 to the test's processes.
+signal_ours() {
+  local pid list
+  list="$(select_ours)" || return 1
+  for pid in $list; do
+    kill "$1" "$pid" 2>/dev/null
+  done
+  return 0
+}
+
+if $dry_run; then
+  work="$(cd "$dry_run_dir" && pwd -P)"
+  check_work "$work" || die "not a /private/tmp/chasm-upgrade.XXXXXX directory: $work"
+  selected="$(select_ours)" || exit 1
+  for pid in $selected; do
+    echo "would signal $pid: $(ps -o command= -p "$pid")"
+  done
+  exit 0
+fi
+
+old_rev="$(git -C "$root" rev-parse --verify "$old_rev^{commit}")"
+# Unset so nothing points outside the swapped directory.
+unset CHASMD_BIN CHASM_SHIM_BIN CHASM_CLI_BIN
+# The terminal's command is POSIX, whatever the login shell.
+export CHASM_SHELL_BIN=/bin/sh
+umask 077
+work="$(mktemp -d /tmp/chasm-upgrade.XXXXXX)"
+work="$(cd "$work" && pwd -P)"
+check_work "$work" || die "unexpected temporary directory: $work"
+channel="upg-$(basename "$work" | cut -d. -f2 | tr '[:upper:]' '[:lower:]')"
+export CHASM_CHANNEL=$channel
+bin="$work/bin"
+# The channel's directories, set once this run has found them unused and
+# so owns them.
+data_dir=""
+runtime_dir=""
+
+# Stops what the test started and deletes the channel's directories, the
+# worktree and, unless --keep, $work.
+cleanup() {
+  local status=$?
+  set +e
+  if ((status != 0)) && [[ -n "$data_dir" && -f "$data_dir/chasmd.log" ]]; then
+    echo "--- chasmd.log (tail)" >&2
+    tail -n 40 "$data_dir/chasmd.log" >&2
+  fi
+  local stopped=false
+  if signal_ours -TERM; then
+    sleep 0.5
+    signal_ours -KILL && sleep 0.2 && [[ -z "$(select_ours)" ]] && stopped=true
+  fi
+  if ! $stopped; then
+    echo "upgrade-test: the test's processes may still run; keeping its state" >&2
+    ((status != 0)) || status=1
+    keep=true
+  else
+    [[ -n "$data_dir" ]] && rm -rf "$data_dir"
+    [[ -n "$runtime_dir" ]] && rm -rf "$runtime_dir"
+    git -C "$root" worktree remove --force "$work/old-src" 2>/dev/null
+  fi
+  if $keep; then
+    echo "kept $work" >&2
+  else
+    rm -rf "$work"
+  fi
+  if ((status == 0)); then
+    echo "upgrade-test: PASS"
+  else
+    echo "upgrade-test: FAIL" >&2
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+protocols() {
+  local app shim
+  app="$(sed -n 's/^pub const PROTOCOL: u16 = \([0-9]*\);/\1/p' "$1/crates/chasm-protocol/src/lib.rs")"
+  shim="$(sed -n 's/^pub const PROTOCOL: u16 = \([0-9]*\);/\1/p' "$1/crates/chasm-shim-protocol/src/lib.rs")"
+  echo "$app $shim"
+}
+
+step() { printf '\n== %s\n' "$*"; }
+
+step "building $old_rev and this checkout"
+git -C "$root" worktree add -q --detach "$work/old-src" "$old_rev"
+read -r old_app old_shim <<<"$(protocols "$work/old-src")"
+read -r new_app new_shim <<<"$(protocols "$root")"
+echo "protocols: old app=$old_app shim=$old_shim, new app=$new_app shim=$new_shim"
+[[ "$old_app" != "$new_app" ]] ||
+  die "both builds speak chasm-protocol $new_app; pass an --old from before the last bump"
+# One target directory per side: Cargo names a workspace's crates by their
+# path inside it, so the two checkouts' crates would collide in one.
+target="$root/target/upgrade-test"
+cargo_build() {
+  local src=$1 seq=$2
+  shift 2
+  CHASM_BUILD_ID="upgrade-test-$seq" CHASM_BUILD_SEQ=$seq CARGO_TARGET_DIR="$target/$seq" \
+    cargo build --locked -j 2 --manifest-path "$src/Cargo.toml" "$@"
+}
+# Copies build $1's binaries into directory $2.
+stage() {
+  mkdir -p "$2"
+  cp "$target/$1/debug/chasm" "$target/$1/debug/chasmd" "$target/$1/debug/chasm-shim" "$2/"
+}
+# Explicit build sequences: the old build must be the older one however the
+# builds are timed.
+cargo_build "$work/old-src" 1 -p chasm -p chasm-daemon -p chasm-shim
+stage 1 "$bin"
+cargo_build "$root" 2 -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc
+stage 2 "$work/next"
+cp "$target/2/debug/fake-claude" "$work/fake-claude"
+mkdir -p "$work/old-cli"
+cp "$bin/chasm" "$work/old-cli/chasm"
+
+# fake-claude answers every prompt; chasmd hands agents a filtered
+# environment, so a wrapper sets FAKE_CLAUDE_DIR.
+fake="$work/fake"
+mkdir -p "$fake"
+printf '### respond\n' >"$fake/script-default"
+export CHASM_CLAUDE_BIN="$work/claude"
+export CLAUDE_CONFIG_DIR="$fake"
+printf '#!/usr/bin/env bash\nFAKE_CLAUDE_DIR=%q exec %q "$@"\n' "$fake" "$work/fake-claude" \
+  >"$CHASM_CLAUDE_BIN"
+chmod +x "$CHASM_CLAUDE_BIN"
+
+repo="$work/repo"
+git init -q -b main "$repo"
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+
+# Value of key $1 in key=value lines on stdin.
+field() { sed -n "s/^$1=//p" | head -1; }
+
+# The status line of run $2 of session $1 from `chasm ctl status`.
+run_line() { "$bin/chasm" ctl status | grep -E "^run session=$1 run=$2( |$)" || true; }
+
+# Whether the status line of run $2 of session $1 matches pattern $3.
+run_has() { run_line "$1" "$2" | grep -q -- "$3"; }
+
+# PID of the shim serving run $2 of session $1.
+shim_pid() {
+  ps -axo pid=,command= | awk -v dir=" $data_dir/sessions/$1/runs/$2" \
+    'index($0, "/chasm-shim --") && substr($0, length($0) - length(dir) + 1) == dir { print $1 }'
+}
+
+# Waits up to 10 s for command $@ to succeed.
+wait_for() {
+  local _
+  for _ in $(seq 200); do
+    "$@" && return 0
+    sleep 0.05
+  done
+  return 1
+}
+
+prompt() {
+  printf '{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"%s","message":{"role":"user","content":"done %s"}}' \
+    "$(uuidgen | tr '[:upper:]' '[:lower:]')" "$1"
+}
+
+# Whether the current run of session $1 finished a turn after replaying
+# the prompt holding token $2.
+answered() {
+  "$bin/chasm" ctl tail "$1" |
+    awk -v token="$2" 'index($0, token) { seen = 1 } seen && /"type":"result"/ { found = 1 }
+      END { exit !found }'
+}
+
+step "starting sessions with the old binaries on channel $channel"
+lines="$("$bin/chasm" ctl channel)"
+data="$(field data_dir <<<"$lines")"
+runtime="$(field runtime_dir <<<"$lines")"
+[[ -n "$data" && -n "$runtime" ]] || die "cannot resolve the channel's directories"
+[[ ! -e "$data" && ! -e "$runtime" ]] || die "channel $channel is in use"
+data_dir=$data
+runtime_dir=$runtime
+status="$("$bin/chasm" ctl start)"
+old_chasmd="$(field pid <<<"$status")"
+old_epoch="$(field epoch <<<"$status")"
+pids+=("$old_chasmd")
+[[ "$(field build_id <<<"$status")" == upgrade-test-1 ]] || die "the old chasmd isn't build 1"
+"$bin/chasm" ctl project add "$repo" >/dev/null
+
+lines="$("$bin/chasm" ctl session new --cwd "$repo")"
+agent="$(field session <<<"$lines")"
+agent_run="$(field run <<<"$lines")"
+wait_for test -e "$fake/record-0" || die "fake-claude did not start"
+"$bin/chasm" ctl send-raw "$agent" "$(prompt before-upgrade)" >/dev/null
+wait_for answered "$agent" before-upgrade || die "the old agent did not answer"
+
+ticks="$work/ticks"
+lines="$("$bin/chasm" terminal create --worktree "$repo" \
+  --command "while :; do date +%s >>'$ticks'; sleep 0.2; done")"
+terminal="$(field terminal <<<"$lines")"
+terminal_run="$(field run <<<"$lines")"
+[[ -n "$terminal" && -n "$terminal_run" ]] || die "no terminal created: $lines"
+wait_for test -s "$ticks" || die "the terminal's command did not start"
+
+wait_for run_has "$agent" "$agent_run" "state=attached" || die "the agent's run isn't attached"
+wait_for run_has "$terminal" "$terminal_run" "state=attached" ||
+  die "the terminal's run isn't attached"
+agent_line="$(run_line "$agent" "$agent_run")"
+terminal_line="$(run_line "$terminal" "$terminal_run")"
+echo "$agent_line"
+echo "$terminal_line"
+agent_child="$(sed -n 's/.*child_pid=\([0-9]*\).*/\1/p' <<<"$agent_line")"
+terminal_child="$(sed -n 's/.*child_pid=\([0-9]*\).*/\1/p' <<<"$terminal_line")"
+agent_shim="$(shim_pid "$agent" "$agent_run")"
+terminal_shim="$(shim_pid "$terminal" "$terminal_run")"
+[[ -n "$agent_child" && -n "$terminal_child" && -n "$agent_shim" && -n "$terminal_shim" ]] ||
+  die "the runs aren't attached with known processes"
+pids+=("$agent_child" "$agent_shim" "$terminal_child" "$terminal_shim")
+
+step "swapping in the new binaries"
+"$root/scripts/swap-paths" "$work/next" "$bin"
+rm -rf "$work/next"
+kill -0 "$old_chasmd" || die "the old chasmd died in the swap"
+if "$bin/chasm" ctl status >/dev/null 2>&1; then
+  die "the new chasm reached the old chasmd without a protocol refusal"
+fi
+
+step "upgrading chasmd"
+status="$("$bin/chasm" ctl start)"
+echo "$status"
+new_chasmd="$(field pid <<<"$status")"
+pids+=("$new_chasmd")
+[[ "$new_chasmd" != "$old_chasmd" ]] || die "chasmd was not replaced"
+# It lets go of the lock just before it exits.
+old_gone() { ! kill -0 "$old_chasmd" 2>/dev/null; }
+wait_for old_gone || die "the old chasmd is still running"
+[[ "$(field build_id <<<"$status")" == upgrade-test-2 ]] || die "the new chasmd isn't build 2"
+(($(field epoch <<<"$status") > old_epoch)) || die "the epoch did not grow"
+
+check_run() {
+  local line=$1 child=$2
+  grep -q "state=attached child_pid=$child " <<<"$line" ||
+    die "run not attached with child $child: $line"
+  grep -q "build_id=upgrade-test-1" <<<"$line" || die "run not on the old shim build: $line"
+}
+check_run "$(run_line "$agent" "$agent_run")" "$agent_child"
+check_run "$(run_line "$terminal" "$terminal_run")" "$terminal_child"
+[[ "$(shim_pid "$agent" "$agent_run")" == "$agent_shim" ]] || die "the agent's shim changed"
+[[ "$(shim_pid "$terminal" "$terminal_run")" == "$terminal_shim" ]] ||
+  die "the terminal's shim changed"
+echo "both runs attached, same shims and children, old shim build"
+
+"$bin/chasm" ctl send-raw "$agent" "$(prompt after-upgrade)" >/dev/null
+wait_for answered "$agent" after-upgrade || die "the old agent did not answer through the new chasmd"
+echo "the old agent answered a prompt sent through the new chasmd"
+before="$(wc -l <"$ticks")"
+ticked() { (($(wc -l <"$ticks") > before)); }
+wait_for ticked || die "the terminal's command stopped"
+echo "the terminal's command is still running"
+
+lines="$("$bin/chasm" ctl session new --cwd "$repo")"
+fresh="$(field session <<<"$lines")"
+fresh_run="$(field run <<<"$lines")"
+wait_for test -e "$fake/record-1" || die "the new session's agent did not start"
+wait_for run_has "$fresh" "$fresh_run" "build_id=upgrade-test-2" ||
+  die "the new session isn't on the new shim build: $(run_line "$fresh" "$fresh_run")"
+echo "a new session runs the new shim build"
+
+step "the old chasm can't take the channel back"
+if "$work/old-cli/chasm" ctl start >/dev/null 2>&1; then
+  die "the old chasm started"
+fi
+[[ "$(field pid <<<"$("$bin/chasm" ctl status)")" == "$new_chasmd" ]] ||
+  die "the old chasm replaced the new chasmd"
+echo "refused"

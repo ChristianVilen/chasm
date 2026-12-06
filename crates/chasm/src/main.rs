@@ -13,6 +13,7 @@ use chasm_protocol::{ClientKind, Refusal};
 use chasm_run::session_dir;
 
 mod act;
+mod launch_agent;
 mod layout;
 mod peek;
 mod terminal;
@@ -46,6 +47,9 @@ enum Ctl {
     Status,
     /// Stop the channel's chasmd, leaving its shims running
     Stop,
+    /// Manage the LaunchAgent that starts the channel's chasmd at login
+    #[command(subcommand)]
+    LaunchAgent(launch_agent::LaunchAgent),
     /// Start agent sessions
     #[command(subcommand)]
     Session(Session),
@@ -150,6 +154,7 @@ fn main() -> Result<ExitCode> {
             }
         },
         Ctl::Stop => stop(&paths)?,
+        Ctl::LaunchAgent(command) => launch_agent::run(&paths, command)?,
         Ctl::Session(Session::New { cwd }) => {
             let cwd = std::path::absolute(&cwd)?;
             match request(&paths, ctl::Request::SessionNew { cwd })? {
@@ -524,13 +529,16 @@ fn lock_free(paths: &ChannelPaths) -> Result<bool> {
 
 /// Waits until a chasmd serving the channel has finished recovery, starting
 /// one whenever nobody answers and the channel's lock is free: at first,
-/// and again if the chasmd it was waiting for exits. A chasmd that refuses
-/// this build's protocol is asked once to exit for it, and replaced.
+/// and again if the chasmd it was waiting for exits. A loaded LaunchAgent
+/// starts it instead, once. A chasmd that refuses this build's protocol is
+/// asked once to exit for it, and replaced.
 fn start(paths: &ChannelPaths) -> Result<()> {
     let deadline = Instant::now() + START_TIMEOUT;
     let log_path = paths.data_dir.join(daemon::LOG_FILE);
     let mut child: Option<Child> = None;
     let mut asked = false;
+    // The LaunchAgent was asked to start chasmd; launchd retries it.
+    let mut kicked = false;
     loop {
         if let Some(chasmd) = &mut child
             && let Some(exit) = chasmd.try_wait()?
@@ -570,8 +578,12 @@ fn start(paths: &ChannelPaths) -> Result<()> {
                 return Ok(());
             }
             Some(_) => {}
-            None if child.is_none() && lock_free(paths)? => {
-                child = Some(daemon::spawn_chasmd(paths)?);
+            None if child.is_none() && !kicked && lock_free(paths)? => {
+                // A loaded LaunchAgent starts chasmd under launchd.
+                kicked = daemon::kickstart_launch_agent(paths)?;
+                if !kicked {
+                    child = Some(daemon::spawn_chasmd(paths)?);
+                }
             }
             None => {}
         }

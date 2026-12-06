@@ -24,6 +24,11 @@ pub const SOCKET: &str = "chasmd.sock";
 pub const LOG_FILE: &str = "chasmd.log";
 /// chasmd's exit code when another chasmd holds the channel.
 pub const ALREADY_RUNNING: i32 = 3;
+/// Set to `1` in the environment of a chasmd that launchd starts for the
+/// channel's LaunchAgent. Such a chasmd exits 0 instead of
+/// [`ALREADY_RUNNING`] when another chasmd holds the channel, so launchd,
+/// which restarts it after any unsuccessful exit, leaves it stopped.
+pub const LAUNCH_AGENT_ENV: &str = "CHASM_LAUNCH_AGENT";
 /// Overrides where chasmd is found; by default it is the `chasmd` next to the
 /// running executable.
 pub const CHASMD_BIN_ENV: &str = "CHASMD_BIN";
@@ -63,6 +68,27 @@ pub fn lock_free(paths: &ChannelPaths) -> io::Result<bool> {
     Ok(DaemonLock::try_acquire(&paths.data_dir)?.is_some())
 }
 
+/// The launchd label of the channel's LaunchAgent, which `chasm ctl
+/// launch-agent install` registers.
+pub fn launch_agent_label(paths: &ChannelPaths) -> String {
+    format!("dev.chasm.chasmd.{}", paths.channel)
+}
+
+/// Has launchd start the channel's LaunchAgent job, if one is loaded, so
+/// the chasmd it runs stays under launchd's supervision. Returns whether a
+/// job was loaded; then the caller starts no chasmd of its own. A job whose
+/// chasmd already runs is left as it is.
+pub fn kickstart_launch_agent(paths: &ChannelPaths) -> io::Result<bool> {
+    let target = format!("gui/{}/{}", paths.uid(), launch_agent_label(paths));
+    let status = Command::new("/bin/launchctl")
+        .args(["kickstart", &target])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    Ok(status.success())
+}
+
 /// The chasmd to start: [`CHASMD_BIN_ENV`], else the `chasmd` next to the
 /// running executable.
 pub fn chasmd_bin() -> io::Result<PathBuf> {
@@ -93,6 +119,8 @@ pub fn spawn_chasmd(paths: &ChannelPaths) -> io::Result<Child> {
         // Started from a chasm terminal, chasmd would otherwise carry that
         // run's token and be ended with the run's leftovers.
         .env_remove(RUN_TOKEN_ENV)
+        // Not launchd's: losing the lock race exits ALREADY_RUNNING.
+        .env_remove(LAUNCH_AGENT_ENV)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);

@@ -35,9 +35,9 @@ fn main() -> Result<()> {
 fn run_shell() -> Result<()> {
     let paths = ChannelPaths::current()?;
     paths.ensure_runtime_dir()?;
-    // The window menu and Mission Control show the title; a debug build
-    // names its channel there too.
-    let title: SharedString = if cfg!(debug_assertions) {
+    // The window menu and Mission Control show the title; any channel but
+    // stable is named there too.
+    let title: SharedString = if paths.channel.as_str() != "stable" {
         format!("Chasm ({})", paths.channel).into()
     } else {
         "Chasm".into()

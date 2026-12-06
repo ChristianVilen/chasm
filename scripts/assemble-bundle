@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Assembles built binaries into a signed macOS .app bundle and puts it in
+# place atomically; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/assemble-bundle --out PATH.app --id ID --name NAME
+                               [--channel CHANNEL] [--version X.Y.Z]
+                               [--build N] EXECUTABLE [HELPER...]
+
+Copies EXECUTABLE and the HELPERs into Contents/MacOS of a new bundle next
+to PATH.app, writes its Info.plist, signs it ad hoc (helpers first, then the
+bundle, which seals Info.plist and the main executable) and verifies the
+signature. Then it takes PATH.app's place: if PATH.app is a bundle with
+the same ID (anything else there is an error), the two directories are
+exchanged in one rename (renamex_np RENAME_SWAP) and the old tree is
+deleted, so the path never goes missing and processes running from the old
+bundle keep their files. Nothing is registered or opened.
+
+  --out PATH.app     where the bundle goes
+  --id ID            CFBundleIdentifier
+  --name NAME        CFBundleName and CFBundleDisplayName
+  --channel CHANNEL  stored as ChasmChannel, which every chasm binary in the
+                     bundle runs on unless CHASM_CHANNEL overrides it
+  --version X.Y.Z    CFBundleShortVersionString (default 0.1.0)
+  --build N          CFBundleVersion (default 1)
+USAGE
+}
+
+die() {
+  echo "assemble-bundle: $*" >&2
+  exit 1
+}
+
+out=""
+id=""
+name=""
+channel=""
+version=0.1.0
+build=1
+files=()
+while (($#)); do
+  case "$1" in
+    --out | --id | --name | --channel | --version | --build)
+      (($# >= 2)) || { usage >&2; exit 2; }
+      case "$1" in
+        --out) out=$2 ;;
+        --id) id=$2 ;;
+        --name) name=$2 ;;
+        --channel) channel=$2 ;;
+        --version) version=$2 ;;
+        --build) build=$2 ;;
+      esac
+      shift
+      ;;
+    -h | --help) usage; exit 0 ;;
+    -*) usage >&2; exit 2 ;;
+    *) files+=("$1") ;;
+  esac
+  shift
+done
+[[ -n "$out" && -n "$id" && -n "$name" && ${#files[@]} -gt 0 ]] || {
+  usage >&2
+  exit 2
+}
+[[ "$out" == *.app ]] || die "--out must end in .app: $out"
+[[ "$id" =~ ^[A-Za-z0-9.-]+$ ]] || die "invalid bundle id: $id"
+[[ -z "$channel" || "$channel" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] ||
+  die "invalid channel: $channel"
+[[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || die "invalid version: $version"
+[[ "$build" =~ ^[0-9]+$ ]] || die "invalid build number: $build"
+# Plist strings are written unescaped.
+[[ "$name" != *[\<\>\&]* ]] || die "the name may not hold <, > or &: $name"
+for file in "${files[@]}"; do
+  [[ -f "$file" && -x "$file" ]] || die "not an executable: $file"
+done
+
+parent="$(dirname "$out")"
+mkdir -p "$parent"
+# On the destination's volume, so the exchange is one rename.
+staging="$(mktemp -d "$parent/.assemble.XXXXXX")"
+trap 'rm -rf "$staging"' EXIT
+bundle="$staging/$(basename "$out")"
+contents="$bundle/Contents"
+mkdir -p "$contents/MacOS"
+for file in "${files[@]}"; do
+  # A clone on APFS, a copy elsewhere.
+  cp -c "$file" "$contents/MacOS/" 2>/dev/null || cp "$file" "$contents/MacOS/"
+done
+
+channel_entry=""
+if [[ -n "$channel" ]]; then
+  channel_entry="  <key>ChasmChannel</key>
+  <string>$channel</string>
+"
+fi
+cat >"$contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleExecutable</key>
+  <string>$(basename "${files[0]}")</string>
+  <key>CFBundleIdentifier</key>
+  <string>$id</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>$name</string>
+  <key>CFBundleDisplayName</key>
+  <string>$name</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$version</string>
+  <key>CFBundleVersion</key>
+  <string>$build</string>
+${channel_entry}  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+plutil -lint -s "$contents/Info.plist"
+
+for file in "${files[@]:1}"; do
+  codesign --force --sign - "$contents/MacOS/$(basename "$file")"
+done
+codesign --force --sign - "$bundle"
+codesign --verify --strict "$bundle"
+
+if [[ -e "$out" || -L "$out" ]]; then
+  # Only an earlier build of this bundle is replaced.
+  [[ -d "$out" && ! -L "$out" ]] || die "not a bundle directory: $out"
+  old_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
+    "$out/Contents/Info.plist" 2>/dev/null)" || old_id=""
+  [[ "$old_id" == "$id" ]] ||
+    die "$out is not a bundle with id $id (has ${old_id:-none}); not replacing it"
+  # The old tree ends up in staging, deleted on exit.
+  "$(dirname "${BASH_SOURCE[0]}")/swap-paths" "$bundle" "$out"
+else
+  mv "$bundle" "$out"
+fi
+echo "$out"

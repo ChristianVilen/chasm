@@ -127,7 +127,8 @@ impl<F: FnMut() -> io::Result<UnixStream> + Send + 'static> Connector for F {
 }
 
 /// Connects to a channel's `chasmd.sock`, starting chasmd when nobody
-/// listens and `chasmd.lock` is free. Once chasmd has exited [`CRASH_LIMIT`]
+/// listens and `chasmd.lock` is free: through the channel's LaunchAgent if
+/// one is loaded, else as its own detached child. Once chasmd has exited [`CRASH_LIMIT`]
 /// times within [`CRASH_WINDOW`] it stops starting chasmd until
 /// [`Connector::reset`], and its connect error ends with the tail of
 /// chasmd's log. It still connects to a chasmd started by someone else. The
@@ -234,6 +235,10 @@ impl ChannelConnector {
             return Err(io::Error::other(message));
         }
         if started.running || !daemon::lock_free(&self.paths)? {
+            return Ok(());
+        }
+        // launchd supervises the chasmd it starts, and restarts it itself.
+        if daemon::kickstart_launch_agent(&self.paths)? {
             return Ok(());
         }
         let child = daemon::spawn_chasmd(&self.paths)?;

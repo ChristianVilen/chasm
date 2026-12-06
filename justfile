@@ -55,6 +55,16 @@ dev-app-bundle *args:
 notify-example *args:
     scripts/dev-bundle "$@" notify-example
 
+# Build the release Chasm.app, ad hoc signed, into target/package (see
+# `scripts/package --help`); it replaces a bundle there in one rename
+package *args:
+    scripts/package "$@"
+
+# Upgrade live sessions from the previous chasmd protocol's binaries to this
+# checkout's on a throwaway channel and check they survive and reattach
+upgrade-test *args:
+    scripts/upgrade-test "$@"
+
 # Run chasm-app on a throwaway channel with a fixture project and fake agents
 demo-app:
     scripts/demo-app
