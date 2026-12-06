@@ -102,6 +102,12 @@ impl Shell {
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
             Cmd::Search => self.open_search(window, cx),
             Cmd::StepLine { forward } => self.step_line(forward, cx),
+            Cmd::Line(number) => {
+                let line = self.focus_model(cx).numbered(number.into());
+                if let Some(selection) = line {
+                    self.sidebar_event(SidebarEvent::Select(selection), cx);
+                }
+            }
             Cmd::NextAttention => self.next_attention(cx),
             Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => {
                 // A shell outside every worktree closes; an agent there

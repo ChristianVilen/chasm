@@ -60,6 +60,9 @@ pub enum Cmd {
     StepLine {
         forward: bool,
     },
+    /// The sidebar line with this number, from 1, as a click on it, if
+    /// there is one.
+    Line(u8),
     /// The pane next to the selected one that way; it doesn't wrap.
     Focus(Direction),
     /// The next or previous pane, wrapping.
@@ -235,6 +238,32 @@ pub const SHORTCUTS: &[(&str, Cmd)] = {
         ("cmd-w", CloseTerminal),
         ("cmd-k", Search),
         ("cmd-o", OpenInEditor),
+        ("cmd-1", Line(1)),
+        ("cmd-2", Line(2)),
+        ("cmd-3", Line(3)),
+        ("cmd-4", Line(4)),
+        ("cmd-5", Line(5)),
+        ("cmd-6", Line(6)),
+        ("cmd-7", Line(7)),
+        ("cmd-8", Line(8)),
+        ("cmd-9", Line(9)),
+    ]
+};
+
+/// Direct shortcuts with ⌥, which a terminal's program owns: they run
+/// from everywhere else.
+pub const ALT_SHORTCUTS: &[(&str, Cmd)] = {
+    use Cmd::*;
+    &[
+        ("alt-1", Line(1)),
+        ("alt-2", Line(2)),
+        ("alt-3", Line(3)),
+        ("alt-4", Line(4)),
+        ("alt-5", Line(5)),
+        ("alt-6", Line(6)),
+        ("alt-7", Line(7)),
+        ("alt-8", Line(8)),
+        ("alt-9", Line(9)),
     ]
 };
 

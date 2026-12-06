@@ -84,6 +84,8 @@ const TEXT_SIZE_KEYS: [&str; 4] = ["cmd-=", "cmd-+", "cmd--", "cmd-0"];
 /// program owns every Ctrl chord but the ⌃F prefix; ⌘T and ⌘N and the
 /// ⌘ window shortcuts work everywhere. None of them run while the prefix
 /// is armed, its next key being its own, or while the chooser is open.
+/// ⌘1-9 and ⌥1-9 select the numbered sidebar lines, ⌥ not from a
+/// terminal.
 pub fn init(cx: &mut App) {
     let shell = format!(
         "Shell && !{} && !{}",
@@ -111,6 +113,11 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("ctrl-t", NewAgent, ctx),
             KeyBinding::new("ctrl-n", NewWorktreeAgent, ctx),
         ]);
+        cx.bind_keys(
+            prefix::ALT_SHORTCUTS
+                .iter()
+                .map(|(key, cmd)| KeyBinding::new(key, Run(*cmd), ctx)),
+        );
     }
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),

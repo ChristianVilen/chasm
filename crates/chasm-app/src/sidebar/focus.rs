@@ -640,6 +640,13 @@ impl<'a> FocusModel<'a> {
             .chain(&self.other)
     }
 
+    /// What the line numbered `number` selects, if one is.
+    pub fn numbered(&self, number: usize) -> Option<Selection> {
+        (self.shown())
+            .find(|l| l.shortcut == Some(number))
+            .map(Line::selection)
+    }
+
     /// Every line, in order.
     #[cfg(test)]
     pub fn lines(&self) -> impl Iterator<Item = &Line<'a>> {
@@ -1084,6 +1091,10 @@ mod tests {
         assert_eq!(numbers.len(), 11);
         assert_eq!(numbers[8], Some(9));
         assert_eq!(numbers[9..], [None, None]);
+        let selections: Vec<_> = f.lines().map(Line::selection).collect();
+        assert_eq!(f.numbered(1), Some(selections[0]));
+        assert_eq!(f.numbered(9), Some(selections[8]));
+        assert_eq!(f.numbered(10), None);
         // Oldest first, IDs breaking ties.
         assert_eq!(ls(&card(&f, "/b").lines)[0], L::D(11));
     }
