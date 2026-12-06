@@ -3,17 +3,22 @@
 //!
 //! Exits 0 after a `Shutdown` request, SIGTERM or SIGINT, and 3 if another
 //! chasmd already runs on the channel, or 0 then too when started for the
-//! LaunchAgent ([`LAUNCH_AGENT_ENV`]).
+//! LaunchAgent ([`LAUNCH_AGENT_ENV`]). On a `demo-*` channel it also ends
+//! its runs and exits 0 once no app has been connected and no real agent
+//! has run for ten minutes, or [`DEMO_IDLE_ENV`] seconds.
 
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
 use chasm_core::daemon::LAUNCH_AGENT_ENV;
 use chasm_daemon::{Daemon, StartError};
 
 const ALREADY_RUNNING: u8 = 3;
+/// Overrides a `demo-*` chasmd's idle timeout, in seconds.
+const DEMO_IDLE_ENV: &str = "CHASM_DEMO_IDLE_SECS";
 
 fn main() -> ExitCode {
     // Block the stop signals in every thread, so the waiter below is the
@@ -64,6 +69,9 @@ fn main() -> ExitCode {
             let _ = stop_tx.send(());
         }
     });
+    if channel.as_str().starts_with("demo-") {
+        daemon.exit_when_idle(demo_idle_timeout(), stop_tx.clone());
+    }
     if let Err(e) = daemon.serve(stop_tx) {
         eprintln!("chasmd: cannot serve chasmd.sock: {e}");
         return ExitCode::FAILURE;
@@ -79,4 +87,13 @@ fn main() -> ExitCode {
     eprintln!("chasmd: shutting down");
     drop(daemon);
     ExitCode::SUCCESS
+}
+
+/// How long a `demo-*` chasmd stays up with no app connected and no real
+/// agent running: [`DEMO_IDLE_ENV`] seconds if set, else ten minutes.
+fn demo_idle_timeout() -> Duration {
+    std::env::var(DEMO_IDLE_ENV)
+        .ok()
+        .and_then(|secs| secs.parse().ok())
+        .map_or(Duration::from_secs(600), Duration::from_secs)
 }

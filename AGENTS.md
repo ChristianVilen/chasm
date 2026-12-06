@@ -62,7 +62,10 @@ explicitly asked:
   a covered window, so captures show its first frame ("Connecting to
   chasmd…") however far it got. Check the app's stderr instead: it prints
   `chasm-app: welcomed by chasmd on channel <channel>` and then
-  `chasm-app: ready on channel <channel>`.
+  `chasm-app: ready on channel <channel>`. Stop a `--state` demo with
+  `scripts/demo-app down --state DIR` when done, even with the app open;
+  `scripts/demo-app reap [--dry-run]` (also run by each start) removes
+  what demos of removed worktrees left behind.
 - To look at the demo window or type into it, start it with
   `scripts/demo-app --control --state DIR` (debug builds only). Then
   `scripts/demo-app front --state DIR [--size WxH]` floats it above other

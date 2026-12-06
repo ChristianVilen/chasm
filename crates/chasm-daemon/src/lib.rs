@@ -30,6 +30,7 @@ pub mod disposition;
 pub mod fold;
 mod harness;
 mod history;
+mod idle;
 pub mod launch;
 pub mod layout;
 mod live;
@@ -310,6 +311,12 @@ impl Daemon {
         let listener = self.socket.listener.try_clone()?;
         publish::serve(&self.shared, listener, shutdown);
         Ok(())
+    }
+
+    /// Ends the runs and sends on `shutdown` once no app has been
+    /// connected and no real agent has run for `after` ([`idle`]).
+    pub fn exit_when_idle(&self, after: std::time::Duration, shutdown: Sender<()>) {
+        idle::watch(self.shared.clone(), after, shutdown);
     }
 }
 

@@ -5,7 +5,7 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/demo-app [--headless] [--state DIR] [--no-build] [--control]
+  scripts/demo-app [up] [--headless] [--state DIR] [--no-build] [--control]
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
   scripts/demo-app front --state DIR [--size WxH]
   scripts/demo-app keys --state DIR KEY...
@@ -15,10 +15,11 @@ Usage:
   scripts/demo-app drop --state DIR X Y FILE...
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
   scripts/demo-app back --state DIR
-  scripts/demo-app down --state DIR
+  scripts/demo-app down --state DIR [--dry-run]
+  scripts/demo-app reap [--dry-run]
 
 Starts chasmd on a demo channel with two fixture projects and fake claude
-agents, then runs chasm-app.
+agents, then runs chasm-app. Reaps leftover channels first (see reap).
 
   acme    main and four linked worktrees with scripted agents: idle after
           a long conversation, streaming a reply, waiting for an approval,
@@ -75,8 +76,19 @@ Commands:
   trigger      Send CAUSE as a prompt to SESSION, or to the agent in
                beacon-CAUSE, through `chasm ctl act send`. A busy agent
                queues it.
-  down         Stop the agents and chasmd, then delete the channel's
-               directories and DIR.
+  down         Quit the app, stop chasmd, the agents and the shims, then
+               delete the channel's directories and DIR.
+  reap         Do what down does for every channel other than stable and
+               dev-chasm whose worktree (or soak directory) is gone, or one
+               of whose processes runs a deleted executable.
+  --dry-run    With down or reap, print the signals and removals instead.
+
+down and reap signal only processes of chasm's binaries built in a chasm
+worktree (or the soak's /tmp copies) that name the channel in their
+environment or arguments, and those processes' shims' children; at most
+60 signals a run. A demo-* chasmd also exits by itself, ending its agents
+and terminals, once no app has been connected and no agent but a fake one
+has run for ten minutes (CHASM_DEMO_IDLE_SECS seconds if set).
 
 These drive an app started with --control, and never take the keyboard
 or the mouse from the app in front:
@@ -123,18 +135,20 @@ unset CHASM_DEV_CONTROL
 
 command=run
 case "${1:-}" in
-  trigger | down | front | keys | move | click | paste | drop | shot | back)
+  up) shift ;;
+  trigger | down | reap | front | keys | move | click | paste | drop | shot | back)
     command=$1
     shift
     ;;
 esac
-headless=false build=true control=false state="" size="" scale=""
+headless=false build=true control=false state="" size="" scale="" dry_run=false
 args=()
 while (($#)); do
   case "$1" in
     --headless) headless=true ;;
     --no-build) build=false ;;
     --control) control=true ;;
+    --dry-run) dry_run=true ;;
     --size | --scale)
       [[ $# -ge 2 ]] || {
         usage >&2
@@ -170,6 +184,7 @@ while (($#)); do
 done
 # --size for front and shot, --scale for shot, a positive number.
 [[ (-z "$size" || "$command" == front || "$command" == shot) &&
+  ($dry_run == false || "$command" == down || "$command" == reap) &&
   (-z "$scale" || ("$command" == shot && "$scale" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$)) ]] || {
   usage >&2
   exit 2
@@ -194,50 +209,261 @@ load() {
   export CHASM_CHANNEL="$channel"
 }
 
-# Stops fixture $1's agents and chasmd, and deletes the channel's
-# directories and the fixture. Keeps them all if chasmd doesn't stop.
-teardown() {
-  set +e
-  local fixture=$1 record n pid lines key value data_dir="" runtime_dir=""
-  # Setup failed before choosing the channel: nothing runs on it.
-  if [[ "${CHASM_CHANNEL:-}" != demo-* ]]; then
-    rm -rf "$fixture"
-    return
+# Channel directories, as chasm_core::channel lays them out.
+uid="$(id -u)"
+data_root="$HOME/Library/Application Support/chasm"
+runtime_root="/tmp/chasm-$uid"
+# Written into a demo channel's data directory: the worktree it was
+# started from and its fixture, for reap.
+owner_file=demo-owner
+chasm_bins=" chasm-app chasmd chasm-shim fake-claude fake-agy "
+max_signals=60
+signals=0
+
+say() {
+  echo "demo-app: $*" >&2
+}
+
+# Whether channel $1 may be torn down: a valid name, and not one of the
+# user's own.
+reapable() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ && "$1" != stable && "$1" != dev-chasm ]]
+}
+
+# Whether executable $1 may be one of channel $2's processes: a chasm
+# binary built in a chasm worktree, or one under /tmp in a directory of the
+# channel's.
+chasm_exe() {
+  local exe=$1 channel=$2 dir
+  [[ "$chasm_bins" == *" ${exe##*/} "* ]] || return 1
+  [[ "$exe" == */chasm__worktrees/*/target/* ]] && return 0
+  [[ "$exe" == /tmp/* || "$exe" == /private/tmp/* ]] || return 1
+  [[ "$exe" == */"$channel"/* ]] && return 0
+  # The soak's copies, in /private/tmp/chasm-soak.XXXXXX for soak-xxxxxx.
+  dir=${exe#/private}
+  dir=${dir#/tmp/}
+  dir=${dir%%/*}
+  [[ "$dir" == chasm-soak.* &&
+    "soak-$(tr '[:upper:]' '[:lower:]' <<<"${dir#chasm-soak.}")" == "$channel" ]]
+}
+
+# Whether pid $1's environment or arguments name channel $2.
+names_channel() {
+  local cmd
+  cmd="$(ps -ww -E -o command= -p "$1" 2>/dev/null)" || return 1
+  [[ " $cmd " == *" CHASM_CHANNEL=$2 "* || "$cmd" == *"/chasm/$2/"* ||
+    "$cmd" == *"/chasm-$uid/$2/"* ]]
+}
+
+exe_of() {
+  local exe
+  exe="$(ps -o comm= -p "$1" 2>/dev/null)" || return 1
+  printf '%s' "${exe#"${exe%%[! ]*}"}"
+}
+
+# Whether pid $1 is channel $2's: a chasm process naming the channel, or a
+# child of such a shim that names it too.
+owned_pid() {
+  local pid=$1 channel=$2 exe ppid
+  [[ "$pid" =~ ^[0-9]+$ ]] && ((pid > 1)) && reapable "$channel" || return 1
+  exe="$(exe_of "$pid")" && names_channel "$pid" "$channel" || return 1
+  chasm_exe "$exe" "$channel" && return 0
+  ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')"
+  [[ "$ppid" =~ ^[0-9]+$ ]] && ((ppid > 1)) || return 1
+  exe="$(exe_of "$ppid")" || return 1
+  [[ "${exe##*/}" == chasm-shim ]] && chasm_exe "$exe" "$channel" &&
+    names_channel "$ppid" "$channel"
+}
+
+# Prints channel $1's live processes as "ROLE PID", ROLE one of app,
+# chasmd, agent (a shim's child or a fake agent) and shim.
+channel_pids() {
+  local channel=$1 snapshot pid ppid exe shims=" "
+  snapshot="$(ps -axo pid=,ppid=,comm=)"
+  while read -r pid ppid exe; do
+    [[ "$chasm_bins" == *" ${exe##*/} "* ]] || continue
+    owned_pid "$pid" "$channel" || continue
+    case "${exe##*/}" in
+      chasm-app) echo "app $pid" ;;
+      chasmd) echo "chasmd $pid" ;;
+      chasm-shim)
+        echo "shim $pid"
+        shims+="$pid "
+        ;;
+      *) echo "agent $pid" ;;
+    esac
+  done <<<"$snapshot"
+  while read -r pid ppid exe; do
+    [[ "$shims" == *" $ppid "* && "$chasm_bins" != *" ${exe##*/} "* ]] &&
+      owned_pid "$pid" "$channel" && echo "agent $pid"
+  done <<<"$snapshot"
+}
+
+# Sends signal $1 to pid $2 if it is still channel $3's, or says it would.
+signal_pid() {
+  local sig=$1 pid=$2 channel=$3 exe
+  owned_pid "$pid" "$channel" || return 0
+  exe="$(exe_of "$pid")"
+  ((signals < max_signals)) || die "stopping: $max_signals signals sent this run"
+  signals=$((signals + 1))
+  if $dry_run; then
+    echo "would send SIG$sig to $pid $exe"
+  else
+    echo "SIG$sig $pid $exe"
+    kill -s "$sig" "$pid" 2>/dev/null
   fi
-  # The agents first: chasmd leaves running shims behind on stop.
-  for record in "$fixture"/fake/record-*; do
-    [[ -e "$record" ]] || continue
-    # One that killed itself is gone, and its pid may be another's now.
-    n=${record##*record-}
-    grep -qx '### kill' "$fixture/fake/script-$n" 2>/dev/null && continue
-    pid="$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$record")"
-    [[ -n "$pid" && "$(ps -o command= -p "$pid")" == "$bin/fake-claude"* ]] &&
-      kill "$pid" 2>/dev/null
+}
+
+# Waits up to five seconds for pids $2... of channel $1 to be gone.
+wait_gone() {
+  local channel=$1 pid left
+  shift
+  for _ in $(seq 50); do
+    left=false
+    for pid; do
+      owned_pid "$pid" "$channel" && [[ "$(exe_of "$pid")" != "("* ]] && left=true
+    done
+    $left || return 0
+    sleep 0.1
   done
-  sleep 0.5
-  if ! "$bin/chasm" ctl stop >/dev/null; then
-    echo "demo-app: chasmd did not stop; keeping $fixture" >&2
+  return 1
+}
+
+# Ends channel $1's processes: the app first, which would start chasmd
+# again, then chasmd, which would start agents again, then the agents and
+# the shims that ran them. SIGKILL for those outlasting SIGTERM. Fails if
+# any are left.
+stop_channel() {
+  local channel=$1 role pid pids
+  for role in app chasmd agent shim; do
+    pids=()
+    while read -r r pid; do
+      [[ "$r" == "$role" ]] && pids+=("$pid")
+    done < <(channel_pids "$channel")
+    ((${#pids[@]})) || continue
+    for pid in "${pids[@]}"; do signal_pid TERM "$pid" "$channel"; done
+    $dry_run && continue
+    wait_gone "$channel" "${pids[@]}" && continue
+    for pid in "${pids[@]}"; do signal_pid KILL "$pid" "$channel"; done
+    wait_gone "$channel" "${pids[@]}"
+  done
+  $dry_run || [[ -z "$(channel_pids "$channel")" ]]
+}
+
+# Removes path $1, or says it would.
+remove() {
+  [[ -e "$1" ]] || return 0
+  if $dry_run; then
+    echo "would remove $1"
+  else
+    rm -rf "$1"
+  fi
+}
+
+# Ends channel $1's processes and removes its directories, and fixture $2
+# if given. Keeps them all if processes are left.
+down_channel() {
+  local channel=$1 fixture=${2:-}
+  reapable "$channel" || die "refusing to tear down channel $channel"
+  if ! stop_channel "$channel"; then
+    say "processes of $channel are left; keeping its directories"
     return 1
   fi
-  lines="$("$bin/chasm" ctl channel)" || return 1
-  while IFS='=' read -r key value; do
-    case "$key" in
-      data_dir) data_dir="$value" ;;
-      runtime_dir) runtime_dir="$value" ;;
-    esac
-  done <<<"$lines"
-  # Then the terminals' shims, which hold the shells opened in the demo.
-  # Their run directories are in the channel's data directory, so this
-  # matches no other channel's.
-  if [[ -n "$data_dir" ]]; then
-    for pid in $(ps -axo pid=,command= | awk -v runs=" $data_dir/sessions/" \
-      'index($0, "/chasm-shim --pty ") && index($0, runs) { print $1 }'); do
-      kill "$pid" 2>/dev/null
-    done
+  remove "$data_root/$channel"
+  remove "$runtime_root/$channel"
+  [[ -z "$fixture" ]] || remove "$fixture"
+}
+
+# Stops fixture $1's channel and deletes the channel's directories and the
+# fixture.
+teardown() {
+  set +e
+  # Setup failed before choosing the channel: nothing runs on it.
+  if [[ "${CHASM_CHANNEL:-}" != demo-* ]]; then
+    remove "$1"
+    return
   fi
-  [[ -n "$data_dir" ]] && rm -rf "$data_dir"
-  [[ -n "$runtime_dir" ]] && rm -rf "$runtime_dir"
-  rm -rf "$fixture"
+  down_channel "$CHASM_CHANNEL" "$1"
+}
+
+# Where chasm's worktrees and the checkouts beside the main one live.
+worktrees="$(dirname "$root")"
+[[ "$worktrees" == *__worktrees ]] || worktrees="${root}__worktrees"
+checkouts="$(dirname "${worktrees%__worktrees}")"
+
+# Prints why channel $1 is left over, failing if it isn't: the worktree
+# or soak directory it belongs to is gone, or one of its processes runs
+# a deleted executable.
+leftover() {
+  local channel=$1 owner="" fixture="" key value name dir found role pid exe
+  if [[ -f "$data_root/$channel/$owner_file" ]]; then
+    while IFS='=' read -r key value; do
+      case "$key" in
+        root) owner=$value ;;
+        fixture) fixture=$value ;;
+      esac
+    done <"$data_root/$channel/$owner_file"
+    [[ -n "$owner" && ! -d "$owner" ]] && echo "its worktree $owner is gone" && return
+  elif [[ "$channel" == dev-* ]]; then
+    name=${channel#dev-}
+    [[ ! -d "$worktrees/$name" && ! -d "$checkouts/$name" ]] &&
+      echo "no checkout $name in $worktrees or $checkouts" && return
+  elif [[ "$channel" == soak-* ]]; then
+    found=false
+    for dir in /private/tmp/chasm-soak.*; do
+      [[ "soak-$(tr '[:upper:]' '[:lower:]' <<<"${dir##*/chasm-soak.}")" == "$channel" ]] &&
+        found=true
+    done
+    $found || { echo "its soak directory is gone" && return; }
+  fi
+  found=false
+  # Not the executable itself: a build replaces it.
+  while read -r role pid; do
+    found=true
+    exe="$(exe_of "$pid")" || continue
+    dir="$(exe_home "$exe")" || continue
+    [[ ! -d "$dir" ]] && echo "$role $pid runs from $dir, which is gone" && return
+  done < <(channel_pids "$channel")
+  # A demo's runtime directory, with no data directory and nothing running.
+  [[ "$channel" == demo-* && $found == false && ! -e "$data_root/$channel" ]] &&
+    echo "only its runtime directory is left" && return
+  return 1
+}
+
+# Prints the worktree or /tmp directory that executable $1 was put in.
+exe_home() {
+  if [[ "$1" =~ ^(.*/chasm__worktrees/[^/]+)/target/ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  elif [[ "$1" =~ ^(/private/tmp/[^/]+)/ || "$1" =~ ^(/tmp/[^/]+)/ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    return 1
+  fi
+}
+
+# Tears down every channel left over by a gone worktree.
+reap() {
+  local channels=" " channel dir pid exe value reason fixture
+  for dir in "$data_root"/* "$runtime_root"/*; do
+    [[ -d "$dir" && "$channels" != *" ${dir##*/} "* ]] && channels+="${dir##*/} "
+  done
+  # Channels whose directories are gone but whose processes run.
+  while read -r pid exe; do
+    [[ "$chasm_bins" == *" ${exe##*/} "* ]] || continue
+    value="$(ps -ww -E -o command= -p "$pid" 2>/dev/null | tr ' ' '\n' |
+      sed -n 's/^CHASM_CHANNEL=//p' | head -1)"
+    [[ -n "$value" && "$channels" != *" $value "* ]] && channels+="$value "
+  done < <(ps -axo pid=,comm=)
+  for channel in $channels; do
+    reapable "$channel" || continue
+    reason="$(leftover "$channel")" || continue
+    echo "reaping $channel: $reason"
+    fixture="$(sed -n 's/^fixture=//p' "$data_root/$channel/$owner_file" 2>/dev/null || true)"
+    # Only a fixture that is this channel's.
+    grep -qx "channel=$channel" "$fixture/demo.env" 2>/dev/null || fixture=""
+    down_channel "$channel" "$fixture" || true
+  done
+  return 0
 }
 
 # Sends request $1 to the app's control socket and prints the fields of
@@ -355,11 +581,22 @@ case "$command" in
     teardown "$state"
     exit
     ;;
+  reap)
+    [[ ${#args[@]} -eq 0 && -z "$state" ]] || {
+      usage >&2
+      exit 2
+    }
+    reap
+    exit
+    ;;
 esac
 [[ ${#args[@]} -eq 0 ]] || {
   usage >&2
   exit 2
 }
+
+# Whatever demos of gone worktrees left behind.
+reap
 
 if $build; then
   # Two builds: one with chasm-app would unify the GPUI graph's dependency
@@ -698,6 +935,8 @@ setup() {
   chmod +x "$CHASM_CLAUDE_BIN"
 
   "$bin/chasm" ctl start
+  printf 'root=%s\nfixture=%s\n' "$root" "$fixture" \
+    >"$("$bin/chasm" ctl channel | sed -n 's/^data_dir=//p')/$owner_file"
   "$bin/chasm" ctl project add "$repo" >/dev/null
   "$bin/chasm" ctl project add "$beacon" >/dev/null
   "$bin/chasm" ctl project add "$atlas" >/dev/null
