@@ -139,8 +139,10 @@ pub mod color {
     pub const fn muted() -> Rgba {
         rgb(0x8d919b)
     }
+    /// The quietest text: placeholders, row numbers, separators. About
+    /// 4.3:1 on `bg`, a step below `muted`.
     pub const fn faint() -> Rgba {
-        rgb(0x666a74)
+        rgb(0x767a84)
     }
     /// Running, passing, added.
     pub const fn run() -> Rgba {
