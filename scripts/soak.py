@@ -39,7 +39,7 @@ RETRYABLE = {"NotReady", "StopPending", "Internal"}
 USAGE = """\
 scripts/soak run [--duration 2h] [--sessions 32] [--worktrees 4]
                  [--terminals 3] [--no-app] [--real N] [--seed S] [--keep]
-                 [--retain SECS] [--prune-every SECS]
+                 [--retain SECS] [--prune-every SECS] [--integration]
 scripts/soak report DIR
 scripts/soak dry-run-cleanup DIR
 
@@ -65,6 +65,17 @@ kills. Real claude processes are never signalled.
 interval of its pass (retention.keep and retention.prune_every in the
 soak's own config file) so pruning runs within the soak; the checks then expect receipts and prompt
 rows older than the window to be gone.
+
+--integration adds a lane that drives, one at a time and alongside the
+workers and chaos: a worktree created with a post_create hook, removed
+with local changes and restored from its snapshot; `chasm agent send
+--wait` between two agents of its own; a project opened, given a shell
+and an agent, then closed (its agent settled, its shell closed) and
+opened again; and config.yaml edits, a broken one among them, that a
+live Workspace subscription must see. Its chaos also uses `chasm ctl
+restart`, and some of its kills land on purpose while a hook runs or a
+send waits. With --retain, checkpoints also check that pruning runs and
+refuses pruned action IDs as Expired.
 
 report: prints the summary of a run kept with --keep or still running.
 dry-run-cleanup: prints what cleanup would signal for work directory DIR.
@@ -92,6 +103,13 @@ CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 def ulid():
     value = (int(now() * 1000) << 80) | secrets.randbits(80)
+    return "".join(CROCKFORD[(value >> (5 * i)) & 31] for i in reversed(range(26)))
+
+
+def ulid_at(ms):
+    """The smallest ULID made at `ms`, which sorts after every one made
+    before."""
+    value = max(int(ms), 0) << 80
     return "".join(CROCKFORD[(value >> (5 * i)) & 31] for i in reversed(range(26)))
 
 
@@ -194,6 +212,13 @@ class Soak:
         self.real = opts.real
         # Shims never killed on purpose: the long-lived cohort for memory.
         self.killed_runs = set()
+        # Serializes chasmd kills and restarts between the chaos loop and
+        # the integration lane.
+        self.chaos_lock = threading.Lock()
+        # Bumped as each chasmd kill or restart begins.
+        self.chaos_gen = 0
+        self.lane = None  # the integration lane's state, with --integration
+        self.prune_cutoff = 0
 
     # -- records
 
@@ -407,8 +432,15 @@ class Soak:
             config.append(f"  prune_every: {opts.prune_every}s")
         (self.work / "config.yaml").write_text("\n".join(config) + "\n")
         self.env.update(CHASM_CHANNEL=self.channel, CHASM_CONFIG=str(self.work / "config.yaml"))
-        for var in ("CHASMD_BIN", "CHASM_SHIM_BIN", "CHASM_CLI_BIN", "CHASM_DEV_CONTROL"):
+        for var in ("CHASMD_BIN", "CHASM_SHIM_BIN", "CHASM_CLI_BIN", "CHASM_DEV_CONTROL",
+                    "CHASM_SESSION", "CHASM_WORKTREE"):
             self.env.pop(var, None)
+        # Worktree hooks come from the soak's repositories only, never the
+        # user's global workmux config.
+        xdg = self.work / "xdg"
+        (xdg / "workmux").mkdir(parents=True)
+        (xdg / "workmux" / "config.yaml").write_text("post_create: []\npre_remove: []\n")
+        self.env["XDG_CONFIG_HOME"] = str(xdg)
         if not self.real:
             claude = self.bin / "claude"
             claude.write_text(
@@ -488,6 +520,8 @@ class Soak:
             self.terminals[f["terminal"]] = {"cwd": cwd, "beat": beat, "run": f.get("run")}
         if self.terminals:
             self.log(f"{len(self.terminals)} flood terminals")
+        if opts.integration:
+            self.lane_setup()
 
     # -- the app
 
@@ -804,11 +838,20 @@ class Soak:
 
     # -- chaos
 
-    def kill_chasmd(self):
+    def kill_chasmd(self, still=None):
+        """kill -9 chasmd, if `still()` (checked under the chaos lock)
+        allows; whether it was signalled."""
+        with self.chaos_lock:
+            if still is not None and not still():
+                return False
+            self.chaos_gen += 1
+            return self._kill_chasmd()
+
+    def _kill_chasmd(self):
         st = self.status()
         if not st:
             self.anomaly("status_unavailable_before_kill")
-            return
+            return False
         pid = int(st["pid"])
         attached = {k: v for k, v in st["runs"].items() if v.get("state") == "attached"}
         offset = self.app_offset()
@@ -819,14 +862,20 @@ class Soak:
         time.sleep(self.rng.uniform(0, 0.05))
         if not self.send_signal(pid, signal.SIGKILL, "chasmd"):
             self.anomaly("chasmd_not_signalled", pid=pid)
-            return
+            return False
         self.count("chasmd_kill9")
         time.sleep(self.rng.uniform(0.2, 4))
         self.restart_check(attached, offset, "kill9", st.get("epoch"))
         for t in burst:
             t.join(300)
+        return True
 
     def restart_chasmd(self):
+        with self.chaos_lock:
+            self.chaos_gen += 1
+            self._restart_chasmd()
+
+    def _restart_chasmd(self):
         st = self.status()
         attached = {k: v for k, v in (st or {}).get("runs", {}).items()
                     if v.get("state") == "attached"}
@@ -837,14 +886,44 @@ class Soak:
         self.count("chasmd_restart")
         self.restart_check(attached, offset, "stop", (st or {}).get("epoch"))
 
-    def restart_check(self, attached, app_offset, how, epoch=None):
+    def ctl_restart(self):
+        """`chasm ctl restart`, which must leave a recovered chasmd behind
+        by itself: nothing here starts one."""
+        with self.chaos_lock:
+            self.chaos_gen += 1
+            st = self.status()
+            if not st:
+                self.anomaly("status_unavailable_before_restart")
+                return
+            attached = {k: v for k, v in st["runs"].items() if v.get("state") == "attached"}
+            offset = self.app_offset()
+            self.log(f"chasm ctl restart (chasmd {st['pid']})")
+            out, err = self.chasm("ctl", "restart", timeout=120)
+            self.count("chasmd_ctl_restart")
+            if out is None or out.returncode != 0:
+                self.anomaly("ctl_restart_failed", code=out.returncode if out else None,
+                             err=(err or "")[-400:])
+                # Bring chasmd back for the rest of the soak.
+                self.restart_check(attached, offset, "ctl_restart_failed", st.get("epoch"))
+                return
+            # It prints the new chasmd's status once recovered, as `start`
+            # judges it: ready, or its scheduler on with a run blocked.
+            after = self.fields(out.stdout)
+            if after.get("pid") == st.get("pid"):
+                self.anomaly("ctl_restart_same_pid", pid=st.get("pid"))
+            if after.get("phase") != "ready" and after.get("scheduler_enabled") != "true":
+                self.anomaly("ctl_restart_returned_unready", printed=out.stdout[-400:])
+            self.restart_check(attached, offset, "ctl_restart", st.get("epoch"), start=False)
+
+    def restart_check(self, attached, app_offset, how, epoch=None, start=True):
         t0 = now()
         # The app may start chasmd itself; ctl start does if it hasn't.
-        out = self.ctl("start", timeout=120)
+        out = self.ctl("start", timeout=120) if start else None
         st = self.wait_ready(120)
         if not st:
             self.anomaly("chasmd_not_ready", how=how, start_out=out)
             return
+        self.count("chasmd_ready")
         self.journal("chasmd_ready", how=how, pid=st["pid"], epoch=st.get("epoch"),
                      secs=round(now() - t0, 2))
         if epoch is not None and int(st.get("epoch", 0)) <= int(epoch):
@@ -982,7 +1061,10 @@ class Soak:
         if roll < 0.35:
             self.kill_chasmd()
         elif roll < 0.5:
-            self.restart_chasmd()
+            if self.opts.integration and self.rng.random() < 0.5:
+                self.ctl_restart()
+            else:
+                self.restart_chasmd()
         elif roll < 0.8:
             self.kill_shim()
         else:
@@ -1086,9 +1168,11 @@ class Soak:
                                      ok=bool(out and out.returncode == 0),
                                      err=(err or "")[-300:])
             if not pending:
+                ids = list(self.sessions)
                 with self.db() as con:
                     queued = con.execute(
-                        "SELECT count(*) FROM prompts WHERE status = 'queued'").fetchone()[0]
+                        "SELECT count(*) FROM prompts WHERE status = 'queued' AND session_id "
+                        f"IN ({','.join('?' * len(ids))})", ids).fetchone()[0]
                 if queued == 0:
                     return True
             time.sleep(2)
@@ -1110,6 +1194,9 @@ class Soak:
         problems += self.check_terminals()
         problems += self.check_db()
         problems += self.check_app_logs()
+        problems += self.check_pruning()
+        if self.lane:
+            problems += self.lane_check()
         self.journal("checkpoint", label=label, problems=problems, settled=settled,
                      secs=round(now() - t0, 1))
         self.log(f"checkpoint {label}: {problems} problems ({now() - t0:.0f}s)")
@@ -1155,7 +1242,11 @@ class Soak:
         before = [aid for aid in straddled if created.get(aid, 1e18) < max(
             k for k in kills if started[aid] < k < answered[aid])]
         self.journal("straddled", n=len(straddled), committed_before_kill=len(before))
+        # OpenProject keeps no receipt: registering again finds the project.
+        unstored = {e for e, a in self.act_args().items() if a[0] == "open-project"}
         for aid, result in results.items():
+            if aid in unstored:
+                continue
             got = stored.get(aid)
             if got is None and not self.retained(aid, margin=5):
                 self.count("receipt_pruned")
@@ -1173,6 +1264,16 @@ class Soak:
         self.journal("receipts_checked", n=len(results), stored=len(stored))
         return problems
 
+    def act_args(self):
+        """Each action's arguments, by ID, from the journal."""
+        args = {}
+        with open(self.work / "journal.jsonl") as f:
+            for line in f:
+                e = json.loads(line)
+                if e["kind"] == "act":
+                    args[e["id"]] = e["args"]
+        return args
+
     def check_replays(self, n=20):
         """Sends a sample of decided actions again, same ID and payload:
         each must answer with its first result and change nothing."""
@@ -1188,7 +1289,8 @@ class Soak:
         problems = 0
         # Only those whose receipts outlast the replay; an older one is
         # refused as Expired.
-        decided = {aid: r for aid, r in decided.items() if self.retained(aid, margin=120)}
+        decided = {aid: r for aid, r in decided.items() if self.retained(aid, margin=120)
+                   and args[aid][0] != "open-project"}
         sample = self.rng.sample(sorted(decided), min(n, len(decided)))
         before = self.db_state()
         for aid in sample:
@@ -1459,6 +1561,732 @@ class Soak:
                 problems += 1
         return problems
 
+    # -- pruning
+
+    def check_pruning(self):
+        """With a short --retain, chasmd's own passes advance the receipt
+        cutoff, delete old receipts, and refuse a pruned action ID as
+        Expired without carrying it out."""
+        if self.opts.retain is None:
+            return 0
+        problems = 0
+        with self.db() as con:
+            cutoff = con.execute(
+                "SELECT receipts_pruned_before FROM daemon WHERE id = 1").fetchone()[0]
+            kept = {r[0] for r in con.execute("SELECT action_id FROM receipts")}
+        cutoff_s = cutoff / 1000
+        every = self.opts.prune_every or 600
+        self.journal("prune_cutoff", cutoff=cutoff, age=round(now() - cutoff_s, 1))
+        if cutoff < self.prune_cutoff:
+            self.anomaly("prune_cutoff_went_back", before=self.prune_cutoff, after=cutoff)
+            problems += 1
+        self.prune_cutoff = max(self.prune_cutoff, cutoff)
+        # What the pass deletes is gone, but for a minute's batches.
+        margin = cutoff - 60_000
+        first = ulid_at(margin)
+        with self.db() as con:
+            stale = con.execute(
+                "SELECT count(*) FROM receipts WHERE created_at < ? AND action_id < ? AND "
+                "action_id NOT IN (SELECT action_id FROM dispositions WHERE action_id IS NOT "
+                "NULL)", (margin, first)).fetchone()[0]
+        if stale:
+            self.anomaly("prune_left_receipts", count=stale, cutoff=cutoff)
+            problems += 1
+        # A pass waits for recovery after each restart, so allow a few
+        # intervals beyond the window.
+        if now() - self.start > self.opts.retain + 4 * every + 120 and \
+                now() - cutoff_s > self.opts.retain + 4 * every + 120:
+            self.anomaly("prune_not_running", cutoff_age=round(now() - cutoff_s),
+                         retain=self.opts.retain, every=every)
+            problems += 1
+        args = {}
+        with open(self.work / "journal.jsonl") as f:
+            for line in f:
+                e = json.loads(line)
+                if e["kind"] == "act":
+                    args[e["id"]] = e["args"]
+                elif e["kind"] == "result" and e["id"] in args and \
+                        not is_done(e["result"]):
+                    # A rejection with no receipt isn't stored.
+                    args.pop(e["id"], None)
+        old = [aid for aid in args if aid not in kept and ulid_secs(aid) < cutoff_s - 5
+               and args[aid][0] in ("send", "set-draft", "snooze", "wake", "mark-seen")]
+        if not old:
+            return problems
+        before = self.db_state()
+        for aid in self.rng.sample(old, min(3, len(old))):
+            out, err = self.chasm("ctl", "act", "--action-id", aid, *args[aid], timeout=60)
+            got = None
+            for line in (out.stdout if out else "").splitlines():
+                if line.startswith("{"):
+                    try:
+                        got = json.loads(line).get("result")
+                    except ValueError:
+                        pass
+            self.count("expired_replayed")
+            if rejection(got) != "Expired":
+                self.anomaly("pruned_action_not_expired", id=aid, args=args[aid], got=got,
+                             err=(err or "")[-200:])
+                problems += 1
+        if self.db_state() != before:
+            self.anomaly("expired_replay_changed_state", before=before, after=self.db_state())
+            problems += 1
+        return problems
+
+    # -- the integration lane
+
+    def lane_setup(self):
+        """A repository whose worktrees the lane creates and removes, one
+        it opens and closes as a project, and two agents that message
+        each other."""
+        git_id = ["-c", "user.name=soak", "-c", "user.email=soak@example.invalid"]
+        lane = {"cycle": 0, "editor": None, "messages": [], "project": None,
+                "proj_session": None}
+        wt = self.work / "repo-wt"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(wt)], check=True)
+        (wt / "README.md").write_text("# repo-wt\n")
+        # The first hook says the hooks started, so the lane can kill
+        # chasmd while the second runs; both are safe to run again after an
+        # interruption.
+        (wt / ".workmux.yaml").write_text(
+            "post_create:\n"
+            "  - 'pwd > .soak-hook-started'\n"
+            "  - 'sleep 2; pwd > .soak-post-create'\n")
+        subprocess.run(["git", "-C", str(wt), *git_id, "add", "."], check=True)
+        subprocess.run(["git", "-C", str(wt), *git_id, "commit", "-q", "-m", "init"],
+                       check=True)
+        (wt / ".git" / "info" / "exclude").write_text(".soak-*\n")
+        added = self.fields(self.ctl("project", "add", str(wt)))
+        if "project" not in added:
+            die("cannot add project repo-wt")
+        lane["repo_wt"] = wt
+        lane["repo_wt_id"] = added["project"]
+        lane["base"] = self.git("-C", str(wt), "rev-parse", "HEAD")
+        proj = self.work / "repo-proj"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(proj)], check=True)
+        (proj / "README.md").write_text("# repo-proj\n")
+        subprocess.run(["git", "-C", str(proj), *git_id, "add", "."], check=True)
+        subprocess.run(["git", "-C", str(proj), *git_id, "commit", "-q", "-m", "init"],
+                       check=True)
+        lane["repo_proj"] = proj
+        pair = []
+        for _ in range(2):
+            aid, res = self.act("new-session", "--cwd", self.worktrees[0])
+            sid = created_session(res)
+            if not sid:
+                die(f"new-session for the lane failed: {res}")
+            pair.append(sid)
+        lane["pair"] = pair
+        self.lane = lane
+        self.log(f"integration lane: repo-wt, repo-proj, agents {pair[0][-6:]} {pair[1][-6:]}")
+
+    def lane_loop(self):
+        steps = [self.lane_worktree, self.lane_message, self.lane_project, self.lane_config]
+        rng = random.Random(f"{self.opts.seed}-lane")
+        n = 0
+        while not self.stop.is_set():
+            if not self.drive.wait(1):
+                continue
+            with self.lock:
+                if self.stop.is_set() or not self.drive.is_set():
+                    continue
+                self.busy += 1
+            step = steps[n % len(steps)]
+            n += 1
+            t0 = now()
+            ok = False
+            try:
+                step(rng)
+                ok = True
+            except Exception as e:  # noqa: BLE001 - logged and the soak goes on
+                self.anomaly("lane_error", step=step.__name__, error=repr(e))
+            finally:
+                self.journal("lane_step", step=step.__name__, ok=ok,
+                             secs=round(now() - t0, 1))
+                with self.lock:
+                    self.busy -= 1
+                    self.busy_cv.notify_all()
+            self.stop.wait(rng.uniform(5, 20))
+
+    def targeted(self, rng):
+        """Whether the lane kills chasmd itself during its next operation:
+        sometimes, in a chaos window."""
+        return self.window.startswith("chaos") and rng.random() < 0.5
+
+    def targeted_kill(self, what, still):
+        """Kills chasmd if `still()` holds once the chaos lock is taken;
+        counts it only if chasmd was signalled."""
+        if self.kill_chasmd(still=still):
+            self.count("lane_targeted_kill")
+            self.journal("lane_targeted_kill", at=what)
+        else:
+            self.count("lane_targeted_missed")
+
+    def lane_act(self, *args):
+        """`act` for a worktree operation, whose hooks take a while."""
+        return self.act(*args, deadline=400)
+
+    def git(self, *args):
+        out = subprocess.run(["git", "-c", "user.name=soak", "-c",
+                              "user.email=soak@example.invalid", *args],
+                             capture_output=True, text=True)
+        return out.stdout.strip() if out.returncode == 0 else None
+
+    def index_rows(self, tries=3):
+        """The Index's rows, trying again while chasmd restarts; None if it
+        never answered."""
+        for i in range(tries):
+            body = self.watch_snapshot("index")
+            if body:
+                return body.get("Index", {}).get("rows", [])
+            if i + 1 < tries:
+                self.wait_ready(60)
+        return None
+
+    def worktree_op(self, *args, op=None):
+        """Runs a create or restore, then runs it again from the step it
+        stopped at while chasmd interrupted it; (action id, result)."""
+        aid, res = self.lane_act(*args)
+        for _ in range(3):
+            if rejection(res) != "WorktreeFailed" or \
+                    res["Rejected"]["reason"]["WorktreeFailed"].get("stage") != "Interrupted":
+                break
+            self.count(f"wt_{op}_interrupted")
+            _, res = self.lane_act("retry-worktree-op", aid)
+            self.journal("wt_retry", op=aid, result=res)
+            if is_done(res):
+                self.count(f"wt_{op}_retried")
+        return aid, res
+
+    def wt_create(self, rng, branch):
+        """Creates worktree `branch` in repo-wt; its path, or None
+        (reported)."""
+        lane = self.lane
+        killer, done = None, threading.Event()
+        if self.targeted(rng):
+            # The worktree goes in `<repo>__worktrees/<branch>` by default.
+            started = self.work / "repo-wt__worktrees" / branch / ".soak-hook-started"
+            hooked = self.work / "repo-wt__worktrees" / branch / ".soak-post-create"
+
+            def go():
+                end = now() + 60
+                while now() < end and not done.is_set() and not started.exists():
+                    time.sleep(0.05)
+                if started.exists():
+                    self.targeted_kill("post_create hook",
+                                       lambda: not done.is_set() and not hooked.exists())
+            killer = threading.Thread(target=go, daemon=True)
+            killer.start()
+        aid, res = self.worktree_op("new-worktree", "--project", str(lane["repo_wt"]), branch,
+                                    op="create")
+        done.set()
+        if killer:
+            # The kill and its recovery belong to this step.
+            killer.join()
+        self.journal("wt_create", branch=branch, id=aid, result=res)
+        if not is_done(res):
+            self.anomaly("wt_create_failed", branch=branch, id=aid, result=res)
+            return None
+        try:
+            path = res["Done"]["created"]["Worktree"]["path"]
+        except (KeyError, TypeError):
+            # A retry's Done names no worktree: find it in git.
+            path = self.wt_path(branch)
+        if path is None:
+            self.anomaly("wt_create_no_path", branch=branch, result=res)
+        return path
+
+    def wt_path(self, branch):
+        text = self.git("-C", str(self.lane["repo_wt"]), "worktree", "list", "--porcelain") or ""
+        path = None
+        for line in text.splitlines():
+            if line.startswith("worktree "):
+                path = line[len("worktree "):]
+            elif line == f"branch refs/heads/{branch}":
+                return path
+        return None
+
+    def lane_worktree(self, rng):
+        """Create (hooks), dirty, remove (snapshot), restore, verify the
+        bytes came back, then remove the restored one."""
+        lane = self.lane
+        lane["cycle"] += 1
+        branch = f"soak-{lane['cycle']}"
+        self.log(f"lane: worktree {branch}")
+        path = self.wt_create(rng, branch)
+        if not path:
+            return
+        p = Path(path).resolve()
+        marker = p / ".soak-post-create"
+        if not marker.exists() or marker.read_text().strip() not in (path, str(p)):
+            self.anomaly("wt_hook_marker", path=path,
+                         marker=marker.read_text() if marker.exists() else None)
+        rows = self.index_rows()
+        listed = lambda rows: any("Worktree" in r and r["Worktree"].get("path") in (path, str(p))
+                                  for r in rows)
+        if rows is not None and not listed(rows):
+            time.sleep(3)
+            rows = self.index_rows()
+            if rows is not None and not listed(rows):
+                self.anomaly("wt_not_listed", path=path)
+        # Local work only this worktree has: a commit, a tracked edit and
+        # an untracked file.
+        nonce = secrets.token_hex(8)
+        (p / "committed.txt").write_text(f"commit {nonce}\n")
+        if self.git("-C", str(p), "add", "committed.txt") is None or \
+                self.git("-C", str(p), "commit", "-q", "-m", f"soak {nonce}") is None:
+            self.anomaly("wt_fixture_commit_failed", path=path)
+            return
+        (p / "README.md").write_text(f"# repo-wt\nedited {nonce}\n")
+        (p / "untracked.txt").write_text(f"untracked {nonce}\n")
+        head = self.git("-C", str(p), "rev-parse", "HEAD")
+        snapshot = self.wt_remove(str(p), delete_branch=False)
+        if not snapshot:
+            return
+        if p.exists():
+            self.anomaly("wt_dir_left", path=path)
+        listed_snaps = self.ctl("worktree", "removed", str(lane["repo_wt"]))
+        if listed_snaps is not None and snapshot not in listed_snaps:
+            self.anomaly("wt_snapshot_not_listed", snapshot=snapshot,
+                         listed=listed_snaps[-400:])
+        aid, res = self.worktree_op("restore-worktree", "--project", str(lane["repo_wt"]),
+                                    snapshot, op="restore")
+        self.journal("wt_restore", snapshot=snapshot, id=aid, result=res)
+        if not is_done(res):
+            self.anomaly("wt_restore_failed", snapshot=snapshot, result=res)
+            return
+        try:
+            rpath = res["Done"]["created"]["Worktree"]["path"]
+        except (KeyError, TypeError):
+            rpath = self.wt_path(branch)
+        if not rpath:
+            self.anomaly("wt_restore_no_path", snapshot=snapshot, result=res)
+            return
+        rp = Path(rpath).resolve()
+        lost = []
+        for name, want in (("committed.txt", f"commit {nonce}\n"),
+                           ("README.md", f"# repo-wt\nedited {nonce}\n"),
+                           ("untracked.txt", f"untracked {nonce}\n")):
+            try:
+                got = (rp / name).read_text()
+            except OSError:
+                got = None
+            if got != want:
+                lost.append(name)
+        if self.git("-C", str(rp), "rev-parse", "HEAD") != head:
+            lost.append("HEAD")
+        if lost:
+            self.anomaly("wt_restore_lost", snapshot=snapshot, path=rpath, lost=lost)
+        else:
+            self.count("wt_round_trip")
+        self.wt_remove(str(rp), delete_branch=True)
+
+    def wt_remove(self, path, delete_branch):
+        """Inspects and removes a worktree (its canonical path); the
+        snapshot ref, or None (reported)."""
+        res = None
+        for attempt in range(3):
+            out, err = self.chasm("ctl", "worktree", "inspect", path, timeout=90)
+            try:
+                token = json.loads(out.stdout)["InspectWorktree"]["inspection"]["token"]
+            except (AttributeError, ValueError, KeyError, TypeError):
+                token = None
+            if not token:
+                if attempt == 2:
+                    self.anomaly("wt_inspect_failed", path=path, err=(err or "")[-300:],
+                                 out=(out.stdout if out else "")[-300:])
+                    return None
+                self.wait_ready(60)
+                continue
+            # With the project named, the same action can be sent again
+            # once the directory is gone.
+            args = ["remove-worktree", path, "--project-id", self.lane["repo_wt_id"],
+                    "--token", token, "--allow-processes"]
+            if delete_branch:
+                args.append("--delete-branch")
+            aid, res = self.lane_act(*args)
+            self.journal("wt_remove", path=path, id=aid, result=res)
+            if is_done(res):
+                self.count("wt_removed")
+                try:
+                    return res["Done"]["created"]["Removed"]["snapshot"]
+                except (KeyError, TypeError):
+                    self.anomaly("wt_remove_no_snapshot", path=path, result=res)
+                    return None
+            reason = rejection(res)
+            stage = res["Rejected"]["reason"]["WorktreeFailed"].get("stage") \
+                if reason == "WorktreeFailed" else None
+            if stage == "Interrupted" and not Path(path).exists():
+                # Gone before chasmd died: its snapshot is the newest.
+                self.count("wt_remove_interrupted_after")
+                return self.newest_snapshot(path)
+            if reason == "WorktreeChanged" or stage == "Interrupted":
+                self.count(f"wt_remove_again:{stage or reason}")
+                continue
+            break
+        self.anomaly("wt_remove_failed", path=path, result=res)
+        return None
+
+    def newest_snapshot(self, path):
+        """The newest snapshot of the worktree at `path`."""
+        text = self.ctl("worktree", "removed", str(self.lane["repo_wt"])) or ""
+        for line in text.splitlines():
+            try:
+                snap = json.loads(line)
+            except ValueError:
+                continue
+            if snap.get("path") == path:
+                return snap.get("snapshot")
+        self.anomaly("wt_interrupted_remove_no_snapshot", path=path, listed=text[-400:])
+        return None
+
+    def lane_message(self, rng):
+        """`chasm agent send --wait` from one lane agent to the other, as
+        the sender: the wait ends with the turn of that prompt, which is
+        in the receiver's transcript once and names its sender."""
+        a, b = self.lane["pair"]
+        if rng.random() < 0.5:
+            a, b = b, a
+        nonce = f"msg-{secrets.token_hex(6)}"
+        targeted = self.targeted(rng)
+        if targeted or rng.random() < 0.5:
+            # A turn ahead, so the message queues and the wait follows it.
+            self.act("send", b, "stream 200 20")
+        env = dict(self.env, CHASM_SESSION=a)
+        self.log(f"lane: agent send {a[-6:]} -> {b[-6:]}{' (kill)' if targeted else ''}")
+        t0 = now()
+        proc = subprocess.Popen([str(self.bin / "chasm"), "agent", "send", b, f"done {nonce}",
+                                 "--wait", "--timeout", "120s", "--json"], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if targeted:
+            # Once the prompt is stored, while the CLI still waits.
+            def stored():
+                try:
+                    with self.db() as con:
+                        return con.execute(
+                            "SELECT count(*) FROM prompts WHERE session_id = ? AND text LIKE ?",
+                            (b, f"%{nonce}%")).fetchone()[0] > 0
+                except sqlite3.Error:
+                    return False
+            end = now() + 20
+            while now() < end and proc.poll() is None and not stored():
+                time.sleep(0.05)
+            self.targeted_kill("agent send --wait", lambda: proc.poll() is None)
+        try:
+            out, err = proc.communicate(timeout=200)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            self.anomaly("agent_send_hung", sender=a, to=b, nonce=nonce)
+            return
+        self.journal("agent_send", sender=a, to=b, nonce=nonce, code=proc.returncode,
+                     secs=round(now() - t0, 1), out=out[-600:], err=err[-400:],
+                     targeted=targeted)
+        self.count(f"agent_send_exit:{proc.returncode}")
+        if proc.returncode != 0:
+            self.anomaly("agent_send_failed", sender=a, to=b, nonce=nonce,
+                         code=proc.returncode, out=out[-400:], err=err[-400:],
+                         targeted=targeted)
+        else:
+            try:
+                turn = json.loads(out)["turns"][-1]
+            except (ValueError, KeyError, IndexError, TypeError):
+                turn = None
+            prompt = (turn or {}).get("prompt") or {}
+            if nonce not in (prompt.get("text") or "") or prompt.get("from") != a or \
+                    not (turn or {}).get("reply"):
+                self.anomaly("agent_send_wrong_turn", sender=a, to=b, nonce=nonce,
+                             out=out[-600:])
+        with self.db() as con:
+            rows = con.execute(
+                "SELECT action_id, from_session, status FROM prompts WHERE session_id = ? "
+                "AND text LIKE ?", (b, f"%{nonce}%")).fetchall()
+        if len(rows) != 1:
+            self.anomaly("agent_send_prompt_rows", to=b, nonce=nonce, rows=rows)
+            return
+        aid, sender, status = rows[0]
+        if sender != a:
+            self.anomaly("agent_send_wrong_sender", to=b, nonce=nonce, stored=sender,
+                         sender=a)
+        self.lane["messages"].append({"to": b, "from": a, "nonce": nonce, "action": aid,
+                                      "code": proc.returncode})
+
+    def live_retry(self, sid, tries=3):
+        for i in range(tries):
+            live = self.live(sid)
+            if live is not None:
+                return live
+            if i + 1 < tries:
+                self.wait_ready(60)
+        return None
+
+    def lane_project(self, rng):
+        """Open repo-proj as the picker does, start a shell and an agent in
+        it (or restore the agent it settled), then close it as the app's
+        Close project does for what has no tab: settle the agent, close the
+        shell."""
+        lane = self.lane
+        proj = lane["repo_proj"]
+        self.log("lane: project open/close")
+        aid, res = self.act("open-project", str(proj))
+        if not is_done(res):
+            self.anomaly("project_open_failed", result=res)
+            return
+        try:
+            created = res["Done"]["created"]["Project"]
+        except (KeyError, TypeError):
+            self.anomaly("project_open_no_project", result=res)
+            return
+        if lane["project"] and created["project"] != lane["project"]:
+            self.anomaly("project_id_changed", before=lane["project"], after=created["project"])
+        lane["project"] = created["project"]
+        root = created["root"]
+        aid, res = self.act("create-shell", root)
+        try:
+            tid = res["Done"]["created"]["Terminal"]["terminal"]
+        except (KeyError, TypeError):
+            self.anomaly("project_shell_failed", result=res)
+            tid = None
+        try:
+            self.project_agent(root)
+        finally:
+            self.project_close(tid)
+
+    def project_agent(self, root):
+        """Starts or restores the project's agent and has it finish a turn."""
+        lane = self.lane
+        sid = lane["proj_session"]
+        if sid:
+            aid, res = self.act("restore", sid)
+            if not is_done(res):
+                self.anomaly("project_restore_failed", session=sid, result=res)
+        else:
+            aid, res = self.act("new-session", "--cwd", root)
+            sid = created_session(res)
+            if not sid:
+                self.anomaly("project_session_failed", result=res)
+                return
+            lane["proj_session"] = sid
+        live = self.live_retry(sid)
+        if live is None:
+            self.anomaly("project_live_unavailable", session=sid)
+            return
+        before = live.get("last_turn")
+        aid, res = self.act("send", sid, f"done proj-{lane['cycle']}")
+        if not is_done(res):
+            self.anomaly("project_send_failed", session=sid, result=res)
+            return
+        # A restored session's send resumes it in a new run: wait for that
+        # run's turn to end.
+        end = now() + 90
+        while now() < end:
+            live = self.live(sid) or {}
+            if "Running" in live.get("run", {}) and "Running" not in live.get("turn", {}) \
+                    and not live.get("open_requests") and live.get("last_turn") \
+                    and live.get("last_turn") != before:
+                return
+            time.sleep(1)
+        self.anomaly("project_turn_not_done", session=sid, live=live)
+
+    def project_close(self, tid):
+        lane = self.lane
+        sid = lane["proj_session"]
+        if tid:
+            aid, res = self.act("close-terminal", tid)
+            if not is_done(res):
+                self.anomaly("project_close_terminal_failed", terminal=tid, result=res)
+        if not sid:
+            return
+        for _ in range(10):
+            aid, res = self.act("settle", sid)
+            # Not attached yet after a restart: the app would try again.
+            if rejection(res) != "RunUnavailable":
+                break
+            time.sleep(2)
+        if not is_done(res):
+            self.anomaly("project_settle_failed", session=sid, result=res)
+        end = now() + 30
+        left = None
+        while now() < end:
+            st = self.status()
+            if st is None:
+                time.sleep(1)
+                continue
+            left = [k for k, v in st["runs"].items()
+                    if k[0] in (sid, tid) and v.get("state") == "attached"]
+            if not left:
+                break
+            time.sleep(1)
+        if left is None:
+            self.anomaly("project_close_status_unavailable")
+        elif left:
+            self.anomaly("project_close_left_runs", runs=[list(k) for k in left])
+        rows = self.index_rows()
+        if rows is None:
+            self.anomaly("project_close_index_unavailable")
+            return
+        session = next((r["Session"] for r in rows if "Session" in r and
+                        r["Session"]["id"] == sid), None)
+        if tid and any("Terminal" in r and r["Terminal"].get("id") == tid for r in rows):
+            self.anomaly("project_closed_terminal_listed", terminal=tid)
+        if session is None or "Settled" not in (session.get("disposition") or {}):
+            self.anomaly("project_session_not_settled", session=sid,
+                         disposition=(session or {}).get("disposition"))
+        else:
+            self.count("project_cycles")
+
+    def lane_config(self, rng):
+        """Edits config.yaml under a live Workspace subscription: it must
+        publish the new editor, and a broken file must keep the last good
+        config and say why."""
+        lane = self.lane
+        n = self.counts.get("config_edits", 0) + 1
+        self.count("config_edits")
+        path = self.work / "config.yaml"
+        base = [l for l in path.read_text().splitlines() if not l.startswith("editor:")]
+        prev = lane["editor"]
+        good = "\n".join(base + ([f"editor: {prev}"] if prev else [])) + "\n"
+        editor = f"soak-editor-{n}"
+        text = "\n".join(base + [f"editor: {editor}"]) + "\n"
+
+        def write(content):
+            tmp = self.work / "config.yaml.tmp"
+            tmp.write_text(content)
+            os.replace(tmp, path)
+
+        gen = self.chaos_gen
+        try:
+            if rng.random() < 0.4:
+                self.log("lane: config.yaml broken, then fixed")
+                ok, cfg = self.watch_config(lambda: write(good + "retention: [unclosed\n"),
+                                            lambda c: bool(c.get("diagnostics")))
+                # A chasmd started on a broken file has only the defaults.
+                if gen == self.chaos_gen:
+                    if not ok:
+                        self.anomaly("config_broken_not_reported", config=cfg)
+                    elif cfg.get("editor") != prev:
+                        self.anomaly("config_broken_changed_editor", expected=prev, config=cfg)
+            else:
+                self.log(f"lane: config.yaml editor {editor}")
+            gen = self.chaos_gen
+            ok, cfg = self.watch_config(lambda: write(text),
+                                        lambda c: c.get("editor") == editor
+                                        and not c.get("diagnostics"))
+        finally:
+            # Never leave a broken file behind.
+            if path.read_text() != text:
+                write(text)
+        lane["editor"] = editor
+        if not ok and gen != self.chaos_gen:
+            # chasmd restarted under the subscription: a new one must see it.
+            self.wait_ready(120)
+            body = self.watch_snapshot("workspace")
+            cfg = ((body or {}).get("Workspace") or {}).get("config") or {}
+            ok = cfg.get("editor") == editor and not cfg.get("diagnostics")
+            self.count("config_watch_restarted")
+        if not ok:
+            self.anomaly("config_edit_not_published", editor=editor, config=cfg)
+
+    def watch_config(self, change, want, timeout=20):
+        """Subscribes to `workspace`, takes its first snapshot, calls
+        `change`, and reads snapshots on the same subscription until one's
+        config satisfies `want`. (ok, last config seen, {} if none)."""
+        proc = subprocess.Popen([str(self.bin / "chasm"), "ctl", "watch", "workspace"],
+                                env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        sel = selectors.DefaultSelector()
+        sel.register(proc.stdout, selectors.EVENT_READ)
+        buf = b""
+        changed = False
+        cfg = {}
+        end = now() + timeout
+        try:
+            while now() < end:
+                if not sel.select(end - now()):
+                    break
+                chunk = os.read(proc.stdout.fileno(), 1 << 16)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if not line.startswith(b'{"Snapshot"'):
+                        continue
+                    try:
+                        body = json.loads(line)["Snapshot"]["body"]["Workspace"]
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    cfg = body.get("config") or {}
+                    if not changed:
+                        change()
+                        changed = True
+                    elif want(cfg):
+                        return True, cfg
+            if not changed:
+                change()
+            return False, cfg
+        finally:
+            sel.close()
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+    def lane_check(self):
+        """At a checkpoint, with the lane idle: no worktree operation is
+        left over, git and the Index agree on repo-wt's worktrees, every
+        message is in its receiver's transcript once, and a fresh
+        subscription sees the config the lane last wrote."""
+        problems = 0
+        rows = self.index_rows()
+        if rows is None:
+            self.anomaly("lane_index_unavailable")
+            problems += 1
+        else:
+            ops = [r["WorktreeOp"] for r in rows if "WorktreeOp" in r]
+            if ops:
+                self.anomaly("wt_op_left", ops=[{k: o.get(k) for k in
+                                                 ("id", "kind", "path", "state", "step")}
+                                                for o in ops])
+                problems += 1
+            listed = {r["Worktree"]["path"] for r in rows if "Worktree" in r
+                      and r["Worktree"].get("project") == self.lane["repo_wt_id"]}
+            git = self.git("-C", str(self.lane["repo_wt"]), "worktree", "list",
+                           "--porcelain") or ""
+            on_disk = {l[len("worktree "):] for l in git.splitlines()
+                       if l.startswith("worktree ")}
+            if on_disk != listed or len(on_disk) != 1:
+                self.anomaly("wt_listing_differs", git=sorted(on_disk), index=sorted(listed))
+                problems += 1
+        by_to = {}
+        for m in self.lane["messages"]:
+            by_to.setdefault(m["to"], []).append(m)
+        for to, msgs in by_to.items():
+            text = self.ctl("timeline", to, timeout=120)
+            if text is None:
+                self.anomaly("timeline_unavailable", session=to)
+                problems += 1
+                continue
+            seen = {}
+            for mm in re.finditer(r"^  (?:user|from (\S+)) \(([0-9A-Z]{26})\): ", text, re.M):
+                seen.setdefault(mm.group(2), []).append(mm.group(1))
+            for m in msgs:
+                got = seen.get(m["action"], [])
+                if len(got) != 1:
+                    self.anomaly("agent_message_in_transcript", to=to, nonce=m["nonce"],
+                                 action=m["action"], times=len(got))
+                    problems += 1
+                elif got[0] != m["from"]:
+                    self.anomaly("agent_message_sender_shown", to=to, nonce=m["nonce"],
+                                 shown=got[0], sender=m["from"])
+                    problems += 1
+        if self.lane["editor"]:
+            body = self.watch_snapshot("workspace")
+            cfg = ((body or {}).get("Workspace") or {}).get("config") or {}
+            if cfg.get("editor") != self.lane["editor"] or cfg.get("diagnostics"):
+                self.anomaly("config_not_in_force", expected=self.lane["editor"], config=cfg)
+                problems += 1
+        return problems
+
     # -- the run
 
     def schedule(self, duration):
@@ -1476,6 +2304,8 @@ class Soak:
         self.threads = [threading.Thread(target=self.worker, args=(i,), daemon=True)
                         for i in range(workers)]
         self.threads.append(threading.Thread(target=self.sampler, daemon=True))
+        if self.lane:
+            self.threads.append(threading.Thread(target=self.lane_loop, daemon=True))
         for t in self.threads:
             t.start()
         self.sample()
@@ -1503,6 +2333,7 @@ class Soak:
             self.checkpoint(f"end-{name}")
         self.window = "final"
         self.checkpoint("final")
+        self.journal("counts", counts=dict(self.counts))
         self.stop.set()
 
     def cleanup(self):
@@ -1637,16 +2468,27 @@ def report(work):
     cps = [e for e in events if e["kind"] == "checkpoint"]
     print(f"- checkpoints: {len(cps)}, with problems: "
           f"{sum(1 for e in cps if e['problems'])}")
+    counts = [e for e in events if e["kind"] == "counts"]
+    if counts:
+        c = counts[-1]["counts"]
+        print(f"- counts: {', '.join(f'{k} {v}' for k, v in sorted(c.items()))}")
+    lane = {}
+    for e in events:
+        if e["kind"] == "lane_step":
+            lane[e["step"]] = lane.get(e["step"], 0) + 1
+    if lane:
+        print(f"- integration lane steps: {', '.join(f'{k} {v}' for k, v in sorted(lane.items()))}")
     print("\n## Timeline\n")
     print("| min | event |")
     print("|---|---|")
     for e in events:
-        if e["kind"] in ("checkpoint", "chasmd_ready", "app_start"):
+        if e["kind"] in ("checkpoint", "chasmd_ready", "app_start", "lane_targeted_kill"):
             what = {
                 "checkpoint": lambda e: f"checkpoint {e['label']}: {e['problems']} problems",
                 "chasmd_ready": lambda e: f"chasmd ready after {e['how']} in {e['secs']}s "
                                          f"(epoch {e['epoch']})",
                 "app_start": lambda e: f"app start {e['pid']}",
+                "lane_targeted_kill": lambda e: f"lane kills chasmd at {e['at']}",
             }[e["kind"]](e)
             print(f"| {(e['t'] - start) / 60:.1f} | {what} |")
     print("\n## Anomalies\n")
@@ -1705,7 +2547,7 @@ def metrics(path, start):
               f"{len(fakes)}, {sum(r[5] for r in fakes) / 1024:.0f} | "
               f"{files.get('chasm.sqlite', 0)} / {files.get('chasm.sqlite-wal', 0)} |")
     # Long-lived processes: first and last 15 minutes of their life.
-    print("\nLong-lived processes (alive 60+ min), median of first and last 15 min:\n")
+    print("\nLong-lived processes (alive 30+ min), median of first and last 15 min:\n")
     print("| role | key | pid | minutes | rss MiB first → last | footprint MiB "
           "first → last | fds first → last |")
     print("|---|---|---|---|---|---|---|")
@@ -1716,7 +2558,7 @@ def metrics(path, start):
         life.setdefault((r[2], r[3]), []).append(r)
     for (role, pid), rs in sorted(life.items()):
         span = rs[-1][0] - rs[0][0]
-        if span < 3600:
+        if span < 1800:
             continue
         first = [r for r in rs if r[0] - rs[0][0] <= 900]
         last = [r for r in rs if rs[-1][0] - r[0] <= 900]
@@ -1775,14 +2617,18 @@ def main():
     # chasmd's retention window and pass interval, shortened to see it work.
     p.add_argument("--retain", type=int, metavar="SECS")
     p.add_argument("--prune-every", type=int, metavar="SECS")
+    p.add_argument("--integration", action="store_true")
     opts = p.parse_args(sys.argv[2:])
     if opts.real:
         opts.sessions = opts.real
+    if opts.real and opts.integration:
+        die("--integration drives fake agents only")
     if min(opts.sessions, opts.worktrees, opts.terminals + 1, opts.real + 1) < 1:
         die("--sessions and --worktrees must be positive, --terminals and --real not negative")
     # One shim per session and terminal; a role's selection must stay
     # under the limit with room for resumed runs' brief overlap.
-    if opts.sessions + opts.terminals > MAX_SELECTION - 5:
+    # The integration lane adds three agents and a shell.
+    if opts.sessions + opts.terminals + (4 if opts.integration else 0) > MAX_SELECTION - 5:
         die(f"--sessions plus --terminals must be at most {MAX_SELECTION - 5}")
     if opts.build:
         pkgs = ["-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc"]
