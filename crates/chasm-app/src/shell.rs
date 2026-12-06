@@ -178,6 +178,10 @@ pub struct Shell {
     preview: Option<split::Preview>,
     /// An agent or shell outside every worktree, shown instead of `place`.
     loose: Option<Selection>,
+    /// Selections on their way to chasmd when `loose` was picked: where
+    /// they move chasmd's selection to doesn't replace it. Each goes with
+    /// its Ack, which follows its Workspace update.
+    loose_after: Vec<ActionId>,
     ops: LayoutOps,
     renaming: Option<Renaming>,
     /// Session cwds resolved as chasmd resolves them.
@@ -352,6 +356,7 @@ impl Shell {
             slots: HashMap::new(),
             preview: None,
             loose: None,
+            loose_after: Vec::new(),
             ops: LayoutOps::default(),
             renaming: None,
             canonical: HashMap::new(),
@@ -641,8 +646,9 @@ impl Shell {
         let left = worktree != self.worktree;
         if moved {
             // chasmd moved on, the app's doing or not: it shows what chasmd
-            // selected, and its pane takes focus.
-            if self.workspace_loaded {
+            // selected, and its pane takes focus. A selection sent before
+            // the loose pick doesn't undo the pick.
+            if self.workspace_loaded && self.loose_after.is_empty() {
                 self.loose = None;
             }
             self.focus_selected = true;
@@ -726,6 +732,7 @@ impl Shell {
 
     /// Stops showing an agent or shell outside every worktree.
     fn leave_loose(&mut self, cx: &mut Context<Self>) {
+        self.loose_after.clear();
         if self.loose.take().is_some() {
             self.focus_selected = true;
             cx.notify();
@@ -773,6 +780,7 @@ impl Shell {
                 self.save_folds(cx);
             }
             self.loose = Some(selection);
+            self.loose_after = self.ops.supersede_selections();
             self.focus_selected = true;
             cx.notify();
             return;
@@ -1248,7 +1256,14 @@ impl Shell {
     }
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
-        if let Some(outcome) = self.ops.acked(acked.id, &acked.result) {
+        let before_loose = self.loose_after.contains(&acked.id);
+        let outcome = self.ops.acked(acked.id, &acked.result);
+        if before_loose {
+            self.loose_after.retain(|id| *id != acked.id);
+            // Not tried again after a conflict either.
+            self.ops.supersede_selections();
+        }
+        if let Some(outcome) = outcome {
             // A divider let go is drawn from its record again once its
             // ratio is refused; one taken shows with its new revision.
             if matches!(outcome, Outcome::Rejected { .. })

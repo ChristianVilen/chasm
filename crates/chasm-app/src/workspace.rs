@@ -425,6 +425,19 @@ impl LayoutOps {
         self.queued.contains_key(&record) || self.sent.values().any(|(r, _)| *r == record)
     }
 
+    /// Drops the selections waiting to go, a newer pick having replaced
+    /// them, and returns the IDs of those already on their way.
+    pub fn supersede_selections(&mut self) -> Vec<ActionId> {
+        for queue in self.queued.values_mut() {
+            queue.retain(|q| !selects(&q.action));
+        }
+        self.queued.retain(|_, q| !q.is_empty());
+        (self.sent.iter())
+            .filter(|(_, (_, q))| selects(&q.action))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// Asks to close a tab that has `panes`; it is dropped if the tab
     /// has others by the time it goes.
     pub fn push_close(&mut self, target: LayoutTarget, window: WindowId, panes: Vec<PaneId>) {
@@ -1052,6 +1065,30 @@ mod tests {
 
         ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(1), id::<_>(2)]);
         assert_eq!(ops.ready(&v).len(), 1);
+    }
+
+    #[test]
+    fn a_newer_pick_drops_waiting_selections_and_names_those_sent() {
+        let mut ops = LayoutOps::default();
+        let v = view(
+            vec![
+                layout("/a", 1, &[(1, &[(1, agent(1))])], 1),
+                layout("/b", 2, &[(2, &[(2, agent(2))])], 2),
+            ],
+            None,
+        );
+        ops.push(select_tab("/a", 1));
+        let sent = ops.ready(&v);
+        ops.push(select_tab("/a", 1));
+        ops.push(select_tab("/b", 2));
+        assert_eq!(ops.supersede_selections(), vec![sent[0].0]);
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        ops.acked(sent[0].0, &done);
+        assert!(ops.ready(&v).is_empty());
+        assert!(ops.supersede_selections().is_empty());
     }
 
     #[test]
