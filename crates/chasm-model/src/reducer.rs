@@ -443,10 +443,12 @@ impl State {
                         rewind,
                         prompt,
                         files,
+                        context,
                     } => Notice::Rewound {
                         rewind: *rewind,
                         prompt: prompt.clone(),
                         files: files.clone(),
+                        context: *context,
                     },
                     _ => Notice::RunEnded {
                         outcome: outcome.clone(),

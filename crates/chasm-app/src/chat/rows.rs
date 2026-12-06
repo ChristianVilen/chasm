@@ -1882,7 +1882,12 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
             },
             style::faint(),
         ),
-        Notice::Rewound { prompt, files, .. } => (rewound(prompt, files), style::faint()),
+        Notice::Rewound {
+            prompt,
+            files,
+            context,
+            ..
+        } => (rewound(prompt, files, *context), style::faint()),
     };
     div()
         .flex()
@@ -1941,12 +1946,18 @@ fn run_ended(outcome: &RunOutcome) -> String {
             reason: InterruptReason::ShimCrash,
         } => "Run lost: its chasm-shim crashed".to_owned(),
         RunOutcome::SpawnFailed { message } => format!("The agent didn't start: {message}"),
-        RunOutcome::Rewound { prompt, files, .. } => rewound(prompt, files),
+        RunOutcome::Rewound {
+            prompt,
+            files,
+            context,
+            ..
+        } => rewound(prompt, files, *context),
     }
 }
 
-/// A rewind's notice: where it went back to and what became of the files.
-fn rewound(prompt: &str, files: &chasm_model::RewoundFiles) -> String {
+/// A rewind's notice: where it went back to, what became of the files, and
+/// whether the agent gets the conversation kept as context.
+fn rewound(prompt: &str, files: &chasm_model::RewoundFiles, context: bool) -> String {
     let files = match files {
         chasm_model::RewoundFiles::Kept {} => String::new(),
         chasm_model::RewoundFiles::Restored { paths: 1 } => " · 1 file restored".to_owned(),
@@ -1955,7 +1966,11 @@ fn rewound(prompt: &str, files: &chasm_model::RewoundFiles) -> String {
             format!(" · files not restored: {message}")
         }
     };
-    format!("Rewound to before “{prompt}”{files}")
+    let context = match context {
+        true => " · the agent gets the earlier conversation with the next prompt",
+        false => "",
+    };
+    format!("Rewound to before “{prompt}”{files}{context}")
 }
 
 #[cfg(test)]

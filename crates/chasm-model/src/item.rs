@@ -264,5 +264,9 @@ pub enum Notice {
         rewind: crate::ActionId,
         prompt: String,
         files: crate::event::RewoundFiles,
+        /// The agent starts afresh and gets the conversation kept with
+        /// the next prompt, as context.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        context: bool,
     },
 }

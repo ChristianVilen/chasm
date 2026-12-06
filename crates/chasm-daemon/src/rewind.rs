@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use chasm_model::{
-    ActionId, Attachment, ItemBody, ItemId, LiveState, RewoundFiles, RunOutcome, RunSeq, SessionId,
-    TaskStatus, TurnState,
+    ActionId, Attachment, Item, ItemBody, ItemId, ItemStatus, LiveState, RewoundFiles, RunOutcome,
+    RunSeq, ScopeId, SessionId, TaskStatus, TurnState,
 };
 use chasm_protocol::{FetchError, MAX_REWIND_PATHS, Rejection, RewindFiles, RewindPreview};
 use chasm_worktree::checkpoint::{self, Checkpoint};
@@ -45,11 +45,13 @@ pub(crate) struct Row {
     pub files: RewoundFiles,
     pub top: Option<String>,
     pub undo_ref: Option<String>,
+    /// The agent starts afresh, owed the conversation kept.
+    pub catch_up: bool,
     pub created_at: i64,
 }
 
 const COLUMNS: &str = "action_id, prompt_text, cut_run, cut_seq, after_run, provider, resume_at, \
-                       continued_by, files, top, undo_ref, created_at";
+                       continued_by, files, top, undo_ref, created_at, catch_up";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let bad = |what: &str| rusqlite::Error::InvalidColumnName(what.to_owned());
@@ -70,6 +72,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         top: r.get(9)?,
         undo_ref: r.get(10)?,
         created_at: r.get(11)?,
+        catch_up: r.get(12)?,
     })
 }
 
@@ -132,6 +135,7 @@ impl Cuts {
                     rewind: r.action,
                     prompt: chasm_model::prompt_title(&r.prompt_text).unwrap_or_default(),
                     files: r.files.clone(),
+                    context: r.catch_up,
                 },
                 at_ms: r.created_at,
             };
@@ -186,6 +190,72 @@ pub(crate) enum Continue {
     Afresh,
 }
 
+/// The longest catch-up a prompt carries, in bytes; older turns are left
+/// out of a longer one.
+const CATCH_UP_BYTES: usize = 200_000;
+
+/// The rewind whose conversation kept the agent is owed, if one is: the
+/// latest, if it started the agent afresh and no prompt carried it yet.
+pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<ActionId>> {
+    let Some(latest) = latest(db, session)? else {
+        return Ok(None);
+    };
+    if !latest.catch_up {
+        return Ok(None);
+    }
+    let carried: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND catch_up = ?2)",
+        params![session, latest.action.to_string()],
+        |r| r.get(0),
+    )?;
+    Ok((!carried).then_some(latest.action))
+}
+
+/// The prompts and replies of the main conversation in `items`, in order.
+fn conversation(items: &[Item]) -> Vec<(&'static str, &str)> {
+    items
+        .iter()
+        .filter(|i| i.scope == (ScopeId::Main {}) && i.status == ItemStatus::Complete)
+        .filter_map(|i| match &i.body {
+            ItemBody::UserMessage { text, .. } => Some(("User", text.as_str())),
+            ItemBody::AssistantText { text, .. } => Some(("Assistant", text.as_str())),
+            _ => None,
+        })
+        .filter(|(_, text)| !text.trim().is_empty())
+        .collect()
+}
+
+/// The text that gives an agent started afresh by a rewind the
+/// conversation kept: the session's timeline, newest turns first to stay
+/// within `budget` bytes.
+pub(crate) fn catch_up(items: &[Item], budget: usize) -> String {
+    let budget = budget.min(CATCH_UP_BYTES);
+    let turns = conversation(items);
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for (who, text) in turns.iter().rev() {
+        let part = format!("{who}: {}\n\n", text.trim());
+        if used + part.len() > budget {
+            break;
+        }
+        used += part.len();
+        kept.push(part);
+    }
+    let left_out = turns.len() - kept.len();
+    kept.reverse();
+    let mut out = String::from(
+        "<earlier-conversation>\nThis session was rewound, and you are starting it \
+         afresh. Here is the conversation so far, as context; carry on from it with the \
+         message after this block.\n\n",
+    );
+    if left_out > 0 {
+        out.push_str(&format!("({left_out} earlier messages left out)\n\n"));
+    }
+    out.extend(kept);
+    out.push_str("</earlier-conversation>");
+    out
+}
+
 /// How the session's next run continues its agent, if a rewind decides it.
 pub(crate) fn pending(db: &Connection, session: &str) -> Result<Option<Continue>, String> {
     let latest = latest(db, session).map_err(|e| e.to_string())?;
@@ -209,6 +279,8 @@ pub(crate) struct Target {
     pub resume_at: Option<String>,
     /// The prompts that leave the timeline, the target first.
     pub prompts: u32,
+    /// The agent starts afresh, owed the conversation before the prompt.
+    pub catch_up: bool,
     pub live: LiveState,
 }
 
@@ -307,6 +379,7 @@ pub(crate) fn target(
     let resume_at = driver
         .rewind_point(shared, &id, &provider, &prompt.user_uuid())
         .map_err(|reason| Rejection::CannotRewind { reason })?;
+    let catch_up = driver.rewinds_afresh() && !conversation(&items[..at]).is_empty();
     Ok(Target {
         prompt: *prompt,
         text,
@@ -316,6 +389,7 @@ pub(crate) fn target(
         provider: Some(provider),
         resume_at,
         prompts,
+        catch_up,
         live,
     })
 }
@@ -471,8 +545,8 @@ pub(crate) fn record(
     };
     tx.execute(
         "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
-         cut_run, cut_seq, after_run, provider, resume_at, files, top, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         cut_run, cut_seq, after_run, provider, resume_at, files, top, created_at, \
+         catch_up) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             action.to_string(),
             session,
@@ -489,6 +563,7 @@ pub(crate) fn record(
                 .as_ref()
                 .map(|f| f.top.to_string_lossy().into_owned()),
             now,
+            t.catch_up,
         ],
     )?;
     crate::command::draft_prepend(tx, session, &t.text, &t.attachments)
@@ -700,8 +775,52 @@ mod tests {
             files: RewoundFiles::Kept {},
             top: None,
             undo_ref: None,
+            catch_up: false,
             created_at: 0,
         }
+    }
+
+    fn said(n: u32, user: bool, text: &str) -> Item {
+        Item {
+            id: ItemId::user(&format!("u{n}")),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms: 0,
+            body: match user {
+                true => ItemBody::UserMessage {
+                    text: text.to_owned(),
+                    action: None,
+                    attachments: Vec::new(),
+                    from: None,
+                },
+                false => ItemBody::AssistantText {
+                    text: text.to_owned(),
+                    resume_at: None,
+                },
+            },
+        }
+    }
+
+    /// A catch-up holds the conversation, the newest messages first to
+    /// stay within its budget, and says how many it left out.
+    #[test]
+    fn a_catch_up_keeps_the_newest_messages_within_its_budget() {
+        let items = [
+            said(1, true, "first question"),
+            said(2, false, "first answer"),
+            said(3, true, "second question"),
+            said(4, false, "second answer"),
+        ];
+        let all = catch_up(&items, usize::MAX);
+        assert!(all.contains("User: first question\n\nAssistant: first answer"));
+        assert!(!all.contains("left out"));
+        let budget = "User: second question\n\nAssistant: second answer\n\n".len();
+        let some = catch_up(&items, budget);
+        assert!(some.contains("(2 earlier messages left out)"), "{some}");
+        assert!(!some.contains("first"), "{some}");
+        assert!(some.contains("Assistant: second answer"), "{some}");
     }
 
     #[test]

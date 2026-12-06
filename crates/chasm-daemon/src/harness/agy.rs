@@ -130,6 +130,21 @@ impl HarnessDriver for Agy {
         true
     }
 
+    /// agy can only fork a whole session, so a rewind opens a new one.
+    fn rewind_point(
+        &self,
+        _shared: &Shared,
+        _session: &str,
+        _native: &str,
+        _prompt: &str,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn rewinds_afresh(&self) -> bool {
+        true
+    }
+
     fn prompt(
         &self,
         intent: &str,

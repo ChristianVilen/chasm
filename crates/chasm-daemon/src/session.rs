@@ -1452,8 +1452,14 @@ impl Actor {
         };
         self.waiting = false;
         io.passed(end);
+        // Not past a rewind's cut, as a write the agent's next line
+        // follows can be the prompt rewound to.
+        let limit = self
+            .cuts
+            .cut(run)
+            .map_or(u64::MAX, |c| c.seq.saturating_sub(1));
         let after = match mode {
-            Mode::Live => io.merge.after(u64::MAX, mode),
+            Mode::Live => io.merge.after(limit, mode),
             Mode::Final => Vec::new(),
         };
         let db = self.db.as_ref().unwrap();
@@ -1711,7 +1717,8 @@ pub(crate) fn outcome(end: End, restarted: bool) -> RunOutcome {
 /// request (see the module docs): the one behind write `via` if the event
 /// was decoded from it. A user message chasm sent with attachments then
 /// shows them, and the text typed rather than the pasted texts the agent
-/// got with it.
+/// got with it; one that carried a rewind's catch-up shows the text typed
+/// too.
 fn attribute(
     event: &mut CanonicalEvent,
     io: &mut RunIo,
@@ -1733,7 +1740,7 @@ fn attribute(
     {
         match sent_prompt(db, session, *action) {
             Ok(Some(sent)) => {
-                if !sent.attachments.is_empty() {
+                if !sent.attachments.is_empty() || sent.caught_up {
                     *text = sent.text;
                     *attachments = sent.attachments;
                 }
@@ -1750,29 +1757,32 @@ struct SentPrompt {
     text: String,
     attachments: Vec<Attachment>,
     from: Option<SessionId>,
+    /// It carried a rewind's catch-up ahead of its text.
+    caught_up: bool,
 }
 
-/// The prompt `action` sent, if it had attachments or came from another
-/// agent.
+/// The prompt `action` sent, if it had attachments, came from another
+/// agent or carried a rewind's catch-up.
 fn sent_prompt(
     db: &Connection,
     session: &str,
     action: ActionId,
 ) -> rusqlite::Result<Option<SentPrompt>> {
-    let row: Option<(String, String, Option<String>)> = db
-        .query_row(
-            "SELECT text, attachments, from_session FROM prompts \
-             WHERE session_id = ?1 AND action_id = ?2 \
-             AND (attachments <> '[]' OR from_session IS NOT NULL)",
-            [session, &action.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    Ok(row.map(|(text, json, from)| SentPrompt {
-        text,
-        attachments: crate::attach::from_json(&json),
-        from: from.and_then(|f| f.parse().ok()),
-    }))
+    db.query_row(
+        "SELECT text, attachments, from_session, catch_up IS NOT NULL FROM prompts \
+         WHERE session_id = ?1 AND action_id = ?2 \
+         AND (attachments <> '[]' OR from_session IS NOT NULL OR catch_up IS NOT NULL)",
+        [session, &action.to_string()],
+        |r| {
+            Ok(SentPrompt {
+                text: r.get(0)?,
+                attachments: crate::attach::from_json(&r.get::<_, String>(1)?),
+                from: r.get::<_, Option<String>>(2)?.and_then(|f| f.parse().ok()),
+                caught_up: r.get(3)?,
+            })
+        },
+    )
+    .optional()
 }
 
 fn attribute_action(

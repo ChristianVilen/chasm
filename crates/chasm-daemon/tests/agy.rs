@@ -868,3 +868,96 @@ fn an_approvals_restart_waits_out_a_removal_of_its_worktree() {
         ["initialize", "session/resume", "session/prompt"]
     );
 }
+
+/// agy can't continue its session from an earlier point, so a rewind opens
+/// a new one: the next prompt carries the conversation kept ahead of its
+/// own text, the timeline shows the text typed, and the notice says so.
+#[test]
+fn a_rewind_starts_agy_afresh_with_the_conversation_kept() {
+    let turn = fs::read_to_string(scenario::root().join("scenarios/simple-turn.ndjson")).unwrap();
+    let lines: Vec<&str> = turn.lines().collect();
+    // The same turn again in the same process, as a second prompt.
+    let again: String = lines[4..]
+        .iter()
+        .map(|l| format!("{}\n", l.replace("\"id\": 3", "\"id\": 4")))
+        .collect();
+    let first = format!("{turn}{again}");
+    let live = Live::agy(&[first, turn]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "What is 2+2? Plan it first.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    let second = send(&mut app, session, "What is 2+2? Plan it first.");
+    wait_turn(&live, &id, RunSeq(1), 2);
+
+    let rewind = chasm_client::new_action_id();
+    let action = Action::Rewind {
+        session,
+        to: chasm_model::ItemId::for_action(second),
+        files: false,
+    };
+    assert!(
+        matches!(app.act_as(rewind, action), ActResult::Done { .. }),
+        "{}",
+        live.log()
+    );
+    wait_until("the rewound run to end", || {
+        matches!(live.live_state(&id).run, RunState::Ended { .. })
+    });
+    let notice = live
+        .timeline(&id)
+        .into_iter()
+        .find_map(|(_, item)| match item.body {
+            ItemBody::Notice {
+                notice: Notice::Rewound { context, .. },
+            } => Some(context),
+            _ => None,
+        });
+    assert_eq!(notice, Some(true), "the notice says the agent gets context");
+
+    let typed = "Carry on.";
+    let action = || Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: typed.into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    };
+    let mut sent = app.act(action());
+    while sent
+        == (ActResult::Rejected {
+            reason: Rejection::StopPending {},
+        })
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        sent = app.act(action());
+    }
+    assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    wait_turn(&live, &id, RunSeq(2), 1);
+
+    // A new session, whose first prompt opens with the conversation kept.
+    let writes = written(&live, &id, "2");
+    assert_eq!(
+        methods(&writes),
+        ["initialize", "session/new", "session/prompt"]
+    );
+    let blocks = writes[2]["params"]["prompt"].as_array().unwrap();
+    let context = blocks[0]["text"].as_str().unwrap();
+    assert!(context.starts_with("<earlier-conversation>"), "{context}");
+    assert!(
+        context.contains("User: What is 2+2? Plan it first."),
+        "{context}"
+    );
+    assert_eq!(context.matches("User: ").count(), 1, "{context}");
+    assert_eq!(blocks.last().unwrap()["text"].as_str(), Some(typed));
+    // The timeline shows what was typed.
+    let users: Vec<String> = texts(&live.timeline(&id))
+        .into_iter()
+        .filter(|(who, _)| who == "user")
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(users, ["What is 2+2? Plan it first.", typed]);
+    no_duplicates(&live, &id, "2");
+}

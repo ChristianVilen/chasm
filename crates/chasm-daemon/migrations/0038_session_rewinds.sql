@@ -4,8 +4,11 @@
 -- `cut_seq` and none of the later runs up to `after_run`, the run then
 -- current. The agent goes on from `provider`, its session at the cut, at
 -- `resume_at` (afresh with none) until a later run names a session of its
--- own: `continued_by`. `files` is the rewind's `RewoundFiles` as JSON, and `undo_ref` the
--- checkpoint of the files it found, under the worktree `top`.
+-- own: `continued_by`. `files` is the rewind's `RewoundFiles` as JSON, and
+-- `undo_ref` the checkpoint of the files it found, under the worktree `top`.
+-- An agent that starts afresh with earlier conversation kept is owed it
+-- (`catch_up`): the next prompt carries it, and names the rewind in
+-- `prompts.catch_up`.
 CREATE TABLE session_rewinds (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     action_id TEXT NOT NULL UNIQUE,
@@ -21,6 +24,8 @@ CREATE TABLE session_rewinds (
     files TEXT NOT NULL,
     top TEXT,
     undo_ref TEXT,
+    catch_up INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
+ALTER TABLE prompts ADD COLUMN catch_up TEXT;
 CREATE INDEX session_rewinds_session ON session_rewinds (session_id, seq);

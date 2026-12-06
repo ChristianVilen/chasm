@@ -199,6 +199,13 @@ pub(crate) trait HarnessDriver: Sync {
         Err("the agent can't go back to an earlier prompt".to_owned())
     }
 
+    /// Whether a rewind starts the agent afresh, with no way into its
+    /// session at an earlier point: the next prompt then carries the
+    /// conversation kept, as context ([`crate::rewind::catch_up`]).
+    fn rewinds_afresh(&self) -> bool {
+        false
+    }
+
     /// Keeps what a resume of the ended `run` needs, once; `provider` is
     /// the harness session it reported, if any.
     fn capture(
