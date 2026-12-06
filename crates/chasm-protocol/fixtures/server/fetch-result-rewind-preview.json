@@ -1,0 +1,26 @@
+{
+  "FetchResult": {
+    "req": 12,
+    "body": {
+      "Ok": {
+        "RewindPreview": {
+          "preview": {
+            "prompts": 2,
+            "files": {
+              "Available": {
+                "paths": [
+                  ["M", "src/round.rs"],
+                  ["D", "src/round/tests.rs"]
+                ],
+                "changed": 2,
+                "commits_since": 1,
+                "sharing": ["fix the flaky test"]
+              }
+            },
+            "tasks": ["cargo watch"]
+          }
+        }
+      }
+    }
+  }
+}

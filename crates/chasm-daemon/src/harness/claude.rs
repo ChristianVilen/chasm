@@ -213,6 +213,34 @@ impl HarnessDriver for Claude {
         Err(format!("{} has no entry {at}", path.display()))
     }
 
+    fn rewind_point(
+        &self,
+        shared: &Shared,
+        session: &str,
+        native: &str,
+        prompt: &str,
+    ) -> Result<Option<String>, String> {
+        use std::io::BufRead;
+        let path = transcript(shared, session, native)?;
+        let file = std::fs::File::open(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        for line in std::io::BufReader::new(file).lines() {
+            let line = line.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            if !line.contains(prompt) {
+                continue;
+            }
+            let entry: Value = serde_json::from_str(&line).unwrap_or_default();
+            if entry["uuid"].as_str() == Some(prompt) {
+                // Continuing at the entry before it leaves the prompt out.
+                return Ok(entry["parentUuid"].as_str().map(str::to_owned));
+            }
+        }
+        Err(format!(
+            "the agent's transcript has no entry for that prompt ({})",
+            path.display()
+        ))
+    }
+
     fn capture(
         &self,
         db: &Connection,

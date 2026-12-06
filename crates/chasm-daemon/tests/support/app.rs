@@ -61,6 +61,14 @@ impl App {
         }
     }
 
+    /// The items a timeline subscription shows, in order.
+    pub fn rows(&self, handle: TopicHandle) -> Option<Vec<chasm_model::Item>> {
+        match &self.store.get(handle)?.view {
+            View::Timeline(view) => Some(view.rows.values().map(|r| r.item.clone()).collect()),
+            _ => None,
+        }
+    }
+
     pub fn live(&self, handle: TopicHandle) -> Option<LiveSnapshot> {
         match &self.store.get(handle)?.view {
             View::Live(live) => live.as_deref().cloned(),

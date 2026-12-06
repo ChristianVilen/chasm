@@ -63,6 +63,9 @@ pub enum FetchReq {
     /// root is still there, and the git repositories directly under
     /// chasmd's project roots, by path.
     Repos {},
+    /// What rewinding `session` to its prompt `to` would do, for the
+    /// dialog that asks; see [`Action::Rewind`](crate::Action::Rewind).
+    RewindPreview { session: SessionId, to: ItemId },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,7 +109,50 @@ pub enum FetchBody {
     Repos {
         repos: Vec<Repo>,
     },
+    RewindPreview {
+        preview: RewindPreview,
+    },
 }
+
+/// What a rewind to a prompt would do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RewindPreview {
+    /// The prompts that leave the timeline, the target first.
+    pub prompts: u32,
+    /// Why the agent can't continue from there, if it can't: the rewind
+    /// would be refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    /// What restoring the files would do.
+    pub files: RewindFiles,
+    /// Background tasks of the session's run, which stopping it ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+}
+
+/// Whether a rewind can restore the files, and what it would change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RewindFiles {
+    Available {
+        /// The paths that would change, each with git's status letter of
+        /// the change from now to then (`A`, `D`, `M`, `T`), at most
+        /// [`MAX_REWIND_PATHS`]; `changed` counts them all.
+        paths: Vec<(char, String)>,
+        changed: u32,
+        /// Commits made since; restoring files leaves them, and the branch,
+        /// where they are.
+        commits_since: u64,
+        /// The other sessions in the worktree, whose edits are restored
+        /// too, by title.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sharing: Vec<String>,
+    },
+    /// They can't be, for `reason`.
+    Unavailable { reason: String },
+}
+
+/// The paths a [`RewindPreview`] lists at most.
+pub const MAX_REWIND_PATHS: usize = 200;
 
 /// A prompt of a session, as its chat lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

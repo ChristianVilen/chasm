@@ -112,7 +112,7 @@ pub(crate) fn prepare(shared: &Shared, source: SessionId, at: &ItemId) -> Result
 }
 
 /// Every item of the session's timeline, in order.
-fn timeline(shared: &Shared, session: &str) -> Result<Vec<Item>, Rejection> {
+pub(crate) fn timeline(shared: &Shared, session: &str) -> Result<Vec<Item>, Rejection> {
     let mut items = Vec::new();
     let mut after = None;
     loop {

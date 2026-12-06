@@ -36,8 +36,8 @@ use std::collections::BTreeMap;
 
 use chasm_model::reducer::{Evidence, ItemChange, ItemSeq, State};
 use chasm_model::{
-    CanonicalEvent, Item, ItemId, LiveState, RunEvidence, RunMapper, RunOutcome, RunSeq, SpoolFile,
-    SpoolPos,
+    ActionId, CanonicalEvent, Item, ItemId, LiveState, RunEvidence, RunMapper, RunOutcome, RunSeq,
+    SpoolFile, SpoolPos,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,10 @@ struct Saved {
     ended: bool,
     /// Every `user:` item, by the run that first showed it.
     users: BTreeMap<ItemId, u32>,
+    /// The rewinds whose cuts the evidence was decoded with, oldest first
+    /// ([`crate::rewind`]).
+    #[serde(default)]
+    rewinds: Vec<ActionId>,
 }
 
 /// One session's projection. See the module docs.
@@ -97,6 +101,17 @@ impl Projector {
             saved,
             mapper: None,
         })
+    }
+
+    /// The rewinds it was decoded with.
+    pub(crate) fn rewinds(&self) -> &[ActionId] {
+        &self.saved.rewinds
+    }
+
+    /// Sets the rewinds a projector with nothing decoded is decoded with.
+    pub(crate) fn set_rewinds(&mut self, rewinds: Vec<ActionId>) {
+        assert!(self.saved.run.is_none(), "rewinds set after decoding");
+        self.saved.rewinds = rewinds;
     }
 
     pub(crate) fn driver(&self) -> &'static dyn HarnessDriver {

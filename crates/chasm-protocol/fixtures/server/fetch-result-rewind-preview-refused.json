@@ -1,0 +1,20 @@
+{
+  "FetchResult": {
+    "req": 13,
+    "body": {
+      "Ok": {
+        "RewindPreview": {
+          "preview": {
+            "prompts": 0,
+            "refused": "the agent can't go back to an earlier prompt",
+            "files": {
+              "Unavailable": {
+                "reason": "the session's directory isn't in a git repository"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

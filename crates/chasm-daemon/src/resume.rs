@@ -20,6 +20,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::ctl::RunState;
+use crate::rewind::Continue;
 use crate::source::parse_run;
 use crate::{Shared, launch, now_ms, seal};
 
@@ -178,17 +179,22 @@ fn resume_from(
     }
     // Projects every ended run, which records their transcripts.
     let live = shared.engine().live(session)?;
+    // A rewind's continuation holds until a run names a session of its
+    // own, as a fork's does.
+    let rewound = crate::rewind::pending(&shared.db(), session)?;
     // A fork whose runs ended before the agent named a session of its own
     // forks the source again.
-    let fork = match live.provider_session {
-        Some(_) => None,
-        None => crate::fork::pending(&shared.db(), session)?,
+    let fork = match (&rewound, &live.provider_session) {
+        (None, None) => crate::fork::pending(&shared.db(), session)?,
+        _ => None,
     };
     // A run that ended before Claude named its session still continues
     // the one the session was started to resume.
-    let provider = match live.provider_session {
-        Some(sid) => Some(sid),
-        None => shared
+    let provider = match (&rewound, live.provider_session) {
+        (Some(Continue::Fork { provider, .. }), _) => Some(provider.clone()),
+        (Some(Continue::Afresh), _) => None,
+        (None, Some(sid)) => Some(sid),
+        (None, None) => shared
             .db()
             .query_row(
                 "SELECT resume_from FROM sessions WHERE session_id = ?1",
@@ -201,6 +207,21 @@ fn resume_from(
     };
 
     let (check, detail, live_len) = match &provider {
+        Some(sid) if let Some(Continue::Fork { at, .. }) = &rewound => {
+            match driver.fork_check(shared, session, sid, at) {
+                Ok(()) => (
+                    Check::Match,
+                    "the agent goes on from before the prompt rewound to".to_owned(),
+                    None,
+                ),
+                Err(reason) => (Check::Unavailable, reason, None),
+            }
+        }
+        None if rewound == Some(Continue::Afresh) => (
+            Check::Match,
+            "the session was rewound to its first prompt; the new run opens a session".to_owned(),
+            None,
+        ),
         Some(sid) if let Some(fork) = &fork => {
             match driver.fork_check(shared, &fork.source, sid, &fork.resume_at) {
                 Ok(()) => (
@@ -322,7 +343,10 @@ fn resume_from(
     let agent = launch::Agent {
         driver,
         resume: provider.as_deref(),
-        fork_at: fork.as_ref().map(|f| f.resume_at.as_str()),
+        fork_at: match &rewound {
+            Some(Continue::Fork { at, .. }) => Some(at.as_str()),
+            _ => fork.as_ref().map(|f| f.resume_at.as_str()),
+        },
         ask_approvals,
     };
     let state = match expected {

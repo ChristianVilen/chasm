@@ -18,8 +18,10 @@
 //!   content, which [`FetchReq::ItemContent`] reads in chunks, so a snapshot
 //!   stays far below the frame cap.
 //! - Timeline rows carry an [`ItemRev`] and a [`TimelinePos`]. The position
-//!   orders rows and never changes while the epoch holds; the revision grows
-//!   with every change. [`Op::Append`]'s `base_len` counts UTF-8 bytes.
+//!   orders rows and never changes while the epoch holds, except that a
+//!   rewind projects the session's timeline again and resets its
+//!   subscriptions ([`ResetReason::Rewound`]); the revision grows with every
+//!   change. [`Op::Append`]'s `base_len` counts UTF-8 bytes.
 //! - Commands are [`Action`]s under a client-chosen [`ActionId`]. Retrying an
 //!   ID returns the stored [`ActResult`]; the same ID with another payload is
 //!   rejected.
@@ -96,5 +98,6 @@ pub use topic::*;
 /// settling and fencing a worktree being removed, version 16 worktrees
 /// of pull requests, version 17 forking a session from a reply, version 18
 /// blocked terminal runs, version 19 a session's prompts on unloaded pages
-/// and a new worktree's harness, version 20 the configured text size.
-pub const PROTOCOL: u16 = 20;
+/// and a new worktree's harness, version 20 the configured text size,
+/// version 21 rewinding a session to before one of its prompts.
+pub const PROTOCOL: u16 = 21;

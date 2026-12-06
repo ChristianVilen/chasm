@@ -230,7 +230,9 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::SetApprovals { session, .. }
         | Action::SetModel { session, .. }
         | Action::SetMode { session, .. }
-        | Action::SetEffort { session, .. } => Some(*session),
+        | Action::SetEffort { session, .. }
+        | Action::Rewind { session, .. }
+        | Action::UndoRewind { session, .. } => Some(*session),
         Action::NewSession { .. }
         | Action::ForkSession { .. }
         | Action::CreateWorktree { .. }
@@ -281,6 +283,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::UndoSnooze { .. }
             | Action::UndoSettle { .. }
             | Action::Restore { .. }
+            | Action::UndoRewind { .. }
     )
 }
 
@@ -346,6 +349,10 @@ struct Effects {
     stop: Option<(String, String)>,
     /// A project's last harness changed.
     projects: bool,
+    /// A rewind recorded, with the files it restores.
+    rewound: Option<(ActionId, Option<crate::rewind::Files>)>,
+    /// A rewind undone.
+    undone: Option<crate::rewind::Undone>,
 }
 
 /// Decides and commits `action`.
@@ -416,6 +423,8 @@ struct Prepared {
     resuming: bool,
     /// What a `Send` gives the agent, its attachments read from the store.
     content: Option<Result<Vec<Content>, Rejection>>,
+    /// A `Rewind`'s prompt and files.
+    rewind: Option<Result<crate::rewind::Prepared, Rejection>>,
 }
 
 impl Prepared {
@@ -482,6 +491,9 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
         },
         Action::SetHarness { session, .. } => {
             prepared.owner = crate::layout::owner_of(shared, *session)?;
+        }
+        Action::Rewind { session, to, files } => {
+            prepared.rewind = Some(crate::rewind::prepare(shared, *session, to, *files));
         }
         // A session's first prompt makes its harness the project's last
         // used; git is asked only for that one.
@@ -601,7 +613,7 @@ fn execute_with(
     }
     let st = shared.state();
     let mut prepared = prepared;
-    if let Action::Settle { session } = action {
+    if let Action::Settle { session } | Action::Rewind { session, .. } = action {
         prepared.resuming = shared.resuming(&session.to_string());
     }
     let result = if !st.global_blockers().is_empty() {
@@ -874,6 +886,7 @@ fn decide(
         popup,
         resuming,
         content,
+        rewind: rewound,
     } = prepared;
     let target = target.as_ref();
     let default_live = LiveState::default();
@@ -1324,6 +1337,23 @@ fn decide(
             done()
         }
         Action::Settle { session } => settle(tx, st, action_id, *session, live, resuming, now, fx)?,
+        Action::Rewind { session, .. } => match rewound.expect("prepared before deciding") {
+            Ok(prepared) => rewind(
+                tx, st, action_id, *session, live, prepared, resuming, now, fx,
+            )?,
+            Err(reason) => rejected(reason),
+        },
+        Action::UndoRewind { session, rewind } => {
+            let id = session.to_string();
+            let current = session_row(tx, &id)?.and_then(|(_, run)| run);
+            match crate::rewind::undo(tx, &id, *rewind, current.as_deref())? {
+                Ok(undone) => {
+                    fx.undone = Some(undone);
+                    done()
+                }
+                Err(reason) => rejected(reason),
+            }
+        }
         Action::UndoSettle { session, settle } => {
             let session = session.to_string();
             if !has_receipt(tx, *settle)? {
@@ -1492,6 +1522,123 @@ fn decide(
     })
 }
 
+/// Whether nothing `session` does could race a stop of its run: no
+/// request is open, no turn runs and no prompt is queued or on its way,
+/// and its worktree's setup doesn't hold it. Returns its current run and
+/// whether that is running.
+fn quiet(
+    tx: &Connection,
+    st: &State,
+    session: &str,
+    live: &LiveState,
+    resuming: bool,
+) -> rusqlite::Result<Result<(Option<String>, bool), Rejection>> {
+    let busy = |reason| Ok(Err(Rejection::Busy { reason }));
+    let current = session_row(tx, session)?.and_then(|(_, run)| run);
+    let running = match &current {
+        Some(run) if seal::ended(tx, session, run)?.is_none() => Some(run.as_str()),
+        _ => None,
+    };
+    if let Some(run) = running {
+        let seq = crate::source::parse_run(run)
+            .ok_or_else(|| rusqlite::Error::InvalidColumnName(format!("current_run {run:?}")))?;
+        // A run shows in the evidence from its first line on.
+        let seen = match live.run {
+            RunState::Running { run } => run == seq,
+            RunState::NotStarted {} => true,
+            RunState::Ended { run, .. } => run < seq,
+        };
+        // Starting, unattached or blocked, its evidence may be behind. A
+        // run already being stopped takes no write, attached or not.
+        let attached = stop::is_stopped(tx, session, seq)?
+            || matches!(writable(tx, st, session, seq)?, Writable::Yes(_));
+        if !seen || !attached {
+            return Ok(Err(Rejection::RunUnavailable {}));
+        }
+        if !live.open_requests.is_empty() {
+            return busy(BusyReason::Request {});
+        }
+        if matches!(live.turn, TurnState::Running { .. }) {
+            return busy(BusyReason::Turn {});
+        }
+        let on_its_way: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
+             AND status = 'pending' AND kind IN ('user', 'raw'))",
+            [session, run],
+            |r| r.get(0),
+        )?;
+        if on_its_way || crate::scheduler::in_flight(tx, session, run, live)? {
+            return busy(BusyReason::Prompt {});
+        }
+    } else if resuming {
+        // Its next run is being started.
+        return Ok(Err(Rejection::RunUnavailable {}));
+    }
+    // Its worktree's setup holds it; the setup's checklist ends that.
+    if crate::worktree::holds(tx, session)? {
+        return Ok(Err(Rejection::WorktreeBusy {}));
+    }
+    let queued: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
+        [session],
+        |r| r.get(0),
+    )?;
+    if queued {
+        return busy(BusyReason::Prompt {});
+    }
+    let running = running.is_some();
+    Ok(Ok((current, running)))
+}
+
+/// Rewinds `id` as `prepared` says, if nothing it does could race the
+/// stop of its run, which the rewind ends.
+#[allow(clippy::too_many_arguments)]
+fn rewind(
+    tx: &Connection,
+    st: &State,
+    action_id: ActionId,
+    id: SessionId,
+    live: &LiveState,
+    prepared: crate::rewind::Prepared,
+    resuming: bool,
+    now: i64,
+    fx: &mut Effects,
+) -> rusqlite::Result<ActResult> {
+    let session = id.to_string();
+    if disposition::is_settled(tx, &session)? {
+        return Ok(rejected(Rejection::Settled {}));
+    }
+    if stop::pending(tx, &session)?.is_some() {
+        return Ok(rejected(Rejection::StopPending {}));
+    }
+    let (current, running) = match quiet(tx, st, &session, live, resuming)? {
+        Ok(found) => found,
+        Err(reason) => return Ok(rejected(reason)),
+    };
+    let Some(current) = current else {
+        return Ok(rejected(Rejection::NotFound {}));
+    };
+    let after_run = crate::source::parse_run(&current)
+        .ok_or_else(|| rusqlite::Error::InvalidColumnName(format!("current_run {current:?}")))?;
+    // The prompt was found before the transaction: a run since would hold
+    // a later prompt, which `quiet` refuses, or none, which is harmless.
+    if prepared.target.cut_run > after_run {
+        return Ok(rejected(Rejection::NotFound {}));
+    }
+    crate::rewind::record(tx, action_id, &session, &prepared, after_run, now)?;
+    if running {
+        match stop::request(tx, &session, &current, now) {
+            Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
+                fx.stop = Some((session.clone(), current.clone()));
+            }
+            Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {}
+            Err(e) => return Ok(internal(e)),
+        }
+    }
+    fx.rewound = Some((action_id, prepared.files));
+    Ok(done())
+}
+
 /// Settles `session`, if nothing it does could race its stop: see the
 /// module documentation.
 #[allow(clippy::too_many_arguments)]
@@ -1509,59 +1656,11 @@ fn settle(
     if disposition::is_settled(tx, &session)? {
         return Ok(rejected(Rejection::Settled {}));
     }
-    let busy = |reason| Ok(rejected(Rejection::Busy { reason }));
-    let current = session_row(tx, &session)?.and_then(|(_, run)| run);
-    let running = match &current {
-        Some(run) if seal::ended(tx, &session, run)?.is_none() => Some(run.as_str()),
-        _ => None,
+    let (current, running) = match quiet(tx, st, &session, live, resuming)? {
+        Ok(found) => found,
+        Err(reason) => return Ok(rejected(reason)),
     };
-    if let Some(run) = running {
-        let seq = crate::source::parse_run(run)
-            .ok_or_else(|| rusqlite::Error::InvalidColumnName(format!("current_run {run:?}")))?;
-        // A run shows in the evidence from its first line on.
-        let seen = match live.run {
-            RunState::Running { run } => run == seq,
-            RunState::NotStarted {} => true,
-            RunState::Ended { run, .. } => run < seq,
-        };
-        // Starting, unattached or blocked, its evidence may be behind. A
-        // run already being stopped takes no write, attached or not.
-        let attached = stop::is_stopped(tx, &session, seq)?
-            || matches!(writable(tx, st, &session, seq)?, Writable::Yes(_));
-        if !seen || !attached {
-            return Ok(rejected(Rejection::RunUnavailable {}));
-        }
-        if !live.open_requests.is_empty() {
-            return busy(BusyReason::Request {});
-        }
-        if matches!(live.turn, TurnState::Running { .. }) {
-            return busy(BusyReason::Turn {});
-        }
-        let on_its_way: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
-             AND status = 'pending' AND kind IN ('user', 'raw'))",
-            [&session, run],
-            |r| r.get(0),
-        )?;
-        if on_its_way || crate::scheduler::in_flight(tx, &session, run, live)? {
-            return busy(BusyReason::Prompt {});
-        }
-    } else if resuming {
-        // Its next run is being started.
-        return Ok(rejected(Rejection::RunUnavailable {}));
-    }
-    // Its worktree's setup holds it; the setup's checklist ends that.
-    if crate::worktree::holds(tx, &session)? {
-        return Ok(rejected(Rejection::WorktreeBusy {}));
-    }
-    let queued: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
-        [&session],
-        |r| r.get(0),
-    )?;
-    if queued {
-        return busy(BusyReason::Prompt {});
-    }
+    let running = running.then_some(current.as_deref()).flatten();
     disposition::settle(tx, &session, action_id, now)?;
     crate::layout::unbind_agent(tx, id)?;
     if let Some(run) = running {
@@ -1783,6 +1882,24 @@ fn set_draft(
     .map(drop)
 }
 
+/// Puts `text` and `attachments` into the session's draft, above what it
+/// holds, as a new revision.
+pub(crate) fn draft_prepend(
+    tx: &Connection,
+    session: &str,
+    text: &str,
+    attachments: &[Attachment],
+) -> rusqlite::Result<()> {
+    let current = draft(tx, session)?.unwrap_or(empty_draft());
+    let text = match current.text.trim() {
+        "" => text.to_owned(),
+        _ => format!("{text}\n\n{}", current.text),
+    };
+    let mut all = attachments.to_vec();
+    all.extend(current.attachments);
+    set_draft(tx, session, DraftRev(current.rev.0 + 1), &text, &all)
+}
+
 /// Queues a prompt. Sent while the session's current run has ended, it
 /// marks that run to be resumed from, durably with the prompt.
 /// Queues a prompt to `session`; `from` is the session whose agent sent
@@ -1889,6 +2006,12 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         shared.wake_stop(stop::Wake::Run((session, run)));
     }
     let session = target(action).map(|s| s.to_string());
+    if let (Some((rewind, files)), Some(session)) = (fx.rewound, &session) {
+        crate::rewind::applied(shared, session, rewind, files);
+    }
+    if let (Some(undone), Some(session)) = (fx.undone, &session) {
+        crate::rewind::undone(shared, session, action_id, undone);
+    }
     if fx.poke
         && let Some(session) = &session
     {

@@ -352,6 +352,32 @@ pub enum Action {
     /// `Send`, forking the agent's session at that point. Rejected as
     /// `Unsupported` where the harness can't fork there.
     ForkSession { session: SessionId, at: ItemId },
+    /// Takes the session back to just before `to`, a prompt it sent that
+    /// started a turn: that prompt and everything after it leave the
+    /// timeline and the agent's conversation, and the prompt's text and
+    /// attachments go into the draft. With `files`, the files of the
+    /// session's worktree go back to how they were before the prompt too,
+    /// the user's own edits included. The session's run is stopped; the
+    /// next prompt continues the agent from before `to`.
+    ///
+    /// Rejected as `Busy` while a turn runs, a request is open or a prompt
+    /// is queued or on its way; as `CannotRewind` where the agent can't
+    /// continue from there, or `files` can't be restored.
+    Rewind {
+        session: SessionId,
+        to: ItemId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        files: bool,
+    },
+    /// Takes back rewind `rewind`, the session's latest, while no prompt
+    /// was sent since: the timeline and the agent's conversation are as
+    /// they were, and files it restored go back to how it found them.
+    /// `AlreadyResolved` once a prompt was sent since, or a later rewind
+    /// was made.
+    UndoRewind {
+        session: SessionId,
+        rewind: ActionId,
+    },
 }
 
 /// When a snooze ends by itself.
@@ -476,6 +502,10 @@ pub enum Rejection {
     /// The session can't be forked at that reply, for `reason`: its agent
     /// can't continue from there, or what it needs to is gone.
     CannotFork {
+        reason: String,
+    },
+    /// The session can't be rewound to that prompt, for `reason`.
+    CannotRewind {
         reason: String,
     },
     /// chasmd can't run sessions of `harness`, for `reason`.

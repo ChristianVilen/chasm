@@ -364,6 +364,8 @@ fn fixtures_cover_every_variant() {
         ("TurnCause", variants::<model::TurnCause>()),
         ("Resolution", variants::<model::Resolution>()),
         ("RunOutcome", variants::<model::RunOutcome>()),
+        ("RewoundFiles", variants::<model::RewoundFiles>()),
+        ("RewindFiles", variants::<chasm_protocol::RewindFiles>()),
         ("TurnOutcome", variants::<model::TurnOutcome>()),
         ("Handshake", variants::<model::Handshake>()),
         ("TodoOp", variants::<model::TodoOp>()),

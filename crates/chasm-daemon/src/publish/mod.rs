@@ -287,7 +287,9 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             {
                 Some((AttentionReason::RunLost { interrupt: None }, "lost"))
             }
-            RunOutcome::Exited { .. } | RunOutcome::Restarted {} => None,
+            RunOutcome::Exited { .. } | RunOutcome::Restarted {} | RunOutcome::Rewound { .. } => {
+                None
+            }
         };
         if let Some((reason, what)) = failed {
             causes.push(cause(reason, format!("run:{session}:{run}:{what}"), *at_ms));
@@ -640,6 +642,23 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
+            what: FetchReq::RewindPreview { session, to },
+        } => {
+            // Reads git and the session's state: off the connection's thread.
+            let (shared, conn) = (shared.clone(), conn.clone());
+            let spawned = std::thread::Builder::new()
+                .name("chasmd-rewind-preview".into())
+                .spawn(move || {
+                    let body = crate::rewind::preview(&shared, session, &to)
+                        .map(|preview| FetchBody::RewindPreview { preview });
+                    conn.push_global(ServerMsg::FetchResult { req, body });
+                });
+            if let Err(e) = spawned {
+                eprintln!("chasmd: cannot answer a rewind preview: {e}");
+            }
+        }
+        ClientMsg::Fetch {
+            req,
             what: FetchReq::Repos {},
         } => {
             // Reads the disk and the history: off the connection's thread.
@@ -662,6 +681,7 @@ fn handle(
                 | FetchReq::InspectWorktree { .. }
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
+                | FetchReq::RewindPreview { .. }
                 | FetchReq::Repos {} => unreachable!("answered above"),
             };
             if !shared.engine().fetch(&session, conn.clone(), req, what) {

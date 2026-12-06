@@ -152,6 +152,8 @@ enum Msg {
         what: FetchReq,
     },
     ControlChanged,
+    /// The session's rewinds changed: project it again.
+    Rewound,
     /// An action changed the session: publish, then queue its `Ack`.
     Acked(Ack),
     Closed(ConnId),
@@ -358,6 +360,14 @@ impl Engine {
     pub fn control_changed(&self, session: &str) {
         if self.exists(session) {
             self.send(session, Msg::ControlChanged);
+        }
+    }
+
+    /// The session's rewinds changed. An actor not running projects it
+    /// again when it loads: its checkpoint names the rewinds it has.
+    pub fn rewound(&self, session: &str) {
+        if self.exists(session) {
+            self.send(session, Msg::Rewound);
         }
     }
 
@@ -646,6 +656,8 @@ struct Actor {
     observer: Option<Box<dyn Observer>>,
     /// Until when the agent's files are watched after its run ended.
     settle_until: Option<Instant>,
+    /// What the session's rewinds keep of its evidence, once loaded.
+    cuts: crate::rewind::Cuts,
 }
 
 impl Actor {
@@ -670,6 +682,7 @@ impl Actor {
             waiting: false,
             observer: None,
             settle_until: None,
+            cuts: Default::default(),
         }
     }
 
@@ -908,6 +921,11 @@ impl Actor {
                 let (publish, items) = self.split();
                 publish.fetch(&conn, req, what, &items, live.as_ref(), &*source);
             }
+            Msg::Rewound => {
+                if let Err(e) = self.reproject() {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                }
+            }
             Msg::ControlChanged => {
                 self.publish.control_changed();
                 // Loaded, so its facts are published.
@@ -975,12 +993,17 @@ impl Actor {
             return;
         }
         let session = self.session.clone();
+        let run = self.projector().cursor().run;
         let recorded = self.db().and_then(|db| {
             db.execute(
                 "INSERT OR REPLACE INTO provider_sessions (provider_session_id, session_id) \
                  VALUES (?1, ?2)",
                 [&sid, &session],
             )
+            .and_then(|_| match run {
+                Some(run) => crate::rewind::named(db, &session, run),
+                None => Ok(()),
+            })
             .map_err(|e| e.to_string())
         });
         match recorded {
@@ -1009,7 +1032,17 @@ impl Actor {
         self.cache = Some(cache);
         let session = self.session.clone();
         let driver = crate::harness::session_driver(self.db()?, &session)?;
-        let restored = checkpoint.map(|c| Projector::restore(driver, &c.state));
+        let cuts = crate::rewind::Cuts::load(self.db()?, &session)?;
+        let restored = checkpoint.map(|c| {
+            Projector::restore(driver, &c.state).and_then(|p| {
+                // Decoded before a rewind or its undo.
+                if p.rewinds() == cuts.ids {
+                    Ok(p)
+                } else {
+                    Err("its rewinds changed".to_owned())
+                }
+            })
+        });
         let fresh = !matches!(restored, Some(Ok(_)));
         let mut projector = match restored {
             Some(Ok(projector)) => projector,
@@ -1023,6 +1056,10 @@ impl Actor {
             }
             None => Projector::new(driver),
         };
+        if fresh {
+            projector.set_rewinds(cuts.ids.clone());
+        }
+        self.cuts = cuts;
         let cursor = projector.cursor();
         if let (true, Some(run)) = (projector.needs_warm(), cursor.run) {
             let mut io = RunIo::new(run);
@@ -1067,6 +1104,56 @@ impl Actor {
             self.collect(changes);
         }
         Ok(())
+    }
+
+    /// Projects the session again from its evidence, as its rewinds keep
+    /// it now, and gives its timeline subscriptions the new timeline.
+    fn reproject(&mut self) -> Result<(), String> {
+        if self.projector.is_none() {
+            return self.load();
+        }
+        // Its commits land before the cache is cleared.
+        self.engine.writer.flush();
+        self.settle();
+        self.in_flight.clear();
+        self.pending.clear();
+        self.projector = None;
+        self.io = None;
+        self.waiting = false;
+        self.uncommitted = 0;
+        self.dirty = false;
+        self.observer = None;
+        self.settle_until = None;
+        self.publish.pause();
+        let projected = self
+            .engine
+            .writer
+            .clear(&self.session)
+            .map_err(|e| format!("cannot clear its cache: {e}"))
+            .and_then(|()| self.catch_up())
+            .and_then(|()| {
+                // The run still going, if a rewind kept it.
+                let runs = self
+                    .engine
+                    .source
+                    .runs(&self.session)
+                    .map_err(|e| format!("cannot list runs: {e}"))?;
+                match runs.last() {
+                    Some(&run) if !self.cuts.skipped(run) && self.recorded_end(run)?.is_none() => {
+                        self.written(run)
+                    }
+                    _ => Ok(()),
+                }
+            });
+        self.commit();
+        match &self.projector {
+            Some(_) => {
+                let (publish, items) = self.split();
+                publish.reprojected(&items);
+            }
+            None => self.publish.close_timelines(),
+        }
+        projected
     }
 
     fn line(&mut self, run: RunSeq, offset: u64, bytes: &[u8]) -> Result<(), String> {
@@ -1125,9 +1212,13 @@ impl Actor {
                         .map_err(|e| format!("cannot list runs: {e}"))?;
                     let next = runs
                         .into_iter()
-                        .find(|r| Some(*r) > cursor.run && *r <= run)
-                        .unwrap_or(run);
-                    self.begin(next);
+                        .find(|r| Some(*r) > cursor.run && *r <= run && !self.cuts.skipped(*r));
+                    match next {
+                        Some(next) => self.begin(next),
+                        // A rewind dropped it.
+                        None if self.cuts.skipped(run) => return Ok(()),
+                        None => self.begin(run),
+                    }
                 }
             }
         }
@@ -1155,7 +1246,7 @@ impl Actor {
             .runs(&self.session)
             .map_err(|e| format!("cannot list runs: {e}"))?;
         for run in runs {
-            if self.projector().cursor().run > Some(run) {
+            if self.projector().cursor().run > Some(run) || self.cuts.skipped(run) {
                 continue;
             }
             if self.recorded_end(run)?.is_none() {
@@ -1200,9 +1291,10 @@ impl Actor {
             .ok_or_else(|| format!("run {run} has no recorded end"))?;
         let (offset, tail, _) = self.read(run, None, true)?;
         // A line without its `\n` has no number: it comes after every
-        // write.
+        // write. A rewind's cut comes before it.
         self.writes(Mode::Final)?;
-        if !tail.is_empty() {
+        let cut = self.cuts.cut(run).cloned();
+        if !tail.is_empty() && cut.is_none() {
             self.apply(offset, &tail, true)?;
         }
         // Recorded before the end is committed, so a run the cache has
@@ -1242,13 +1334,12 @@ impl Actor {
             .unwrap_or(0);
         let restarted =
             seal::restarted(self.db()?, &session, &run.to_string()).map_err(|e| e.to_string())?;
-        let at_ms = last_ms.max(ended_ms);
+        let (outcome, at_ms) = match cut {
+            Some(cut) => (cut.outcome, cut.at_ms.max(last_ms)),
+            None => (outcome(end, restarted), last_ms.max(ended_ms)),
+        };
         self.waiting = false;
-        let changes = self
-            .projector
-            .as_mut()
-            .expect("loaded")
-            .end(outcome(end, restarted), at_ms);
+        let changes = self.projector.as_mut().expect("loaded").end(outcome, at_ms);
         self.collect(changes);
         self.dirty = true;
         self.commit();
@@ -1335,6 +1426,25 @@ impl Actor {
             return Err(e);
         }
         let mode = if ended { Mode::Final } else { Mode::Live };
+        // A rewind keeps the run's evidence before its prompt's write: the
+        // writes before that, then nothing. A final line without a number
+        // is past the last one passed.
+        if let Some(cut) = self.cuts.cut(run).map(|c| c.seq)
+            && match obs_seq {
+                Some(n) => n >= cut,
+                None => ended,
+            }
+        {
+            let writes = io.merge.after(cut.saturating_sub(1), Mode::Final);
+            let db = self.db.as_ref().unwrap();
+            let projector = self.projector.as_mut().expect("loaded");
+            let changes = inputs(projector, &writes, &mut |event, via| {
+                attribute(event, &mut io, &*source, &session, db, via)
+            });
+            self.io = Some(io);
+            self.collect(changes);
+            return Ok(false);
+        }
         let Some(writes) = io.merge.before(obs_seq, mode) else {
             self.io = Some(io);
             self.waiting = true;
@@ -1382,7 +1492,11 @@ impl Actor {
             self.io = Some(io);
             return Err(e);
         }
-        let writes = io.merge.after(u64::MAX, mode);
+        let limit = self
+            .cuts
+            .cut(run)
+            .map_or(u64::MAX, |c| c.seq.saturating_sub(1));
+        let writes = io.merge.after(limit, mode);
         let db = self.db.as_ref().unwrap();
         let projector = self.projector.as_mut().expect("loaded");
         let changes = inputs(projector, &writes, &mut |event, via| {

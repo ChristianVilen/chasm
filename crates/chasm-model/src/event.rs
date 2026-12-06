@@ -383,6 +383,25 @@ pub enum RunOutcome {
     SpawnFailed {
         message: String,
     },
+    /// The session was rewound to before a prompt of this run: what came
+    /// after is no longer the conversation. Rewind `rewind` took it back
+    /// to before `prompt` (its text, cut short), with `files`.
+    Rewound {
+        rewind: crate::ActionId,
+        prompt: String,
+        files: RewoundFiles,
+    },
+}
+
+/// What a rewind did to the session's files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RewoundFiles {
+    /// They were left as they were.
+    Kept {},
+    /// They went back to how they were before the prompt: `paths` changed.
+    Restored { paths: u32 },
+    /// Putting them back failed; they are as they were.
+    Failed { message: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

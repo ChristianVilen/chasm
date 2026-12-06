@@ -184,6 +184,21 @@ pub(crate) trait HarnessDriver: Sync {
         Err("the agent can't continue from a reply".to_owned())
     }
 
+    /// Where a new run continues the agent's session `native` of chasm
+    /// session `session` to have the conversation before its prompt
+    /// `prompt` (the uuid chasm gave it) and nothing after: a position for
+    /// a fork as [`HarnessDriver::fork_check`] takes, or `None` to start
+    /// afresh where the prompt was the first. `Err` says why it can't.
+    fn rewind_point(
+        &self,
+        _shared: &Shared,
+        _session: &str,
+        _native: &str,
+        _prompt: &str,
+    ) -> Result<Option<String>, String> {
+        Err("the agent can't go back to an earlier prompt".to_owned())
+    }
+
     /// Keeps what a resume of the ended `run` needs, once; `provider` is
     /// the harness session it reported, if any.
     fn capture(

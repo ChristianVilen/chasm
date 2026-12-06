@@ -58,7 +58,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::{CanonicalEvent, Delta, Resolution, TurnOutcome};
+use crate::event::{CanonicalEvent, Delta, Resolution, RunOutcome, TurnOutcome};
 use crate::id::{AtKind, ItemId, RunSeq, ScopeId, TurnId};
 use crate::item::{Item, ItemBody, ItemKind, ItemStatus, Notice, ToolOutcome, ToolResult};
 use crate::live::{
@@ -438,8 +438,19 @@ impl State {
             CanonicalEvent::RunEnded { outcome } => {
                 let cut_turn = self.current_turn();
                 self.close_run(Some(ev.at_ms), &mut out);
-                let notice = Notice::RunEnded {
-                    outcome: outcome.clone(),
+                let notice = match &outcome {
+                    RunOutcome::Rewound {
+                        rewind,
+                        prompt,
+                        files,
+                    } => Notice::Rewound {
+                        rewind: *rewind,
+                        prompt: prompt.clone(),
+                        files: files.clone(),
+                    },
+                    _ => Notice::RunEnded {
+                        outcome: outcome.clone(),
+                    },
                 };
                 self.notice(ev, notice, None, &mut out);
                 self.live.run = RunState::Ended {

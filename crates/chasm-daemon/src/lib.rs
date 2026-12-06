@@ -48,6 +48,7 @@ pub mod recovery;
 mod removal;
 mod repos;
 pub mod resume;
+pub(crate) mod rewind;
 pub mod scheduler;
 pub mod seal;
 pub mod session;

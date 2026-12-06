@@ -258,4 +258,11 @@ pub enum Notice {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
+    /// The session was rewound to before `prompt` (its text, cut short)
+    /// by action `rewind`: the conversation above is what the agent has.
+    Rewound {
+        rewind: crate::ActionId,
+        prompt: String,
+        files: crate::event::RewoundFiles,
+    },
 }

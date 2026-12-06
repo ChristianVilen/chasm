@@ -6,7 +6,7 @@ mod support;
 use std::fs;
 use std::io::BufReader;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chasm_claude_rpc::scenario;
@@ -730,6 +730,279 @@ fn a_fork_continues_from_a_reply_and_leaves_the_source() {
         ),
         "{refused:?}"
     );
+}
+
+/// The script of a run playing turns `prompts`, numbered from `first`,
+/// each writing `file` and appending to the transcript as claude does.
+fn rewind_turns(sid: &str, prompts: &[&str], first: u32, file: &Path, parent: &str) -> String {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let transcript = format!("$FAKE_CLAUDE_DIR/projects/-p/{sid}.jsonl");
+    let mut s = String::new();
+    let mut parent = parent.to_owned();
+    for (i, prompt) in prompts.iter().enumerate() {
+        let n = first + i as u32;
+        let with = |line: String| line.replace(SID, sid);
+        s += &format!(">>> {}\n", user_line(&u(n), prompt));
+        if i == 0 {
+            s += &format!("{}\n", with(system_init()));
+        }
+        s += &format!("{}\n", with(replay(&u(n), prompt)));
+        let parent_json = match parent.as_str() {
+            "" => "null".to_owned(),
+            p => format!("\"{p}\""),
+        };
+        s += &format!(
+            "### append {transcript} {{\"type\":\"user\",\"sessionId\":\"{sid}\",\"uuid\":\"{}\",\"parentUuid\":{parent_json}}}\n",
+            u(n)
+        );
+        s += &format!(
+            "### append {transcript} {{\"type\":\"assistant\",\"sessionId\":\"{sid}\",\"uuid\":\"msg_{n}-u\",\"parentUuid\":\"{}\"}}\n",
+            u(n)
+        );
+        s += &format!("### write {} \"{prompt}\"\n", file.display());
+        s += &format!(
+            "{}\n{}\n",
+            with(assistant(&format!("msg_{n}"), &format!("did {prompt}"))),
+            with(result())
+        );
+        parent = format!("msg_{n}-u");
+    }
+    s + "### eof\n"
+}
+
+fn draft_text(live: &Live, session: &str) -> String {
+    live.env
+        .db()
+        .query_row(
+            "SELECT text FROM drafts WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .unwrap_or_default()
+}
+
+fn rewound(items: &[(u64, Item)]) -> Vec<(String, chasm_model::RewoundFiles)> {
+    items
+        .iter()
+        .filter_map(|(_, i)| match &i.body {
+            ItemBody::Notice {
+                notice: chasm_model::Notice::Rewound { prompt, files, .. },
+            } => Some((prompt.clone(), files.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// A session rewound to its second prompt shows the conversation before
+/// it, its files as they were then and the prompt in the draft; its next
+/// run forks Claude's session at the entry before the prompt. A rewind
+/// taken back before that shows everything again.
+#[test]
+fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
+    const FORKED: &str = "9b1e7c2d-0a4f-4c3e-8e21-5d7a3f6b0c18";
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    git(&cwd, &["init", "-q"]);
+    let file = cwd.join("notes.txt");
+    fs::write(&file, "before").unwrap();
+    let first = rewind_turns(SID, &["first", "second", "third"], 1, &file, "");
+    let undone = rewind_turns(SID, &["fourth"], 4, &file, "msg_3-u");
+    let fork = format!(
+        "### args --resume {SID} --fork-session --resume-session-at msg_1-u\n{}",
+        rewind_turns(FORKED, &["again"], 5, &file, "msg_1-u")
+    );
+    let mut live = Live::new(&[&first, &undone, &fork]);
+    let mut app = App::new(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let id = session.to_string();
+    let turns = |live: &Live, n: u32| {
+        let state = live.live_state(&id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+    };
+    for (n, text) in [(1, "first"), (2, "second"), (3, "third")] {
+        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+        wait_until("the turn to end", || turns(&live, n));
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "third");
+    let tail = app.subscribe(Topic::Timeline {
+        session,
+        scope: chasm_model::ScopeId::Main {},
+        tail: 100,
+    });
+    let prompts = |app: &App| {
+        app.rows(tail).map_or(0, |rows| {
+            rows.iter()
+                .filter(|i| matches!(i.body, ItemBody::UserMessage { .. }))
+                .count()
+        })
+    };
+    app.wait("the timeline", |app| prompts(app) == 3);
+    let second = live
+        .timeline(&id)
+        .into_iter()
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "second"))
+        .map(|(_, i)| i.id)
+        .unwrap();
+
+    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
+        session,
+        to: second.clone(),
+    }) else {
+        panic!("no preview");
+    };
+    assert_eq!(preview.prompts, 2, "{preview:?}");
+    assert_eq!(preview.refused, None);
+    assert!(
+        matches!(
+            &preview.files,
+            chasm_protocol::RewindFiles::Available { paths, .. }
+                if paths == &[('M', "notes.txt".to_owned())]
+        ),
+        "{preview:?}"
+    );
+
+    let rewind = chasm_client::new_action_id();
+    assert_eq!(
+        app.act_as(
+            rewind,
+            Action::Rewind {
+                session,
+                to: second.clone(),
+                files: true,
+            }
+        ),
+        done(None)
+    );
+    // Files back as they were before the second prompt, the prompt in the
+    // draft, and the timeline cut there once the run's stop lands.
+    assert_eq!(fs::read_to_string(&file).unwrap(), "first");
+    assert_eq!(draft_text(&live, &id), "second");
+    wait_until("the rewind to show", || {
+        !rewound(&live.timeline(&id)).is_empty()
+    });
+    let shown = live.timeline(&id);
+    assert_eq!(user_texts(&shown), ["first"]);
+    assert_eq!(
+        rewound(&shown),
+        [(
+            "second".to_owned(),
+            chasm_model::RewoundFiles::Restored { paths: 1 }
+        )]
+    );
+    // A subscriber is reset to it.
+    app.wait("the reset timeline", |app| prompts(app) == 1);
+
+    // Undone: the files and the whole conversation are back.
+    assert_eq!(app.act(Action::UndoRewind { session, rewind }), done(None));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "third");
+    wait_until("the undo to show", || {
+        user_texts(&live.timeline(&id)).len() == 3
+    });
+    assert!(rewound(&live.timeline(&id)).is_empty());
+    // A resumed run continues Claude's session where it was.
+    let mut sent = app.act(send(session, "fourth", SendMode::Queue));
+    while sent == rejected(Rejection::StopPending {}) {
+        std::thread::sleep(Duration::from_millis(50));
+        sent = app.act(send(session, "fourth", SendMode::Queue));
+    }
+    assert_eq!(sent, done(None));
+    wait_until("the fourth turn to end", || turns(&live, 1));
+    assert_eq!(
+        user_texts(&live.timeline(&id)),
+        ["first", "second", "third", "fourth"]
+    );
+    // An undo once a prompt was sent since is too late.
+    assert_eq!(
+        app.act(Action::UndoRewind { session, rewind }),
+        rejected(Rejection::NotFound {})
+    );
+
+    // Rewound again, without the files: the next run forks Claude's
+    // session at the entry before the prompt; the script checks it.
+    let second = live
+        .timeline(&id)
+        .into_iter()
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "second"))
+        .map(|(_, i)| i.id)
+        .unwrap();
+    let rewind = chasm_client::new_action_id();
+    assert_eq!(
+        app.act_as(
+            rewind,
+            Action::Rewind {
+                session,
+                to: second,
+                files: false,
+            }
+        ),
+        done(None)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "fourth");
+    wait_until("the rewind to show", || {
+        user_texts(&live.timeline(&id)) == ["first"]
+    });
+    // Sent once the rewind's stop of the run lands, as the app retries.
+    let mut sent = app.act(send(session, "again", SendMode::Queue));
+    while sent == rejected(Rejection::StopPending {}) {
+        std::thread::sleep(Duration::from_millis(50));
+        sent = app.act(send(session, "again", SendMode::Queue));
+    }
+    assert_eq!(sent, done(None));
+    wait_until("the forked turn to end", || {
+        user_texts(&live.timeline(&id)) == ["first", "again"]
+            && live.live_state(&id).turn == TurnState::Idle {}
+    });
+    assert_eq!(
+        live.live_state(&id).provider_session.as_deref(),
+        Some(FORKED)
+    );
+    assert_eq!(
+        rewound(&live.timeline(&id)),
+        [("second".to_owned(), chasm_model::RewoundFiles::Kept {})]
+    );
+    // Too late to undo now.
+    assert_eq!(
+        app.act(Action::UndoRewind { session, rewind }),
+        rejected(Rejection::AlreadyResolved {})
+    );
+
+    // The timeline is a function of the runs and the rewinds: a lost cache
+    // gives it back the same.
+    let shown = live.timeline(&id);
+    drop(app);
+    live.kill9();
+    let dir = &live.env.paths.data_dir;
+    fs::remove_file(dir.join("cache.sqlite")).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(dir.join(format!("cache.sqlite{suffix}")));
+    }
+    live.start();
+    assert_eq!(live.timeline(&id), shown);
 }
 
 /// `NewSession` allocates a session with no run; its first `Send` starts

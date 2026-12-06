@@ -200,6 +200,9 @@ pub enum ResetReason {
     EpochChanged {},
     /// A `LoadOlder` cursor is from another epoch.
     StaleCursor {},
+    /// The session was rewound or a rewind undone: its timeline was
+    /// projected again.
+    Rewound {},
     Bug {
         detail: String,
     },

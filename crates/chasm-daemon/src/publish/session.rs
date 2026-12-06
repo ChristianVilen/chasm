@@ -168,6 +168,9 @@ pub struct SessionPub {
     revs: HashMap<ItemId, u64>,
     /// Kept up to date from the first subscription on.
     counts: Option<Counts>,
+    /// The session is being projected again: no change is published, and
+    /// each timeline subscription is reset after, showing this many rows.
+    paused: Option<Vec<u32>>,
     /// The live snapshot last published, and the outbox rows and durable
     /// state it carries.
     live: Option<LiveSnapshot>,
@@ -189,6 +192,7 @@ impl SessionPub {
             rev: base,
             revs: HashMap::new(),
             counts: None,
+            paused: None,
             live: None,
             outbox: None,
             control: None,
@@ -434,11 +438,17 @@ impl SessionPub {
     }
 
     fn reset(&mut self, ix: usize, reason: ResetReason, items: &Items) {
+        let tail = self.tail_of(ix);
+        self.reset_to(ix, reason, items, tail);
+    }
+
+    /// Resets subscription `ix` to a snapshot of its scope's last `tail`
+    /// rows.
+    fn reset_to(&mut self, ix: usize, reason: ResetReason, items: &Items, tail: u32) {
         let SubKind::Timeline { scope, .. } = &self.subs[ix].kind else {
             return;
         };
         let scope = scope.clone();
-        let tail = self.tail_of(ix);
         match self.timeline_snapshot(items, &scope, tail) {
             Ok(snapshot) => {
                 let TopicSnapshot::Timeline { older, .. } = &snapshot else {
@@ -465,9 +475,55 @@ impl SessionPub {
         (next.0.saturating_sub(low.0)).clamp(1, u64::from(MAX_TAIL)) as u32
     }
 
+    /// Publishes no item change until [`SessionPub::reprojected`]: the
+    /// session's timeline is being projected again from nothing.
+    pub fn pause(&mut self) {
+        self.subs.retain(|s| !s.conn.is_closed());
+        self.paused = Some((0..self.subs.len()).map(|ix| self.tail_of(ix)).collect());
+        self.counts = None;
+        self.revs.clear();
+    }
+
+    /// Resets each timeline subscription to the timeline projected again.
+    /// Its items take revisions above any given before.
+    pub fn reprojected(&mut self, items: &Items) {
+        let Some(tails) = self.paused.take() else {
+            return;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as u64);
+        self.base = now.max(self.rev + 1);
+        self.rev = self.base;
+        if let Err(e) = self.counts(items) {
+            eprintln!("chasmd: session {}: {e}", self.session);
+            self.close_timelines();
+            return;
+        }
+        for (ix, tail) in tails.into_iter().enumerate() {
+            self.reset_to(ix, ResetReason::Rewound {}, items, tail);
+        }
+        self.subs.retain(|s| !s.conn.is_closed());
+    }
+
+    /// Closes the connections of timeline subscriptions, which can't be
+    /// brought up to date: they connect again.
+    pub fn close_timelines(&mut self) {
+        self.paused = None;
+        for s in &self.subs {
+            if matches!(s.kind, SubKind::Timeline { .. }) {
+                s.conn.close();
+            }
+        }
+        self.subs.retain(|s| !s.conn.is_closed());
+    }
+
     /// Whether a subscription follows a timeline: only then does
     /// [`SessionPub::changes`] need the items.
     pub fn follows_timeline(&mut self) -> bool {
+        if self.paused.is_some() {
+            return false;
+        }
         self.subs.retain(|s| !s.conn.is_closed());
         self.subs
             .iter()
@@ -477,6 +533,9 @@ impl SessionPub {
     /// Takes a batch of item changes no subscription follows: their
     /// revisions and the counts, for a later subscription.
     pub fn unfollowed(&mut self, changes: &[ItemChange]) {
+        if self.paused.is_some() {
+            return;
+        }
         self.note(changes);
     }
 
@@ -698,6 +757,7 @@ impl SessionPub {
             | FetchReq::InspectWorktree { .. }
             | FetchReq::RemovedWorktrees { .. }
             | FetchReq::PullRequests { .. }
+            | FetchReq::RewindPreview { .. }
             | FetchReq::Repos {} => Err(FetchError::NotFound {}),
         };
         conn.push_global(ServerMsg::FetchResult { req, body });

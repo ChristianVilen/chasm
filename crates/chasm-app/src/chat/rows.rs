@@ -1784,6 +1784,7 @@ fn notice_row(notice: &Notice) -> AnyElement {
             },
             style::faint(),
         ),
+        Notice::Rewound { prompt, files, .. } => (rewound(prompt, files), style::faint()),
     };
     div()
         .flex()
@@ -1838,7 +1839,21 @@ fn run_ended(outcome: &RunOutcome) -> String {
             reason: InterruptReason::ShimCrash,
         } => "Run lost: its chasm-shim crashed".to_owned(),
         RunOutcome::SpawnFailed { message } => format!("The agent didn't start: {message}"),
+        RunOutcome::Rewound { prompt, files, .. } => rewound(prompt, files),
     }
+}
+
+/// A rewind's notice: where it went back to and what became of the files.
+fn rewound(prompt: &str, files: &chasm_model::RewoundFiles) -> String {
+    let files = match files {
+        chasm_model::RewoundFiles::Kept {} => String::new(),
+        chasm_model::RewoundFiles::Restored { paths: 1 } => " · 1 file restored".to_owned(),
+        chasm_model::RewoundFiles::Restored { paths } => format!(" · {paths} files restored"),
+        chasm_model::RewoundFiles::Failed { message } => {
+            format!(" · files not restored: {message}")
+        }
+    };
+    format!("Rewound to before “{prompt}”{files}")
 }
 
 #[cfg(test)]

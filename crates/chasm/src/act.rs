@@ -61,6 +61,22 @@ enum Command {
     /// Start a session in the same directory that continues SESSION's
     /// conversation from its reply AT, an item ID
     ForkSession { session: SessionId, at: String },
+    /// Take SESSION back to before its prompt TO, an item ID: the prompt
+    /// and what followed leave the conversation, and the prompt goes into
+    /// the draft
+    Rewind {
+        session: SessionId,
+        to: String,
+        /// Put the worktree's files back to how they were before the
+        /// prompt too
+        #[arg(long)]
+        files: bool,
+    },
+    /// Take back SESSION's rewind REWIND while no prompt was sent since
+    UndoRewind {
+        session: SessionId,
+        rewind: ActionId,
+    },
     /// Queue a prompt to run after the current turn, or steer the turn
     Send {
         session: SessionId,
@@ -352,6 +368,12 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             // Item IDs are opaque; this is the one form they take on the wire.
             at: serde_json::from_value(serde_json::Value::String(at))?,
         },
+        Command::Rewind { session, to, files } => Action::Rewind {
+            session,
+            to: serde_json::from_value(serde_json::Value::String(to))?,
+            files,
+        },
+        Command::UndoRewind { session, rewind } => Action::UndoRewind { session, rewind },
         Command::Send {
             session,
             text,
