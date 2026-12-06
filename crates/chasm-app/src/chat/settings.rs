@@ -64,6 +64,48 @@ fn mode_subtitle(mode: AgentMode) -> &'static str {
     }
 }
 
+/// What an effort does, in a line beside its name.
+fn effort_subtitle(effort: &str) -> Option<&'static str> {
+    Some(match effort {
+        "low" => "Quickest, for simple tasks",
+        "medium" => "Balances speed and depth",
+        "high" => "Thinks hard about complex tasks",
+        "xhigh" => "Thinks longer still",
+        "max" => "Thinks as long as it needs",
+        _ => return None,
+    })
+}
+
+/// The width of [`effort_bars`] for `count` levels and the gap after it
+/// in the pill, in design px.
+pub(super) fn effort_bars_width(count: usize) -> f32 {
+    (4 * count).saturating_sub(2) as f32 + 5.
+}
+
+/// Rising bars, one per effort `count` levels, the first `filled` lit
+/// (t3code's effort glyph). Its bars sit on the text's baseline.
+fn effort_bars(count: usize, filled: usize) -> gpui::Div {
+    let max = 10.;
+    let step = (max / 2. / count.saturating_sub(1).max(1) as f32)
+        .round()
+        .max(1.);
+    div()
+        .flex_none()
+        .flex()
+        .items_end()
+        .gap(style::r(2.))
+        .h(style::r(12.))
+        .pb(style::r(2.))
+        .children((0..count).map(|i| {
+            let height = max - (count - 1 - i) as f32 * step;
+            div().w(style::r(2.)).h(style::r(height)).bg(if i < filled {
+                style::muted()
+            } else {
+                style::alpha(style::muted(), 0.4)
+            })
+        }))
+}
+
 fn effort_label(effort: &str) -> String {
     if effort == "xhigh" {
         return "Extra-high".to_owned();
@@ -158,6 +200,8 @@ impl ChatView {
             .collect();
         let pill = Pill {
             setting: Setting::Mode,
+            glyph: None,
+            described: None,
             label: text.shown(squeeze, Squeeze::Mode).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
             choices: items,
@@ -167,7 +211,7 @@ impl ChatView {
     }
 
     /// The efforts the next turn can take, if any.
-    fn efforts(&self, cx: &gpui::App) -> Option<Vec<String>> {
+    pub(super) fn efforts(&self, cx: &gpui::App) -> Option<Vec<String>> {
         let facts = self.facts.as_ref()?;
         let efforts: Vec<String> = if facts.harness.caps().reported_models {
             // The efforts of the model the next turn takes.
@@ -214,17 +258,24 @@ impl ChatView {
         let efforts = self.efforts(cx)?;
         let text = self.effort_text(cx)?;
         let view = self.effort_view(cx);
+        // Unlit while the agent's default stands.
+        let level = (view.now.as_ref())
+            .and_then(|now| efforts.iter().position(|e| e == now))
+            .map_or(0, |i| i + 1);
+        let count = efforts.len();
         let checked = view.next.as_ref().or(view.now.as_ref());
         let items = efforts
             .into_iter()
             .map(|e| {
                 let label = effort_label(&e);
                 let checked = checked.is_some_and(|c| *c == e);
-                item(label, None, checked, e)
+                item(label, effort_subtitle(&e), checked, e)
             })
             .collect();
         let pill = Pill {
             setting: Setting::Effort,
+            glyph: Some(effort_bars(count, level)),
+            described: Some(76.),
             label: text.shown(squeeze, Squeeze::Effort).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
             choices: items,
@@ -241,6 +292,8 @@ impl ChatView {
     ) -> AnyElement {
         let Pill {
             setting,
+            glyph,
+            described,
             label,
             note,
             choices,
@@ -271,6 +324,7 @@ impl ChatView {
             .rounded(style::radius::R5)
             .ty(style::ty::LABEL)
             .text_color(style::muted())
+            .children(glyph)
             .child(label)
             .child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
             .when(enabled, |p| {
@@ -305,21 +359,27 @@ impl ChatView {
                 anchored()
                     .anchor(gpui::Anchor::BottomLeft)
                     .snap_to_window_with_margin(px(8.))
-                    .child(div().id(menu_id).mb(style::r(4.)).child(menu_panel(
-                        &chasm_ui::theme::Palette::dark(),
-                        &items,
-                        move |value: A, _, cx| {
-                            this.update(cx, |this, cx| choose(this, value, cx)).ok();
-                        },
-                        move |_, cx| {
-                            dismiss
-                                .update(cx, |this, cx| {
-                                    this.setting_menu = None;
-                                    cx.notify();
-                                })
-                                .ok();
-                        },
-                    ))),
+                    .child(div().id(menu_id).mb(style::r(4.)).child({
+                        let panel = menu_panel(
+                            &chasm_ui::theme::Palette::dark(),
+                            &items,
+                            move |value: A, _, cx| {
+                                this.update(cx, |this, cx| choose(this, value, cx)).ok();
+                            },
+                            move |_, cx| {
+                                dismiss
+                                    .update(cx, |this, cx| {
+                                        this.setting_menu = None;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            },
+                        );
+                        match described {
+                            Some(width) => panel.described(width),
+                            None => panel,
+                        }
+                    })),
             )
             .with_priority(1)
         });
@@ -403,6 +463,10 @@ impl ChatView {
 /// A setting's pill: its value, the one to come, and the choices.
 struct Pill<A> {
     setting: Setting,
+    /// Drawn before the label.
+    glyph: Option<gpui::Div>,
+    /// Draws the menu's items on one line each, their names this wide.
+    described: Option<f32>,
     label: String,
     /// What the next turn takes, as the note after the pill says it.
     note: Option<String>,

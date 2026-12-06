@@ -160,9 +160,10 @@ impl ChatView {
             }
             note(view.next.as_deref().map(next_note).as_deref(), &mut need);
         }
+        let bars = (self.efforts(cx)).map_or(0., |e| super::settings::effort_bars_width(e.len()));
         // Each with the step that shortens it and the one that hides it.
         let settings = [
-            (1, Some(4), self.effort_text(cx), SETTING_CHROME),
+            (1, Some(4), self.effort_text(cx), SETTING_CHROME + bars),
             (2, Some(5), self.mode_text(cx), SETTING_CHROME),
             (3, None, self.approvals_text(running, cx), APPROVALS_CHROME),
         ];
