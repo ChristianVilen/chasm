@@ -54,7 +54,10 @@ pub fn spawn(
 fn answer(shared: &Arc<Shared>, request: Request) -> Response {
     match request {
         Request::Status => Response::Status(shared.status()),
-        Request::Shutdown => {
+        Request::ShutdownEpoch { epoch } if epoch != shared.epoch => {
+            Response::Error(format!("chasmd runs epoch {}, not {epoch}", shared.epoch))
+        }
+        Request::Shutdown | Request::ShutdownEpoch { .. } => {
             shared.stop();
             Response::ShuttingDown
         }

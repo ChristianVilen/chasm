@@ -281,3 +281,93 @@ fn stop_replaces_a_chasmd_of_an_older_protocol() {
     assert!(ok && stdout == "stopped\n", "{stdout}{stderr}");
     let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
 }
+
+/// Kills the recorded agent and stops the channel's chasmd when dropped,
+/// however the test ends.
+struct Stopped<'a> {
+    stop: &'a dyn Fn(),
+    child: Option<String>,
+}
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        // The run's agent first: its shim exits once a chasmd has its end.
+        if let Some(child) = &self.child {
+            let _ = Command::new("kill").arg(child).status();
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        (self.stop)();
+    }
+}
+
+#[test]
+fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let shim = chasm_claude_rpc::scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN");
+    let channel = format!("test-ctl-restart-{}", std::process::id());
+    let home = tempfile::tempdir().unwrap();
+    // An agent that never answers, so its run stays as it started.
+    let claude = home.path().join("claude");
+    std::fs::write(&claude, "#!/bin/sh\nexec sleep 600\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ctl = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_chasm"))
+            .arg("ctl")
+            .args(args)
+            .env("CHASM_CHANNEL", &channel)
+            .env("CHASMD_BIN", &chasmd)
+            .env("CHASM_SHIM_BIN", &shim)
+            .env("CHASM_CLAUDE_BIN", &claude)
+            .env("HOME", home.path())
+            .output()
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        let out = ctl(args);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            out.status.success(),
+            "ctl {args:?}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout
+    };
+    let stop = || drop(ctl(&["stop"]));
+    let mut guard = Stopped {
+        stop: &stop,
+        child: None,
+    };
+    let attached = || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let status = run(&["status"]);
+            let child = status.lines().find_map(|l| {
+                let (_, rest) = l.split_once("attached child_pid=")?;
+                rest.split_whitespace().next().map(str::to_owned)
+            });
+            if let Some(child) = child {
+                return child;
+            }
+            assert!(Instant::now() < deadline, "no run attached:\n{status}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert!(run(&["start"]).contains("epoch=1\n"));
+    run(&["session", "new", "--cwd", home.path().to_str().unwrap()]);
+    let child = attached();
+    guard.child = Some(child.clone());
+
+    let restarted = run(&["restart"]);
+    assert!(restarted.contains("epoch=2\nphase=ready\n"), "{restarted}");
+    // The new chasmd took over the run its predecessor left running.
+    assert_eq!(attached(), child);
+
+    assert_eq!(run(&["stop"]), "stopped\n");
+    // With nothing running, restart starts one.
+    assert!(run(&["restart"]).contains("epoch=3\n"));
+    drop(guard);
+    let uid = current_uid();
+    let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
+}

@@ -32,6 +32,11 @@ pub enum Request {
     Status,
     /// Exit cleanly, leaving every shim running.
     Shutdown,
+    /// [`Self::Shutdown`] for the chasmd of `epoch` only; another answers
+    /// with an error.
+    ShutdownEpoch {
+        epoch: u64,
+    },
     /// Run a retention pass now ([`crate::prune`]).
     Prune,
     /// Start a session of `harness` with one agent run in `cwd`, an

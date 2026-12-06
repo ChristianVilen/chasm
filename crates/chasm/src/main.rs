@@ -49,6 +49,9 @@ enum Ctl {
     Status,
     /// Stop the channel's chasmd, leaving its shims running
     Stop,
+    /// Stop the channel's chasmd and start it again, leaving its shims
+    /// running; waits until the new one has recovered
+    Restart,
     /// Run chasmd's retention pass now and print what it deleted
     Prune,
     /// Manage the LaunchAgent that starts the channel's chasmd at login
@@ -176,6 +179,7 @@ fn main() -> Result<ExitCode> {
             }
         },
         Ctl::Stop => stop(&paths)?,
+        Ctl::Restart => restart(&paths)?,
         Ctl::Prune => match request(&paths, ctl::Request::Prune)? {
             Response::Pruned(pruned) => println!("{pruned}"),
             other => bail!("unexpected response {other:?}"),
@@ -566,6 +570,57 @@ fn stop_with(paths: &ChannelPaths, mut between_polls: impl FnMut()) -> Result<bo
     }
 }
 
+/// Stops the chasmd that answers now, waits until it has let go of the
+/// channel, and starts one as [`start`] does: under the LaunchAgent if one
+/// is loaded. Only the chasmd first asked is stopped; one that took its
+/// place meanwhile is the restart.
+fn restart(paths: &ChannelPaths) -> Result<()> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    let epoch = match probe(paths)? {
+        Probe::Running(status) => Some(status.epoch),
+        // `start` replaces one of another protocol.
+        Probe::NotRunning | Probe::OtherProtocol(_) => None,
+    };
+    if let Some(epoch) = epoch {
+        loop {
+            // The old one is gone once the lock is free, or another
+            // answers; it is asked until it says it is stopping.
+            let asking = match probe(paths)? {
+                Probe::Running(status) if status.epoch == epoch => !status.stopping,
+                Probe::Running(_) | Probe::OtherProtocol(_) => break,
+                Probe::NotRunning if lock_free(paths)? => break,
+                Probe::NotRunning => false,
+            };
+            if asking {
+                shutdown_epoch(paths, epoch)?;
+            }
+            if Instant::now() >= deadline {
+                bail!("chasmd did not exit");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    start(paths)
+}
+
+/// Asks the chasmd of `epoch` to stop; one that answers for another epoch
+/// stays. A chasmd that doesn't know the request, from before it, is asked
+/// to stop as `stop` asks.
+fn shutdown_epoch(paths: &ChannelPaths, epoch: u64) -> Result<()> {
+    match ctl::request(paths, &ctl::Request::ShutdownEpoch { epoch }) {
+        Ok(Response::Error(e)) if e.starts_with("not a request this chasmd knows") => {
+            match ctl::request(paths, &ctl::Request::Shutdown) {
+                Ok(_) => Ok(()),
+                Err(e) if gone(&e) => Ok(()),
+                Err(e) => Err(e).context("cannot reach chasmd"),
+            }
+        }
+        Ok(_) => Ok(()),
+        Err(e) if gone(&e) => Ok(()),
+        Err(e) => Err(e).context("cannot reach chasmd"),
+    }
+}
+
 fn lock_free(paths: &ChannelPaths) -> Result<bool> {
     daemon::lock_free(paths).context("cannot check chasmd.lock")
 }
@@ -573,15 +628,17 @@ fn lock_free(paths: &ChannelPaths) -> Result<bool> {
 /// Waits until a chasmd serving the channel has finished recovery, starting
 /// one whenever nobody answers and the channel's lock is free: at first,
 /// and again if the chasmd it was waiting for exits. A loaded LaunchAgent
-/// starts it instead, once. A chasmd that refuses this build's protocol is
-/// asked once to exit for it, and replaced.
+/// starts it instead, asked again each [`KICK_AGAIN`] while nobody answers,
+/// as launchd may not have seen a chasmd that just exited end. A chasmd that
+/// refuses this build's protocol is asked once to exit for it, and
+/// replaced.
 fn start(paths: &ChannelPaths) -> Result<()> {
     let deadline = Instant::now() + START_TIMEOUT;
     let log_path = paths.data_dir.join(daemon::LOG_FILE);
     let mut child: Option<Child> = None;
     let mut asked = false;
-    // The LaunchAgent was asked to start chasmd; launchd retries it.
-    let mut kicked = false;
+    // When the LaunchAgent was last asked to start chasmd.
+    let mut kicked: Option<Instant> = None;
     loop {
         if let Some(chasmd) = &mut child
             && let Some(exit) = chasmd.try_wait()?
@@ -614,17 +671,22 @@ fn start(paths: &ChannelPaths) -> Result<()> {
         };
         match &current {
             Some(status) if recovered(status) => {
-                if child.as_ref().is_none_or(|c| c.id() != status.pid) {
+                // One the LaunchAgent started was asked for.
+                if kicked.is_none() && child.as_ref().is_none_or(|c| c.id() != status.pid) {
                     println!("already running");
                 }
                 print!("{}", status.to_lines());
                 return Ok(());
             }
             Some(_) => {}
-            None if child.is_none() && !kicked && lock_free(paths)? => {
+            None if child.is_none()
+                && kicked.is_none_or(|at| at.elapsed() >= KICK_AGAIN)
+                && lock_free(paths)? =>
+            {
                 // A loaded LaunchAgent starts chasmd under launchd.
-                kicked = daemon::kickstart_launch_agent(paths)?;
-                if !kicked {
+                if daemon::kickstart_launch_agent(paths)? {
+                    kicked = Some(Instant::now());
+                } else {
                     child = Some(daemon::spawn_chasmd(paths)?);
                 }
             }
@@ -641,6 +703,10 @@ fn start(paths: &ChannelPaths) -> Result<()> {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// How long [`start`] waits on a LaunchAgent it asked to start chasmd
+/// before asking again.
+const KICK_AGAIN: Duration = Duration::from_secs(1);
 
 /// chasmd has finished recovery. A blocked run holds up only its own session
 /// and may stay blocked for good, so it doesn't keep `start` waiting; the
