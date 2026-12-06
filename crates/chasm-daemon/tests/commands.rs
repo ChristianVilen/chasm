@@ -993,6 +993,48 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         rejected(Rejection::AlreadyResolved {})
     );
 
+    // Once it can't be undone, retention deletes the checkpoints of the
+    // prompts it discarded; those of the prompts kept stay. The undone
+    // rewind's undo ref went with its undo.
+    let refs = || {
+        let out = std::process::Command::new("git")
+            .current_dir(&cwd)
+            .args([
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/chasm/checkpoints/",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let prompt_actions = |texts: &[&str]| -> Vec<String> {
+        let db = live.env.db();
+        texts
+            .iter()
+            .map(|t| {
+                db.query_row(
+                    "SELECT action_id FROM prompts WHERE session_id = ?1 AND text = ?2",
+                    [&id, *t],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            })
+            .collect()
+    };
+    let before = refs();
+    assert!(!before.contains("/undo-"), "{before}");
+    assert_eq!(before.lines().count(), 5, "{before}");
+    match live.ctl(chasm_daemon::ctl::Request::Prune) {
+        chasm_daemon::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 3, "{p:?}"),
+        other => panic!("{other:?}"),
+    }
+    let after = refs();
+    for kept in prompt_actions(&["first", "again"]) {
+        assert!(after.contains(&kept), "{after}");
+    }
+    assert_eq!(after.lines().count(), 2, "{after}");
+
     // The timeline is a function of the runs and the rewinds: a lost cache
     // gives it back the same.
     let shown = live.timeline(&id);

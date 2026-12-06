@@ -11,7 +11,10 @@
 //! agent works wouldn't be one.
 //!
 //! A session keeps its latest [`KEEP`] checkpoints; older refs are deleted
-//! as new ones are taken.
+//! as new ones are taken. Once a rewind can't be undone, the checkpoints of
+//! the prompts it discarded and its undo ref are deleted by retention
+//! ([`stale`]), and a worktree's are deleted when it is removed
+//! ([`forget_worktree`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -188,6 +191,162 @@ fn keep_latest(tools: &Tools, top: &Path, prefix: &str) {
         .collect();
     if let Err(e) = checkpoint::delete(tools, top, &old) {
         eprintln!("chasmd: cannot delete old checkpoints: {e}");
+    }
+}
+
+/// A rewind that can't be undone, with what it still keeps.
+struct Stale {
+    action: String,
+    session: String,
+    top: Option<String>,
+    undo: Option<String>,
+    /// The prompts it discarded that have checkpoint rows, and the
+    /// worktree's top for those that were taken.
+    prompts: Vec<(String, Option<String>)>,
+}
+
+/// Deletes the refs, and their rows, that no rewind can use any more:
+/// those of the prompts a rewind discarded and its undo ref, once it
+/// can't be undone. A rewind can be undone while it is its session's
+/// latest, the session's current run is the one it ended, and no prompt
+/// waits. Returns the refs deleted.
+pub(crate) fn stale(shared: &Shared) -> Result<u64, String> {
+    let gone = shared
+        .with_db(|db| -> rusqlite::Result<Vec<Stale>> {
+            let mut stmt = db.prepare(
+                "SELECT r.action_id, r.session_id, r.top, r.undo_ref FROM session_rewinds r \
+                 WHERE (EXISTS (SELECT 1 FROM session_rewinds l \
+                     WHERE l.session_id = r.session_id AND l.rowid > r.rowid) \
+                   OR NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = r.session_id \
+                     AND s.current_run = r.after_run) \
+                   OR EXISTS (SELECT 1 FROM prompts p WHERE p.session_id = r.session_id \
+                     AND p.status = 'queued')) \
+                 AND (r.undo_ref IS NOT NULL OR EXISTS (SELECT 1 FROM turn_checkpoints c \
+                   JOIN turn_checkpoints f ON f.session_id = c.session_id \
+                     AND f.action_id = r.prompt_action \
+                   WHERE c.session_id = r.session_id AND c.created_at >= f.created_at \
+                     AND c.created_at <= r.created_at))",
+            )?;
+            let rows: Vec<(String, String, Option<String>, Option<String>)> = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut discarded = db.prepare(
+                "SELECT c.action_id, c.top FROM turn_checkpoints c \
+                 JOIN session_rewinds r ON r.action_id = ?1 \
+                 JOIN turn_checkpoints f ON f.session_id = c.session_id \
+                   AND f.action_id = r.prompt_action \
+                 WHERE c.session_id = r.session_id AND c.created_at >= f.created_at \
+                   AND c.created_at <= r.created_at",
+            )?;
+            rows.into_iter()
+                .map(|(action, session, top, undo)| {
+                    let prompts = discarded
+                        .query_map([&action], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<_>>()?;
+                    Ok(Stale {
+                        action,
+                        session,
+                        top,
+                        undo,
+                        prompts,
+                    })
+                })
+                .collect()
+        })
+        .map_err(|e| e.to_string())?;
+    if gone.is_empty() {
+        return Ok(0);
+    }
+    let tools = crate::worktree::tools()?;
+    let mut deleted = 0;
+    for Stale {
+        action,
+        session,
+        top,
+        undo,
+        prompts,
+    } in gone
+    {
+        let mut refs: Vec<(Option<String>, String)> = (prompts.iter())
+            .map(|(p, top)| (top.clone(), reference(&session, p)))
+            .collect();
+        refs.extend(undo.map(|u| (top, u)));
+        let mut tops: Vec<&str> = refs.iter().filter_map(|(t, _)| t.as_deref()).collect();
+        tops.sort();
+        tops.dedup();
+        // Without a worktree the refs went with it; the rows still go.
+        for top in tops.into_iter().map(Path::new).filter(|t| t.exists()) {
+            let present = checkpoint::list(&tools, top, &prefix(&session))?;
+            let here: Vec<String> = (refs.iter())
+                .filter(|(t, r)| {
+                    t.as_deref() == top.to_str() && present.iter().any(|(name, _)| name == r)
+                })
+                .map(|(_, r)| r.clone())
+                .collect();
+            checkpoint::delete(&tools, top, &here)?;
+            deleted += here.len() as u64;
+        }
+        shared
+            .with_db(|db| {
+                let tx = db.unchecked_transaction()?;
+                for (prompt, _) in &prompts {
+                    tx.execute(
+                        "DELETE FROM turn_checkpoints WHERE session_id = ?1 AND action_id = ?2",
+                        params![session, prompt],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE session_rewinds SET undo_ref = NULL WHERE action_id = ?1",
+                    [&action],
+                )?;
+                tx.commit()
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(deleted)
+}
+
+/// Deletes the checkpoints taken in the worktree at `path`, which was
+/// removed, from the repository at `main_root` it shared refs with, and
+/// forgets them.
+pub(crate) fn forget_worktree(shared: &Shared, main_root: &Path, path: &Path) {
+    let path = path.to_string_lossy().into_owned();
+    let sessions: rusqlite::Result<Vec<String>> = shared.with_db(|db| {
+        db.prepare("SELECT DISTINCT session_id FROM turn_checkpoints WHERE top = ?1")?
+            .query_map([&path], |r| r.get(0))?
+            .collect()
+    });
+    let sessions = match sessions {
+        Ok(sessions) if !sessions.is_empty() => sessions,
+        Ok(_) => return,
+        Err(e) => {
+            eprintln!("chasmd: cannot read the checkpoints of {path}: {e}");
+            return;
+        }
+    };
+    let deleted = crate::worktree::tools().and_then(|tools| {
+        for session in &sessions {
+            let refs: Vec<String> = checkpoint::list(&tools, main_root, &prefix(session))?
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            checkpoint::delete(&tools, main_root, &refs)?;
+        }
+        Ok(())
+    });
+    if let Err(e) = deleted {
+        eprintln!("chasmd: cannot delete the checkpoints of {path}: {e}");
+        return;
+    }
+    let forgotten = shared.with_db(|db| {
+        db.execute("DELETE FROM turn_checkpoints WHERE top = ?1", [&path])?;
+        db.execute(
+            "UPDATE session_rewinds SET undo_ref = NULL WHERE top = ?1",
+            [&path],
+        )
+    });
+    if let Err(e) = forgotten {
+        eprintln!("chasmd: cannot forget the checkpoints of {path}: {e}");
     }
 }
 

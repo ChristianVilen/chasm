@@ -676,15 +676,17 @@ pub(crate) fn undo(
 }
 
 /// After undo `action` of a rewind committed: puts the files back, and
-/// has the session projected again.
+/// has the session projected again. Once they are back, neither the
+/// rewind's undo ref nor the one this keeps meanwhile is named by a row.
 pub(crate) fn undone(shared: &Shared, session: &str, action: ActionId, undone: Undone) {
     if let Some((top, kept)) = undone.files {
         let put_back = crate::worktree::tools().and_then(|tools| {
-            let kept = checkpoint::load(&tools, &top, &kept)?
+            let found = checkpoint::load(&tools, &top, &kept)?
                 .ok_or("the files the rewind found were deleted")?;
-            checkpoint::restore(&tools, &top, &kept, &undo_ref(session, action), now_ms())
-                .map(drop)
-                .map_err(|e| e.to_string())
+            let meanwhile = undo_ref(session, action);
+            checkpoint::restore(&tools, &top, &found, &meanwhile, now_ms())
+                .map_err(|e| e.to_string())?;
+            checkpoint::delete(&tools, &top, &[kept, meanwhile])
         });
         if let Err(e) = put_back {
             eprintln!("chasmd: session {session}: cannot put the files back: {e}");

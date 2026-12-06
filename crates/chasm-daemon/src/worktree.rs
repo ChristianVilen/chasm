@@ -1436,6 +1436,7 @@ fn steps(
             let mut on_step = |index: usize| on_step(index + 1);
             match plan.run(&token.git, now_ms(), &mut ctx, &mut on_step) {
                 Ok(removed) => {
+                    crate::checkpoints::forget_worktree(shared, &plan.main_root, &plan.path);
                     on_step(plan.steps.len());
                     if let Err(e) = expire(shared, tools, &plan.main_root) {
                         (ctx.on_line)(&format!("expiring old snapshots failed: {e}"));

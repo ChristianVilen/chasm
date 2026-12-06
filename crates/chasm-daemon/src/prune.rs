@@ -41,6 +41,9 @@
 //!   window, and temporary files left by a writer that died. A file is
 //!   moved aside before it is deleted and put back if it was stored or
 //!   named meanwhile.
+//! - **checkpoints** of the prompts a rewind discarded, and its undo ref,
+//!   once it can't be undone ([`crate::checkpoints::stale`]), whatever
+//!   their age.
 //!
 //! Transcripts (the runs' files) and rows bounded by the number of
 //! sessions, terminals and projects are kept: sessions are never deleted,
@@ -94,6 +97,9 @@ pub struct Pruned {
     pub resume_attempts: u64,
     pub transcript_copies: u64,
     pub attachments: u64,
+    /// Checkpoint refs no rewind can use.
+    #[serde(default)]
+    pub checkpoints: u64,
     /// Bytes of the files deleted.
     pub file_bytes: u64,
 }
@@ -109,7 +115,7 @@ impl std::fmt::Display for Pruned {
         write!(
             f,
             "receipts={} outbox={} prompts={} payloads={} resume_attempts={} \
-             transcript_copies={} attachments={} file_bytes={}",
+             transcript_copies={} attachments={} checkpoints={} file_bytes={}",
             self.receipts,
             self.outbox,
             self.prompts,
@@ -117,6 +123,7 @@ impl std::fmt::Display for Pruned {
             self.resume_attempts,
             self.transcript_copies,
             self.attachments,
+            self.checkpoints,
             self.file_bytes
         )
     }
@@ -174,6 +181,7 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     let (files, bytes) = attachment_files(shared, cutoff).map_err(|e| e.to_string())?;
     pruned.attachments = files;
     pruned.file_bytes += bytes;
+    pruned.checkpoints = crate::checkpoints::stale(shared)?;
     Ok(pruned)
 }
 

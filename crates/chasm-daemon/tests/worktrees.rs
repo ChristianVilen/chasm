@@ -1243,9 +1243,21 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         answers: Vec::new(),
     }));
 
+    let checkpoints = || {
+        let out = Command::new("git")
+            .current_dir(&fx.root)
+            .args(["for-each-ref", "--format=%(refname)"])
+            .arg(format!("refs/chasm/checkpoints/{session}/"))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_ne!(checkpoints(), "", "the prompt was checkpointed");
     fs::write(fx.dir.join("release"), "").unwrap();
     removed(&app.ack(id));
     assert!(!wt.exists());
+    // Its checkpoints went with it.
+    assert_eq!(checkpoints(), "");
 
     // Restored from the list, with the dirty file.
     let listed = match app.fetch(FetchReq::RemovedWorktrees {
