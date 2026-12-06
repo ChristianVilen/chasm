@@ -45,6 +45,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0032_worktree_op_path.sql"),
     include_str!("../migrations/0033_session_forks.sql"),
     include_str!("../migrations/0034_run_restarted.sql"),
+    include_str!("../migrations/0035_prompt_from.sql"),
 ];
 
 #[derive(Debug)]

@@ -55,6 +55,7 @@ fn send(app: &mut App, session: SessionId, text: &str) -> ActionId {
         text: text.into(),
         mode: SendMode::Queue,
         consumes_draft_rev: None,
+        from: None,
     };
     assert!(
         matches!(app.act_as(id, action), ActResult::Done { .. }),

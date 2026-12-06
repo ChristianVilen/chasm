@@ -195,10 +195,15 @@ pub fn item_text(seq: u64, item: &Item) -> String {
             text,
             action,
             attachments,
+            from,
         } => {
+            let who = match from {
+                Some(from) => format!("from {from}"),
+                None => "user".to_owned(),
+            };
             let mut line = match action {
-                Some(action) => format!("user ({action}): {text}"),
-                None => format!("user: {text}"),
+                Some(action) => format!("{who} ({action}): {text}"),
+                None => format!("{who}: {text}"),
             };
             for a in attachments {
                 let _ = write!(line, " [{}: {}]", a.label(), a.blob());

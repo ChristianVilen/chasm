@@ -435,6 +435,7 @@ impl DraftMachine {
             attachments: captured.attachments.clone(),
             mode: captured.mode,
             consumes_draft_rev: self.server.as_ref().filter(|_| consume).map(|d| d.rev),
+            from: None,
         };
         let id = captured.id;
         self.flight = Some(Flight {
@@ -859,6 +860,7 @@ mod tests {
                     text: "do it".into(),
                     mode: SendMode::Queue,
                     consumes_draft_rev: Some(DraftRev(4)),
+                    from: None,
                 }
             ))
         );
@@ -893,6 +895,7 @@ mod tests {
                     text: "draft more".into(),
                     mode: SendMode::Steer,
                     consumes_draft_rev: Some(DraftRev(2)),
+                    from: None,
                 }
             )]
         );

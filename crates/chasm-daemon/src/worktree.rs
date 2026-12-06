@@ -1648,6 +1648,7 @@ fn reopen(
                 text,
                 &[],
                 SendMode::Queue,
+                None,
                 now,
             )
             .map_err(internal)?;
@@ -1713,6 +1714,7 @@ fn attach(
                 text,
                 &[],
                 SendMode::Queue,
+                None,
                 now,
             )?;
         }

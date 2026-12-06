@@ -131,8 +131,11 @@ impl ChatView {
         let open = self.model.is_open(key);
         match &item.body {
             ItemBody::UserMessage {
-                text, attachments, ..
-            } => self.user(key, text, attachments, open, ix, cx),
+                text,
+                attachments,
+                from,
+                ..
+            } => self.user(key, text, attachments, *from, open, ix, cx),
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
                 self.text_part(item, text, 0, ix, &me)
@@ -475,11 +478,15 @@ impl ChatView {
         });
     }
 
+    /// A prompt; one another agent sent, `from` that agent's session,
+    /// is outlined in the accent colour under a link to the sender.
+    #[allow(clippy::too_many_arguments)]
     fn user(
         &mut self,
         key: &RowKey,
         text: &str,
         attachments: &[chasm_model::Attachment],
+        from: Option<chasm_model::SessionId>,
         open: bool,
         ix: usize,
         cx: &mut Context<Self>,
@@ -498,7 +505,10 @@ impl ChatView {
             .py(px(8.))
             .bg(style::panel2())
             .border_1()
-            .border_color(style::border())
+            .border_color(match from {
+                Some(_) => style::accent(),
+                None => style::border(),
+            })
             .rounded_tl(px(12.))
             .rounded_tr(px(12.))
             .rounded_bl(px(12.))
@@ -531,11 +541,23 @@ impl ChatView {
                     })
             }));
         let bubble = (!text.is_empty()).then_some(bubble);
+        let sender = from.map(|session| {
+            div()
+                .id("from")
+                .text_size(style::size::S12)
+                .text_color(style::accent())
+                .cursor_pointer()
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    cx.emit(super::ShowSession(session));
+                }))
+                .child(format!("from {}", self.sender_name(session, cx)))
+        });
         div()
             .flex()
             .flex_col()
             .items_end()
             .gap(style::space::S6)
+            .children(sender)
             .children(thumbnails)
             .children(bubble)
             .into_any_element()
@@ -589,6 +611,28 @@ impl ChatView {
         out.push(plain(&text[at..]));
         out.retain(|s| !s.text.is_empty());
         out
+    }
+
+    /// How a prompt names the agent that sent it: its worktree's directory
+    /// name, else its title.
+    fn sender_name(&self, session: chasm_model::SessionId, cx: &App) -> String {
+        let Some((super::View::Index(rows), _)) = self.hub.read(cx).view(&self.index.lease) else {
+            return "another agent".to_owned();
+        };
+        let worktree = super::facts::Facts::of(rows, session).and_then(|f| f.worktree);
+        let dir = worktree.and_then(|(w, _)| {
+            std::path::Path::new(&w.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        });
+        let title = || {
+            rows.values().find_map(|r| match r {
+                chasm_protocol::Row::Session(s) if s.id == session => s.title.clone(),
+                _ => None,
+            })
+        };
+        dir.or_else(title)
+            .unwrap_or_else(|| "another agent".to_owned())
     }
 
     /// Body `part` of row `ix` of the transcript's selection, numbered so

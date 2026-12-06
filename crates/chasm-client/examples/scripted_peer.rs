@@ -461,6 +461,7 @@ pub fn run(verbose: bool) -> Result<()> {
         text: "hi".into(),
         mode: chasm_protocol::SendMode::Queue,
         consumes_draft_rev: None,
+        from: None,
     });
 
     let mut acks = Vec::new();
@@ -509,6 +510,7 @@ pub fn run(verbose: bool) -> Result<()> {
                 text: "again".into(),
                 mode: chasm_protocol::SendMode::Queue,
                 consumes_draft_rev: None,
+                from: None,
             }));
         }
         if let Err(desync) = applied {

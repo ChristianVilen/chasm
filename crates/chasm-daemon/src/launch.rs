@@ -54,6 +54,10 @@ pub const CLI_BIN_ENV: &str = "CHASM_CLI_BIN";
 /// session's directory, as git lists it: where `chasm terminal create` run by
 /// the agent puts its terminal.
 pub const WORKTREE_ENV: &str = "CHASM_WORKTREE";
+/// Names, in an agent run's environment, the chasm session the run belongs
+/// to: what `chasm agent` run by the agent marks as the caller, and names as
+/// the sender of the prompts it sends.
+pub const SESSION_ENV: &str = "CHASM_SESSION";
 /// The only profile: the environment of the user who runs chasmd.
 pub const DEFAULT_PROFILE: &str = "default";
 
@@ -403,6 +407,7 @@ pub(crate) fn launch_run(
     shared.publish(crate::publish::global::GlobalMsg::Daemon);
     // A session in no registered worktree runs without one.
     managed_env(shared, &mut env, owner.map(|w| w.path.as_str()));
+    env.insert(SESSION_ENV.to_owned(), session.to_owned());
     let run = run.to_string();
 
     let dir = run_dir(&shared.paths, session, &run);

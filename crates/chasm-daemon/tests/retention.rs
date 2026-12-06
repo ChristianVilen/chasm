@@ -207,6 +207,7 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
             text: text.into(),
             mode: chasm_protocol::SendMode::Queue,
             consumes_draft_rev: None,
+            from: None,
         });
         assert!(done(&sent), "{sent:?}");
         support::wait_until("the turn to end", || {

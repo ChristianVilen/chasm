@@ -59,6 +59,12 @@ pub enum Action {
         mode: SendMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         consumes_draft_rev: Option<DraftRev>,
+        /// The chasm session whose agent sends it, when another agent does
+        /// rather than the user. Its user message names it as
+        /// [`ItemBody::UserMessage`](chasm_model::ItemBody)'s `from`. Taken
+        /// as given: it attributes, it doesn't authenticate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
     },
     Approve {
         session: SessionId,

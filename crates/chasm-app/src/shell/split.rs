@@ -237,6 +237,10 @@ impl Shell {
             this.fork(session, fork.at.clone(), cx);
         })
         .detach();
+        cx.subscribe(&chat, |this, _, show: &chat::ShowSession, cx| {
+            this.show(Selection::Agent(show.0), cx);
+        })
+        .detach();
         cx.subscribe(&chat, |this, _, open: &chat::OpenCommand, cx| {
             this.layout(
                 LayoutAction::Place {

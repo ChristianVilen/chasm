@@ -980,6 +980,7 @@ fn decide(
             attachments,
             mode,
             consumes_draft_rev,
+            from,
         } => {
             if let Some(reason) = fenced(tx, &session.to_string())? {
                 return Ok(rejected(reason));
@@ -1026,7 +1027,16 @@ fn decide(
                 remember_harness(tx, &owner.project, harness)?;
                 fx.projects = true;
             }
-            queue(tx, action_id, &session, text, attachments, *mode, now)?;
+            queue(
+                tx,
+                action_id,
+                &session,
+                text,
+                attachments,
+                *mode,
+                *from,
+                now,
+            )?;
             fx.poke = true;
             ActResult::Done {
                 created: None,
@@ -1169,6 +1179,7 @@ fn decide(
                     &text,
                     &attachments,
                     SendMode::Queue,
+                    None,
                     now,
                 )?;
                 fx.poke = true;
@@ -1724,6 +1735,10 @@ fn set_draft(
 
 /// Queues a prompt. Sent while the session's current run has ended, it
 /// marks that run to be resumed from, durably with the prompt.
+/// Queues a prompt to `session`; `from` is the session whose agent sent
+/// it, if another agent did. Only the user's own prompts are kept for the
+/// composer to recall.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn queue(
     tx: &Connection,
     action_id: ActionId,
@@ -1731,6 +1746,7 @@ pub(crate) fn queue(
     text: &str,
     attachments: &[Attachment],
     mode: SendMode,
+    from: Option<SessionId>,
     now: i64,
 ) -> rusqlite::Result<()> {
     let current = session_row(tx, session)?.and_then(|(_, run)| run);
@@ -1740,8 +1756,9 @@ pub(crate) fn queue(
     };
     tx.execute(
         "INSERT INTO prompts \
-         (action_id, session_id, text, attachments, mode, status, queued_at, resume_from) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7)",
+         (action_id, session_id, text, attachments, mode, status, queued_at, resume_from, \
+          from_session) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8)",
         params![
             action_id.to_string(),
             session,
@@ -1749,10 +1766,14 @@ pub(crate) fn queue(
             attach::to_json(attachments),
             mode_str(mode),
             now,
-            resume_from
+            resume_from,
+            from.map(|f| f.to_string()),
         ],
     )?;
-    crate::prompts::remember(tx, session, text)
+    match from {
+        Some(_) => Ok(()),
+        None => crate::prompts::remember(tx, session, text),
+    }
 }
 
 /// Runs a connection's actions in order, each to its `Ack`.

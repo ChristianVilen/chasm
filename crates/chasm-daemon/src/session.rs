@@ -1610,36 +1610,53 @@ fn attribute(
             text,
             action: Some(action),
             attachments,
+            from,
         } = &mut item.body
         && attachments.is_empty()
+        && from.is_none()
     {
-        match sent_attachments(db, session, *action) {
-            Ok(Some((sent_text, sent))) => {
-                *text = sent_text;
-                *attachments = sent;
+        match sent_prompt(db, session, *action) {
+            Ok(Some(sent)) => {
+                if !sent.attachments.is_empty() {
+                    *text = sent.text;
+                    *attachments = sent.attachments;
+                }
+                *from = sent.from;
             }
             Ok(None) => {}
-            Err(e) => eprintln!("chasmd: cannot look up the attachments of {action}: {e}"),
+            Err(e) => eprintln!("chasmd: cannot look up the prompt of {action}: {e}"),
         }
     }
 }
 
-/// The text and attachments of the prompt `action` sent, if it had any
-/// attachments.
-fn sent_attachments(
+/// What chasm recorded of a prompt it sent, beyond what the agent echoes.
+struct SentPrompt {
+    text: String,
+    attachments: Vec<Attachment>,
+    from: Option<SessionId>,
+}
+
+/// The prompt `action` sent, if it had attachments or came from another
+/// agent.
+fn sent_prompt(
     db: &Connection,
     session: &str,
     action: ActionId,
-) -> rusqlite::Result<Option<(String, Vec<Attachment>)>> {
-    let row: Option<(String, String)> = db
+) -> rusqlite::Result<Option<SentPrompt>> {
+    let row: Option<(String, String, Option<String>)> = db
         .query_row(
-            "SELECT text, attachments FROM prompts \
-             WHERE session_id = ?1 AND action_id = ?2 AND attachments <> '[]'",
+            "SELECT text, attachments, from_session FROM prompts \
+             WHERE session_id = ?1 AND action_id = ?2 \
+             AND (attachments <> '[]' OR from_session IS NOT NULL)",
             [session, &action.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    Ok(row.map(|(text, json)| (text, crate::attach::from_json(&json))))
+    Ok(row.map(|(text, json, from)| SentPrompt {
+        text,
+        attachments: crate::attach::from_json(&json),
+        from: from.and_then(|f| f.parse().ok()),
+    }))
 }
 
 fn attribute_action(

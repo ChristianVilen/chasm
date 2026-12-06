@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::attachment::Attachment;
 use crate::event::{Request, Resolution};
-use crate::id::{ActionId, ItemId, RequestId, ScopeId, TaskId, TurnId};
+use crate::id::{ActionId, ItemId, RequestId, ScopeId, SessionId, TaskId, TurnId};
 use crate::spool::SpoolPos;
 
 /// One row of a transcript. See the crate docs for item granularity.
@@ -79,6 +79,10 @@ pub enum ItemBody {
         /// `text` is then the text typed, without the pasted texts.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
+        /// The chasm session whose agent sent it, when another agent did
+        /// rather than the user.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
     },
     AssistantText {
         text: String,

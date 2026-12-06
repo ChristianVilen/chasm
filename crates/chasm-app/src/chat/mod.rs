@@ -149,6 +149,12 @@ pub struct OpenCommand {
 
 impl EventEmitter<OpenCommand> for ChatView {}
 
+/// The chat asks its host to show another agent's session: the sender of
+/// a prompt that came from that agent.
+pub struct ShowSession(pub SessionId);
+
+impl EventEmitter<ShowSession> for ChatView {}
+
 /// The session's model as [`ChatView::model_name`] names it changed, for
 /// a host that shows it outside the chat.
 pub struct ModelChanged;

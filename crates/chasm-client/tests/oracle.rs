@@ -478,6 +478,7 @@ fn run(seed: u64, steps: usize) -> Stats {
                         text: rng.text(),
                         mode: SendMode::Queue,
                         consumes_draft_rev: None,
+                        from: None,
                     }
                 };
                 issued.push(id);

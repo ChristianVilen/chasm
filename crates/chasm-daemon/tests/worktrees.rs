@@ -346,6 +346,7 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
         attachments: Vec::new(),
         mode: chasm_protocol::SendMode::Queue,
         consumes_draft_rev: None,
+        from: None,
     }));
     assert_eq!(
         app.act(Action::DismissWorktreeOp { op: id }),
@@ -1051,6 +1052,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         attachments: Vec::new(),
         mode: SendMode::Queue,
         consumes_draft_rev: None,
+        from: None,
     }));
     busy(app.act(Action::Restore { session }));
 

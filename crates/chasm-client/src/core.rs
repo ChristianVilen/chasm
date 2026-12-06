@@ -725,6 +725,7 @@ mod tests {
             text: format!("prompt {n}"),
             mode: SendMode::Queue,
             consumes_draft_rev: Some(DraftRev(1)),
+            from: None,
         }
     }
 
@@ -824,6 +825,7 @@ mod tests {
             text: "x".repeat(wire::MAX_FRAME_LEN as usize),
             mode: SendMode::Queue,
             consumes_draft_rev: None,
+            from: None,
         };
         let fx = c.act(id(1), huge);
         assert!(fx.send.is_empty());

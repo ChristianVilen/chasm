@@ -351,6 +351,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 SendMode::Queue
             },
             consumes_draft_rev: draft_rev.map(DraftRev),
+            from: None,
         },
         Command::Approve {
             session,

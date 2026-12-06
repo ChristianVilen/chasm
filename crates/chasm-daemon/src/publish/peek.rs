@@ -318,6 +318,7 @@ mod tests {
             attachments: Vec::new(),
             text: text.into(),
             action: None,
+            from: None,
         };
         item(
             ItemId::user(&format!("u{n}")),

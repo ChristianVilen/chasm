@@ -348,6 +348,7 @@ impl Publisher {
                     attachments: Vec::new(),
                     text: text.clone(),
                     action: Some(id),
+                    from: None,
                 };
                 let changes = self.add_item(ItemId::for_action(id), ItemStatus::Complete, body);
                 let done = ActResult::Done {

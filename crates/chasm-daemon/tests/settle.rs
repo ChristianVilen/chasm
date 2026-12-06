@@ -333,6 +333,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
             text: "more".into(),
             mode: SendMode::Queue,
             consumes_draft_rev: None,
+            from: None,
         })),
         Rejection::Settled {}
     );

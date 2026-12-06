@@ -57,6 +57,7 @@ fn send(session: SessionId, text: &str, mode: SendMode) -> Action {
         text: text.into(),
         mode,
         consumes_draft_rev: None,
+        from: None,
     }
 }
 
@@ -168,6 +169,7 @@ fn receipts_drafts_and_marks() {
         text: "hello".into(),
         mode: SendMode::Queue,
         consumes_draft_rev: Some(DraftRev(0)),
+        from: None,
     };
     assert_eq!(app.act(stale), conflict);
     assert!(app.live(handle).unwrap().queued.is_empty());
@@ -1941,6 +1943,7 @@ fn a_queued_prompt_keeps_its_attachments() {
         attachments,
         mode: SendMode::Queue,
         consumes_draft_rev: None,
+        from: None,
     };
     // A file the store doesn't have is refused before anything is queued.
     let missing = Attachment::Text {
