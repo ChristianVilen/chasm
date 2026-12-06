@@ -14,8 +14,14 @@
 //!   action pending until `DaemonReady`.
 //! - A `Reset { EpochChanged }` closes the connection: the next `Welcome`
 //!   carries the new epoch, and every view is snapshotted again.
+//! - A handle whose view desyncs is unsubscribed at once and subscribed
+//!   again: at once the first time, then after a delay that doubles with
+//!   each desync that follows its resubscribe within [`RESYNC_HEALTHY`],
+//!   up to [`RESYNC_MAX`]. So a snapshot the consumer keeps rejecting is
+//!   asked for again at most every [`RESYNC_MAX`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use chasm_model::{ActionId, InstanceId, SessionId};
 use chasm_protocol::wire::{self, Routing};
@@ -24,6 +30,15 @@ use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, PROTOCOL, PageCursor, Refusal, Rejection,
     ResetReason, ServerMsg, SubId, Topic, TopicSnapshot,
 };
+
+/// The delay before a second resubscribe in a row; it doubles for each
+/// one after.
+pub const RESYNC_MIN: Duration = Duration::from_millis(250);
+/// The longest delay before a resubscribe.
+pub const RESYNC_MAX: Duration = Duration::from_secs(10);
+/// A resubscribe that lasts this long before its view desyncs again
+/// worked: the next one goes at once.
+pub const RESYNC_HEALTHY: Duration = Duration::from_secs(30);
 
 /// Who the client is, as told in `Hello`.
 #[derive(Clone, Debug)]
@@ -132,6 +147,8 @@ pub struct Effects {
     pub events: Vec<Event>,
     /// Close the connection.
     pub disconnect: bool,
+    /// A resubscribe is due later: see [`ClientCore::next_resync`].
+    pub resync_later: bool,
 }
 
 #[derive(Debug)]
@@ -140,6 +157,13 @@ struct Mounted {
     sub: Option<SubId>,
     /// The current subscription delivered a usable snapshot.
     synced: bool,
+    /// Resubscribes after a desync in a row, each soon after the last.
+    resyncs: u32,
+    /// When the latest resubscribe after a desync was sent.
+    resynced_at: Option<Instant>,
+    /// When `sub`, announced after a desync but not sent yet, is
+    /// subscribed.
+    resync_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -218,6 +242,11 @@ impl ClientCore {
         for mounted in self.topics.values_mut() {
             mounted.sub = None;
             mounted.synced = false;
+            // The next welcome subscribes every handle, and a desync on
+            // the new connection starts a new streak.
+            mounted.resync_at = None;
+            mounted.resyncs = 0;
+            mounted.resynced_at = None;
         }
         for req in self.fetches.drain() {
             fx.events.push(Event::Fetched {
@@ -380,12 +409,12 @@ impl ClientCore {
     /// A verified frame that didn't decode, such as a message with an op
     /// this build doesn't know: resubscribe its topic. Anything else closes
     /// the connection.
-    pub fn on_undecodable(&mut self, routing: Option<Routing>) -> Effects {
+    pub fn on_undecodable(&mut self, routing: Option<Routing>, now: Instant) -> Effects {
         match routing {
             Some(
                 Routing::Snapshot { sub } | Routing::Delta { sub } | Routing::PageAdded { sub },
             ) => match self.by_sub.get(&sub) {
-                Some(&handle) => self.resync(handle, sub),
+                Some(&handle) => self.resync(handle, sub, now),
                 None => Effects::default(),
             },
             _ => Effects {
@@ -407,6 +436,9 @@ impl ClientCore {
                 topic,
                 sub: None,
                 synced: false,
+                resyncs: 0,
+                resynced_at: None,
+                resync_at: None,
             },
         );
         let mut fx = Effects::default();
@@ -422,30 +454,72 @@ impl ClientCore {
             && let Some(sub) = mounted.sub
         {
             self.by_sub.remove(&sub);
-            fx.send.push(ClientMsg::Unsubscribe { sub });
+            // One waiting to be subscribed was never sent.
+            if mounted.resync_at.is_none() {
+                fx.send.push(ClientMsg::Unsubscribe { sub });
+            }
         }
         self.check_synced(&mut fx);
         fx
     }
 
     /// Replaces the handle's subscription `sub` with a fresh one, after its
-    /// view desynced. Does nothing if `sub` was replaced already, such as
-    /// by a reconnect.
-    pub fn resync(&mut self, handle: TopicHandle, sub: SubId) -> Effects {
+    /// view desynced at `now`: `sub` ends at once and the fresh one is
+    /// announced at once, but after desyncs in a row it is only subscribed
+    /// once [`Self::resync_due`] says so. Does nothing if `sub` was replaced
+    /// already, such as by a reconnect.
+    pub fn resync(&mut self, handle: TopicHandle, sub: SubId, now: Instant) -> Effects {
         let mut fx = Effects::default();
         let Some(mounted) = self.topics.get_mut(&handle) else {
             return fx;
         };
-        if mounted.sub != Some(sub) {
+        if mounted.sub != Some(sub) || mounted.resync_at.is_some() {
             return fx;
         }
-        let Some(old) = mounted.sub.take() else {
-            return fx;
-        };
-        mounted.synced = false;
-        self.by_sub.remove(&old);
-        fx.send.push(ClientMsg::Unsubscribe { sub: old });
-        self.subscribe_handle(handle, &mut fx);
+        self.by_sub.remove(&sub);
+        fx.send.push(ClientMsg::Unsubscribe { sub });
+        if mounted
+            .resynced_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= RESYNC_HEALTHY)
+        {
+            mounted.resyncs = 0;
+        }
+        let delay = resync_delay(mounted.resyncs);
+        mounted.resyncs = mounted.resyncs.saturating_add(1);
+        if delay.is_zero() {
+            mounted.resynced_at = Some(now);
+            self.subscribe_handle(handle, &mut fx);
+        } else {
+            self.assign_sub(handle, &mut fx);
+            let mounted = self.topics.get_mut(&handle).expect("mounted handle");
+            mounted.resync_at = Some(now + delay);
+            fx.resync_later = true;
+        }
+        fx
+    }
+
+    /// When the next delayed resubscribe is due.
+    pub fn next_resync(&self) -> Option<Instant> {
+        self.topics.values().filter_map(|m| m.resync_at).min()
+    }
+
+    /// Subscribes the handles whose delayed resubscribe is due.
+    pub fn resync_due(&mut self, now: Instant) -> Effects {
+        let mut fx = Effects::default();
+        let welcomed = self.is_welcomed();
+        for mounted in self.topics.values_mut() {
+            if mounted.resync_at.is_none_or(|at| at > now) {
+                continue;
+            }
+            mounted.resync_at = None;
+            mounted.resynced_at = Some(now);
+            if welcomed && let Some(sub) = mounted.sub {
+                fx.send.push(ClientMsg::Subscribe {
+                    sub,
+                    topic: mounted.topic.clone(),
+                });
+            }
+        }
         fx
     }
 
@@ -454,7 +528,11 @@ impl ClientCore {
     /// `PageAdded`.
     pub fn load_older(&mut self, handle: TopicHandle, sub: SubId, cursor: PageCursor) -> Effects {
         let mut fx = Effects::default();
-        if self.topics.get(&handle).and_then(|m| m.sub) == Some(sub) {
+        if self
+            .topics
+            .get(&handle)
+            .is_some_and(|m| m.sub == Some(sub) && m.resync_at.is_none())
+        {
             fx.send.push(ClientMsg::LoadOlder { sub, cursor });
         }
         fx
@@ -543,17 +621,24 @@ impl ClientCore {
     }
 
     fn subscribe_handle(&mut self, handle: TopicHandle, fx: &mut Effects) {
+        let sub = self.assign_sub(handle, fx);
+        let topic = self.topics[&handle].topic.clone();
+        fx.send.push(ClientMsg::Subscribe { sub, topic });
+    }
+
+    /// Gives the handle a fresh subscription ID and announces it; the
+    /// caller sends its `Subscribe`.
+    fn assign_sub(&mut self, handle: TopicHandle, fx: &mut Effects) -> SubId {
         let sub = SubId(self.next_sub);
         self.next_sub += 1;
         let mounted = self.topics.get_mut(&handle).expect("mounted handle");
+        // A delayed resubscribe pending is this one.
+        mounted.resync_at = None;
         mounted.sub = Some(sub);
         mounted.synced = false;
         self.by_sub.insert(sub, handle);
-        fx.send.push(ClientMsg::Subscribe {
-            sub,
-            topic: mounted.topic.clone(),
-        });
         fx.events.push(Event::Resubscribed { handle, sub });
+        sub
     }
 
     fn send_pending(&mut self, fx: &mut Effects) {
@@ -575,9 +660,19 @@ impl ClientCore {
     }
 }
 
+/// The delay before resubscribing after `resyncs` resubscribes in a row.
+fn resync_delay(resyncs: u32) -> Duration {
+    match resyncs {
+        0 => Duration::ZERO,
+        n => RESYNC_MIN
+            .saturating_mul(1 << (n - 1).min(16))
+            .min(RESYNC_MAX),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use chasm_protocol::{DraftRev, SendMode};
+    use chasm_protocol::{DraftRev, SendMode, TimelinePos};
 
     use super::*;
 
@@ -789,8 +884,9 @@ mod tests {
         c.connected();
         c.on_msg(welcome(1, DaemonPhase::Ready {}));
         // A resync of a replaced subscription does nothing.
-        assert!(c.resync(h, SubId(9)).send.is_empty());
-        let fx = c.on_undecodable(Some(Routing::Delta { sub: SubId(0) }));
+        let now = Instant::now();
+        assert!(c.resync(h, SubId(9), now).send.is_empty());
+        let fx = c.on_undecodable(Some(Routing::Delta { sub: SubId(0) }), now);
         assert_eq!(
             fx.send,
             [
@@ -814,6 +910,103 @@ mod tests {
             reason: ResetReason::EpochChanged {},
         });
         assert!(fx.disconnect);
-        assert!(c.on_undecodable(None).disconnect);
+        assert!(c.on_undecodable(None, now).disconnect);
+    }
+
+    #[test]
+    fn repeated_desyncs_resubscribe_with_a_capped_backoff() {
+        let mut c = core();
+        let (h, _) = c.subscribe(Topic::Index {});
+        let (other, _) = c.subscribe(Topic::Workspace {});
+        c.connected();
+        c.on_msg(welcome(1, DaemonPhase::Ready {}));
+        let t0 = Instant::now();
+        let mut sub = SubId(0);
+        let subscribed = |fx: &Effects| {
+            fx.send.iter().find_map(|m| match m {
+                ClientMsg::Subscribe { sub, .. } => Some(*sub),
+                _ => None,
+            })
+        };
+        // The first desync resubscribes at once.
+        let fx = c.resync(h, sub, t0);
+        assert_eq!(fx.send[0], ClientMsg::Unsubscribe { sub });
+        sub = subscribed(&fx).expect("resubscribed at once");
+        assert!(!fx.resync_later);
+        // Each rejected snapshot after waits twice as long, up to the cap.
+        let mut now = t0;
+        let mut delays = Vec::new();
+        for _ in 0..9 {
+            let fx = c.resync(h, sub, now);
+            assert_eq!(fx.send, [ClientMsg::Unsubscribe { sub }]);
+            assert!(fx.resync_later);
+            // The fresh subscription is announced at once, so the store
+            // stops showing the view as current, but not sent yet.
+            let [Event::Resubscribed { handle, sub: next }] = fx.events[..] else {
+                panic!("{:?}", fx.events);
+            };
+            assert_eq!(handle, h);
+            // Another report about the ended subscription changes nothing,
+            // nor one about the fresh one before it is sent.
+            assert!(c.resync(h, sub, now).send.is_empty());
+            assert!(c.resync(h, next, now).send.is_empty());
+            assert!(
+                c.load_older(
+                    h,
+                    next,
+                    PageCursor {
+                        epoch: 1,
+                        before: TimelinePos(1)
+                    }
+                )
+                .send
+                .is_empty()
+            );
+            let due = c.next_resync().unwrap();
+            assert!(subscribed(&c.resync_due(due - Duration::from_millis(1))).is_none());
+            delays.push(due - now);
+            now = due;
+            let fx = c.resync_due(now);
+            assert_eq!(subscribed(&fx), Some(next), "resubscribed when due");
+            assert!(fx.events.is_empty());
+            sub = next;
+            assert_eq!(c.next_resync(), None);
+        }
+        let ms: Vec<_> = delays.iter().map(Duration::as_millis).collect();
+        assert_eq!(
+            ms,
+            [250, 500, 1000, 2000, 4000, 8000, 10_000, 10_000, 10_000]
+        );
+        // Other handles keep their subscription meanwhile.
+        assert!(c.by_sub.values().any(|&x| x == other));
+        // A resubscribe that lasted resets the backoff.
+        let later = now + RESYNC_HEALTHY;
+        let fx = c.resync(h, sub, later);
+        assert!(subscribed(&fx).is_some());
+        // A disconnect drops a pending resubscribe, the welcome does it,
+        // and the streak starts again.
+        let sub = subscribed(&fx).unwrap();
+        assert!(c.resync(h, sub, later).resync_later);
+        c.disconnected();
+        assert_eq!(c.next_resync(), None);
+        c.connected();
+        let fx = c.on_msg(welcome(1, DaemonPhase::Ready {}));
+        let sub = fx
+            .send
+            .iter()
+            .find_map(|m| match m {
+                ClientMsg::Subscribe {
+                    sub,
+                    topic: Topic::Index {},
+                } => Some(*sub),
+                _ => None,
+            })
+            .unwrap();
+        assert!(subscribed(&c.resync(h, sub, later)).is_some());
+        // Ending a handle whose resubscribe waits sends nothing for it.
+        let sub = c.topics[&h].sub.unwrap();
+        assert!(c.resync(h, sub, later).resync_later);
+        assert!(c.unsubscribe(h).send.is_empty());
+        assert_eq!(c.next_resync(), None);
     }
 }

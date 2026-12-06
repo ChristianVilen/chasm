@@ -38,7 +38,10 @@ pub use conn::{
     BACKOFF_MAX, BACKOFF_MIN, CRASH_LIMIT, CRASH_WINDOW, ChannelConnector, Client, Connector,
     EVENT_CAPACITY, Events, Upgrade, shutdown_older,
 };
-pub use core::{ClientCore, Config, ConnState, Effects, Event, Incompatible, TopicHandle};
+pub use core::{
+    ClientCore, Config, ConnState, Effects, Event, Incompatible, RESYNC_HEALTHY, RESYNC_MAX,
+    RESYNC_MIN, TopicHandle,
+};
 pub use store::{
     Applied, Desync, DesyncKind, Store, TimelineView, TopicState, View, WorkspaceView,
 };

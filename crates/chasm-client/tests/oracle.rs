@@ -16,7 +16,8 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use chasm_client::{
-    ClientCore, Config, ConnState, DesyncKind, Effects, Event, Store, TopicHandle, View,
+    ClientCore, Config, ConnState, DesyncKind, Effects, Event, RESYNC_HEALTHY, Store, TopicHandle,
+    View,
 };
 use chasm_model::ActionId;
 use chasm_protocol::queue::{Limits, Pop};
@@ -70,6 +71,9 @@ struct Client {
     desyncs: Vec<String>,
     /// Injected `seq` gaps not yet detected.
     gaps: u64,
+    /// The core's clock: each resync moves it on far enough for the
+    /// resubscribe to go at once, as the oracle doesn't wait.
+    now: Instant,
     stats: Stats,
 }
 
@@ -100,6 +104,7 @@ impl Client {
             acks: HashMap::new(),
             desyncs: Vec::new(),
             gaps: 0,
+            now: Instant::now(),
             stats: Stats::new(),
         }
     }
@@ -165,9 +170,15 @@ impl Client {
             } else {
                 self.desyncs.push(desync.to_string());
             }
-            let fx = self.core.resync(desync.handle, desync.sub);
+            let now = self.tick();
+            let fx = self.core.resync(desync.handle, desync.sub, now);
             self.effects(fx, publisher);
         }
+    }
+
+    fn tick(&mut self) -> Instant {
+        self.now += RESYNC_HEALTHY;
+        self.now
     }
 
     fn count(&mut self, what: &'static str) {
@@ -276,7 +287,8 @@ impl Client {
                 }
                 (Some(1), ServerMsg::Delta { sub, .. }) => {
                     self.count("injected undecodable delta");
-                    self.core.on_undecodable(Some(Routing::Delta { sub }))
+                    let now = self.tick();
+                    self.core.on_undecodable(Some(Routing::Delta { sub }), now)
                 }
                 (_, msg) => self.core.on_msg(msg),
             };

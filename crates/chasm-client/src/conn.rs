@@ -2,7 +2,7 @@
 //!
 //! One connection thread connects, reads and decodes frames, and reconnects
 //! with backoff; a writer thread per connection writes what the core asks
-//! to send. Every event, whether caused by the socket or by a consumer
+//! to send, and a timer thread sends the resubscribes the core delays. Every event, whether caused by the socket or by a consumer
 //! call, joins one queue in the order the core produced it, and the
 //! consumer takes them from [`Events`]. The connection thread stops reading
 //! the socket while [`EVENT_CAPACITY`] events wait; consumer calls never
@@ -362,6 +362,8 @@ struct Inner {
     room: Condvar,
     /// The consumer: events arrived, or the client stopped.
     ready: Condvar,
+    /// The timer thread: a resubscribe was delayed, or the client stopped.
+    timer: Condvar,
 }
 
 struct Shared {
@@ -390,6 +392,9 @@ impl Inner {
             for msg in fx.send {
                 let _ = writer.send(msg);
             }
+        }
+        if fx.resync_later {
+            self.timer.notify_all();
         }
         if fx.disconnect
             && let Some(stream) = &shared.stream
@@ -431,6 +436,7 @@ impl Inner {
         self.wake.notify_all();
         self.room.notify_all();
         self.ready.notify_all();
+        self.timer.notify_all();
     }
 }
 
@@ -461,6 +467,7 @@ impl Client {
             wake: Condvar::new(),
             room: Condvar::new(),
             ready: Condvar::new(),
+            timer: Condvar::new(),
         });
         thread::spawn({
             let inner = inner.clone();
@@ -469,6 +476,10 @@ impl Client {
                 let _stop = StopOnDrop(&inner);
                 run(&inner, connector, min, max);
             }
+        });
+        thread::spawn({
+            let inner = inner.clone();
+            move || resync_timer(&inner)
         });
         let events = Events {
             inner: inner.clone(),
@@ -492,9 +503,10 @@ impl Client {
         self.call(|core| core.unsubscribe(handle));
     }
 
-    /// Resubscribes a handle whose view of subscription `sub` desynced.
+    /// Resubscribes a handle whose view of subscription `sub` desynced: at
+    /// once, or later after desyncs in a row (see [`ClientCore::resync`]).
     pub fn resync(&self, handle: TopicHandle, sub: SubId) {
-        self.call(|core| core.resync(handle, sub));
+        self.call(|core| core.resync(handle, sub, Instant::now()));
     }
 
     /// Sends what [`Store::begin_load_older`](crate::Store::begin_load_older)
@@ -726,6 +738,27 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
     }
 }
 
+/// Sends the core's delayed resubscribes when they are due, until the
+/// client stops.
+fn resync_timer(inner: &Inner) {
+    let mut shared = inner.lock();
+    while !shared.stopped {
+        let now = Instant::now();
+        shared = match shared.core.next_resync() {
+            Some(due) if due <= now => {
+                let fx = shared.core.resync_due(now);
+                inner.apply(&mut shared, fx);
+                shared
+            }
+            Some(due) => {
+                let waited = inner.timer.wait_timeout(shared, due - now);
+                waited.unwrap_or_else(|e| e.into_inner()).0
+            }
+            None => inner.timer.wait(shared).unwrap_or_else(|e| e.into_inner()),
+        };
+    }
+}
+
 /// How a connection ended.
 enum Served {
     Welcomed,
@@ -776,7 +809,7 @@ fn serve(inner: &Inner, stream: UnixStream) -> Option<Served> {
                     ..Effects::default()
                 }
             }
-            Err(Ok(routing)) => shared.core.on_undecodable(routing),
+            Err(Ok(routing)) => shared.core.on_undecodable(routing, Instant::now()),
         };
         welcomed |= shared.core.is_welcomed();
         // Frames already buffered behind a closing message belong to the
