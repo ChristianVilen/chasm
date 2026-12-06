@@ -80,6 +80,18 @@ pub fn default_for(
     }
 }
 
+/// The harness ⇧⇥ moves to from `current`: the next of [`CHOICES`], in
+/// order and wrapping round, that `ready` says can run, or the first that
+/// can when `current` isn't a choice; `None` when no other can.
+pub fn next_choice(current: Harness, ready: impl Fn(Harness) -> bool) -> Option<Harness> {
+    let Some(at) = CHOICES.iter().position(|h| *h == current) else {
+        return CHOICES.into_iter().find(|h| ready(*h));
+    };
+    (1..CHOICES.len())
+        .map(|d| CHOICES[(at + d) % CHOICES.len()])
+        .find(|h| ready(*h))
+}
+
 /// Why `harness` can't run, and what fixes it; `None` if it can.
 pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(String, String)> {
     let name = harness.as_str();
@@ -99,4 +111,30 @@ pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(Str
             format!("Update {name}"),
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_tab_steps_through_the_harnesses_that_can_run() {
+        let all = |_| true;
+        assert_eq!(next_choice(Harness::Claude, all), Some(Harness::Pi));
+        assert_eq!(next_choice(Harness::Pi, all), Some(Harness::Agy));
+        assert_eq!(next_choice(Harness::Agy, all), Some(Harness::Claude));
+        // One that can't run is skipped.
+        let no_agy = |h| h != Harness::Agy;
+        assert_eq!(next_choice(Harness::Pi, no_agy), Some(Harness::Claude));
+        let no_pi = |h| h != Harness::Pi;
+        assert_eq!(next_choice(Harness::Claude, no_pi), Some(Harness::Agy));
+        // Nothing else can run.
+        let only_claude = |h| h == Harness::Claude;
+        assert_eq!(next_choice(Harness::Claude, only_claude), None);
+        // From a harness that isn't a choice, the first that can run.
+        assert_eq!(
+            next_choice(Harness::Codex, only_claude),
+            Some(Harness::Claude)
+        );
+    }
 }

@@ -9,7 +9,7 @@ use gpui::{AnyElement, App, Context, Div, FontWeight, SharedString, div, prelude
 use super::ChatView;
 use super::facts::Facts;
 use super::ui::{Cap, kbd};
-use crate::harness::{CHOICES, mark, unavailable};
+use crate::harness::{CHOICES, mark, next_choice, unavailable};
 use crate::icons::{Icon, icon};
 use crate::style;
 
@@ -244,14 +244,7 @@ impl ChatView {
         if self.mode != super::Mode::Active || !self.hub.read(cx).state().can_act() {
             return true;
         }
-        let at = CHOICES
-            .iter()
-            .position(|h| *h == facts.harness)
-            .unwrap_or(0);
-        let next = (1..CHOICES.len())
-            .map(|d| CHOICES[(at + d) % CHOICES.len()])
-            .find(|h| facts.availability(*h).ready());
-        if let Some(next) = next {
+        if let Some(next) = next_choice(facts.harness, |h| facts.availability(h).ready()) {
             self.set_harness(next, cx);
         }
         true

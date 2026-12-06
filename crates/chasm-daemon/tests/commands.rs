@@ -1347,10 +1347,10 @@ fn project_row(app: &App, handle: chasm_client::TopicHandle) -> Option<chasm_pro
     }
 }
 
-#[test]
-fn a_projects_last_harness_is_its_last_prompted_sessions() {
-    let live = Live::new(&["### respond"]);
-    let repo = project(&live);
+/// A new Claude session in a fresh git repository added as a project, once
+/// the index has both; with the index's handle.
+fn session_in_a_project(live: &Live) -> (App, chasm_client::TopicHandle, SessionId) {
+    let repo = project(live);
     for args in [
         &["init", "-q", "-b", "main"][..],
         &[
@@ -1377,7 +1377,7 @@ fn a_projects_last_harness_is_its_last_prompted_sessions() {
         chasm_daemon::ctl::Response::ProjectAdded { .. } => {}
         other => panic!("{other:?}"),
     }
-    let mut app = App::new(&live);
+    let mut app = App::new(live);
     let index = app.subscribe(Topic::Index {});
     let session = match app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
@@ -1395,6 +1395,13 @@ fn a_projects_last_harness_is_its_last_prompted_sessions() {
     app.wait("the session and its project", |app| {
         app.summary(index, session).is_some() && project_row(app, index).is_some()
     });
+    (app, index, session)
+}
+
+#[test]
+fn a_projects_last_harness_is_its_last_prompted_sessions() {
+    let live = Live::new(&["### respond"]);
+    let (mut app, index, session) = session_in_a_project(&live);
     // A session made with the project's default, as a fallback may be,
     // isn't a choice until it is used.
     assert_eq!(project_row(&app, index).unwrap().last_harness, None);
@@ -1402,6 +1409,26 @@ fn a_projects_last_harness_is_its_last_prompted_sessions() {
     assert_eq!(app.act(send(session, "hi", SendMode::Queue)), done(None));
     app.wait("the project's last harness", |app| {
         project_row(app, index).and_then(|p| p.last_harness) == Some(chasm_model::Harness::Claude)
+    });
+}
+
+/// Another agent chosen on a blank session's form becomes the session's
+/// and the project's last harness before anything is sent.
+#[test]
+fn choosing_a_blank_sessions_harness_makes_it_the_projects_last() {
+    let live = Live::agy(&[]);
+    let (mut app, index, session) = session_in_a_project(&live);
+    assert_eq!(project_row(&app, index).unwrap().last_harness, None);
+
+    let choose = Action::SetHarness {
+        session,
+        harness: chasm_model::Harness::Agy,
+    };
+    assert_eq!(app.act(choose), done(None));
+    app.wait("the session's and the project's harness", |app| {
+        app.summary(index, session).map(|s| s.harness) == Some(chasm_model::Harness::Agy)
+            && project_row(app, index).and_then(|p| p.last_harness)
+                == Some(chasm_model::Harness::Agy)
     });
 }
 
