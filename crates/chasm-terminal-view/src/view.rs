@@ -285,16 +285,26 @@ impl TerminalView {
         let pin = self.copy.as_ref().and_then(CopyText::lines_left);
         let synced = self.scroll.sync(screen, pages, changed, pin);
         // A selection starting on a row the shim no longer has can't be
-        // copied.
+        // copied; a copy goes on while the rows it has yet to take are
+        // there.
         let gone = self
             .selection
             .as_ref()
             .is_some_and(|s| !self.scroll.exists(screen, s.start.line));
+        let copy_gone = self
+            .copy
+            .as_ref()
+            .and_then(CopyText::lines_left)
+            .is_some_and(|left| !self.scroll.exists(screen, LineId::Primary(left.start)));
         if synced.renumbered {
             self.cancel_pointer(cx);
-        }
-        if synced.renumbered || gone {
             self.clear_selection();
+        }
+        if gone {
+            self.selection = None;
+        }
+        if copy_gone {
+            self.copy = None;
         }
         if synced.rows_arrived || synced.renumbered || gone {
             cx.notify();
