@@ -689,6 +689,9 @@ impl SessionPub {
             FetchReq::ItemContent {
                 item, offset, max, ..
             } => item_content(items, source, items.session, &item, offset, max),
+            FetchReq::SessionPrompts { before, .. } => super::prompts::before(items, before)
+                .map(|prompts| FetchBody::SessionPrompts { prompts })
+                .map_err(|message| FetchError::Internal { message }),
             // Not a session's to answer.
             FetchReq::SearchHistory { .. }
             | FetchReq::PromptHistory { .. }

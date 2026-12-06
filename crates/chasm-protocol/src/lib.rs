@@ -95,5 +95,6 @@ pub use topic::*;
 /// made before its setup and branches named in the background, version 15
 /// settling and fencing a worktree being removed, version 16 worktrees
 /// of pull requests, version 17 forking a session from a reply, version 18
-/// blocked terminal runs.
-pub const PROTOCOL: u16 = 18;
+/// blocked terminal runs, version 19 a session's prompts on unloaded pages
+/// and a new worktree's harness.
+pub const PROTOCOL: u16 = 19;

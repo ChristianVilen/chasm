@@ -6,7 +6,7 @@ use chasm_model::{
 };
 use chasm_protocol::TimelineRow;
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba,
+    AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Pixels, Rgba,
     ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, point, prelude::*,
     px, relative,
 };
@@ -968,16 +968,21 @@ fn toggle(
     move |this, _, _, cx| this.toggle(key.clone(), cx)
 }
 
-/// A row placed in the centered column, indented under its subagents.
-fn frame(row: &Row, content: AnyElement) -> AnyElement {
-    let gap = match row.gap {
+/// The space a row keeps above its content, inside the row.
+pub(super) fn row_gap(gap: Gap) -> Pixels {
+    match gap {
         Gap::None => px(0.),
         Gap::Top => style::space::S16 + style::space::S8,
         Gap::Tight => style::space::S6,
         Gap::Normal => style::space::S14,
         // `.col > * + .uwrap { margin-top: 10px }` on the column's gap.
         Gap::Turn => style::space::S14 + style::space::S10,
-    };
+    }
+}
+
+/// A row placed in the centered column, indented under its subagents.
+fn frame(row: &Row, content: AnyElement) -> AnyElement {
+    let gap = row_gap(row.gap);
     let mut inner = div().w_full().max_w(style::column::MAX_WIDTH);
     // Inside a subagent the gap is part of the indent, so its rule runs on.
     inner = if row.depth > 0 {

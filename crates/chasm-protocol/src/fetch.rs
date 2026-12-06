@@ -4,7 +4,7 @@ use chasm_model::{Harness, ItemId, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{ProjectId, WorktreeRef};
-use crate::topic::TimelineRow;
+use crate::topic::{TimelinePos, TimelineRow};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchReq {
@@ -24,6 +24,13 @@ pub enum FetchReq {
         tail: u32,
         #[serde(default, skip_serializing_if = "is_false")]
         preview: bool,
+    },
+    /// The main-scope prompts of `session` before `before`, oldest first:
+    /// those on pages a subscription hasn't loaded, for its chat's list of
+    /// prompts.
+    SessionPrompts {
+        session: SessionId,
+        before: TimelinePos,
     },
     /// Up to `limit` past sessions of any harness matching `query`, most
     /// recently active first: those with a title, directory or message
@@ -72,6 +79,9 @@ pub enum FetchBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview: Option<PeekPreview>,
     },
+    SessionPrompts {
+        prompts: Vec<PromptSummary>,
+    },
     SearchHistory {
         hits: Vec<HistoryHit>,
         /// The index is still reading the history for the first time, so
@@ -96,6 +106,25 @@ pub enum FetchBody {
     Repos {
         repos: Vec<Repo>,
     },
+}
+
+/// A prompt of a session, as its chat lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSummary {
+    pub id: ItemId,
+    pub pos: TimelinePos,
+    /// The start of its text, leading whitespace skipped: at most
+    /// [`PromptSummary::CHARS`] characters.
+    pub text: String,
+    pub at_ms: i64,
+    /// When the turn's last reply before the next prompt started, if it
+    /// has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_ms: Option<i64>,
+}
+
+impl PromptSummary {
+    pub const CHARS: usize = 400;
 }
 
 /// A pull request to pick for a new worktree.

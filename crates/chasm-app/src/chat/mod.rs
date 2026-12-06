@@ -218,7 +218,8 @@ impl ChatView {
         // Repainted when it can act again.
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&hub, |this, _, fetched: &crate::sync::Fetched, cx| {
-            this.recall_listed(fetched, cx)
+            this.recall_listed(fetched, cx);
+            this.earlier_listed(fetched, cx);
         })
         .detach();
         let files = crate::files::FileIndex::global(cx);
@@ -488,7 +489,9 @@ impl ChatView {
         // A reader at the main scope's "earlier messages" row keeps the
         // content below it where it is once the page arrives above it.
         let top = self.list.logical_scroll_top();
+        // A jump to an earlier prompt places the list itself.
         let below_older = match self.rows.get(top.item_ix) {
+            _ if self.jumping() => None,
             Some(Row {
                 key: RowKey::Older(_),
                 ..
@@ -548,7 +551,9 @@ impl ChatView {
             .collect();
         self.wells.retain(|(k, _), _| open.contains(k));
         let prompts = self.prompt_rows(cx);
+        self.list_earlier(cx);
         self.minimap.set_prompts(prompts);
+        self.resume_jump(cx);
         self.refresh_find(cx);
     }
 

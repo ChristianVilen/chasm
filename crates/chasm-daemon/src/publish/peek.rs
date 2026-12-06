@@ -291,7 +291,7 @@ fn reason(live: &LiveState) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::publish) mod tests {
     use std::time::{Duration, Instant};
 
     use chasm_model::{ItemId, ItemStatus, OpenRequest, RequestId, RunSeq, TaskId, TurnId};
@@ -299,9 +299,9 @@ mod tests {
 
     use super::*;
 
-    const SESSION: &str = "S";
+    pub(in crate::publish) const SESSION: &str = "S";
 
-    fn item(id: ItemId, scope: ScopeId, at_ms: i64, body: ItemBody) -> Item {
+    pub(in crate::publish) fn item(id: ItemId, scope: ScopeId, at_ms: i64, body: ItemBody) -> Item {
         Item {
             id,
             scope,
@@ -313,7 +313,7 @@ mod tests {
         }
     }
 
-    fn prompt(n: u64, text: &str) -> Item {
+    pub(in crate::publish) fn prompt(n: u64, text: &str) -> Item {
         let body = ItemBody::UserMessage {
             attachments: Vec::new(),
             text: text.into(),
@@ -328,7 +328,7 @@ mod tests {
         )
     }
 
-    fn said(n: u64, scope: ScopeId, text: &str) -> Item {
+    pub(in crate::publish) fn said(n: u64, scope: ScopeId, text: &str) -> Item {
         let body = ItemBody::AssistantText {
             text: text.into(),
             resume_at: None,
@@ -341,7 +341,7 @@ mod tests {
         )
     }
 
-    fn tool(n: u64, input: &str) -> Item {
+    pub(in crate::publish) fn tool(n: u64, input: &str) -> Item {
         let body = ItemBody::ToolCall {
             tool: chasm_model::ToolKind::Bash,
             name: "Bash".into(),
@@ -392,7 +392,7 @@ mod tests {
     }
 
     /// A cache holding `items`, numbered in order.
-    fn cache(items: Vec<Item>) -> (tempfile::TempDir, Connection) {
+    pub(in crate::publish) fn cache(items: Vec<Item>) -> (tempfile::TempDir, Connection) {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(cache::CACHE_FILE);
         let writer = cache::Writer::spawn(cache::open(&path, "1").unwrap());

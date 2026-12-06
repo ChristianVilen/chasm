@@ -25,6 +25,7 @@ pub mod global;
 pub mod out;
 mod peek;
 pub mod pr;
+mod prompts;
 pub mod session;
 
 use std::collections::HashMap;
@@ -653,9 +654,9 @@ fn handle(
         }
         ClientMsg::Fetch { req, what } => {
             let session = match &what {
-                FetchReq::ItemContent { session, .. } | FetchReq::Peek { session, .. } => {
-                    session.to_string()
-                }
+                FetchReq::ItemContent { session, .. }
+                | FetchReq::Peek { session, .. }
+                | FetchReq::SessionPrompts { session, .. } => session.to_string(),
                 FetchReq::SearchHistory { .. }
                 | FetchReq::PromptHistory { .. }
                 | FetchReq::InspectWorktree { .. }

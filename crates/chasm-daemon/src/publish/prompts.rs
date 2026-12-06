@@ -1,0 +1,253 @@
+//! A session's prompts before a position
+//! ([`FetchReq::SessionPrompts`](chasm_protocol::FetchReq::SessionPrompts)),
+//! for a chat to list those on pages it hasn't loaded.
+//!
+//! As the hover preview's search does ([`super::peek`]), SQLite reads the
+//! cached items and only prompt and message items are parsed, and of
+//! those only the start of a prompt and when each was made. A turn's
+//! length runs to its last reply or reasoning, as no other item is
+//! parsed.
+//!
+//! At most [`MAX_PROMPTS`] are listed, the latest, so the answer fits a
+//! frame whatever the session's length.
+
+use std::collections::BTreeMap;
+
+use chasm_model::reducer::ItemSeq;
+use chasm_model::{Item, ItemBody, ScopeId};
+use chasm_protocol::{PromptSummary, TimelinePos};
+use rusqlite::params;
+
+use super::session::Items;
+use crate::cache;
+
+/// The most prompts listed.
+pub const MAX_PROMPTS: usize = 4000;
+
+/// What one main-scope item adds to the list.
+enum Found {
+    Prompt(PromptSummary),
+    Reply(i64),
+    Other,
+}
+
+impl Found {
+    fn of(seq: ItemSeq, item: &Item) -> Self {
+        match &item.body {
+            ItemBody::UserMessage { text, .. } => Found::Prompt(PromptSummary {
+                id: item.id.clone(),
+                pos: TimelinePos(seq.0),
+                text: start(text),
+                at_ms: item.at_ms,
+                reply_ms: None,
+            }),
+            ItemBody::AssistantText { .. } | ItemBody::Reasoning { .. } => Found::Reply(item.at_ms),
+            _ => Found::Other,
+        }
+    }
+}
+
+/// The start of a prompt's text, as [`PromptSummary::text`] holds it.
+fn start(text: &str) -> String {
+    let text = text.trim_start();
+    let end = text
+        .char_indices()
+        .nth(PromptSummary::CHARS)
+        .map_or(text.len(), |(i, _)| i);
+    text[..end].to_owned()
+}
+
+/// The main-scope prompts of the session `items` holds before `before`,
+/// oldest first.
+pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, String> {
+    // A later entry of a seq replaces an earlier one.
+    let mut newer: BTreeMap<ItemSeq, &Item> = items
+        .newer
+        .iter()
+        .filter(|(seq, item)| item.scope == ScopeId::Main {} && seq.0 < before.0)
+        .map(|(seq, item)| (*seq, *item))
+        .collect();
+    // Prompts are `user:` items; replies and reasoning are `msg:` items,
+    // or `text:` and `reasoning:` ones of a harness with no message IDs;
+    // also as a fork's copies.
+    let mut stmt = items
+        .cache
+        .prepare_cached(
+            "SELECT seq, item_id, \
+               CASE WHEN bare GLOB 'user:*' OR reply \
+                 THEN json_extract(item, '$.at_ms') END, \
+               CASE WHEN bare GLOB 'user:*' \
+                 THEN substr(ltrim(json_extract(item, '$.body.UserMessage.text'), \
+                   ' ' || char(9, 10, 13)), 1, ?4) END, \
+               reply \
+             FROM (SELECT seq, item_id, bare, item, \
+                 bare GLOB 'msg:*' OR bare GLOB 'text:*' OR bare GLOB 'reasoning:*' AS reply \
+               FROM (SELECT seq, item_id, replace(item_id, 'fork:', '') AS bare, item \
+                 FROM timeline_items INDEXED BY timeline_items_scope \
+                 WHERE session_id = ?1 AND scope = ?2 AND seq < ?3 ORDER BY seq))",
+        )
+        .map_err(|e| e.to_string())?;
+    let cached = stmt
+        .query_map(
+            params![
+                items.session,
+                cache::scope_key(&ScopeId::Main {}),
+                before.0 as i64,
+                // `start` trims what's left, as Rust's whitespace is more.
+                PromptSummary::CHARS as i64 * 2
+            ],
+            |r| {
+                let seq = ItemSeq(r.get::<_, i64>(0)? as u64);
+                let at_ms = r.get::<_, Option<i64>>(2)?.unwrap_or_default();
+                Ok((
+                    seq,
+                    match (r.get::<_, Option<String>>(3)?, r.get::<_, bool>(4)?) {
+                        (Some(text), _) => Found::Prompt(PromptSummary {
+                            id: serde_json::from_value(r.get::<_, String>(1)?.into()).map_err(
+                                |e| {
+                                    rusqlite::Error::FromSqlConversionFailure(
+                                        1,
+                                        rusqlite::types::Type::Text,
+                                        Box::new(e),
+                                    )
+                                },
+                            )?,
+                            pos: TimelinePos(seq.0),
+                            text: start(&text),
+                            at_ms,
+                            reply_ms: None,
+                        }),
+                        (None, true) => Found::Reply(at_ms),
+                        (None, false) => Found::Other,
+                    },
+                ))
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let mut prompts: Vec<PromptSummary> = Vec::new();
+    let mut take = |found: Found| match found {
+        Found::Prompt(p) => prompts.push(p),
+        Found::Reply(at) => {
+            if let Some(last) = prompts.last_mut() {
+                last.reply_ms = Some(last.reply_ms.map_or(at, |r| r.max(at)));
+            }
+        }
+        Found::Other => {}
+    };
+    for row in cached {
+        let (seq, found) = row.map_err(|e| e.to_string())?;
+        // Newer items before this one, and this one if `newer` replaces it.
+        let mut replaced = false;
+        while let Some(entry) = newer.first_entry()
+            && *entry.key() <= seq
+        {
+            let (at, item) = entry.remove_entry();
+            replaced |= at == seq;
+            take(Found::of(at, item));
+        }
+        if !replaced {
+            take(found);
+        }
+    }
+    for (seq, item) in newer {
+        take(Found::of(seq, item));
+    }
+    let over = prompts.len().saturating_sub(MAX_PROMPTS);
+    prompts.drain(..over);
+    Ok(prompts)
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::ItemId;
+
+    use super::super::peek::tests::{SESSION, cache as fixture, prompt, said, tool};
+    use super::*;
+
+    fn listed(
+        cache: &rusqlite::Connection,
+        newer: &[(ItemSeq, &Item)],
+        upto: u64,
+    ) -> Vec<(String, u64, i64, Option<i64>)> {
+        let items = Items {
+            cache,
+            session: SESSION,
+            newer: newer.to_vec(),
+        };
+        before(&items, TimelinePos(upto))
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.text, p.pos.0, p.at_ms, p.reply_ms))
+            .collect()
+    }
+
+    /// Prompts before the bound, oldest first, each with its turn's last
+    /// reply; tool calls aren't parsed, and a turn ends at the bound.
+    #[test]
+    fn prompts_before_a_position_with_their_last_replies() {
+        let big = "x".repeat(1 << 20);
+        let (_tmp, cache) = fixture(vec![
+            prompt(0, "  first\nprompt"),
+            said(1, ScopeId::Main {}, "a"),
+            tool(2, &big),
+            said(3, ScopeId::Main {}, "b"),
+            prompt(4, "second"),
+            tool(5, &big),
+            prompt(6, &"é".repeat(PromptSummary::CHARS + 10)),
+            said(7, ScopeId::Main {}, "c"),
+            said(8, ScopeId::Main {}, "beyond the bound"),
+        ]);
+        let got = listed(&cache, &[], 8);
+        assert_eq!(
+            got[..2],
+            [
+                ("first\nprompt".to_owned(), 0, 0, Some(3)),
+                ("second".to_owned(), 4, 4, None),
+            ]
+        );
+        assert_eq!(got[2].0.chars().count(), PromptSummary::CHARS);
+        assert_eq!((got[2].1, got[2].3), (6, Some(7)));
+        assert_eq!(listed(&cache, &[], 4).len(), 1);
+        // Leading blank lines don't use up the start read.
+        let (_tmp2, blank) = fixture(vec![prompt(
+            0,
+            &format!("{}hello", "\n".repeat(PromptSummary::CHARS * 3)),
+        )]);
+        assert_eq!(listed(&blank, &[], 1)[0].0, "hello");
+        let items = Items {
+            cache: &cache,
+            session: SESSION,
+            newer: Vec::new(),
+        };
+        let ids: Vec<ItemId> = (before(&items, TimelinePos(8)).unwrap().into_iter())
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [ItemId::user("u0"), ItemId::user("u4"), ItemId::user("u6")]
+        );
+    }
+
+    /// Uncommitted items replace the cached ones of their seq and add
+    /// their own.
+    #[test]
+    fn newer_items_replace_and_add() {
+        let (_tmp, cache) = fixture(vec![prompt(0, "cached"), said(1, ScopeId::Main {}, "a")]);
+        let replaced = prompt(0, "replaced");
+        let reply = said(5, ScopeId::Main {}, "b");
+        let mut added = prompt(6, "added");
+        added.id = ItemId::user("u-added");
+        let newer = [
+            (ItemSeq(0), &replaced),
+            (ItemSeq(2), &reply),
+            (ItemSeq(3), &added),
+        ];
+        assert_eq!(
+            listed(&cache, &newer, 10),
+            [
+                ("replaced".to_owned(), 0, 0, Some(5)),
+                ("added".to_owned(), 3, 6, None),
+            ]
+        );
+    }
+}

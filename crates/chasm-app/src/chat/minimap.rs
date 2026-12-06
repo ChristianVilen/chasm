@@ -10,15 +10,19 @@
 //! and ↵ to pick one and Esc to close. It closes once the pointer has
 //! left both the rail and the list, unless its filter has focus.
 //!
-//! The rail covers the prompts loaded so far. It keeps its preview or
-//! list across re-renders, such as a reply streaming, until the count of
-//! prompts changes.
+//! The rail covers every prompt: those on pages the transcript hasn't
+//! loaded come from chasmd as their text and times, and a jump to one
+//! loads pages until it arrives. It keeps its preview or list across
+//! re-renders, such as a reply streaming or a page arriving, until the
+//! count of prompts changes.
 
 use std::ops::Range;
 use std::time::Instant;
 
+use chasm_client::TimelineView;
 use chasm_editor::{Editor, EditorEvent};
-use chasm_model::{ItemBody, ItemStatus, ScopeId};
+use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
+use chasm_protocol::{FetchBody, FetchId, FetchReq, PageCursor, PromptSummary};
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, Focusable, HighlightStyle, KeyBinding,
     ListOffset, MouseButton, Pixels, Rgba, ScrollHandle, SharedString, StyledText, Subscription,
@@ -82,6 +86,8 @@ const LIST_ROW: f32 = 26.;
 /// prompt.
 const REPLY_CHARS: usize = 400;
 const PROMPT_CHARS: usize = 200;
+/// The space a jump leaves above the prompt it goes to.
+const JUMP_MARGIN: Pixels = px(16.);
 
 /// The prompts the rail's ticks stand for, of `prompts`: each one up to
 /// [`MAX_TICKS`], else that many sampled evenly, the first and last
@@ -160,8 +166,22 @@ struct List {
 /// The minimap's state between frames.
 #[derive(Default)]
 pub(super) struct Minimap {
-    /// The rows of the main scope's prompts, in order.
+    /// The rows of the main scope's loaded prompts, in order.
     pub prompts: Vec<usize>,
+    /// The prompts on pages not loaded yet, oldest first; they come
+    /// before [`Self::prompts`].
+    pub earlier: Vec<PromptSummary>,
+    /// The ask for [`Self::earlier`] on its way, and the page it lists
+    /// the prompts before.
+    asking: Option<(FetchId, PageCursor)>,
+    /// The page an ask failed for, on the connection it was made on.
+    failed: Option<(u64, PageCursor)>,
+    /// The page [`Self::earlier`] was listed before.
+    listed: Option<PageCursor>,
+    /// The earlier prompt a jump loads pages until.
+    jump: Option<ItemId>,
+    /// The count of prompts the preview and the list were shown with.
+    count: usize,
     /// The tick under the pointer, of a chat short enough for previews.
     pub hovered: Option<usize>,
     over_rail: bool,
@@ -175,16 +195,27 @@ pub(super) struct Minimap {
 }
 
 impl Minimap {
-    /// Takes the prompts' rows; a new count of them drops the preview and
-    /// the list.
+    /// Takes the loaded prompts' rows.
     pub(super) fn set_prompts(&mut self, prompts: Vec<usize>) {
-        if prompts.len() != self.prompts.len() {
+        self.prompts = prompts;
+        self.recount();
+    }
+
+    /// A new count of prompts drops the preview and the list.
+    fn recount(&mut self) {
+        let count = self.len();
+        if count != self.count {
             self.hovered = None;
             self.list = None;
             self.opening = None;
             self.closing = None;
         }
-        self.prompts = prompts;
+        self.count = count;
+    }
+
+    /// The count of prompts, loaded or not.
+    pub(super) fn len(&self) -> usize {
+        self.earlier.len() + self.prompts.len()
     }
 
     /// Whether the list of prompts is open.
@@ -200,7 +231,7 @@ impl Minimap {
     }
 
     fn long(&self) -> bool {
-        self.prompts.len() > MAX_TICKS
+        self.len() > MAX_TICKS
     }
 }
 
@@ -224,16 +255,39 @@ impl ChatView {
 
     /// Which prompts' turns, from the prompt to the next one, are in view.
     pub(super) fn turns_in_view(&self) -> Vec<bool> {
-        let prompts = &self.minimap.prompts;
+        let (earlier, prompts) = (self.minimap.earlier.len(), &self.minimap.prompts);
+        let mut out = vec![false; earlier + prompts.len()];
         let Some((first, last)) = self.rows_in_view() else {
-            return vec![false; prompts.len()];
+            return out;
         };
-        (prompts.iter().enumerate())
-            .map(|(k, &row)| {
-                let end = prompts.get(k + 1).copied().unwrap_or(self.rows.len());
-                row <= last && end > first
+        // The last earlier prompt's turn goes on in the loaded rows above
+        // the first loaded prompt.
+        let start = prompts.first().copied().unwrap_or(self.rows.len());
+        if earlier > 0 {
+            out[earlier - 1] = (first..=last)
+                .take_while(|r| *r < start)
+                .any(|r| !matches!(self.rows[r].key, RowKey::Older(_)));
+        }
+        for (k, &row) in prompts.iter().enumerate() {
+            let end = prompts.get(k + 1).copied().unwrap_or(self.rows.len());
+            out[earlier + k] = row <= last && end > first;
+        }
+        out
+    }
+
+    /// When the latest main-scope item of `rows` started.
+    fn last_at(&self, view: &TimelineView, rows: Range<usize>) -> Option<i64> {
+        (self.rows[rows].iter())
+            .flat_map(|r| match &r.key {
+                RowKey::Item(ScopeId::Main {}, id)
+                | RowKey::Part(ScopeId::Main {}, id, _)
+                | RowKey::Run(ScopeId::Main {}, id) => {
+                    std::iter::once(id).chain(r.members.iter()).collect()
+                }
+                _ => Vec::new(),
             })
-            .collect()
+            .filter_map(|id| view.get(id).map(|t| t.item.at_ms))
+            .max()
     }
 
     /// Each prompt's text on a line, and how long its turn took, in
@@ -244,46 +298,150 @@ impl ChatView {
             return Vec::new();
         };
         let prompts = &self.minimap.prompts;
-        (prompts.iter().enumerate())
-            .map(|(k, &row)| {
-                let RowKey::Item(_, id) = &self.rows[row].key else {
-                    return (SharedString::default(), None);
-                };
-                let Some(prompt) = view.get(id).map(|t| &t.item) else {
-                    return (SharedString::default(), None);
-                };
-                let text = match &prompt.body {
-                    ItemBody::UserMessage { text, .. } => one_line(text, PROMPT_CHARS),
-                    _ => String::new(),
-                };
-                // From the prompt to the start of the turn's last item.
-                let end = prompts.get(k + 1).copied().unwrap_or(self.rows.len());
-                let last = (self.rows[row + 1..end].iter())
-                    .flat_map(|r| match &r.key {
-                        RowKey::Item(ScopeId::Main {}, id)
-                        | RowKey::Part(ScopeId::Main {}, id, _)
-                        | RowKey::Run(ScopeId::Main {}, id) => {
-                            std::iter::once(id).chain(r.members.iter()).collect()
-                        }
-                        _ => Vec::new(),
-                    })
-                    .filter_map(|id| view.get(id).map(|t| t.item.at_ms))
-                    .max();
-                let secs = last.map(|at| (at - prompt.at_ms) / 1000).filter(|s| *s > 0);
-                (text.into(), secs)
-            })
-            .collect()
+        let earlier = &self.minimap.earlier;
+        // The last earlier prompt's turn may end in the loaded rows.
+        let start = prompts.first().copied().unwrap_or(self.rows.len());
+        let seam = self.last_at(view, 0..start);
+        let secs = |from: i64, to: Option<i64>| to.map(|at| (at - from) / 1000).filter(|s| *s > 0);
+        let earlier = earlier.iter().enumerate().map(|(k, p)| {
+            let last = match k + 1 == earlier.len() {
+                true => p.reply_ms.max(seam),
+                false => p.reply_ms,
+            };
+            (one_line(&p.text, PROMPT_CHARS).into(), secs(p.at_ms, last))
+        });
+        let loaded = (prompts.iter().enumerate()).map(|(k, &row)| {
+            let RowKey::Item(_, id) = &self.rows[row].key else {
+                return (SharedString::default(), None);
+            };
+            let Some(prompt) = view.get(id).map(|t| &t.item) else {
+                return (SharedString::default(), None);
+            };
+            let text = match &prompt.body {
+                ItemBody::UserMessage { text, .. } => one_line(text, PROMPT_CHARS),
+                _ => String::new(),
+            };
+            // From the prompt to the start of the turn's last item.
+            let end = prompts.get(k + 1).copied().unwrap_or(self.rows.len());
+            let last = self.last_at(view, row + 1..end);
+            (text.into(), secs(prompt.at_ms, last))
+        });
+        earlier.chain(loaded).collect()
     }
 
-    /// Scrolls to prompt `k`.
+    /// Scrolls to prompt `k`; to an earlier one once the pages down to it
+    /// have loaded.
     pub(super) fn go_to_prompt(&mut self, k: usize, cx: &mut Context<Self>) {
-        if let Some(&row) = self.minimap.prompts.get(k) {
-            self.list.scroll_to(ListOffset {
-                item_ix: row,
-                offset_in_item: px(0.),
-            });
-            cx.notify();
+        let earlier = self.minimap.earlier.len();
+        self.minimap.jump = None;
+        if let Some(p) = self.minimap.earlier.get(k) {
+            self.minimap.jump = Some(p.id.clone());
+            self.load_older(&ScopeId::Main {}, cx);
+        } else if let Some(&row) = self.minimap.prompts.get(k - earlier) {
+            self.scroll_to_prompt(row);
         }
+        cx.notify();
+    }
+
+    /// Whether a jump waits for an earlier page.
+    pub(super) fn jumping(&self) -> bool {
+        self.minimap.jump.is_some()
+    }
+
+    /// Goes on with a jump to an earlier prompt once rows changed: to the
+    /// prompt once it is loaded, else to the next older page.
+    pub(super) fn resume_jump(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.minimap.jump.clone() else {
+            return;
+        };
+        let loaded = self
+            .rows
+            .iter()
+            .position(|r| matches!(&r.key, RowKey::Item(ScopeId::Main {}, item) if *item == id));
+        if let Some(row) = loaded {
+            self.minimap.jump = None;
+            self.scroll_to_prompt(row);
+        } else if self.minimap.earlier.iter().any(|p| p.id == id) {
+            self.load_older(&ScopeId::Main {}, cx);
+        } else {
+            self.minimap.jump = None;
+        }
+    }
+
+    /// Scrolls to the prompt at `row`, [`JUMP_MARGIN`] below the top: into
+    /// the space the row keeps above it.
+    fn scroll_to_prompt(&mut self, row: usize) {
+        let gap = self
+            .rows
+            .get(row)
+            .map_or(px(0.), |r| super::rows::row_gap(r.gap));
+        self.list.scroll_to(ListOffset {
+            item_ix: row,
+            offset_in_item: (gap - JUMP_MARGIN).max(px(0.)),
+        });
+    }
+
+    /// Asks chasmd for the prompts on pages not loaded yet, unless it
+    /// listed them or is asked already, and lets go of those loaded since.
+    pub(super) fn list_earlier(&mut self, cx: &mut Context<Self>) {
+        let older = (self.view(self.hub.read(cx), &ScopeId::Main {})).and_then(|v| v.older);
+        let m = &mut self.minimap;
+        let connection = self.hub.read(cx).state().connection();
+        let Some(older) = older else {
+            m.earlier.clear();
+            m.listed = None;
+            m.asking = None;
+            return;
+        };
+        m.earlier.retain(|p| p.pos < older.before);
+        // What's kept is listed only before the loaded pages, should they
+        // shrink again.
+        if let Some(listed) = &mut m.listed
+            && listed.epoch == older.epoch
+            && older.before < listed.before
+        {
+            *listed = older;
+        }
+        let covers = |c: &PageCursor| c.epoch == older.epoch && older.before <= c.before;
+        if m.listed.as_ref().is_some_and(covers)
+            || m.asking.as_ref().is_some_and(|(_, c)| covers(c))
+            || m.failed.as_ref() == Some(&(connection, older))
+        {
+            return;
+        }
+        let what = FetchReq::SessionPrompts {
+            session: self.session,
+            before: older.before,
+        };
+        let req = self.hub.update(cx, |hub, _| hub.fetch(what));
+        self.minimap.asking = Some((req, older));
+    }
+
+    /// Takes the earlier prompts chasmd listed. A failed ask is made again
+    /// once the transcript's pages or the connection change.
+    pub(super) fn earlier_listed(
+        &mut self,
+        fetched: &crate::sync::Fetched,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((req, cursor)) = self.minimap.asking else {
+            return;
+        };
+        if fetched.req != req {
+            return;
+        }
+        self.minimap.asking = None;
+        let Ok(FetchBody::SessionPrompts { prompts }) = &fetched.body else {
+            let connection = self.hub.read(cx).state().connection();
+            self.minimap.failed = Some((connection, cursor));
+            return;
+        };
+        self.minimap.failed = None;
+        self.minimap.listed = Some(cursor);
+        self.minimap.earlier = prompts.clone();
+        self.list_earlier(cx);
+        self.minimap.recount();
+        cx.notify();
     }
 
     /// The pointer came onto the rail or left it.
@@ -373,7 +531,7 @@ impl ChatView {
         });
         let rows = ScrollHandle::new();
         // Your place in the middle of the list.
-        let n = self.minimap.prompts.len();
+        let n = self.minimap.len();
         if let Some(place) = self.turns_in_view().iter().position(|v| *v) {
             let shown = (f32::from(LIST_HEIGHT) - LIST_HEADER).min(n as f32 * LIST_ROW);
             let y = (place as f32 * LIST_ROW + LIST_ROW / 2. - shown / 2.)
@@ -465,7 +623,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let n = self.minimap.prompts.len();
+        let n = self.minimap.len();
         if n < 2 {
             return None;
         }
@@ -575,7 +733,7 @@ impl ChatView {
     /// The preview beside tick `k`, of prompt `i`: the prompt, its turn's
     /// last reply, and where the turn is.
     fn render_preview(&mut self, k: usize, i: usize, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let n = self.minimap.prompts.len();
+        let n = self.minimap.len();
         let (prompt, reply) = self.turn_preview(i, cx)?;
         let secs = self.prompt_texts(cx).get(i).and_then(|(_, s)| *s);
         let place = match secs {
@@ -807,12 +965,16 @@ impl ChatView {
     }
 
     /// Prompt `k`'s text and the start of its turn's last reply, each on
-    /// a line.
+    /// a line; only the text of an earlier prompt.
     fn turn_preview(
         &mut self,
         k: usize,
         cx: &mut Context<Self>,
     ) -> Option<(SharedString, Option<SharedString>)> {
+        if let Some(p) = self.minimap.earlier.get(k) {
+            return Some((one_line(&p.text, usize::MAX).into(), None));
+        }
+        let k = k - self.minimap.earlier.len();
         let row = *self.minimap.prompts.get(k)?;
         let end = (self.minimap.prompts.get(k + 1).copied()).unwrap_or(self.rows.len());
         let hub = self.hub.clone();
@@ -1040,6 +1202,92 @@ mod tests {
             hub.apply_events(vec![Event::Topic { handle, msg }], cx)
         });
         frames(cx);
+    }
+
+    /// A chat whose earlier pages aren't loaded lists their prompts as
+    /// chasmd tells them, and a jump to one loads the page and leaves
+    /// [`JUMP_MARGIN`] above it.
+    #[gpui::test]
+    fn earlier_pages_prompts_are_listed_and_jumped_to(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_model::ItemId;
+        use chasm_protocol::{ServerMsg, SubId, TimelinePos};
+
+        use super::super::find::tests::turns;
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        // The latest 20 turns show; 10 earlier ones are on a page.
+        serve(cx, turns(10, 30, &[]), Some(20));
+        frames(cx);
+        let chat = chats[0].clone();
+        let (req, before) = chat.read_with(cx, |c, _| c.minimap.asking.unwrap());
+        assert_eq!(before.before, TimelinePos(20));
+        // A failed ask isn't made again on the same connection, and is
+        // once that changes.
+        let failed = Err(chasm_protocol::FetchError::Internal {
+            message: "disconnected".into(),
+        });
+        chat.update(cx, |c, cx| {
+            c.earlier_listed(&crate::sync::Fetched { req, body: failed }, cx);
+            c.list_earlier(cx);
+            assert!(c.minimap.asking.is_none());
+            c.minimap.failed.as_mut().unwrap().0 += 1;
+            c.list_earlier(cx);
+        });
+        let (req, _) = chat.read_with(cx, |c, _| c.minimap.asking.unwrap());
+        let prompts = (0..10)
+            .map(|t| PromptSummary {
+                id: ItemId::user(&format!("i{}", t * 2)),
+                pos: TimelinePos(t * 2),
+                text: format!("Question {t}"),
+                at_ms: 0,
+                reply_ms: None,
+            })
+            .collect();
+        let body = Ok(FetchBody::SessionPrompts { prompts });
+        chat.update(cx, |c, cx| {
+            c.earlier_listed(&crate::sync::Fetched { req, body }, cx)
+        });
+        frames(cx);
+        let texts = chat.read_with(cx, |c, cx| c.prompt_texts(cx));
+        assert_eq!(texts.len(), 30);
+        assert_eq!(texts[0].0.as_ref(), "Question 0");
+        assert_eq!(texts[29].0.as_ref(), "Question 29");
+        let lit = chat.read_with(cx, |c, _| c.turns_in_view());
+        assert!(!lit[..10].iter().any(|v| *v));
+
+        // A jump to the third waits for the page, then goes to it.
+        chat.update(cx, |c, cx| c.go_to_prompt(2, cx));
+        assert!(chat.read_with(cx, |c, _| c.jumping()));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+        });
+        let page = Event::Topic {
+            handle,
+            msg: ServerMsg::PageAdded {
+                sub: SubId(201),
+                seq: 1,
+                rows: turns(0, 10, &[]),
+                older: None,
+            },
+        };
+        hub.update(cx, |hub, cx| hub.apply_events(vec![page], cx));
+        frames(cx);
+        let (jumping, earlier, count) = chat.read_with(cx, |c, _| {
+            (c.jumping(), c.minimap.earlier.len(), c.minimap.len())
+        });
+        assert_eq!((jumping, earlier, count), (false, 0, 30));
+        let row = chat.read_with(cx, |c, _| c.minimap.prompts[2]);
+        assert!(in_view(&chat, row, cx));
+        let (top, gap, viewport) = chat.read_with(cx, |c, _| {
+            (
+                c.list.bounds_for_item(row).unwrap().top(),
+                super::super::rows::row_gap(c.rows[row].gap),
+                c.list.viewport_bounds().top(),
+            )
+        });
+        assert_eq!(top + gap, viewport + JUMP_MARGIN);
     }
 
     #[gpui::test]

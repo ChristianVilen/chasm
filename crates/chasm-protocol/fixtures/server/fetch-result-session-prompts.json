@@ -1,0 +1,26 @@
+{
+  "FetchResult": {
+    "req": 12,
+    "body": {
+      "Ok": {
+        "SessionPrompts": {
+          "prompts": [
+            {
+              "id": "user:5d0c7a52-0f1e-4b8e-9d55-4b6f5a1e2c01",
+              "pos": 3,
+              "text": "run the tests",
+              "at_ms": 1764850000000,
+              "reply_ms": 1764850050000
+            },
+            {
+              "id": "user:5d0c7a52-0f1e-4b8e-9d55-4b6f5a1e2c02",
+              "pos": 40,
+              "text": "now fix the failing one",
+              "at_ms": 1764850100000
+            }
+          ]
+        }
+      }
+    }
+  }
+}
