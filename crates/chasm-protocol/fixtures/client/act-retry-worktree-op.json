@@ -3,7 +3,8 @@
     "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
     "action": {
       "RetryWorktreeOp": {
-        "op": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8"
+        "op": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+        "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA"
       }
     }
   }

@@ -31,6 +31,16 @@ pub struct Act {
     action: Command,
 }
 
+/// A run of a worktree operation.
+#[derive(Args)]
+struct OpRun {
+    op: ActionId,
+    /// The run acted on, the row's `attempt`: refused once another took
+    /// its place
+    #[arg(long)]
+    attempt: ActionId,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Allocate a session in a directory; its run starts on its first send
@@ -193,13 +203,13 @@ enum Command {
     },
     /// Run a failed or interrupted worktree operation again from the step
     /// it stopped at
-    RetryWorktreeOp { op: ActionId },
+    RetryWorktreeOp(OpRun),
     /// Skip the step a worktree creation stopped at and run the rest
-    ContinueWorktreeOp { op: ActionId },
+    ContinueWorktreeOp(OpRun),
     /// Stop a worktree operation's running step
-    StopWorktreeOp { op: ActionId },
+    StopWorktreeOp(OpRun),
     /// Forget a failed or interrupted worktree operation
-    DismissWorktreeOp { op: ActionId },
+    DismissWorktreeOp(OpRun),
     /// Start a new shell in a worktree, registering its project if needed
     CreateShell(WorktreeArgs),
     /// Name the worktree's popup shell, starting one if it has none
@@ -532,10 +542,14 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             project: project_id(paths, &project)?,
             snapshot,
         },
-        Command::RetryWorktreeOp { op } => Action::RetryWorktreeOp { op },
-        Command::ContinueWorktreeOp { op } => Action::ContinueWorktreeOp { op },
-        Command::StopWorktreeOp { op } => Action::StopWorktreeOp { op },
-        Command::DismissWorktreeOp { op } => Action::DismissWorktreeOp { op },
+        Command::RetryWorktreeOp(OpRun { op, attempt }) => Action::RetryWorktreeOp { op, attempt },
+        Command::ContinueWorktreeOp(OpRun { op, attempt }) => {
+            Action::ContinueWorktreeOp { op, attempt }
+        }
+        Command::StopWorktreeOp(OpRun { op, attempt }) => Action::StopWorktreeOp { op, attempt },
+        Command::DismissWorktreeOp(OpRun { op, attempt }) => {
+            Action::DismissWorktreeOp { op, attempt }
+        }
     })
 }
 

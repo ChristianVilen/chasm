@@ -356,6 +356,10 @@ pub struct WorktreeOpRow {
     /// every step is done.
     pub step: u32,
     pub state: WorktreeOpState,
+    /// The action that started its current or last run: the operation's
+    /// own, or a retry or continue of it. Retry, Continue, Stop and
+    /// Dismiss name it, so they act on the run they were shown.
+    pub attempt: ActionId,
     /// The session a create made in the worktree once it existed; its
     /// prompts wait while this row is there.
     #[serde(default, skip_serializing_if = "Option::is_none")]

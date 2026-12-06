@@ -374,7 +374,10 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
         from: None,
     }));
     assert_eq!(
-        app.act(Action::DismissWorktreeOp { op: id }),
+        app.act(Action::DismissWorktreeOp {
+            op: id,
+            attempt: id
+        }),
         ActResult::Rejected {
             reason: Rejection::Unsupported {}
         },
@@ -402,12 +405,55 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
     );
 
     // Retry runs the failed hook alone; it fails again, then passes.
-    let again = failure(app.act(Action::RetryWorktreeOp { op: id }));
+    let first_retry = chasm_client::new_action_id();
+    let again = failure(app.act_as(
+        first_retry,
+        Action::RetryWorktreeOp {
+            op: id,
+            attempt: id,
+        },
+    ));
     assert_eq!(again.stage, WorktreeStage::Hook);
     assert_eq!(fx.run_of(held), None, "no run starts while setup failed");
     assert_eq!(fx.queued(held), ["go", "and then this"]);
+    assert_eq!(op_row(&app, index, id).unwrap().attempt, first_retry);
+    // What was sent seeing the first failure doesn't act on the retry's.
+    let hooks = fx.calls().len();
+    let mut other = App::with_kind(&fx.live, ClientKind::Ctl);
+    for stale in [
+        Action::RetryWorktreeOp {
+            op: id,
+            attempt: id,
+        },
+        Action::ContinueWorktreeOp {
+            op: id,
+            attempt: id,
+        },
+        Action::DismissWorktreeOp {
+            op: id,
+            attempt: id,
+        },
+        Action::StopWorktreeOp {
+            op: id,
+            attempt: id,
+        },
+    ] {
+        assert_eq!(
+            other.act(stale.clone()),
+            ActResult::Rejected {
+                reason: Rejection::AlreadyResolved {}
+            },
+            "{stale:?}"
+        );
+    }
+    assert_eq!(fx.calls().len(), hooks, "nothing ran");
+    assert_eq!(op_row(&app, index, id).unwrap().attempt, first_retry);
+    assert_eq!(fx.run_of(held), None);
     fs::write(fx.root.join("ok"), "").unwrap();
-    let retried = app.act(Action::RetryWorktreeOp { op: id });
+    let retried = app.act(Action::RetryWorktreeOp {
+        op: id,
+        attempt: first_retry,
+    });
     let (path, session) = created(&retried);
     assert_eq!(Path::new(&path), fx.path("fail-a"));
     assert_eq!(session, Some(held), "the same session, made once");
@@ -431,7 +477,10 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
     failure(app.act_as(id, fx.create("fail-b", true)));
     let held = op_row(&app, index, id).unwrap().session.unwrap();
     assert_eq!(fx.run_of(held), None);
-    let continued = app.act(Action::ContinueWorktreeOp { op: id });
+    let continued = app.act(Action::ContinueWorktreeOp {
+        op: id,
+        attempt: id,
+    });
     assert_eq!(
         created(&continued),
         (fx.path("fail-b").to_string_lossy().into(), Some(held))
@@ -443,11 +492,17 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
     // Dismiss forgets it and keeps the worktree.
     let id = chasm_client::new_action_id();
     failure(app.act_as(id, fx.create("fail-c", false)));
-    done(&app.act(Action::DismissWorktreeOp { op: id }));
+    done(&app.act(Action::DismissWorktreeOp {
+        op: id,
+        attempt: id,
+    }));
     assert_eq!(op_row(&app, index, id), None);
     assert!(fx.path("fail-c").exists());
     assert_eq!(
-        app.act(Action::RetryWorktreeOp { op: id }),
+        app.act(Action::RetryWorktreeOp {
+            op: id,
+            attempt: id
+        }),
         ActResult::Rejected {
             reason: Rejection::NotFound {}
         }
@@ -476,11 +531,32 @@ fn stop_ends_the_running_hook() {
         op_row(app, index, id).is_some_and(|row| row.log.iter().any(|l| l == "started"))
     });
     let mut ctl = App::with_kind(&fx.live, ClientKind::Ctl);
-    done(&ctl.act(Action::StopWorktreeOp { op: id }));
+    // A stop naming another run of it leaves this one running.
+    let other = chasm_client::new_action_id();
+    assert_eq!(
+        ctl.act(Action::StopWorktreeOp {
+            op: id,
+            attempt: other
+        }),
+        ActResult::Rejected {
+            reason: Rejection::AlreadyResolved {}
+        }
+    );
+    assert_eq!(
+        op_row(&app, index, id).unwrap().state,
+        WorktreeOpState::Running {}
+    );
+    done(&ctl.act(Action::StopWorktreeOp {
+        op: id,
+        attempt: id,
+    }));
     let stopped = failure(app.ack(id));
     assert_eq!(stopped.stage, WorktreeStage::Stopped);
     assert_eq!(
-        ctl.act(Action::StopWorktreeOp { op: id }),
+        ctl.act(Action::StopWorktreeOp {
+            op: id,
+            attempt: id
+        }),
         ActResult::Rejected {
             reason: Rejection::AlreadyResolved {}
         }
@@ -523,7 +599,10 @@ fn a_repeated_action_id_joins_the_running_operation() {
         }
     );
     assert_eq!(
-        third.act(Action::RetryWorktreeOp { op: id }),
+        third.act(Action::RetryWorktreeOp {
+            op: id,
+            attempt: id
+        }),
         ActResult::Rejected {
             reason: Rejection::WorktreeBusy {}
         }
@@ -591,7 +670,10 @@ fn a_restart_mid_hook_stops_the_hook_and_interrupts_the_operation() {
 
     // Retry runs the interrupted hook again and lets the prompt go.
     fs::write(fx.dir.join("release"), "").unwrap();
-    let retried = app.act(Action::RetryWorktreeOp { op: id });
+    let retried = app.act(Action::RetryWorktreeOp {
+        op: id,
+        attempt: id,
+    });
     assert_eq!(created(&retried).1, Some(held));
     assert_eq!(fx.sessions(), 1);
     wait_until("the prompt to start the agent", || {
@@ -842,14 +924,20 @@ fn an_unnamed_worktree_is_named_from_its_prompt_before_the_agent_starts() {
 
     // Stop while naming ends setup there and keeps the prompt waiting.
     let mut ctl = App::with_kind(&fx.live, ClientKind::Ctl);
-    done(&ctl.act(Action::StopWorktreeOp { op: id }));
+    done(&ctl.act(Action::StopWorktreeOp {
+        op: id,
+        attempt: id,
+    }));
     assert_eq!(failure(app.ack(id)).stage, WorktreeStage::Stopped);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(fx.run_of(session), None);
     assert_eq!(git(&wt, &["branch", "--show-current"]), temporary);
 
     fs::write(fx.dir.join("name-release"), "").unwrap();
-    let (path, made) = created(&app.act(Action::RetryWorktreeOp { op: id }));
+    let (path, made) = created(&app.act(Action::RetryWorktreeOp {
+        op: id,
+        attempt: id,
+    }));
     assert_eq!(made, Some(session));
     assert_eq!(Path::new(&path), wt, "the directory keeps its name");
     assert_eq!(git(&wt, &["branch", "--show-current"]), "fix-login-page");

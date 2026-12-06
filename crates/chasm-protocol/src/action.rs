@@ -224,17 +224,21 @@ pub enum Action {
     /// Runs the failed or interrupted worktree operation `op` again from
     /// the step it stopped at; a removal starts again with its check. The
     /// `Ack` comes once it ends, as the operation's own would.
-    RetryWorktreeOp { op: ActionId },
+    ///
+    /// This and the three actions after it name the run of `op` they were
+    /// shown, its row's [`attempt`](crate::WorktreeOpRow::attempt), and
+    /// are rejected as `AlreadyResolved` once another has taken its place.
+    RetryWorktreeOp { op: ActionId, attempt: ActionId },
     /// Skips the step a create stopped at and runs the rest. Rejected as
     /// `Unsupported` for a removal.
-    ContinueWorktreeOp { op: ActionId },
+    ContinueWorktreeOp { op: ActionId, attempt: ActionId },
     /// Stops the running step of worktree operation `op`, which then fails
-    /// as stopped. Rejected as `AlreadyResolved` for one not running.
-    StopWorktreeOp { op: ActionId },
+    /// as stopped. Rejected as `AlreadyResolved` for a run that ended.
+    StopWorktreeOp { op: ActionId, attempt: ActionId },
     /// Forgets the failed or interrupted worktree operation `op`, and the
     /// prompt it held. The worktree stays as it is. `Unsupported` for one
     /// whose session waits on it: `ContinueWorktreeOp` releases that.
-    DismissWorktreeOp { op: ActionId },
+    DismissWorktreeOp { op: ActionId, attempt: ActionId },
     /// Replaces the app's stored UI state, the [`Topic::Workspace`] blob.
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
@@ -442,7 +446,9 @@ pub enum Rejection {
     /// The target doesn't exist.
     NotFound {},
     /// The request was answered, the snooze or settle an undo names
-    /// already ended, or the session a restore names isn't settled.
+    /// already ended, the session a restore names isn't settled, or the
+    /// run of a worktree operation an action names ended or was followed
+    /// by another.
     AlreadyResolved {},
     /// The request's run ended, a snooze's deadline already passed, or
     /// the action's ID is older than chasmd keeps results for and none is

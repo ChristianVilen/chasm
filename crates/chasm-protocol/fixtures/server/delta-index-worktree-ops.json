@@ -25,6 +25,7 @@
             "state": {
               "Running": {}
             },
+            "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
             "started_ms": 1764850000000
           }
         }
@@ -44,6 +45,7 @@
             "state": {
               "Stopping": {}
             },
+            "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
             "started_ms": 1764850000000
           }
         }
@@ -79,6 +81,7 @@
                 }
               }
             },
+            "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
             "started_ms": 1764850000000
           }
         }
@@ -99,6 +102,7 @@
             },
             "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
             "can_continue": true,
+            "attempt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
             "started_ms": 1764850000000
           }
         }

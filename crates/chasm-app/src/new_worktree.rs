@@ -112,8 +112,9 @@ enum Stage {
     },
     /// The agent's chat, or the worktree that was there, took over.
     Opened,
-    /// The operation's ID, and how it failed before the agent existed.
-    Failed(ActionId, WorktreeFailure),
+    /// The operation's ID, the action that started the run that failed,
+    /// and how it failed before the agent existed.
+    Failed(ActionId, ActionId, WorktreeFailure),
 }
 
 pub struct NewWorktree {
@@ -344,7 +345,7 @@ impl NewWorktree {
             }
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(failure),
-            } => self.stage = Stage::Failed(op, failure.clone()),
+            } => self.stage = Stage::Failed(op, ack, failure.clone()),
             ActResult::Rejected { reason } => {
                 self.stage = Stage::Editing {
                     error: Some(describe(reason)),
@@ -357,11 +358,12 @@ impl NewWorktree {
     /// Forgets a failed operation the sheet showed: nothing offers to
     /// retry it once the sheet goes. The worktree stays as it is.
     fn forget_failed(&mut self, cx: &mut Context<Self>) {
-        if let Stage::Failed(id, _) = self.stage
+        if let Stage::Failed(id, attempt, _) = self.stage
             && self.op_row(id, cx).is_some_and(|row| row.session.is_none())
         {
-            self.hub
-                .update(cx, |hub, _| hub.act(Action::DismissWorktreeOp { op: id }));
+            self.hub.update(cx, |hub, _| {
+                hub.act(Action::DismissWorktreeOp { op: id, attempt })
+            });
         }
     }
 
@@ -474,7 +476,7 @@ impl NewWorktree {
                     .into_any_element()
             }
             Stage::Opened => div().into_any_element(),
-            Stage::Failed(_, failure) => {
+            Stage::Failed(_, _, failure) => {
                 let stage = match failure.stage {
                     WorktreeStage::Plan => "The worktree can't be created",
                     WorktreeStage::Fetch => "Fetching the pull request failed",
@@ -990,7 +992,7 @@ impl Render for NewWorktree {
         let failed = matches!(self.stage, Stage::Failed(..));
         // A failure that kept its operation can run again from its step.
         let retry = match self.stage {
-            Stage::Failed(op, _) if self.op_row(op, cx).is_some() => Some(op),
+            Stage::Failed(op, attempt, _) if self.op_row(op, cx).is_some() => Some((op, attempt)),
             _ => None,
         };
         let buttons = div()
@@ -1027,13 +1029,13 @@ impl Render for NewWorktree {
                     )),
                 )
             })
-            .when_some(retry.filter(|_| can_act), |d, op| {
+            .when_some(retry.filter(|_| can_act), |d, (op, attempt)| {
                 d.child(
                     sheet_button("sheet-retry", "Retry", true).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            let ack = this
-                                .hub
-                                .update(cx, |hub, _| hub.act(Action::RetryWorktreeOp { op }));
+                            let ack = this.hub.update(cx, |hub, _| {
+                                hub.act(Action::RetryWorktreeOp { op, attempt })
+                            });
                             this.stage = Stage::Creating { op, ack };
                             cx.notify();
                         },

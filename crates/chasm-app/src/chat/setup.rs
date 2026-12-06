@@ -190,7 +190,7 @@ impl ChatView {
             });
         let hook = failure
             .is_some_and(|f| matches!(f.stage, WorktreeStage::Hook | WorktreeStage::Timeout));
-        let op = row.id;
+        let (op, attempt) = (row.id, row.attempt);
         let worktree = WorktreeRef {
             project: row.project.clone(),
             path: row.path.clone(),
@@ -214,7 +214,7 @@ impl ChatView {
                 )
                 .when(can_act, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
-                        this.setup_act(Action::RetryWorktreeOp { op }, cx)
+                        this.setup_act(Action::RetryWorktreeOp { op, attempt }, cx)
                     }))
                 }),
             );
@@ -243,7 +243,7 @@ impl ChatView {
                 )
                 .when(can_act, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
-                        this.setup_act(Action::ContinueWorktreeOp { op }, cx)
+                        this.setup_act(Action::ContinueWorktreeOp { op, attempt }, cx)
                     }))
                 }),
             );
@@ -253,7 +253,7 @@ impl ChatView {
                 can_act,
                 |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
-                        this.setup_act(Action::StopWorktreeOp { op }, cx)
+                        this.setup_act(Action::StopWorktreeOp { op, attempt }, cx)
                     }))
                 },
             ));
@@ -426,6 +426,7 @@ mod tests {
                     branch: Some("b".into()),
                     steps: vec!["Create worktree".into(), "Run hook".into()],
                     step: 1,
+                    attempt: op,
                     state: WorktreeOpState::Failed {
                         failure: WorktreeFailure {
                             stage: WorktreeStage::Hook,
@@ -450,7 +451,7 @@ mod tests {
         let ack =
             |result: ActResult, chat: &gpui::Entity<ChatView>, cx: &mut gpui::VisualTestContext| {
                 chat.update(cx, |chat, cx| {
-                    chat.setup_act(Action::RetryWorktreeOp { op }, cx);
+                    chat.setup_act(Action::RetryWorktreeOp { op, attempt: op }, cx);
                     let id: ActionId = chat.setup_acted.as_ref().unwrap().id;
                     chat.setup_acked(&Acked { id, result }, cx);
                 });

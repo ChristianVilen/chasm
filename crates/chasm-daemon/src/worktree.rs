@@ -133,7 +133,9 @@ struct Op {
     project: ProjectId,
     plan: Plan,
     request: Request,
-    /// The action this run answers.
+    /// The action this run answers, which started it: the attempt that
+    /// Retry, Continue, Stop and Dismiss name. For a run that ended, the
+    /// last one's.
     action: ActionId,
     hash: Vec<u8>,
     /// The step to start at.
@@ -190,6 +192,7 @@ impl Op {
             steps,
             step: step as u32,
             state,
+            attempt: self.action,
             session: self.session,
             can_continue,
             log: Vec::new(),
@@ -353,18 +356,22 @@ fn act_now(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
         Joined::No => {}
     }
     let started = match action {
-        Action::StopWorktreeOp { op } => {
-            let result = stop(shared, &running, action_id, &hash, *op);
+        Action::StopWorktreeOp { op, attempt } => {
+            let result = stop(shared, &running, action_id, &hash, *op, *attempt);
             drop(running);
             return ack(shared, conn, action_id, result);
         }
-        Action::DismissWorktreeOp { op } => {
-            let result = dismiss(shared, &running, action_id, &hash, *op);
+        Action::DismissWorktreeOp { op, attempt } => {
+            let result = dismiss(shared, &running, action_id, &hash, *op, *attempt);
             drop(running);
             return ack(shared, conn, action_id, result);
         }
-        Action::RetryWorktreeOp { op } => resume(shared, &running, action_id, &hash, *op, false),
-        Action::ContinueWorktreeOp { op } => resume(shared, &running, action_id, &hash, *op, true),
+        Action::RetryWorktreeOp { op, attempt } => {
+            resume(shared, &running, action_id, &hash, *op, *attempt, false)
+        }
+        Action::ContinueWorktreeOp { op, attempt } => {
+            resume(shared, &running, action_id, &hash, *op, *attempt, true)
+        }
         _ => {
             // Planning runs git, so it runs without the map locked.
             drop(running);
@@ -769,8 +776,8 @@ fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Resul
     decided(&tx, shared, action_id, hash)?;
     tx.execute(
         "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
-         pending_action, pending_hash, started_at, updated_at, path) \
-         VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0, ?1, ?6, ?7, ?7, ?8)",
+         pending_action, pending_hash, started_at, updated_at, path, attempt) \
+         VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0, ?1, ?6, ?7, ?7, ?8, ?1)",
         params![
             action_id.to_string(),
             kind_name(kind),
@@ -842,7 +849,7 @@ struct Stored {
 fn read_op(db: &Connection, id: ActionId) -> rusqlite::Result<Option<Result<Stored, String>>> {
     db.query_row(
         "SELECT kind, project_id, state, plan, request, step, log, log_truncated, failure, \
-         started_at, pending_action, pending_hash, session_id FROM worktree_ops \
+         started_at, pending_action, pending_hash, session_id, attempt FROM worktree_ops \
          WHERE op_id = ?1",
         [id.to_string()],
         |r| {
@@ -854,6 +861,7 @@ fn read_op(db: &Connection, id: ActionId) -> rusqlite::Result<Option<Result<Stor
             let pending: Option<String> = r.get(10)?;
             let hash: Option<Vec<u8>> = r.get(11)?;
             let session: Option<String> = r.get(12)?;
+            let attempt: Option<String> = r.get(13)?;
             let parsed = (|| -> Result<Stored, String> {
                 Ok(Stored {
                     op: Op {
@@ -862,7 +870,10 @@ fn read_op(db: &Connection, id: ActionId) -> rusqlite::Result<Option<Result<Stor
                         project: ProjectId(r.get(1).map_err(|e| e.to_string())?),
                         plan: serde_json::from_str(&plan).map_err(|e| e.to_string())?,
                         request: serde_json::from_str(&request).map_err(|e| e.to_string())?,
-                        action: pending.and_then(|p| p.parse().ok()).unwrap_or(id),
+                        action: attempt
+                            .or(pending)
+                            .and_then(|p| p.parse().ok())
+                            .unwrap_or(id),
                         hash: hash.unwrap_or_default(),
                         from: 0,
                         started_ms: r.get(9).map_err(|e| e.to_string())?,
@@ -934,22 +945,24 @@ fn skippable(plan: &Plan, step: usize) -> bool {
 }
 
 /// Starts a failed or interrupted operation again: from the step it
-/// stopped at, or with `skip`, the one after.
+/// stopped at, or with `skip`, the one after. `attempt` is the run it
+/// was shown.
+#[allow(clippy::too_many_arguments)]
 fn resume(
     shared: &Shared,
     running: &HashMap<ActionId, Waiters>,
     action_id: ActionId,
     hash: &[u8],
     id: ActionId,
+    attempt: ActionId,
     skip: bool,
 ) -> Result<Op, ActResult> {
-    if running.contains_key(&id) {
-        return Err(store_rejection(
-            shared,
-            action_id,
-            hash,
-            rejected(Rejection::WorktreeBusy {}),
-        ));
+    if let Some(waiters) = running.get(&id) {
+        let reason = match waiters.action == attempt {
+            true => Rejection::WorktreeBusy {},
+            false => Rejection::AlreadyResolved {},
+        };
+        return Err(store_rejection(shared, action_id, hash, rejected(reason)));
     }
     let mut db = shared.db();
     let tx = db
@@ -961,6 +974,10 @@ fn resume(
         Some(Err(e)) => Err(internal(format!(
             "worktree operation {id} is unreadable: {e}"
         ))),
+        // Another run took the place of the one shown.
+        Some(Ok(stored)) if stored.op.action != attempt => {
+            Err(rejected(Rejection::AlreadyResolved {}))
+        }
         Some(Ok(stored)) if stored.state == "running" => Err(rejected(Rejection::WorktreeBusy {})),
         Some(Ok(stored)) if busy(running, stored.op.path()) => {
             Err(rejected(Rejection::WorktreeBusy {}))
@@ -989,7 +1006,7 @@ fn resume(
     };
     tx.execute(
         "UPDATE worktree_ops SET state = 'running', step = ?2, failure = NULL, \
-         pending_action = ?3, pending_hash = ?4, updated_at = ?5 WHERE op_id = ?1",
+         pending_action = ?3, pending_hash = ?4, attempt = ?3, updated_at = ?5 WHERE op_id = ?1",
         params![
             id.to_string(),
             op.from as i64,
@@ -1003,17 +1020,33 @@ fn resume(
     Ok(op)
 }
 
+/// Stops run `attempt` of operation `id`, if it still runs.
 fn stop(
     shared: &Shared,
     running: &HashMap<ActionId, Waiters>,
     action_id: ActionId,
     hash: &[u8],
     id: ActionId,
+    attempt: ActionId,
 ) -> ActResult {
     if let Err(result) = decided(&shared.db(), shared, action_id, hash) {
         return result;
     }
-    let result = if let Some(waiters) = running.get(&id) {
+    // A run stays in the map a moment after its end is stored: the row
+    // says whether it still runs.
+    let runs = shared.with_db(|db| {
+        db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE op_id = ?1 \
+             AND state = 'running' AND attempt = ?2)",
+            [id.to_string(), attempt.to_string()],
+            |r| r.get::<_, bool>(0),
+        )
+    });
+    let runs = match runs {
+        Ok(runs) => runs,
+        Err(e) => return internal(e),
+    };
+    let result = if let Some(waiters) = running.get(&id).filter(|w| runs && w.action == attempt) {
         waiters.stop.store(true, Ordering::Relaxed);
         waiters
             .progress
@@ -1032,20 +1065,21 @@ fn stop(
     store_rejection(shared, action_id, hash, result)
 }
 
+/// Forgets operation `id`, failed or interrupted in run `attempt`.
 fn dismiss(
     shared: &Shared,
     running: &HashMap<ActionId, Waiters>,
     action_id: ActionId,
     hash: &[u8],
     id: ActionId,
+    attempt: ActionId,
 ) -> ActResult {
-    if running.contains_key(&id) {
-        return store_rejection(
-            shared,
-            action_id,
-            hash,
-            rejected(Rejection::WorktreeBusy {}),
-        );
+    if let Some(waiters) = running.get(&id) {
+        let reason = match waiters.action == attempt {
+            true => Rejection::WorktreeBusy {},
+            false => Rejection::AlreadyResolved {},
+        };
+        return store_rejection(shared, action_id, hash, rejected(reason));
     }
     let decided = (|| -> Result<ActResult, ActResult> {
         let mut db = shared.db();
@@ -1053,20 +1087,26 @@ fn dismiss(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(internal)?;
         decided(&tx, shared, action_id, hash)?;
-        let state: Option<(String, bool)> = tx
+        let state: Option<(String, bool, bool)> = tx
             .query_row(
-                "SELECT state, session_id IS NOT NULL FROM worktree_ops WHERE op_id = ?1",
-                [id.to_string()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                "SELECT state, session_id IS NOT NULL, attempt IS ?2 FROM worktree_ops \
+                 WHERE op_id = ?1",
+                [id.to_string(), attempt.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(internal)?;
-        let result = match state.as_ref().map(|(s, held)| (s.as_str(), *held)) {
+        let result = match state
+            .as_ref()
+            .map(|(s, held, shown)| (s.as_str(), *held, *shown))
+        {
             None => rejected(Rejection::NotFound {}),
-            Some(("running", _)) => rejected(Rejection::WorktreeBusy {}),
+            // Another run took the place of the one shown.
+            Some((_, _, false)) => rejected(Rejection::AlreadyResolved {}),
+            Some(("running", _, _)) => rejected(Rejection::WorktreeBusy {}),
             // Its session's prompts wait on it: continuing past the failed
             // step lets them go, deliberately.
-            Some((_, true)) => rejected(Rejection::Unsupported {}),
+            Some((_, true, _)) => rejected(Rejection::Unsupported {}),
             Some(_) => {
                 tx.execute(
                     "DELETE FROM worktree_ops WHERE op_id = ?1",

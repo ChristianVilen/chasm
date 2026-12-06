@@ -232,8 +232,13 @@ impl RemoveWorktree {
         if let Stage::Failed(id, _) = self.stage
             && self.op_row(id, cx).is_some()
         {
-            self.hub
-                .update(cx, |hub, _| hub.act(Action::DismissWorktreeOp { op: id }));
+            // The removal's own run: a retry from elsewhere replaced it.
+            self.hub.update(cx, |hub, _| {
+                hub.act(Action::DismissWorktreeOp {
+                    op: id,
+                    attempt: id,
+                })
+            });
         }
     }
 
