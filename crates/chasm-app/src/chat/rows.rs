@@ -166,6 +166,8 @@ impl ChatView {
                 };
                 let mut header = div()
                     .id("subagent")
+                    .group("subagent")
+                    .relative()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -179,18 +181,46 @@ impl ChatView {
                     .child(icon(Icon::Agent, style::icon::I13).text_color(style::faint()))
                     .child(chip("agent"))
                     .child(ellipsis(description.clone()).flex_1())
+                    // At the row's end, as a tool row's summary is.
                     .child(
                         div()
                             .flex_none()
                             .text_size(style::size::S11_5)
                             .text_color(status.1)
+                            .when(task.is_some(), |d| {
+                                d.group_hover("subagent", |s| s.invisible())
+                            })
                             .child(status.0),
-                    )
-                    .when(task.is_some(), |d| {
-                        d.child(ui::chevron(open, style::icon::I12))
-                    });
+                    );
                 if task.is_some() {
+                    // Over the status while hovered, so it takes no width.
+                    let action = div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(style::space::S10)
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S2)
+                        .pl(style::space::S8)
+                        .bg(style::panel())
+                        .text_size(style::size::S11_5)
+                        .text_color(style::accent())
+                        .invisible()
+                        .group_hover("subagent", |s| s.visible())
+                        .child(if open {
+                            "Close transcript"
+                        } else {
+                            "Open transcript"
+                        })
+                        .when(!open, |d| {
+                            d.child(
+                                icon(Icon::ChevronRight, style::icon::I11)
+                                    .text_color(style::accent()),
+                            )
+                        });
                     header = header
+                        .child(action)
                         .cursor_pointer()
                         .hover(|s| s.bg(style::panel()).border_color(style::edge()))
                         .on_click(cx.listener(toggle(key)));
