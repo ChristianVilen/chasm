@@ -397,6 +397,23 @@ pub fn valid_cwd(cwd: &str) -> bool {
     Path::new(cwd).is_absolute() && !cwd.contains('\0')
 }
 
+/// Records when `run` of open terminal `terminal` last showed activity.
+pub(crate) fn record_activity(
+    db: &Connection,
+    terminal: &str,
+    run: &str,
+    at_ms: i64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE terminal_runs SET last_activity_at = ?3 \
+         WHERE terminal_id = ?1 AND run_id = ?2 AND last_activity_at IS NOT ?3 \
+         AND EXISTS (SELECT 1 FROM terminals \
+                     WHERE terminal_id = ?1 AND closed_at IS NULL)",
+        params![terminal, run, at_ms],
+    )
+    .map(drop)
+}
+
 /// Records `cwd` as the directory run `run` of open `terminal` last
 /// reported. Returns whether it changed what was recorded; a run with no
 /// `terminal_runs` row, or of a closed terminal, records nothing.

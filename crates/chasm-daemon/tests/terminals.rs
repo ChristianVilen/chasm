@@ -700,13 +700,15 @@ fn the_index_follows_a_shell_across_restarts() {
     );
     assert_eq!(row.worktree, owner);
     viewer.type_line("sleep 3");
-    wait_row(&mut app, handle, shell, "the foreground process", |t| {
+    let before = wait_row(&mut app, handle, shell, "the foreground process", |t| {
         t.foreground.as_deref() == Some("sleep")
     });
+    assert!(before.last_activity_ms > before.created_ms, "{before:?}");
     matches_fresh(&fx, &mut app, handle);
 
     // After a restart: one row, the same terminal and owner, its title and
-    // directory again, and neither its bell nor its command end again.
+    // directory and its last activity again, and neither its bell nor its
+    // command end again.
     fx.live.kill9();
     fx.live.start();
     let mut after = fx.app();
@@ -723,6 +725,7 @@ fn the_index_follows_a_shell_across_restarts() {
         },
     );
     assert_eq!(terminal_rows(&after, after_handle).len(), 1);
+    assert!(row.last_activity_ms >= before.last_activity_ms, "{row:?}");
     assert_eq!((row.worktree, row.run), (owner.clone(), RunSeq(1)));
     assert_eq!((row.bell_seq, row.last_command), (0, None));
     // The connected store takes the new snapshot as its baseline.

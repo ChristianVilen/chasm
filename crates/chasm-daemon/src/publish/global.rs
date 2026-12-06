@@ -49,7 +49,9 @@
 //! reported directory reaches the row once recorded, which happens at most
 //! once per [`META_INTERVAL`] per terminal and only when it changed, and
 //! at once when the run ends or is superseded. A closed terminal's
-//! directories aren't recorded.
+//! directories aren't recorded. Its last activity is recorded there each
+//! time a row with a newer one is published, so a chasmd that starts again
+//! orders terminals as before.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -963,6 +965,18 @@ impl Actor {
         }
         entry.published = Some(Instant::now());
         let row = entry.row.clone();
+        let activity = (self.index.terminals.get(&id)).map(|r| (r.run, r.last_activity_ms));
+        if activity != Some((row.run, row.last_activity_ms)) {
+            let (terminal, run) = (id.to_string(), row.run.to_string());
+            if let Err(e) = crate::terminal::record_activity(
+                &self.setup.db,
+                &terminal,
+                &run,
+                row.last_activity_ms,
+            ) {
+                eprintln!("chasmd: cannot record the activity of terminal {id}: {e}");
+            }
+        }
         self.index.terminals.insert(id, row.clone());
         self.push(vec![Op::Upsert(Box::new(Row::Terminal(row)))]);
     }
@@ -1448,7 +1462,7 @@ fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecycle> {
 }
 
 const TERMINAL_COLUMNS: &str = "t.terminal_id, t.project_id, t.worktree, t.kind, t.current_run, \
-     t.created_at, r.reported_cwd, r.command, r.command_name FROM terminals t \
+     t.created_at, r.reported_cwd, r.command, r.command_name, r.last_activity_at FROM terminals t \
      LEFT JOIN terminal_runs r \
      ON r.terminal_id = t.terminal_id AND r.run_id = t.current_run WHERE t.closed_at IS NULL";
 
@@ -1515,7 +1529,9 @@ fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>>
         cwd: r.get(6)?,
         foreground: None,
         created_ms,
-        last_activity_ms: created_ms,
+        last_activity_ms: r
+            .get::<_, Option<i64>>(9)?
+            .map_or(created_ms, |at| at.max(created_ms)),
         bell_seq: 0,
         last_command: None,
         command: r
