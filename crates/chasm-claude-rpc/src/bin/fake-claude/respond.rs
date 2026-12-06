@@ -25,7 +25,13 @@
 //!   the context window.
 //!
 //! Each turn starts with `system/init` and the prompt's replay, as claude's
-//! do. Each assistant message reports its call's usage, the context
+//! do. As claude does, a process started with `--resume <id>` continues
+//! that session id, and each prompt is appended to the session's
+//! transcript, `projects/<dir>/<id>.jsonl` under `CLAUDE_CONFIG_DIR`
+//! (nothing is written without it, or for an id that isn't a plain file
+//! name), so chasmd can resume the session. Ids of messages and tool calls
+//! are unique across the processes of a directory, so a resumed session's
+//! are new. Each assistant message reports its call's usage, the context
 //! growing with every message, and each result the model's context
 //! window. Open turns wait for what ends them: a request for its
 //! `control_response`, a `work` turn for an `interrupt`. An `interrupt`
@@ -53,6 +59,8 @@ struct Agent<'a, W: Write> {
     out: &'a mut W,
     sid: String,
     cwd: String,
+    /// The session's transcript, if `CLAUDE_CONFIG_DIR` is set.
+    transcript: Option<std::path::PathBuf>,
     /// Numbers ids, so each turn's are new.
     n: u64,
     open: Option<Open>,
@@ -71,14 +79,31 @@ const WINDOW: u64 = 200_000;
 
 /// Runs the loop for process `n` of its directory.
 pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
+    let args: Vec<String> = std::env::args().collect();
+    let sid = args
+        .iter()
+        .position(|a| a == "--resume")
+        .and_then(|i| args.get(i + 1).cloned())
+        .unwrap_or_else(|| format!("fa4e0000-0000-4000-8000-{:012x}", n));
+    let cwd = std::env::current_dir()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let plain = !sid.is_empty() && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let transcript = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| plain && !dir.is_empty())
+        .map(|dir| {
+            std::path::Path::new(&dir)
+                .join("projects")
+                .join(cwd.replace(['/', '.'], "-"))
+                .join(format!("{sid}.jsonl"))
+        });
     let mut agent = Agent {
         out: stdout,
-        sid: format!("fa4e0000-0000-4000-8000-{:012x}", n),
-        cwd: std::env::current_dir()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned(),
-        n: 0,
+        sid,
+        cwd,
+        transcript,
+        n: n as u64 * 1_000_000,
         open: None,
         prompt: None,
         rejected: false,
@@ -114,7 +139,22 @@ impl<W: Write> Agent<'_, W> {
         self.n
     }
 
+    /// Appends `frame` to the session's transcript.
+    fn record(&self, frame: &Value) {
+        let Some(path) = &self.transcript else {
+            return;
+        };
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{frame}").unwrap();
+    }
+
     fn prompt(&mut self, frame: &Value) {
+        self.record(frame);
         let content = &frame["message"]["content"];
         let text = match content {
             Value::String(text) => text.clone(),

@@ -53,6 +53,8 @@ impl Fake {
         let mut child = Command::new(env!("CARGO_BIN_EXE_fake-claude"))
             .args(args)
             .env("FAKE_CLAUDE_DIR", dir)
+            // Respond mode writes a transcript into a set config dir.
+            .env_remove("CLAUDE_CONFIG_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
