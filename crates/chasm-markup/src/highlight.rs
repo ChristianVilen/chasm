@@ -164,6 +164,12 @@ const ALIASES: &[(&str, &str)] = &[
     ("zsh", "sh"),
 ];
 
+/// Rust's primitive type names.
+const RUST_PRIMITIVES: &[&str] = &[
+    "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16",
+    "u32", "u64", "u128", "usize",
+];
+
 /// Code longer than this is left plain, as highlighting it would take too
 /// long.
 pub const MAX_LEN: usize = 100_000;
@@ -195,15 +201,21 @@ fn uncached(lang: &str, text: &str) -> Option<Vec<(Range<usize>, Token)>> {
     let mut parse = ParseState::new(syntax);
     let mut state = HighlightState::new(&highlighter, ScopeStack::new());
     let mut out: Vec<(Range<usize>, Token)> = Vec::new();
+    let rust = syntax.name == "Rust";
     let mut at = 0;
     for line in LinesWithEndings::from(text) {
         let ops = parse.parse_line(line, syntaxes).ok()?;
         for (style, _, range) in RangedHighlightIterator::new(&mut state, &ops, line, &highlighter)
         {
             let range = at + range.start..at + range.end;
-            let Some(token) = token(style.foreground) else {
+            let Some(mut token) = token(style.foreground) else {
                 continue;
             };
+            // Rust's grammar scopes primitive types like `let`
+            // (storage.type), but they are colored as types.
+            if rust && token == Token::Keyword && RUST_PRIMITIVES.contains(&&text[range.clone()]) {
+                token = Token::Type;
+            }
             match out.last_mut() {
                 Some((last, last_token)) if *last_token == token && last.end == range.start => {
                     last.end = range.end;
@@ -284,6 +296,26 @@ mod tests {
         assert!(tokens.contains(&("\"s\"".into(), Token::String)));
         let tokens = classes("rust", "let v: Vec<u8> = Vec::new();");
         assert!(tokens.contains(&("Vec".into(), Token::Type)));
+    }
+
+    #[test]
+    fn rust_primitives_are_types() {
+        let tokens = classes(
+            "rust",
+            "fn f(s: &str, b: bool) -> u8 { let mut n: i64 = 0; 0 as usize }",
+        );
+        for primitive in ["str", "bool", "u8", "i64", "usize"] {
+            assert!(
+                tokens.contains(&(primitive.into(), Token::Type)),
+                "{primitive}: {tokens:?}"
+            );
+        }
+        for keyword in ["fn", "let", "mut", "as"] {
+            assert!(
+                tokens.contains(&(keyword.into(), Token::Keyword)),
+                "{keyword}: {tokens:?}"
+            );
+        }
     }
 
     #[test]
