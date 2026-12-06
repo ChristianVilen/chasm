@@ -1,0 +1,160 @@
+# Chasm
+
+You run inside Chasm, which manages coding agents and their worktrees. The
+`chasm` command lets you see and talk to the other agents, read past
+sessions of any agent, and run long-lived commands in terminal tabs the
+user can see. Every command takes `--help`; most take `--json` (one
+object, or one per line for lists).
+
+## Agents
+
+```sh
+chasm agent list                  # every live agent, needing you first
+chasm agent list --here           # only your worktree's
+chasm agent read feature-x        # status, open requests, last prompt and reply
+chasm agent read feature-x --turns 3 --tools
+```
+
+An agent's address is its worktree's handle (`feature-x`), `feature-x/2`
+when that worktree has several agents, and `project:feature-x` where two
+projects share a handle. A session ID or its unique prefix works too.
+`list` prints the shortest address and marks your own line `(you)`.
+Status is `working 3m`, `idle`, `needs you: approval`, `failed` or
+`settled`. `read` doesn't mark anything seen for the user.
+
+### Message another agent
+
+```sh
+chasm agent send feature-x "Rebase on main and rerun the tests."
+chasm agent send feature-x --wait "What does parse_ref return for an empty string?"
+chasm agent send feature-x --file notes.md
+```
+
+- The prompt is queued after the agent's running turn; `--steer` sends it
+  into that turn instead, `--interrupt` stops the turn first.
+- The receiver sees who sent it and how to reply to you; its reply comes
+  back as a prompt from it, not as output of your command.
+- `--wait` waits for the turn your prompt starts, then prints what `read`
+  prints. Exit codes: 0 done, 3 it needs the user, 4 it failed, 5 timed out
+  (`--timeout 10m` by default; `--timeout 0` waits for good).
+- Don't message yourself, and don't start a loop of replies with an agent
+  that will answer every message.
+
+### Wait
+
+```sh
+chasm agent wait feature-x               # until its turn ends
+chasm agent wait feature-x bugfix-y      # until the first of them stops
+chasm agent wait feature-x bugfix-y --all
+```
+
+Same exit codes as `send --wait`.
+
+### Start an agent
+
+```sh
+chasm agent new --branch fix-login "Fix the login redirect loop; see #123."
+chasm agent new --worktree feature-x "Write the docs for the new flag."
+chasm agent new --harness codex --wait "Review the diff on this branch."
+```
+
+`--branch` creates a worktree on a new branch (running the project's setup
+hooks) and starts the agent there; `--worktree` starts it in an existing
+one; neither starts it in your worktree. It prints the new agent's address.
+Start agents only when the user asks for them.
+
+### Requests and lifecycle
+
+```sh
+chasm agent approve feature-x             # allow the tool call it waits on
+chasm agent approve feature-x --always
+chasm agent deny feature-x --reason "Don't touch the lockfile."
+chasm agent answer feature-x 2            # pick option 2 of its question
+chasm agent interrupt feature-x
+chasm agent settle feature-x              # archive it; --force interrupts first
+chasm agent restore feature-x
+chasm agent remove feature-x              # remove its worktree; prints what would be lost
+chasm agent resume feature-x
+```
+
+`read` numbers open requests; `--request N` picks one when there are
+several. Answer with an option's number or label, comma-separated where
+several are allowed, or free text.
+
+`remove` settles the worktree's agents, closes its terminals and deletes
+the directory, keeping the branch (`--delete-branch` deletes it) and a
+snapshot for 30 days (`chasm worktree restore <snapshot>`). It first prints
+what exists only there and what it would stop, and stops without `--yes`
+if there is any; processes Chasm didn't start need `--allow-processes`.
+Approve, settle and remove only what the user asked you to.
+
+## History
+
+```sh
+chasm history search "login redirect"
+chasm history show claude:3f2a9c1e-…            # the latest 10 turns
+chasm history show feature-x --turns 5 --from 1
+chasm agent resume codex:019a…                  # continue a past session
+```
+
+`search` covers every harness's sessions, also those Chasm didn't run. Each
+hit starts with its ref: an agent address, or `<harness>:<id>` for a
+session outside Chasm. `show` prints prompts and replies, without tool
+calls.
+
+## Terminals
+
+Use a Chasm terminal tab for dev servers, file watchers, tunnels, databases,
+log tails: anything that should keep running after your turn ends or you
+stop, or that the user should be able to watch. Use your own background
+task for short work you wait on: builds, tests, linters, one-off scripts.
+
+### Start
+
+Check first that it isn't already running (see List). Then:
+
+```sh
+chasm terminal create --name 'Dev server' --command 'npm run dev -- --port 3000' --json
+```
+
+- `--command` is one string, run by the user's shell with `-c`: quote it as
+  a whole (single quotes keep `$VARS` and globs for that shell).
+- Keep the program in the foreground; no `&` or `nohup`. Prefix `exec` for
+  a single long-running program.
+- `--name` labels the tab. The tab opens in your worktree without taking
+  focus. The command starts in the current directory if it is in that
+  worktree, else at its root; `--cwd DIR` picks a directory inside it, and
+  `--worktree PATH` another registered worktree.
+- `--json` prints one object:
+  `{"terminal":"…","run":1,"window":"…","pane":"…","worktree":{"path":"…",…},…}`.
+  Keep `terminal`, the ID that `close` takes.
+
+Creating it doesn't mean the command started: check it in `list` or through
+its endpoint (e.g. `curl` a server's URL), then tell the user the tab's name
+and, for a server, its URL. You can't read a tab's output.
+
+### List
+
+```sh
+chasm terminal list          # ID, state, worktree, name: command
+chasm terminal list --json   # one object per line; the ID is `id`
+```
+
+`--all` lists every worktree's terminals. A state other than `starting` or
+`running` (`exited N`, `killed by signal N`, `failed: …`) means the command
+has ended; its pane stays, showing that.
+
+### Close
+
+```sh
+chasm terminal close <terminal-id>
+```
+
+Ends the command and removes its pane, and the tab with its last pane. Only
+close terminals you started, or ones the user asks you to.
+
+### Never rerun
+
+Chasm never reruns a command on its own: not when it exits, not after Chasm
+or the machine restarts. If one exited and is still needed, close the old
+tab and create a new one.

@@ -1,0 +1,202 @@
+//! One client connection for a `chasm agent` or `chasm history` command:
+//! fetches, snapshots, actions and followed topics share it, and every
+//! event it hears updates the followed topics' views.
+
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+use chasm_client::{ChannelConnector, Client, ConnState, Event, Events, Store, TopicHandle, View};
+use chasm_core::channel::ChannelPaths;
+use chasm_model::ActionId;
+use chasm_protocol::{
+    ActResult, Action, FetchBody, FetchError, FetchReq, Row, ServerMsg, Topic, TopicSnapshot,
+};
+
+/// How long to wait for an answer that should come at once.
+const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long to wait for a worktree operation's result: each hook may take
+/// minutes, and chasmd stops one after ten.
+const WORKTREE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+pub struct Chasmd<'a> {
+    paths: &'a ChannelPaths,
+    client: Client,
+    events: Events,
+    store: Store,
+}
+
+impl<'a> Chasmd<'a> {
+    /// Connects, waiting for chasmd's welcome.
+    pub fn connect(paths: &'a ChannelPaths) -> Result<Self> {
+        let config = crate::config(paths);
+        let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
+        let mut chasmd = Self {
+            paths,
+            client,
+            events,
+            store: Store::new(),
+        };
+        chasmd.until(Some(Instant::now() + TIMEOUT), "connection", |e| {
+            matches!(e, Event::Welcome { .. }).then_some(())
+        })?;
+        Ok(chasmd)
+    }
+
+    /// Fetches `what`.
+    pub fn fetch(&mut self, what: FetchReq) -> Result<std::result::Result<FetchBody, FetchError>> {
+        let req = self.client.fetch(what);
+        self.until(
+            Some(Instant::now() + TIMEOUT),
+            "fetch result",
+            |e| match e {
+                Event::Fetched { req: r, body } if *r == req => Some(body.clone()),
+                _ => None,
+            },
+        )
+    }
+
+    /// The `Index` topic's rows, as of now.
+    pub fn index(&mut self) -> Result<Vec<Row>> {
+        match self.snapshot(Topic::Index {})? {
+            TopicSnapshot::Index { rows } => Ok(rows),
+            other => bail!("unexpected Index snapshot {other:?}"),
+        }
+    }
+
+    /// The first full snapshot of `topic`.
+    pub fn snapshot(&mut self, topic: Topic) -> Result<TopicSnapshot> {
+        let handle = self.client.subscribe(topic.clone());
+        let snapshot = self.until(
+            Some(Instant::now() + TIMEOUT),
+            &format!("{topic:?} snapshot"),
+            |e| match e {
+                Event::Topic {
+                    handle: h,
+                    msg: ServerMsg::Snapshot { body, .. },
+                } if *h == handle && !matches!(body, TopicSnapshot::Building { .. }) => {
+                    Some(body.clone())
+                }
+                _ => None,
+            },
+        );
+        self.client.unsubscribe(handle);
+        snapshot
+    }
+
+    /// Sends `action` and returns its result.
+    pub fn act(&mut self, action: Action) -> Result<ActResult> {
+        let id = chasm_client::new_action_id();
+        self.act_with_id(id, action)
+    }
+
+    /// Sends `action` under `id` and returns its result.
+    pub fn act_with_id(&mut self, id: ActionId, action: Action) -> Result<ActResult> {
+        let timeout = match action {
+            Action::CreateWorktree { .. } | Action::RemoveWorktree { .. } => WORKTREE_TIMEOUT,
+            _ => TIMEOUT,
+        };
+        self.client.act_with_id(id, action);
+        self.until(
+            Some(Instant::now() + timeout),
+            &format!("result for action {id}"),
+            |e| match e {
+                Event::Ack { action_id, result } if *action_id == id => Some(result.clone()),
+                _ => None,
+            },
+        )
+    }
+
+    /// Follows `topic`: [`Self::view`] shows its state as events arrive.
+    pub fn follow(&mut self, topic: Topic) -> TopicHandle {
+        let handle = self.client.subscribe(topic.clone());
+        self.store.track(handle, topic);
+        handle
+    }
+
+    /// A followed topic's current state, once its snapshot arrived.
+    pub fn view(&self, handle: TopicHandle) -> Option<&View> {
+        self.store
+            .get(handle)
+            .filter(|s| s.is_current())
+            .map(|s| &s.view)
+    }
+
+    /// Takes events until one changes a followed topic or `deadline`
+    /// passes; `false` on the deadline.
+    pub fn changed(&mut self, deadline: Option<Instant>) -> Result<bool> {
+        Ok(match self.pump(deadline, true, |_| None::<()>)? {
+            Stop::Found(()) | Stop::Changed => true,
+            Stop::Deadline => false,
+        })
+    }
+
+    /// Takes events, applying each to the followed topics, until `want`
+    /// picks one, failing at `deadline`.
+    fn until<T>(
+        &mut self,
+        deadline: Option<Instant>,
+        what: &str,
+        want: impl FnMut(&Event) -> Option<T>,
+    ) -> Result<T> {
+        match self.pump(deadline, false, want)? {
+            Stop::Found(found) => Ok(found),
+            Stop::Changed | Stop::Deadline => {
+                bail!("no {what} from chasmd on channel {}", self.paths.channel)
+            }
+        }
+    }
+
+    /// Takes events, applying each to the followed topics, until `want`
+    /// picks one, `deadline` passes, or, with `on_change`, a followed
+    /// topic changed.
+    fn pump<T>(
+        &mut self,
+        deadline: Option<Instant>,
+        on_change: bool,
+        mut want: impl FnMut(&Event) -> Option<T>,
+    ) -> Result<Stop<T>> {
+        loop {
+            let event = match deadline {
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    match self.events.recv_timeout(left) {
+                        Ok(event) => event,
+                        Err(_) => return Ok(Stop::Deadline),
+                    }
+                }
+                None => match self.events.recv() {
+                    Some(event) => event,
+                    None => bail!("the connection to chasmd closed"),
+                },
+            };
+            match &event {
+                Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
+                Event::State(ConnState::Incompatible(why)) => {
+                    bail!("{}", crate::incompatible(why))
+                }
+                _ => {}
+            }
+            let found = want(&event);
+            let changed = match self.store.apply(event) {
+                Ok(chasm_client::Applied::Changed(_)) => true,
+                Ok(_) => false,
+                Err(desync) => {
+                    self.client.resync(desync.handle, desync.sub);
+                    false
+                }
+            };
+            if let Some(found) = found {
+                return Ok(Stop::Found(found));
+            }
+            if on_change && changed {
+                return Ok(Stop::Changed);
+            }
+        }
+    }
+}
+
+enum Stop<T> {
+    Found(T),
+    Changed,
+    Deadline,
+}

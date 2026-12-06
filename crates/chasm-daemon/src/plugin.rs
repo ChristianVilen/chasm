@@ -1,8 +1,8 @@
-//! The Claude plugin chasmd gives the agents it runs: the `chasm:terminal`
-//! skill, which teaches an agent `chasm terminal`. It is built into chasmd and
-//! written to [`DIR`] in the channel's data directory, which each agent run
-//! loads with `--plugin-dir`, so neither the user's Claude configuration nor
-//! the session's repository holds it.
+//! The Claude plugin chasmd gives the agents it runs: the `chasm:chasm` skill,
+//! [`crate::skill`], which teaches an agent the `chasm` command. It is built
+//! into chasmd and written to [`DIR`] in the channel's data directory, which
+//! each agent run loads with `--plugin-dir`, so neither the user's Claude
+//! configuration nor the session's repository holds it.
 
 use std::fs;
 use std::io;
@@ -20,10 +20,7 @@ const FILES: &[(&str, &str)] = &[
         ".claude-plugin/plugin.json",
         include_str!("../claude-plugin/.claude-plugin/plugin.json"),
     ),
-    (
-        "skills/terminal/SKILL.md",
-        include_str!("../claude-plugin/skills/terminal/SKILL.md"),
-    ),
+    ("skills/chasm/SKILL.md", crate::skill::SKILL_MD),
 ];
 
 /// Why the last agent that asked for the plugin started without it.
@@ -86,13 +83,11 @@ mod tests {
             serde_json::from_slice(&fs::read(root.join(".claude-plugin/plugin.json")).unwrap())
                 .unwrap();
         assert_eq!(manifest["name"], "chasm");
-        let skill = root.join("skills/terminal/SKILL.md");
+        let skill = root.join("skills/chasm/SKILL.md");
         let text = fs::read_to_string(&skill).unwrap();
-        assert!(
-            text.starts_with("---\nname: terminal\ndescription: "),
-            "{text}"
-        );
+        assert!(text.starts_with("---\nname: chasm\ndescription: "), "{text}");
         assert!(text.contains("chasm terminal create"));
+        assert!(text.contains("chasm agent send"));
 
         // An unchanged file is left alone; a changed one is put back, and a
         // skill chasm doesn't ship is removed.

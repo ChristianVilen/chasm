@@ -1,0 +1,422 @@
+//! What `chasm agent list` and `read` print about an agent: its status, its
+//! open requests and its latest turns, as plain text or JSON.
+
+use std::fmt::Write as _;
+
+use chasm_model::{
+    AlwaysOffer, Item, ItemBody, LiveState, OpenRequest, Request, RunState, ToolOutcome, TurnState,
+};
+use chasm_protocol::{AttentionRank, AttentionReason, LiveSnapshot, SessionStatus, TimelineRow};
+use serde_json::{Value, json};
+
+use super::address::{Agent, Agents};
+
+/// What an agent is doing, as far as a caller cares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Working,
+    /// Waits on an answer, or for the user to act on a failure.
+    NeedsYou,
+    Idle,
+    /// Its run failed or was lost.
+    Failed,
+    Settled,
+}
+
+impl State {
+    pub fn of(agent: &Agent) -> Self {
+        let s = &agent.summary;
+        if agent.settled() {
+            return Self::Settled;
+        }
+        // A cause left from an earlier turn doesn't stop a running one.
+        match s.status {
+            SessionStatus::Working {} => return Self::Working,
+            SessionStatus::Blocked {} => return Self::NeedsYou,
+            SessionStatus::Failed { .. } => return Self::Failed,
+            SessionStatus::New {} | SessionStatus::Idle {} | SessionStatus::Ended {} => {}
+        }
+        match &s.effective_attention {
+            Some(cause) if cause.rank == AttentionRank::NeedsYou => match cause.reason {
+                AttentionReason::SpawnFailed { .. } | AttentionReason::RunLost { .. } => {
+                    Self::Failed
+                }
+                _ => Self::NeedsYou,
+            },
+            _ => Self::Idle,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::NeedsYou => "needs-you",
+            Self::Idle => "idle",
+            Self::Failed => "failed",
+            Self::Settled => "settled",
+        }
+    }
+}
+
+/// The agent's status as `list` shows it: `working 3m`, `idle`,
+/// `needs you: approval`, `failed`. `since_ms` is when its running turn
+/// started, if known.
+pub fn status(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> String {
+    let s = &agent.summary;
+    match State::of(agent) {
+        State::Working => match since_ms {
+            Some(since) => format!("working {}", age(now_ms - since)),
+            None => "working".to_owned(),
+        },
+        State::NeedsYou => match &s.effective_attention {
+            Some(cause) => format!("needs you: {}", reason(&cause.reason)),
+            None => "needs you".to_owned(),
+        },
+        State::Failed => match (&s.status, &s.effective_attention) {
+            (SessionStatus::Failed { message }, _) => format!("failed: {}", one_line(message, 60)),
+            (_, Some(cause)) => format!("failed: {}", reason(&cause.reason)),
+            _ => "failed".to_owned(),
+        },
+        State::Idle if s.status == (SessionStatus::New {}) => "new".to_owned(),
+        State::Idle => "idle".to_owned(),
+        State::Settled => "settled".to_owned(),
+    }
+}
+
+/// A cause that needs the user, in a few words.
+fn reason(reason: &AttentionReason) -> String {
+    match reason {
+        AttentionReason::Approval { tool } => format!("approval ({tool})"),
+        AttentionReason::Question {} => "question".to_owned(),
+        AttentionReason::UnsupportedRequest { subtype } => format!("request ({subtype})"),
+        AttentionReason::RateLimited { .. } => "rate limited".to_owned(),
+        AttentionReason::TurnFailed { message } => {
+            format!("turn failed: {}", one_line(message, 60))
+        }
+        AttentionReason::SignedOut {} => "signed out".to_owned(),
+        AttentionReason::SpawnFailed { message } => {
+            format!("did not start: {}", one_line(message, 60))
+        }
+        AttentionReason::RunLost { .. } => "run lost".to_owned(),
+        AttentionReason::TurnCompleted {} => "done".to_owned(),
+    }
+}
+
+/// A duration in ms as one unit: `12s`, `3m`, `2h`, `4d`.
+pub fn age(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        3600..86_400 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86_400),
+    }
+}
+
+/// The first line of `text`, cut to `max` characters.
+pub fn one_line(text: &str, max: usize) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut out: String = line.chars().take(max).collect();
+    if line.chars().count() > max || text.trim().lines().count() > 1 {
+        out.push('…');
+    }
+    out
+}
+
+/// When the running turn started, if one runs.
+pub fn working_since(live: &LiveState) -> Option<i64> {
+    match live.turn {
+        TurnState::Running { since_ms, .. } => Some(since_ms),
+        TurnState::Idle {} => None,
+    }
+}
+
+/// One turn: the prompt that started it, if the window holds it, and what
+/// followed until the next prompt.
+pub struct Turn<'a> {
+    pub prompt: Option<&'a Item>,
+    pub items: Vec<&'a Item>,
+}
+
+/// The rows' turns, oldest first. A prompt starts a turn.
+pub fn turns(rows: &[TimelineRow]) -> Vec<Turn<'_>> {
+    let mut out: Vec<Turn<'_>> = Vec::new();
+    for row in rows {
+        match &row.item.body {
+            ItemBody::UserMessage { .. } => out.push(Turn {
+                prompt: Some(&row.item),
+                items: Vec::new(),
+            }),
+            _ => match out.last_mut() {
+                Some(turn) => turn.items.push(&row.item),
+                None => out.push(Turn {
+                    prompt: None,
+                    items: vec![&row.item],
+                }),
+            },
+        }
+    }
+    out
+}
+
+/// The digest `read` prints: a status line, open requests, then the last
+/// `n` turns' prompts and replies, with tool calls as one line each if
+/// `tools`.
+pub fn text(
+    agents: &Agents,
+    agent: &Agent,
+    live: Option<&LiveSnapshot>,
+    rows: &[TimelineRow],
+    n: usize,
+    tools: bool,
+    now_ms: i64,
+) -> String {
+    let mut out = String::new();
+    let since = live.and_then(|l| working_since(&l.state));
+    let _ = write!(out, "{}: {}", agent.address, status(agent, now_ms, since));
+    let _ = write!(
+        out,
+        ", last active {} ago",
+        age(now_ms - agent.summary.last_activity_ms)
+    );
+    if let Some(live) = live
+        && !live.queued.is_empty()
+    {
+        let _ = write!(out, ", {} queued", live.queued.len());
+    }
+    out.push('\n');
+    if let Some(title) = &agent.summary.title {
+        let _ = writeln!(out, "title: {title}");
+    }
+    if let Some(live) = live {
+        for (i, request) in live.state.open_requests.iter().enumerate() {
+            out.push_str(&request_text(i + 1, request));
+        }
+    }
+    let all = turns(rows);
+    let shown = &all[all.len().saturating_sub(n.max(1))..];
+    for turn in shown {
+        out.push('\n');
+        match turn.prompt {
+            Some(Item {
+                body: ItemBody::UserMessage { text, from, .. },
+                ..
+            }) => {
+                match from {
+                    Some(from) => {
+                        let from = agents.name(*from);
+                        let _ = writeln!(out, "prompt (from agent {from}):");
+                    }
+                    None => out.push_str("prompt:\n"),
+                }
+                indent(&mut out, text);
+            }
+            _ => out.push_str("(no prompt)\n"),
+        }
+        let mut replied = false;
+        for item in &turn.items {
+            match &item.body {
+                ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => {
+                    if !replied {
+                        out.push_str("reply:\n");
+                        replied = true;
+                    }
+                    indent(&mut out, text);
+                }
+                ItemBody::ToolCall { .. } | ItemBody::Subagent { .. } if tools => {
+                    let _ = writeln!(out, "  · {}", tool_line(item));
+                }
+                ItemBody::Notice {
+                    notice: chasm_model::Notice::Error { message },
+                } => {
+                    let _ = writeln!(out, "  ! {}", one_line(message, 200));
+                }
+                _ => {}
+            }
+        }
+        if !replied {
+            out.push_str("(no reply yet)\n");
+        }
+    }
+    if let Some(live) = live
+        && let RunState::Ended { outcome, .. } = &live.state.run
+        && State::of(agent) == State::Failed
+    {
+        let _ = writeln!(out, "\nrun ended: {outcome:?}");
+    }
+    out
+}
+
+/// `text` with every line indented two spaces.
+fn indent(out: &mut String, text: &str) {
+    for line in text.trim_end().lines() {
+        match line.is_empty() {
+            true => out.push('\n'),
+            false => {
+                let _ = writeln!(out, "  {line}");
+            }
+        }
+    }
+}
+
+/// An open request, numbered `n` as `approve --request` takes it.
+fn request_text(n: usize, request: &OpenRequest) -> String {
+    let mut out = String::new();
+    match &request.req {
+        Request::Approval {
+            tool,
+            input,
+            always,
+            ..
+        } => {
+            let _ = write!(out, "[{n}] approval: {tool} {}", input_summary(input));
+            if let Some(AlwaysOffer::Rules { .. } | AlwaysOffer::Option { .. }) = always {
+                out.push_str(" (approve --always allows calls like it)");
+            }
+            out.push('\n');
+        }
+        Request::Question { questions } => {
+            let _ = writeln!(out, "[{n}] question:");
+            for (q, question) in questions.iter().enumerate() {
+                let multi = match question.multi_select {
+                    true => " (several allowed, comma-separated)",
+                    false => "",
+                };
+                let _ = writeln!(out, "  {}. {}{multi}", q + 1, question.question);
+                for (o, option) in question.options.iter().enumerate() {
+                    let _ = write!(out, "     {}) {}", o + 1, option.label);
+                    if let Some(d) = &option.description {
+                        let _ = write!(out, " — {}", one_line(d, 120));
+                    }
+                    out.push('\n');
+                }
+            }
+        }
+        Request::Unsupported { subtype, .. } => {
+            let _ = writeln!(
+                out,
+                "[{n}] request chasm can't answer ({subtype}): deny it or interrupt"
+            );
+        }
+    }
+    out
+}
+
+/// A tool call as one line: its name, what it acts on, and how it ended.
+pub fn tool_line(item: &Item) -> String {
+    match &item.body {
+        ItemBody::ToolCall {
+            name,
+            input,
+            result,
+            ..
+        } => {
+            let outcome = match result.as_ref().map(|r| r.outcome) {
+                None => "running",
+                Some(ToolOutcome::Success) => "ok",
+                Some(ToolOutcome::Error) => "error",
+                Some(ToolOutcome::Interrupted) => "interrupted",
+            };
+            format!("{name} {} ({outcome})", input_summary(input))
+        }
+        ItemBody::Subagent { description, .. } => {
+            format!("subagent: {}", one_line(description, 100))
+        }
+        _ => String::new(),
+    }
+}
+
+/// The part of a tool's input that says what it acts on.
+fn input_summary(input: &Value) -> String {
+    let field = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+    ]
+    .iter()
+    .find_map(|k| input.get(k).and_then(Value::as_str));
+    match field {
+        Some(text) => one_line(text, 120),
+        None if input.is_null() => String::new(),
+        None => one_line(&input.to_string(), 120),
+    }
+}
+
+/// The digest as JSON.
+pub fn json(
+    agent: &Agent,
+    live: Option<&LiveSnapshot>,
+    rows: &[TimelineRow],
+    n: usize,
+    now_ms: i64,
+) -> Value {
+    let all = turns(rows);
+    let shown = &all[all.len().saturating_sub(n.max(1))..];
+    let turns: Vec<Value> = shown
+        .iter()
+        .map(|turn| {
+            let prompt = turn.prompt.and_then(|p| match &p.body {
+                ItemBody::UserMessage { text, from, .. } => {
+                    Some(json!({ "text": text, "from": from }))
+                }
+                _ => None,
+            });
+            let reply: Vec<&str> = turn
+                .items
+                .iter()
+                .filter_map(|i| match &i.body {
+                    ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let tools: Vec<String> = turn
+                .items
+                .iter()
+                .filter(|i| {
+                    matches!(
+                        i.body,
+                        ItemBody::ToolCall { .. } | ItemBody::Subagent { .. }
+                    )
+                })
+                .map(|i| tool_line(i))
+                .collect();
+            json!({ "prompt": prompt, "reply": reply.join("\n\n"), "tools": tools })
+        })
+        .collect();
+    let since = live.and_then(|l| working_since(&l.state));
+    json!({
+        "agent": summary_json(agent, now_ms, since),
+        "requests": live.map(|l| &l.state.open_requests),
+        "queued": live.map_or(0, |l| l.queued.len()),
+        "turns": turns,
+    })
+}
+
+/// An agent as `list --json` prints it.
+pub fn summary_json(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> Value {
+    let s = &agent.summary;
+    json!({
+        "address": agent.address,
+        "session": s.id,
+        "project": agent.project,
+        "worktree": agent.worktree.as_ref().map(|w| &w.path),
+        "harness": s.harness,
+        "state": State::of(agent).as_str(),
+        "status": status(agent, now_ms, since_ms),
+        "title": s.title,
+        "queued": s.queued,
+        "open_request": s.open_request,
+        "last_activity_ms": s.last_activity_ms,
+        "created_ms": s.created_ms,
+    })
+}

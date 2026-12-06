@@ -13,7 +13,9 @@ use chasm_protocol::{ClientKind, Refusal};
 use chasm_run::session_dir;
 
 mod act;
+mod agent;
 mod config;
+mod history;
 mod launch_agent;
 mod layout;
 mod peek;
@@ -36,6 +38,10 @@ enum Commands {
     /// Inspect and control chasm from scripts, agents and tests
     #[command(subcommand)]
     Ctl(Ctl),
+    /// List, read, message, wait on, start and control agents
+    Agent(agent::AgentCmd),
+    /// Search and read past sessions of every harness
+    History(history::HistoryCmd),
     /// Run commands in terminals of their own, in tabs of a worktree
     Terminal(terminal::Terminal),
     /// List and restore removed worktrees
@@ -44,6 +50,9 @@ enum Commands {
     /// Find, check and show the config file, `config.yaml`
     #[command(subcommand)]
     Config(config::ConfigCmd),
+    /// Print the guide for agents using chasm: agents, history and
+    /// terminals
+    Skill,
 }
 
 #[derive(Subcommand)]
@@ -161,9 +170,19 @@ const TAIL_POLL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<ExitCode> {
     let command = Cli::parse().command;
+    if let Commands::Skill = command {
+        print!("{}", chasm_daemon::skill::BODY);
+        return Ok(ExitCode::SUCCESS);
+    }
     let paths = ChannelPaths::current()?;
     let ctl = match command {
         Commands::Ctl(ctl) => ctl,
+        Commands::Skill => unreachable!("handled above"),
+        Commands::Agent(cmd) => return agent::run(&paths, cmd),
+        Commands::History(cmd) => {
+            history::run(&paths, cmd)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Commands::Terminal(t) => {
             return Ok(match terminal::run(&paths, t)? {
                 true => ExitCode::SUCCESS,
@@ -753,6 +772,36 @@ mod tests {
     use chasm_daemon::singleton::DaemonLock;
 
     use super::*;
+
+    /// Every `chasm` command the skill shows parses.
+    #[test]
+    fn the_skill_s_commands_parse() {
+        use clap::Parser as _;
+        let mut in_block = false;
+        let mut seen = 0;
+        for line in chasm_daemon::skill::BODY.lines() {
+            if line.starts_with("```") {
+                in_block = !in_block;
+                continue;
+            }
+            let line = line.trim();
+            if !in_block || !line.starts_with("chasm ") {
+                continue;
+            }
+            // Drops a trailing comment and fills in placeholders.
+            let command = line
+                .split("  #")
+                .next()
+                .unwrap()
+                .replace("<terminal-id>", "01JEB6R2A1B2C3D4E5F6G7H8J0");
+            let words = shlex::split(&command).unwrap_or_else(|| panic!("{line}"));
+            if let Err(e) = Cli::try_parse_from(&words) {
+                panic!("{line}: {e}");
+            }
+            seen += 1;
+        }
+        assert!(seen > 20, "{seen} commands");
+    }
 
     #[test]
     fn a_blocked_run_doesnt_hold_up_start() {

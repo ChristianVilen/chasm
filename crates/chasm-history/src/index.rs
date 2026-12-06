@@ -845,6 +845,24 @@ impl Searcher {
             .optional()
     }
 
+    /// The prompts and replies of `harness`'s session `native_id`, oldest
+    /// first, each cut to [`MAX_TEXT`](crate::MAX_TEXT) bytes as indexed;
+    /// none for a session the index doesn't hold.
+    pub fn messages(&self, harness: Harness, native_id: &str) -> Result<Vec<crate::Item>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT i.role, i.id, i.text FROM items i JOIN sessions s ON s.id = i.session_id \
+             WHERE s.harness = ?1 AND s.native_id = ?2 ORDER BY i.id",
+        )?;
+        let rows = stmt.query_map(params![harness.as_str(), native_id], |r| {
+            Ok(crate::Item {
+                role: Role::from_i64(r.get(0)?),
+                at_ms: Some(r.get::<_, i64>(1)? >> TIME_SHIFT),
+                text: r.get(2)?,
+            })
+        })?;
+        rows.collect()
+    }
+
     /// How many sessions and messages are indexed.
     pub fn counts(&self) -> Result<(i64, i64)> {
         self.conn.query_row(

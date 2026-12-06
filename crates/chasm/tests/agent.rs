@@ -1,0 +1,418 @@
+//! `chasm agent` against a live chasmd whose agents are fake-claude.
+
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use chasm_claude_rpc::scenario;
+
+/// A chasmd on a channel of its own, with a registered project whose
+/// agents answer prompts by their first word (`done`, `approval`, …).
+struct Chasm {
+    channel: String,
+    home: tempfile::TempDir,
+    fake: tempfile::TempDir,
+    vars: Vec<(&'static str, OsString)>,
+    repo: PathBuf,
+}
+
+impl Chasm {
+    fn start(name: &str, agents: usize) -> Self {
+        let chasm = Self::prepare(name, agents);
+        chasm.up();
+        chasm
+    }
+
+    /// The channel, before its chasmd starts.
+    fn prepare(name: &str, agents: usize) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let fake = tempfile::tempdir().unwrap();
+        for n in 0..agents {
+            std::fs::write(fake.path().join(format!("script-{n}")), "### respond\n").unwrap();
+        }
+        // Records each run's CHASM_SESSION before playing its script.
+        let claude = home.path().join("claude");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\n\
+                 echo \"$CHASM_SESSION\" >> '{fake}/sessions'\n\
+                 FAKE_CLAUDE_DIR='{fake}' exec '{bin}' \"$@\"\n",
+                fake = fake.path().display(),
+                bin = scenario::fake_claude().display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repo = home.path().join("proj");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        Self {
+            channel: format!("test-agent-{name}-{}", std::process::id()),
+            home,
+            fake,
+            vars: vec![
+                (
+                    "CHASMD_BIN",
+                    scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN").into(),
+                ),
+                (
+                    "CHASM_SHIM_BIN",
+                    scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN").into(),
+                ),
+                ("CHASM_CLAUDE_BIN", claude.into()),
+            ],
+            repo,
+        }
+    }
+
+    /// Starts chasmd and registers the project.
+    fn up(&self) {
+        self.ok(&["ctl", "start"]);
+        self.ok(&["ctl", "project", "add", self.repo.to_str().unwrap()]);
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chasm"));
+        cmd.args(args)
+            .current_dir(&self.repo)
+            .env("CHASM_CHANNEL", &self.channel)
+            .env("HOME", self.home.path())
+            .env_remove("CHASM_SESSION")
+            .env_remove("CHASM_WORKTREE")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .envs(self.vars.iter().map(|(k, v)| (k, v)));
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Runs `args`, which must succeed, and returns its stdout.
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out));
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn sessions(&self) -> String {
+        std::fs::read_to_string(self.fake.path().join("sessions")).unwrap_or_default()
+    }
+}
+
+impl Drop for Chasm {
+    fn drop(&mut self) {
+        let _ = self.run(&["ctl", "stop"]);
+        let uid = String::from_utf8(Command::new("id").arg("-u").output().unwrap().stdout).unwrap();
+        let _ = std::fs::remove_dir_all(
+            Path::new(&format!("/tmp/chasm-{}", uid.trim())).join(&self.channel),
+        );
+    }
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "exit {:?}\n{}{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The address `new` printed.
+fn started(stdout: &str) -> String {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("started "))
+        .unwrap_or_else(|| panic!("no address in {stdout:?}"))
+        .to_owned()
+}
+
+#[test]
+fn new_then_send_wait_prints_the_reply_and_exits_done() {
+    let chasm = Chasm::start("new", 1);
+    let out = chasm.ok(&["agent", "new", "done first"]);
+    let agent = started(&out);
+    assert_eq!(agent, "proj");
+    assert!(out.contains("\nsent\n"), "{out}");
+
+    let out = chasm.run(&[
+        "agent",
+        "send",
+        &agent,
+        "--wait",
+        "--timeout",
+        "60s",
+        "done again",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("done again"), "{stdout}");
+    assert!(stdout.contains("reply:"), "{stdout}");
+
+    let list = chasm.ok(&["agent", "list"]);
+    assert!(list.contains("proj"), "{list}");
+    assert!(list.contains("idle"), "{list}");
+
+    // A prompt the agent stops on for the user.
+    let out = chasm.run(&[
+        "agent",
+        "send",
+        &agent,
+        "--wait",
+        "--timeout",
+        "60s",
+        "approval please",
+    ]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("[1] approval: Bash"),
+        "{}",
+        text(&out)
+    );
+    chasm.ok(&["agent", "approve", &agent]);
+    let out = chasm.run(&["agent", "wait", &agent, "--timeout", "60s"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}
+
+#[test]
+fn an_agent_s_prompt_names_its_sender() {
+    let chasm = Chasm::start("from", 2);
+    assert_eq!(
+        started(&chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done first"])),
+        "proj"
+    );
+    let receiver =
+        started(&chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done second"]));
+    // Numbered in creation order once the worktree has two.
+    assert_eq!(receiver, "proj/2");
+    let sender = "proj/1";
+    let ids = chasm.sessions();
+    let ids: Vec<&str> = ids.lines().collect();
+    assert_eq!(ids.len(), 2, "each run knows its session: {ids:?}");
+    let sender_id = ids[0];
+    assert_eq!(
+        chasm.ok(&["agent", "list", "--json"])
+            .lines()
+            .filter(|l| l.contains(sender_id))
+            .count(),
+        1
+    );
+
+    let out = chasm
+        .command(&[
+            "agent",
+            "send",
+            &receiver,
+            "--wait",
+            "--timeout",
+            "60s",
+            "done hello",
+        ])
+        .env("CHASM_SESSION", sender_id)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let read = chasm.ok(&["agent", "read", &receiver]);
+    assert!(
+        read.contains(&format!("prompt (from agent {sender}):")),
+        "{read}"
+    );
+    assert!(
+        read.contains(&format!("chasm agent send {sender}")),
+        "{read}"
+    );
+    let timeline = chasm.ok(&["ctl", "timeline", ids[1]]);
+    assert!(
+        timeline.contains(&format!("from {sender_id}")),
+        "{timeline}"
+    );
+
+    // Sending to yourself is refused.
+    let out = chasm
+        .command(&["agent", "send", sender, "done hi"])
+        .env("CHASM_SESSION", sender_id)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+}
+
+/// Each agent's worktree, by address, from `agent list --json`.
+fn worktrees(chasm: &Chasm, args: &[&str]) -> Vec<(String, String)> {
+    let mut all = vec!["agent", "list", "--json"];
+    all.extend(args);
+    chasm.ok(&all)
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            (
+                v["address"].as_str().unwrap().to_owned(),
+                v["worktree"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn list_here_and_remove_follow_the_worktree() {
+    let chasm = Chasm::start("remove", 2);
+    let wait = ["--wait", "--timeout", "60s"];
+    let main = started(&chasm.ok(&[&["agent", "new"][..], &wait, &["done main"]].concat()));
+    let other = started(
+        &chasm.ok(&[
+            &["agent", "new", "--branch", "other"][..],
+            &wait,
+            &["done other"],
+        ]
+        .concat()),
+    );
+    assert_eq!((main.as_str(), other.as_str()), ("proj", "other"));
+    let all = worktrees(&chasm, &[]);
+    assert_eq!(all.len(), 2, "{all:?}");
+    let other_path = all.iter().find(|(a, _)| *a == "other").unwrap().1.clone();
+
+    // --here is the worktree holding the current directory, or
+    // CHASM_WORKTREE's.
+    let here: Vec<String> = worktrees(&chasm, &["--here"])
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
+    assert_eq!(here, ["proj"]);
+    let out = chasm
+        .command(&["agent", "list", "--here"])
+        .env("CHASM_WORKTREE", &other_path)
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", text(&out));
+    let rows: Vec<&str> = listed.lines().filter(|l| l.starts_with("  ")).collect();
+    assert!(
+        rows.len() == 1 && rows[0].starts_with("  other "),
+        "{listed}"
+    );
+
+    // The main worktree isn't removed.
+    let out = chasm.run(&["agent", "remove", "proj", "--yes"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("main worktree"), "{}", text(&out));
+
+    // Work only there stops it until --yes.
+    std::fs::write(Path::new(&other_path).join("notes.txt"), "only here").unwrap();
+    let out = chasm.run(&["agent", "remove", "other"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let shown = text(&out);
+    assert!(shown.contains("only here: 1 untracked"), "{shown}");
+    assert!(shown.contains("? notes.txt"), "{shown}");
+    assert!(shown.contains("branch other is kept"), "{shown}");
+    assert!(shown.contains("settles: other"), "{shown}");
+    assert!(shown.contains("not removed: --yes"), "{shown}");
+    assert!(Path::new(&other_path).exists());
+
+    let removed = chasm.ok(&["agent", "remove", "other", "--yes"]);
+    assert!(
+        removed.contains("removed other; restore it with: chasm worktree restore "),
+        "{removed}"
+    );
+    assert!(!Path::new(&other_path).exists());
+    // The branch is kept, as the app keeps it by default, and the agent
+    // is settled.
+    let branches = Command::new("git")
+        .current_dir(&chasm.repo)
+        .args(["branch", "--list", "other"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&branches.stdout).contains("other"));
+    let live: Vec<String> = worktrees(&chasm, &[]).into_iter().map(|(a, _)| a).collect();
+    assert_eq!(live, ["proj"]);
+    assert_eq!(worktrees(&chasm, &["--settled"]).len(), 2);
+}
+
+#[test]
+fn a_claude_session_from_history_resumes_as_an_agent() {
+    let chasm = Chasm::prepare("resume", 1);
+    let id = "3f2a9c1e-0000-4000-8000-000000000001";
+    let cwd = chasm.repo.display().to_string();
+    let line = |kind: &str, ts: &str, text: &str| {
+        let content = match kind {
+            "assistant" => serde_json::json!([{ "type": "text", "text": text }]),
+            _ => serde_json::json!(text),
+        };
+        serde_json::json!({
+            "type": kind,
+            "sessionId": id,
+            "cwd": cwd,
+            "timestamp": ts,
+            "message": { "id": text, "content": content },
+        })
+        .to_string()
+            + "\n"
+    };
+    let dir = chasm.home.path().join(".claude/projects/-proj");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("{id}.jsonl")),
+        line("user", "2026-01-01T00:00:00Z", "refactor the zebra parser")
+            + &line(
+                "assistant",
+                "2026-01-01T00:00:01Z",
+                "The zebra parser is tidy now",
+            ),
+    )
+    .unwrap();
+    chasm.up();
+
+    let reference = format!("claude:{id}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let found = chasm.ok(&["history", "search", "zebra"]);
+        if found.contains(&reference) {
+            assert!(found.contains("refactor the zebra parser"), "{found}");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never indexed: {found:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let shown = chasm.ok(&["history", "show", &reference]);
+    assert!(shown.contains("--- turn 1"), "{shown}");
+    assert!(shown.contains("The zebra parser is tidy now"), "{shown}");
+
+    let resumed = chasm.ok(&["agent", "resume", &reference]);
+    assert!(resumed.contains("resumed as proj"), "{resumed}");
+    let out = chasm.run(&[
+        "agent",
+        "send",
+        "proj",
+        "--wait",
+        "--timeout",
+        "60s",
+        "done more",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+}

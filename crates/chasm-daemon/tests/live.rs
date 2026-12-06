@@ -145,7 +145,7 @@ fn session_new_send_raw_streams_to_the_sink_and_records_the_exit() {
             .any(|w| w == ["--plugin-dir", plugin.to_str().unwrap()]),
         "{args:?}"
     );
-    assert!(plugin.join("skills/terminal/SKILL.md").is_file());
+    assert!(plugin.join("skills/chasm/SKILL.md").is_file());
     assert_eq!(args, intent.argv[1..]);
     assert_eq!(
         Path::new(record["cwd"].as_str().unwrap()),

@@ -141,6 +141,19 @@ fn finds_sessions_by_message_title_and_place_newest_first() {
             ),
         ]
     );
+
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let messages = searcher.messages(Harness::Claude, "a1").unwrap();
+    let roles: Vec<(Role, &str)> = messages.iter().map(|m| (m.role, m.text.as_str())).collect();
+    assert_eq!(
+        roles,
+        [
+            (Role::User, "refactor the parser"),
+            (Role::Assistant, "The parser is tidy now")
+        ]
+    );
+    assert_eq!(messages[0].at_ms, Some(1_767_225_600_000));
+    assert!(searcher.messages(Harness::Pi, "a1").unwrap().is_empty());
 }
 
 #[test]

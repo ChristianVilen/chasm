@@ -52,6 +52,9 @@ explicitly asked:
   the workspace was built from; set `CHASM_CHANNEL` to override it
   (`just dev-app` ignores it).
   `chasm ctl channel` prints the resolved channel and its directories.
+- Run a debug `chasm agent` or `chasm history` with `env -u CHASM_CHANNEL -u
+  CHASM_SESSION`. An agent Chasm runs inherits its chasmd's channel, so a
+  debug build would otherwise act on the user's real agents, as that agent.
 - `just package` builds the release `Chasm.app` (a release gpui build, so
   slow; `--channel NAME` for a throwaway channel) and `just upgrade-test`
   upgrades live sessions from the previous chasmd protocol's binaries. Run

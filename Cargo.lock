@@ -1903,10 +1903,12 @@ dependencies = [
  "chasm-config",
  "chasm-core",
  "chasm-daemon",
+ "chasm-history",
  "chasm-model",
  "chasm-protocol",
  "chasm-run",
  "serde_json",
+ "shlex",
  "tempfile",
 ]
 

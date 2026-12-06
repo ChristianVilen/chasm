@@ -1,0 +1,439 @@
+//! Waiting until agents stop needing time: their turn ended, they wait on
+//! the user, or their run failed.
+//!
+//! A wait fenced to a prompt (`send --wait`) waits for the turn that
+//! prompt's own user message belongs to, however many prompts were queued
+//! before it; an unfenced one for the agent to be idle with nothing
+//! queued or on its way.
+
+use std::process::ExitCode;
+use std::time::Instant;
+
+use anyhow::Result;
+use chasm_client::{TopicHandle, View};
+use chasm_model::{ActionId, ItemBody, ScopeId, SessionId, TurnId, TurnState};
+use chasm_protocol::{AttentionReason, LiveSnapshot, OutboxStatus, Row, SessionStatus, Topic};
+
+use super::address::{Agent, Agents};
+use super::digest::State;
+use super::chasmd::Chasmd;
+use super::{Ctx, now_ms};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Outcome {
+    Done,
+    NeedsYou,
+    Failed,
+    Timeout,
+}
+
+impl Outcome {
+    pub fn exit_code(self) -> ExitCode {
+        ExitCode::from(match self {
+            Self::Done => 0,
+            Self::NeedsYou => 3,
+            Self::Failed => 4,
+            Self::Timeout => 5,
+        })
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::NeedsYou => "needs-you",
+            Self::Failed => "failed",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// One agent waited on.
+pub struct Watch {
+    session: SessionId,
+    live: TopicHandle,
+    /// The main scope's new rows, for a fenced wait.
+    timeline: TopicHandle,
+    index: TopicHandle,
+    /// The `Send` whose turn the wait is for.
+    fence: Option<ActionId>,
+}
+
+impl Watch {
+    /// Starts following what the wait looks at.
+    pub fn follow(chasmd: &mut Chasmd<'_>, session: SessionId) -> Self {
+        Self {
+            session,
+            live: chasmd.follow(Topic::Live { session }),
+            timeline: chasmd.follow(Topic::Timeline {
+                session,
+                scope: ScopeId::Main {},
+                tail: 1,
+            }),
+            index: chasmd.follow(Topic::Index {}),
+            fence: None,
+        }
+    }
+
+    /// Waits for the turn of the prompt `action` sends.
+    pub fn fence(&mut self, action: ActionId) {
+        self.fence = Some(action);
+    }
+
+    /// How the wait ended, if it has.
+    fn outcome(&self, chasmd: &Chasmd<'_>) -> Option<Outcome> {
+        let Some(View::Live(Some(live))) = chasmd.view(self.live) else {
+            return None;
+        };
+        let Some(View::Index(rows)) = chasmd.view(self.index) else {
+            return None;
+        };
+        let rows: Vec<Row> = rows.values().cloned().collect();
+        let agents = Agents::of(&rows);
+        let agent = agents.agents.iter().find(|a| a.id() == self.session)?;
+        match self.fence {
+            None => idle_outcome(agent, live),
+            Some(action) => {
+                let Some(View::Timeline(timeline)) = chasmd.view(self.timeline) else {
+                    return None;
+                };
+                let turn = timeline.rows.values().find_map(|r| match &r.item.body {
+                    ItemBody::UserMessage {
+                        action: Some(a), ..
+                    } if *a == action => Some(r.item.turn),
+                    _ => None,
+                });
+                fenced_outcome(agent, live, action, turn)
+            }
+        }
+    }
+}
+
+/// The agent's state, by `live` where the index may lag it: a request
+/// `live` no longer holds doesn't need the user.
+fn state(agent: &Agent, live: &LiveSnapshot) -> State {
+    let state = State::of(agent);
+    if state != State::NeedsYou || !live.state.open_requests.is_empty() {
+        return state;
+    }
+    let summary = &agent.summary;
+    let for_request = matches!(summary.status, SessionStatus::Blocked {})
+        || summary.effective_attention.as_ref().is_some_and(|a| {
+            matches!(
+                a.reason,
+                AttentionReason::Approval { .. } | AttentionReason::Question {}
+            )
+        });
+    match (for_request, &live.state.turn) {
+        (false, _) => state,
+        (true, TurnState::Running { .. }) => State::Working,
+        (true, TurnState::Idle {}) => State::Idle,
+    }
+}
+
+/// An unfenced wait's outcome: idle with nothing queued or on its way,
+/// waiting on the user, or failed.
+fn idle_outcome(agent: &Agent, live: &LiveSnapshot) -> Option<Outcome> {
+    if !live.state.open_requests.is_empty() {
+        return Some(Outcome::NeedsYou);
+    }
+    let pending = live
+        .outbox
+        .iter()
+        .any(|o| o.text.is_some() && o.status == OutboxStatus::Pending);
+    let running = matches!(live.state.turn, TurnState::Running { .. });
+    match state(agent, live) {
+        State::Failed => Some(Outcome::Failed),
+        State::NeedsYou => Some(Outcome::NeedsYou),
+        State::Working => None,
+        State::Idle | State::Settled if running || pending || !live.queued.is_empty() => None,
+        State::Idle | State::Settled => Some(Outcome::Done),
+    }
+}
+
+/// A fenced wait's outcome: the prompt `action` sent has run its turn,
+/// failed to go, or the agent waits on the user. `turn` is the turn of
+/// the prompt's user message, once it is seen: `Some(None)` if it has
+/// none.
+fn fenced_outcome(
+    agent: &Agent,
+    live: &LiveSnapshot,
+    action: ActionId,
+    turn: Option<Option<TurnId>>,
+) -> Option<Outcome> {
+    let undelivered = live.outbox.iter().any(|o| {
+        o.action == Some(action)
+            && matches!(
+                o.status,
+                OutboxStatus::Failed | OutboxStatus::Unsent | OutboxStatus::Uncertain
+            )
+    });
+    if undelivered {
+        return Some(Outcome::Failed);
+    }
+    if !live.state.open_requests.is_empty() {
+        return Some(Outcome::NeedsYou);
+    }
+    if state(agent, live) == State::Failed {
+        return Some(Outcome::Failed);
+    }
+    match turn {
+        // Not delivered yet.
+        None => None,
+        Some(None) => idle_outcome(agent, live),
+        Some(Some(turn)) => match live.state.turn {
+            TurnState::Running { turn: now, .. } if now <= turn => None,
+            // A later turn runs: the prompt's has ended.
+            TurnState::Running { .. } => Some(Outcome::Done),
+            TurnState::Idle {} if live.state.last_turn.is_none_or(|last| last < turn) => None,
+            TurnState::Idle {} => match state(agent, live) {
+                State::NeedsYou => Some(Outcome::NeedsYou),
+                _ => Some(Outcome::Done),
+            },
+        },
+    }
+}
+
+/// Waits on `watches` until the first ends, or every one with `all`, or
+/// the deadline passes; each one's outcome, `Timeout` for one still
+/// waiting.
+pub fn until(
+    ctx: &mut Ctx<'_>,
+    watches: &mut [Watch],
+    all: bool,
+    deadline: Option<Instant>,
+) -> Result<Vec<Outcome>> {
+    let mut outcomes: Vec<Option<Outcome>> = vec![None; watches.len()];
+    loop {
+        for (watch, outcome) in watches.iter().zip(outcomes.iter_mut()) {
+            if outcome.is_none() {
+                *outcome = watch.outcome(&ctx.chasmd);
+            }
+        }
+        let ended = outcomes.iter().filter(|o| o.is_some()).count();
+        if ended == watches.len() || (!all && ended > 0) {
+            break;
+        }
+        if !ctx.chasmd.changed(deadline)? {
+            break;
+        }
+    }
+    Ok(outcomes
+        .into_iter()
+        .map(|o| o.unwrap_or(Outcome::Timeout))
+        .collect())
+}
+
+/// `chasm agent wait`: prints the digest of each agent whose wait ended
+/// (every one's with `all`) and exits with the most pressing outcome.
+pub fn many(
+    ctx: &mut Ctx<'_>,
+    agents: &[Agent],
+    all: bool,
+    deadline: Option<Instant>,
+    json: bool,
+) -> Result<ExitCode> {
+    let mut watches: Vec<Watch> = agents
+        .iter()
+        .map(|a| Watch::follow(&mut ctx.chasmd, a.id()))
+        .collect();
+    let outcomes = until(ctx, &mut watches, all, deadline)?;
+    ctx.refresh()?;
+    let mut worst = None;
+    let first = !all && outcomes.iter().any(|o| *o != Outcome::Timeout);
+    let mut printed = false;
+    for (agent, outcome) in agents.iter().zip(&outcomes) {
+        // Without --all, the agents still going aren't shown.
+        if first && *outcome == Outcome::Timeout {
+            continue;
+        }
+        let agent = ctx.agent(agent.id())?;
+        if json {
+            let live = ctx.live(agent.id()).ok();
+            let rows = ctx.rows(agent.id(), 300)?;
+            let digest = super::digest::json(&agent, live.as_ref(), &rows, 1, now_ms());
+            println!(
+                "{}",
+                serde_json::json!({
+                    "agent": agent.address,
+                    "outcome": outcome.as_str(),
+                    "digest": digest,
+                })
+            );
+        } else {
+            if printed {
+                println!();
+            }
+            if *outcome == Outcome::Timeout {
+                println!("timed out waiting on {}", agent.address);
+            }
+            ctx.print_digest(&agent, 1, false, false)?;
+            printed = true;
+        }
+        // Timeout first, then failed, needs you, done.
+        let rank = |o: Outcome| match o {
+            Outcome::Timeout => 3,
+            Outcome::Failed => 2,
+            Outcome::NeedsYou => 1,
+            Outcome::Done => 0,
+        };
+        if worst.is_none_or(|w| rank(*outcome) > rank(w)) {
+            worst = Some(*outcome);
+        }
+    }
+    Ok(worst.unwrap_or(Outcome::Timeout).exit_code())
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{LiveState, RunSeq, TurnCause};
+    use chasm_protocol::{Draft, DraftRev, OutboxRow, SessionSummary};
+
+    use super::*;
+
+    fn agent(status: SessionStatus) -> Agent {
+        Agent {
+            summary: SessionSummary {
+                id: "01JEB6R2A1B2C3D4E5F6G7H8J0".parse().unwrap(),
+                harness: chasm_model::Harness::Claude,
+                approvals: Default::default(),
+                model: None,
+                mode: None,
+                effort: None,
+                run_approvals: None,
+                cwd: "/w".into(),
+                project: None,
+                title: None,
+                status,
+                attention: None,
+                effective_attention: None,
+                unseen: false,
+                completed: false,
+                disposition: None,
+                stop: None,
+                draft_preview: None,
+                queued: 0,
+                open_request: None,
+                created_ms: 0,
+                last_activity_ms: 0,
+            },
+            project: None,
+            worktree: None,
+            address: "w".into(),
+        }
+    }
+
+    fn live(turn: TurnState, last: Option<TurnId>) -> LiveSnapshot {
+        LiveSnapshot {
+            state: LiveState {
+                turn,
+                last_turn: last,
+                ..LiveState::default()
+            },
+            draft: Draft {
+                rev: DraftRev(0),
+                text: String::new(),
+                attachments: Vec::new(),
+            },
+            queued: Vec::new(),
+            outbox: Vec::new(),
+            resume_blocked: None,
+        }
+    }
+
+    fn turn(n: u32) -> TurnId {
+        TurnId { run: RunSeq(1), n }
+    }
+
+    fn running(n: u32) -> TurnState {
+        TurnState::Running {
+            turn: turn(n),
+            cause: TurnCause::Resume {},
+            since_ms: 0,
+        }
+    }
+
+    const ACTION: &str = "01JF0000000000000000000000";
+
+    #[test]
+    fn a_fenced_wait_waits_for_its_own_turn() {
+        let action: ActionId = ACTION.parse().unwrap();
+        let working = agent(SessionStatus::Working {});
+        let idle = agent(SessionStatus::Idle {});
+        // Not seen yet: an earlier turn ending doesn't end it.
+        assert_eq!(
+            fenced_outcome(
+                &idle,
+                &live(TurnState::Idle {}, Some(turn(1))),
+                action,
+                None
+            ),
+            None
+        );
+        // Its turn runs, then ends.
+        assert_eq!(
+            fenced_outcome(
+                &working,
+                &live(running(2), Some(turn(2))),
+                action,
+                Some(Some(turn(2)))
+            ),
+            None
+        );
+        assert_eq!(
+            fenced_outcome(
+                &idle,
+                &live(TurnState::Idle {}, Some(turn(2))),
+                action,
+                Some(Some(turn(2)))
+            ),
+            Some(Outcome::Done)
+        );
+        // A later prompt's turn already runs.
+        assert_eq!(
+            fenced_outcome(
+                &working,
+                &live(running(3), Some(turn(3))),
+                action,
+                Some(Some(turn(2)))
+            ),
+            Some(Outcome::Done)
+        );
+        // A prompt that never reached the agent.
+        let mut lost = live(TurnState::Idle {}, None);
+        lost.outbox.push(OutboxRow {
+            intent_id: "i".into(),
+            kind: "user".into(),
+            status: OutboxStatus::Failed,
+            created_ms: 0,
+            text: Some("hi".into()),
+            attachments: Vec::new(),
+            action: Some(action),
+        });
+        assert_eq!(
+            fenced_outcome(&idle, &lost, action, None),
+            Some(Outcome::Failed)
+        );
+    }
+
+    #[test]
+    fn an_unfenced_wait_ends_once_nothing_is_left() {
+        let idle = agent(SessionStatus::Idle {});
+        assert_eq!(
+            idle_outcome(&idle, &live(TurnState::Idle {}, None)),
+            Some(Outcome::Done)
+        );
+        assert_eq!(
+            idle_outcome(&agent(SessionStatus::Working {}), &live(running(1), None)),
+            None
+        );
+        assert_eq!(
+            idle_outcome(
+                &agent(SessionStatus::Failed {
+                    message: "x".into()
+                }),
+                &live(TurnState::Idle {}, None)
+            ),
+            Some(Outcome::Failed)
+        );
+    }
+}

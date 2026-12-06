@@ -108,10 +108,10 @@ pub fn run(paths: &ChannelPaths, terminal: Terminal) -> Result<bool> {
 }
 
 /// Where the target resolved to.
-struct Resolved {
-    worktree: WorktreeRef,
-    cwd: Option<String>,
-    layout_rev: Option<LayoutRev>,
+pub struct Resolved {
+    pub worktree: WorktreeRef,
+    pub cwd: Option<String>,
+    pub layout_rev: Option<LayoutRev>,
 }
 
 /// Asks chasmd for the target worktree and the directory to start in.
@@ -121,10 +121,26 @@ fn resolve(paths: &ChannelPaths, target: Target, cwd: Option<PathBuf>) -> Result
             .filter(|w| !w.is_empty())
             .map(PathBuf::from)
     });
+    resolve_in(
+        paths,
+        worktree.map(std::path::absolute).transpose()?,
+        std::env::current_dir()?,
+        cwd.map(std::path::absolute).transpose()?,
+    )
+}
+
+/// Asks chasmd for the worktree `worktree` names, else the one holding
+/// `caller`, and where in it `launch` starts.
+pub fn resolve_in(
+    paths: &ChannelPaths,
+    worktree: Option<PathBuf>,
+    caller: PathBuf,
+    launch: Option<PathBuf>,
+) -> Result<Resolved> {
     let request = ctl::Request::ResolveTarget {
-        worktree: worktree.map(std::path::absolute).transpose()?,
-        caller: std::env::current_dir()?,
-        launch: cwd.map(std::path::absolute).transpose()?,
+        worktree,
+        caller,
+        launch,
     };
     match crate::request(paths, request)? {
         Response::TargetResolved {
@@ -149,6 +165,54 @@ fn create(
     json: bool,
 ) -> Result<bool> {
     let resolved = resolve(paths, target, cwd)?;
+    let placed = match place(paths, &resolved, &command, name.as_deref())? {
+        Ok(placed) => placed,
+        Err(reason) => {
+            eprintln!("chasm: cannot create the terminal: {}", reason_text(&reason));
+            return Ok(false);
+        }
+    };
+    let worktree = &resolved.worktree;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "action_id": placed.action_id,
+                "terminal": placed.terminal,
+                "run": placed.run,
+                "window": placed.window,
+                "pane": placed.pane,
+                "worktree": worktree,
+            })
+        );
+    } else {
+        println!("terminal={}", placed.terminal);
+        println!("run={}", placed.run);
+        println!("window={}", placed.window);
+        println!("pane={}", placed.pane);
+        println!("worktree={}", worktree.path);
+    }
+    Ok(true)
+}
+
+/// A terminal [`place`] started.
+pub struct PlacedTerminal {
+    pub action_id: chasm_model::ActionId,
+    pub terminal: TerminalId,
+    pub run: chasm_model::RunSeq,
+    pub window: chasm_model::WindowId,
+    pub pane: chasm_model::PaneId,
+}
+
+/// Runs `command` in a terminal of its own, in a new tab at the end of the
+/// target worktree's tabs, without selecting it; chasmd's rejection if it
+/// refused.
+pub fn place(
+    paths: &ChannelPaths,
+    resolved: &Resolved,
+    command: &str,
+    name: Option<&str>,
+) -> Result<std::result::Result<PlacedTerminal, Rejection>> {
     let mut base_rev = resolved.layout_rev;
     let mut retries = CONFLICT_RETRIES;
     let mut id = chasm_client::new_action_id();
@@ -159,11 +223,11 @@ fn create(
                 base_rev,
             },
             resource: PlaceResource::Command {
-                command: command.clone(),
+                command: command.to_owned(),
                 cwd: resolved.cwd.clone(),
             },
             at: Placement::NewTab {
-                name: name.clone(),
+                name: name.map(str::to_owned),
                 activate: false,
             },
         });
@@ -179,27 +243,13 @@ fn create(
                     }),
                 ..
             } => {
-                let worktree = &resolved.worktree;
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "action_id": id,
-                            "terminal": terminal,
-                            "run": run,
-                            "window": window,
-                            "pane": pane,
-                            "worktree": worktree,
-                        })
-                    );
-                } else {
-                    println!("terminal={terminal}");
-                    println!("run={run}");
-                    println!("window={window}");
-                    println!("pane={pane}");
-                    println!("worktree={}", worktree.path);
-                }
-                return Ok(true);
+                return Ok(Ok(PlacedTerminal {
+                    action_id: id,
+                    terminal,
+                    run,
+                    window,
+                    pane,
+                }));
             }
             ActResult::Done { created, .. } => bail!("unexpected result {created:?}"),
             ActResult::Rejected {
@@ -209,15 +259,12 @@ fn create(
                 base_rev = current;
                 id = chasm_client::new_action_id();
             }
-            ActResult::Rejected { reason } => {
-                eprintln!("chasm: cannot create the terminal: {}", reason_text(&reason));
-                return Ok(false);
-            }
+            ActResult::Rejected { reason } => return Ok(Err(reason)),
         }
     }
 }
 
-fn reason_text(reason: &Rejection) -> String {
+pub fn reason_text(reason: &Rejection) -> String {
     match reason {
         Rejection::Internal { message } => message.clone(),
         Rejection::NotFound {} => "not found".to_owned(),

@@ -52,6 +52,7 @@ pub mod seal;
 pub mod session;
 pub mod singleton;
 pub mod sink;
+pub mod skill;
 pub mod source;
 pub mod spool;
 pub mod stop;
