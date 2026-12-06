@@ -1,0 +1,446 @@
+//! Checkpoints of a worktree's files, kept as commits under
+//! `refs/chasm/checkpoints/` in its repository, and putting the files back
+//! to one.
+//!
+//! A checkpoint is shaped like a removal [`snapshot`](crate::snapshot): a
+//! commit of every file git doesn't ignore, whose parents are HEAD, if
+//! there is one, and a commit of the index. It is written through a copy
+//! of the index, so HEAD, the branch and the worktree's own index never
+//! change. Ignored files are neither kept nor touched by a restore.
+//!
+//! [`restore`] first keeps the current files in a checkpoint of their
+//! own, then writes the checkpoint's files over the worktree through a
+//! copy of the index holding the current ones, which rewrites and deletes
+//! exactly the paths that differ, files created since included, and last
+//! puts back the checkpoint's index alone. HEAD stays where it is.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use chasm_catalog::Tools;
+use serde::{Deserialize, Serialize};
+
+use crate::git;
+
+pub const PREFIX: &str = "refs/chasm/checkpoints/";
+const FORMAT: &str = "1";
+
+/// A checkpoint as its ref names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    /// The full ref name.
+    pub reference: String,
+    pub oid: String,
+    /// HEAD then; `None` on a branch with no commit yet.
+    pub head: Option<String>,
+    pub index_tree: String,
+    pub work_tree: String,
+}
+
+/// Why a directory can't be checkpointed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unavailable {
+    /// It isn't inside a git worktree.
+    NotGit,
+    /// The index has merge conflicts, which a tree can't hold.
+    Conflicted {
+        paths: Vec<String>,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unavailable::NotGit => f.write_str("the directory isn't in a git repository"),
+            Unavailable::Conflicted { paths } => {
+                write!(f, "merge conflicts in {}", paths.join(", "))
+            }
+            Unavailable::Failed { message } => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for Unavailable {
+    fn from(message: String) -> Self {
+        Unavailable::Failed { message }
+    }
+}
+
+/// The top of the worktree `dir` is in, or `None` outside one.
+pub fn top(tools: &Tools, dir: &Path) -> Result<Option<PathBuf>, String> {
+    let inside = git::maybe(tools, dir, ["rev-parse", "--is-inside-work-tree"]);
+    match inside {
+        Ok(Some(yes)) if yes == "true" => {}
+        // Outside a repository git exits 128, which `maybe` reports as an
+        // error; a bare one or a `.git` directory says false.
+        Ok(_) | Err(_) => return Ok(None),
+    }
+    git::text(tools, dir, ["rev-parse", "--show-toplevel"]).map(|t| Some(PathBuf::from(t)))
+}
+
+/// A copy of a worktree's index, to write trees through without touching
+/// the index itself.
+pub(crate) struct Scratch {
+    _dir: tempfile::TempDir,
+    index: PathBuf,
+    top: PathBuf,
+}
+
+impl Scratch {
+    /// A copy of the index of the worktree at `top`.
+    pub(crate) fn new(tools: &Tools, top: &Path) -> Result<Self, String> {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let index = dir.path().join("index");
+        let real = PathBuf::from(git::text(tools, top, ["rev-parse", "--git-path", "index"])?);
+        let real = if real.is_absolute() {
+            real
+        } else {
+            top.join(real)
+        };
+        match fs::copy(&real, &index) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot copy {}: {e}", real.display())),
+        }
+        Ok(Self {
+            _dir: dir,
+            index,
+            top: top.to_owned(),
+        })
+    }
+
+    /// git at the worktree's top, through the copy.
+    pub(crate) fn git(&self, tools: &Tools) -> Command {
+        let mut cmd = git::command(tools, &self.top);
+        cmd.env("GIT_INDEX_FILE", &self.index);
+        cmd
+    }
+
+    /// The index as a tree, then every file git doesn't ignore as a tree,
+    /// which leaves the copy holding those files.
+    pub(crate) fn trees(&self, tools: &Tools) -> Result<(String, String), String> {
+        let index_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
+        git::run_with(self.git(tools), ["add", "-A", "--", "."])?;
+        let work_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
+        Ok((index_tree, work_tree))
+    }
+}
+
+fn text(out: Vec<u8>) -> String {
+    String::from_utf8_lossy(&out).trim().to_owned()
+}
+
+/// Paths with merge conflicts in the worktree at `top`.
+fn conflicted(tools: &Tools, top: &Path) -> Result<Vec<String>, String> {
+    let out = git::run(tools, top, ["diff", "--name-only", "--diff-filter=U", "-z"])?;
+    Ok(String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Checkpoints the worktree `dir` is in as `reference`, a ref under
+/// [`PREFIX`]. A reference that names a checkpoint already keeps it: a
+/// retry gets the first.
+pub fn capture(
+    tools: &Tools,
+    dir: &Path,
+    reference: &str,
+    now_ms: i64,
+) -> Result<Checkpoint, Unavailable> {
+    let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
+    if let Some(found) = load(tools, &top, reference)? {
+        return Ok(found);
+    }
+    let paths = conflicted(tools, &top)?;
+    if !paths.is_empty() {
+        return Err(Unavailable::Conflicted { paths });
+    }
+    let scratch = Scratch::new(tools, &top)?;
+    let (index_tree, work_tree) = scratch.trees(tools)?;
+    let checkpoint = commit(tools, &top, reference, index_tree, work_tree, now_ms)?;
+    Ok(checkpoint)
+}
+
+/// Commits the trees and points `reference` at them, unless it names
+/// something already.
+fn commit(
+    tools: &Tools,
+    top: &Path,
+    reference: &str,
+    index_tree: String,
+    work_tree: String,
+    now_ms: i64,
+) -> Result<Checkpoint, String> {
+    let head = git::commit(tools, top, "HEAD")?;
+    let commit = |tree: &str, parents: &[&str], message: &str| -> Result<String, String> {
+        let mut cmd = git::command(tools, top);
+        let date = format!("@{} +0000", now_ms.div_euclid(1000));
+        cmd.env("GIT_AUTHOR_NAME", "chasm")
+            .env("GIT_AUTHOR_EMAIL", "chasm@localhost")
+            .env("GIT_COMMITTER_NAME", "chasm")
+            .env("GIT_COMMITTER_EMAIL", "chasm@localhost")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date);
+        let mut args = vec!["commit-tree".to_owned(), tree.to_owned()];
+        for p in parents {
+            args.push("-p".into());
+            args.push((*p).to_owned());
+        }
+        args.push("-m".into());
+        args.push(message.to_owned());
+        Ok(text(git::run_with(cmd, args)?))
+    };
+    let head_parent: Vec<&str> = head.as_deref().into_iter().collect();
+    let index = commit(&index_tree, &head_parent, "chasm: checkpoint index")?;
+    let mut parents = head_parent;
+    parents.push(&index);
+    let message =
+        format!("chasm: checkpoint\n\nChasm-Checkpoint: {FORMAT}\nChasm-Index-Tree: {index_tree}\n");
+    let oid = commit(&work_tree, &parents, &message)?;
+    // The empty old value makes it create-only.
+    if let Err(e) = git::run(tools, top, ["update-ref", reference, &oid, ""]) {
+        // Another capture of the same reference won.
+        return load(tools, top, reference)?.ok_or(e);
+    }
+    Ok(Checkpoint {
+        reference: reference.to_owned(),
+        oid,
+        head,
+        index_tree,
+        work_tree,
+    })
+}
+
+/// The checkpoint `reference` names, if it names one.
+pub fn load(tools: &Tools, dir: &Path, reference: &str) -> Result<Option<Checkpoint>, String> {
+    let Some(oid) = git::commit(tools, dir, reference)? else {
+        return Ok(None);
+    };
+    let out = git::text(tools, dir, ["show", "-s", "--format=%T%x00%P%x00%B", &oid])?;
+    let mut fields = out.splitn(3, '\0');
+    let work_tree = fields.next().unwrap_or_default().to_owned();
+    let parents: Vec<&str> = fields.next().unwrap_or_default().split(' ').collect();
+    let body = fields.next().unwrap_or_default();
+    let trailer = |key: &str| {
+        body.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(": "))
+            .map(str::to_owned)
+    };
+    if trailer("Chasm-Checkpoint").as_deref() != Some(FORMAT) {
+        return Err(format!("{reference} isn't a chasm checkpoint"));
+    }
+    let index_tree = trailer("Chasm-Index-Tree").ok_or("a checkpoint without its index")?;
+    let head = match parents.as_slice() {
+        [head, _index] => Some((*head).to_owned()),
+        _ => None,
+    };
+    Ok(Some(Checkpoint {
+        reference: reference.to_owned(),
+        oid,
+        head,
+        index_tree,
+        work_tree,
+    }))
+}
+
+/// What restoring a checkpoint would change.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preview {
+    /// `(status, path)`: `M` rewritten, `D` deleted (made since), `A`
+    /// written back (deleted since), relative to the worktree's top.
+    pub paths: Vec<(char, String)>,
+    /// Commits HEAD has gained since the checkpoint; they stay.
+    pub commits_since: u64,
+    /// HEAD is no longer on the checkpoint's line: moved back or to
+    /// another branch. Its commits stay too.
+    pub head_elsewhere: bool,
+}
+
+/// What restoring `checkpoint` in the worktree `dir` is in would change.
+pub fn preview(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<Preview, Unavailable> {
+    let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
+    let paths = conflicted(tools, &top)?;
+    if !paths.is_empty() {
+        return Err(Unavailable::Conflicted { paths });
+    }
+    let scratch = Scratch::new(tools, &top)?;
+    let (_, now) = scratch.trees(tools)?;
+    let out = git::run(
+        tools,
+        &top,
+        [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--name-status",
+            &now,
+            &checkpoint.work_tree,
+        ],
+    )?;
+    let out = String::from_utf8_lossy(&out);
+    let mut fields = out.split('\0').filter(|f| !f.is_empty());
+    let mut changed = Vec::new();
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        // Seen from now: a path the checkpoint lacks is deleted, one only
+        // it has is written back.
+        let status = status.chars().next().unwrap_or('M');
+        changed.push((status, path.to_owned()));
+    }
+    let head = git::commit(tools, &top, "HEAD")?;
+    let (commits_since, head_elsewhere) = match (&checkpoint.head, &head) {
+        (Some(then), Some(now)) if then != now => {
+            let on_line =
+                git::maybe(tools, &top, ["merge-base", "--is-ancestor", then, now])?.is_some();
+            let count = git::text(
+                tools,
+                &top,
+                ["rev-list", "--count", &format!("{then}..{now}")],
+            )?
+            .parse()
+            .unwrap_or(0);
+            (count, !on_line)
+        }
+        (None, Some(now)) => (
+            git::text(tools, &top, ["rev-list", "--count", now])?
+                .parse()
+                .unwrap_or(0),
+            false,
+        ),
+        (Some(_), None) => (0, true),
+        _ => (0, false),
+    };
+    Ok(Preview {
+        paths: changed,
+        commits_since,
+        head_elsewhere,
+    })
+}
+
+/// Puts the files of the worktree `dir` is in back to `checkpoint`,
+/// keeping what they were in the checkpoint `undo` first, which is
+/// returned. On a failure the files are put back to `undo`.
+pub fn restore(
+    tools: &Tools,
+    dir: &Path,
+    checkpoint: &Checkpoint,
+    undo: &str,
+    now_ms: i64,
+) -> Result<Checkpoint, Unavailable> {
+    let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
+    let paths = conflicted(tools, &top)?;
+    if !paths.is_empty() {
+        return Err(Unavailable::Conflicted { paths });
+    }
+    let scratch = Scratch::new(tools, &top)?;
+    let (index_tree, work_tree) = scratch.trees(tools)?;
+    let kept = match load(tools, &top, undo)? {
+        Some(kept) => kept,
+        None => commit(tools, &top, undo, index_tree, work_tree, now_ms)?,
+    };
+    if let Err(e) = put(tools, &top, &scratch, checkpoint) {
+        // The copy may hold the half-written state; start from a fresh one.
+        let back = Scratch::new(tools, &top).and_then(|s| {
+            s.trees(tools)?;
+            put(tools, &top, &s, &kept)
+        });
+        return Err(Unavailable::Failed {
+            message: match back {
+                Ok(()) => format!("{e}; the files are as they were"),
+                Err(b) => {
+                    format!("{e}; putting the files back failed too: {b}; they are kept in {undo}")
+                }
+            },
+        });
+    }
+    Ok(kept)
+}
+
+/// Writes `checkpoint`'s files through `scratch`, which holds the
+/// worktree's current files, then its index over the worktree's.
+fn put(
+    tools: &Tools,
+    top: &Path,
+    scratch: &Scratch,
+    checkpoint: &Checkpoint,
+) -> Result<(), String> {
+    git::run_with(
+        scratch.git(tools),
+        ["read-tree", "--reset", "-u", &checkpoint.work_tree],
+    )?;
+    git::run(tools, top, ["read-tree", "--reset", &checkpoint.index_tree])?;
+    // Fills in the stat data, so status doesn't hash every file.
+    git::maybe(tools, top, ["update-index", "-q", "--refresh"]).ok();
+    Ok(())
+}
+
+/// The refs under `prefix` (which starts with [`PREFIX`]) in the
+/// repository `dir` is in, with their commit times in ms.
+pub fn list(tools: &Tools, dir: &Path, prefix: &str) -> Result<Vec<(String, i64)>, String> {
+    let out = git::text(
+        tools,
+        dir,
+        [
+            "for-each-ref",
+            "--format=%(refname) %(committerdate:unix)",
+            prefix,
+        ],
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|line| {
+            let (name, secs) = line.rsplit_once(' ')?;
+            Some((name.to_owned(), secs.parse::<i64>().ok()? * 1000))
+        })
+        .collect())
+}
+
+/// Deletes `refs` in the repository `dir` is in, in one transaction; a
+/// ref already gone is no error.
+pub fn delete(tools: &Tools, dir: &Path, refs: &[String]) -> Result<(), String> {
+    if refs.is_empty() {
+        return Ok(());
+    }
+    use std::io::Write;
+    let mut cmd = git::command(tools, dir);
+    cmd.args(["update-ref", "--stdin", "-z"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("cannot run git: {e}"))?;
+    let mut input = Vec::new();
+    for reference in refs {
+        // An empty old value would demand the ref be missing; none
+        // deletes whatever it names.
+        input.extend_from_slice(b"delete ");
+        input.extend_from_slice(reference.as_bytes());
+        input.push(0);
+        input.push(0);
+    }
+    child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(&input)
+        .map_err(|e| format!("cannot write to git: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "git update-ref --stdin failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests;

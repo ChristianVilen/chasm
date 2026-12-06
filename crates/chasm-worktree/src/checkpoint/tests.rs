@@ -1,0 +1,216 @@
+use std::fs;
+use std::path::Path;
+
+use super::*;
+
+fn tools() -> Tools {
+    Tools {
+        git: "git".into(),
+        env: vec![
+            ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+            ("HOME".into(), "/nonexistent".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ],
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = tools()
+        .command(Path::new("git"))
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn write(dir: &Path, path: &str, text: &str) {
+    let path = dir.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn read(dir: &Path, path: &str) -> Option<String> {
+    fs::read_to_string(dir.join(path)).ok()
+}
+
+/// A repository with a commit, a staged change, an unstaged one on the
+/// same file, an untracked file and an ignored one.
+fn repo() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q", "-b", "main"]);
+    write(dir, ".gitignore", "ignored.txt\n");
+    write(dir, "a.txt", "a1\n");
+    write(dir, "b.txt", "b1\n");
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "one"]);
+    write(dir, "a.txt", "a staged\n");
+    git(dir, &["add", "a.txt"]);
+    write(dir, "a.txt", "a unstaged\n");
+    write(dir, "sub/untracked.txt", "u\n");
+    write(dir, "ignored.txt", "i1\n");
+    tmp
+}
+
+const REF: &str = "refs/chasm/checkpoints/s/one";
+
+#[test]
+fn restore_puts_files_and_index_back_and_leaves_ignored_files() {
+    let tmp = repo();
+    let dir = tmp.path();
+    let status = git(dir, &["status", "--porcelain"]);
+    let cp = capture(&tools(), &dir.join("sub"), REF, 1_000).unwrap();
+    assert!(cp.head.is_some());
+    // The agent's turns: edits, a deletion, new files, a commit, and an
+    // ignored file changing.
+    write(dir, "a.txt", "a agent\n");
+    fs::remove_file(dir.join("b.txt")).unwrap();
+    write(dir, "new/made.txt", "new\n");
+    write(dir, "sub/untracked.txt", "u2\n");
+    write(dir, "ignored.txt", "i2\n");
+    write(dir, "c.txt", "c\n");
+    git(dir, &["add", "c.txt"]);
+    git(dir, &["commit", "-q", "-m", "two"]);
+
+    let preview = preview(&tools(), dir, &cp).unwrap();
+    let mut paths = preview.paths.clone();
+    paths.sort();
+    assert_eq!(
+        paths,
+        vec![
+            ('A', "b.txt".to_owned()),
+            ('D', "c.txt".to_owned()),
+            ('D', "new/made.txt".to_owned()),
+            ('M', "a.txt".to_owned()),
+            ('M', "sub/untracked.txt".to_owned()),
+        ]
+    );
+    assert_eq!(preview.commits_since, 1);
+    assert!(!preview.head_elsewhere);
+
+    let undo_ref = "refs/chasm/checkpoints/s/undo-1";
+    let undo = restore(&tools(), dir, &cp, undo_ref, 2_000).unwrap();
+    assert_eq!(read(dir, "a.txt").as_deref(), Some("a unstaged\n"));
+    assert_eq!(read(dir, "b.txt").as_deref(), Some("b1\n"));
+    assert_eq!(read(dir, "sub/untracked.txt").as_deref(), Some("u\n"));
+    assert_eq!(read(dir, "new/made.txt"), None);
+    assert!(!dir.join("new").exists(), "the emptied directory goes");
+    assert_eq!(read(dir, "c.txt"), None);
+    assert_eq!(read(dir, "ignored.txt").as_deref(), Some("i2\n"));
+    // HEAD stays; against the checkpoint's HEAD the status is as it was.
+    assert_eq!(git(dir, &["log", "--format=%s", "-1"]).trim(), "two");
+    git(dir, &["reset", "-q", "--soft", "HEAD~1"]);
+    git(dir, &["read-tree", &cp.index_tree]);
+    assert_eq!(git(dir, &["status", "--porcelain"]), status);
+    assert_eq!(git(dir, &["cat-file", "-p", ":a.txt"]), "a staged\n");
+
+    // The undo checkpoint puts the agent's files back.
+    git(dir, &["reset", "-q", "--soft", &undo.head.clone().unwrap()]);
+    restore(
+        &tools(),
+        dir,
+        &undo,
+        "refs/chasm/checkpoints/s/undo-2",
+        3_000,
+    )
+    .unwrap();
+    assert_eq!(read(dir, "a.txt").as_deref(), Some("a agent\n"));
+    assert_eq!(read(dir, "new/made.txt").as_deref(), Some("new\n"));
+    assert_eq!(read(dir, "b.txt"), None);
+}
+
+#[test]
+fn a_second_capture_keeps_the_first() {
+    let tmp = repo();
+    let dir = tmp.path();
+    let first = capture(&tools(), dir, REF, 1_000).unwrap();
+    write(dir, "a.txt", "later\n");
+    let again = capture(&tools(), dir, REF, 2_000).unwrap();
+    assert_eq!(first, again);
+    assert_eq!(load(&tools(), dir, REF).unwrap(), Some(first));
+}
+
+#[test]
+fn a_repository_with_no_commit_checkpoints_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    git(dir, &["init", "-q"]);
+    write(dir, "a.txt", "a\n");
+    let cp = capture(&tools(), dir, REF, 1_000).unwrap();
+    assert_eq!(cp.head, None);
+    write(dir, "a.txt", "b\n");
+    write(dir, "b.txt", "b\n");
+    restore(&tools(), dir, &cp, "refs/chasm/checkpoints/s/u", 2_000).unwrap();
+    assert_eq!(read(dir, "a.txt").as_deref(), Some("a\n"));
+    assert_eq!(read(dir, "b.txt"), None);
+    assert_eq!(git(dir, &["status", "--porcelain"]), "?? a.txt\n");
+}
+
+#[test]
+fn outside_a_repository_is_not_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert_eq!(
+        capture(&tools(), tmp.path(), REF, 0),
+        Err(Unavailable::NotGit)
+    );
+}
+
+#[test]
+fn list_and_delete() {
+    let tmp = repo();
+    let dir = tmp.path();
+    capture(&tools(), dir, REF, 5_000).unwrap();
+    capture(&tools(), dir, "refs/chasm/checkpoints/s/two", 6_000).unwrap();
+    capture(&tools(), dir, "refs/chasm/checkpoints/t/one", 7_000).unwrap();
+    let mut s = list(&tools(), dir, "refs/chasm/checkpoints/s/").unwrap();
+    s.sort();
+    assert_eq!(
+        s,
+        vec![
+            (REF.to_owned(), 5_000),
+            ("refs/chasm/checkpoints/s/two".to_owned(), 6_000)
+        ]
+    );
+    delete(
+        &tools(),
+        dir,
+        &[REF.to_owned(), "refs/chasm/checkpoints/s/gone".to_owned()],
+    )
+    .unwrap();
+    assert_eq!(list(&tools(), dir, PREFIX).unwrap().len(), 2);
+}
+
+#[test]
+fn a_linked_worktree_restores_its_own_index() {
+    let tmp = repo();
+    let main = tmp.path();
+    git(main, &["stash", "-u", "-q"]);
+    let linked = tempfile::tempdir().unwrap();
+    let path = linked.path().join("wt");
+    git(
+        main,
+        &["worktree", "add", "-q", path.to_str().unwrap(), "-b", "wt"],
+    );
+    write(&path, "a.txt", "wt\n");
+    let cp = capture(&tools(), &path, REF, 1_000).unwrap();
+    write(&path, "a.txt", "wt agent\n");
+    restore(&tools(), &path, &cp, "refs/chasm/checkpoints/s/u", 2_000).unwrap();
+    assert_eq!(read(&path, "a.txt").as_deref(), Some("wt\n"));
+    assert_eq!(read(main, "a.txt").as_deref(), Some("a1\n"));
+    // The ref is the repository's, seen from either worktree.
+    assert!(load(&tools(), main, REF).unwrap().is_some());
+}

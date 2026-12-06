@@ -11,6 +11,8 @@
 //!   worktree, or the worktree that has it already.
 //! - [`inspect`]: what removing a worktree would lose, and the token a
 //!   removal is checked against.
+//! - [`checkpoint`]: a worktree's files before a prompt, under
+//!   `refs/chasm/checkpoints/`, and putting them back.
 //! - [`snapshot`]: what a removal kept, under `refs/chasm/removed/`, and
 //!   restoring it as a new worktree.
 //! - [`remove`]: the checked removal.
@@ -21,6 +23,7 @@
 //! [`chasm_catalog::Tools`] and the requests. Hooks run in the configured
 //! `hook_shell`.
 
+pub mod checkpoint;
 pub mod config;
 pub mod create;
 mod git;

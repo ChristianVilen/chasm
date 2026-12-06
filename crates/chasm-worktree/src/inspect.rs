@@ -243,36 +243,7 @@ fn trees(tools: &Tools, path: &Path, conflicted: &[String]) -> Result<(String, S
             conflicted.join(", ")
         ));
     }
-    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let index = scratch.path().join("index");
-    let real = PathBuf::from(git::text(
-        tools,
-        path,
-        ["rev-parse", "--git-path", "index"],
-    )?);
-    let real = if real.is_absolute() {
-        real
-    } else {
-        path.join(real)
-    };
-    match fs::copy(&real, &index) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot copy {}: {e}", real.display())),
-    }
-    let with_index = || {
-        let mut cmd = git::command(tools, path);
-        cmd.env("GIT_INDEX_FILE", &index);
-        cmd
-    };
-    let index_tree = text(git::run_with(with_index(), ["write-tree"])?);
-    git::run_with(with_index(), ["add", "-A", "--", "."])?;
-    let work_tree = text(git::run_with(with_index(), ["write-tree"])?);
-    Ok((index_tree, work_tree))
-}
-
-fn text(out: Vec<u8>) -> String {
-    String::from_utf8_lossy(&out).trim().to_owned()
+    crate::checkpoint::Scratch::new(tools, path)?.trees(tools)
 }
 
 fn unpushed(tools: &Tools, path: &Path) -> Result<(Vec<Commit>, u64), String> {
