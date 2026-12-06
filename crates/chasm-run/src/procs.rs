@@ -105,7 +105,16 @@ pub fn proc_info(pid: i32) -> Option<ProcInfo> {
 /// The live descendants of `root`, children before their own: what an
 /// agent started, wherever it put them, before they outlive it and are
 /// handed to `launchd`.
+///
+/// A `root` of 1 or less is refused: every process descends from
+/// `launchd`, and 0 and negative pids name groups, not processes.
 pub fn descendants(root: i32) -> io::Result<Vec<ProcInfo>> {
+    if root <= 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing to list the descendants of pid {root}"),
+        ));
+    }
     // Zombies stay in the walk: a live process may hang below one its
     // parent hasn't reaped.
     let procs: Vec<ProcInfo> = all_pids()?
@@ -138,6 +147,9 @@ pub fn descendants(root: i32) -> io::Result<Vec<ProcInfo>> {
 /// [`signal_leftovers`] checks its own: a pid reused in between is the
 /// one race left.
 pub fn signal_stray(stray: &ProcInfo, sig: i32) -> bool {
+    if stray.pid <= 1 {
+        return false;
+    }
     let Some(now) = proc_info(stray.pid)
         .filter(|p| p.start_us == stray.start_us && p.uid == stray.uid && !p.zombie)
     else {
@@ -321,6 +333,26 @@ pub fn signal_group_with(child: &crate::session_dir::ChildInfo, sig: i32) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descendants_refuse_launchd_and_non_processes() {
+        for root in [1, 0, -1, i32::MIN] {
+            let err = descendants(root).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{root}");
+        }
+    }
+
+    #[test]
+    fn descendants_find_a_child() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let found = descendants(std::process::id() as i32).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(found.iter().any(|p| p.pid == child.id() as i32));
+    }
 
     fn procargs2(exec: &str, pad: usize, args: &[&str], env: &[&str]) -> Vec<u8> {
         let mut buf = (args.len() as i32).to_ne_bytes().to_vec();

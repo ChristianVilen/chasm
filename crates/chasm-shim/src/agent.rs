@@ -839,7 +839,10 @@ impl Shim {
     }
 
     /// Signals the child's descendants outside its process group with
-    /// `sig`, remembering them for `finish`.
+    /// `sig`, remembering them for `finish`. Called only with the state
+    /// held and the child not yet exited: the child is unreaped until
+    /// `child_exited` is set, which takes the state, so its pid can't name
+    /// another process during the walk.
     fn signal_strays(&self, sig: i32) {
         let found = match procs::descendants(self.info.pid) {
             Ok(found) => found,
