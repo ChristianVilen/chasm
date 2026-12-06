@@ -277,9 +277,11 @@ impl SidebarView {
             .zip(new_rest.iter().rev())
             .take_while(|(a, b)| a == b)
             .count();
-        // The row at the top stays there, unless the list is at its top.
+        // The row at the top stays there, unless the list is at its top
+        // or focus mode came or went, which starts it at its top.
+        let refocused = (self.listed.as_ref()).is_some_and(|l| l.key.1.focused != key.1.focused);
         let top = self.list.logical_scroll_top();
-        let kept = (top.item_ix > 0 || top.offset_in_item > px(0.))
+        let kept = (!refocused && (top.item_ix > 0 || top.offset_in_item > px(0.)))
             .then(|| old.get(top.item_ix))
             .flatten()
             .and_then(|key| keys.iter().position(|k| k == key));
@@ -290,6 +292,8 @@ impl SidebarView {
                 item_ix,
                 offset_in_item: top.offset_in_item,
             });
+        } else if refocused {
+            self.list.scroll_to(gpui::ListOffset::default());
         }
         self.list = self
             .list
@@ -319,8 +323,19 @@ impl Shell {
         FocusModel::build(&self.model, view, shown)
     }
 
+    /// The sidebar's projects as they would be listed out of focus mode
+    /// and unfolded: every live one, for what acts on a project whatever
+    /// the sidebar shows.
+    pub(super) fn all_projects<'a>(&'a self, cx: &'a App) -> FocusModel<'a> {
+        let view = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), _)) => Some(view),
+            _ => None,
+        };
+        FocusModel::build(&self.model, view, Presentation::default())
+    }
+
     /// The worktree whose cards show as selected.
-    fn shown_worktree(&self) -> Option<&WorktreeRef> {
+    pub(super) fn shown_worktree(&self) -> Option<&WorktreeRef> {
         self.worktree.as_ref().filter(|_| self.loose.is_none())
     }
 
@@ -728,6 +743,101 @@ pub(super) mod tests {
         });
         assert_eq!((size.size(), size.offset), (11, -1));
         assert_eq!(hint.as_deref(), Some("Text size 79%, the smallest"));
+    }
+
+    #[gpui::test]
+    fn focus_mode_is_kept_and_follows_the_worktree_in_view(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{ProjectId, Row, ServerMsg, SubId, Topic, TopicSnapshot, WorktreeRef};
+
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
+        // acme, and zeta: the same rows in another project and place.
+        let q = ProjectId("q".into());
+        let mut listed = rows(1, 0);
+        listed.extend(rows(1, 0).into_iter().map(|row| {
+            match row {
+                Row::Project(p) => Row::Project(chasm_protocol::ProjectRow {
+                    id: q.clone(),
+                    name: "zeta".into(),
+                    root: "/v/0".into(),
+                    common_git_dir: "/v/0/.git".into(),
+                    ..p
+                }),
+                Row::Worktree(w) => Row::Worktree(chasm_protocol::WorktreeRow {
+                    project: q.clone(),
+                    path: "/v/0".into(),
+                    ..w
+                }),
+                Row::Session(s) => Row::Session(chasm_protocol::SessionSummary {
+                    id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T9{}", &s.id.to_string()[24..])
+                        .parse()
+                        .unwrap(),
+                    project: Some(q.clone()),
+                    cwd: "/v/0".into(),
+                    ..s
+                }),
+                r => r,
+            }
+        }));
+        let sub = SubId(2);
+        let body = TopicSnapshot::Workspace {
+            ui_state: Some(r#"{"v":3,"focus":{"focused":true}}"#.into()),
+            config: None,
+            rows: Vec::new(),
+        };
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, listed), cx);
+            hub.apply_events(
+                vec![
+                    Event::Resubscribed {
+                        handle: workspace,
+                        sub,
+                    },
+                    Event::Topic {
+                        handle: workspace,
+                        msg: ServerMsg::Snapshot { sub, seq: 0, body },
+                    },
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let names = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, cx| {
+                let focus = shell.focus_model(cx);
+                let names: Vec<String> = (focus.projects.iter())
+                    .map(|p| p.group.name.clone())
+                    .collect();
+                (focus.focused, names)
+            })
+        };
+        let view = |shell: &mut Shell, project: &str, path: &str, cx: &mut Context<Shell>| {
+            shell.worktree = Some(WorktreeRef {
+                project: ProjectId(project.into()),
+                path: path.into(),
+            });
+            cx.notify();
+        };
+        // Kept on, but with no project in view every one is listed.
+        assert!(shell.read_with(cx, |shell, _| shell.folds.focused));
+        assert_eq!(names(cx), (false, vec!["acme".into(), "zeta".into()]));
+        shell.update(cx, |shell, cx| view(shell, "p", "/w/0", cx));
+        assert_eq!(names(cx), (true, vec!["acme".into()]));
+        // Another project in view takes the focus along.
+        shell.update(cx, |shell, cx| view(shell, "q", "/v/0", cx));
+        assert_eq!(names(cx), (true, vec!["zeta".into()]));
+
+        // ⌃F F lists every project again, and stores it.
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleFocus));
+        cx.run_until_parked();
+        let (focused, sent) = shell.read_with(cx, |shell, _| {
+            (shell.folds.focused, shell.ui_sent.is_some())
+        });
+        assert_eq!((focused, sent), (false, true));
+        assert_eq!(names(cx).1.len(), 2);
     }
 
     /// One project of `worktrees` worktrees with two agents each, the

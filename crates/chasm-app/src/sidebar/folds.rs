@@ -1,5 +1,6 @@
-//! Which projects the Focus sidebar folds and which show all their quiet
-//! worktrees: the app's own presentation, kept under the `focus` key of
+//! Which projects the Focus sidebar folds, which show all their quiet
+//! worktrees, and whether it lists only the current project: the app's
+//! own presentation, kept under the `focus` key of
 //! the `Workspace` topic's `ui_state` blob, beside whatever else is in it.
 
 use std::collections::BTreeSet;
@@ -20,6 +21,8 @@ pub struct Folds {
     pub quiet_open: BTreeSet<ProjectId>,
     /// The Snoozed group shows its sessions.
     pub snoozed_open: bool,
+    /// Focus mode: the sidebar lists only the project in view.
+    pub focused: bool,
 }
 
 impl Folds {
@@ -44,6 +47,10 @@ impl Folds {
             quiet_open: set("quiet_open"),
             snoozed_open: focus
                 .get("snoozed_open")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            focused: focus
+                .get("focused")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         }
@@ -73,6 +80,7 @@ impl Folds {
         focus.insert("folded".into(), ids(&self.folded));
         focus.insert("quiet_open".into(), ids(&self.quiet_open));
         focus.insert("snoozed_open".into(), self.snoozed_open.into());
+        focus.insert("focused".into(), self.focused.into());
         root.insert(KEY.into(), Value::Object(focus));
         Some(Value::Object(root).to_string())
     }
@@ -115,6 +123,7 @@ mod tests {
         folds.toggle_fold(&p("a"));
         folds.toggle_quiet(&p("b"));
         folds.toggle_snoozed();
+        folds.focused = true;
         let blob = folds.patch(None).unwrap();
         assert_eq!(Folds::parse(Some(&blob)), folds);
         assert!(blob.contains(r#""v":3"#));
@@ -129,6 +138,10 @@ mod tests {
         assert_eq!(v["focus"]["other"], 1);
         assert_eq!(v["focus"]["folded"], serde_json::json!(["a"]));
         assert_eq!(Folds::parse(Some(&blob)), folds);
+        assert_eq!(v["focus"]["focused"], true);
+        folds.focused = false;
+        let blob = folds.patch(Some(&blob)).unwrap();
+        assert!(!Folds::parse(Some(&blob)).focused);
 
         folds.toggle_fold(&p("a"));
         assert!(folds.folded.is_empty());

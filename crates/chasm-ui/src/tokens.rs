@@ -329,6 +329,7 @@ pub mod radius {
     pub const R8: Pixels = px(8.);
     pub const R9: Pixels = px(9.);
     pub const R10: Pixels = px(10.);
+    pub const R11: Pixels = px(11.);
     pub const R12: Pixels = px(12.);
     pub const R13: Pixels = px(13.);
     pub const R16: Pixels = px(16.);

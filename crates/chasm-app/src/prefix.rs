@@ -79,6 +79,9 @@ pub enum Cmd {
     Search,
     /// Opens the selected worktree in the user's editor.
     OpenInEditor,
+    /// Lists only the current project in the sidebar, or every project
+    /// again.
+    ToggleFocus,
     /// A key kept for a later feature: it only says so.
     Reserved(&'static str),
 }
@@ -179,6 +182,7 @@ pub const COMMANDS: &[(&str, Cmd)] = {
         ("p", TogglePopup),
         ("a", SendPrefix),
         ("space", NextAttention),
+        ("shift-f", ToggleFocus),
         ("e", OpenInEditor),
         ("f", Reserved("⌃F f is kept for the file picker.")),
     ]
@@ -246,6 +250,7 @@ const HINTS: &[(&[&str], &str, bool)] = &[
     (&["n", "N", "1–9", "⇥"], "windows", false),
     (&["w"], "choose", false),
     (&["Space"], "needs you", false),
+    (&["F"], "focus project", false),
     (&[","], "rename", false),
     (&["&"], "close window", false),
     (&["(", ")"], "line", false),
@@ -533,6 +538,7 @@ mod tests {
             (typed("p", none, Some("p")), TogglePopup),
             (typed("a", none, Some("a")), SendPrefix),
             (typed("space", none, Some(" ")), NextAttention),
+            (typed("f", shift, Some("F")), ToggleFocus),
             // A symbol typed with a modifier on another layout matches
             // by what it types.
             (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),

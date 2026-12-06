@@ -19,7 +19,6 @@ use crate::open_in;
 use crate::prefix::{Cmd, Held};
 use crate::search::{self, Continue, SearchEvent, SearchPalette};
 use crate::sidebar::SidebarEvent;
-use crate::sidebar::focus::{FocusModel, Presentation};
 use crate::sidebar::menu::OpenIn;
 use crate::sidebar::traversal::{self, Step};
 use crate::tabs::TabEvent;
@@ -58,6 +57,9 @@ impl Shell {
             return self.hint(why, cx);
         }
         // The app's own: it doesn't wait for chasmd.
+        if cmd == Cmd::ToggleFocus {
+            return self.toggle_focus(cx);
+        }
         if cmd == Cmd::OpenInEditor {
             return match self.selected_worktree() {
                 Some(worktree) => self.open_worktree(&worktree.path, OpenIn::Editor, cx),
@@ -248,16 +250,7 @@ impl Shell {
     /// selection, wrapping, as a click on it does.
     fn step_line(&mut self, forward: bool, cx: &mut Context<Self>) {
         let next = {
-            let view = match self.hub.read(cx).view(&self.workspace) {
-                Some((View::Workspace(view), _)) => Some(view),
-                _ => None,
-            };
-            let worktree = self.worktree.as_ref().filter(|_| self.loose.is_none());
-            let shown = Presentation {
-                folds: Some(&self.folds),
-                selected: worktree,
-            };
-            let focus = FocusModel::build(&self.model, view, shown);
+            let focus = self.focus_model(cx);
             let lines: Vec<Selection> = focus.shown().map(|l| l.selection()).collect();
             // A terminal in a tab with agents is shown by their lines.
             let tab_agents: Vec<Selection> = (self.tab.iter())

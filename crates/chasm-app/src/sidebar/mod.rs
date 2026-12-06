@@ -48,6 +48,10 @@ pub enum SidebarEvent {
     ToggleQuiet(ProjectId),
     /// Shows or hides the snoozed sessions.
     ToggleSnoozed,
+    /// Turns focus mode on or off, as ⌃F F.
+    ToggleFocus,
+    /// Turns focus mode off.
+    ShowAllProjects,
     /// A new agent in a new tab, as ⌃F t.
     NewAgent,
     /// The picker of a project to open a shell in, as ⌃F ⌃O.
@@ -238,7 +242,7 @@ pub fn render(
         .bg(style::panel())
         .border_r_1()
         .border_color(style::border())
-        .child(top_row(top, &on_event))
+        .child(top_row(top, focus.focused, &on_event))
         .child(search_field(&on_event))
         .child(list)
         .children(undo)
@@ -342,6 +346,9 @@ pub fn item(
     // wide as the list: a row is laid out on its own, not in the list.
     let row = div().w_full().flex().flex_col();
     match item {
+        Item::Heading(p) if focus.focused => {
+            row.child(focused_heading(focus, &focus.projects[p], cx))
+        }
         Item::Heading(p) => row.child(project_heading(&focus.projects[p], cx, window)),
         Item::Body {
             project: p,
@@ -388,8 +395,9 @@ pub fn item(
 }
 
 /// The row at the window's top: the traffic lights, room for the profile
-/// switcher, and the `+`. Its empty space moves the window.
-fn top_row(top: &TopRow, on_event: &OnEvent) -> Div {
+/// switcher, the focus toggle and the `+`. Its empty space moves the
+/// window.
+fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
     let inset = if top.fullscreen {
         titlebar::PLAIN_INSET
     } else {
@@ -420,7 +428,47 @@ fn top_row(top: &TopRow, on_event: &OnEvent) -> Div {
                         .child(SharedString::from(channel.to_owned()))
                 })),
         )
+        .child(focus_button(focused, on_event))
         .child(new_agent_button(top.can_act, on_event))
+}
+
+/// The top row's target, which lists only the current project, or every
+/// project again; accented while on.
+fn focus_button(focused: bool, on_event: &OnEvent) -> Stateful<Div> {
+    let on_toggle = on_event.clone();
+    let tip = if focused {
+        "Show all projects (⌃F F)"
+    } else {
+        "Focus on this project (⌃F F)"
+    };
+    div()
+        .id("focus-toggle")
+        .group("focus-toggle")
+        .flex_none()
+        .mr(style::r(8.))
+        .size(style::r(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R6)
+        .cursor_pointer()
+        .when(focused, |d| d.bg(style::alpha(style::accent(), 0.14)))
+        .when(!focused, |d| d.hover(|s| s.bg(style::hover())))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        .on_click(move |_: &ClickEvent, window, cx| {
+            on_toggle(SidebarEvent::ToggleFocus, window, cx)
+        })
+        .child(
+            icon(Icon::Target, style::icon::I14)
+                .text_color(if focused {
+                    style::accent()
+                } else {
+                    style::faint()
+                })
+                .when(!focused, |i| {
+                    i.group_hover("focus-toggle", |s| s.text_color(style::text()))
+                }),
+        )
 }
 
 /// The top row's `+`, a new agent in a tab of the worktree in view.
@@ -895,18 +943,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
         })
-        .when(cx.props.can_act, |heading| {
-            let on_menu = cx.on_event.clone();
-            let id = project.group.id.clone();
-            heading.on_mouse_down(
-                MouseButton::Right,
-                move |event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    let target = menu::MenuTarget::Project(id.clone());
-                    on_menu(SidebarEvent::OpenMenu(target, event.position), window, cx)
-                },
-            )
-        })
+        .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         .child(tic(
             icon(chevron, style::icon::I10).text_color(style::faint())
         ))
@@ -914,6 +951,82 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
         .child(heading_name(&project.group.name, color, weight).flex_shrink_1())
         .children(pips)
         .children(summary)
+}
+
+/// A right click on a project's heading: its menu, at the pointer. The
+/// menu disables what needs chasmd while it is away.
+fn project_menu_opener(
+    project: &FocusProject,
+    cx: &Ctx,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+    let on_menu = cx.on_event.clone();
+    let id = project.group.id.clone();
+    move |event, window, cx| {
+        cx.stop_propagation();
+        let target = menu::MenuTarget::Project(id.clone());
+        on_menu(SidebarEvent::OpenMenu(target, event.position), window, cx)
+    }
+}
+
+/// The one project's heading in focus mode: the accent target where the
+/// chevron goes, as it doesn't fold; then what waits on the user in the
+/// other projects, and a way back to all of them.
+fn focused_heading(focus: &FocusModel, project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
+    let waiting: usize = focus.waiting_elsewhere.iter().map(|w| w.agents.len()).sum();
+    let elsewhere = (waiting > 0).then(|| {
+        let on_open = cx.on_event.clone();
+        let target = project.group.id.clone();
+        wait_pill(
+            SharedString::from(format!("elsewhere-{}", project.group.id.0)),
+            format!("{waiting} elsewhere"),
+        )
+        .tooltip(|_, cx| {
+            cx.new(|_| Tip("Agents waiting on you in other projects".into()))
+                .into()
+        })
+        .on_click(move |event: &ClickEvent, window, cx| {
+            let target = menu::MenuTarget::Elsewhere(target.clone());
+            on_open(SidebarEvent::OpenMenu(target, event.position()), window, cx)
+        })
+    });
+    let on_all = cx.on_event.clone();
+    let all = div()
+        .id("all-projects")
+        .flex_none()
+        .when(waiting == 0, |d| d.ml_auto())
+        .h(style::height::H22)
+        .px(style::space::S8)
+        .flex()
+        .items_center()
+        .rounded(style::radius::R11)
+        .cursor_pointer()
+        .text_size(style::size::S11_5)
+        .text_color(style::muted())
+        .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .tooltip(|_, cx| cx.new(|_| Tip("Show every project (⌃F F)".into())).into())
+        .on_click(move |_: &ClickEvent, window, cx| {
+            on_all(SidebarEvent::ShowAllProjects, window, cx)
+        })
+        .child("All projects");
+    let tip = SharedString::from(tilde(&project.group.root));
+    heading_frame()
+        .id(SharedString::from(format!(
+            "project-{}",
+            project.group.id.0
+        )))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
+        .child(tic(
+            icon(Icon::Target, style::icon::I13).text_color(style::accent())
+        ))
+        .child(
+            heading_name(&project.group.name, style::text(), FontWeight::SEMIBOLD)
+                .flex_shrink_1()
+                .min_w_0()
+                .max_w_full(),
+        )
+        .children(elsewhere)
+        .child(all)
 }
 
 /// What a folded heading's pips leave out: "+N", which unfolds the
@@ -1005,8 +1118,32 @@ fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful<Div> {
     let waiting: Vec<SessionId> = project.waiting().iter().map(|a| a.id).collect();
     let target = project.group.id.clone();
     let on_open = cx.on_event.clone();
+    wait_pill(
+        SharedString::from(format!("needs-{}", project.group.id.0)),
+        needs_text(n),
+    )
+    .tooltip(|_, cx| {
+        cx.new(|_| Tip("Show the agents waiting on you".into()))
+            .into()
+    })
+    .on_click(move |event: &ClickEvent, window, cx| {
+        // The heading under it folds and unfolds.
+        cx.stop_propagation();
+        let event = match waiting.as_slice() {
+            [] => return,
+            [one] => SidebarEvent::Select(Selection::Agent(*one)),
+            _ => {
+                SidebarEvent::OpenMenu(menu::MenuTarget::NeedsYou(target.clone()), event.position())
+            }
+        };
+        on_open(event, window, cx)
+    })
+}
+
+/// A count of agents waiting on the user, a button at a heading's end.
+fn wait_pill(id: SharedString, text: String) -> Stateful<Div> {
     div()
-        .id(SharedString::from(format!("needs-{}", project.group.id.0)))
+        .id(id)
         .ml_auto()
         .flex_none()
         .flex()
@@ -1022,25 +1159,8 @@ fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful<Div> {
         .text_size(style::size::S11_5)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::wait())
-        .tooltip(|_, cx| {
-            cx.new(|_| Tip("Show the agents waiting on you".into()))
-                .into()
-        })
-        .on_click(move |event: &ClickEvent, window, cx| {
-            // The heading under it folds and unfolds.
-            cx.stop_propagation();
-            let event = match waiting.as_slice() {
-                [] => return,
-                [one] => SidebarEvent::Select(Selection::Agent(*one)),
-                _ => SidebarEvent::OpenMenu(
-                    menu::MenuTarget::NeedsYou(target.clone()),
-                    event.position(),
-                ),
-            };
-            on_open(event, window, cx)
-        })
         .child(icon(Icon::StatusApproval, style::icon::I11).text_color(style::wait()))
-        .child(SharedString::from(needs_text(n)))
+        .child(SharedString::from(text))
 }
 
 /// The line under a project's cards that shows or hides its quiet

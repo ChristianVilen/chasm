@@ -1,7 +1,8 @@
 //! The sidebar's menus: snooze, wake and settle on an agent's line,
 //! restore in the list of settled sessions, open in an editor or Finder on
-//! a worktree, a project's on its heading, and the toast that undoes the
-//! last snooze or settle.
+//! a worktree, a project's on its heading, the agents waiting in other
+//! projects in focus mode, and the toast that undoes the last snooze or
+//! settle.
 //!
 //! Items chasmd would refuse are disabled, with the reason where it fits;
 //! chasmd still decides, and its refusals show as a notice.
@@ -42,6 +43,8 @@ pub enum Pick {
     /// Settles and closes what the project has live; see
     /// [`super::close`].
     CloseProject(ProjectId),
+    /// Focus mode on that project, going to it; or, with none, off.
+    Focus(Option<ProjectId>),
 }
 
 /// Where a worktree opens outside Chasm.
@@ -64,6 +67,8 @@ pub enum MenuTarget {
     Worktree(WorktreeRef),
     /// A project, on its heading.
     Project(ProjectId),
+    /// The agents waiting on the user outside the focused project.
+    Elsewhere(ProjectId),
 }
 
 /// What besides its row decides a session's items.
@@ -294,7 +299,31 @@ pub fn settled_menu(
 /// first, each with what it waits on.
 pub fn needs_menu(project: &str, rows: &[&AgentRow], now_ms: i64) -> Vec<MenuItem<Pick>> {
     let mut items = vec![heading(format!("Waiting on you in {project}"))];
-    items.extend(rows.iter().map(|row| {
+    items.extend(waiting_items(rows, now_ms));
+    items
+}
+
+/// The agents waiting on the user in the projects other than the
+/// focused one, under a heading per project, to open one.
+pub fn elsewhere_menu(groups: &[super::focus::Waiting], now_ms: i64) -> Vec<MenuItem<Pick>> {
+    let mut items = Vec::new();
+    for (k, group) in groups.iter().enumerate() {
+        if k > 0 {
+            items.push(separator());
+        }
+        items.push(heading(group.name.to_owned()));
+        items.extend(waiting_items(&group.agents, now_ms));
+    }
+    items
+}
+
+/// A row per agent waiting on the user: its status, title, what it waits
+/// on and since when.
+fn waiting_items<'a>(
+    rows: &'a [&AgentRow],
+    now_ms: i64,
+) -> impl Iterator<Item = MenuItem<Pick>> + 'a {
+    rows.iter().map(move |row| {
         let label = if rows.iter().filter(|r| r.title == row.title).count() > 1 {
             format!("{} · {}", row.title, super::model::short_id(row.id))
         } else {
@@ -311,8 +340,7 @@ pub fn needs_menu(project: &str, rows: &[&AgentRow], now_ms: i64) -> Vec<MenuIte
             subtitle: super::detail(row).map(Into::into),
             ..item(label, age, Some(Pick::Show(row.id)))
         }
-    }));
-    items
+    })
 }
 
 /// A worktree's menu: open it in the editor or reveal it in Finder. Both
@@ -336,13 +364,25 @@ pub fn worktree_menu(path: &str, main: bool) -> Vec<MenuItem<Pick>> {
     ]
 }
 
-/// A project's menu: start an agent or a shell in its main worktree, and
-/// close it.
+/// How a project's menu offers focus mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusItem {
+    /// It is the focused project: show all of them again.
+    Unfocus,
+    /// Focus on it, which goes to it unless it is in view.
+    Focus,
+    /// Focus on it, but going to it waits for chasmd.
+    Unavailable,
+}
+
+/// A project's menu: start an agent or a shell in its main worktree,
+/// focus on it or show every project, and close it.
 pub fn project_menu(
     id: &ProjectId,
     name: &str,
     closing: &super::close::Closing,
     can_act: bool,
+    focus: FocusItem,
 ) -> Vec<MenuItem<Pick>> {
     let entry = |label: &'static str, detail: Option<String>, pick: Pick| match can_act {
         true => item(label, detail, Some(pick)),
@@ -353,6 +393,24 @@ pub fn project_menu(
         heading(name.to_owned()),
         entry("New agent", None, Pick::NewAgent(id.clone())),
         entry("New shell", None, Pick::NewShell(id.clone())),
+        separator(),
+        match focus {
+            FocusItem::Unfocus => item(
+                "Show all projects",
+                Some("⌃F F".into()),
+                Some(Pick::Focus(None)),
+            ),
+            FocusItem::Focus => item(
+                "Focus on this project",
+                Some("⌃F F".into()),
+                Some(Pick::Focus(Some(id.clone()))),
+            ),
+            FocusItem::Unavailable => disabled(
+                "Focus on this project",
+                Some("chasmd isn't available".into()),
+                Pick::Focus(Some(id.clone())),
+            ),
+        },
         separator(),
         match (can_act, closing.summary()) {
             (false, _) => disabled("Close project", Some("chasmd isn't available".into()), close),
@@ -630,6 +688,57 @@ mod tests {
         );
         assert_eq!(items[2].icon_color, Some(style::wait().into()));
         assert_eq!(items[3].action, Some(Pick::Show(rows[2].id)));
+
+        // In focus mode, those of the other projects under a heading each.
+        let waiting = [
+            super::super::focus::Waiting {
+                name: "zeta",
+                agents: vec![&rows[0], &rows[1]],
+            },
+            super::super::focus::Waiting {
+                name: "omega",
+                agents: vec![&rows[2]],
+            },
+        ];
+        let items = elsewhere_menu(&waiting, 3 * 3_600_000);
+        let outline: Vec<String> = (items.iter())
+            .map(|i| match (&i.action, i.heading) {
+                (_, true) => format!("# {}", i.label),
+                (None, _) => "--".into(),
+                (Some(_), _) => i.label.to_string(),
+            })
+            .collect();
+        assert_eq!(
+            outline,
+            ["# zeta", "a · s9t001", "a · s9t002", "--", "# omega", "b"]
+        );
+        assert_eq!(items[5].action, Some(Pick::Show(rows[2].id)));
+    }
+
+    #[test]
+    fn a_projects_menu_offers_focus_mode() {
+        let id = ProjectId("p".into());
+        let closing = super::super::close::Closing::default();
+        let focus = |item| {
+            let items = project_menu(&id, "acme", &closing, true, item);
+            (items.into_iter())
+                .find(|i| i.label.contains("project") && i.action.is_some())
+                .filter(|i| !i.label.starts_with("Close"))
+                .map(|i| (i.label.to_string(), i.enabled, i.action))
+        };
+        assert_eq!(
+            focus(FocusItem::Focus),
+            Some((
+                "Focus on this project".into(),
+                true,
+                Some(Pick::Focus(Some(id.clone())))
+            ))
+        );
+        assert_eq!(
+            focus(FocusItem::Unfocus),
+            Some(("Show all projects".into(), true, Some(Pick::Focus(None))))
+        );
+        assert_eq!(focus(FocusItem::Unavailable).map(|f| f.1), Some(false));
     }
 
     #[test]

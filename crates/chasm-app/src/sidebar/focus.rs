@@ -16,6 +16,11 @@
 //! project's quiet worktrees, with no tab and no line, come after the
 //! others, past the first [`QUIET_SHOWN`] behind a disclosure. A folded
 //! project keeps its cards, for its summary, but shows none.
+//!
+//! In focus mode only the project in view is listed, unfolded, with the
+//! snoozed agents of that project alone; what waits on the user in the
+//! others is kept as [`FocusModel::waiting_elsewhere`]. With no listed
+//! project in view, every project is listed as usual.
 
 use std::collections::{HashMap, HashSet};
 
@@ -54,6 +59,32 @@ pub struct FocusModel<'a> {
     pub snoozed_open: bool,
     /// Settled sessions, the latest settled first.
     pub settled: Vec<&'a AgentRow>,
+    /// Focus mode is on and lists only the project in view.
+    pub focused: bool,
+    /// While focused, the agents waiting on the user in the other
+    /// projects, a group per project in list order.
+    pub waiting_elsewhere: Vec<Waiting<'a>>,
+}
+
+/// A project's agents that wait on the user, the most pressing first;
+/// or, named "Other", those outside every project.
+#[derive(Debug)]
+pub struct Waiting<'a> {
+    pub name: &'a str,
+    pub agents: Vec<&'a AgentRow>,
+}
+
+/// Those of `agents` that need the user, as a summary counts them, the
+/// most pressing first.
+fn waiting<'a>(agents: impl IntoIterator<Item = &'a AgentRow>) -> Vec<&'a AgentRow> {
+    let mut waiting: Vec<_> = (agents.into_iter())
+        .filter(|a| {
+            a.needs_attention()
+                && a.effective.as_ref().map(|e| e.rank) == Some(AttentionRank::NeedsYou)
+        })
+        .collect();
+    waiting.sort_by_key(|a| Key::of(a));
+    waiting
 }
 
 #[derive(Debug)]
@@ -88,16 +119,7 @@ impl<'a> FocusProject<'a> {
     /// Its agents that need the user, as its summary counts them, the
     /// most pressing first.
     pub fn waiting(&self) -> Vec<&'a AgentRow> {
-        let mut waiting: Vec<_> = self
-            .agents()
-            .into_iter()
-            .filter(|a| {
-                a.needs_attention()
-                    && a.effective.as_ref().map(|e| e.rank) == Some(AttentionRank::NeedsYou)
-            })
-            .collect();
-        waiting.sort_by_key(|a| Key::of(a));
-        waiting
+        waiting(self.agents())
     }
 
     /// Its lines of terminals only: tabs of them and shells in no tab.
@@ -384,14 +406,19 @@ impl<'a> FocusModel<'a> {
             model,
         };
         let layouts = view.map(|v| &v.layouts);
-        let mut bound_agents = HashSet::new();
+        // The project of the tab each agent is in, which decides its place.
+        let mut bound_agents: HashMap<SessionId, &ProjectId> = HashMap::new();
         let mut bound_terminals = HashSet::new();
         for layout in layouts.into_iter().flat_map(|l| l.values()) {
             for binding in layout.bindings() {
                 match binding {
-                    Binding::Agent { session } => bound_agents.insert(*session),
-                    Binding::Terminal { terminal } => bound_terminals.insert(*terminal),
-                };
+                    Binding::Agent { session } => {
+                        bound_agents.insert(*session, &layout.worktree.project);
+                    }
+                    Binding::Terminal { terminal } => {
+                        bound_terminals.insert(*terminal);
+                    }
+                }
             }
         }
         let bucket_of =
@@ -439,7 +466,7 @@ impl<'a> FocusModel<'a> {
             .agents
             .values()
             .copied()
-            .filter(|a| !bound_agents.contains(&a.id) && a.disposition.is_none() && retained(a))
+            .filter(|a| !bound_agents.contains_key(&a.id) && a.disposition.is_none() && retained(a))
             .collect();
         detached.sort_by_key(|a| (a.created_ms, a.id));
         for a in detached {
@@ -518,11 +545,41 @@ impl<'a> FocusModel<'a> {
                 p.group.id.clone(),
             )
         });
+        // Focused on the project in view, while it is listed.
+        let focused = (shown.folds.is_some_and(|f| f.focused))
+            .then_some(shown.selected)
+            .flatten()
+            .map(|w| &w.project)
+            .filter(|id| projects.iter().any(|p| p.group.id == **id));
+        let mut waiting_elsewhere = Vec::new();
+        if let Some(id) = focused {
+            waiting_elsewhere = (projects.iter())
+                .filter(|p| p.group.id != *id)
+                .map(|p| Waiting {
+                    name: &p.group.name,
+                    agents: p.waiting(),
+                })
+                .chain(unbound.remove(&Bucket::Other).map(|other| Waiting {
+                    name: "Other",
+                    agents: waiting(other.iter().filter_map(Line::agent)),
+                }))
+                .filter(|w| !w.agents.is_empty())
+                .collect();
+            projects.retain(|p| p.group.id == *id);
+            for p in &mut projects {
+                p.folded = false;
+            }
+        }
         let mut snoozed: Vec<&AgentRow> = join
             .agents
             .values()
             .copied()
             .filter(|a| a.snoozed())
+            .filter(|a| {
+                focused.is_none_or(|id| {
+                    bound_agents.get(&a.id).copied().or(a.project.as_ref()) == Some(id)
+                })
+            })
             .collect();
         snoozed.sort_by_key(|a| {
             let since = match a.disposition {
@@ -550,6 +607,8 @@ impl<'a> FocusModel<'a> {
             snoozed,
             snoozed_open: shown.folds.is_some_and(|f| f.snoozed_open),
             settled,
+            focused: focused.is_some(),
+            waiting_elsewhere,
         };
         // Numbers go to the lines on screen.
         for (n, line) in focus.lines_mut().enumerate().take(SHORTCUTS) {
@@ -1382,5 +1441,206 @@ mod tests {
         assert_eq!(order(&unfolded), order(&calm));
         assert_eq!(calm.projects[0].attention.needs_you, 0);
         assert!(calm.projects[0].waiting().is_empty());
+    }
+
+    /// A third project, "omega" at /o, with its main worktree.
+    fn omega() -> Vec<Row> {
+        match zeta().as_slice() {
+            [Row::Project(p), Row::Worktree(w)] => vec![
+                Row::Project(ProjectRow {
+                    id: ProjectId("r".into()),
+                    name: "omega".into(),
+                    root: "/o".into(),
+                    common_git_dir: "/o/.git".into(),
+                    ..p.clone()
+                }),
+                Row::Worktree(WorktreeRow {
+                    project: ProjectId("r".into()),
+                    path: "/o".into(),
+                    ..w.clone()
+                }),
+            ],
+            _ => unreachable!(),
+        }
+    }
+
+    fn in_omega(row: Row) -> Row {
+        match in_zeta(row) {
+            Row::Session(s) => Row::Session(SessionSummary {
+                project: Some(ProjectId("r".into())),
+                ..s
+            }),
+            r => r,
+        }
+    }
+
+    fn waiting(n: u16, cwd: &str, ms: i64) -> Row {
+        Row::Session(SessionSummary {
+            effective_attention: approval(ms),
+            ..summary(n, cwd, SessionStatus::Blocked {})
+        })
+    }
+
+    /// acme with three lines and a snoozed agent; zeta with two agents
+    /// waiting, one finished and one snoozed; omega with one waiting;
+    /// and two lines outside every project, one waiting.
+    fn three_projects() -> Vec<Row> {
+        let mut rows: Vec<Row> = project().into_iter().chain(zeta()).chain(omega()).collect();
+        rows.extend([
+            session(1, "/a", SessionStatus::Idle {}),
+            waiting(2, "/a", 5),
+            session(3, "/b", SessionStatus::Working {}),
+            snooze(4, "/a", 10),
+            in_zeta(waiting(11, "/z", 40)),
+            in_zeta(waiting(12, "/z", 20)),
+            in_zeta(Row::Session(SessionSummary {
+                effective_attention: done(30),
+                ..summary(13, "/z", SessionStatus::Idle {})
+            })),
+            in_zeta(snooze(14, "/z", 5)),
+            in_omega(waiting(21, "/o", 50)),
+            Row::Session(SessionSummary {
+                project: None,
+                ..summary(30, "/x", SessionStatus::Idle {})
+            }),
+            match waiting(31, "/x", 60) {
+                Row::Session(s) => Row::Session(SessionSummary { project: None, ..s }),
+                r => r,
+            },
+        ]);
+        rows
+    }
+
+    fn numbers(f: &FocusModel) -> Vec<Option<usize>> {
+        f.shown().map(|l| l.shortcut).collect()
+    }
+
+    #[test]
+    fn focus_lists_only_the_project_in_view_and_follows_it() {
+        let rows = three_projects();
+        let m = model(&rows);
+        let mut folds = Folds::default();
+        // Folded, as the user left it: focus opens it without unfolding it.
+        folds.toggle_fold(&ProjectId("q".into()));
+        let build = |folds: &Folds, selected: Option<&WorktreeRef>| {
+            let shown = Presentation {
+                folds: Some(folds),
+                selected,
+            };
+            let f = FocusModel::build(&m, None, shown);
+            let names: Vec<String> = names(&f).into_iter().map(str::to_owned).collect();
+            (f.focused, names, f.projects.iter().any(|p| p.folded))
+        };
+        let in_acme = wt("/b");
+        let in_zeta = WorktreeRef {
+            project: ProjectId("q".into()),
+            path: "/z".into(),
+        };
+        // Off, every live project is listed.
+        let all = build(&folds, Some(&in_acme));
+        assert_eq!((all.0, all.1.len()), (false, 3));
+        folds.focused = true;
+        assert_eq!(
+            build(&folds, Some(&in_acme)),
+            (true, vec!["acme".into()], false)
+        );
+        // Going to zeta takes the focus along, open though it is folded.
+        assert_eq!(
+            build(&folds, Some(&in_zeta)),
+            (true, vec!["zeta".into()], false)
+        );
+        assert!(folds.folded.contains(&ProjectId("q".into())));
+        // With no listed project in view, every project is listed.
+        assert_eq!(build(&folds, None).1.len(), 3);
+        let quiet = WorktreeRef {
+            project: ProjectId("gone".into()),
+            path: "/g".into(),
+        };
+        assert!(!build(&folds, Some(&quiet)).0);
+    }
+
+    #[test]
+    fn focus_keeps_what_waits_elsewhere_by_project() {
+        let rows = three_projects();
+        let m = model(&rows);
+        let folds = Folds {
+            focused: true,
+            ..Folds::default()
+        };
+        let selected = wt("/a");
+        let shown = Presentation {
+            folds: Some(&folds),
+            selected: Some(&selected),
+        };
+        let f = FocusModel::build(&m, None, shown);
+        // Not acme's own, nor zeta's finished or snoozed ones; the most
+        // pressing first in each, the projects in list order (omega's
+        // agent is the oldest), then those outside every project.
+        let groups: Vec<(&str, Vec<SessionId>)> = (f.waiting_elsewhere.iter())
+            .map(|w| {
+                let ids = w.agents.iter().map(|a| a.id).collect();
+                (w.name, ids)
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("omega", vec![sid(21)]),
+                ("zeta", vec![sid(12), sid(11)]),
+                ("Other", vec![sid(31)])
+            ]
+        );
+        // Unfocused, nothing is kept apart.
+        let f = FocusModel::build(&m, None, Presentation::default());
+        assert!(f.waiting_elsewhere.is_empty());
+    }
+
+    #[test]
+    fn focus_scopes_numbers_and_snoozed_to_the_project() {
+        let rows = three_projects();
+        let m = model(&rows);
+        let mut folds = Folds::default();
+        let in_zeta = WorktreeRef {
+            project: ProjectId("q".into()),
+            path: "/z".into(),
+        };
+        let snoozed = |f: &FocusModel| f.snoozed.iter().map(|a| a.id).collect::<Vec<_>>();
+        let f = FocusModel::build(
+            &m,
+            None,
+            Presentation {
+                folds: Some(&folds),
+                selected: Some(&in_zeta),
+            },
+        );
+        // Unfocused: acme's three lines, zeta's three, omega's one, and
+        // the two outside.
+        assert_eq!(f.shown().count(), 9);
+        assert_eq!(snoozed(&f), [sid(14), sid(4)]);
+        folds.focused = true;
+        let f = FocusModel::build(
+            &m,
+            None,
+            Presentation {
+                folds: Some(&folds),
+                selected: Some(&in_zeta),
+            },
+        );
+        assert!(f.other.is_empty());
+        assert_eq!(numbers(&f), [Some(1), Some(2), Some(3)]);
+        assert_eq!(snoozed(&f), [sid(14)]);
+        // A snoozed agent goes with the project of its tab.
+        let v = view(vec![("/a", vec![window(1, &[agent(14)])])]);
+        let selected = wt("/a");
+        let f = FocusModel::build(
+            &m,
+            Some(&v),
+            Presentation {
+                folds: Some(&folds),
+                selected: Some(&selected),
+            },
+        );
+        assert_eq!(names(&f), ["acme"]);
+        assert_eq!(snoozed(&f), [sid(14), sid(4)]);
     }
 }

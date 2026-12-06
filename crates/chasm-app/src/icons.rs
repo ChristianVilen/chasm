@@ -85,6 +85,7 @@ icons! {
     Steer => "steer.svg",
     StepPending => "step-pending.svg",
     StepRunning => "step-running.svg",
+    Target => "target.svg",
     Terminal => "terminal.svg",
     Undo => "undo.svg",
     Unzoom => "unzoom.svg",

@@ -1095,6 +1095,8 @@ impl Shell {
                 self.save_ui_state(cx);
                 cx.notify();
             }
+            SidebarEvent::ToggleFocus => self.toggle_focus(cx),
+            SidebarEvent::ShowAllProjects => self.set_focused(false, cx),
             SidebarEvent::NewAgent => self.new_agent(cx),
             // It needs the window, so it is taken where it arrives.
             SidebarEvent::OpenProject | SidebarEvent::Search => {}
@@ -1142,6 +1144,52 @@ impl Shell {
             self.save_ui_state(cx);
         }
         self.hint(format!("Text size {}%", next.percent()), cx);
+    }
+
+    /// Turns focus mode on or off, to be stored.
+    fn set_focused(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.folds.focused != on {
+            self.folds.focused = on;
+            self.ui_dirty = true;
+            self.save_ui_state(cx);
+            cx.notify();
+        }
+    }
+
+    /// ⌃F F: focus on the project in view, or list every project again.
+    /// With no listed project in view there is none to focus on, and
+    /// focus mode, on or off, stays as it is.
+    pub(super) fn toggle_focus(&mut self, cx: &mut Context<Self>) {
+        let (focused, here) = {
+            let focus = self.focus_model(cx);
+            let here = self
+                .shown_worktree()
+                .is_some_and(|w| focus.projects.iter().any(|p| p.group.id == w.project));
+            (focus.focused, here)
+        };
+        if !focused && !here {
+            return self.hint("No project is in view to focus on.", cx);
+        }
+        self.set_focused(!focused, cx);
+    }
+
+    /// Focus mode on `project`, going to it unless it is in view: to its
+    /// first worktree with tabs, else with lines, else its main one.
+    fn focus_on(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        if self.shown_worktree().is_none_or(|w| w.project != project) {
+            let busy = (self.all_projects(cx).projects.iter())
+                .find(|p| p.group.id == project)
+                .and_then(|p| {
+                    (p.cards.iter().find(|c| c.tabs))
+                        .or_else(|| p.cards.iter().find(|c| !c.lines.is_empty()))
+                })
+                .map(|c| c.worktree.clone());
+            let Some(worktree) = busy.or_else(|| self.main_worktree(&project)) else {
+                return;
+            };
+            self.select_worktree(worktree, cx);
+        }
+        self.set_focused(true, cx);
     }
 
     /// Unfolds `project`, to be stored.
@@ -1248,7 +1296,31 @@ impl Shell {
             MenuTarget::Project(id) => {
                 let group = self.model.projects.iter().find(|p| p.id == *id)?;
                 let closing = self.closing(id, cx);
-                Some(menu::project_menu(id, &group.name, &closing, can_act))
+                // Its heading shows, so focus on it is in effect.
+                let here = self.shown_worktree().is_some_and(|w| w.project == *id);
+                let focus = match () {
+                    _ if here && self.folds.focused => menu::FocusItem::Unfocus,
+                    _ if here || can_act => menu::FocusItem::Focus,
+                    _ => menu::FocusItem::Unavailable,
+                };
+                Some(menu::project_menu(
+                    id,
+                    &group.name,
+                    &closing,
+                    can_act,
+                    focus,
+                ))
+            }
+            MenuTarget::Elsewhere(project) => {
+                // The list belongs to the focused project's pill, and
+                // goes when the pill does.
+                let focus = focus();
+                let shown = focus.projects.first().map(|p| &p.group.id);
+                if !focus.focused || shown != Some(project) || focus.waiting_elsewhere.is_empty() {
+                    return None;
+                }
+                let now = chrono::Local::now().timestamp_millis();
+                Some(menu::elsewhere_menu(&focus.waiting_elsewhere, now))
             }
             MenuTarget::Settled => {
                 let focus = focus();
@@ -1315,6 +1387,8 @@ impl Shell {
                         menu::Pick::CloseProject(project) => {
                             this.close_project(project, window, cx)
                         }
+                        menu::Pick::Focus(Some(project)) => this.focus_on(project, cx),
+                        menu::Pick::Focus(None) => this.set_focused(false, cx),
                     }
                     cx.notify();
                 });
@@ -1387,7 +1461,7 @@ impl Shell {
             Some((View::Workspace(view), _)) => Some(view),
             _ => None,
         };
-        let focus = self.focus_model(cx);
+        let focus = self.all_projects(cx);
         let agents = (focus.projects.iter())
             .find(|p| p.group.id == *project)
             .map_or_else(Vec::new, |p| p.agents());
