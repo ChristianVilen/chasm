@@ -859,7 +859,7 @@ impl Render for ChatView {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::time::Instant;
 
     use gpui::{EntityId, FocusHandle, StyleRefinement, TestAppContext, VisualTestContext};
@@ -1238,6 +1238,42 @@ pub(crate) mod tests {
         let after = all_renders(&chats);
         assert!(after[0] >= before[0] + 3, "typing didn't draw its chat");
         assert_eq!(after[1..], before[1..], "typing drew the other chats");
+    }
+
+    #[gpui::test]
+    fn typing_paints_the_context_ring_without_building_it(cx: &mut TestAppContext) {
+        use meta::tests::{BUILDS, PAINTS};
+        let (chats, cx) = mount_split(cx);
+        let state = chasm_model::LiveState {
+            context: Some(chasm_model::ContextUsage {
+                tokens: Some(42_000),
+                window: Some(200_000),
+                ..Default::default()
+            }),
+            ..chasm_model::LiveState::default()
+        };
+        let lives = (1..=3).map(|n| {
+            let snapshot = chasm_protocol::LiveSnapshot {
+                state: state.clone(),
+                ..live(1, "")
+            };
+            (n, snapshot)
+        });
+        serve_live(cx, lives.collect(), 0);
+        let count = || (PAINTS.with(Cell::get), BUILDS.with(Cell::get));
+        let (painted, built) = count();
+        assert!(painted > 0 && built > 0, "no ring painted");
+
+        let editor = chats[0].read_with(cx, |chat, _| chat.editor.clone());
+        for (at, key) in "abc".char_indices() {
+            editor.update(cx, |editor, cx| {
+                editor.replace_range(at..at, &key.to_string(), cx)
+            });
+            cx.run_until_parked();
+        }
+        let (paints, builds) = count();
+        assert!(paints >= painted + 3, "typing didn't paint the ring");
+        assert_eq!(builds, built, "typing tessellated the ring");
     }
 
     #[gpui::test]

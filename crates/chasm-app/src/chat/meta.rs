@@ -2,12 +2,13 @@
 //! (`.mpill`) and the context ring (`.ctxr`), with its popover (`.cpop`)
 //! on hover.
 
+use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use chasm_model::{Harness, LiveState, model_short_name};
 use gpui::{
-    AnyElement, App, Bounds, Div, FontWeight, PathBuilder, Pixels, Rgba, SharedString, Stateful,
-    Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, BorderStyle, Bounds, Div, FontWeight, Path, PathBuilder, Pixels, Point, Rgba,
+    SharedString, Stateful, Window, canvas, div, point, prelude::*, px, quad, transparent_black,
 };
 
 use crate::icons::{Icon, icon};
@@ -163,38 +164,96 @@ fn tone(pct: f32) -> Rgba {
 }
 
 /// A track circle with an arc from twelve o'clock, clockwise, for `pct`.
+/// The circles are quads; the arc is tessellated once per radius and
+/// `pct` and moved to where it paints, so redrawing the composer builds no
+/// path.
 fn ring(pct: f32, tone: Rgba) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-            let center = bounds.center();
-            let r = (bounds.size.width.min(bounds.size.height) - px(RING_STROKE)) / 2.;
-            let arc = |from: f32, to: f32| {
-                let mut path = PathBuilder::stroke(px(RING_STROKE));
-                let steps = ((to - from) / TAU * 48.).ceil().max(1.) as usize;
-                for i in 0..=steps {
-                    let a = from + (to - from) * i as f32 / steps as f32;
-                    let p = point(center.x + r * a.cos(), center.y + r * a.sin());
-                    if i == 0 {
-                        path.move_to(p);
-                    } else {
-                        path.line_to(p);
-                    }
-                }
-                path.build().ok()
+            #[cfg(test)]
+            tests::PAINTS.with(|n| n.set(n.get() + 1));
+            let side = bounds.size.width.min(bounds.size.height);
+            let circle = |color: Rgba| {
+                let square = Bounds::centered_at(bounds.center(), gpui::size(side, side));
+                quad(
+                    square,
+                    side / 2.,
+                    transparent_black(),
+                    px(RING_STROKE),
+                    color,
+                    BorderStyle::Solid,
+                )
             };
-            if let Some(track) = arc(0., TAU) {
-                window.paint_path(track, style::edge());
+            if pct >= 1. {
+                window.paint_quad(circle(tone));
+                return;
             }
+            window.paint_quad(circle(style::edge()));
             if pct > 0.
-                && let Some(fill) = arc(-FRAC_PI_2, -FRAC_PI_2 + TAU * pct)
+                && let Some(arc) = arc((side - px(RING_STROKE)) / 2., pct, bounds.center())
             {
-                window.paint_path(fill, tone);
+                window.paint_path(arc, tone);
             }
         },
     )
     .flex_none()
     .size(RING)
+}
+
+/// Arcs tessellated about the origin, by radius and share, latest last.
+/// A chat's ring changes only as its context grows, so a few cover every
+/// visible chat.
+const ARCS: usize = 16;
+
+/// An arc's radius and share, as bits.
+type ArcKey = (u32, u32);
+
+thread_local! {
+    static ARC_CACHE: RefCell<Vec<(ArcKey, Path<Pixels>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The stroked arc of radius `r` from twelve o'clock, clockwise, for
+/// `pct` of a turn, about `center`.
+fn arc(r: Pixels, pct: f32, center: Point<Pixels>) -> Option<Path<Pixels>> {
+    let key = (f32::from(r).to_bits(), pct.to_bits());
+    let mut path = ARC_CACHE.with_borrow_mut(|cache| {
+        if let Some(at) = cache.iter().position(|(k, _)| *k == key) {
+            let entry = cache.remove(at);
+            let path = entry.1.clone();
+            cache.push(entry);
+            return Some(path);
+        }
+        let path = build_arc(r, pct)?;
+        if cache.len() == ARCS {
+            cache.remove(0);
+        }
+        cache.push((key, path.clone()));
+        Some(path)
+    })?;
+    path.bounds.origin += center;
+    for vertex in &mut path.vertices {
+        vertex.xy_position += center;
+    }
+    Some(path)
+}
+
+fn build_arc(r: Pixels, pct: f32) -> Option<Path<Pixels>> {
+    #[cfg(test)]
+    tests::BUILDS.with(|n| n.set(n.get() + 1));
+    let (from, to) = (-FRAC_PI_2, -FRAC_PI_2 + TAU * pct);
+    let mut path = PathBuilder::stroke(px(RING_STROKE));
+    let steps = (pct * 48.).ceil().max(1.) as usize;
+    for i in 0..=steps {
+        let a = from + (to - from) * i as f32 / steps as f32;
+        let p = point(r * a.cos(), r * a.sin());
+        if i == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    path.build().ok()
 }
 
 /// The ring's popover: the context's size against the window, a bar
@@ -311,8 +370,53 @@ fn ktok(n: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    thread_local! {
+        /// Context rings painted on this thread.
+        pub static PAINTS: Cell<usize> = const { Cell::new(0) };
+        /// Ring arcs tessellated on this thread.
+        pub static BUILDS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn an_arc_is_tessellated_once_and_moved_to_where_it_paints() {
+        let builds = || BUILDS.with(Cell::get);
+        let r = px(6.);
+        let at = |x: f32| arc(r, 0.42, point(px(x), px(9.))).unwrap();
+        let fresh = build_arc(r, 0.42).unwrap();
+        let before = builds();
+        let first = at(10.);
+        let moved = at(110.);
+        assert_eq!(builds() - before, 1);
+        let near = |a: Point<Pixels>, b: Point<Pixels>| {
+            let d = a - b;
+            assert!(
+                f32::from(d.x).abs() < 1e-3 && f32::from(d.y).abs() < 1e-3,
+                "{a:?} {b:?}"
+            );
+        };
+        let by = |p: Point<Pixels>, x: f32| p + point(px(x), px(9.));
+        assert_eq!(moved.vertices.len(), fresh.vertices.len());
+        near(first.bounds.origin, by(fresh.bounds.origin, 10.));
+        near(moved.bounds.origin, by(fresh.bounds.origin, 110.));
+        for ((f, a), b) in fresh
+            .vertices
+            .iter()
+            .zip(&first.vertices)
+            .zip(&moved.vertices)
+        {
+            near(a.xy_position, by(f.xy_position, 10.));
+            near(b.xy_position, by(f.xy_position, 110.));
+        }
+        // Another share is another arc.
+        at(10.);
+        arc(r, 0.43, point(px(10.), px(9.))).unwrap();
+        assert_eq!(builds() - before, 2);
+    }
 
     #[test]
     fn the_pill_shows_the_model_now_and_the_next_turns() {
