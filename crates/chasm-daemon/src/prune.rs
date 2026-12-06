@@ -32,7 +32,8 @@
 //!   payload is dropped when it is written
 //!   ([`crate::outbox::resolve`]).
 //! - **resume attempts**, except the one that started a session's current
-//!   run, which names the provider session it continues.
+//!   run, which names the provider session it continues, and the latest
+//!   from its current run, which says why a resume is blocked.
 //! - **Claude transcript copies** a later run of the same provider session
 //!   superseded with its own copy: a resume compares only the latest.
 //!   Their rows stay, so the run isn't captured again.
@@ -281,7 +282,10 @@ fn resume_attempts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
             "DELETE FROM resume_attempts WHERE attempt_id IN (SELECT a.attempt_id \
              FROM resume_attempts a WHERE a.created_at < ?1 AND NOT EXISTS \
              (SELECT 1 FROM sessions s WHERE s.session_id = a.session_id \
-              AND s.current_run = a.new_run) LIMIT {BATCH})"
+              AND (s.current_run = a.new_run OR (s.current_run = a.from_run \
+                AND NOT EXISTS (SELECT 1 FROM resume_attempts b \
+                  WHERE b.session_id = a.session_id AND b.from_run = a.from_run \
+                  AND b.attempt_id > a.attempt_id)))) LIMIT {BATCH})"
         ),
         [cutoff],
     )
@@ -663,10 +667,21 @@ mod tests {
              VALUES ('s', 'p', '/', '3', 0); \
              INSERT INTO resume_attempts (session_id, from_run, new_run, check_result, \
              created_at) VALUES ('s', '1', '2', 'match', 10), ('s', '2', NULL, 'diverged', 10), \
-             ('s', '2', '3', 'match', 10), ('s', '3', NULL, 'diverged', 1000);",
+             ('s', '2', '3', 'match', 10), ('s', '3', NULL, 'diverged', 10), \
+             ('s', '3', NULL, 'diverged', 20), ('s', '3', NULL, 'diverged', 1000);",
         )
         .unwrap();
-        assert_eq!(resume_attempts(&db, 500).unwrap(), 2);
-        assert_eq!(count(&db, "resume_attempts"), 2);
+        assert_eq!(resume_attempts(&db, 500).unwrap(), 4);
+        // The one that started run 3, and the latest from it, which says
+        // why it can't resume.
+        assert_eq!(
+            ids(
+                &db,
+                "SELECT CAST(created_at AS TEXT) FROM resume_attempts ORDER BY attempt_id"
+            ),
+            ["10", "1000"]
+        );
+        // Kept past the window while the run is current.
+        assert_eq!(resume_attempts(&db, 5000).unwrap(), 0);
     }
 }
