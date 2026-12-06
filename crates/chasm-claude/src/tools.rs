@@ -21,6 +21,7 @@ pub fn body(name: &str, input: &Value) -> ItemBody {
             description: text("description").unwrap_or_default(),
             prompt: text("prompt").unwrap_or_default(),
             result: None,
+            ended_ms: None,
         },
         "TodoWrite" if let Some(todos) = todos(&input["todos"]) => ItemBody::TodoList { todos },
         "ExitPlanMode" if let Some(markdown) = text("plan") => ItemBody::Plan { markdown },

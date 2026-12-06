@@ -25,6 +25,8 @@
 //!   again; with `wait` it asks to run a command and waits for the answer.
 //! - `context P`: completes with a reply whose call filled `P` percent of
 //!   the context window.
+//! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
+//!   most 600), then completes. It reads no input until then.
 //!
 //! Each turn starts with `system/init` and the prompt's replay, as claude's
 //! do. As claude does, a process started with `--resume <id>` continues
@@ -291,6 +293,28 @@ impl<W: Write> Agent<'_, W> {
             "work" => {
                 let tool = self.tool_use("Bash", json!({"command": "cargo build --release"}));
                 self.open = Some(Open::Work { tool });
+            }
+            "subagent" => {
+                let secs: u64 = text
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(10)
+                    .min(600);
+                let input = json!({"description": "Survey the callers",
+                    "prompt": "List the callers of parse.", "subagent_type": "Explore"});
+                let tool = self.tool_use("Task", input);
+                let task = format!("agent-{}", self.next());
+                self.emit(json!({"type": "system", "subtype": "task_started",
+                    "task_id": task, "tool_use_id": tool, "description": "Survey the callers",
+                    "task_type": "local_agent", "session_id": self.sid}));
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                self.emit(json!({"type": "system", "subtype": "task_notification",
+                    "task_id": task, "tool_use_id": tool, "status": "completed",
+                    "session_id": self.sid}));
+                self.tool_result(&tool, "Three callers: main, repl and tests.", false);
+                self.text("The parser has three callers.");
+                self.success();
             }
             "stream" => {
                 let mut args = text.split_whitespace().skip(1).map(|a| a.parse::<u64>().ok());

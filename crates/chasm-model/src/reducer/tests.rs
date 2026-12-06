@@ -621,6 +621,7 @@ fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
         description: "explore".into(),
         prompt: prompt.into(),
         result: None,
+        ended_ms: None,
     };
     f.ev(completed(&sub, main(), None, subagent("")));
     let revised = f.ev(completed(&sub, main(), None, subagent("look around")));
@@ -646,6 +647,7 @@ fn subagent_items_are_scoped_under_it() {
             description: "explore".into(),
             prompt: "look around".into(),
             result: None,
+            ended_ms: None,
         },
     ));
     f.ev(CanonicalEvent::TaskUpdated {
@@ -719,6 +721,7 @@ fn background_task_outlives_its_turn() {
         description: "long job".into(),
         prompt: "go".into(),
         result: None,
+        ended_ms: None,
     };
     f.ev(completed(&sub, main(), None, body));
     let running = TaskState {
@@ -1047,6 +1050,7 @@ fn completion_keeps_what_the_reducer_already_knows() {
             description: "explore".into(),
             prompt: "look".into(),
             result: None,
+            ended_ms: None,
         },
     ));
     let item = f.view.get(&sub);
@@ -1057,10 +1061,16 @@ fn completion_keeps_what_the_reducer_already_knows() {
         ItemBody::Subagent { task: Some(t), result: Some(r), prompt, .. }
             if *t == task && *r == ok("early") && prompt == "look"
     ));
-    // Nothing left waiting, so the run's end can't mark it interrupted.
-    assert!(f.state.open.is_empty());
+    // Its task runs on past the result, as a background subagent's does,
+    // so it waits for the task's end.
+    assert_eq!(f.state.open.len(), 1);
+    assert!(matches!(
+        f.view.get(&sub).body,
+        ItemBody::Subagent { ended_ms: None, .. }
+    ));
 
-    // A later update without the item keeps the task's link.
+    // A later update without the item keeps the task's link, and ends the
+    // subagent then.
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
             id: task,
@@ -1070,7 +1080,14 @@ fn completion_keeps_what_the_reducer_already_knows() {
             item: None,
         },
     });
-    assert_eq!(f.live().tasks[0].item, Some(sub));
+    assert_eq!(f.live().tasks[0].item, Some(sub.clone()));
+    assert!(f.state.open.is_empty());
+    let ended = f.view.get(&sub);
+    assert!(matches!(
+        ended.body,
+        ItemBody::Subagent { ended_ms: Some(end), result: Some(ref r), .. }
+            if end > ended.at_ms && *r == ok("early")
+    ));
 
     // A completion can't stand in for a request.
     let req = request(1, "p");
@@ -1086,6 +1103,177 @@ fn completion_keeps_what_the_reducer_already_knows() {
     ));
     assert!(f.state.open.is_empty());
     assert_eq!(f.view.in_order().len(), 1);
+}
+
+/// A subagent's end time is its result's evidence time, or its task's end
+/// when the task outlives the result, or its run's end when that comes
+/// first; it stays unset while the subagent runs.
+#[test]
+fn a_subagent_ends_when_its_work_does() {
+    fn subagent(f: &mut Fold, id: &ItemId, task: Option<&TaskId>) {
+        f.ev(started(id, ItemKind::Subagent {}, main(), None));
+        f.ev(completed(
+            id,
+            main(),
+            None,
+            ItemBody::Subagent {
+                task: None,
+                description: "look".into(),
+                prompt: "p".into(),
+                result: None,
+                ended_ms: None,
+            },
+        ));
+        if let Some(task) = task {
+            f.ev(task_update(task, id, TaskStatus::Running));
+        }
+    }
+    fn task_update(task: &TaskId, item: &ItemId, status: TaskStatus) -> CanonicalEvent {
+        CanonicalEvent::TaskUpdated {
+            task: TaskState {
+                id: task.clone(),
+                kind: TaskKind::Subagent,
+                description: "look".into(),
+                status,
+                item: Some(item.clone()),
+            },
+        }
+    }
+    fn ended(f: &Fold, id: &ItemId) -> Option<i64> {
+        match f.view.get(id).body {
+            ItemBody::Subagent { ended_ms, .. } => ended_ms,
+            _ => unreachable!(),
+        }
+    }
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+
+    // In the foreground: its task ends with it, just before its result.
+    let fore = ItemId::tool(RunSeq(1), "toolu_fore");
+    let fore_task = TaskId("t1".into());
+    subagent(&mut f, &fore, Some(&fore_task));
+    assert_eq!(ended(&f, &fore), None);
+    f.ev(task_update(&fore_task, &fore, TaskStatus::Completed));
+    assert_eq!(ended(&f, &fore), None, "its result is still to come");
+    let at = f.offset;
+    f.ev(CanonicalEvent::ItemResult {
+        id: fore.clone(),
+        result: ok("found it"),
+    });
+    assert_eq!(ended(&f, &fore), Some(1_000 + at as i64));
+
+    // With no task, its result ends it.
+    let plain = ItemId::tool(RunSeq(1), "toolu_plain");
+    subagent(&mut f, &plain, None);
+    let at = f.offset;
+    f.ev(CanonicalEvent::ItemResult {
+        id: plain.clone(),
+        result: ok("done"),
+    });
+    assert_eq!(ended(&f, &plain), Some(1_000 + at as i64));
+
+    // In the background: its result says it started; the run ends first.
+    let back = ItemId::tool(RunSeq(1), "toolu_back");
+    subagent(&mut f, &back, Some(&TaskId("t2".into())));
+    f.ev(CanonicalEvent::ItemResult {
+        id: back.clone(),
+        result: ok("started in the background"),
+    });
+    assert_eq!(ended(&f, &back), None);
+    // One still waiting for its result is cut short too.
+    let cut = ItemId::tool(RunSeq(1), "toolu_cut");
+    subagent(&mut f, &cut, None);
+    let at = f.offset;
+    f.ev(run_ended());
+    for id in [&back, &cut] {
+        assert_eq!(ended(&f, id), Some(1_000 + at as i64));
+        assert!(matches!(
+            &f.view.get(id).body,
+            ItemBody::Subagent { result: Some(r), .. } if r.outcome == ToolOutcome::Interrupted
+        ));
+    }
+    assert!(f.state.open.is_empty());
+}
+
+/// A background subagent ends as its task did, and a turn ending while a
+/// subagent of it still waits for its result, with no task running, cuts
+/// it short then. Neither still runs.
+#[test]
+fn a_subagent_ends_as_its_task_or_turn_does() {
+    fn subagent(f: &mut Fold, id: &ItemId) {
+        f.ev(started(id, ItemKind::Subagent {}, main(), None));
+        f.ev(completed(
+            id,
+            main(),
+            None,
+            ItemBody::Subagent {
+                task: None,
+                description: "look".into(),
+                prompt: "p".into(),
+                result: None,
+                ended_ms: None,
+            },
+        ));
+    }
+    fn task_update(task: &TaskId, item: &ItemId, status: TaskStatus) -> CanonicalEvent {
+        CanonicalEvent::TaskUpdated {
+            task: TaskState {
+                id: task.clone(),
+                kind: TaskKind::Subagent,
+                description: "look".into(),
+                status,
+                item: Some(item.clone()),
+            },
+        }
+    }
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    for (n, (status, outcome)) in [
+        (TaskStatus::Failed, ToolOutcome::Error),
+        (TaskStatus::Stopped, ToolOutcome::Interrupted),
+        (TaskStatus::Completed, ToolOutcome::Success),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = ItemId::tool(RunSeq(1), &format!("toolu_back{n}"));
+        let task = TaskId(format!("t{n}"));
+        subagent(&mut f, &id);
+        f.ev(task_update(&task, &id, TaskStatus::Running));
+        f.ev(CanonicalEvent::ItemResult {
+            id: id.clone(),
+            result: ok("started in the background"),
+        });
+        assert!(f.view.get(&id).subagent_runs());
+        let at = f.offset;
+        f.ev(task_update(&task, &id, status));
+        let item = f.view.get(&id);
+        assert!(!item.subagent_runs(), "{status:?}");
+        assert!(
+            matches!(
+                &item.body,
+                ItemBody::Subagent { result: Some(r), ended_ms: Some(end), .. }
+                    if r.outcome == outcome && *end == 1_000 + at as i64
+            ),
+            "{status:?}: {item:?}"
+        );
+    }
+
+    let waiting = ItemId::tool(RunSeq(1), "toolu_waiting");
+    subagent(&mut f, &waiting);
+    assert!(f.view.get(&waiting).subagent_runs());
+    let at = f.offset;
+    f.ev(turn_ended(1, 1, TurnOutcome::Interrupted {}));
+    let item = f.view.get(&waiting);
+    assert_eq!(item.status, ItemStatus::Interrupted);
+    assert!(!item.subagent_runs());
+    assert!(matches!(
+        item.body,
+        ItemBody::Subagent { ended_ms: Some(end), .. } if end == 1_000 + at as i64
+    ));
+    assert!(f.state.open.is_empty());
 }
 
 fn rate_limit(status: &str, resets_at_ms: Option<i64>) -> CanonicalEvent {

@@ -30,6 +30,13 @@
 //! it whole; an item completed without a start keeps the completion's
 //! `at_ms`. Requests, notices and raw items come only from their own events.
 //!
+//! A subagent's `ended_ms` is the evidence time of what finished it: its
+//! result, or, for one whose task still runs when its result comes (a
+//! background subagent, whose result only says it started), the task's
+//! end, until which it stays open. A turn or run ending first ends it then;
+//! a run closed by a later run's start, with no end of its own recorded,
+//! leaves no time.
+//!
 //! # Run fencing
 //!
 //! An event applies only while a run is running, and only if its evidence
@@ -296,7 +303,7 @@ impl State {
                     });
                 }
             }
-            CanonicalEvent::ItemCompleted { item } => self.item_completed(item, &mut out),
+            CanonicalEvent::ItemCompleted { item } => self.item_completed(ev, item, &mut out),
             CanonicalEvent::ItemResult { id, result } => {
                 let Some(ix) = self.open.iter().position(|o| o.item.id == id) else {
                     return out;
@@ -310,8 +317,13 @@ impl State {
                     return out;
                 }
                 set_result(&mut open.item, result);
-                if open.is_streaming() {
-                    // Kept for its completion, which carries it over.
+                let background = task_runs(&self.live, &open.item);
+                if !background {
+                    finish(&mut open.item, ev.at_ms);
+                }
+                if open.is_streaming() || background {
+                    // Kept for its completion, which carries it over, or
+                    // its task's end.
                     out.push(open.upsert());
                 } else {
                     self.close(ix, &mut out);
@@ -353,7 +365,7 @@ impl State {
                 self.live.open_requests.retain(|r| r.id != id);
                 self.close(ix, &mut out);
             }
-            CanonicalEvent::TaskUpdated { task } => self.task_updated(task, &mut out),
+            CanonicalEvent::TaskUpdated { task } => self.task_updated(ev, task, &mut out),
             CanonicalEvent::Usage { usage } => self.live.usage = Some(usage),
             CanonicalEvent::Todos { op } => todos::apply(&mut self.live.todos, op, ev.at_ms),
             CanonicalEvent::Context {
@@ -417,7 +429,7 @@ impl State {
             }
             CanonicalEvent::RunEnded { outcome } => {
                 let cut_turn = self.current_turn();
-                self.close_run(&mut out);
+                self.close_run(Some(ev.at_ms), &mut out);
                 let notice = Notice::RunEnded {
                     outcome: outcome.clone(),
                 };
@@ -510,8 +522,8 @@ impl State {
             }
             RunState::Running { .. } => {
                 // The previous run's end was never recorded. Close it without
-                // inventing an outcome.
-                self.close_run(out);
+                // inventing an outcome or a time.
+                self.close_run(None, out);
             }
             _ => {}
         }
@@ -541,16 +553,23 @@ impl State {
         if turn > current || turn.run != current.run {
             return;
         }
-        // Main-scope items of the turn that never completed won't. Subagent
-        // items may outlive the turn; their task's end closes them.
+        // Main-scope items of the turn that never completed won't, nor will
+        // a subagent of it still waiting for its result with no task
+        // running. Subagent items may outlive the turn; their task's end
+        // closes them.
         let mut ix = 0;
         while ix < self.open.len() {
             let open = &self.open[ix];
-            if open.is_streaming()
+            let unfinished = open.is_streaming()
+                || (matches!(open.item.body, ItemBody::Subagent { .. })
+                    && awaiting_result(&open.item)
+                    && !task_runs(&self.live, &open.item));
+            if unfinished
                 && open.item.scope == (ScopeId::Main {})
                 && open.item.turn.is_none_or(|t| t <= turn)
             {
                 self.open[ix].item.status = ItemStatus::Interrupted;
+                finish(&mut self.open[ix].item, ev.at_ms);
                 self.close(ix, out);
             } else {
                 ix += 1;
@@ -640,7 +659,7 @@ impl State {
         }
     }
 
-    fn item_completed(&mut self, mut item: Item, out: &mut Vec<ItemChange>) {
+    fn item_completed(&mut self, ev: &Evidence, mut item: Item, out: &mut Vec<ItemChange>) {
         // Requests, notices and raw items come only from their own events.
         let reducer_owned = matches!(
             item.body,
@@ -708,7 +727,12 @@ impl State {
                 item.at_ms = open.item.at_ms;
                 carry_attachments(&open.item.body, &mut item.body);
                 open.item = item;
-                if awaiting_result(&open.item) {
+                let background = task_runs(&self.live, &self.open[ix].item);
+                let open = &mut self.open[ix];
+                if !awaiting_result(&open.item) && !background {
+                    finish(&mut open.item, ev.at_ms);
+                }
+                if awaiting_result(&open.item) || background {
                     out.push(open.upsert());
                 } else {
                     self.close(ix, out);
@@ -716,7 +740,11 @@ impl State {
             }
             None => {
                 item.turn = self.current_turn();
-                if awaiting_result(&item) {
+                let background = task_runs(&self.live, &item);
+                if !awaiting_result(&item) && !background {
+                    finish(&mut item, ev.at_ms);
+                }
+                if awaiting_result(&item) || background {
                     self.open_item(item, out);
                 } else {
                     self.final_item(item, out);
@@ -725,7 +753,7 @@ impl State {
         }
     }
 
-    fn task_updated(&mut self, task: TaskState, out: &mut Vec<ItemChange>) {
+    fn task_updated(&mut self, ev: &Evidence, task: TaskState, out: &mut Vec<ItemChange>) {
         if let Some(item_id) = &task.item
             && let Some(open) = self.open.iter_mut().find(|o| &o.item.id == item_id)
             && let ItemBody::Subagent {
@@ -740,7 +768,35 @@ impl State {
             let scope = ScopeId::Agent {
                 task: task.id.clone(),
             };
-            self.interrupt_streaming(|item| item.scope == scope, out);
+            self.interrupt_streaming(ev.at_ms, |item| item.scope == scope, out);
+            // A background subagent, held since its result, ends with its
+            // task, and as its task did: its result only said it started.
+            if let Some(ix) = self.open.iter().position(|o| {
+                matches!(
+                    &o.item.body,
+                    ItemBody::Subagent { task: Some(t), result: Some(_), ended_ms: None, .. }
+                        if *t == task.id
+                )
+            }) {
+                if let ItemBody::Subagent {
+                    result: Some(result),
+                    ..
+                } = &mut self.open[ix].item.body
+                {
+                    match task.status {
+                        TaskStatus::Failed => result.outcome = ToolOutcome::Error,
+                        TaskStatus::Stopped => result.outcome = ToolOutcome::Interrupted,
+                        TaskStatus::Running | TaskStatus::Completed => {}
+                    }
+                }
+                finish(&mut self.open[ix].item, ev.at_ms);
+                // One still streaming closes on its completion.
+                if self.open[ix].is_streaming() {
+                    out.push(self.open[ix].upsert());
+                } else {
+                    self.close(ix, out);
+                }
+            }
         }
         match self.live.tasks.iter_mut().find(|t| t.id == task.id) {
             Some(slot) => {
@@ -767,9 +823,10 @@ impl State {
     }
 
     /// Ends the running run's open items: streaming items are interrupted,
-    /// results that never came are marked interrupted, and open requests
-    /// expire.
-    fn close_run(&mut self, out: &mut Vec<ItemChange>) {
+    /// results that never came and background subagents still running are
+    /// marked interrupted, and open requests expire. Subagents end at
+    /// `at_ms`, the run's end, if known.
+    fn close_run(&mut self, at_ms: Option<i64>, out: &mut Vec<ItemChange>) {
         for mut open in std::mem::take(&mut self.open) {
             if open.is_streaming() {
                 open.item.status = ItemStatus::Interrupted;
@@ -782,8 +839,18 @@ impl State {
                         full: None,
                     },
                 );
+            } else if let ItemBody::Subagent {
+                result: Some(result),
+                ended_ms: None,
+                ..
+            } = &mut open.item.body
+            {
+                result.outcome = ToolOutcome::Interrupted;
             } else if let ItemBody::Request { resolution, .. } = &mut open.item.body {
                 *resolution = Some(Resolution::Expired {});
+            }
+            if let Some(at_ms) = at_ms {
+                finish(&mut open.item, at_ms);
             }
             out.push(open.upsert());
         }
@@ -797,11 +864,17 @@ impl State {
         self.live.turn = TurnState::Idle {};
     }
 
-    fn interrupt_streaming(&mut self, filter: impl Fn(&Item) -> bool, out: &mut Vec<ItemChange>) {
+    fn interrupt_streaming(
+        &mut self,
+        at_ms: i64,
+        filter: impl Fn(&Item) -> bool,
+        out: &mut Vec<ItemChange>,
+    ) {
         let mut ix = 0;
         while ix < self.open.len() {
             if self.open[ix].is_streaming() && filter(&self.open[ix].item) {
                 self.open[ix].item.status = ItemStatus::Interrupted;
+                finish(&mut self.open[ix].item, at_ms);
                 self.close(ix, out);
             } else {
                 ix += 1;
@@ -889,6 +962,7 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
             description: String::new(),
             prompt: String::new(),
             result: None,
+            ended_ms: None,
         },
         ItemKind::TodoList {} => ItemBody::TodoList { todos: Vec::new() },
         ItemKind::Plan {} => ItemBody::Plan {
@@ -923,9 +997,15 @@ fn carry_attachments(from: &ItemBody, to: &mut ItemBody) {
             ItemBody::Subagent {
                 task: from_task,
                 result: from_result,
+                ended_ms: from_ended,
                 ..
             },
-            ItemBody::Subagent { task, result, .. },
+            ItemBody::Subagent {
+                task,
+                result,
+                ended_ms,
+                ..
+            },
         ) => {
             if task.is_none() {
                 task.clone_from(from_task);
@@ -933,8 +1013,40 @@ fn carry_attachments(from: &ItemBody, to: &mut ItemBody) {
             if result.is_none() {
                 result.clone_from(from_result);
             }
+            // The reducer's alone.
+            *ended_ms = *from_ended;
         }
         _ => {}
+    }
+}
+
+/// Whether `item` is a subagent whose task still runs, as far as its
+/// result, if any, tells.
+fn task_runs(live: &LiveState, item: &Item) -> bool {
+    let ItemBody::Subagent {
+        task: Some(id),
+        result,
+        ..
+    } = &item.body
+    else {
+        return false;
+    };
+    // A result that says it failed or was cut short isn't one of a start.
+    if result
+        .as_ref()
+        .is_some_and(|r| r.outcome != ToolOutcome::Success)
+    {
+        return false;
+    }
+    live.tasks
+        .iter()
+        .any(|t| &t.id == id && t.status == TaskStatus::Running)
+}
+
+/// Records that subagent `item` finished at `at_ms`, unless it already had.
+fn finish(item: &mut Item, at_ms: i64) {
+    if let ItemBody::Subagent { ended_ms, .. } = &mut item.body {
+        ended_ms.get_or_insert(at_ms);
     }
 }
 

@@ -34,6 +34,24 @@ pub enum ItemStatus {
     Interrupted,
 }
 
+impl Item {
+    /// Whether it is a subagent still at work: one with no end recorded,
+    /// that wasn't cut short and hasn't failed.
+    pub fn subagent_runs(&self) -> bool {
+        let ItemBody::Subagent {
+            result, ended_ms, ..
+        } = &self.body
+        else {
+            return false;
+        };
+        self.status != ItemStatus::Interrupted
+            && ended_ms.is_none()
+            && result
+                .as_ref()
+                .is_none_or(|r| r.outcome == ToolOutcome::Success)
+    }
+}
+
 /// What an item is, without its content: announced by
 /// [`CanonicalEvent::ItemStarted`](crate::CanonicalEvent::ItemStarted).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +110,11 @@ pub enum ItemBody {
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<ToolResult>,
+        /// When it finished, in evidence time: its result came, or the
+        /// background task it ran as ended after its result, or its turn
+        /// or run ended first. The reducer sets it; `None` while it runs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended_ms: Option<i64>,
     },
     TodoList {
         todos: Vec<Todo>,

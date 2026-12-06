@@ -74,6 +74,7 @@ impl Dialect for Agy {
                     .unwrap_or_default(),
                 prompt: text(&["Prompt", "prompt", "Task", "task"]).unwrap_or_default(),
                 result: None,
+                ended_ms: None,
             };
         }
         ItemBody::ToolCall {
@@ -216,6 +217,7 @@ mod tests {
                 description: "Research".into(),
                 prompt: "find the bug".into(),
                 result: None,
+                ended_ms: None,
             }
         );
     }

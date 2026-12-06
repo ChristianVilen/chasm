@@ -6,8 +6,9 @@ use chasm_model::{
 };
 use chasm_protocol::TimelineRow;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba, ScrollEvent,
-    ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, point, prelude::*, px, relative,
+    AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba,
+    ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, point, prelude::*,
+    px, relative,
 };
 
 use std::hash::{Hash, Hasher};
@@ -156,20 +157,9 @@ impl ChatView {
             }
             ItemBody::ToolCall { .. } => self.tool(key, item, cx),
             ItemBody::Subagent {
-                task,
-                description,
-                result,
-                ..
+                task, description, ..
             } => {
-                let status = match (result, item.status) {
-                    (_, ItemStatus::Interrupted) => ("interrupted", style::wait()),
-                    (Some(r), _) if r.outcome == ToolOutcome::Error => ("failed", style::fail()),
-                    (Some(r), _) if r.outcome == ToolOutcome::Interrupted => {
-                        ("interrupted", style::wait())
-                    }
-                    (Some(_), _) => ("done", style::faint()),
-                    (None, _) => ("running", style::run()),
-                };
+                let status = subagent_status(item);
                 // A harness that doesn't report a subagent's own items has
                 // no transcript to open.
                 let harness = self.harness();
@@ -209,9 +199,9 @@ impl ChatView {
                         div()
                             .flex_none()
                             .text_size(style::size::S11_5)
-                            .text_color(status.1)
+                            .text_color(status.color())
                             .when(opens, |d| d.group_hover("subagent", |s| s.invisible()))
-                            .child(status.0),
+                            .child(status.element(&item.id)),
                     )
                     .children(hidden);
                 if opens {
@@ -1609,6 +1599,94 @@ fn mention_chip(path: &str) -> Segment {
     }
 }
 
+/// Where a subagent is: running since its start, or finished, with how
+/// long it took when its end is known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SubagentStatus {
+    Running {
+        since_ms: i64,
+    },
+    Finished {
+        word: &'static str,
+        took_ms: Option<i64>,
+        color: Rgba,
+    },
+}
+
+fn subagent_status(item: &Item) -> SubagentStatus {
+    let ItemBody::Subagent {
+        result, ended_ms, ..
+    } = &item.body
+    else {
+        unreachable!("only a subagent has a subagent's status");
+    };
+    let took_ms = ended_ms.map(|end| end - item.at_ms);
+    let finished = |word, color| SubagentStatus::Finished {
+        word,
+        took_ms,
+        color,
+    };
+    match result.as_ref() {
+        _ if item.status == ItemStatus::Interrupted => finished("interrupted", style::wait()),
+        Some(r) if r.outcome == ToolOutcome::Interrupted => finished("interrupted", style::wait()),
+        Some(r) if r.outcome == ToolOutcome::Error => finished("failed", style::fail()),
+        _ if item.subagent_runs() => SubagentStatus::Running {
+            since_ms: item.at_ms,
+        },
+        _ => finished("done", style::faint()),
+    }
+}
+
+impl SubagentStatus {
+    fn color(&self) -> Rgba {
+        match self {
+            Self::Running { .. } => style::run(),
+            Self::Finished { color, .. } => *color,
+        }
+    }
+
+    /// `done in 41.0s`, `failed after 3m 05s`, or, at `now_ms`,
+    /// `running for 12s`.
+    fn label(&self, now_ms: i64) -> String {
+        match *self {
+            Self::Running { since_ms } => format!(
+                "running for {}",
+                super::dock::duration((now_ms - since_ms) / 1000)
+            ),
+            Self::Finished {
+                word,
+                took_ms: Some(ms),
+                ..
+            } => {
+                let joint = if word == "done" { "in" } else { "after" };
+                format!("{word} {joint} {}", super::dock::duration_ms(ms))
+            }
+            Self::Finished { word, .. } => word.to_owned(),
+        }
+    }
+
+    /// [`Self::label`], counting up each second while it runs.
+    fn element(self, id: &chasm_model::ItemId) -> AnyElement {
+        if !matches!(self, Self::Running { .. }) {
+            return div().child(self.label(0)).into_any_element();
+        }
+        div()
+            .with_animation(
+                ElementId::Name(format!("subagent-for-{id}").into()),
+                gpui::Animation::new(std::time::Duration::from_secs(1))
+                    .repeat()
+                    .with_max_fps(1.),
+                move |el, _| {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis() as i64);
+                    el.child(self.label(now))
+                },
+            )
+            .into_any_element()
+    }
+}
+
 fn notice_row(notice: &Notice) -> AnyElement {
     let compacted = matches!(notice, Notice::Compacted { .. });
     let (text, color) = match notice {
@@ -1698,6 +1776,57 @@ mod tests {
     use chasm_protocol::{ItemRev, TimelinePos};
 
     use super::*;
+
+    /// A subagent row tells how long the subagent took once it ended, and
+    /// counts from its start while it runs, background ones included.
+    #[test]
+    fn a_subagent_row_shows_how_long_it_took() {
+        let sub = |status, result: Option<ToolOutcome>, ended_ms| Item {
+            id: ItemId::tool(chasm_model::RunSeq(1), "toolu_1"),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status,
+            at_ms: 1_000,
+            body: ItemBody::Subagent {
+                task: None,
+                description: String::new(),
+                prompt: String::new(),
+                result: result.map(|outcome| ToolResult {
+                    outcome,
+                    preview: String::new(),
+                    full: None,
+                }),
+                ended_ms,
+            },
+        };
+        let shown = |item: Item| subagent_status(&item).label(13_500);
+        let done = ItemStatus::Complete;
+        assert_eq!(
+            shown(sub(done, Some(ToolOutcome::Success), Some(42_000))),
+            "done in 41.0s"
+        );
+        assert_eq!(
+            shown(sub(done, Some(ToolOutcome::Error), Some(186_000))),
+            "failed after 3m 05s"
+        );
+        assert_eq!(shown(sub(done, None, None)), "running for 12s");
+        // A background subagent's result came as it started.
+        assert_eq!(
+            shown(sub(done, Some(ToolOutcome::Success), None)),
+            "running for 12s"
+        );
+        assert_eq!(
+            shown(sub(ItemStatus::Interrupted, None, Some(1_400))),
+            "interrupted after 0.4s"
+        );
+        // A run closed by a later one's start left no end time.
+        assert_eq!(
+            shown(sub(done, Some(ToolOutcome::Interrupted), None)),
+            "interrupted"
+        );
+        assert_eq!(super::super::dock::duration_ms(59_960), "1m 00s");
+    }
 
     /// A question tool's header names its questions rather than showing
     /// its input, for agy's options as labels and Claude's as objects.

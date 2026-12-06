@@ -265,6 +265,7 @@ impl Interp {
                         description: "d".into(),
                         prompt: "p".into(),
                         result: None,
+                        ended_ms: None,
                     },
                 };
                 self.push(CanonicalEvent::ItemCompleted {

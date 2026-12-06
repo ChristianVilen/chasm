@@ -137,7 +137,7 @@ fn copied(items: &[Item]) -> Vec<Item> {
     for item in items {
         let shown = match &item.body {
             ItemBody::Request { .. } | ItemBody::Notice { .. } | ItemBody::Raw { .. } => false,
-            _ => item.status != ItemStatus::Streaming,
+            _ => item.status != ItemStatus::Streaming && !item.subagent_runs(),
         };
         // A subagent's items go with its row.
         if !shown || item.parent.as_ref().is_some_and(|p| !kept.contains(p)) {

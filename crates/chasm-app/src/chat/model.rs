@@ -814,6 +814,7 @@ mod tests {
                 description: "look around".into(),
                 prompt: "p".into(),
                 result: None,
+                ended_ms: None,
             },
         );
         let feed = Feed::new(vec![text(0), sub.clone(), text(2)], 3, None);
