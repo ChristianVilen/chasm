@@ -20,7 +20,7 @@
 {"at":"out:17012","event":{"Context":{"tokens":20661}}}
 {"at":"out:17819","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNL8HkF5R8BvLW9QdCY:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:18106","event":{"ItemDelta":{"delta":{"Text":{"text":"started"}},"id":"msg:1:msg_011ChhNL8HkF5R8BvLW9QdCY:0"}}}
-{"at":"out:18398","event":{"ItemCompleted":{"item":{"at_ms":17819,"body":{"AssistantText":{"text":"started"}},"id":"msg:1:msg_011ChhNL8HkF5R8BvLW9QdCY:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:18398","event":{"ItemCompleted":{"item":{"at_ms":17819,"body":{"AssistantText":{"resume_at":"da6c6aa6-eb98-4df4-a5e9-52a0a5cad5d2","text":"started"}},"id":"msg:1:msg_011ChhNL8HkF5R8BvLW9QdCY:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:20402","event":{"Context":{"window":1000000}}}
 {"at":"out:20402","event":{"Usage":{"usage":{"cache_creation_tokens":20659,"cache_read_tokens":20354,"context_window":1000000,"cost_usd":0.00439524,"input_tokens":4,"output_tokens":119}}}}
 {"at":"out:20402","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
@@ -32,7 +32,7 @@
 {"at":"out:27680","event":{"ItemDelta":{"delta":{"Text":{"text":" finished with exit code 0"}},"id":"msg:1:msg_011ChhNLRt9kwghMKWfVKaQa:0"}}}
 {"at":"out:27991","event":{"ItemDelta":{"delta":{"Text":{"text":", print"}},"id":"msg:1:msg_011ChhNLRt9kwghMKWfVKaQa:0"}}}
 {"at":"out:28283","event":{"ItemDelta":{"delta":{"Text":{"text":"ing \"finished\"."}},"id":"msg:1:msg_011ChhNLRt9kwghMKWfVKaQa:0"}}}
-{"at":"out:28585","event":{"ItemCompleted":{"item":{"at_ms":27086,"body":{"AssistantText":{"text":"The background command finished with exit code 0, printing \"finished\"."}},"id":"msg:1:msg_011ChhNLRt9kwghMKWfVKaQa:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:28585","event":{"ItemCompleted":{"item":{"at_ms":27086,"body":{"AssistantText":{"resume_at":"cd3c54b3-a4c7-464c-b389-67915f9e337d","text":"The background command finished with exit code 0, printing \"finished\"."}},"id":"msg:1:msg_011ChhNLRt9kwghMKWfVKaQa:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:30656","event":{"Context":{"window":1000000}}}
 {"at":"out:30656","event":{"Usage":{"usage":{"cache_creation_tokens":418,"cache_read_tokens":20659,"context_window":1000000,"cost_usd":0.0003005899999999999,"input_tokens":4,"output_tokens":20}}}}
 {"at":"out:30656","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
@@ -53,7 +53,7 @@
 {"at":"out:44427","event":{"Context":{"tokens":21465}}}
 {"at":"out:45234","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNNQJTnvoQ5P9H4t7Vy:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:45521","event":{"ItemDelta":{"delta":{"Text":{"text":"started"}},"id":"msg:1:msg_011ChhNNQJTnvoQ5P9H4t7Vy:0"}}}
-{"at":"out:45813","event":{"ItemCompleted":{"item":{"at_ms":45234,"body":{"AssistantText":{"text":"started"}},"id":"msg:1:msg_011ChhNNQJTnvoQ5P9H4t7Vy:0","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:45813","event":{"ItemCompleted":{"item":{"at_ms":45234,"body":{"AssistantText":{"resume_at":"31542487-b54c-4915-abe2-09dcdd36536a","text":"started"}},"id":"msg:1:msg_011ChhNNQJTnvoQ5P9H4t7Vy:0","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:47817","event":{"Context":{"window":1000000}}}
 {"at":"out:47817","event":{"Usage":{"usage":{"cache_creation_tokens":386,"cache_read_tokens":42240,"context_window":1000000,"cost_usd":0.0005559999999999992,"input_tokens":4,"output_tokens":112}}}}
 {"at":"out:47817","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":3,"run":1}}}}

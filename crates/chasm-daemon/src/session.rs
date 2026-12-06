@@ -1007,6 +1007,7 @@ impl Actor {
         let session = self.session.clone();
         let driver = crate::harness::session_driver(self.db()?, &session)?;
         let restored = checkpoint.map(|c| Projector::restore(driver, &c.state));
+        let fresh = !matches!(restored, Some(Ok(_)));
         let mut projector = match restored {
             Some(Ok(projector)) => projector,
             Some(Err(e)) => {
@@ -1056,6 +1057,12 @@ impl Actor {
         }
         self.observer = projector.driver().observer();
         self.projector = Some(projector);
+        // A fork's timeline starts with what it copied; once a run's
+        // checkpoint commits them, the cache has them.
+        if fresh && let Some(items) = crate::fork::seed(self.db()?, &session)? {
+            let changes = self.projector.as_mut().expect("loaded").seed(items);
+            self.collect(changes);
+        }
         Ok(())
     }
 

@@ -414,6 +414,7 @@ impl Publisher {
         } else {
             ItemBody::AssistantText {
                 text: String::new(),
+                resume_at: None,
             }
         };
         self.add_item(id, ItemStatus::Streaming, body)
@@ -447,7 +448,7 @@ impl Publisher {
         }
         let pos = streaming[pick % streaming.len()];
         let row = self.timeline.get_mut(&pos).unwrap();
-        let (ItemBody::AssistantText { text: current } | ItemBody::Reasoning { text: current }) =
+        let (ItemBody::AssistantText { text: current, .. } | ItemBody::Reasoning { text: current }) =
             &mut row.item.body
         else {
             unreachable!("only text streams");

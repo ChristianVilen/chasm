@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chasm_claude_rpc::protocol::{Content, user_message};
 use chasm_model::AlwaysOffer;
@@ -47,6 +47,15 @@ impl HarnessDriver for Claude {
         argv.extend(plugin_args(data_dir));
         if let Some(id) = launch.resume {
             argv.extend(["--resume".to_owned(), id.to_owned()]);
+            // A new session with the conversation through that entry;
+            // `id` is left as it is.
+            if let Some(at) = launch.fork_at {
+                argv.extend([
+                    "--fork-session".to_owned(),
+                    "--resume-session-at".to_owned(),
+                    at.to_owned(),
+                ]);
+            }
         }
         Ok(argv)
     }
@@ -174,6 +183,34 @@ impl HarnessDriver for Claude {
         native: &str,
     ) -> Result<(Check, String, Option<u64>), String> {
         check(shared, session, native)
+    }
+
+    /// Claude forks at any entry of the transcript it resumes, which has
+    /// to be on disk: a transcript Claude's cleanup removed is restored
+    /// from the copy the session's last run with it left.
+    fn fork_check(
+        &self,
+        shared: &Shared,
+        session: &str,
+        native: &str,
+        at: &str,
+    ) -> Result<(), String> {
+        use std::io::BufRead;
+        let path = transcript(shared, session, native)?;
+        let file = std::fs::File::open(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        for line in std::io::BufReader::new(file).lines() {
+            let line = line.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            // A cheap look first: most entries aren't it.
+            if !line.contains(at) {
+                continue;
+            }
+            let entry: Value = serde_json::from_str(&line).unwrap_or_default();
+            if entry["uuid"].as_str() == Some(at) {
+                return Ok(());
+            }
+        }
+        Err(format!("{} has no entry {at}", path.display()))
     }
 
     fn capture(
@@ -335,6 +372,47 @@ fn session_rules(rules: &[chasm_model::PermissionRule]) -> Value {
         })
         .collect();
     json!({"type": "addRules", "rules": rules, "behavior": "allow", "destination": "session"})
+}
+
+/// Where Claude keeps the transcript of `sid`, a provider session of
+/// `session`: found under the config directory of the session's latest
+/// run, or put back from the latest copy if it is gone.
+fn transcript(shared: &Shared, session: &str, sid: &str) -> Result<PathBuf, String> {
+    let source = shared.engine().source().clone();
+    let runs = source
+        .runs(session)
+        .map_err(|e| format!("cannot list runs: {e}"))?;
+    for run in runs.iter().rev() {
+        let intent = source
+            .intent(session, *run)
+            .map_err(|e| format!("cannot read the intent of run {run}: {e}"))?;
+        let env = intent.map(|i| i.env).unwrap_or_default();
+        if let Some(found) = claude_jsonl::config_dir(env.get("CLAUDE_CONFIG_DIR"), env.get("HOME"))
+            .and_then(|config| claude_jsonl::find(&config, sid))
+        {
+            return Ok(found);
+        }
+    }
+    let copy = claude_jsonl::latest(&shared.db(), session, sid)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("the transcript of {sid} is gone, and no run kept a copy"))?;
+    let kept = claude_jsonl::digest(&copy.copy_path)
+        .map_err(|e| format!("cannot read {}: {e}", copy.copy_path.display()))?;
+    if kept != Some((copy.len, copy.sha256.clone())) {
+        return Err(format!(
+            "the copy {} is not what run {} recorded",
+            copy.copy_path.display(),
+            copy.run
+        ));
+    }
+    claude_jsonl::copy_file(&copy.copy_path, &copy.source_path).map_err(|e| {
+        format!(
+            "cannot restore {} from {}: {e}",
+            copy.source_path.display(),
+            copy.copy_path.display()
+        )
+    })?;
+    Ok(copy.source_path)
 }
 
 /// Checks Claude's transcript of `sid` against the latest copy, restoring

@@ -630,8 +630,8 @@ fn fold_append(
             let Row::Item(item) = &mut **row else {
                 return false;
             };
-            let (ItemBody::AssistantText { text: current } | ItemBody::Reasoning { text: current }) =
-                &mut item.item.body
+            let (ItemBody::AssistantText { text: current, .. }
+            | ItemBody::Reasoning { text: current }) = &mut item.item.body
             else {
                 return false;
             };
@@ -715,7 +715,10 @@ mod tests {
                 turn: None,
                 status: ItemStatus::Streaming,
                 at_ms: 0,
-                body: ItemBody::AssistantText { text: text.into() },
+                body: ItemBody::AssistantText {
+                    text: text.into(),
+                    resume_at: None,
+                },
             },
         })
     }

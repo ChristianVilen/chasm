@@ -190,7 +190,7 @@ fn reduce(runs: &[(RunSeq, &Decoded)]) -> (Vec<Item>, LiveState) {
                         let item = items
                             .get_mut(&seqs[&id])
                             .unwrap_or_else(|| panic!("{id} appended before it showed"));
-                        let (ItemBody::AssistantText { text: shown }
+                        let (ItemBody::AssistantText { text: shown, .. }
                         | ItemBody::Reasoning { text: shown }) = &mut item.body
                         else {
                             panic!("{id} appended to {:?}", item.body);
@@ -405,7 +405,7 @@ impl Played {
         self.items
             .iter()
             .filter_map(|i| match &i.body {
-                ItemBody::AssistantText { text } => Some(text.as_str()),
+                ItemBody::AssistantText { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect()

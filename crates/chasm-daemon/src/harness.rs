@@ -152,6 +152,22 @@ pub(crate) trait HarnessDriver: Sync {
         native: &str,
     ) -> Result<(Check, String, Option<u64>), String>;
 
+    /// Whether a new run can fork the agent's session `native` of chasm
+    /// session `session` at `at`, a [`resume_at`] of one of its replies;
+    /// restores what the fork needs if it can. `Err` says why not. A
+    /// harness that can't fork at a reply refuses every one.
+    ///
+    /// [`resume_at`]: chasm_model::ItemBody::AssistantText
+    fn fork_check(
+        &self,
+        _shared: &Shared,
+        _session: &str,
+        _native: &str,
+        _at: &str,
+    ) -> Result<(), String> {
+        Err("the agent can't continue from a reply".to_owned())
+    }
+
     /// Keeps what a resume of the ended `run` needs, once; `provider` is
     /// the harness session it reported, if any.
     fn capture(
@@ -191,6 +207,9 @@ pub(crate) trait Observer: Send {
 pub(crate) struct Launch<'a> {
     /// The harness's session it continues.
     pub resume: Option<&'a str>,
+    /// Where in `resume` it continues from, as a new session forked
+    /// there: a [`HarnessDriver::fork_check`]ed position.
+    pub fork_at: Option<&'a str>,
     /// The session asks the user before the agent runs a tool, for a
     /// harness that can run tools without asking.
     pub ask_approvals: bool,

@@ -249,6 +249,7 @@ impl Interp {
                 let body = match k.kind {
                     0 => ItemBody::AssistantText {
                         text: format!("final {}", TEXTS[t as usize % TEXTS.len()]),
+                        resume_at: None,
                     },
                     1 => ItemBody::Reasoning {
                         text: "thought".into(),

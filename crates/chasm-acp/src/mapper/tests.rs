@@ -332,7 +332,8 @@ fn text_chunks_stream_one_item_until_something_else_comes() {
     assert_eq!(
         text.body,
         ItemBody::AssistantText {
-            text: "Hello".into()
+            text: "Hello".into(),
+            resume_at: None,
         }
     );
     assert!(matches!(

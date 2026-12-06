@@ -28,7 +28,7 @@
 {"at":"out:23972","event":{"ItemDelta":{"delta":{"Text":{"text":" 'ship it' pending"}},"id":"msg:1:msg_011ChhNL8vhDbDE6XjfMHN8c:0"}}}
 {"at":"out:24275","event":{"ItemDelta":{"delta":{"Text":{"text":") are not saved an"}},"id":"msg:1:msg_011ChhNL8vhDbDE6XjfMHN8c:0"}}}
 {"at":"out:24578","event":{"ItemDelta":{"delta":{"Text":{"text":"ywhere."}},"id":"msg:1:msg_011ChhNL8vhDbDE6XjfMHN8c:0"}}}
-{"at":"out:24870","event":{"ItemCompleted":{"item":{"at_ms":20993,"body":{"AssistantText":{"text":"I couldn't record the todos: there is no TodoWrite tool available in this session, so the two items ('write tests' in progress, 'ship it' pending) are not saved anywhere."}},"id":"msg:1:msg_011ChhNL8vhDbDE6XjfMHN8c:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:24870","event":{"ItemCompleted":{"item":{"at_ms":20993,"body":{"AssistantText":{"resume_at":"ecaa0894-6e13-46a0-b3db-a4238d7b6c23","text":"I couldn't record the todos: there is no TodoWrite tool available in this session, so the two items ('write tests' in progress, 'ship it' pending) are not saved anywhere."}},"id":"msg:1:msg_011ChhNL8vhDbDE6XjfMHN8c:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:27039","event":{"Context":{"window":1000000}}}
 {"at":"out:27039","event":{"Usage":{"usage":{"cache_creation_tokens":20618,"cache_read_tokens":20360,"context_window":1000000,"cost_usd":0.0044676,"input_tokens":4,"output_tokens":280}}}}
 {"at":"out:27039","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
@@ -42,7 +42,7 @@
 {"at":"out:42912","event":{"Context":{"tokens":21650}}}
 {"at":"out:43935","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNLrUFqigRPwS82StnL:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:44222","event":{"ItemDelta":{"delta":{"Text":{"text":"hi"}},"id":"msg:1:msg_011ChhNLrUFqigRPwS82StnL:0"}}}
-{"at":"out:44509","event":{"ItemCompleted":{"item":{"at_ms":43935,"body":{"AssistantText":{"text":"hi"}},"id":"msg:1:msg_011ChhNLrUFqigRPwS82StnL:0","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:44509","event":{"ItemCompleted":{"item":{"at_ms":43935,"body":{"AssistantText":{"resume_at":"c6bae73f-1373-4cf2-8ac2-e2c07981f66f","text":"hi"}},"id":"msg:1:msg_011ChhNLrUFqigRPwS82StnL:0","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:46712","event":{"Context":{"window":1000000}}}
 {"at":"out:46712","event":{"Usage":{"usage":{"cache_creation_tokens":6026,"cache_read_tokens":15622,"context_window":1000000,"cost_usd":0.0013636200000000003,"input_tokens":2,"output_tokens":4}}}}
 {"at":"out:46712","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":3,"run":1}}}}

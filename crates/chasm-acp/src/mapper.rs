@@ -744,7 +744,10 @@ impl<D: Dialect> AcpMapper<D> {
             ItemBody::Reasoning { text: t.text }
         } else {
             self.failure = self.dialect.turn_failure(&t.text);
-            ItemBody::AssistantText { text: t.text }
+            ItemBody::AssistantText {
+                text: t.text,
+                resume_at: None,
+            }
         };
         out.push(CanonicalEvent::ItemCompleted {
             item: Item {

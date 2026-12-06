@@ -103,6 +103,14 @@ impl Projector {
         self.driver
     }
 
+    /// Starts the timeline of a projector with nothing decoded with
+    /// `items`, complete, as a forked session's starts with the
+    /// conversation it continues ([`crate::fork`]).
+    pub(crate) fn seed(&mut self, items: Vec<Item>) -> Vec<ItemChange> {
+        assert!(self.saved.run.is_none(), "seeded after decoding");
+        self.saved.reducer.seed(items)
+    }
+
     pub fn checkpoint(&self) -> String {
         serde_json::to_string(&self.saved).expect("the projection serializes")
     }
@@ -570,7 +578,10 @@ mod tests {
                         turn: None,
                         status: chasm_model::ItemStatus::Complete,
                         at_ms,
-                        body: ItemBody::AssistantText { text: self.text() },
+                        body: ItemBody::AssistantText {
+                            text: self.text(),
+                            resume_at: None,
+                        },
                     },
                 }
             }

@@ -62,9 +62,9 @@ pub(crate) fn fenced(tx: &Connection, dir: &Path) -> rusqlite::Result<bool> {
 }
 
 /// The directory `action` would start or wake an agent or terminal in, if
-/// it would: `allocated` is a `NewSession`'s canonical directory, `target`
-/// the worktree a terminal or layout action names, `fresh` whether a
-/// layout action makes a new resource there.
+/// it would: `allocated` is a new or forked session's canonical directory,
+/// `target` the worktree a terminal or layout action names, `fresh`
+/// whether a layout action makes a new resource there.
 pub(crate) fn starts_in(
     tx: &Connection,
     action: &Action,
@@ -83,7 +83,7 @@ pub(crate) fn starts_in(
         .map(|cwd| cwd.map(PathBuf::from))
     };
     Ok(match action {
-        Action::NewSession { .. } => allocated.map(PathBuf::from),
+        Action::NewSession { .. } | Action::ForkSession { .. } => allocated.map(PathBuf::from),
         Action::Send { session, .. }
         | Action::Resend { session, .. }
         | Action::SendQueuedNow { session, .. }

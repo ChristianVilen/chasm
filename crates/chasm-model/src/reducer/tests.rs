@@ -31,8 +31,8 @@ impl Rows {
                     let (_, item) = self.0.get_mut(id).expect("append to an unknown item");
                     assert_eq!(&item.scope, scope);
                     assert_eq!(item.status, ItemStatus::Streaming, "append to {id}");
-                    let (ItemBody::AssistantText { text: buf } | ItemBody::Reasoning { text: buf }) =
-                        &mut item.body
+                    let (ItemBody::AssistantText { text: buf, .. }
+                    | ItemBody::Reasoning { text: buf }) = &mut item.body
                     else {
                         panic!("append to a non-text item {id}");
                     };
@@ -214,7 +214,10 @@ fn completed(
 }
 
 fn text(text: &str) -> ItemBody {
-    ItemBody::AssistantText { text: text.into() }
+    ItemBody::AssistantText {
+        text: text.into(),
+        resume_at: None,
+    }
 }
 
 fn bash(cmd: &str) -> ItemBody {

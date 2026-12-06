@@ -28,7 +28,10 @@ fn row(pos: u64) -> TimelineRow {
             turn: None,
             status: ItemStatus::Complete,
             at_ms: 0,
-            body: ItemBody::AssistantText { text: "hi".into() },
+            body: ItemBody::AssistantText {
+                text: "hi".into(),
+                resume_at: None,
+            },
         },
     }
 }

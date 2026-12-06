@@ -654,6 +654,7 @@ mod tests {
                 tmp.path(),
                 Launch {
                     resume: Some("x"),
+                    fork_at: None,
                     ask_approvals,
                 },
             )

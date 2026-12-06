@@ -195,7 +195,7 @@ pub fn item_text(seq: u64, item: &Item) -> String {
             }
             line
         }
-        ItemBody::AssistantText { text } => format!("assistant: {text}"),
+        ItemBody::AssistantText { text, .. } => format!("assistant: {text}"),
         ItemBody::Reasoning { text } => format!("reasoning: {text}"),
         ItemBody::ToolCall {
             name,

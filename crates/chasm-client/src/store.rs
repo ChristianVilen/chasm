@@ -577,7 +577,7 @@ fn roll_back(view: &mut View, undo: Vec<Undo>) {
             }
             (View::Timeline(view), Undo::Append { id, len, rev }) => {
                 if let Some(row) = view.by_id.get(&id).and_then(|pos| view.rows.get_mut(pos))
-                    && let ItemBody::AssistantText { text } | ItemBody::Reasoning { text } =
+                    && let ItemBody::AssistantText { text, .. } | ItemBody::Reasoning { text } =
                         &mut row.item.body
                 {
                     text.truncate(len);
@@ -680,8 +680,8 @@ fn apply_op(
                 return Err(DesyncKind::StaleRev(id));
             }
             let old_rev = row.rev;
-            let (ItemBody::AssistantText { text: current } | ItemBody::Reasoning { text: current }) =
-                &mut row.item.body
+            let (ItemBody::AssistantText { text: current, .. }
+            | ItemBody::Reasoning { text: current }) = &mut row.item.body
             else {
                 return Err(DesyncKind::AppendTarget(id));
             };
@@ -808,7 +808,10 @@ mod tests {
                 turn: None,
                 status: ItemStatus::Streaming,
                 at_ms: 0,
-                body: ItemBody::AssistantText { text: text.into() },
+                body: ItemBody::AssistantText {
+                    text: text.into(),
+                    resume_at: None,
+                },
             },
         }
     }

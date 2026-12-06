@@ -28,6 +28,7 @@ pub mod ctl;
 pub mod db;
 pub mod disposition;
 pub mod fold;
+pub(crate) mod fork;
 mod harness;
 mod history;
 mod idle;

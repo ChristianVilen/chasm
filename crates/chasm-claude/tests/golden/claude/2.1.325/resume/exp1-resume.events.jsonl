@@ -20,7 +20,7 @@
 {"at":"out:11944","event":{"ItemDelta":{"delta":{"Text":{"text":", so I'll ret"}},"id":"msg:1:msg_011Chgz5eibwgubDuze8tmWQ:1"}}}
 {"at":"out:12242","event":{"ItemDelta":{"delta":{"Text":{"text":"ry it now"}},"id":"msg:1:msg_011Chgz5eibwgubDuze8tmWQ:1"}}}
 {"at":"out:12536","event":{"ItemDelta":{"delta":{"Text":{"text":"."}},"id":"msg:1:msg_011Chgz5eibwgubDuze8tmWQ:1"}}}
-{"at":"out:12822","event":{"ItemCompleted":{"item":{"at_ms":8681,"body":{"AssistantText":{"text":"The session ended before the `sleep 60 && echo done` call returned, so I don't know whether it ran. It's harmless to run again, so I'll retry it now."}},"id":"msg:1:msg_011Chgz5eibwgubDuze8tmWQ:1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12822","event":{"ItemCompleted":{"item":{"at_ms":8681,"body":{"AssistantText":{"resume_at":"0c309d07-66dd-4aea-ac3a-0d053746b07b","text":"The session ended before the `sleep 60 && echo done` call returned, so I don't know whether it ran. It's harmless to run again, so I'll retry it now."}},"id":"msg:1:msg_011Chgz5eibwgubDuze8tmWQ:1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:14003","event":{"ItemStarted":{"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:14673","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"sleep"}},"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd"}}}
 {"at":"out:14993","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" 60 && echo done"}},"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd"}}}
@@ -41,7 +41,7 @@
 {"at":"out:23380","event":{"ItemDelta":{"delta":{"Text":{"text":"ran it,"}},"id":"msg:1:msg_011ChgzAFLZRG5JWcRJKMDxy:0"}}}
 {"at":"out:23672","event":{"ItemDelta":{"delta":{"Text":{"text":" and it print"}},"id":"msg:1:msg_011ChgzAFLZRG5JWcRJKMDxy:0"}}}
 {"at":"out:23970","event":{"ItemDelta":{"delta":{"Text":{"text":"ed `done`."}},"id":"msg:1:msg_011ChgzAFLZRG5JWcRJKMDxy:0"}}}
-{"at":"out:24265","event":{"ItemCompleted":{"item":{"at_ms":21291,"body":{"AssistantText":{"text":"The first attempt was cut off when the session ended, so its result was never recorded. I reran it, and it printed `done`."}},"id":"msg:1:msg_011ChgzAFLZRG5JWcRJKMDxy:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:24265","event":{"ItemCompleted":{"item":{"at_ms":21291,"body":{"AssistantText":{"resume_at":"e8df74f5-2374-49a4-8fb3-f04d34445270","text":"The first attempt was cut off when the session ended, so its result was never recorded. I reran it, and it printed `done`."}},"id":"msg:1:msg_011ChgzAFLZRG5JWcRJKMDxy:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:26386","event":{"Context":{"window":1000000}}}
 {"at":"out:26386","event":{"Usage":{"usage":{"cache_creation_tokens":524,"cache_read_tokens":35430,"context_window":1000000,"cost_usd":0.000625,"input_tokens":4,"output_tokens":331}}}}
 {"at":"out:26386","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

@@ -7,7 +7,7 @@ use chasm_model::{
 use chasm_protocol::TimelineRow;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba, ScrollEvent,
-    ScrollHandle, SharedString, Stateful, Window, div, point, prelude::*, px, relative,
+    ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, point, prelude::*, px, relative,
 };
 
 use std::hash::{Hash, Hasher};
@@ -35,6 +35,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let me = cx.entity().downgrade();
         let Some(row) = self.rows.get(ix).cloned() else {
             return div().into_any_element();
         };
@@ -70,10 +71,10 @@ impl ChatView {
                 {
                     Some(
                         item @ Item {
-                            body: ItemBody::AssistantText { text },
+                            body: ItemBody::AssistantText { text, .. },
                             ..
                         },
-                    ) => self.text_part(item, text, *n, ix),
+                    ) => self.text_part(item, text, *n, ix, &me),
                     _ => div().into_any_element(),
                 }
             }
@@ -87,12 +88,12 @@ impl ChatView {
                 if let RowKey::Item(..) = &row.key
                     && let Some(
                         item @ Item {
-                            body: ItemBody::AssistantText { text },
+                            body: ItemBody::AssistantText { text, .. },
                             ..
                         },
                     ) = view.get(id).map(|r| &r.item)
                 {
-                    return frame(&row, self.text_part(item, text, 0, ix));
+                    return frame(&row, self.text_part(item, text, 0, ix, &me));
                 }
                 let items: Vec<TimelineRow> = match &row.key {
                     RowKey::Run(..) => row
@@ -124,7 +125,10 @@ impl ChatView {
             ItemBody::UserMessage {
                 text, attachments, ..
             } => self.user(key, text, attachments, open, ix, cx),
-            ItemBody::AssistantText { text } => self.text_part(item, text, 0, ix),
+            ItemBody::AssistantText { text, .. } => {
+                let me = cx.entity().downgrade();
+                self.text_part(item, text, 0, ix, &me)
+            }
             ItemBody::Reasoning { text } => {
                 let streaming = item.status == ItemStatus::Streaming;
                 // A thought still being had shows a shimmering label by its
@@ -600,8 +604,16 @@ impl ChatView {
     }
 
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
-    /// caret, or the note on a reply cut off, under it.
-    fn text_part(&mut self, item: &Item, text: &str, n: usize, ix: usize) -> AnyElement {
+    /// caret, or the note on a reply cut off, under it, or the reply's
+    /// actions (`.macts`), shown on hover.
+    fn text_part(
+        &mut self,
+        item: &Item,
+        text: &str,
+        n: usize,
+        ix: usize,
+        me: &WeakEntity<ChatView>,
+    ) -> AnyElement {
         let streaming = item.status == ItemStatus::Streaming;
         // Parsed as the rows were projected, unless dropped since.
         let parsed = (self.markdown.peek(&item.id))
@@ -627,8 +639,61 @@ impl ChatView {
         }
         if n + 1 >= parts.len() {
             body = text_end(body, item);
+            if let Some(actions) = self.reply_actions(item, me) {
+                body = body.group("reply").child(actions);
+            }
         }
         body.into_any_element()
+    }
+
+    /// What can be done with a complete reply of the main conversation:
+    /// fork the session from it, where the agent can continue from there.
+    fn reply_actions(&self, item: &Item, me: &WeakEntity<ChatView>) -> Option<Div> {
+        let ItemBody::AssistantText {
+            resume_at: Some(_), ..
+        } = &item.body
+        else {
+            return None;
+        };
+        if self.mode != super::Mode::Active
+            || item.status != ItemStatus::Complete
+            || item.scope != (ScopeId::Main {})
+        {
+            return None;
+        }
+        let id = item.id.clone();
+        let me = me.clone();
+        let fork = div()
+            .id("fork")
+            .flex()
+            .items_center()
+            .gap(style::space::S5)
+            .h(px(20.))
+            .px(px(7.))
+            .rounded(style::radius::R5)
+            .text_size(style::size::S11_5)
+            .text_color(style::muted())
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            .tooltip(|_, cx| {
+                crate::tabs::tip("Start a new session with the conversation up to here", cx)
+            })
+            .on_click(move |_, _, cx| {
+                me.update(cx, |_, cx| cx.emit(super::ForkRequested { at: id.clone() }))
+                    .ok();
+            })
+            .child(icon(Icon::Fork, style::icon::I11))
+            .child("Fork from here");
+        Some(
+            div()
+                .flex()
+                .gap(px(2.))
+                .mt(style::space::S4)
+                .ml(px(-7.))
+                .invisible()
+                .group_hover("reply", |s| s.visible())
+                .child(fork),
+        )
     }
 
     /// One tool call as a card; open, it shows its output.
@@ -1486,6 +1551,13 @@ fn notice_row(notice: &Notice) -> AnyElement {
         Notice::RunEnded { outcome } => (run_ended(outcome), style::faint()),
         Notice::Error { message } => (format!("Error · {message}"), style::fail()),
         Notice::SignedOut {} => ("Signed out".to_owned(), style::fail()),
+        Notice::Forked { title, .. } => (
+            match title {
+                Some(title) => format!("Forked from “{title}”"),
+                None => "Forked from another session".to_owned(),
+            },
+            style::faint(),
+        ),
     };
     div()
         .flex()
@@ -1501,6 +1573,9 @@ fn notice_row(notice: &Notice) -> AnyElement {
         )
         .when(compacted, |d| {
             d.child(icon(Icon::Compact, style::icon::I12).text_color(style::faint()))
+        })
+        .when(matches!(notice, Notice::Forked { .. }), |d| {
+            d.child(icon(Icon::Fork, style::icon::I12).text_color(style::faint()))
         })
         .child(div().flex_none().max_w(relative(0.8)).child(text))
         .child(

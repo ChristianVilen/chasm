@@ -1138,23 +1138,37 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         .last()
         .copied();
     let run = RunSeq(last.map_or(1, |r| r.0 + 1));
-    let (resume, driver) = {
+    let (resume, fork_at, driver) = {
         let db = shared.db();
-        let resume: Option<String> = db
+        let (resume, fork_at): (Option<String>, Option<String>) = db
             .query_row(
-                "SELECT resume_from FROM sessions WHERE session_id = ?1",
+                "SELECT s.resume_from, f.resume_at FROM sessions s \
+                 LEFT JOIN session_forks f ON f.session_id = s.session_id \
+                 WHERE s.session_id = ?1",
                 [session],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(|e| format!("cannot read the session: {e}"))?;
-        (resume, crate::harness::session_launcher(&db, session)?)
+        (
+            resume,
+            fork_at,
+            crate::harness::session_launcher(&db, session)?,
+        )
     };
+    // The source's transcript may have been cleaned up since the fork was
+    // made; this puts it back. One that can't be is the agent's to report.
+    if let (Some(sid), Some(fork)) = (&resume, crate::fork::pending(&shared.db(), session)?)
+        && let Err(reason) = driver.fork_check(shared, &fork.source, sid, &fork.resume_at)
+    {
+        eprintln!("chasmd: fork {session}: {reason}");
+    }
     let cwd = PathBuf::from(cwd);
     let owner = launch::worktree_of(shared, &cwd);
     let ask_approvals = launch::asks_approvals(&shared.db(), session)?;
     let agent = launch::Agent {
         driver,
         resume: resume.as_deref(),
+        fork_at: fork_at.as_deref(),
         ask_approvals,
     };
     launch::launch_run(shared, session, run, cwd, owner.as_ref(), agent, |tx| {

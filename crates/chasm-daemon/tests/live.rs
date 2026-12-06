@@ -444,7 +444,7 @@ fn an_open_request_and_the_timeline_survive_kill9_and_a_lost_cache() {
     });
     wait_until("the turn to finish", || {
         live.timeline(&session).iter().any(|(_, i)| {
-            matches!(&i.body, ItemBody::AssistantText { text } if text.contains("README.md"))
+            matches!(&i.body, ItemBody::AssistantText { text, .. } if text.contains("README.md"))
         })
     });
 }

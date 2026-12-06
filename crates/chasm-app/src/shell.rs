@@ -21,7 +21,7 @@ use chasm_client::terminal::Status;
 use chasm_client::{ConnState, Incompatible, View};
 use chasm_core::channel::ChannelPaths;
 use chasm_editor::Editor;
-use chasm_model::{ActionId, Harness, PaneId, RunSeq, SessionId, TerminalId, WindowId};
+use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{LayoutAction, PlaceResource, Placement};
 use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, Key, ProjectId, Refusal, Rejection, Row,
@@ -222,6 +222,8 @@ pub struct Shell {
     focus: FocusHandle,
     /// A `NewSession` whose session is shown once created.
     new_agent: Option<ActionId>,
+    /// A `ForkSession` waiting for its session, to show it.
+    forking: Option<ActionId>,
     /// `CloseTerminal`s waiting for their result.
     closing: HashMap<ActionId, TerminalId>,
     /// A worktree still being created after its sheet was dismissed.
@@ -401,6 +403,7 @@ impl Shell {
             focus_selected: false,
             focus,
             new_agent: None,
+            forking: None,
             closing: HashMap::new(),
             creating: None,
             notice: None,
@@ -1273,6 +1276,18 @@ impl Shell {
         cx.notify();
     }
 
+    /// Starts a session continuing `session`'s conversation from its reply
+    /// `at`, in a new tab beside it, and shows it once chasmd made it.
+    pub(super) fn fork(&mut self, session: SessionId, at: ItemId, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() || self.forking.is_some() {
+            return;
+        }
+        self.notice = None;
+        let action = Action::ForkSession { session, at };
+        self.forking = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        cx.notify();
+    }
+
     /// Starts an agent in a new tab of the selected worktree, or of the
     /// default one when none is. Outside every worktree, it starts where
     /// the shown agent works.
@@ -1553,6 +1568,21 @@ impl Shell {
             if let ActResult::Rejected { reason } = &acked.result {
                 let name = self.model.shell(terminal).map_or("shell", |s| s.name());
                 self.notice = Some(format!("Couldn't close {name}: {}", describe(reason)));
+            }
+            cx.notify();
+            return;
+        }
+        if self.forking == Some(acked.id) {
+            self.forking = None;
+            match &acked.result {
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    ..
+                } => self.show(Selection::Agent(*session), cx),
+                ActResult::Done { .. } => {}
+                ActResult::Rejected { reason } => {
+                    self.notice = Some(format!("Couldn't fork: {}", describe(reason)));
+                }
             }
             cx.notify();
             return;

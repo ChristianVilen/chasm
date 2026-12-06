@@ -212,6 +212,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::SetMode { session, .. }
         | Action::SetEffort { session, .. } => Some(*session),
         Action::NewSession { .. }
+        | Action::ForkSession { .. }
         | Action::CreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
@@ -238,6 +239,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::EditQueued { .. }
             | Action::RemoveQueued { .. }
             | Action::NewSession { .. }
+            | Action::ForkSession { .. }
             | Action::SetHarness { .. }
             | Action::SetApprovals { .. }
             | Action::SetModel { .. }
@@ -380,8 +382,10 @@ struct Prepared {
     /// The worktree of the session a layout action shows, or of a
     /// `NewSession`'s directory.
     owner: Option<WorktreeRef>,
-    /// A `NewSession`'s session.
+    /// A `NewSession`'s or `ForkSession`'s session.
     allocated: Option<Result<(SessionId, String), Rejection>>,
+    /// What a `ForkSession` copies.
+    fork: Option<crate::fork::Fork>,
     /// A layout `Place`'s new resource.
     fresh: Option<Result<crate::layout::Fresh, Rejection>>,
     /// Where a `ReopenTerminal` starts its run.
@@ -447,6 +451,14 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
             prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
             prepared.allocated = Some(allocate(shared, cwd));
         }
+        Action::ForkSession { session, at } => match crate::fork::prepare(shared, *session, at) {
+            Ok(fork) => {
+                prepared.owner = crate::layout::owner_of_new(shared, Path::new(&fork.cwd))?;
+                prepared.allocated = Some(allocate(shared, &fork.cwd));
+                prepared.fork = Some(fork);
+            }
+            Err(reason) => prepared.allocated = Some(Err(reason)),
+        },
         Action::SetHarness { session, .. } => {
             prepared.owner = crate::layout::owner_of(shared, *session)?;
         }
@@ -813,6 +825,7 @@ fn decide(
         worktree: target,
         owner,
         allocated,
+        fork,
         fresh,
         reopen,
         resuming,
@@ -865,6 +878,23 @@ fn decide(
                 }
             }
             Err(reason) => rejected(reason),
+        },
+        Action::ForkSession {
+            session: source, ..
+        } => match (allocated.expect("allocated before deciding"), fork) {
+            (Ok((session, cwd)), Some(fork)) => {
+                insert_session(tx, session, &cwd, fork.harness, fork.ask_approvals, now)?;
+                crate::fork::record(tx, session, *source, &fork)?;
+                if let Some(owner) = &owner {
+                    crate::layout::place_new_session(tx, owner, session)?;
+                }
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    draft_rev: None,
+                }
+            }
+            (Err(reason), _) => rejected(reason),
+            (Ok(_), None) => unreachable!("a fork is allocated with what it copies"),
         },
         Action::CreateWorktree { .. }
         | Action::RestoreWorktree { .. }
@@ -1777,6 +1807,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::Layout(_)
             | Action::CloseTerminal { .. }
             | Action::NewSession { .. }
+            | Action::ForkSession { .. }
             | Action::CreateShell { .. }
             | Action::Settle { .. }
     ) {

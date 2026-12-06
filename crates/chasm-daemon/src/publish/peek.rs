@@ -73,7 +73,7 @@ impl Found {
     fn of(item: &Item) -> Self {
         match &item.body {
             ItemBody::UserMessage { text, .. } => Found::Prompt(Prefix::of(text, item.at_ms)),
-            ItemBody::AssistantText { text } => Found::Assistant(Prefix::of(text, item.at_ms)),
+            ItemBody::AssistantText { text, .. } => Found::Assistant(Prefix::of(text, item.at_ms)),
             _ => Found::Other,
         }
     }
@@ -94,9 +94,10 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
         .collect();
     let mut newer = newer.into_iter().rev().peekable();
     // Prompts are `user:` items and assistant text `msg:` ones
-    // (`ItemId::user`, `ItemId::message_block`); no other item is parsed,
-    // as a tool call or request may carry a large input. The scope index
-    // keeps the scan off other scopes' items.
+    // (`ItemId::user`, `ItemId::message_block`), also as a fork's copies
+    // (`ItemId::forked`); no other item is parsed, as a tool call or
+    // request may carry a large input. The scope index keeps the scan off
+    // other scopes' items.
     let mut stmt = items
         .cache
         .prepare_cached(
@@ -109,7 +110,7 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
                CASE WHEN item_id GLOB 'msg:*' \
                  THEN substr(ltrim(json_extract(item, '$.body.AssistantText.text'), \
                    ' ' || char(9, 10, 13)), 1, ?4) END \
-             FROM (SELECT seq, item_id, item \
+             FROM (SELECT seq, replace(item_id, 'fork:', '') AS item_id, item \
                FROM timeline_items INDEXED BY timeline_items_scope \
                WHERE session_id = ?1 AND scope = ?2 ORDER BY seq DESC LIMIT ?3)",
         )
@@ -327,7 +328,10 @@ mod tests {
     }
 
     fn said(n: u64, scope: ScopeId, text: &str) -> Item {
-        let body = ItemBody::AssistantText { text: text.into() };
+        let body = ItemBody::AssistantText {
+            text: text.into(),
+            resume_at: None,
+        };
         item(
             ItemId::message_block(RunSeq(1), &format!("m{n}"), 0),
             scope,

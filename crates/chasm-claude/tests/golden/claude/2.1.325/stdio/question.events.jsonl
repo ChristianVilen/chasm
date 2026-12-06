@@ -28,7 +28,7 @@
 {"at":"out:19824","event":{"Context":{"tokens":20568}}}
 {"at":"out:20631","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNL6nhPpAXxYTvMaoye:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:20918","event":{"ItemDelta":{"delta":{"Text":{"text":"You prefer red."}},"id":"msg:1:msg_011ChhNL6nhPpAXxYTvMaoye:0"}}}
-{"at":"out:21218","event":{"ItemCompleted":{"item":{"at_ms":20631,"body":{"AssistantText":{"text":"You prefer red."}},"id":"msg:1:msg_011ChhNL6nhPpAXxYTvMaoye:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:21218","event":{"ItemCompleted":{"item":{"at_ms":20631,"body":{"AssistantText":{"resume_at":"10d03656-0bd6-4f1e-acb3-b44cc068585e","text":"You prefer red."}},"id":"msg:1:msg_011ChhNL6nhPpAXxYTvMaoye:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:23230","event":{"Context":{"window":1000000}}}
 {"at":"out:23230","event":{"Usage":{"usage":{"cache_creation_tokens":20566,"cache_read_tokens":20359,"context_window":1000000,"cost_usd":0.004391689999999999,"input_tokens":4,"output_tokens":149}}}}
 {"at":"out:23230","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

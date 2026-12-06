@@ -1,8 +1,8 @@
 //! Commands and their results.
 
 use chasm_model::{
-    ActionId, Attachment, Harness, PaneId, RequestId, RunSeq, SessionId, TaskId, TerminalId,
-    TurnId, WindowId,
+    ActionId, Attachment, Harness, ItemId, PaneId, RequestId, RunSeq, SessionId, TaskId,
+    TerminalId, TurnId, WindowId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -315,6 +315,13 @@ pub enum Action {
     /// harness's [`efforts`](Harness::efforts), from its next turn on.
     /// Rejected as `Unsupported` for a harness without the effort.
     SetEffort { session: SessionId, effort: String },
+    /// Allocates a session in `session`'s directory that continues its
+    /// conversation through `at`, an assistant text of it with a
+    /// `resume_at`; `session` is left as it is. The new session shows the
+    /// conversation up to there, and its first run launches on its first
+    /// `Send`, forking the agent's session at that point. Rejected as
+    /// `Unsupported` where the harness can't fork there.
+    ForkSession { session: SessionId, at: ItemId },
 }
 
 /// When a snooze ends by itself.
@@ -426,6 +433,11 @@ pub enum Rejection {
     /// A prompt's attachment can't be sent, for `reason`: its file is
     /// missing from the store, say.
     BadAttachment {
+        reason: String,
+    },
+    /// The session can't be forked at that reply, for `reason`: its agent
+    /// can't continue from there, or what it needs to is gone.
+    CannotFork {
         reason: String,
     },
     /// chasmd can't run sessions of `harness`, for `reason`.

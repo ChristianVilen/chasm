@@ -579,6 +579,7 @@ pub fn describe(reason: &Rejection) -> String {
             chasm_protocol::BusyReason::Prompt {} => "a prompt is on its way".into(),
         },
         Rejection::StopPending {} => "its run is still stopping".into(),
+        Rejection::CannotFork { reason } => reason.clone(),
         Rejection::Internal { message } => message.clone(),
     }
 }

@@ -768,7 +768,7 @@ fn item_content(
             }
             _ => result.preview.clone(),
         },
-        ItemBody::AssistantText { text }
+        ItemBody::AssistantText { text, .. }
         | ItemBody::Reasoning { text }
         | ItemBody::UserMessage { text, .. } => text.clone(),
         ItemBody::Plan { markdown } => markdown.clone(),

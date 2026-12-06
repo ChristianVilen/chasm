@@ -175,6 +175,12 @@ fn resume_from(
     }
     // Projects every ended run, which records their transcripts.
     let live = shared.engine().live(session)?;
+    // A fork whose runs ended before the agent named a session of its own
+    // forks the source again.
+    let fork = match live.provider_session {
+        Some(_) => None,
+        None => crate::fork::pending(&shared.db(), session)?,
+    };
     // A run that ended before Claude named its session still continues
     // the one the session was started to resume.
     let provider = match live.provider_session {
@@ -192,6 +198,16 @@ fn resume_from(
     };
 
     let (check, detail, live_len) = match &provider {
+        Some(sid) if let Some(fork) = &fork => {
+            match driver.fork_check(shared, &fork.source, sid, &fork.resume_at) {
+                Ok(()) => (
+                    Check::Match,
+                    "the fork starts again from its reply".to_owned(),
+                    None,
+                ),
+                Err(reason) => (Check::Unavailable, reason, None),
+            }
+        }
         None if driver.opens_sessions() => (
             Check::Match,
             "the agent never opened a session; the new run opens one".to_owned(),
@@ -298,6 +314,7 @@ fn resume_from(
     let agent = launch::Agent {
         driver,
         resume: provider.as_deref(),
+        fork_at: fork.as_ref().map(|f| f.resume_at.as_str()),
         ask_approvals,
     };
     let state = match expected {

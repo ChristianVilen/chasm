@@ -238,6 +238,16 @@ impl ItemId {
         Self(format!("{kind}:{}:{file}:{}", pos.run, pos.offset))
     }
 
+    /// The copy of this item a session forked from its session shows.
+    pub fn forked(&self) -> Self {
+        Self(format!("fork:{}", self.0))
+    }
+
+    /// The note a forked session shows under the conversation it copied.
+    pub fn fork_note() -> Self {
+        Self("fork:note".to_owned())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

@@ -454,7 +454,8 @@ impl Mapper {
         else {
             return false;
         };
-        if let Some(uuid) = frame["uuid"].as_str()
+        let uuid = frame["uuid"].as_str();
+        if let Some(uuid) = uuid
             && !self.finals.insert(uuid.to_owned())
         {
             return true;
@@ -479,7 +480,11 @@ impl Mapper {
             let (id, body) = match block["type"].as_str() {
                 Some("text") => (
                     ItemId::message_block(self.run, message_id, index),
-                    ItemBody::AssistantText { text: text("text") },
+                    ItemBody::AssistantText {
+                        text: text("text"),
+                        // A subagent's text is on a side chain, not the session's.
+                        resume_at: uuid.filter(|_| parent.is_none()).map(str::to_owned),
+                    },
                 ),
                 Some("thinking") => (
                     ItemId::message_block(self.run, message_id, index),

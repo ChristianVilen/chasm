@@ -87,6 +87,8 @@ const INHERITED: &[&str] = &[
 pub(crate) struct Agent<'a> {
     pub driver: &'a dyn HarnessDriver,
     pub resume: Option<&'a str>,
+    /// Where in `resume` a forked session's first run continues from.
+    pub fork_at: Option<&'a str>,
     pub ask_approvals: bool,
 }
 
@@ -285,6 +287,7 @@ pub(crate) fn new_session(
     let agent = Agent {
         driver,
         resume: None,
+        fork_at: None,
         ask_approvals,
     };
     let state = start_run(shared, &session, run, cwd, owner.as_ref(), agent, |db| {
@@ -364,6 +367,7 @@ pub(crate) fn launch_run(
     let Agent {
         driver,
         resume,
+        fork_at,
         ask_approvals,
     } = agent;
     let gate = || {
@@ -390,6 +394,7 @@ pub(crate) fn launch_run(
     );
     let launch = crate::harness::Launch {
         resume,
+        fork_at,
         ask_approvals,
     };
     let argv = driver.argv(&env, &shared.paths.data_dir, launch)?;

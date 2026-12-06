@@ -150,6 +150,35 @@ impl State {
         self.open.iter().map(|o| (o.seq, &o.item))
     }
 
+    /// Puts `items` first in the timeline, as they are, before any
+    /// evidence. A fork's note titles the session after the one it
+    /// forked, `<title> (fork)`; otherwise the first user message does.
+    pub fn seed(&mut self, items: Vec<Item>) -> Vec<ItemChange> {
+        assert_eq!(self.next_seq, 0, "seeded after other items");
+        let fork = items.iter().find_map(|item| match &item.body {
+            ItemBody::Notice {
+                notice: Notice::Forked { title, .. },
+            } => Some(title.clone()),
+            _ => None,
+        });
+        if let Some(Some(title)) = fork {
+            self.live.first_prompt = Some(format!("{title} (fork)"));
+        }
+        items
+            .into_iter()
+            .map(|item| {
+                if self.live.first_prompt.is_none()
+                    && let ItemBody::UserMessage { text, .. } = &item.body
+                {
+                    self.live.first_prompt = crate::prompt_title(text);
+                }
+                let seq = ItemSeq(self.next_seq);
+                self.next_seq += 1;
+                ItemChange::Upsert { seq, item }
+            })
+            .collect()
+    }
+
     /// No item is streaming: a safe point to checkpoint.
     pub fn at_watermark(&self) -> bool {
         !self.open.iter().any(OpenItem::is_streaming)
@@ -254,8 +283,8 @@ impl State {
                 if !open.is_streaming() {
                     return out;
                 }
-                if let ItemBody::AssistantText { text: buf } | ItemBody::Reasoning { text: buf } =
-                    &mut open.item.body
+                if let ItemBody::AssistantText { text: buf, .. }
+                | ItemBody::Reasoning { text: buf } = &mut open.item.body
                 {
                     let base_len = buf.len();
                     buf.push_str(&text);
@@ -844,6 +873,7 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
         },
         ItemKind::AssistantText {} => ItemBody::AssistantText {
             text: String::new(),
+            resume_at: None,
         },
         ItemKind::Reasoning {} => ItemBody::Reasoning {
             text: String::new(),

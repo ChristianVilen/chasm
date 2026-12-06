@@ -138,6 +138,13 @@ pub struct ModelChanged;
 
 impl EventEmitter<ModelChanged> for ChatView {}
 
+/// The user asked to fork the session from its reply `at`.
+pub struct ForkRequested {
+    pub at: chasm_model::ItemId,
+}
+
+impl EventEmitter<ForkRequested> for ChatView {}
+
 /// How tall the transcript's fade above the composer is.
 const FADE: gpui::Pixels = px(20.);
 
@@ -544,7 +551,7 @@ impl ChatView {
                 Item {
                     id,
                     status,
-                    body: ItemBody::AssistantText { text },
+                    body: ItemBody::AssistantText { text, .. },
                     ..
                 },
             )) = row.map(|row| (row.rev, &row.item))
@@ -1219,7 +1226,10 @@ pub(crate) mod tests {
                 turn: None,
                 status,
                 at_ms: 0,
-                body: ItemBody::AssistantText { text: text.into() },
+                body: ItemBody::AssistantText {
+                    text: text.into(),
+                    resume_at: None,
+                },
             },
         }
     }

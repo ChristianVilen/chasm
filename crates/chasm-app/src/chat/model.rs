@@ -411,6 +411,7 @@ mod tests {
             pos,
             ItemBody::AssistantText {
                 text: format!("text {pos}"),
+                resume_at: None,
             },
         )
     }

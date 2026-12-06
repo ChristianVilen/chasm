@@ -64,6 +64,11 @@ pub enum ItemBody {
     },
     AssistantText {
         text: String,
+        /// Where in the provider's conversation this text ends, for a fork
+        /// to continue from: Claude's transcript entry uuid. `None` where
+        /// the harness can't fork at a reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_at: Option<String>,
     },
     Reasoning {
         text: String,
@@ -204,4 +209,11 @@ pub enum Notice {
     },
     /// The turn didn't run: the agent needs the user to sign in to it.
     SignedOut {},
+    /// The session was forked from session `from`, titled `title` then:
+    /// what is above it is that session's conversation, up to the fork.
+    Forked {
+        from: crate::SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
 }

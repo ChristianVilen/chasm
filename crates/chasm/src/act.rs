@@ -48,6 +48,9 @@ enum Command {
         #[arg(long)]
         ask_approvals: bool,
     },
+    /// Start a session in the same directory that continues SESSION's
+    /// conversation from its reply AT, an item ID
+    ForkSession { session: SessionId, at: String },
     /// Queue a prompt to run after the current turn, or steer the turn
     Send {
         session: SessionId,
@@ -330,6 +333,11 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             project: None,
             resume,
             ask_approvals,
+        },
+        Command::ForkSession { session, at } => Action::ForkSession {
+            session,
+            // Item IDs are opaque; this is the one form they take on the wire.
+            at: serde_json::from_value(serde_json::Value::String(at))?,
         },
         Command::Send {
             session,

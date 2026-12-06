@@ -566,6 +566,145 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     assert!(matches!(refused, ActResult::Rejected { .. }), "{refused:?}");
 }
 
+/// A session forked from a reply shows the conversation up to it, and its
+/// first run resumes the source's Claude session forked at that reply's
+/// transcript entry; the source keeps its own timeline and Claude session.
+#[test]
+fn a_fork_continues_from_a_reply_and_leaves_the_source() {
+    const FORKED: &str = "9b1e7c2d-0a4f-4c3e-8e21-5d7a3f6b0c18";
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let transcript = format!("$FAKE_CLAUDE_DIR/projects/-p/{SID}.jsonl");
+    let entry =
+        |uuid: &str| format!(r#"{{"type":"assistant","sessionId":"{SID}","uuid":"{uuid}"}}"#);
+    let mut source = String::new();
+    for (n, (prompt, reply)) in [("first", "one"), ("second", "two")].iter().enumerate() {
+        let n = n as u32 + 1;
+        source += &format!(">>> {}\n", user_line(&u(n), prompt));
+        if n == 1 {
+            source += &format!("{}\n", system_init());
+        }
+        source += &format!("{}\n", replay(&u(n), prompt));
+        source += &format!("### append {transcript} {}\n", entry(&format!("msg_{n}-u")));
+        source += &format!("{}\n{}\n", assistant(&format!("msg_{n}"), reply), result());
+    }
+    source += "### eof\n";
+    let forked = |line: String| line.replace(SID, FORKED);
+    let fork = format!(
+        "### args --resume {SID} --fork-session --resume-session-at msg_1-u\n>>> {}\n{}\n{}\n{}\n{}\n### eof\n",
+        user_line(&u(3), "and then"),
+        forked(system_init()),
+        forked(replay(&u(3), "and then")),
+        forked(assistant("msg_f", "forked")),
+        forked(result()),
+    );
+    let live = Live::new(&[&source, &fork]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let source_id = session.to_string();
+    for (n, text) in [(1, "first"), (2, "second")] {
+        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+        wait_until("the turn to end", || {
+            let state = live.live_state(&source_id);
+            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+        });
+    }
+    let before = live.timeline(&source_id);
+    let reply = |items: &[(u64, Item)], text: &str| {
+        items
+            .iter()
+            .find(|(_, i)| matches!(&i.body, ItemBody::AssistantText { text: t, .. } if t == text))
+            .map(|(_, i)| i.clone())
+            .unwrap()
+    };
+    let one = reply(&before, "one");
+    assert!(matches!(
+        &one.body,
+        ItemBody::AssistantText { resume_at: Some(at), .. } if at == "msg_1-u"
+    ));
+
+    let ActResult::Done {
+        created: Some(Created::Session { session: fork }),
+        ..
+    } = app.act(Action::ForkSession {
+        session,
+        at: one.id.clone(),
+    })
+    else {
+        panic!("no fork\n{}", live.log());
+    };
+    let fork_id = fork.to_string();
+    // It shows the conversation up to the reply, and nothing after it.
+    let shown = live.timeline(&fork_id);
+    assert_eq!(user_texts(&shown), ["first"]);
+    assert!(
+        shown
+            .iter()
+            .all(|(_, i)| i.id != one.id && i.turn.is_none())
+    );
+    assert!(matches!(
+        shown.last().map(|(_, i)| &i.body),
+        Some(ItemBody::Notice {
+            notice: chasm_model::Notice::Forked { from, .. }
+        }) if *from == session
+    ));
+    assert!(
+        !shown
+            .iter()
+            .any(|(_, i)| matches!(&i.body, ItemBody::AssistantText { text, .. } if text == "two"))
+    );
+    assert_eq!(
+        live.live_state(&fork_id).first_prompt.as_deref(),
+        Some("first (fork)")
+    );
+
+    // Its first run forks Claude's session at that reply; the script
+    // checks the arguments.
+    assert_eq!(app.act(send(fork, "and then", SendMode::Queue)), done(None));
+    wait_until("the fork's turn to end", || {
+        let state = live.live_state(&fork_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some()
+    });
+    assert_eq!(user_texts(&live.timeline(&fork_id)), ["first", "and then"]);
+    assert_eq!(
+        live.live_state(&fork_id).provider_session.as_deref(),
+        Some(FORKED)
+    );
+    // The source is as it was, and Claude's session stays its own.
+    assert_eq!(live.timeline(&source_id), before);
+    let owner = |sid: &str| -> String {
+        live.env
+            .db()
+            .query_row(
+                "SELECT session_id FROM provider_sessions WHERE provider_session_id = ?1",
+                [sid],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(owner(SID), source_id);
+    assert_eq!(owner(FORKED), fork_id);
+
+    // Only a reply is a place to fork from.
+    let prompt = before
+        .iter()
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { .. }))
+        .map(|(_, i)| i.id.clone())
+        .unwrap();
+    let refused = app.act(Action::ForkSession {
+        session,
+        at: prompt,
+    });
+    assert!(
+        matches!(
+            &refused,
+            ActResult::Rejected {
+                reason: Rejection::CannotFork { .. }
+            }
+        ),
+        "{refused:?}"
+    );
+}
+
 /// `NewSession` allocates a session with no run; its first `Send` starts
 /// run 1, and the prompt goes out once chasmd attaches to it.
 #[test]

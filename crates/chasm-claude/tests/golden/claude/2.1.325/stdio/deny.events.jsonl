@@ -25,7 +25,7 @@
 {"at":"out:18537","event":{"ItemDelta":{"delta":{"Text":{"text":" was declined, so I didn"}},"id":"msg:1:msg_011ChhNSsesJy6JR7RatMeya:0"}}}
 {"at":"out:18846","event":{"ItemDelta":{"delta":{"Text":{"text":"'t run"}},"id":"msg:1:msg_011ChhNSsesJy6JR7RatMeya:0"}}}
 {"at":"out:19137","event":{"ItemDelta":{"delta":{"Text":{"text":" it and no file was created."}},"id":"msg:1:msg_011ChhNSsesJy6JR7RatMeya:0"}}}
-{"at":"out:19450","event":{"ItemCompleted":{"item":{"at_ms":17365,"body":{"AssistantText":{"text":"The command `touch denied.txt` was declined, so I didn't run it and no file was created."}},"id":"msg:1:msg_011ChhNSsesJy6JR7RatMeya:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:19450","event":{"ItemCompleted":{"item":{"at_ms":17365,"body":{"AssistantText":{"resume_at":"10612368-ee4e-4a75-a21a-8f6cb6ac5ec8","text":"The command `touch denied.txt` was declined, so I didn't run it and no file was created."}},"id":"msg:1:msg_011ChhNSsesJy6JR7RatMeya:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:21537","event":{"Context":{"window":1000000}}}
 {"at":"out:21537","event":{"Usage":{"usage":{"cache_creation_tokens":7548,"cache_read_tokens":33263,"context_window":1000000,"cost_usd":0.0018991300000000002,"input_tokens":4,"output_tokens":113}}}}
 {"at":"out:21537","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

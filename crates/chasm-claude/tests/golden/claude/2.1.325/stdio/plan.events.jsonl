@@ -80,7 +80,7 @@
 {"at":"out:54199","event":{"ItemDelta":{"delta":{"Text":{"text":" The file contains `hi`"}},"id":"msg:1:msg_011ChhNLVYfut5tjKVpbHhQP:0"}}}
 {"at":"out:54507","event":{"ItemDelta":{"delta":{"Text":{"text":" followed by a tr"}},"id":"msg:1:msg_011ChhNLVYfut5tjKVpbHhQP:0"}}}
 {"at":"out:54809","event":{"ItemDelta":{"delta":{"Text":{"text":"ailing newline."}},"id":"msg:1:msg_011ChhNLVYfut5tjKVpbHhQP:0"}}}
-{"at":"out:55109","event":{"ItemCompleted":{"item":{"at_ms":52678,"body":{"AssistantText":{"text":"I created `hello.txt` in the working directory with the word `hi` and read it back to confirm. The file contains `hi` followed by a trailing newline."}},"id":"msg:1:msg_011ChhNLVYfut5tjKVpbHhQP:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:55109","event":{"ItemCompleted":{"item":{"at_ms":52678,"body":{"AssistantText":{"resume_at":"9399ef5b-9cdc-4d30-a6dc-2ae06274f7f8","text":"I created `hello.txt` in the working directory with the word `hi` and read it back to confirm. The file contains `hi` followed by a trailing newline."}},"id":"msg:1:msg_011ChhNLVYfut5tjKVpbHhQP:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:57280","event":{"Context":{"window":1000000}}}
 {"at":"out:57280","event":{"Usage":{"usage":{"cache_creation_tokens":32922,"cache_read_tokens":80307,"context_window":1000000,"cost_usd":0.09707481,"input_tokens":10,"output_tokens":677}}}}
 {"at":"out:57280","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

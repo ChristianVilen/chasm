@@ -66,7 +66,10 @@ fn row(epoch: u64, pos: u64, text: &str) -> TimelineRow {
             turn: None,
             status: ItemStatus::Streaming,
             at_ms: 0,
-            body: ItemBody::AssistantText { text: text.into() },
+            body: ItemBody::AssistantText {
+                text: text.into(),
+                resume_at: None,
+            },
         },
     }
 }
@@ -553,7 +556,7 @@ pub fn run(verbose: bool) -> Result<()> {
         return Err("no timeline".into());
     };
     let text = |pos| match &view.rows[&TimelinePos(pos)].item.body {
-        ItemBody::AssistantText { text } => text.clone(),
+        ItemBody::AssistantText { text, .. } => text.clone(),
         _ => String::new(),
     };
     if text(10) != "Hello" || text(11) != "world" {

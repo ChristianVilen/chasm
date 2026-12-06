@@ -55,6 +55,7 @@ icons! {
     Claude => "claude.svg",
     Compact => "compact.svg",
     Dot => "dot.svg",
+    Fork => "fork.svg",
     Info => "info.svg",
     More => "more.svg",
     Image => "image.svg",
