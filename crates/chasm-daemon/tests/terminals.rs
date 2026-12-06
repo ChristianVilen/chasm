@@ -1810,6 +1810,8 @@ fn an_earlier_channels_resources_are_adopted_once() {
             worktree: owner.clone(),
         })),
     };
+    // Its run lives on across chasmd's restarts, so it is adopted.
+    fs::write(fx.live.fake.path().join("script-default"), "### hang\n").unwrap();
     let Response::SessionStarted { session_id, .. } = fx.live.ctl(Ctl::SessionNew {
         cwd: fx.worktree.clone(),
         harness: chasm_model::Harness::Claude,
