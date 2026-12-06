@@ -64,7 +64,7 @@
 //! one thread, so two looks at a session never race.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -1097,6 +1097,22 @@ fn prepare(
         };
         (prompt, crate::harness::session_driver(&db, session)?)
     };
+    // The files as the turn finds them, for a rewind to before it.
+    if !turn.steer_only {
+        let cwd: Option<String> = shared
+            .db()
+            .query_row(
+                "SELECT cwd FROM sessions WHERE session_id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(cwd) = cwd {
+            let action = prompt.action.to_string();
+            crate::checkpoints::before_turn(shared, session, &action, Path::new(&cwd));
+        }
+    }
     let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
     let attachments = crate::attach::from_json(&prompt.attachments);
     let content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
