@@ -23,8 +23,9 @@
 //!   the latest prompt that waited for a turn (the scheduler's
 //!   [`in_flight`](crate::scheduler::in_flight) reads it) and the latest
 //!   context probe (it stops the scheduler probing that turn again).
-//!   A prompt with attachments is kept with its row: a transcript rebuilt
-//!   from the runs' files finds its attachments through them. Rows still
+//!   A prompt with attachments or sent by another agent is kept with its
+//!   row: a transcript rebuilt from the runs' files finds its attachments
+//!   and its sender through them. Rows still
 //!   offering Resend or Discard (uncertain, failed or unsent, not retired)
 //!   are kept, as are a current run's answers: one to a request the agent
 //!   hasn't closed tells a second answer it was answered. A written row's
@@ -242,7 +243,7 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
          WHERE o.created_at < ?1 AND o.status <> 'pending' \
          AND (o.status = 'written' OR o.retired_by IS NOT NULL) \
          AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id \
-           AND p.attachments <> '[]') \
+           AND (p.attachments <> '[]' OR p.from_session IS NOT NULL)) \
          AND ( \
            (EXISTS (SELECT 1 FROM runs r WHERE r.session_id = o.session_id \
               AND r.run_id = o.run_id) \
@@ -266,7 +267,7 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
     for intent in &intents {
         prompts += tx.execute(
             "DELETE FROM prompts WHERE intent_id = ?1 AND status = 'dispatched' \
-             AND attachments = '[]'",
+             AND attachments = '[]' AND from_session IS NULL",
             [intent],
         )? as u64;
         tx.execute("DELETE FROM outbox WHERE intent_id = ?1", [intent])?;
@@ -579,6 +580,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outbox(&db, 500).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn a_prompt_from_another_agent_keeps_its_row() {
+        let (_dir, db) = db();
+        db.execute_batch(
+            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES ('s', '1', 'exited', 0);",
+        )
+        .unwrap();
+        prompt(&db, "1", "a", "written", true, 10);
+        prompt(&db, "1", "b", "written", true, 10);
+        db.execute(
+            "UPDATE prompts SET from_session = 'other' WHERE action_id = 'a'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(outbox(&db, 500).unwrap(), (1, 1));
+        assert_eq!(ids(&db, "SELECT action_id FROM prompts"), ["a"]);
     }
 
     #[test]
