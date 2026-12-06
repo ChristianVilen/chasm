@@ -65,7 +65,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
     ActionId, CanonicalEvent, InterruptReason, Item, ItemBody, ItemStatus, LiveState, Resolution,
-    RunOutcome, RunSeq, RunState, SessionId, TurnId, TurnState,
+    RunEvidence, RunOutcome, RunSeq, RunState, SessionId, TurnId, TurnState,
 };
 use chasm_protocol::{FetchId, FetchReq, LiveSnapshot, PageCursor, SubId, Topic, TopicSnapshot};
 use chasm_run::session_dir::InRecord;
@@ -73,6 +73,7 @@ use chasm_shim_protocol::ShimKind;
 use rusqlite::Connection;
 
 use crate::cache::{self, Checkpoint};
+use crate::merge::{Merge, Mode, Write};
 use crate::projector::Projector;
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::{Conn, ConnId};
@@ -91,6 +92,9 @@ const CATCH_UP_LINES: usize = 1000;
 /// How long a line's `out.idx` record may lag the line in `out.bin`: the
 /// shim writes the record just after the bytes.
 const IDX_LAG: Duration = Duration::from_millis(500);
+/// How often an actor whose line waits (see [`crate::merge`]) looks again,
+/// besides when a line or a write's outcome arrives.
+const WAIT_RETRY: Duration = Duration::from_millis(100);
 /// Bytes of items one timeline page carries, well under a ctl frame.
 const PAGE_BYTES: usize = 8 << 20;
 /// Bytes of lines queued for one actor.
@@ -103,6 +107,10 @@ enum Msg {
         bytes: Vec<u8>,
     },
     Ended {
+        run: RunSeq,
+    },
+    /// A write to the run's agent has its outcome in `in.log`.
+    Written {
         run: RunSeq,
     },
     Timeline {
@@ -485,6 +493,12 @@ impl RunSink for Engine {
         }
     }
 
+    fn written(&self, run: &RunKey) {
+        if let Some((_, seq)) = projected(run) {
+            self.send(&run.0, Msg::Written { run: seq });
+        }
+    }
+
     /// Tells a running actor the run ended. With none running, a run whose
     /// transcript isn't recorded yet is projected now, so it is copied as
     /// the run left it; any other is left for when it is asked for.
@@ -514,10 +528,10 @@ impl RunSink for Engine {
 struct RunIo {
     run: RunSeq,
     /// `out.idx` read so far, and its records not yet matched to a line:
-    /// (offset just past the line, wall time).
+    /// (offset just past the line, wall time, `obs_seq`).
     idx_pos: u64,
     idx_log: Follower,
-    idx: VecDeque<(u64, i64)>,
+    idx: VecDeque<(u64, i64, u64)>,
     /// Time of the latest `out.idx` record matched to a line or passed.
     last_ms: i64,
     in_pos: u64,
@@ -527,6 +541,8 @@ struct RunIo {
     users: HashMap<String, u128>,
     answers: HashMap<String, u128>,
     actions: HashMap<u128, Option<ActionId>>,
+    /// Orders the run's writes among its lines.
+    merge: Merge,
 }
 
 impl RunIo {
@@ -542,8 +558,32 @@ impl RunIo {
             users: HashMap::new(),
             answers: HashMap::new(),
             actions: HashMap::new(),
+            merge: Merge::default(),
         }
     }
+
+    /// Drops the `out.idx` record of the line ending at `end`, decoded.
+    fn passed(&mut self, end: u64) {
+        if let Some(&(at, ms, _)) = self.idx.front()
+            && at == end
+        {
+            self.last_ms = ms;
+            self.idx.pop_front();
+        }
+    }
+}
+
+/// Decodes the writes `writes` to the current run's agent.
+fn inputs(
+    projector: &mut Projector,
+    writes: &[Write],
+    attribute: &mut dyn FnMut(&mut CanonicalEvent),
+) -> Vec<ItemChange> {
+    let mut changes = Vec::new();
+    for w in writes {
+        changes.extend(projector.input(w.req_id, &w.payload, w.wall_ms, w.obs_seq, attribute));
+    }
+    changes
 }
 
 /// A commit sent to the cache writer.
@@ -577,6 +617,8 @@ struct Actor {
     caught_up: Option<Sender<()>>,
     /// The provider session last recorded as this session's.
     provider: Option<String>,
+    /// A line of the current run waits (see [`crate::merge`]).
+    waiting: bool,
 }
 
 impl Actor {
@@ -598,6 +640,7 @@ impl Actor {
             sched: None,
             caught_up: None,
             provider: None,
+            waiting: false,
         }
     }
 
@@ -606,11 +649,15 @@ impl Actor {
         loop {
             let received = match next.take() {
                 Some(msg) => Ok(msg),
-                None => rx.recv_timeout(IDLE),
+                None => rx.recv_timeout(if self.waiting { WAIT_RETRY } else { IDLE }),
             };
             let msg = match received {
                 Ok(msg) => msg,
                 Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) if self.waiting => {
+                    let run = self.projector().cursor().run.expect("a waiting run");
+                    Msg::Written { run }
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     if !self.idle() {
                         continue;
@@ -724,6 +771,11 @@ impl Actor {
             }
             Msg::Ended { run } => {
                 if let Err(e) = self.reach(run, true) {
+                    eprintln!("chasmd: session {}: {e}", self.session);
+                }
+            }
+            Msg::Written { run } => {
+                if let Err(e) = self.written(run) {
                     eprintln!("chasmd: session {}: {e}", self.session);
                 }
             }
@@ -879,19 +931,32 @@ impl Actor {
             let mut splitter = LineSplitter::at(0);
             let mut lines = Vec::new();
             let (source, session) = (self.engine.source.clone(), self.session.clone());
+            read_in_log(&mut io, &*source, &session)?;
+            // The evidence before the checkpoint is all on disk, so it
+            // merges as a final run's does.
             source
                 .read_out(&session, run, 0, Some(cursor.offset), &mut |_, chunk| {
                     splitter.push(chunk, |offset, line| lines.push((offset, line.to_vec())));
                     for (offset, line) in lines.drain(..) {
-                        // Every line before the checkpoint had its record.
-                        let at_ms = self
-                            .time(&mut io, offset + line.len() as u64, true)
-                            .map_err(io::Error::other)?;
-                        projector.warm(offset, &line, at_ms);
+                        let end = offset + line.len() as u64;
+                        let (at_ms, obs_seq) =
+                            self.time(&mut io, end, true).map_err(io::Error::other)?;
+                        io.passed(end);
+                        for write in io.merge.before(obs_seq, Mode::Final).unwrap_or_default() {
+                            projector.warm(write.evidence());
+                        }
+                        projector.warm(RunEvidence::Out {
+                            offset,
+                            line: &line,
+                            at_ms,
+                        });
                     }
                     Ok(())
                 })
                 .map_err(|e| format!("cannot read run {run}: {e}"))?;
+            for write in io.merge.after(cursor.obs_seq, Mode::Final) {
+                projector.warm(write.evidence());
+            }
             projector.warmed();
             self.io = Some(io);
         }
@@ -906,15 +971,30 @@ impl Actor {
             return Ok(());
         }
         if offset > cursor.offset {
-            self.read(run, Some(offset), false)?;
+            let (.., waiting) = self.read(run, Some(offset), false)?;
             let reached = self.projector().cursor().offset;
+            if waiting {
+                return Ok(());
+            }
             if reached != offset {
                 return Err(format!(
                     "run {run}: a line at {offset}, but out.bin has one at {reached}"
                 ));
             }
         }
-        self.apply(offset, bytes, false)
+        self.apply(offset, bytes, false).map(drop)
+    }
+
+    /// Decodes what a write to the live `run`'s agent let through: the
+    /// lines waiting for it, and the writes after them.
+    fn written(&mut self, run: RunSeq) -> Result<(), String> {
+        self.reach(run, false)?;
+        let cursor = self.projector().cursor();
+        if cursor.run != Some(run) || cursor.ended {
+            return Ok(());
+        }
+        self.read(run, None, false)?;
+        self.writes(Mode::Live)
     }
 
     /// Decodes every run before `run`, finishing each with its recorded
@@ -953,7 +1033,10 @@ impl Actor {
     fn catch_up_live(&mut self) -> Result<(), String> {
         let cursor = self.projector().cursor();
         match cursor.run {
-            Some(run) if !cursor.ended => self.read(run, None, false).map(drop),
+            Some(run) if !cursor.ended => {
+                self.read(run, None, false)?;
+                self.writes(Mode::Live)
+            }
             _ => Ok(()),
         }
     }
@@ -986,6 +1069,7 @@ impl Actor {
 
     fn begin(&mut self, run: RunSeq) {
         self.dirty = true;
+        self.waiting = false;
         self.projector.as_mut().expect("loaded").begin_run(run);
         self.io = Some(RunIo::new(run));
     }
@@ -996,9 +1080,12 @@ impl Actor {
         let end = self
             .recorded_end(run)?
             .ok_or_else(|| format!("run {run} has no recorded end"))?;
-        let tail = self.read(run, None, true)?;
-        if !tail.1.is_empty() {
-            self.apply(tail.0, &tail.1, true)?;
+        let (offset, tail, _) = self.read(run, None, true)?;
+        // A line without its `\n` has no number: it comes after every
+        // write.
+        self.writes(Mode::Final)?;
+        if !tail.is_empty() {
+            self.apply(offset, &tail, true)?;
         }
         // Recorded before the end is committed, so a run the cache has
         // ended always has its transcript recorded. A run that never
@@ -1018,7 +1105,7 @@ impl Actor {
         )?;
         let last_ms = {
             let io = self.io_mut(run);
-            while let Some((_, ms)) = io.idx.pop_front() {
+            while let Some((_, ms, _)) = io.idx.pop_front() {
                 io.last_ms = ms;
             }
             // The ended run's logs aren't followed; a later attribution
@@ -1033,6 +1120,7 @@ impl Actor {
             .map_err(|e| e.to_string())?
             .unwrap_or(0);
         let at_ms = last_ms.max(ended_ms);
+        self.waiting = false;
         let changes = self
             .projector
             .as_mut()
@@ -1045,28 +1133,35 @@ impl Actor {
     }
 
     /// Decodes the current run's complete lines from the cursor to `to`, or
-    /// the end of its stdout. Returns the unterminated rest and its offset.
+    /// the end of its stdout, up to one that has to wait (see
+    /// [`crate::merge`]). Returns the unterminated rest and its offset, and
+    /// whether a line waits.
     fn read(
         &mut self,
         run: RunSeq,
         to: Option<u64>,
         ended: bool,
-    ) -> Result<(u64, Vec<u8>), String> {
+    ) -> Result<(u64, Vec<u8>, bool), String> {
         let from = self.projector().cursor().offset;
         let mut splitter = LineSplitter::at(from);
         let mut lines = Vec::new();
         let (source, session) = (self.engine.source.clone(), self.session.clone());
-        source
-            .read_out(&session, run, from, to, &mut |_, chunk| {
-                splitter.push(chunk, |offset, line| lines.push((offset, line.to_vec())));
-                for (offset, line) in lines.drain(..) {
-                    self.apply(offset, &line, ended).map_err(io::Error::other)?;
+        let read = source.read_out(&session, run, from, to, &mut |_, chunk| {
+            splitter.push(chunk, |offset, line| lines.push((offset, line.to_vec())));
+            for (offset, line) in lines.drain(..) {
+                if !self.apply(offset, &line, ended).map_err(io::Error::other)? {
+                    return Err(io::Error::other(Waits));
                 }
-                Ok(())
-            })
-            .map_err(|e| format!("cannot read run {run} from {from}: {e}"))?;
+            }
+            Ok(())
+        });
+        let waiting = match read {
+            Ok(_) => false,
+            Err(e) if e.get_ref().is_some_and(|e| e.is::<Waits>()) => true,
+            Err(e) => return Err(format!("cannot read run {run} from {from}: {e}")),
+        };
         let (offset, tail) = splitter.tail();
-        Ok((offset, tail.to_vec()))
+        Ok((offset, tail.to_vec(), waiting))
     }
 
     fn io_mut(&mut self, run: RunSeq) -> &mut RunIo {
@@ -1076,28 +1171,32 @@ impl Actor {
         self.io.as_mut().unwrap()
     }
 
-    /// Decodes the line at `offset` of the current run. A line without its
-    /// `\n`, which only an ended run has, takes the time of the run's last
-    /// `out.idx` record.
-    fn apply(&mut self, offset: u64, line: &[u8], ended: bool) -> Result<(), String> {
+    /// Decodes the line at `offset` of the current run, after the writes
+    /// before it, and the writes after it that a live run can pass. A line
+    /// without its `\n`, which only an ended run has, takes the time of the
+    /// run's last `out.idx` record. Returns `false` if a line of a live run
+    /// has to wait (see [`crate::merge`]); a later line, the write's outcome
+    /// or the run's end decodes it.
+    fn apply(&mut self, offset: u64, line: &[u8], ended: bool) -> Result<bool, String> {
         let run = self.projector().cursor().run.expect("a run");
         let mut io = self
             .io
             .take()
             .filter(|io| io.run == run)
             .unwrap_or_else(|| RunIo::new(run));
-        let at_ms = if line.ends_with(b"\n") {
-            self.time(&mut io, offset + line.len() as u64, ended)
+        let end = offset + line.len() as u64;
+        let time = if line.ends_with(b"\n") {
+            self.time(&mut io, end, ended)
         } else {
             self.read_idx(&mut io).map(|()| {
-                while let Some((_, ms)) = io.idx.pop_front() {
+                while let Some((_, ms, _)) = io.idx.pop_front() {
                     io.last_ms = ms;
                 }
-                io.last_ms
+                (io.last_ms, None)
             })
         };
-        let at_ms = match at_ms {
-            Ok(at_ms) => at_ms,
+        let (at_ms, obs_seq) = match time {
+            Ok(time) => time,
             Err(e) => {
                 self.io = Some(io);
                 return Err(e);
@@ -1105,16 +1204,32 @@ impl Actor {
         };
         let source = self.engine.source.clone();
         let session = self.session.clone();
-        // Opened before the projector is borrowed.
-        self.db()?;
+        // Read after `out.idx`: a write numbered before a line seen there
+        // is in `in.log` by then. Opened before the projector is borrowed.
+        let read = read_in_log(&mut io, &*source, &session).and_then(|()| self.db().map(drop));
+        if let Err(e) = read {
+            self.io = Some(io);
+            return Err(e);
+        }
+        let mode = if ended { Mode::Final } else { Mode::Live };
+        let Some(writes) = io.merge.before(obs_seq, mode) else {
+            self.io = Some(io);
+            self.waiting = true;
+            return Ok(false);
+        };
+        self.waiting = false;
+        io.passed(end);
+        let after = match mode {
+            Mode::Live => io.merge.after(u64::MAX, mode),
+            Mode::Final => Vec::new(),
+        };
         let db = self.db.as_ref().unwrap();
-        let changes =
-            self.projector
-                .as_mut()
-                .expect("loaded")
-                .line(offset, line, at_ms, &mut |event| {
-                    attribute(event, &mut io, &*source, &session, db)
-                });
+        let projector = self.projector.as_mut().expect("loaded");
+        let mut attribute =
+            |event: &mut CanonicalEvent| attribute(event, &mut io, &*source, &session, db);
+        let mut changes = inputs(projector, &writes, &mut attribute);
+        changes.extend(projector.line(offset, line, at_ms, obs_seq, &mut attribute));
+        changes.extend(inputs(projector, &after, &mut attribute));
         self.io = Some(io);
         self.collect(changes);
         self.record_provider();
@@ -1122,35 +1237,70 @@ impl Actor {
         if self.uncommitted >= CATCH_UP_LINES {
             self.commit();
         }
+        Ok(true)
+    }
+
+    /// Decodes the writes to the current run's agent after its last line
+    /// that `mode` lets through (see [`Merge::after`]).
+    fn writes(&mut self, mode: Mode) -> Result<(), String> {
+        let Some(run) = self.projector().cursor().run else {
+            return Ok(());
+        };
+        let source = self.engine.source.clone();
+        let session = self.session.clone();
+        self.db()?;
+        let mut io = self
+            .io
+            .take()
+            .filter(|io| io.run == run)
+            .unwrap_or_else(|| RunIo::new(run));
+        if let Err(e) = read_in_log(&mut io, &*source, &session) {
+            self.io = Some(io);
+            return Err(e);
+        }
+        let writes = io.merge.after(u64::MAX, mode);
+        let db = self.db.as_ref().unwrap();
+        let projector = self.projector.as_mut().expect("loaded");
+        let changes = inputs(projector, &writes, &mut |event| {
+            attribute(event, &mut io, &*source, &session, db)
+        });
+        self.io = Some(io);
+        if !writes.is_empty() {
+            self.collect(changes);
+            self.uncommitted += 1;
+        }
         Ok(())
     }
 
-    /// The time of the line ending at `end`: its `out.idx` record's. A live
-    /// run's record may lag its line briefly; an ended run's never comes if
-    /// it isn't there, and the time of the record before stands in.
-    fn time(&mut self, io: &mut RunIo, end: u64, ended: bool) -> Result<i64, String> {
+    /// The time of the line ending at `end` and its number: its `out.idx`
+    /// record's. A live run's record may lag its line briefly; an ended
+    /// run's never comes if it isn't there, and the time of the record
+    /// before stands in. The record stays queued until
+    /// [`RunIo::passed`].
+    fn time(
+        &mut self,
+        io: &mut RunIo,
+        end: u64,
+        ended: bool,
+    ) -> Result<(i64, Option<u64>), String> {
         let deadline = Instant::now() + IDX_LAG;
         loop {
-            while let Some(&(at, ms)) = io.idx.front()
+            while let Some(&(at, ms, _)) = io.idx.front()
                 && at < end
             {
                 io.last_ms = ms;
                 io.idx.pop_front();
             }
             match io.idx.front() {
-                Some(&(at, ms)) if at == end => {
-                    io.last_ms = ms;
-                    io.idx.pop_front();
-                    return Ok(ms);
-                }
-                Some(_) => return Ok(io.last_ms),
+                Some(&(at, ms, obs_seq)) if at == end => return Ok((ms, Some(obs_seq))),
+                Some(_) => return Ok((io.last_ms, None)),
                 None => {}
             }
             let before = io.idx_pos;
             self.read_idx(io)?;
             if io.idx_pos == before {
                 if ended || Instant::now() >= deadline {
-                    return Ok(io.last_ms);
+                    return Ok((io.last_ms, None));
                 }
                 thread::sleep(Duration::from_millis(5));
             }
@@ -1158,7 +1308,7 @@ impl Actor {
     }
 
     fn read_idx(&self, io: &mut RunIo) -> Result<(), String> {
-        let records = &mut io.idx;
+        let (records, merge) = (&mut io.idx, &mut io.merge);
         let end = self
             .engine
             .source
@@ -1168,7 +1318,8 @@ impl Actor {
                 &mut io.idx_log,
                 io.idx_pos,
                 &mut |r| {
-                    records.push_back((r.out_offset, r.wall_ms as i64));
+                    merge.line(r.obs_seq);
+                    records.push_back((r.out_offset, r.wall_ms as i64, r.obs_seq));
                 },
             )
             .map_err(|e| format!("cannot read out.idx of run {}: {e}", io.run))?;
@@ -1348,7 +1499,9 @@ fn attribute(
     let req_id = match lookup(io) {
         Some(req_id) => Some(req_id),
         None => {
-            read_in_log(io, source, session);
+            if let Err(e) = read_in_log(io, source, session) {
+                eprintln!("chasmd: {e}");
+            }
             lookup(io)
         }
     };
@@ -1366,17 +1519,20 @@ fn attribute(
     *slot = action;
 }
 
-/// Reads the run's new `in.log` records into the attribution maps.
-fn read_in_log(io: &mut RunIo, source: &dyn RunSource, session: &str) {
-    let (users, answers) = (&mut io.users, &mut io.answers);
+/// Reads the run's new `in.log` records into the attribution maps and the
+/// merge.
+fn read_in_log(io: &mut RunIo, source: &dyn RunSource, session: &str) -> Result<(), String> {
+    let (users, answers, merge) = (&mut io.users, &mut io.answers, &mut io.merge);
     let read = source.visit_in(session, io.run, &mut io.in_log, io.in_pos, &mut |record| {
-        let InRecord::Accepted {
-            req_id, payload, ..
-        } = record
-        else {
-            return;
+        let json = match &record {
+            InRecord::Accepted { payload, .. } => {
+                serde_json::from_slice::<serde_json::Value>(payload.trim_ascii_end()).ok()
+            }
+            _ => None,
         };
-        let Ok(json) = serde_json::from_slice::<serde_json::Value>(payload.trim_ascii_end()) else {
+        let req_id = record.req_id();
+        merge.record(record);
+        let Some(json) = json else {
             return;
         };
         match json["type"].as_str() {
@@ -1393,8 +1549,19 @@ fn read_in_log(io: &mut RunIo, source: &dyn RunSource, session: &str) {
             _ => {}
         }
     });
-    match read {
-        Ok(end) => io.in_pos = end.valid_len,
-        Err(e) => eprintln!("chasmd: cannot read in.log of run {}: {e}", io.run),
+    let end = read.map_err(|e| format!("cannot read in.log of run {}: {e}", io.run))?;
+    io.in_pos = end.valid_len;
+    Ok(())
+}
+
+/// Stops reading a run's stdout at a line that waits.
+#[derive(Debug)]
+struct Waits;
+
+impl std::fmt::Display for Waits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a line waits for earlier evidence")
     }
 }
+
+impl std::error::Error for Waits {}

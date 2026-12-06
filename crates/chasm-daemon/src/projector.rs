@@ -1,20 +1,23 @@
-//! The pure core of a session's projection: the agent's stdout lines
-//! through its harness's [`RunMapper`], chasm's own additions, and the
-//! reducer.
+//! The pure core of a session's projection: a run's evidence, the agent's
+//! stdout lines and chasmd's writes to it, through its harness's
+//! [`RunMapper`], chasm's own additions, and the reducer.
 //!
 //! A [`Projector`] holds one session's reducer state and the position it
 //! has decoded to, run by run. It reads no files and no clock; the session
 //! actor ([`crate::session`]) feeds it lines with their times from
-//! `out.idx`, so feeding the same evidence gives the same items whether it
-//! arrives live, in a replay or in a rebuild.
+//! `out.idx` and writes from `in.log`, in the order [`crate::merge`] gives,
+//! so feeding the same evidence gives the same items whether it arrives
+//! live, in a replay or in a rebuild.
 //!
 //! # Checkpoints
 //!
 //! [`Projector::checkpoint`] serializes the reducer state, the position and
-//! the echo index below, never the mapper. A projector restored from one
-//! gets its mapper back by decoding the current run's lines before the
-//! position again with [`Projector::warm`], discarding the events: the
-//! mapper is a function of the run's lines, so it ends in the state it had.
+//! the echo index below, never the mapper. The position is a run's stdout
+//! offset and the `obs_seq` of the last evidence fed, which places the
+//! writes too. A projector restored from one gets its mapper back by
+//! decoding the current run's evidence before the position again with
+//! [`Projector::warm`], discarding the events: the mapper is a function of
+//! the run's evidence, so it ends in the state it had.
 //!
 //! # Echoes across runs
 //!
@@ -48,6 +51,8 @@ struct Saved {
     run: Option<RunSeq>,
     /// The next line of `run`'s stdout.
     offset: u64,
+    /// The `obs_seq` of the last evidence of `run` fed, 0 before any.
+    obs_seq: u64,
     /// `run` has ended.
     ended: bool,
     /// Every `user:` item, by the run that first showed it.
@@ -69,6 +74,7 @@ pub struct Projector {
 pub struct Cursor {
     pub run: Option<RunSeq>,
     pub offset: u64,
+    pub obs_seq: u64,
     pub ended: bool,
 }
 
@@ -105,6 +111,7 @@ impl Projector {
         Cursor {
             run: self.saved.run,
             offset: self.saved.offset,
+            obs_seq: self.saved.obs_seq,
             ended: self.saved.ended,
         }
     }
@@ -132,21 +139,19 @@ impl Projector {
         assert!(self.saved.run < Some(run), "run {run} doesn't come next");
         self.saved.run = Some(run);
         self.saved.offset = 0;
+        self.saved.obs_seq = 0;
         self.saved.ended = false;
         self.mapper = Some(self.driver.mapper(run));
     }
 
-    /// Rebuilds the mapper of a restored, unended run from the run's line
-    /// at `offset`, one of those before the cursor, in order from the first.
-    pub fn warm(&mut self, offset: u64, line: &[u8], at_ms: i64) {
+    /// Rebuilds the mapper of a restored, unended run from the run's
+    /// evidence `ev`, one piece of that before the cursor, in order from
+    /// the first.
+    pub fn warm(&mut self, ev: RunEvidence<'_>) {
         let run = self.saved.run.expect("a run to warm");
         let driver = self.driver;
         let mapper = self.mapper.get_or_insert_with(|| driver.mapper(run));
-        mapper.evidence(RunEvidence::Out {
-            offset,
-            line,
-            at_ms,
-        });
+        mapper.evidence(ev);
     }
 
     /// Marks the mapper rebuilt, also when the run had no lines before the
@@ -159,16 +164,20 @@ impl Projector {
     }
 
     /// Decodes the current run's line at `offset`, which must be the cursor,
-    /// read at `at_ms`. `attribute` fills in the chasm actions events leave
-    /// out.
+    /// read at `at_ms` and numbered `obs_seq`, if its `out.idx` record
+    /// says. `attribute` fills in the chasm actions events leave out.
     pub fn line(
         &mut self,
         offset: u64,
         line: &[u8],
         at_ms: i64,
+        obs_seq: Option<u64>,
         attribute: &mut dyn FnMut(&mut CanonicalEvent),
     ) -> Vec<ItemChange> {
         assert_eq!(offset, self.saved.offset, "lines are decoded in order");
+        if let Some(obs_seq) = obs_seq {
+            self.saved.obs_seq = self.saved.obs_seq.max(obs_seq);
+        }
         let run = self.saved.run.expect("a run");
         let events =
             self.mapper
@@ -186,6 +195,41 @@ impl Projector {
                 file: SpoolFile::Out,
                 offset,
                 len: line.len() as u64,
+            },
+            at_ms,
+        };
+        self.apply(run, &ev, events, attribute)
+    }
+
+    /// Decodes chasmd's write `req_id` of `bytes` to the current run's agent,
+    /// accepted at `at_ms` and numbered `obs_seq`, which must come after
+    /// the cursor. Its position is `in.log`, at that number.
+    pub fn input(
+        &mut self,
+        req_id: u128,
+        bytes: &[u8],
+        at_ms: i64,
+        obs_seq: u64,
+        attribute: &mut dyn FnMut(&mut CanonicalEvent),
+    ) -> Vec<ItemChange> {
+        assert!(obs_seq > self.saved.obs_seq, "writes are decoded in order");
+        let run = self.saved.run.expect("a run");
+        let events = self
+            .mapper
+            .as_mut()
+            .expect("a run being decoded")
+            .evidence(RunEvidence::In {
+                req_id,
+                bytes,
+                at_ms,
+            });
+        self.saved.obs_seq = obs_seq;
+        let ev = Evidence {
+            pos: SpoolPos {
+                run,
+                file: SpoolFile::In,
+                offset: obs_seq,
+                len: bytes.len() as u64,
             },
             at_ms,
         };
@@ -305,7 +349,7 @@ mod tests {
             .take_while(|start| *start < offset)
             .count();
         for (n, line) in lines.iter().enumerate().skip(skip) {
-            collect(items, p.line(offset, line, n as i64, &mut |_| {}));
+            collect(items, p.line(offset, line, n as i64, None, &mut |_| {}));
             offset += line.len() as u64;
         }
         if end {
@@ -342,7 +386,11 @@ mod tests {
             assert!(restored.needs_warm());
             let mut offset = 0;
             for (n, line) in lines[..cut].iter().enumerate() {
-                restored.warm(offset, line, n as i64);
+                restored.warm(RunEvidence::Out {
+                    offset,
+                    line,
+                    at_ms: n as i64,
+                });
                 offset += line.len() as u64;
             }
             restored.warmed();
@@ -405,7 +453,11 @@ mod tests {
                 let mut restored = Projector::restore(&Claude, &first.checkpoint()).unwrap();
                 let mut offset = 0;
                 for (i, line) in lines[..cut].iter().enumerate() {
-                    restored.warm(offset, line, i as i64);
+                    restored.warm(RunEvidence::Out {
+                        offset,
+                        line,
+                        at_ms: i as i64,
+                    });
                     offset += line.len() as u64;
                 }
                 restored.warmed();
@@ -448,6 +500,342 @@ mod tests {
         );
     }
 
+    /// A harness whose mapper reads chasmd's writes and the agent's lines as
+    /// one stream, and whose every event depends on all evidence before
+    /// it, so evidence fed out of order, twice or not at all shows.
+    mod order {
+        use std::collections::BTreeMap;
+        use std::path::Path;
+
+        use chasm_model::{ActionId, Delta, ItemBody, ItemKind, ScopeId, TaskId, TurnCause};
+        use proptest::prelude::*;
+        use rusqlite::Connection;
+
+        use super::super::*;
+        use crate::Shared;
+        use crate::harness::{HarnessDriver, Reply};
+        use crate::resume::Check;
+        use crate::source::RunSource;
+
+        struct Ordered;
+
+        #[derive(Default)]
+        struct OrderMapper {
+            run: u32,
+            seen: Vec<String>,
+            open: Option<ItemId>,
+        }
+
+        impl OrderMapper {
+            fn text(&self) -> String {
+                self.seen.join(",")
+            }
+
+            fn done(&self, id: ItemId, at_ms: i64) -> CanonicalEvent {
+                CanonicalEvent::ItemCompleted {
+                    item: Item {
+                        id,
+                        scope: ScopeId::Main {},
+                        parent: None,
+                        turn: None,
+                        status: chasm_model::ItemStatus::Complete,
+                        at_ms,
+                        body: ItemBody::AssistantText { text: self.text() },
+                    },
+                }
+            }
+        }
+
+        impl RunMapper for OrderMapper {
+            fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
+                let mut out = Vec::new();
+                if self.seen.is_empty() {
+                    out.push(CanonicalEvent::RunStarted {
+                        run: RunSeq(self.run),
+                        provider_session: None,
+                        resumed_from: None,
+                    });
+                }
+                match ev {
+                    RunEvidence::In { req_id, at_ms, .. } => {
+                        self.seen.push(format!("in{req_id}"));
+                        let id = ItemId::message_block(&format!("in{}-{req_id}", self.run), 0);
+                        out.push(self.done(id, at_ms));
+                    }
+                    RunEvidence::Out {
+                        offset,
+                        line,
+                        at_ms,
+                    } => {
+                        self.seen.push(format!("out{offset}"));
+                        match (line.first(), self.open.clone()) {
+                            (Some(b'('), None) => {
+                                let id =
+                                    ItemId::message_block(&format!("o{}-{offset}", self.run), 0);
+                                self.open = Some(id.clone());
+                                out.push(CanonicalEvent::ItemStarted {
+                                    id,
+                                    kind: ItemKind::AssistantText {},
+                                    scope: ScopeId::Main {},
+                                    parent: None,
+                                });
+                            }
+                            (Some(b')'), Some(id)) => {
+                                self.open = None;
+                                out.push(self.done(id, at_ms));
+                            }
+                            (_, Some(id)) => out.push(CanonicalEvent::ItemDelta {
+                                id,
+                                delta: Delta::Text { text: self.text() },
+                            }),
+                            (_, None) => {
+                                let id =
+                                    ItemId::message_block(&format!("l{}-{offset}", self.run), 0);
+                                out.push(self.done(id, at_ms));
+                            }
+                        }
+                    }
+                }
+                out
+            }
+
+            fn end(&mut self, _: RunOutcome) -> Vec<CanonicalEvent> {
+                match self.open.take() {
+                    Some(id) => vec![self.done(id, 0)],
+                    None => Vec::new(),
+                }
+            }
+        }
+
+        impl HarnessDriver for Ordered {
+            fn argv(
+                &self,
+                _: &BTreeMap<String, String>,
+                _: &Path,
+                _: Option<&str>,
+            ) -> Result<Vec<String>, String> {
+                unimplemented!()
+            }
+            fn inherits(&self, _: &str) -> bool {
+                unimplemented!()
+            }
+            fn sync_markers(&self) -> Vec<String> {
+                unimplemented!()
+            }
+            fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper> {
+                Box::new(OrderMapper {
+                    run: run.0,
+                    ..OrderMapper::default()
+                })
+            }
+            fn valid_native_id(&self, _: &str) -> bool {
+                unimplemented!()
+            }
+            fn prompt(&self, _: ActionId, _: &str) -> Vec<u8> {
+                unimplemented!()
+            }
+            fn interrupt(&self, _: &str, _: &TurnCause) -> Vec<u8> {
+                unimplemented!()
+            }
+            fn stop_task(&self, _: &str, _: &TaskId) -> Option<Vec<u8>> {
+                unimplemented!()
+            }
+            fn probe_context(&self, _: &str) -> Option<Vec<u8>> {
+                unimplemented!()
+            }
+            fn reply(&self, _: &str, _: Reply<'_>) -> Option<Vec<u8>> {
+                unimplemented!()
+            }
+            fn resume_check(
+                &self,
+                _: &Shared,
+                _: &str,
+                _: &str,
+            ) -> Result<(Check, String, Option<u64>), String> {
+                unimplemented!()
+            }
+            fn capture(
+                &self,
+                _: &Connection,
+                _: &dyn RunSource,
+                _: &str,
+                _: RunSeq,
+                _: Option<&str>,
+            ) -> Result<(), String> {
+                unimplemented!()
+            }
+            fn captured(&self, _: &Connection, _: &str, _: &str) -> rusqlite::Result<bool> {
+                unimplemented!()
+            }
+        }
+
+        /// One piece of a run's merged evidence: a write, or a line
+        /// opening a streaming item, closing it, or neither.
+        #[derive(Clone, Debug)]
+        enum Ev {
+            In,
+            Out(u8),
+        }
+
+        /// A piece of evidence as fed: a write's `req_id`, or a line and its
+        /// offset.
+        type Fed = Result<u128, (u64, Vec<u8>)>;
+
+        /// A run's evidence as fed, with its numbers.
+        fn numbered(run: &[Ev]) -> Vec<(u64, Fed)> {
+            let mut offset = 0;
+            run.iter()
+                .enumerate()
+                .map(|(i, ev)| {
+                    let obs_seq = 2 * i as u64 + 1;
+                    match ev {
+                        Ev::In => (obs_seq, Ok(i as u128)),
+                        Ev::Out(c) => {
+                            let line = vec![*c, b'\n'];
+                            let at = offset;
+                            offset += line.len() as u64;
+                            (obs_seq, Err((at, line)))
+                        }
+                    }
+                })
+                .collect()
+        }
+
+        /// Feeds run `run`'s evidence from what `p` decoded of it on, and
+        /// ends it if `end`; collects every change in order.
+        fn feed(
+            p: &mut Projector,
+            changes: &mut Vec<ItemChange>,
+            run: RunSeq,
+            evs: &[Ev],
+            upto: usize,
+            end: bool,
+        ) {
+            if p.cursor().run != Some(run) {
+                p.begin_run(run);
+            }
+            let cursor = p.cursor();
+            for (obs_seq, ev) in numbered(evs).into_iter().take(upto) {
+                match ev {
+                    Ok(req_id) if obs_seq > cursor.obs_seq => {
+                        changes.extend(p.input(req_id, b"w", obs_seq as i64, obs_seq, &mut |_| {}))
+                    }
+                    Err((offset, line)) if offset >= cursor.offset => changes.extend(p.line(
+                        offset,
+                        &line,
+                        obs_seq as i64,
+                        Some(obs_seq),
+                        &mut |_| {},
+                    )),
+                    _ => {}
+                }
+            }
+            if end {
+                let outcome = RunOutcome::Exited {
+                    status: Some(0),
+                    signal: None,
+                };
+                changes.extend(p.end(outcome, 99));
+            }
+        }
+
+        /// Restores `p` from its checkpoint and warms it from the current
+        /// run's evidence before the cursor, as the session actor does.
+        fn restart(p: &Projector, runs: &[Vec<Ev>]) -> Projector {
+            let mut restored = Projector::restore(&Ordered, &p.checkpoint()).unwrap();
+            let cursor = restored.cursor();
+            if restored.needs_warm() {
+                let run = cursor.run.unwrap();
+                for (obs_seq, ev) in numbered(&runs[run.0 as usize - 1]) {
+                    match &ev {
+                        Ok(req_id) if obs_seq <= cursor.obs_seq => restored.warm(RunEvidence::In {
+                            req_id: *req_id,
+                            bytes: b"w",
+                            at_ms: obs_seq as i64,
+                        }),
+                        Err((offset, line)) if *offset < cursor.offset => {
+                            restored.warm(RunEvidence::Out {
+                                offset: *offset,
+                                line,
+                                at_ms: obs_seq as i64,
+                            })
+                        }
+                        _ => {}
+                    }
+                }
+                restored.warmed();
+            }
+            restored
+        }
+
+        fn runs() -> impl Strategy<Value = Vec<Vec<Ev>>> {
+            let ev = prop_oneof![
+                Just(Ev::In),
+                Just(Ev::Out(b'(')),
+                Just(Ev::Out(b')')),
+                Just(Ev::Out(b'.')),
+            ];
+            prop::collection::vec(prop::collection::vec(ev, 0..16), 1..4)
+        }
+
+        /// The items a run of changes leaves.
+        fn items(changes: &[ItemChange]) -> BTreeMap<ItemSeq, Item> {
+            let mut items = BTreeMap::new();
+            for change in changes {
+                if let ItemChange::Upsert { seq, item } = change {
+                    items.insert(*seq, item.clone());
+                }
+            }
+            items
+        }
+
+        proptest! {
+            /// Restarted at any watermark between any two pieces of
+            /// evidence, a projector gives the same changes as one that
+            /// never stopped, and ends in the same state.
+            #[test]
+            fn any_split_or_restart_gives_identical_events(
+                runs in runs(),
+                cuts in prop::collection::vec((any::<prop::sample::Index>(), any::<prop::sample::Index>()), 1..4),
+            ) {
+                let mut whole = Projector::new(&Ordered);
+                let mut want = Vec::new();
+                for (n, evs) in runs.iter().enumerate() {
+                    feed(&mut whole, &mut want, RunSeq(n as u32 + 1), evs, evs.len(), true);
+                }
+                let mut cuts: Vec<(usize, usize)> = cuts
+                    .iter()
+                    .map(|(r, at)| {
+                        let r = r.index(runs.len());
+                        (r, at.index(runs[r].len() + 1))
+                    })
+                    .collect();
+                cuts.sort_unstable();
+
+                let mut p = Projector::new(&Ordered);
+                let mut got = Vec::new();
+                let mut from = 0;
+                for (r, at) in cuts {
+                    for (n, evs) in runs.iter().enumerate().take(r).skip(from) {
+                        feed(&mut p, &mut got, RunSeq(n as u32 + 1), evs, evs.len(), true);
+                    }
+                    from = r;
+                    feed(&mut p, &mut got, RunSeq(r as u32 + 1), &runs[r], at, false);
+                    if p.at_watermark() {
+                        p = restart(&p, &runs);
+                    }
+                }
+                for (n, evs) in runs.iter().enumerate().skip(from) {
+                    feed(&mut p, &mut got, RunSeq(n as u32 + 1), evs, evs.len(), true);
+                }
+                prop_assert_eq!(&got, &want);
+                prop_assert_eq!(items(&got), items(&want));
+                prop_assert_eq!(p.live(), whole.live());
+                prop_assert_eq!(p.checkpoint(), whole.checkpoint());
+            }
+        }
+    }
+
     #[test]
     fn attribution_fills_in_the_action() {
         let lines = script_lines(APPROVAL);
@@ -457,7 +845,7 @@ mod tests {
         let mut items = Items::new();
         let mut offset = 0;
         for line in &lines {
-            let changes = p.line(offset, line, 0, &mut |event| {
+            let changes = p.line(offset, line, 0, None, &mut |event| {
                 if let CanonicalEvent::ItemCompleted { item } = event
                     && let ItemBody::UserMessage { action: slot, .. } = &mut item.body
                 {

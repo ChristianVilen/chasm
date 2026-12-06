@@ -452,6 +452,9 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         }
         live::replay(shared, &key, dir, &mut feed, Some(out_end)).map_err(Fatal)?;
         drop(feed);
+        // A write may have its outcome in `in.log` from while no chasmd
+        // followed the run, with no output after it to decode it by.
+        shared.sink().written(&key);
         let mut state = ControlState::default();
         spool::visit_log::<InRecord>(&dir.join(IN_LOG), None, |r| state.apply_in(&r))
             .map_err(|e| Fatal(format!("cannot read {IN_LOG}: {e}")))?;
@@ -556,6 +559,9 @@ fn follow(
                     WriteState::Accepted => {}
                     WriteState::Written => shared.settle(req_id, outbox::Status::Written),
                     WriteState::Failed => shared.settle(req_id, outbox::Status::Failed),
+                }
+                if state != WriteState::Accepted {
+                    shared.sink().written(&key);
                 }
                 live::answered(shared, &key, req_id);
             }

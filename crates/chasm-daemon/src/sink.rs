@@ -30,6 +30,10 @@ pub trait RunSink: Send + Sync {
     /// another run.
     fn line(&self, run: &RunKey, offset: u64, line: &[u8]);
 
+    /// A write to `run`'s agent has its outcome, `Written` or `Failed`, in
+    /// `in.log`.
+    fn written(&self, _run: &RunKey) {}
+
     /// `run` ended as `end`, after every line it is fed. Output after the
     /// last `\n` is never fed as a line; it stays in `out.bin`. Called once
     /// per process.

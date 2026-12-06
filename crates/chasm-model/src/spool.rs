@@ -12,7 +12,9 @@ pub enum SpoolFile {
     Out,
     /// The agent's stderr, `err.bin`.
     Err,
-    /// What chasm wrote to the agent, `in.log`.
+    /// What chasm wrote to the agent, `in.log`. A position in it names one
+    /// write: its offset is the write's `obs_seq`, which orders it among
+    /// the run's evidence, and its length the bytes written.
     In,
     /// Facts chasmd observed about the run, `life.log`.
     Life,

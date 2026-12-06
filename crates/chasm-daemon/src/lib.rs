@@ -32,6 +32,7 @@ mod history;
 pub mod launch;
 pub mod layout;
 mod live;
+pub(crate) mod merge;
 pub mod outbox;
 pub mod plugin;
 pub mod projector;

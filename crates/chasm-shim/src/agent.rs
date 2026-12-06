@@ -260,6 +260,9 @@ struct Spool {
     /// Whether the stdout line in progress has a sync marker.
     marked: MarkerScan,
     /// Last observation number handed out, shared by `out.idx` and `in.log`.
+    /// A number is taken and its record appended under the spool lock, and
+    /// given back if the append fails, so the records hold every number up
+    /// to this one, and a reader that sees one has every earlier one.
     obs_seq: u64,
     dirty: bool,
     /// How much of `out.bin` and its index is known to be on disk.
@@ -561,15 +564,18 @@ impl Shim {
             self.stdin_queued
                 .fetch_sub(stdin_cost(&bytes), Ordering::Relaxed);
             let mut log = self.in_log.lock().unwrap();
-            let obs_seq = self.spool.lock().unwrap().next_obs();
+            let mut spool = self.spool.lock().unwrap();
+            let obs_seq = spool.next_obs();
             let (record, state) = if written {
                 (InRecord::Written { req_id, obs_seq }, WriteState::Written)
             } else {
                 (InRecord::Failed { req_id, obs_seq }, WriteState::Failed)
             };
             if let Err(e) = log.append(&record) {
+                spool.obs_seq -= 1;
                 log!("cannot log write {req_id:#x} as {state:?}: {e}");
             }
+            drop(spool);
             log.states.insert(req_id, state);
             let mut st = self.state();
             if let Some(id) = st.roles.controller {
@@ -684,30 +690,29 @@ impl Shim {
     /// holds the `in.log` lock and has checked that the child is running,
     /// which `child_exited` can't change without that lock.
     fn accept_write(&self, log: &mut InLog, epoch: u64, req_id: u128, bytes: Vec<u8>) -> Event {
-        let (out_offset, obs_seq) = {
-            let mut spool = self.spool.lock().unwrap();
-            if let Some(broken) = &spool.broken {
-                let detail = format!("the output spool is broken: {}", broken.error);
-                drop(spool);
-                // A controller reads the marker to settle the write.
-                self.record_broken();
-                return refused(Refusal::Unavailable, Some(req_id), detail);
-            }
-            (spool.out_end, spool.next_obs())
-        };
+        let mut spool = self.spool.lock().unwrap();
+        if let Some(broken) = &spool.broken {
+            let detail = format!("the output spool is broken: {}", broken.error);
+            drop(spool);
+            // A controller reads the marker to settle the write.
+            self.record_broken();
+            return refused(Refusal::Unavailable, Some(req_id), detail);
+        }
         let record = InRecord::Accepted {
             req_id,
             epoch,
-            out_offset,
-            obs_seq,
+            out_offset: spool.out_end,
+            obs_seq: spool.next_obs(),
             wall_ms: now_us() / 1000,
             payload: bytes,
         };
         // The output the sender could have seen must outlive the record.
         if let Err(e) = self.out_file.sync_data().and_then(|()| log.append(&record)) {
+            spool.obs_seq -= 1;
             let detail = format!("cannot log the write: {e}");
             return refused(Refusal::Unavailable, Some(req_id), detail);
         }
+        drop(spool);
         log.states.insert(req_id, WriteState::Accepted);
         let InRecord::Accepted { payload, .. } = record else {
             unreachable!()

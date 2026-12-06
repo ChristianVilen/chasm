@@ -2001,6 +2001,7 @@ dependencies = [
  "chasm-run",
  "chasm-shim-protocol",
  "libc",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",

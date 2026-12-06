@@ -32,4 +32,5 @@ test = false
 [dev-dependencies]
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }
 chasm-client = { path = "../chasm-client" }
+proptest = "1"
 tempfile = "3"
