@@ -399,7 +399,8 @@ impl Prefix {
 
 /// The bar over the window's bottom while the prefix is armed, listing
 /// what the next key does, as tmux's status line does. It takes no focus:
-/// the prefix's focus is elsewhere, on an element of no size.
+/// the prefix's focus is elsewhere, on an element of no size. Where one
+/// row can't hold every key, it grows upward in rows, so none is hidden.
 pub fn bar() -> Div {
     let entry = |keys: &'static [&'static str], description: &'static str| {
         div()
@@ -415,34 +416,34 @@ pub fn bar() -> Div {
             )
             .child(description)
     };
-    type Hint = (&'static [&'static str], &'static str, bool);
     let (trailing, leading): (Vec<&Hint>, Vec<&Hint>) = HINTS.iter().partition(|h| h.2);
-    let row = || div().flex().items_center().gap(style::r(14.));
-    // The keys that leave the prefix stay in view however narrow the
-    // window: the others give way, from the end.
+    let marker = div()
+        .flex_none()
+        .h(KBD_HEIGHT)
+        .flex()
+        .items_center()
+        .mr(style::r(4.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::accent())
+        .child("⌃F");
+    // The keys that leave the prefix go last, at the right of their row.
+    let exits = div()
+        .flex_none()
+        .ml_auto()
+        .flex()
+        .items_center()
+        .gap(style::r(14.))
+        .children(trailing.iter().map(|h| entry(h.0, h.1)))
+        .child(entry(&["esc"], "cancel"));
     strip()
-        .child(
-            div()
-                .flex_none()
-                .mr(style::r(4.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(style::accent())
-                .child("⌃F"),
-        )
-        .child(
-            row()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .children(leading.iter().map(|h| entry(h.0, h.1))),
-        )
-        .child(
-            row()
-                .flex_none()
-                .children(trailing.iter().map(|h| entry(h.0, h.1)))
-                .child(entry(&["esc"], "cancel")),
-        )
+        .flex_wrap()
+        .gap_y(style::r(5.))
+        .child(marker)
+        .children(leading.iter().map(|h| entry(h.0, h.1)))
+        .child(exits)
 }
+
+type Hint = (&'static [&'static str], &'static str, bool);
 
 /// A brief word in the bar's place, as for a key kept for later.
 pub fn hint(text: SharedString) -> Div {
@@ -455,11 +456,12 @@ fn strip() -> Div {
         .left_0()
         .right_0()
         .bottom_0()
-        .h(style::r(26.))
+        .min_h(style::r(26.))
         .flex()
         .items_center()
         .gap(style::r(14.))
         .px(style::r(13.))
+        .py(style::r(5.))
         .border_t_1()
         .border_color(style::border())
         .bg(style::panel2())
@@ -469,10 +471,14 @@ fn strip() -> Div {
         .overflow_hidden()
 }
 
+/// A key cap's height, which sets a row's: a strip of one row is as tall
+/// as the status bar it covers.
+const KBD_HEIGHT: gpui::Rems = style::r(16.);
+
 fn kbd(label: &'static str) -> Div {
     div()
         .min_w(style::r(16.))
-        .h(style::r(16.))
+        .h(KBD_HEIGHT)
         .px(style::r(4.))
         .flex()
         .items_center()
