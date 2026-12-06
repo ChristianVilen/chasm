@@ -36,6 +36,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -60,6 +61,10 @@ const CHUNK: usize = 64 * 1024;
 /// a turn and calls for a sync. A nested match only costs an extra sync.
 const RESULT_KEY: &[u8] = br#""type":"result""#;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/// Bytes of accepted writes that may wait for the child to read them. A
+/// write that would go over is refused as `Unavailable`, for the sender to
+/// try again later, unless nothing waits.
+const STDIN_BUDGET: usize = 8 << 20;
 
 /// Runs the shim for the session in `dir` until its child has exited and
 /// `exit.json` is written.
@@ -87,6 +92,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         state: Mutex::new(State::default()),
         changed: Condvar::new(),
         stdin_tx: Mutex::new(Some(stdin_tx)),
+        stdin_queued: AtomicUsize::new(0),
     });
 
     let (done_tx, done_rx) = mpsc::channel();
@@ -230,6 +236,16 @@ struct Shim {
     changed: Condvar,
     /// `None` once the child has exited.
     stdin_tx: Mutex<Option<Sender<StdinWrite>>>,
+    /// What the writes sent to the stdin writer and not yet written count
+    /// ([`stdin_cost`]), within [`STDIN_BUDGET`]. Raised under the `in.log`
+    /// lock.
+    stdin_queued: AtomicUsize,
+}
+
+/// What a queued write counts against [`STDIN_BUDGET`]: its bytes, and
+/// one for the write, so empty ones count too.
+fn stdin_cost(payload: &[u8]) -> usize {
+    payload.len() + 1
 }
 
 /// An accepted write for the stdin writer: its `req_id` and payload.
@@ -522,6 +538,8 @@ impl Shim {
     fn write_stdin(&self, mut stdin: ChildStdin, rx: mpsc::Receiver<StdinWrite>) {
         for (req_id, bytes) in rx {
             let written = stdin.write_all(&bytes).is_ok();
+            self.stdin_queued
+                .fetch_sub(stdin_cost(&bytes), Ordering::Relaxed);
             let mut log = self.in_log.lock().unwrap();
             let obs_seq = self.spool.lock().unwrap().next_obs();
             let (record, state) = if written {
@@ -607,6 +625,7 @@ impl Shim {
     fn write(&self, id: u64, req_id: u128, bytes: Vec<u8>) {
         let mut log = self.in_log.lock().unwrap();
         let mut st = self.state();
+        let queued = self.stdin_queued.load(Ordering::Relaxed);
         let refusal = if st.roles.controller != Some(id) {
             refused(
                 Refusal::NotController,
@@ -622,6 +641,12 @@ impl Shim {
                 Refusal::BadRequest,
                 Some(req_id),
                 format!("{} bytes is over the {MAX_WRITE}-byte limit", bytes.len()),
+            )
+        } else if queued > 0 && queued + stdin_cost(&bytes) > STDIN_BUDGET {
+            refused(
+                Refusal::Unavailable,
+                Some(req_id),
+                format!("the agent hasn't read the {queued} bytes already written to it"),
             )
         } else {
             let epoch = st.roles.epoch;
@@ -669,6 +694,8 @@ impl Shim {
         };
         let tx = self.stdin_tx.lock().unwrap();
         let tx = tx.as_ref().expect("stdin is open while the child runs");
+        self.stdin_queued
+            .fetch_add(stdin_cost(&payload), Ordering::Relaxed);
         tx.send((req_id, payload))
             .expect("the stdin writer runs until stdin_tx is dropped");
         Event::WriteAck {

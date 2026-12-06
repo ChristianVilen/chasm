@@ -590,7 +590,8 @@ fn follow(
                 shared.settle(req_id, outbox::Status::Unsent);
                 live::answered(shared, &key, req_id);
             }
-            // The shim couldn't log the write; it had no effect.
+            // The shim couldn't log the write, or the agent has too much
+            // unread; it had no effect.
             Ok(Some(Event::Refused {
                 reason: Refusal::Unavailable,
                 req_id: Some(req_id),

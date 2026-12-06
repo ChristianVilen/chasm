@@ -769,6 +769,49 @@ fn broken_spool_refuses_writes_and_records_the_gap() {
     assert_eq!(exit.spool_broken_at, Some(broken.out_offset));
 }
 
+// Writes to an agent that stops reading its stdin queue up only to a
+// budget; past it they are refused for the sender to try again.
+#[test]
+fn writes_to_an_agent_that_doesnt_read_are_bounded() {
+    let fake = tempfile::tempdir().unwrap();
+    fs::write(fake.path().join("script-0"), "### hang\n").unwrap();
+    let env = BTreeMap::from([(
+        "FAKE_CLAUDE_DIR".to_owned(),
+        fake.path().to_str().unwrap().to_owned(),
+    )]);
+    let argv = vec![scenario::fake_claude().to_str().unwrap().into()];
+    let mut s = Session::start_with(argv, env, None);
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    let line = format!("{}\n", "x".repeat(3 << 20));
+    let mut refused = None;
+    for req_id in 1..=10 {
+        c.write(req_id, &line);
+        match c.next() {
+            Some(Event::WriteAck {
+                state: WriteState::Accepted,
+                ..
+            }) => {}
+            Some(Event::Refused {
+                reason: Refusal::Unavailable,
+                req_id: Some(id),
+                ..
+            }) => {
+                refused = Some(id);
+                break;
+            }
+            other => panic!("write {req_id}: {other:?}"),
+        }
+    }
+    // 3 MiB each against an 8 MiB budget: the third waits.
+    assert_eq!(refused, Some(3));
+    let log = session_dir::scan_log::<InRecord>(&s.dir().join(IN_LOG)).unwrap();
+    assert_eq!(log.records.len(), 2, "the refused write isn't logged");
+
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(s.child().pid, libc::SIGKILL) };
+    s.wait_exit();
+}
+
 // A signal mask the shim inherits doesn't reach the child: blocked SIGTERM
 // would keep it from ever being stopped.
 #[test]
