@@ -33,6 +33,14 @@ workspace's `Cargo.lock` pins the dependencies.
   the row keeps it. The PTY shim stamps each row it renders, so after a
   scroll it re-renders only rows whose contents changed, not every row
   that moved.
+- `src/grid/row.rs`, `src/grid/resize.rs`: `Row::compact` releases a
+  row's spare capacity once it has more than twice what it uses, and
+  narrowing (`Grid::shrink_columns`) compacts each row as it reflows it.
+  Upstream's rows keep the allocation of the widest size they ever had, so
+  one wide resize grew every scrollback row for good, and a narrowing
+  reflow held every row's old allocation until it finished.
+  `Row::capacity` lets tests check it. `Row::shrink` allocates only for the
+  non-empty cells it splits off, not for every cell past the new width.
 - `src/grid/storage.rs`: `Storage::swap` uses `Vec::swap`. Upstream's
   version copies exactly four machine words, which no longer covers a
   whole `Row` once it has the stamp.

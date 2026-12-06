@@ -280,6 +280,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                             Vec::new()
                         } else {
                             // Since it fits, just push the existing line without any reflow.
+                            row.compact();
                             new_raw.push(row);
                             break;
                         }
@@ -302,6 +303,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if len > 0 && wrapped[len - 1].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                     if len == 1 {
                         row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
+                        row.compact();
                         new_raw.push(row);
                         break;
                     } else {
@@ -311,6 +313,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
                 }
 
+                row.compact();
                 new_raw.push(row);
 
                 // Set line as wrapped if cells got removed.

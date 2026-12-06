@@ -84,10 +84,11 @@ impl<T: Default> Row<T> {
             return None;
         }
 
-        // Split off cells for a new row.
-        let mut new_row = self.inner.split_off(columns);
-        let index = new_row.iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1);
-        new_row.truncate(index);
+        // Split off the cells up to the last non-empty one for a new row,
+        // allocating nothing when they are all empty.
+        let index = self.inner[columns..].iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1);
+        self.inner.truncate(columns + index);
+        let new_row: Vec<T> = self.inner.drain(columns..).collect();
 
         self.occ = min(self.occ, columns);
 
@@ -142,6 +143,24 @@ impl<T> Row<T> {
     #[inline]
     pub fn len(&self) -> usize {
         self.inner.len()
+    }
+
+    /// Cells the row has room for without reallocating.
+    #[inline]
+    pub fn capacity(&self) -> usize {
+        self.inner.capacity()
+    }
+
+    /// Releases room for cells when the row has more than twice what it
+    /// uses, as after narrowing: a row keeps its widest allocation otherwise.
+    /// Up to twice, which growing by a column can leave, spares reallocating
+    /// every row on each small resize. Contents, and so the stamp, stay as
+    /// they are.
+    #[inline]
+    pub fn compact(&mut self) {
+        if self.inner.capacity() > 2 * self.inner.len().max(1) {
+            self.inner.shrink_to_fit();
+        }
     }
 
     #[inline]
