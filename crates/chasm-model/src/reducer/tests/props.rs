@@ -296,6 +296,7 @@ impl Interp {
                     },
                     preview: "out".into(),
                     full: None,
+                    patch: Vec::new(),
                 };
                 self.push(CanonicalEvent::ItemResult {
                     id: k.id.clone(),

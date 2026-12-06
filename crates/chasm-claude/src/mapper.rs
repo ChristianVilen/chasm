@@ -823,21 +823,22 @@ impl Mapper {
         let Some(tool_id) = block["tool_use_id"].as_str() else {
             return;
         };
+        // The frame's `tool_use_result` is its one result's.
+        let single = frame["message"]["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.len() == 1);
+        let applied = if single {
+            &frame["tool_use_result"]
+        } else {
+            &Value::Null
+        };
         if frame["parent_tool_use_id"].is_null()
             && let Some(call) = self.todo_calls.get_mut(tool_id)
         {
             let (result, _) = tools::result(block);
-            // The frame's `tool_use_result` is its one result's.
-            let single = frame["message"]["content"]
-                .as_array()
-                .is_some_and(|blocks| blocks.len() == 1);
-            let applied = if single {
-                frame["tool_use_result"].clone()
-            } else {
-                Value::Null
-            };
-            call.result =
-                Some((result.outcome == ToolOutcome::Success).then_some((applied, result.preview)));
+            call.result = Some(
+                (result.outcome == ToolOutcome::Success).then(|| (applied.clone(), result.preview)),
+            );
             self.apply_todo_call(tool_id, out);
         }
         // Todo lists and plans have no result to show, and a call from
@@ -864,6 +865,9 @@ impl Mapper {
         }
         if cut {
             result.full = Some(self.pos(at));
+        }
+        if result.outcome == ToolOutcome::Success {
+            result.patch = tools::patch(applied);
         }
         // A foreground task ends with its call.
         if let Some(task) = self

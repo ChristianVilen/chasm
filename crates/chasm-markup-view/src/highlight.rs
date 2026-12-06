@@ -45,11 +45,23 @@ enum State {
     Ready(Option<Tokens>),
 }
 
-/// How code a [`Code`] drew stands.
-enum Lookup {
+/// How code being drawn stands.
+pub enum Lookup {
+    /// `None` if the language has no grammar or the code is too long.
     Ready(Option<Tokens>),
     /// Classified on the background executor.
     Pending,
+}
+
+/// `text`'s tokens in `lang` as the fenced-code cache has them, starting
+/// their classification if no view asked for them before. While they are
+/// classified, `view` is drawn again once they are ready.
+pub fn lookup(lang: &SharedString, text: &SharedString, view: EntityId, cx: &mut App) -> Lookup {
+    let lookup = HighlightCache::lookup(lang, text, cx);
+    if let Lookup::Pending = lookup {
+        HighlightCache::wait(lang, text, view, cx);
+    }
+    lookup
 }
 
 impl HighlightCache {

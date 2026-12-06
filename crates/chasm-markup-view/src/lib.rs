@@ -7,7 +7,7 @@ mod highlight;
 
 use std::rc::Rc;
 
-pub use highlight::stats as highlight_stats;
+pub use highlight::{Lookup, lookup as highlight_lookup, stats as highlight_stats};
 
 use gpui::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Window, div,
@@ -190,7 +190,7 @@ impl SyntaxColors {
     }
 
     /// `segment` drawn as `token`.
-    fn style(&self, segment: &mut Segment, token: Token) {
+    pub fn style(&self, segment: &mut Segment, token: Token) {
         let (color, bold) = match token {
             Token::Comment => (Some(self.comment), false),
             Token::Constant => (Some(self.constant), false),

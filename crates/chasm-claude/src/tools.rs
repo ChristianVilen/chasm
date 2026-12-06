@@ -1,14 +1,18 @@
 //! What Claude Code's tools mean to the transcript.
 
 use chasm_model::{
-    ItemBody, ItemKind, Question, QuestionOption, Todo, TodoOp, TodoStatus, ToolKind, ToolOutcome,
-    ToolResult,
+    Hunk, ItemBody, ItemKind, Question, QuestionOption, Todo, TodoOp, TodoStatus, ToolKind,
+    ToolOutcome, ToolResult,
 };
 use serde_json::Value;
 
 /// The longest tool output preview kept in an item, in bytes. Longer output
 /// is cut on a character boundary and referenced by spool position.
 pub const PREVIEW_MAX: usize = 4096;
+
+/// Bytes of an edit's reported hunks kept on its result; the lines past
+/// them are dropped, so a large rewrite's diff shows its start.
+pub const PATCH_MAX: usize = 256 * 1024;
 
 /// What `tool_use` block `name` with `input` becomes: a subagent (`Agent`,
 /// or `Task` before Claude Code renamed it), a todo list (`TodoWrite`), a
@@ -159,6 +163,49 @@ pub fn todo_op(name: &str, input: &Value, applied: &Value, text: &str) -> Option
     }
 }
 
+/// The hunks of the `structuredPatch` an edit's `tool_use_result` reports
+/// (`Edit`, `MultiEdit`, and `Write` over an existing file); empty if it
+/// has none, as a `Write` that created its file doesn't, or one it can't
+/// read. At most [`PATCH_MAX`] bytes of lines.
+pub fn patch(applied: &Value) -> Vec<Hunk> {
+    let hunks = applied["structuredPatch"].as_array().map(Vec::as_slice);
+    let mut left = PATCH_MAX;
+    let mut out = Vec::new();
+    for hunk in hunks.unwrap_or_default() {
+        let start = |key: &str| u32::try_from(hunk[key].as_u64()?).ok();
+        let (Some(old_start), Some(new_start), Some(lines)) = (
+            start("oldStart"),
+            start("newStart"),
+            hunk["lines"].as_array(),
+        ) else {
+            return Vec::new();
+        };
+        let mut kept = Vec::new();
+        for line in lines {
+            let Some(line) = line.as_str() else {
+                return Vec::new();
+            };
+            if line.len() > left {
+                left = 0;
+                break;
+            }
+            left -= line.len();
+            kept.push(line.to_owned());
+        }
+        if !kept.is_empty() {
+            out.push(Hunk {
+                old_start,
+                new_start,
+                lines: kept,
+            });
+        }
+        if left == 0 {
+            break;
+        }
+    }
+    out
+}
+
 /// `AskUserQuestion`'s questions, or `None` if there are none it can ask.
 pub fn questions(input: &Value) -> Option<Vec<Question>> {
     let questions = input["questions"]
@@ -201,6 +248,7 @@ pub fn result(block: &Value) -> (ToolResult, bool) {
             outcome,
             preview: preview.to_owned(),
             full: None,
+            patch: Vec::new(),
         },
         cut || partial,
     )
@@ -255,6 +303,19 @@ fn split_content(content: &Value) -> (String, bool) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_patch_keeps_its_first_bytes() {
+        let line = format!("+{}", "x".repeat(1023));
+        let lines = vec![line.clone(); PATCH_MAX / line.len() + 10];
+        let applied = json!({"structuredPatch": [
+            {"oldStart": 1, "newStart": 1, "lines": lines},
+            {"oldStart": 900, "newStart": 900, "lines": ["+y"]},
+        ]});
+        let patch = patch(&applied);
+        assert_eq!(patch.len(), 1);
+        assert_eq!(patch[0].lines.len(), PATCH_MAX / line.len());
+    }
 
     #[test]
     fn specialized_tools_fall_back_to_a_tool_call() {

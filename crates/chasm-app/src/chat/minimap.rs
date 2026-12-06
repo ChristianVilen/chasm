@@ -285,6 +285,7 @@ mod tests {
                     outcome,
                     preview: String::new(),
                     full: None,
+                    patch: Vec::new(),
                 }),
             })
         };

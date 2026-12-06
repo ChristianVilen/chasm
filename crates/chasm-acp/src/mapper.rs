@@ -822,6 +822,7 @@ impl<D: Dialect> AcpMapper<D> {
                 outcome,
                 preview: preview.to_owned(),
                 full: cut.then(|| self.pos(at)),
+                patch: Vec::new(),
             },
         });
         Some(id)

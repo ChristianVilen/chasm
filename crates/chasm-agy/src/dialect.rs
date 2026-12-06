@@ -33,6 +33,10 @@ const INPUT_KEYS: &[(&str, &str)] = &[
     ("Content", "content"),
     ("Query", "query"),
     ("Url", "url"),
+    // `edit_file`'s replacement, alone or each of several in `Edits`.
+    ("Target", "old_string"),
+    ("Replacement", "new_string"),
+    ("Edits", "edits"),
 ];
 
 impl Dialect for Agy {
@@ -123,7 +127,8 @@ pub fn tool_kind(name: &str, kind: Option<&str>) -> ToolKind {
 
 /// agy's tool input with its keys renamed to those chasm's renderers read
 /// (`CommandLine` to `command`, `Path` to `file_path`, …). Other keys stay
-/// as they are, and a key already present wins over a renamed one.
+/// as they are, and a key already present wins over a renamed one. Each
+/// of `edit_file`'s `Edits` is renamed the same way.
 pub fn normalise_input(raw: &Value) -> Value {
     let Some(obj) = raw.as_object() else {
         return raw.clone();
@@ -137,7 +142,11 @@ pub fn normalise_input(raw: &Value) -> Value {
         if renamed != key && obj.contains_key(renamed) {
             continue;
         }
-        input.insert(renamed.to_owned(), value.clone());
+        let value = match (key.as_str(), value) {
+            ("Edits", Value::Array(edits)) => edits.iter().map(normalise_input).collect(),
+            _ => value.clone(),
+        };
+        input.insert(renamed.to_owned(), value);
     }
     Value::Object(input)
 }
@@ -191,6 +200,15 @@ mod tests {
         assert_eq!(
             normalise_input(&json!({"Path": "/w/a", "file_path": "/w/b"})),
             json!({"file_path": "/w/b"})
+        );
+        assert_eq!(
+            normalise_input(&json!({"Path": "/w/a", "Target": "x", "Replacement": "y"})),
+            json!({"file_path": "/w/a", "old_string": "x", "new_string": "y"})
+        );
+        assert_eq!(
+            normalise_input(&json!({"Path": "/w/a",
+                "Edits": [{"Target": "x", "Replacement": "y"}]})),
+            json!({"file_path": "/w/a", "edits": [{"old_string": "x", "new_string": "y"}]})
         );
         assert_eq!(normalise_input(&json!("x")), json!("x"));
     }

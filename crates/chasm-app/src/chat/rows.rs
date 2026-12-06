@@ -14,6 +14,7 @@ use gpui::{
 use std::hash::{Hash, Hasher};
 
 use super::ChatView;
+use super::diff::Edit;
 use super::model::{Gap, Row, RowKey};
 use super::ui;
 use crate::icons::{Icon, icon};
@@ -22,8 +23,6 @@ use chasm_markup_view::SelectBody;
 use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::selectable::Select;
 
-/// Lines of an Edit's or Write's input shown, each side.
-const DIFF_LINES: usize = 400;
 /// The tallest a tool's well grows before it scrolls (`.tool pre`).
 const WELL_MAX: f32 = 280.;
 /// Lines of a user message shown before it folds.
@@ -62,6 +61,7 @@ impl ChatView {
             RowKey::Pending(_) => {
                 faint_line("Loading the subagent's transcript…").into_any_element()
             }
+            RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, cx),
             RowKey::Part(scope, id, n) => {
                 let hub = self.hub.clone();
                 let hub = hub.read(cx);
@@ -107,12 +107,12 @@ impl ChatView {
                 };
                 match (&row.key, items.as_slice()) {
                     (_, []) => div().into_any_element(),
-                    (RowKey::Run(..), [one]) => self.tool(&row.key, &one.item, cx),
+                    (RowKey::Run(..), [one]) => self.tool(&row.key, one, cx),
                     (RowKey::Run(..), members) => {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
                         self.run(&row.key, &refs, cx)
                     }
-                    (_, [one, ..]) => self.item(&row.key, &one.item, ix, cx),
+                    (_, [one, ..]) => self.item(&row.key, one, ix, cx),
                 }
             }
         };
@@ -120,7 +120,14 @@ impl ChatView {
     }
 
     /// Item `item` of row `ix`, its text selectable as that row's.
-    fn item(&mut self, key: &RowKey, item: &Item, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn item(
+        &mut self,
+        key: &RowKey,
+        row: &TimelineRow,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = &row.item;
         let open = self.model.is_open(key);
         match &item.body {
             ItemBody::UserMessage {
@@ -155,7 +162,7 @@ impl ChatView {
                 }
                 col.into_any_element()
             }
-            ItemBody::ToolCall { .. } => self.tool(key, item, cx),
+            ItemBody::ToolCall { .. } => self.tool(key, row, cx),
             ItemBody::Subagent {
                 task, description, ..
             } => {
@@ -744,7 +751,8 @@ impl ChatView {
     }
 
     /// One tool call as a card; open, it shows its output.
-    fn tool(&mut self, key: &RowKey, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+    fn tool(&mut self, key: &RowKey, row: &TimelineRow, cx: &mut Context<Self>) -> AnyElement {
+        let item = &row.item;
         let ItemBody::ToolCall {
             tool,
             name,
@@ -756,13 +764,33 @@ impl ChatView {
         };
         let open = self.model.is_open(key);
         let state = tool_state(item.status, result.as_ref());
+        let edit = Edit {
+            id: &item.id,
+            rev: row.rev,
+            tool: *tool,
+            input,
+            result: result.as_ref(),
+        };
+        let text = |text: String, color: Rgba| div().text_color(color).child(text);
+        let diffed = match tool {
+            ToolKind::Edit | ToolKind::Write => self.diffs.counts(&edit),
+            _ => None,
+        };
         let annotation = match state {
-            ToolState::Failed => ("failed".to_owned(), style::fail()),
-            ToolState::Interrupted => ("interrupted".to_owned(), style::wait()),
-            ToolState::Running => ("running…".to_owned(), style::run()),
+            ToolState::Failed => text("failed".to_owned(), style::fail()),
+            ToolState::Interrupted => text("interrupted".to_owned(), style::wait()),
+            ToolState::Running => text("running…".to_owned(), style::run()),
+            // An edit shows what it changed: "+3 −1", or "+3".
+            ToolState::Done if let Some((added, removed)) = diffed => div()
+                .flex()
+                .gap(style::space::S4)
+                .child(text(format!("+{added}"), style::run()))
+                .when(removed > 0, |d| {
+                    d.child(text(format!("−{removed}"), style::fail()))
+                }),
             ToolState::Done => {
                 let n = result.as_ref().map_or(0, |r| r.preview.lines().count());
-                (
+                text(
                     format!("{n} line{}", if n == 1 { "" } else { "s" }),
                     style::faint(),
                 )
@@ -796,11 +824,10 @@ impl ChatView {
                     .text_color(style::muted()),
             )
             .child(
-                div()
+                annotation
                     .flex_none()
                     .text_size(style::size::S11_5)
-                    .text_color(annotation.1)
-                    .child(annotation.0),
+                    .font_features(style::tabular()),
             );
         let mut card = div()
             .flex()
@@ -811,7 +838,7 @@ impl ChatView {
             .overflow_hidden()
             .child(header);
         if open {
-            card = card.children(self.tool_details(key, *tool, input, result.as_ref(), state, cx));
+            card = card.children(self.tool_details(key, &edit, state, cx));
         }
         card.into_any_element()
     }
@@ -1153,12 +1180,17 @@ impl ChatView {
     fn tool_details(
         &mut self,
         key: &RowKey,
-        tool: ToolKind,
-        input: &serde_json::Value,
-        result: Option<&ToolResult>,
+        edit: &Edit,
         state: ToolState,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let (tool, input, result) = (edit.tool, edit.input, edit.result);
+        // An edit is drawn as a diff if it has one; one with nothing to
+        // diff, as a notebook edit, shows its input and output instead.
+        let diffed = match tool {
+            ToolKind::Edit | ToolKind::Write => self.diffs.counts(edit).is_some(),
+            _ => false,
+        };
         let mut out = Vec::new();
         let bare = || {
             div()
@@ -1173,39 +1205,32 @@ impl ChatView {
                 .pl(style::space::S10)
                 .pr(style::space::S12)
         };
-        let field = |k: &str| input.get(k).and_then(|v| v.as_str()).unwrap_or("");
-        let diff = |old: &str, new: &str| {
-            // Diff lines run edge to edge, so the well has no side padding.
-            bare()
-                .pt(style::space::S8)
-                .pb(style::space::S9)
-                .flex()
-                .flex_col()
-                .children(diff_lines(old, new))
-        };
         let input_well = match tool {
-            ToolKind::Edit => Some(diff(field("old_string"), field("new_string"))),
-            ToolKind::Write => Some(diff("", field("content"))),
+            _ if diffed => Some(self.diff_well(edit, cx)),
             ToolKind::Bash
             | ToolKind::Read
             | ToolKind::Glob
             | ToolKind::Grep
             | ToolKind::WebFetch
             | ToolKind::WebSearch => None,
-            ToolKind::Mcp | ToolKind::Other => match tool_questions(input) {
-                Some(questions) => Some(well().child(questions_list(&questions))),
-                None => {
-                    let json = serde_json::to_string_pretty(input).unwrap_or_default();
-                    Some(well().child(pre(json).text_color(style::muted())))
+            ToolKind::Edit | ToolKind::Write | ToolKind::Mcp | ToolKind::Other => {
+                match tool_questions(input) {
+                    Some(questions) => Some(well().child(questions_list(&questions))),
+                    None => {
+                        let json = serde_json::to_string_pretty(input).unwrap_or_default();
+                        Some(well().child(pre(json).text_color(style::muted())))
+                    }
                 }
-            },
+            }
         };
         if let Some(input_well) = input_well {
             out.push(self.capped(key, Well::Input, input_well, false, cx));
         }
         // A preview cut short is the start of the output; a whole one opens
         // at its end, as a terminal would show it.
-        let partial = result.is_some_and(|r| r.full.is_some());
+        // A successful edit's diff is its result.
+        let output = !(diffed && state == ToolState::Done);
+        let partial = output && result.is_some_and(|r| r.full.is_some());
         let text = result.map_or("", |r| r.preview.trim_end_matches('\n'));
         let note = |text: &'static str, color| {
             well()
@@ -1215,6 +1240,7 @@ impl ChatView {
                 .into_any_element()
         };
         match state {
+            _ if !output => {}
             _ if !text.is_empty() => {
                 let color = if state == ToolState::Failed {
                     style::fail()
@@ -1247,10 +1273,31 @@ impl ChatView {
         out
     }
 
+    /// An edit's diff in a well whose rows run edge to edge.
+    pub(super) fn diff_well(&mut self, edit: &Edit, cx: &mut Context<Self>) -> Div {
+        let rows = self.diff_rows(edit, cx);
+        div()
+            .border_t_1()
+            .border_color(style::border())
+            .bg(style::well())
+            .pt(style::space::S8)
+            .pb(style::space::S9)
+            .flex()
+            .flex_col()
+            .children(rows)
+    }
+
+    /// An edit's rows, highlighted in the chat's code colours.
+    pub(super) fn diff_rows(&mut self, edit: &Edit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let view = cx.entity_id();
+        let colors = self.markup.syntax.clone();
+        self.diffs.rows(edit, colors.as_ref(), view, cx)
+    }
+
     /// `well` at most [`WELL_MAX`] tall, scrolled by the wheel over it, at
     /// its end first if `bottom`. The transcript takes the wheel once the
     /// well can't move further that way.
-    fn capped(
+    pub(super) fn capped(
         &mut self,
         key: &RowKey,
         which: Well,
@@ -1296,52 +1343,8 @@ impl ChatView {
 pub(super) enum Well {
     Input,
     Output,
-}
-
-/// Removed lines, then added ones.
-fn diff_lines(old: &str, new: &str) -> Vec<AnyElement> {
-    let line = |text: &str, bg: Rgba, fg: Rgba, bar: Rgba| {
-        div()
-            .pl(style::space::S8)
-            .pr(style::space::S12)
-            .border_l_2()
-            .border_color(bar)
-            .bg(bg)
-            .text_color(fg)
-            .font_family(style::mono())
-            .text_size(style::size::S11_5)
-            .line_height(relative(1.55))
-            .child(SharedString::from(if text.is_empty() {
-                " ".to_owned()
-            } else {
-                text.to_owned()
-            }))
-            .into_any_element()
-    };
-    let mut out = Vec::new();
-    let take = |s: &str| {
-        s.lines()
-            .take(DIFF_LINES)
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    for l in take(old) {
-        out.push(line(
-            &l,
-            style::alpha(style::fail(), 0.10),
-            style::diff_removed(),
-            style::alpha(style::fail(), 0.55),
-        ));
-    }
-    for l in take(new) {
-        out.push(line(
-            &l,
-            style::alpha(style::run(), 0.10),
-            style::diff_added(),
-            style::alpha(style::run(), 0.55),
-        ));
-    }
-    out
+    /// A file of a files row, by its path's hash.
+    File(u64),
 }
 
 /// "Read 2 files, searched once and ran 3 commands".
@@ -1815,6 +1818,7 @@ mod tests {
                     outcome,
                     preview: String::new(),
                     full: None,
+                    patch: Vec::new(),
                 }),
                 ended_ms,
             },
@@ -1925,6 +1929,7 @@ mod tests {
                     outcome,
                     preview: String::new(),
                     full: None,
+                    patch: Vec::new(),
                 });
             }
             row

@@ -16,7 +16,7 @@ use std::ops::Bound::{Excluded, Included};
 use std::ops::Range;
 
 use chasm_client::TimelineView;
-use chasm_model::{ItemBody, ItemId, ScopeId, TurnId};
+use chasm_model::{ItemBody, ItemId, ScopeId, ToolKind, ToolOutcome, ToolResult, TurnId};
 use chasm_protocol::{TimelinePos, TimelineRow};
 
 /// A row's identity across projections.
@@ -33,19 +33,25 @@ pub enum RowKey {
     Run(ScopeId, ItemId),
     /// An expanded subagent whose transcript hasn't arrived yet.
     Pending(ScopeId),
+    /// The files a finished turn of the main transcript edited.
+    Files(TurnId),
 }
 
 impl RowKey {
     /// Whether it shows an item, rather than where items load.
     pub fn is_item(&self) -> bool {
-        matches!(self, Self::Item(..) | Self::Part(..) | Self::Run(..))
+        matches!(
+            self,
+            Self::Item(..) | Self::Part(..) | Self::Run(..) | Self::Files(..)
+        )
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub key: RowKey,
-    /// The tool calls of a run row, oldest first.
+    /// The tool calls of a run row, oldest first, or the edits of a files
+    /// row.
     pub members: Vec<ItemId>,
     /// 0 in the main transcript, one more per enclosing subagent.
     pub depth: u8,
@@ -86,6 +92,10 @@ pub struct ChatModel {
     /// Per scope, the lowest shown position last time and the positions
     /// where a loaded page met the rows shown before it.
     seams: HashMap<ScopeId, (TimelinePos, BTreeSet<TimelinePos>)>,
+    /// The turn running, whose files aren't listed yet.
+    running: Option<TurnId>,
+    /// The files opened in a files row, by turn and path.
+    open_files: HashSet<(TurnId, String)>,
 }
 
 impl ChatModel {
@@ -97,6 +107,22 @@ impl ChatModel {
         if !self.open.remove(&key) {
             self.open.insert(key);
         }
+    }
+
+    pub fn is_file_open(&self, turn: TurnId, path: &str) -> bool {
+        self.open_files.contains(&(turn, path.to_owned()))
+    }
+
+    pub fn toggle_file(&mut self, turn: TurnId, path: &str) {
+        let key = (turn, path.to_owned());
+        if !self.open_files.remove(&key) {
+            self.open_files.insert(key);
+        }
+    }
+
+    /// Sets the turn that is running, whose files row waits for its end.
+    pub fn set_running(&mut self, turn: Option<TurnId>) {
+        self.running = turn;
     }
 
     /// The rows of the main transcript, with the expanded subagents' rows
@@ -200,7 +226,23 @@ impl ChatModel {
         // run never changes the run's key or members.
         let seams = self.seams(scope, view.low()).clone();
         let mut run: Vec<&TimelineRow> = Vec::new();
+        // The main transcript's turn so far and the edits it made; a turn
+        // that may have begun on a page not loaded yet lists no files.
+        let main = *scope == ScopeId::Main {};
+        let cut = view
+            .older
+            .as_ref()
+            .and_then(|_| view.rows.values().next()?.item.turn);
+        let mut turn: (Option<TurnId>, Vec<&TimelineRow>) = (None, Vec::new());
         for item in view.rows.values() {
+            if main && item.item.turn != turn.0 {
+                self.flush_run(scope, depth, &mut run, out);
+                self.files(&turn, cut, out);
+                turn = (item.item.turn, Vec::new());
+            }
+            if main && is_edit(item) {
+                turn.1.push(item);
+            }
             if let ItemBody::ToolCall { .. } = item.item.body {
                 let joins = run.last().is_some_and(|last| {
                     same_turn(&last.item.turn, &item.item.turn)
@@ -229,6 +271,31 @@ impl ChatModel {
             }
         }
         self.flush_run(scope, depth, &mut run, out);
+        if main {
+            self.files(&turn, cut, out);
+        }
+    }
+
+    /// The files row of `turn`, once it is over, if it edited any file.
+    fn files(
+        &self,
+        (turn, edits): &(Option<TurnId>, Vec<&TimelineRow>),
+        cut: Option<TurnId>,
+        out: &mut Vec<(Row, Kind)>,
+    ) {
+        let Some(turn) = *turn else { return };
+        if edits.is_empty() || Some(turn) == self.running || Some(turn) == cut {
+            return;
+        }
+        let mut h = DefaultHasher::new();
+        for edit in edits {
+            edit.item.id.hash(&mut h);
+            edit.rev.hash(&mut h);
+            self.is_file_open(turn, edit_path(edit)).hash(&mut h);
+        }
+        let mut files = row(RowKey::Files(turn), 0, h.finish());
+        files.members = edits.iter().map(|e| e.item.id.clone()).collect();
+        out.push((files, Kind::Other));
     }
 
     fn flush_run(
@@ -259,6 +326,32 @@ impl ChatModel {
             }
         }
         run.clear();
+    }
+}
+
+/// Whether `row` is a call that edited a file.
+fn is_edit(row: &TimelineRow) -> bool {
+    matches!(
+        &row.item.body,
+        ItemBody::ToolCall {
+            tool: ToolKind::Edit | ToolKind::Write,
+            result: Some(ToolResult {
+                outcome: ToolOutcome::Success,
+                ..
+            }),
+            ..
+        }
+    ) && !edit_path(row).is_empty()
+}
+
+/// The file an edit call names.
+pub fn edit_path(row: &TimelineRow) -> &str {
+    match &row.item.body {
+        ItemBody::ToolCall { input, .. } => input
+            .get("file_path")
+            .and_then(|p| p.as_str())
+            .unwrap_or(""),
+        _ => "",
     }
 }
 
@@ -376,7 +469,7 @@ pub fn diff(old: &[Row], new: &[Row]) -> Patch {
 #[cfg(test)]
 mod tests {
     use chasm_client::{Event, Store, TopicHandle, View};
-    use chasm_model::{Item, ItemStatus, TaskId, ToolKind};
+    use chasm_model::{Item, ItemStatus, TaskId};
     use chasm_protocol::{
         ItemRev, Op, PageCursor, Row as WireRow, ServerMsg, SubId, Topic, TopicSnapshot,
     };
@@ -904,6 +997,92 @@ mod tests {
                 old: 0..0,
                 count: 4
             }]
+        );
+    }
+
+    /// An item of turn `n`.
+    fn in_turn(n: u32, mut row: TimelineRow) -> TimelineRow {
+        row.item.turn = Some(turn(n));
+        row
+    }
+
+    fn turn(n: u32) -> TurnId {
+        TurnId {
+            run: chasm_model::RunSeq(1),
+            n,
+        }
+    }
+
+    fn edit(pos: u64, path: &str, outcome: Option<ToolOutcome>) -> TimelineRow {
+        item(
+            pos,
+            ItemBody::ToolCall {
+                tool: ToolKind::Edit,
+                name: "Edit".into(),
+                input: serde_json::json!({"file_path": path}),
+                result: outcome.map(|outcome| ToolResult {
+                    outcome,
+                    preview: String::new(),
+                    full: None,
+                    patch: Vec::new(),
+                }),
+            },
+        )
+    }
+
+    #[test]
+    fn a_finished_turn_lists_the_files_it_edited() {
+        let ok = Some(ToolOutcome::Success);
+        let rows = vec![
+            in_turn(1, text(1)),
+            in_turn(1, edit(2, "/w/a.rs", ok)),
+            in_turn(1, edit(3, "/w/b.rs", Some(ToolOutcome::Error))),
+            in_turn(1, tool(4)),
+            in_turn(1, text(5)),
+            in_turn(2, text(6)),
+            in_turn(2, edit(7, "/w/c.rs", ok)),
+        ];
+        let feed = Feed::new(rows.clone(), 7, None);
+        let mut model = ChatModel::default();
+        model.set_running(Some(turn(2)));
+        let projected = feed.project(&mut model);
+        let files = |rows: &[Row]| {
+            (rows.iter())
+                .filter(|r| matches!(r.key, RowKey::Files(_)))
+                .map(|r| (r.key.clone(), r.members.clone()))
+                .collect::<Vec<_>>()
+        };
+        // Only the successful edit counts, and the running turn waits; the
+        // row closes its turn, after the reply.
+        assert_eq!(
+            files(&projected),
+            [(RowKey::Files(turn(1)), vec![rows[1].item.id.clone()])]
+        );
+        let at = projected
+            .iter()
+            .position(|r| r.key == RowKey::Files(turn(1)));
+        assert_eq!(
+            projected[at.unwrap() - 1].key,
+            RowKey::Item(ScopeId::Main {}, rows[4].item.id.clone())
+        );
+
+        model.set_running(None);
+        let ended = feed.project(&mut model);
+        assert_eq!(files(&ended).len(), 2);
+        assert_eq!(ended.last().unwrap().key, RowKey::Files(turn(2)));
+
+        // Opening a file remeasures the row in place.
+        model.toggle_file(turn(1), "/w/a.rs");
+        let opened = feed.project(&mut model);
+        let patch = diff(&ended, &opened);
+        assert!(patch.splices.is_empty());
+        assert_eq!(patch.remeasure.len(), 1);
+
+        // A turn that may have begun on a page not loaded yet lists none.
+        let paged = Feed::new(rows[2..].to_vec(), 7, Some(3));
+        assert_eq!(
+            files(&paged.project(&mut model)),
+            [(RowKey::Files(turn(2)), vec![rows[6].item.id.clone()])]
         );
     }
 }

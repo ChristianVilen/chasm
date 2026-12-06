@@ -784,7 +784,7 @@ setup() {
     local id="toolu_$n" parent=null
     [[ -n "${5:-}" ]] && parent="\"$5\""
     assistant "{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"$1\",\"input\":$2}" "${5:-}"
-    printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"%s","is_error":%s}]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"r%s"}\n' "$id" "$3" "${4:-false}" "$parent" "$sid" "$n"
+    printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"%s","is_error":%s}]},"parent_tool_use_id":%s,"tool_use_result":%s,"session_id":"%s","uuid":"r%s"}\n' "$id" "$3" "${4:-false}" "$parent" "${6:-null}" "$sid" "$n"
   }
   # agy's form: three questions, the second picking any number.
   form() {
@@ -835,7 +835,13 @@ setup() {
       else
         tool Bash '{"command":"cargo test"}' 'running 3 tests\ntest a ... ok\ntest b ... ok\ntest c ... ok\n\ntest result: ok. 3 passed; 0 failed'
       fi
-      tool Edit "{\"file_path\":\"src/module_$i.rs\",\"old_string\":\"    todo!()\",\"new_string\":\"    println!(\\\"module $i\\\");\"}" 'The file was updated.'
+      # Claude reports where each edit landed, as hunks of the file.
+      patch="{\"oldStart\":12,\"oldLines\":5,\"newStart\":12,\"newLines\":5,\"lines\":[\" /// Runs module $i.\",\" pub fn run() {\",\"-    todo!()\",\"+    println!(\\\"module $i\\\");\",\" }\",\" \"]}"
+      if ((i == 18)); then
+        tool Write '{"file_path":"tests/module_18.rs","content":"use app::module_18;\n\n#[test]\nfn runs() {\n    // Prints its name and returns.\n    module_18::run();\n}\n"}' 'File created successfully at: tests/module_18.rs' false '' '{"type":"create","filePath":"tests/module_18.rs","structuredPatch":[]}'
+        patch="$patch,{\"oldStart\":40,\"oldLines\":3,\"newStart\":40,\"newLines\":4,\"lines\":[\" #[cfg(test)]\",\" mod tests {\",\"+    const NAME: &str = \\\"module 18\\\";\",\" }\"]}"
+      fi
+      tool Edit "{\"file_path\":\"src/module_$i.rs\",\"old_string\":\"    todo!()\",\"new_string\":\"    println!(\\\"module $i\\\");\"}" 'The file was updated.' false '' "{\"filePath\":\"src/module_$i.rs\",\"structuredPatch\":[$patch]}"
       assistant "{\"type\":\"text\",\"text\":\"## Module $i\\n\\nDone. The change:\\n\\n- replaced the \`todo!()\` with a print\\n- kept the signature\\n\\n\`\`\`rust\\npub fn run() {\\n    println!(\\\"module $i\\\");\\n}\\n\`\`\`\\n\\nThe tests pass.\"}"
       turn_end
       if ((i == 6)); then

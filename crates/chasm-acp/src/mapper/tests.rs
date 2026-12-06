@@ -408,6 +408,7 @@ fn tool_calls_are_items_revised_by_updates_and_ended_by_their_result() {
                 outcome: ToolOutcome::Success,
                 preview: "a.txt".into(),
                 full: None,
+                patch: Vec::new(),
             },
         }]
     );

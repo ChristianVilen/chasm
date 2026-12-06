@@ -17,6 +17,7 @@ pub mod attachments;
 mod blank;
 pub(crate) mod completion;
 pub mod composer;
+mod diff;
 mod dock;
 mod facts;
 pub mod find;
@@ -111,6 +112,8 @@ pub struct ChatView {
     /// A topic or the user changed what the rows should be.
     dirty: bool,
     markdown: MarkdownCache,
+    /// Edits drawn as diffs.
+    diffs: diff::DiffCache,
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
     markup_plain: Rc<MarkupStyle>,
@@ -275,6 +278,7 @@ impl ChatView {
             list,
             dirty: true,
             markdown: MarkdownCache::default(),
+            diffs: diff::DiffCache::default(),
             markup: Rc::new(style::chat_markup(true)),
             markup_plain: Rc::new(style::chat_markup(false)),
             wells: HashMap::new(),
@@ -381,9 +385,15 @@ impl ChatView {
         if self.live_shown != live {
             let new_commands = self.live_shown.as_ref().map(|l| &l.state.commands)
                 != live.as_ref().map(|l| &l.state.commands);
+            // A turn's end lists the files it edited.
+            let new_turn = self.live_shown.as_ref().map(|l| &l.state.turn)
+                != live.as_ref().map(|l| &l.state.turn);
             self.live_shown = live;
             if new_commands {
                 self.choices_changed(completion::Kind::Command, cx);
+            }
+            if new_turn {
+                self.dirty = true;
             }
             cx.notify();
         }
@@ -523,7 +533,7 @@ impl ChatView {
             .rows
             .iter()
             .map(|r| &r.key)
-            .filter(|k| self.model.is_open(k))
+            .filter(|k| self.model.is_open(k) || matches!(k, RowKey::Files(_)))
             .collect();
         self.wells.retain(|(k, _), _| open.contains(k));
         self.marks = self.marks(cx);
@@ -534,6 +544,11 @@ impl ChatView {
     /// letting go of the rest. A scope still lingering after it was let go
     /// has its view already, so it shows in the same projection.
     fn project_holding(&mut self, cx: &mut Context<Self>) -> Vec<Row> {
+        let running = match self.live_ref(cx).map(|l| &l.state.turn) {
+            Some(chasm_model::TurnState::Running { turn, .. }) => Some(*turn),
+            _ => None,
+        };
+        self.model.set_running(running);
         loop {
             let hub = self.hub.clone();
             let hub_ref = hub.read(cx);
@@ -1416,6 +1431,51 @@ pub(crate) mod tests {
             after[2], before[2],
             "the third chat drew for code it doesn't show"
         );
+    }
+
+    #[gpui::test]
+    fn an_edit_is_prepared_and_highlighted_once(cx: &mut TestAppContext) {
+        use chasm_model::{Hunk, ToolKind, ToolOutcome, ToolResult};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut row = reply(1, "", chasm_model::ItemStatus::Complete);
+        row.item.body = ItemBody::ToolCall {
+            tool: ToolKind::Edit,
+            name: "Edit".into(),
+            input: serde_json::json!({"file_path": "/w/lib.rs"}),
+            result: Some(ToolResult {
+                outcome: ToolOutcome::Success,
+                preview: String::new(),
+                full: None,
+                patch: vec![Hunk {
+                    old_start: 3,
+                    new_start: 3,
+                    lines: ["  fn a() {", "-    1", "+    let unique_edit = 2;", "  }"]
+                        .map(String::from)
+                        .to_vec(),
+                }],
+            }),
+        };
+        let id = row.item.id.clone();
+        let stats =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| chasm_markup_view::highlight_stats(cx));
+        serve_timeline(cx, 1, vec![row]);
+        let (jobs0, told0) = stats(cx);
+        chats[0].update(cx, |chat, cx| {
+            chat.toggle(RowKey::Run(ScopeId::Main {}, id), cx)
+        });
+        cx.run_until_parked();
+        // The old side and the new, each classified once; the chat drew
+        // again for each.
+        let (jobs, told) = stats(cx);
+        assert_eq!((jobs - jobs0, told - told0), (2, 2));
+
+        for _ in 0..3 {
+            chats[0].update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+        assert_eq!(stats(cx), (jobs, told), "the edit was classified again");
+        assert_eq!(cx.update(|_, cx| chats[0].read(cx).diffs.prepares), 1);
     }
 
     /// `session(1)`'s `Live` with an open question request for each of

@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use chasm_model::{Todo, TodoOp, TodoStatus};
+use chasm_model::{Hunk, Todo, TodoOp, TodoStatus};
 
 use super::*;
 
@@ -975,4 +975,58 @@ fn rate_limit_events_report_the_plans_usage_windows() {
     // A status alone, as fake-claude sends, reports no usage.
     let bare = limit(json!({"status": "allowed", "rateLimitType": "five_hour"}));
     assert_eq!(bare.windows, []);
+}
+
+#[test]
+fn an_edit_result_carries_its_hunks() {
+    let applied = |tool: &str, applied: Value| {
+        let mut frame = tool_result(tool, json!("ok"), None);
+        frame["tool_use_result"] = applied;
+        frame
+    };
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        prompt("u1", "go"),
+        tool_use("m1", "t1", "Edit", None),
+        applied(
+            "t1",
+            json!({"filePath": "/w/a.rs", "structuredPatch": [
+                {"oldStart": 569, "oldLines": 2, "newStart": 569, "newLines": 2,
+                    "lines": [" ctx", "-old", "+new"]},
+                {"oldStart": 700, "oldLines": 1, "newStart": 700, "newLines": 2,
+                    "lines": [" x", "+y"]}]}),
+        ),
+        tool_use("m2", "t2", "Write", None),
+        applied(
+            "t2",
+            json!({"type": "create", "filePath": "/w/b.rs", "structuredPatch": []}),
+        ),
+        tool_use("m3", "t3", "Edit", None),
+        applied("t3", json!({"structuredPatch": [{"oldStart": 1}]})),
+    ]);
+    let patches: Vec<Vec<Hunk>> = events
+        .into_iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::ItemResult { result, .. } => Some(result.patch),
+            _ => None,
+        })
+        .collect();
+    let hunk = |old_start, new_start, lines: &[&str]| Hunk {
+        old_start,
+        new_start,
+        lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+    };
+    assert_eq!(
+        patches,
+        [
+            vec![
+                hunk(569, 569, &[" ctx", "-old", "+new"]),
+                hunk(700, 700, &[" x", "+y"])
+            ],
+            // A created file has no hunks, and a patch chasm can't read
+            // none.
+            vec![],
+            vec![],
+        ]
+    );
 }

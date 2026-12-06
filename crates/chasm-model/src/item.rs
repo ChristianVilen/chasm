@@ -181,6 +181,21 @@ pub struct ToolResult {
     /// The whole output, present when `preview` is cut short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full: Option<SpoolPos>,
+    /// How a file edit changed the file, where the harness reports hunks
+    /// with their positions; empty for other tools and harnesses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patch: Vec<Hunk>,
+}
+
+/// Part of a file edit, as a unified diff shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hunk {
+    /// The hunk's first line in the file before and after the edit, from 1.
+    pub old_start: u32,
+    pub new_start: u32,
+    /// Its lines, each led by ` ` (unchanged), `-` (removed) or `+`
+    /// (added).
+    pub lines: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

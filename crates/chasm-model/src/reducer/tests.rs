@@ -234,6 +234,7 @@ fn ok(preview: &str) -> ToolResult {
         outcome: ToolOutcome::Success,
         preview: preview.into(),
         full: None,
+        patch: Vec::new(),
     }
 }
 

@@ -837,6 +837,7 @@ impl State {
                         outcome: ToolOutcome::Interrupted,
                         preview: String::new(),
                         full: None,
+                        patch: Vec::new(),
                     },
                 );
             } else if let ItemBody::Subagent {
