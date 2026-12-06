@@ -303,15 +303,6 @@ impl ChatView {
         self.reveal_found(cx);
     }
 
-    /// Makes match `ix` the current one and scrolls to it.
-    pub(super) fn go_to_match(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(find) = &mut self.find else { return };
-        if ix < find.hits.len() {
-            find.current = Some(ix);
-            self.reveal_found(cx);
-        }
-    }
-
     fn find_edited(&mut self, cx: &mut Context<Self>) {
         let Some(find) = &mut self.find else { return };
         find.query = find.editor.read(cx).text().to_owned();
@@ -660,7 +651,7 @@ fn button(id: &'static str, glyph: Icon, size: f32, up: bool) -> gpui::Stateful<
         .child(glyph)
 }
 
-fn query_style() -> EditorStyle {
+pub(super) fn query_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
@@ -678,7 +669,7 @@ fn query_style() -> EditorStyle {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use chasm_model::{Item, ItemBody, ItemId, ItemStatus, ScopeId};
     use chasm_protocol::{ItemRev, PageCursor, TimelinePos, TimelineRow};
     use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -688,7 +679,7 @@ mod tests {
     use super::*;
     use crate::sync::SyncHub;
 
-    fn prompt(pos: u64, text: &str) -> TimelineRow {
+    pub(in crate::chat) fn prompt(pos: u64, text: &str) -> TimelineRow {
         TimelineRow {
             pos: TimelinePos(pos),
             rev: ItemRev { epoch: 1, n: 1 },
@@ -711,7 +702,7 @@ mod tests {
     /// Turns `from..to` of a transcript: a prompt and a reply of a few
     /// paragraphs each, the word "zebra" in the reply of each turn of
     /// `zebras`.
-    fn turns(from: u64, to: u64, zebras: &[u64]) -> Vec<TimelineRow> {
+    pub(in crate::chat) fn turns(from: u64, to: u64, zebras: &[u64]) -> Vec<TimelineRow> {
         (from..to)
             .flat_map(|t| {
                 let animal = if zebras.contains(&t) {
@@ -733,7 +724,11 @@ mod tests {
 
     /// chasmd's snapshot of the first chat's main scope holding `rows`,
     /// with earlier ones before `older`.
-    fn serve(cx: &mut VisualTestContext, rows: Vec<TimelineRow>, older: Option<u64>) {
+    pub(in crate::chat) fn serve(
+        cx: &mut VisualTestContext,
+        rows: Vec<TimelineRow>,
+        older: Option<u64>,
+    ) {
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId, TopicSnapshot};
         let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -781,7 +776,7 @@ mod tests {
     }
 
     /// Draws frames until the chat stops asking for them.
-    fn frames(cx: &mut VisualTestContext) {
+    pub(in crate::chat) fn frames(cx: &mut VisualTestContext) {
         for _ in 0..8 {
             cx.run_until_parked();
             if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
@@ -804,7 +799,11 @@ mod tests {
     }
 
     /// Whether row `ix` was painted inside the transcript's viewport.
-    fn in_view(chat: &Entity<ChatView>, ix: usize, cx: &mut VisualTestContext) -> bool {
+    pub(in crate::chat) fn in_view(
+        chat: &Entity<ChatView>,
+        ix: usize,
+        cx: &mut VisualTestContext,
+    ) -> bool {
         chat.read_with(cx, |c, _| {
             c.rows_in_view()
                 .is_some_and(|(first, last)| (first..=last).contains(&ix))

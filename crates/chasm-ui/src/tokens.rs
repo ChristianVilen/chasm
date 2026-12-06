@@ -388,8 +388,13 @@ pub mod motion {
         let w = 8.5 / FADE.as_secs_f32();
         gpui::SpringConfig::new(w * w, 2. * w, 1.)
     }
-    /// A minimap tick widening under the pointer (`width 120ms ease-out`).
-    pub const TICK: Duration = Duration::from_millis(120);
+    /// The minimap's ticks widening and lighting under the pointer
+    /// (`width 150ms ease-out, background-color 150ms`).
+    pub const TICK: Duration = Duration::from_millis(150);
+    /// How long the pointer rests on a long chat's minimap before its list
+    /// of prompts opens, and how long after leaving it closes.
+    pub const RAIL_LIST_OPEN: Duration = Duration::from_millis(200);
+    pub const RAIL_LIST_CLOSE: Duration = Duration::from_millis(150);
     /// A menu fading in; it closes at once.
     pub const MENU_FADE_IN: Duration = Duration::from_millis(100);
     /// One turn of a spinner (`spin .9s linear infinite`).

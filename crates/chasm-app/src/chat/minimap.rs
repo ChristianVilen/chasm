@@ -1,311 +1,1209 @@
-//! The transcript's minimap: a rail of marks on its right edge (`.mmap`)
-//! for the user's prompts, approvals, errors and what the find bar
-//! found. A click on a mark scrolls to it.
+//! The transcript's minimap (`.mmap`): a stack of prompt ticks centred
+//! beside the transcript. Each tick sits in an 11px row with no gap to the
+//! next, so the pointer is always on one. A click on a tick jumps to its
+//! prompt.
 //!
-//! Marks sit by their row's place among the transcript's rows, so rows the
-//! list hasn't measured have a place too; a long row takes no more of the
-//! rail than a short one. They cover the rows loaded so far: a page of
-//! earlier rows moves them down. A prompt's mark is lit while any part of
-//! its turn is in view.
+//! Up to [`MAX_TICKS`] prompts, each has a tick, and the pointer on one
+//! previews its turn beside the rail. Past that, the ticks sample the
+//! chat evenly, and resting on the rail opens a list of every prompt
+//! instead (`.mlist`): filterable, with the prompts in view marked, ↑↓
+//! and ↵ to pick one and Esc to close. It closes once the pointer has
+//! left both the rail and the list, unless its filter has focus.
+//!
+//! The rail covers the prompts loaded so far. It keeps its preview or
+//! list across re-renders, such as a reply streaming, until the count of
+//! prompts changes.
 
-use chasm_model::{Item, ItemBody, Notice, Request, RunOutcome, ToolOutcome};
+use std::ops::Range;
+use std::time::Instant;
+
+use chasm_editor::{Editor, EditorEvent};
+use chasm_model::{ItemBody, ItemStatus, ScopeId};
 use gpui::{
-    ClickEvent, Context, ListOffset, MouseButton, Pixels, SharedString, div, prelude::*, px,
-    relative,
+    App, ClickEvent, Context, Entity, FocusHandle, Focusable, HighlightStyle, KeyBinding,
+    ListOffset, MouseButton, Pixels, Rgba, ScrollHandle, SharedString, StyledText, Subscription,
+    Task, Window, actions, div, prelude::*, px,
 };
 
 use super::ChatView;
 use super::model::RowKey;
+use crate::icons::{Icon, icon};
 use crate::style;
 
-/// Marks closer than this share a place on the rail, as a fraction of it.
-const BUCKETS: f32 = 400.;
-/// A prompt's mark's tooltip shows this much of the prompt.
-const TIP_CHARS: usize = 120;
-/// The width of the rail's left lane, for what find found; the other
-/// marks take the rest.
-const FIND_LANE: Pixels = px(7.);
+actions!(
+    chat,
+    [
+        /// The prompt above in the minimap's list.
+        RailUp,
+        /// The prompt below in the minimap's list.
+        RailDown,
+        /// Jumps to the minimap list's prompt.
+        RailPick,
+        /// Closes the minimap's list.
+        CloseRail,
+    ]
+);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum MarkKind {
-    /// A prompt, with the start of its text.
-    Prompt(SharedString),
-    Approval,
-    Error,
-}
+/// The minimap list's key context.
+const LIST_CONTEXT: &str = "ChatRail";
 
-/// A mark of the rows: what it marks, at which row.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Mark {
-    pub row: usize,
-    pub kind: MarkKind,
-}
-
-/// What a mark of `item`'s row is, if any.
-fn kind_of(item: &Item) -> Option<MarkKind> {
-    match &item.body {
-        ItemBody::UserMessage { text, .. } => {
-            // Its words on one line, cut short.
-            let mut tip = String::new();
-            let mut chars = text
-                .split_whitespace()
-                .flat_map(|w| std::iter::once(' ').chain(w.chars()))
-                .skip(1);
-            tip.extend(chars.by_ref().take(TIP_CHARS));
-            if chars.next().is_some() {
-                tip.push('…');
-            }
-            Some(MarkKind::Prompt(tip.into()))
-        }
-        ItemBody::Request {
-            req: Request::Approval { .. },
-            ..
-        } => Some(MarkKind::Approval),
-        _ if failed(item) => Some(MarkKind::Error),
-        _ => None,
+/// Binds the minimap list's keys, over its filter's own: call after
+/// [`chasm_editor::init`].
+pub fn init(cx: &mut App) {
+    let field = format!("{LIST_CONTEXT} > Editor");
+    for ctx in [Some(LIST_CONTEXT), Some(field.as_str())] {
+        cx.bind_keys([
+            KeyBinding::new("up", RailUp, ctx),
+            KeyBinding::new("down", RailDown, ctx),
+            KeyBinding::new("enter", RailPick, ctx),
+            KeyBinding::new("escape", CloseRail, ctx),
+        ]);
     }
 }
 
-/// Whether `item` reports something failing, as opposed to stopping.
-pub(super) fn failed(item: &Item) -> bool {
-    match &item.body {
-        ItemBody::ToolCall {
-            result: Some(r), ..
+/// The most ticks the rail draws; a longer chat is sampled and listed.
+pub(super) const MAX_TICKS: usize = 20;
+/// Each tick's row: a 2px tick with padding either side.
+const PITCH: f32 = 11.;
+/// The rail's width, and its distance from the pane's right edge.
+const RAIL_WIDTH: Pixels = px(26.);
+const RAIL_RIGHT: Pixels = px(10.);
+/// A tick's width at rest and while the rail is in use.
+const TICK: f32 = 10.;
+const TICK_WIDE: f32 = 20.;
+/// The list's size, and the gap between it and the rail.
+const LIST_WIDTH: Pixels = px(340.);
+const LIST_HEIGHT: Pixels = px(420.);
+const LIST_GAP: Pixels = px(8.);
+/// The list's header, above its rows, and each row's height.
+const LIST_HEADER: f32 = 40.;
+const LIST_ROW: f32 = 26.;
+/// The preview shows this much of a reply, and the list this much of a
+/// prompt.
+const REPLY_CHARS: usize = 400;
+const PROMPT_CHARS: usize = 200;
+
+/// The prompts the rail's ticks stand for, of `prompts`: each one up to
+/// [`MAX_TICKS`], else that many sampled evenly, the first and last
+/// included.
+pub(super) fn ticks(prompts: usize) -> Vec<usize> {
+    if prompts <= MAX_TICKS {
+        return (0..prompts).collect();
+    }
+    (0..MAX_TICKS)
+        .map(|k| (k as f32 / (MAX_TICKS - 1) as f32 * (prompts - 1) as f32).round() as usize)
+        .collect()
+}
+
+/// Whether tick `k` of `ticks` is lit: whether any prompt it stands for,
+/// from its own up to the next tick's, has its turn in view.
+pub(super) fn tick_lit(ticks: &[usize], k: usize, in_view: &[bool]) -> bool {
+    let from = ticks[k];
+    let to = (ticks.get(k + 1).copied())
+        .unwrap_or(in_view.len())
+        .max(from + 1)
+        .min(in_view.len());
+    in_view.get(from..to).is_some_and(|v| v.iter().any(|v| *v))
+}
+
+/// The prompts whose text holds `query`, ignoring case, with where in it:
+/// all of them for an empty one.
+pub(super) fn filter(texts: &[SharedString], query: &str) -> Vec<(usize, Option<Range<usize>>)> {
+    let query = query.trim().to_lowercase();
+    (texts.iter().enumerate())
+        .filter_map(|(i, text)| {
+            if query.is_empty() {
+                return Some((i, None));
+            }
+            let lower = text.to_lowercase();
+            let at = lower.find(&query)?;
+            // Lowercasing can move bytes; then the match isn't marked.
+            let range = (lower.len() == text.len()).then(|| at..at + query.len());
+            Some((i, range))
+        })
+        .collect()
+}
+
+/// The list's count: all of them, or how many match of all.
+pub(super) fn count_label(shown: usize, all: usize, filtering: bool) -> String {
+    if filtering {
+        format!("{shown} of {all}")
+    } else {
+        all.to_string()
+    }
+}
+
+/// The keyboard's row after a step `down` or up from `at`, of `rows`.
+pub(super) fn step(at: Option<usize>, rows: usize, down: bool) -> Option<usize> {
+    if rows == 0 {
+        return None;
+    }
+    Some(match (at, down) {
+        (None, _) => 0,
+        (Some(at), true) => (at + 1).min(rows - 1),
+        (Some(at), false) => at.saturating_sub(1),
+    })
+}
+
+/// An open list of the prompts.
+struct List {
+    filter: Entity<Editor>,
+    query: String,
+    /// The row the keyboard is on, of those shown.
+    at: Option<usize>,
+    rows: ScrollHandle,
+    /// What had focus before the filter.
+    restore: Option<FocusHandle>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// The minimap's state between frames.
+#[derive(Default)]
+pub(super) struct Minimap {
+    /// The rows of the main scope's prompts, in order.
+    pub prompts: Vec<usize>,
+    /// The tick under the pointer, of a chat short enough for previews.
+    pub hovered: Option<usize>,
+    over_rail: bool,
+    over_list: bool,
+    list: Option<List>,
+    opening: Option<Task<()>>,
+    closing: Option<Task<()>>,
+    /// Whether the ticks are wide, and since when, for their easing.
+    wide: bool,
+    since: Option<Instant>,
+}
+
+impl Minimap {
+    /// Takes the prompts' rows; a new count of them drops the preview and
+    /// the list.
+    pub(super) fn set_prompts(&mut self, prompts: Vec<usize>) {
+        if prompts.len() != self.prompts.len() {
+            self.hovered = None;
+            self.list = None;
+            self.opening = None;
+            self.closing = None;
         }
-        | ItemBody::Subagent {
-            result: Some(r), ..
-        } => r.outcome == ToolOutcome::Error,
-        ItemBody::Notice { notice } => match notice {
-            Notice::Error { .. } | Notice::SignedOut {} => true,
-            Notice::RunEnded { outcome } => match outcome {
-                RunOutcome::Exited { status, signal } => {
-                    status.is_some_and(|s| s != 0) || signal.is_some()
-                }
-                RunOutcome::Interrupted { .. } | RunOutcome::SpawnFailed { .. } => true,
-                // Chasm stopped it to start it again.
-                RunOutcome::Restarted {} => false,
-            },
-            _ => false,
-        },
-        _ => false,
+        self.prompts = prompts;
+    }
+
+    /// Whether the list of prompts is open.
+    #[cfg(test)]
+    pub(super) fn list_open(&self) -> bool {
+        self.list.is_some()
+    }
+
+    /// The list's filter field.
+    #[cfg(test)]
+    pub(super) fn filter_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.list.as_ref().map(|l| l.filter.focus_handle(cx))
+    }
+
+    fn long(&self) -> bool {
+        self.prompts.len() > MAX_TICKS
     }
 }
 
 impl ChatView {
-    /// The rows' marks, in row order; a run of tool calls is marked
-    /// failed if any of its calls is.
-    pub(super) fn marks(&self, cx: &gpui::App) -> Vec<Mark> {
+    /// The rows of the main scope's prompts.
+    pub(super) fn prompt_rows(&self, cx: &App) -> Vec<usize> {
         let hub = self.hub.read(cx);
-        let mut out = Vec::new();
-        for (row, r) in self.rows.iter().enumerate() {
-            let (scope, ids): (_, Vec<_>) = match &r.key {
-                RowKey::Item(scope, id) => (scope, vec![id]),
-                RowKey::Run(scope, _) => (scope, r.members.iter().collect()),
-                _ => continue,
-            };
-            let Some(view) = self.view(hub, scope) else {
-                continue;
-            };
-            let kinds = ids.iter().filter_map(|id| kind_of(&view.get(id)?.item));
-            // A run's open calls mark their own rows.
-            let kind = match &r.key {
-                RowKey::Run(..) if self.model.is_open(&r.key) && ids.len() > 1 => None,
-                _ => kinds.into_iter().next(),
-            };
-            if let Some(kind) = kind {
-                out.push(Mark { row, kind });
-            }
-        }
-        out
+        let Some(view) = self.view(hub, &ScopeId::Main {}) else {
+            return Vec::new();
+        };
+        (self.rows.iter().enumerate())
+            .filter(|(_, r)| match &r.key {
+                RowKey::Item(ScopeId::Main {}, id) => view
+                    .get(id)
+                    .is_some_and(|t| matches!(t.item.body, ItemBody::UserMessage { .. })),
+                _ => false,
+            })
+            .map(|(ix, _)| ix)
+            .collect()
     }
 
-    /// The rail of marks over the transcript's right edge, when there is
-    /// more to mark than a lone prompt.
-    pub(super) fn render_minimap(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let prompts: Vec<usize> = (self.marks.iter())
-            .filter(|m| matches!(m.kind, MarkKind::Prompt(_)))
-            .map(|m| m.row)
-            .collect();
-        let hits = self.find.as_ref().map_or(&[][..], |f| &f.hits[..]);
-        let others = self.marks.len() - prompts.len();
-        if prompts.len() < 2 && others == 0 && hits.is_empty() {
+    /// Which prompts' turns, from the prompt to the next one, are in view.
+    pub(super) fn turns_in_view(&self) -> Vec<bool> {
+        let prompts = &self.minimap.prompts;
+        let Some((first, last)) = self.rows_in_view() else {
+            return vec![false; prompts.len()];
+        };
+        (prompts.iter().enumerate())
+            .map(|(k, &row)| {
+                let end = prompts.get(k + 1).copied().unwrap_or(self.rows.len());
+                row <= last && end > first
+            })
+            .collect()
+    }
+
+    /// Each prompt's text on a line, and how long its turn took, in
+    /// seconds.
+    fn prompt_texts(&self, cx: &App) -> Vec<(SharedString, Option<i64>)> {
+        let hub = self.hub.read(cx);
+        let Some(view) = self.view(hub, &ScopeId::Main {}) else {
+            return Vec::new();
+        };
+        let prompts = &self.minimap.prompts;
+        (prompts.iter().enumerate())
+            .map(|(k, &row)| {
+                let RowKey::Item(_, id) = &self.rows[row].key else {
+                    return (SharedString::default(), None);
+                };
+                let Some(prompt) = view.get(id).map(|t| &t.item) else {
+                    return (SharedString::default(), None);
+                };
+                let text = match &prompt.body {
+                    ItemBody::UserMessage { text, .. } => one_line(text, PROMPT_CHARS),
+                    _ => String::new(),
+                };
+                // From the prompt to the start of the turn's last item.
+                let end = prompts.get(k + 1).copied().unwrap_or(self.rows.len());
+                let last = (self.rows[row + 1..end].iter())
+                    .flat_map(|r| match &r.key {
+                        RowKey::Item(ScopeId::Main {}, id)
+                        | RowKey::Part(ScopeId::Main {}, id, _)
+                        | RowKey::Run(ScopeId::Main {}, id) => {
+                            std::iter::once(id).chain(r.members.iter()).collect()
+                        }
+                        _ => Vec::new(),
+                    })
+                    .filter_map(|id| view.get(id).map(|t| t.item.at_ms))
+                    .max();
+                let secs = last.map(|at| (at - prompt.at_ms) / 1000).filter(|s| *s > 0);
+                (text.into(), secs)
+            })
+            .collect()
+    }
+
+    /// Scrolls to prompt `k`.
+    pub(super) fn go_to_prompt(&mut self, k: usize, cx: &mut Context<Self>) {
+        if let Some(&row) = self.minimap.prompts.get(k) {
+            self.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        }
+    }
+
+    /// The pointer came onto the rail or left it.
+    fn hover_rail(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &mut self.minimap;
+        m.over_rail = over;
+        if over {
+            m.closing = None;
+            if m.long() && m.list.is_none() && m.opening.is_none() {
+                m.opening = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(style::motion::RAIL_LIST_OPEN)
+                        .await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.minimap.opening = None;
+                        if this.minimap.over_rail {
+                            this.open_rail_list(window, cx);
+                        }
+                    })
+                    .ok();
+                }));
+            }
+        } else {
+            m.opening = None;
+            m.hovered = None;
+            self.close_rail_soon(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The pointer came onto the list or left it.
+    fn hover_list(&mut self, over: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.minimap.over_list = over;
+        if over {
+            self.minimap.closing = None;
+        } else {
+            self.close_rail_soon(window, cx);
+        }
+    }
+
+    /// Closes the list a moment after the pointer and focus have both left
+    /// it and the rail, unless either comes back.
+    fn close_rail_soon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.rail_list_idle(window, cx) || self.minimap.closing.is_some() {
+            return;
+        }
+        self.minimap.closing = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(style::motion::RAIL_LIST_CLOSE)
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.minimap.closing = None;
+                if this.rail_list_idle(window, cx) {
+                    this.minimap.list = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Whether the list is open with neither the pointer nor focus on it
+    /// or the rail.
+    fn rail_list_idle(&self, window: &Window, cx: &App) -> bool {
+        let m = &self.minimap;
+        m.list.as_ref().is_some_and(|list| {
+            !m.over_rail
+                && !m.over_list
+                && !list.filter.focus_handle(cx).contains_focused(window, cx)
+        })
+    }
+
+    fn open_rail_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let filter = cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            editor.set_markdown(false, cx);
+            editor.set_style(super::find::query_style(), cx);
+            editor
+        });
+        let edits = cx.subscribe(&filter, |this: &mut ChatView, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                this.rail_filtered(cx);
+            }
+        });
+        let blurs = cx.on_focus_out(&filter.focus_handle(cx), window, |this, _, window, cx| {
+            this.close_rail_soon(window, cx)
+        });
+        let rows = ScrollHandle::new();
+        // Your place in the middle of the list.
+        let n = self.minimap.prompts.len();
+        if let Some(place) = self.turns_in_view().iter().position(|v| *v) {
+            let shown = (f32::from(LIST_HEIGHT) - LIST_HEADER).min(n as f32 * LIST_ROW);
+            let y = (place as f32 * LIST_ROW + LIST_ROW / 2. - shown / 2.)
+                .clamp(0., (n as f32 * LIST_ROW - shown).max(0.));
+            rows.set_offset(gpui::point(px(0.), px(-y)));
+        }
+        self.minimap.list = Some(List {
+            filter,
+            query: String::new(),
+            at: None,
+            rows,
+            restore: window.focused(cx),
+            _subscriptions: [edits, blurs],
+        });
+        cx.notify();
+    }
+
+    fn rail_filtered(&mut self, cx: &mut Context<Self>) {
+        let Some(list) = &mut self.minimap.list else {
+            return;
+        };
+        list.query = list.filter.read(cx).text().to_owned();
+        list.at = (!list.query.trim().is_empty()).then_some(0);
+        list.rows.set_offset(gpui::point(px(0.), px(0.)));
+        cx.notify();
+    }
+
+    /// The prompts the list shows, by index.
+    fn rail_list_rows(&self, cx: &App) -> Vec<usize> {
+        let Some(list) = &self.minimap.list else {
+            return Vec::new();
+        };
+        let texts: Vec<_> = self.prompt_texts(cx).into_iter().map(|(t, _)| t).collect();
+        filter(&texts, &list.query)
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn rail_step(&mut self, down: bool, cx: &mut Context<Self>) {
+        let rows = self.rail_list_rows(cx).len();
+        let Some(list) = &mut self.minimap.list else {
+            return;
+        };
+        list.at = step(list.at, rows, down);
+        if let Some(at) = list.at {
+            list.rows.scroll_to_item(at);
+        }
+        cx.notify();
+    }
+
+    fn rail_up(&mut self, _: &RailUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.rail_step(false, cx);
+    }
+
+    fn rail_down(&mut self, _: &RailDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.rail_step(true, cx);
+    }
+
+    fn rail_pick(&mut self, _: &RailPick, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.rail_list_rows(cx);
+        let at = self.minimap.list.as_ref().and_then(|l| l.at).unwrap_or(0);
+        if let Some(&k) = rows.get(at) {
+            self.go_to_prompt(k, cx);
+            self.close_rail(&CloseRail, window, cx);
+        }
+    }
+
+    fn close_rail(&mut self, _: &CloseRail, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = self.minimap.list.take() else {
+            return;
+        };
+        self.minimap.closing = None;
+        if list.filter.focus_handle(cx).contains_focused(window, cx) {
+            let back = (list.restore)
+                .filter(|_| self.mode == super::Mode::Active)
+                .or_else(|| self.composer_focus(cx));
+            if let Some(handle) = back {
+                window.focus(&handle, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The rail beside the transcript, with two prompts or more, and its
+    /// list while open.
+    pub(super) fn render_minimap(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let n = self.minimap.prompts.len();
+        if n < 2 {
             return None;
         }
-        let rows = self.rows.len().max(1) as f32;
-        let at = |row: usize| (row as f32 + 0.5) / rows;
-        let bucket = |row: usize| (at(row) * BUCKETS) as i32;
-        let (first, last) = self.rows_in_view().unwrap_or((usize::MAX, 0));
-        let turns = prompts.len();
-        let mut ticks = Vec::new();
+        let ids = ticks(n);
+        let in_view = self.turns_in_view();
 
-        // What was found, in a lane of its own on the left; the current
-        // match over the others.
-        let current = self.find.as_ref().and_then(|f| f.current);
-        let mut seen = None;
-        for (ix, hit) in hits.iter().enumerate() {
-            let b = bucket(hit.row);
-            if seen == Some(b) && current != Some(ix) {
-                continue;
-            }
-            seen = Some(b);
-            let on = current == Some(ix);
-            let color = if on {
-                style::wait()
-            } else {
-                style::alpha(style::wait(), 0.55)
-            };
-            ticks.push(
-                tick(("find-mark", ix), at(hit.row), FIND_LANE, false)
-                    .child(bar(if on { 7. } else { 5. }, 2., color, false))
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_match(ix, cx)),
-                    )
-                    .into_any_element(),
-            );
+        // The ticks ease between their widths at rest and in use.
+        let wide = self.minimap.over_rail || self.minimap.list.is_some();
+        if wide != self.minimap.wide {
+            self.minimap.wide = wide;
+            self.minimap.since = Some(Instant::now());
         }
-
-        let mut seen = std::collections::HashSet::new();
-        let mut turn = 0;
-        for (ix, mark) in self.marks.iter().enumerate() {
-            let is_prompt = matches!(mark.kind, MarkKind::Prompt(_));
-            turn += usize::from(is_prompt);
-            if !seen.insert((bucket(mark.row), std::mem::discriminant(&mark.kind))) {
-                continue;
-            }
-            let row = mark.row;
-            let (color, tip): (gpui::Rgba, SharedString) = match &mark.kind {
-                MarkKind::Prompt(text) => {
-                    // Lit while any part of its turn, up to the next
-                    // prompt, is in view.
-                    let end = prompts.get(turn).copied().unwrap_or(self.rows.len());
-                    let lit = row <= last && end > first;
-                    let color = if lit { style::muted() } else { style::edge() };
-                    (color, format!("{text}\nTurn {turn} of {turns}").into())
-                }
-                MarkKind::Approval => (style::wait(), "Approval".into()),
-                MarkKind::Error => (style::fail(), "Error".into()),
-            };
-            ticks.push(
-                tick(("mark", ix), at(row), px(18.) - FIND_LANE, true)
-                    .group("mark")
-                    .child(bar(9., 3., color, is_prompt))
-                    .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.list.scroll_to(ListOffset {
-                            item_ix: row,
-                            offset_in_item: px(0.),
-                        });
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
+        let t = (self.minimap.since)
+            .map_or(1., |since| {
+                since.elapsed().as_secs_f32() / style::motion::TICK.as_secs_f32()
+            })
+            .min(1.);
+        if t < 1. {
+            window.request_animation_frame();
         }
+        let eased = 1. - (1. - t) * (1. - t);
+        let (from, to) = if wide {
+            (TICK, TICK_WIDE)
+        } else {
+            (TICK_WIDE, TICK)
+        };
+        let width = from + (to - from) * eased;
 
+        let hovered = self.minimap.hovered;
+        let preview = (hovered.filter(|_| !self.minimap.long()))
+            .and_then(|k| self.render_preview(k, ids[k], cx));
+        let ticks = (0..ids.len()).map(|k| {
+            let lit = tick_lit(&ids, k, &in_view);
+            let color: Rgba = match () {
+                _ if hovered == Some(k) => style::accent(),
+                _ if lit && wide => style::strong(),
+                _ if lit => style::alpha(style::text(), 0.5),
+                _ => style::alpha(style::text(), 0.22),
+            };
+            let prompt = ids[k];
+            div()
+                .id(("minimap-tick", k))
+                .h(px(PITCH))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_end()
+                .pr(px(3.))
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    let m = &mut this.minimap;
+                    if *over && !m.long() {
+                        m.hovered = Some(k);
+                    } else if !*over && m.hovered == Some(k) {
+                        m.hovered = None;
+                    }
+                    cx.notify();
+                }))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.go_to_prompt(prompt, cx);
+                }))
+                .child(div().w(px(width)).h(px(2.)).rounded(px(1.)).bg(color))
+        });
+
+        let rail = div()
+            .id("minimap")
+            .relative()
+            .w(RAIL_WIDTH)
+            .flex()
+            .flex_col()
+            .on_hover(
+                cx.listener(|this, over: &bool, window, cx| this.hover_rail(*over, window, cx)),
+            )
+            // A press on the rail doesn't start a selection.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .debug_selector(|| "minimap-rail".into())
+            .children(ticks)
+            .children(preview);
+
+        let list = self.render_rail_list(&in_view, window, cx);
         Some(
             div()
-                .id("minimap")
                 .absolute()
-                .top(style::space::S12)
-                .bottom(style::space::S12 + super::FADE)
-                .right(style::space::S16)
-                .w(px(18.))
-                // A press on the rail doesn't start a selection.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(ticks),
+                .top_0()
+                .bottom_0()
+                .right(RAIL_RIGHT)
+                .flex()
+                .items_center()
+                .child(rail)
+                .children(list.map(|list| {
+                    // Centred on the rail and kept inside the pane.
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(RAIL_WIDTH + LIST_GAP)
+                        .py(px(8.))
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .child(list)
+                })),
         )
     }
-}
 
-/// A mark's hit area, `at` of the way down the rail and `width` wide, on
-/// its right edge, or its left with `right` unset. The topmost of marks
-/// that overlap takes a click.
-fn tick(
-    id: impl Into<gpui::ElementId>,
-    at: f32,
-    width: Pixels,
-    right: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let tick = div()
-        .id(id)
-        .absolute()
-        .top(relative(at))
-        .mt(px(-5.5))
-        .h(px(11.))
-        .w(width)
-        .flex()
-        .items_center()
-        .occlude()
-        .cursor_pointer();
-    if right {
-        tick.right_0().justify_end().pr(px(2.))
-    } else {
-        tick.left_0()
+    /// The preview beside tick `k`, of prompt `i`: the prompt, its turn's
+    /// last reply, and where the turn is.
+    fn render_preview(&mut self, k: usize, i: usize, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let n = self.minimap.prompts.len();
+        let (prompt, reply) = self.turn_preview(i, cx)?;
+        let secs = self.prompt_texts(cx).get(i).and_then(|(_, s)| *s);
+        let place = match secs {
+            Some(secs) => format!("Turn {} of {n} · {}", i + 1, super::dock::duration(secs)),
+            None => format!("Turn {} of {n}", i + 1),
+        };
+        Some(
+            div()
+                .absolute()
+                .right(RAIL_WIDTH + LIST_GAP)
+                .top(px(k as f32 * PITCH + PITCH / 2. - 16.))
+                .w(px(290.))
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .pt(px(9.))
+                .px(px(11.))
+                .pb(px(10.))
+                .bg(style::panel2())
+                .border_1()
+                .border_color(style::edge())
+                .rounded(style::radius::R8)
+                .shadow(popup_shadow())
+                .text_size(style::size::S12)
+                .line_height(px(18.))
+                .child(
+                    div()
+                        .text_color(style::strong())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .line_clamp(2)
+                        .child(prompt),
+                )
+                .children(
+                    reply.map(|reply| div().text_color(style::muted()).line_clamp(3).child(reply)),
+                )
+                .child(
+                    div()
+                        .text_color(style::faint())
+                        .text_size(style::size::S11)
+                        .child(place),
+                ),
+        )
+    }
+
+    /// The list of prompts, while open.
+    fn render_rail_list(
+        &self,
+        in_view: &[bool],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let list = self.minimap.list.as_ref()?;
+        let focused = list.filter.focus_handle(cx).contains_focused(window, cx);
+        let texts = self.prompt_texts(cx);
+        let all = texts.len();
+        let names: Vec<_> = texts.iter().map(|(t, _)| t.clone()).collect();
+        let shown = filter(&names, &list.query);
+        let filtering = !list.query.trim().is_empty();
+        let count = count_label(shown.len(), all, filtering);
+        let rows = (shown.iter().enumerate()).map(|(r, (i, range))| {
+            let i = *i;
+            let (text, secs) = texts[i].clone();
+            let here = in_view.get(i).copied().unwrap_or(false);
+            let highlights = range.clone().map(|range| {
+                let mark = HighlightStyle {
+                    color: Some(style::accent().into()),
+                    font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                    ..Default::default()
+                };
+                (range, mark)
+            });
+            div()
+                .id(("minimap-row", i))
+                .relative()
+                .flex_none()
+                .h(px(LIST_ROW))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(style::radius::R5)
+                .cursor_pointer()
+                .text_color(style::text2())
+                .hover(|s| s.bg(style::sel()).text_color(style::text()))
+                .when(list.at == Some(r), |d| {
+                    d.bg(style::sel()).text_color(style::text())
+                })
+                // Your place: an accent bar and bold text, apart from the fill.
+                .when(here, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(1.))
+                            .top(px(6.))
+                            .bottom(px(6.))
+                            .w(px(2.))
+                            .rounded(px(1.))
+                            .bg(style::accent()),
+                    )
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.go_to_prompt(i, cx);
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(px(18.))
+                        .text_right()
+                        .text_color(style::faint())
+                        .font_features(style::tabular())
+                        .child((i + 1).to_string()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .when(here, |d| {
+                            d.text_color(style::accent())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                        })
+                        .child(StyledText::new(text).with_highlights(highlights)),
+                )
+                .children(secs.map(|secs| {
+                    div()
+                        .flex_none()
+                        .text_color(style::faint())
+                        .text_size(style::size::S11)
+                        .font_features(style::tabular())
+                        .child(super::dock::duration(secs))
+                }))
+        });
+        let placeholder = list.query.is_empty().then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .text_color(style::faint())
+                .child("Filter your messages")
+        });
+        let field = div()
+            .flex_none()
+            .mt(px(8.))
+            .mx(px(8.))
+            .mb(px(4.))
+            .px(px(8.))
+            .h(style::height::H28)
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .border_1()
+            .border_color(if focused {
+                style::edge()
+            } else {
+                style::border()
+            })
+            .rounded(style::radius::R6)
+            .bg(style::bg())
+            .text_color(style::faint())
+            .child(icon(Icon::Search, style::icon::I12).text_color(style::faint()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(placeholder)
+                    .child(list.filter.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(style::size::S11)
+                    .font_features(style::tabular())
+                    .child(count),
+            );
+        let none = shown.is_empty().then(|| {
+            div()
+                .pt(px(6.))
+                .px(px(8.))
+                .pb(px(8.))
+                .text_color(style::faint())
+                .child("No messages match")
+        });
+        Some(
+            div()
+                .id("minimap-list")
+                .debug_selector(|| "minimap-list".into())
+                .key_context(LIST_CONTEXT)
+                .on_action(cx.listener(Self::rail_up))
+                .on_action(cx.listener(Self::rail_down))
+                .on_action(cx.listener(Self::rail_pick))
+                .on_action(cx.listener(Self::close_rail))
+                .on_hover(
+                    cx.listener(|this, over: &bool, window, cx| this.hover_list(*over, window, cx)),
+                )
+                .occlude()
+                .flex_shrink(1.)
+                .min_h_0()
+                .w(LIST_WIDTH)
+                .max_h(LIST_HEIGHT)
+                .flex()
+                .flex_col()
+                .bg(style::panel2())
+                .border_1()
+                .border_color(style::edge())
+                .rounded(style::radius::R8)
+                .shadow(popup_shadow())
+                .text_size(style::size::S12)
+                .child(field)
+                .child(
+                    div()
+                        .id("minimap-rows")
+                        .flex_shrink(1.)
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&list.rows)
+                        .px(px(4.))
+                        .pb(px(4.))
+                        .flex()
+                        .flex_col()
+                        .children(rows)
+                        .children(none),
+                ),
+        )
+    }
+
+    /// Prompt `k`'s text and the start of its turn's last reply, each on
+    /// a line.
+    fn turn_preview(
+        &mut self,
+        k: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<(SharedString, Option<SharedString>)> {
+        let row = *self.minimap.prompts.get(k)?;
+        let end = (self.minimap.prompts.get(k + 1).copied()).unwrap_or(self.rows.len());
+        let hub = self.hub.clone();
+        let hub = hub.read(cx);
+        let view = self.view(hub, &ScopeId::Main {})?;
+        let RowKey::Item(_, id) = &self.rows.get(row)?.key else {
+            return None;
+        };
+        let ItemBody::UserMessage { text, .. } = &view.get(id)?.item.body else {
+            return None;
+        };
+        let prompt = one_line(text, usize::MAX);
+        let reply = self.rows[row + 1..end].iter().rev().find_map(|r| {
+            let (RowKey::Item(ScopeId::Main {}, id) | RowKey::Part(ScopeId::Main {}, id, _)) =
+                &r.key
+            else {
+                return None;
+            };
+            let item = &view.get(id)?.item;
+            match &item.body {
+                ItemBody::AssistantText { text, .. } => Some((
+                    id.clone(),
+                    text.clone(),
+                    item.status == ItemStatus::Streaming,
+                )),
+                _ => None,
+            }
+        });
+        let reply = reply.map(|(id, text, streaming)| {
+            // As it reads, without the markup.
+            let parsed = self.markdown.get(&id, &text, streaming);
+            let mut plain = String::new();
+            for part in parsed.parts.iter() {
+                for t in chasm_markup_view::part_texts(parsed.block(part), part.part) {
+                    plain.push_str(&t);
+                    plain.push(' ');
+                }
+                if plain.len() > REPLY_CHARS * 4 {
+                    break;
+                }
+            }
+            one_line(&plain, REPLY_CHARS).into()
+        });
+        Some((prompt.into(), reply))
     }
 }
 
-/// A mark's bar, `width` by `height`; a prompt's widens and brightens
-/// under the pointer (`.tk:hover`).
-fn bar(width: f32, height: f32, color: gpui::Rgba, grows: bool) -> gpui::Div {
-    div()
-        .w(px(width))
-        .h(px(height))
-        .rounded(px(2.))
-        .bg(color)
-        .when(grows, |d| {
-            d.group_hover("mark", |s| s.w(px(15.)).bg(style::strong()))
-        })
+/// A popup's shadow (`0 12px 32px rgba(0,0,0,.5)`).
+fn popup_shadow() -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: gpui::hsla(0., 0., 0., 0.5),
+        offset: gpui::point(px(0.), px(12.)),
+        blur_radius: px(32.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}
+
+/// `text`'s words on one line, cut after `chars` characters.
+fn one_line(text: &str, chars: usize) -> String {
+    let mut out = String::new();
+    let mut letters = text
+        .split_whitespace()
+        .flat_map(|w| std::iter::once(' ').chain(w.chars()))
+        .skip(1);
+    out.extend(letters.by_ref().take(chars));
+    if letters.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{ItemId, ItemStatus, ScopeId, ToolKind, ToolResult};
+    use std::time::Duration;
 
     use super::*;
 
-    fn item(body: ItemBody) -> Item {
-        Item {
-            id: ItemId::user("i"),
-            scope: ScopeId::Main {},
-            parent: None,
-            turn: None,
-            status: ItemStatus::Complete,
-            at_ms: 0,
-            body,
-        }
+    #[test]
+    fn up_to_twenty_prompts_each_has_a_tick() {
+        assert_eq!(ticks(6), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(ticks(20).len(), 20);
     }
 
     #[test]
-    fn errors_are_failures_not_stops() {
-        let tool = |outcome| {
-            item(ItemBody::ToolCall {
-                tool: ToolKind::Bash,
-                name: "Bash".into(),
-                input: serde_json::Value::Null,
-                result: Some(ToolResult {
-                    outcome,
-                    preview: String::new(),
-                    full: None,
-                    patch: Vec::new(),
-                }),
+    fn past_twenty_prompts_twenty_ticks_sample_them_evenly() {
+        let t = ticks(28);
+        assert_eq!(t.len(), MAX_TICKS);
+        assert_eq!((t[0], t[19]), (0, 27));
+        // Gaps of one or two prompts, never more.
+        assert!(
+            t.windows(2).all(|w| (1..=2).contains(&(w[1] - w[0]))),
+            "{t:?}"
+        );
+        let t = ticks(1000);
+        assert_eq!((t.len(), t[0], t[19]), (20, 0, 999));
+    }
+
+    #[test]
+    fn a_sampled_tick_is_lit_while_any_prompt_it_covers_is_in_view() {
+        let t = ticks(28);
+        // A tick standing for two prompts is lit by the second.
+        let k = (0..19).find(|&k| t[k + 1] - t[k] == 2).unwrap();
+        let mut in_view = vec![false; 28];
+        in_view[t[k] + 1] = true;
+        assert!(tick_lit(&t, k, &in_view));
+        assert!(!tick_lit(&t, k + 1, &in_view));
+        assert!(k == 0 || !tick_lit(&t, k - 1, &in_view));
+        // The last tick stands for the last prompt.
+        in_view[27] = true;
+        assert!(tick_lit(&t, 19, &in_view));
+        // One tick per prompt: each lit with its own.
+        let mut in_view = vec![false; 6];
+        in_view[3] = true;
+        let lit: Vec<_> = (0..6).map(|k| tick_lit(&ticks(6), k, &in_view)).collect();
+        assert_eq!(lit, [false, false, false, true, false, false]);
+    }
+
+    #[test]
+    fn the_filter_matches_prompts_ignoring_case_and_marks_where() {
+        let texts: Vec<SharedString> = ["Run the auth tests", "Rebase on main", "AUTH docs"]
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        assert_eq!(filter(&texts, "").len(), 3);
+        assert_eq!(
+            filter(&texts, "auth"),
+            vec![(0, Some(8..12)), (2, Some(0..4))]
+        );
+        assert_eq!(filter(&texts, "  main "), vec![(1, Some(10..14))]);
+        assert!(filter(&texts, "zebra").is_empty());
+        assert_eq!(count_label(2, 28, true), "2 of 28");
+        assert_eq!(count_label(28, 28, false), "28");
+    }
+
+    #[test]
+    fn the_keyboard_steps_within_the_rows() {
+        assert_eq!(step(None, 5, true), Some(0));
+        assert_eq!(step(Some(0), 5, true), Some(1));
+        assert_eq!(step(Some(4), 5, true), Some(4));
+        assert_eq!(step(Some(0), 5, false), Some(0));
+        assert_eq!(step(Some(3), 5, false), Some(2));
+        assert_eq!(step(Some(1), 0, true), None);
+    }
+
+    use chasm_model::ItemStatus;
+    use chasm_protocol::{ItemRev, TimelineRow};
+    use gpui::{Modifiers, Point, TestAppContext, VisualTestContext};
+
+    use super::super::find::tests::{frames, in_view, prompt, serve};
+    use super::super::tests::{live, mount_split, reply, serve_live, session};
+    use super::super::timeline;
+    use crate::sync::SyncHub;
+
+    /// `n` turns, each a prompt "Question t" and a reply, the last reply
+    /// still streaming.
+    fn chat(n: u64) -> Vec<TimelineRow> {
+        (0..n)
+            .flat_map(|t| {
+                let status = if t + 1 == n {
+                    ItemStatus::Streaming
+                } else {
+                    ItemStatus::Complete
+                };
+                [
+                    prompt(t * 2, &format!("Question {t}")),
+                    reply(t * 2 + 1, &format!("Answer {t}."), status),
+                ]
             })
+            .collect()
+    }
+
+    /// Mounts chats, the first holding `n` turns, scrolled to its end.
+    fn mount(n: u64, cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        serve(cx, chat(n), None);
+        frames(cx);
+        (chats[0].clone(), cx)
+    }
+
+    /// The middle of tick `k`, and a point left of the list.
+    fn tick(k: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
+        let rail = cx.debug_bounds("minimap-rail").expect("the rail shows");
+        gpui::point(
+            rail.center().x,
+            rail.top() + px(k as f32 * PITCH + PITCH / 2.),
+        )
+    }
+
+    fn away(cx: &mut VisualTestContext) -> Point<Pixels> {
+        let rail = cx.debug_bounds("minimap-rail").unwrap();
+        gpui::point(rail.left() - px(400.), rail.top())
+    }
+
+    fn hover(at: Point<Pixels>, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn open(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
+        chat.read_with(cx, |c, _| c.minimap.list_open())
+    }
+
+    /// The last reply grows by a delta, as it streams.
+    fn stream(more: &str, cx: &mut VisualTestContext, n: u64) {
+        use chasm_client::Event;
+        use chasm_protocol::{Op, Row, ServerMsg, SubId};
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+        });
+        let mut row = reply(
+            n * 2 - 1,
+            &format!("Answer {}. {more}", n - 1),
+            ItemStatus::Streaming,
+        );
+        row.rev = ItemRev { epoch: 1, n: 2 };
+        let msg = ServerMsg::Delta {
+            sub: SubId(201),
+            seq: 1,
+            ops: vec![Op::Upsert(Box::new(Row::Item(row)))],
         };
-        assert!(failed(&tool(ToolOutcome::Error)));
-        assert!(!failed(&tool(ToolOutcome::Interrupted)));
-        let ended = |outcome| {
-            item(ItemBody::Notice {
-                notice: Notice::RunEnded { outcome },
-            })
-        };
-        assert!(failed(&ended(RunOutcome::Exited {
-            status: Some(1),
-            signal: None
-        })));
-        assert!(!failed(&ended(RunOutcome::Exited {
-            status: Some(0),
-            signal: None
-        })));
-        assert!(!failed(&item(ItemBody::Notice {
-            notice: Notice::Interrupted {},
-        })));
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(vec![Event::Topic { handle, msg }], cx)
+        });
+        frames(cx);
+    }
+
+    #[gpui::test]
+    fn a_tick_previews_its_turn_and_a_click_jumps_to_it(cx: &mut TestAppContext) {
+        let (chat, cx) = mount(6, cx);
+        let rows = chat.read_with(cx, |c, _| c.minimap.prompts.clone());
+        assert_eq!(rows.len(), 6);
+
+        hover(tick(2, cx), cx);
+        frames(cx);
+        assert_eq!(chat.read_with(cx, |c, _| c.minimap.hovered), Some(2));
+        // A short chat never opens the list, however long the pointer rests.
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        assert!(!open(&chat, cx));
+
+        // The rows above and below a tick's own pick the neighbours: the
+        // ticks have no gaps between them.
+        hover(tick(3, cx) - gpui::point(px(0.), px(5.)), cx);
+        assert_eq!(chat.read_with(cx, |c, _| c.minimap.hovered), Some(3));
+
+        hover(away(cx), cx);
+        assert_eq!(chat.read_with(cx, |c, _| c.minimap.hovered), None);
+    }
+
+    #[gpui::test]
+    fn a_long_chat_lists_its_prompts_after_a_rest_and_closes_after_leaving(
+        cx: &mut TestAppContext,
+    ) {
+        let (chat, cx) = mount(28, cx);
+        // Twenty ticks, 11px apart.
+        let rail = cx.debug_bounds("minimap-rail").unwrap();
+        assert_eq!(rail.size.height, px(20. * PITCH));
+
+        hover(tick(4, cx), cx);
+        // No single previews on a sampled rail.
+        assert_eq!(chat.read_with(cx, |c, _| c.minimap.hovered), None);
+        cx.executor().advance_clock(Duration::from_millis(199));
+        cx.run_until_parked();
+        assert!(!open(&chat, cx), "opened before 200ms");
+        cx.executor().advance_clock(Duration::from_millis(2));
+        cx.run_until_parked();
+        assert!(open(&chat, cx), "didn't open after 200ms");
+        frames(cx);
+        let list = cx.debug_bounds("minimap-list").expect("the list shows");
+        assert_eq!(list.size.width, LIST_WIDTH);
+        assert!(list.size.height <= LIST_HEIGHT);
+        assert!(list.right() <= rail.left());
+
+        // Leaving the rail for the list keeps it open.
+        hover(away(cx), cx);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        hover(list.center(), cx);
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(open(&chat, cx), "closed with the pointer on it");
+
+        // Leaving both closes it 150ms later.
+        hover(away(cx), cx);
+        cx.executor().advance_clock(Duration::from_millis(149));
+        cx.run_until_parked();
+        assert!(open(&chat, cx), "closed before 150ms");
+        cx.executor().advance_clock(Duration::from_millis(2));
+        cx.run_until_parked();
+        assert!(!open(&chat, cx), "still open after 150ms");
+
+        // A pass over the rail shorter than 200ms opens nothing.
+        hover(tick(4, cx), cx);
+        cx.executor().advance_clock(Duration::from_millis(150));
+        hover(away(cx), cx);
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(!open(&chat, cx));
+    }
+
+    #[gpui::test]
+    fn the_list_filters_and_picks_with_the_keyboard(cx: &mut TestAppContext) {
+        let (chat, cx) = mount(28, cx);
+        hover(tick(0, cx), cx);
+        cx.executor().advance_clock(Duration::from_millis(201));
+        frames(cx);
+        // The last turn is in view: your place.
+        let here = chat.read_with(cx, |c, _| c.turns_in_view());
+        assert!(here[27]);
+        assert!(!here[0]);
+        let rows = |cx: &mut VisualTestContext| chat.read_with(cx, |c, cx| c.rail_list_rows(cx));
+        assert_eq!(rows(cx).len(), 28);
+
+        let filter = chat.read_with(cx, |c, cx| c.minimap.filter_focus(cx).unwrap());
+        cx.update(|window, cx| window.focus(&filter, cx));
+        cx.simulate_input("question 1");
+        frames(cx);
+        assert_eq!(rows(cx), vec![1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+        let label = chat.read_with(cx, |c, cx| {
+            let m = &c.minimap;
+            count_label(c.rail_list_rows(cx).len(), m.prompts.len(), true)
+        });
+        assert_eq!(label, "11 of 28");
+
+        // Focus in the filter keeps the list open with the pointer away.
+        hover(away(cx), cx);
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(open(&chat, cx));
+
+        // The first match is the keyboard's; ↓↓↑ ↵ picks the second,
+        // "Question 10".
+        cx.simulate_keystrokes("down down up enter");
+        frames(cx);
+        assert!(!open(&chat, cx), "↵ closes the list");
+        let row = chat.read_with(cx, |c, _| c.minimap.prompts[10]);
+        assert!(in_view(&chat, row, cx), "didn't jump to prompt 10");
+
+        // Nothing matching says so; Esc closes.
+        hover(tick(0, cx), cx);
+        cx.executor().advance_clock(Duration::from_millis(201));
+        frames(cx);
+        let filter = chat.read_with(cx, |c, cx| c.minimap.filter_focus(cx).unwrap());
+        cx.update(|window, cx| window.focus(&filter, cx));
+        cx.simulate_input("zebra");
+        frames(cx);
+        assert!(rows(cx).is_empty());
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+        assert!(!open(&chat, cx), "Esc didn't close the list");
+    }
+
+    #[gpui::test]
+    fn the_preview_and_the_list_survive_a_streaming_reply(cx: &mut TestAppContext) {
+        let (chat, cx) = mount(6, cx);
+        hover(tick(5, cx), cx);
+        frames(cx);
+        assert_eq!(chat.read_with(cx, |c, _| c.minimap.hovered), Some(5));
+        stream("And more.", cx, 6);
+        assert_eq!(
+            chat.read_with(cx, |c, _| c.minimap.hovered),
+            Some(5),
+            "the preview closed as the reply streamed"
+        );
+        // It shows the reply as it is now.
+        let (prompt, reply) = chat.update(cx, |c, cx| c.turn_preview(5, cx)).unwrap();
+        assert_eq!(prompt.as_ref(), "Question 5");
+        assert_eq!(reply.unwrap().as_ref(), "Answer 5. And more.");
+    }
+
+    #[gpui::test]
+    fn the_list_survives_a_streaming_reply(cx: &mut TestAppContext) {
+        let (chat, cx) = mount(28, cx);
+        hover(tick(4, cx), cx);
+        cx.executor().advance_clock(Duration::from_millis(201));
+        frames(cx);
+        let filter = chat.read_with(cx, |c, cx| c.minimap.filter_focus(cx).unwrap());
+        cx.update(|window, cx| window.focus(&filter, cx));
+        cx.simulate_input("question 2");
+        frames(cx);
+        stream("And more.", cx, 28);
+        assert!(open(&chat, cx), "the list closed as the reply streamed");
+        let query = chat.read_with(cx, |c, cx| c.rail_list_rows(cx).len());
+        assert_eq!(query, 9, "the filter was lost");
+    }
+
+    #[test]
+    fn one_line_collapses_whitespace_and_cuts() {
+        assert_eq!(one_line("a\n\n  b c", 10), "a b c");
+        assert_eq!(one_line("abc def", 5), "abc d…");
     }
 }

@@ -65,6 +65,7 @@ fn run_shell() -> Result<()> {
             chasm_editor::init(cx);
             chat::composer::init(cx);
             chat::find::init(cx);
+            chat::minimap::init(cx);
             new_worktree::init(cx);
             remove_worktree::init(cx);
             chooser::init(cx);

@@ -24,7 +24,7 @@ pub mod find;
 mod markdown;
 mod mentions;
 mod meta;
-mod minimap;
+pub mod minimap;
 pub mod model;
 mod recall;
 mod rows;
@@ -124,8 +124,8 @@ pub struct ChatView {
     selection: Entity<TextSelection>,
     /// The find bar, while open.
     find: Option<find::Find>,
-    /// The minimap's marks of the rows, other than what find found.
-    marks: Vec<minimap::Mark>,
+    /// The minimap's prompts, and its preview or list of them.
+    minimap: minimap::Minimap,
     /// The scroll to the current match last done, by its request's
     /// serial, and how many frames the one after it has waited for its
     /// row to be laid out.
@@ -287,7 +287,7 @@ impl ChatView {
             wells: HashMap::new(),
             selection,
             find: None,
-            marks: Vec::new(),
+            minimap: minimap::Minimap::default(),
             reveal: Rc::default(),
             shown: Rc::default(),
         };
@@ -541,7 +541,8 @@ impl ChatView {
             .filter(|k| self.model.is_open(k) || matches!(k, RowKey::Files(_)))
             .collect();
         self.wells.retain(|(k, _), _| open.contains(k));
-        self.marks = self.marks(cx);
+        let prompts = self.prompt_rows(cx);
+        self.minimap.set_prompts(prompts);
         self.refresh_find(cx);
     }
 
@@ -813,7 +814,7 @@ impl Render for ChatView {
                     .fade_bottom(FADE, fade_background),
                 )
                 .child(fade)
-                .children(self.render_minimap(cx))
+                .children(self.render_minimap(window, cx))
                 .children(self.render_find(window, cx)),
         };
         // It fills the place its host gives it as a cached view.
@@ -904,6 +905,7 @@ pub(crate) mod tests {
             chasm_editor::init(cx);
             composer::init(cx);
             find::init(cx);
+            minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);
         });
@@ -1107,6 +1109,7 @@ pub(crate) mod tests {
             chasm_editor::init(cx);
             composer::init(cx);
             find::init(cx);
+            minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);
         });
