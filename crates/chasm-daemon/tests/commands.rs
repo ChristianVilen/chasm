@@ -1049,6 +1049,101 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     assert_eq!(live.timeline(&id), shown);
 }
 
+/// A rewind taken back by undoing a later one can be undone again, files
+/// and all: retention keeps what an undo needs until a later run starts.
+#[test]
+fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    git(&cwd, &["init", "-q"]);
+    let file = cwd.join("notes.txt");
+    fs::write(&file, "before").unwrap();
+    let script = rewind_turns(SID, &["first", "second", "third"], 1, &file, "");
+    let live = Live::new(&[&script]);
+    let mut app = App::new(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let id = session.to_string();
+    for (n, text) in [(1, "first"), (2, "second"), (3, "third")] {
+        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+        wait_until("the turn to end", || {
+            let state = live.live_state(&id);
+            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+        });
+    }
+    let prompt = |text: &str| {
+        live.timeline(&id)
+            .into_iter()
+            .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text: t, .. } if t == text))
+            .map(|(_, i)| i.id)
+            .unwrap()
+    };
+    let rewind = |app: &mut App, to: chasm_model::ItemId| {
+        let action = chasm_client::new_action_id();
+        let act = |app: &mut App| {
+            app.act_as(
+                action,
+                Action::Rewind {
+                    session,
+                    to: to.clone(),
+                    files: true,
+                },
+            )
+        };
+        let mut result = act(app);
+        while result == rejected(Rejection::StopPending {}) {
+            std::thread::sleep(Duration::from_millis(50));
+            result = act(app);
+        }
+        assert_eq!(result, done(None));
+        action
+    };
+    let third = rewind(&mut app, prompt("third"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "second");
+    wait_until("the rewind to show", || {
+        user_texts(&live.timeline(&id)) == ["first", "second"]
+    });
+    let second = rewind(&mut app, prompt("second"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "first");
+
+    match live.ctl(chasm_daemon::ctl::Request::Prune) {
+        chasm_daemon::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 0, "{p:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        app.act(Action::UndoRewind {
+            session,
+            rewind: second
+        }),
+        done(None)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "second");
+    assert_eq!(
+        app.act(Action::UndoRewind {
+            session,
+            rewind: third
+        }),
+        done(None)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), "third");
+    wait_until("the undos to show", || {
+        user_texts(&live.timeline(&id)) == ["first", "second", "third"]
+    });
+}
+
 /// `NewSession` allocates a session with no run; its first `Send` starts
 /// run 1, and the prompt goes out once chasmd attaches to it.
 #[test]

@@ -1001,7 +1001,7 @@ impl Actor {
                 [&sid, &session],
             )
             .and_then(|_| match run {
-                Some(run) => crate::rewind::named(db, &session, run),
+                Some(run) => crate::rewind::named(db, &session, run, &sid),
                 None => Ok(()),
             })
             .map_err(|e| e.to_string())

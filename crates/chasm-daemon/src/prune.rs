@@ -25,7 +25,9 @@
 //!   context probe (it stops the scheduler probing that turn again).
 //!   A prompt with attachments or sent by another agent is kept with its
 //!   row: a transcript rebuilt from the runs' files finds its attachments
-//!   and its sender through them. Rows still
+//!   and its sender through them. So is one that carried a rewind's
+//!   earlier conversation: the transcript shows only what was typed, and
+//!   the rewind isn't owed it again. Rows still
 //!   offering Resend or Discard (uncertain, failed or unsent, not retired)
 //!   are kept, as are a current run's answers: one to a request the agent
 //!   hasn't closed tells a second answer it was answered. A written row's
@@ -252,7 +254,8 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
          WHERE o.created_at < ?1 AND o.status <> 'pending' \
          AND (o.status = 'written' OR o.retired_by IS NOT NULL) \
          AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id \
-           AND (p.attachments <> '[]' OR p.from_session IS NOT NULL)) \
+           AND (p.attachments <> '[]' OR p.from_session IS NOT NULL \
+             OR p.catch_up IS NOT NULL)) \
          AND ( \
            (EXISTS (SELECT 1 FROM runs r WHERE r.session_id = o.session_id \
               AND r.run_id = o.run_id) \
@@ -276,7 +279,7 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
     for intent in &intents {
         prompts += tx.execute(
             "DELETE FROM prompts WHERE intent_id = ?1 AND status = 'dispatched' \
-             AND attachments = '[]' AND from_session IS NULL",
+             AND attachments = '[]' AND from_session IS NULL AND catch_up IS NULL",
             [intent],
         )? as u64;
         tx.execute("DELETE FROM outbox WHERE intent_id = ?1", [intent])?;

@@ -8,7 +8,8 @@
 -- `undo_ref` the checkpoint of the files it found, under the worktree `top`.
 -- An agent that starts afresh with earlier conversation kept is owed it
 -- (`catch_up`): the next prompt carries it, and names the rewind in
--- `prompts.catch_up`.
+-- `prompts.catch_up`. `discarded` lists, as JSON, the prompts it took out
+-- of the conversation, whose checkpoints go once it can't be undone.
 CREATE TABLE session_rewinds (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     action_id TEXT NOT NULL UNIQUE,
@@ -25,6 +26,7 @@ CREATE TABLE session_rewinds (
     top TEXT,
     undo_ref TEXT,
     catch_up INTEGER NOT NULL DEFAULT 0,
+    discarded TEXT NOT NULL DEFAULT '[]',
     created_at INTEGER NOT NULL
 );
 ALTER TABLE prompts ADD COLUMN catch_up TEXT;

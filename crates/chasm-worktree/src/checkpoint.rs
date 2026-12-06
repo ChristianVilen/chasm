@@ -135,6 +135,53 @@ fn text(out: Vec<u8>) -> String {
 }
 
 /// Paths with merge conflicts in the worktree at `top`.
+/// The ignored files and directories under `top` that putting `tree` in
+/// place would write over: a checkpoint keeps only what git doesn't
+/// ignore, so they couldn't be put back.
+fn overwritten_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<Vec<String>, String> {
+    let split = |out: Vec<u8>| -> Vec<String> {
+        String::from_utf8_lossy(&out)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let ignored = split(git::run(
+        tools,
+        top,
+        [
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+    )?);
+    if ignored.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paths: std::collections::BTreeSet<String> = split(git::run(
+        tools,
+        top,
+        ["ls-tree", "-r", "-z", "--name-only", tree],
+    )?)
+    .into_iter()
+    .collect();
+    Ok(ignored
+        .into_iter()
+        .filter(|entry| {
+            let path = entry.trim_end_matches('/');
+            let under = format!("{path}/");
+            paths.contains(path)
+                || paths
+                    .range(under.clone()..)
+                    .next()
+                    .is_some_and(|p| p.starts_with(&under))
+        })
+        .collect())
+}
+
 fn conflicted(tools: &Tools, top: &Path) -> Result<Vec<String>, String> {
     let out = git::run(tools, top, ["diff", "--name-only", "--diff-filter=U", "-z"])?;
     Ok(String::from_utf8_lossy(&out)
@@ -337,6 +384,15 @@ pub fn restore(
     let paths = conflicted(tools, &top)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
+    }
+    let ignored = overwritten_ignored(tools, &top, &checkpoint.work_tree)?;
+    if !ignored.is_empty() {
+        return Err(Unavailable::Failed {
+            message: format!(
+                "it would overwrite files git ignores, which can't be kept to undo it: {}",
+                ignored.join(", ")
+            ),
+        });
     }
     let scratch = Scratch::new(tools, &top)?;
     let (index_tree, work_tree) = scratch.trees(tools)?;

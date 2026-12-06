@@ -214,3 +214,25 @@ fn a_linked_worktree_restores_its_own_index() {
     // The ref is the repository's, seen from either worktree.
     assert!(load(&tools(), main, REF).unwrap().is_some());
 }
+
+/// A file the checkpoint holds that git ignores now, as it was untracked
+/// and ignored since, isn't written over: no checkpoint of the files
+/// found could put it back.
+#[test]
+fn restore_refuses_to_overwrite_a_file_ignored_since() {
+    let tmp = repo();
+    let dir = tmp.path();
+    write(dir, "local.env", "shared\n");
+    git(dir, &["add", "local.env"]);
+    let cp = capture(&tools(), dir, REF, 1_000).unwrap();
+    git(dir, &["rm", "-q", "--cached", "local.env"]);
+    fs::write(dir.join(".git/info/exclude"), "local.env\n").unwrap();
+    write(dir, "local.env", "private\n");
+
+    let refused = restore(&tools(), dir, &cp, "refs/chasm/checkpoints/s/undo-1", 2_000);
+    assert!(
+        matches!(&refused, Err(Unavailable::Failed { message }) if message.contains("local.env")),
+        "{refused:?}"
+    );
+    assert_eq!(read(dir, "local.env").as_deref(), Some("private\n"));
+}

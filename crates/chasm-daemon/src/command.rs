@@ -1625,6 +1625,11 @@ fn rewind(
     if prepared.target.cut_run > after_run {
         return Ok(rejected(Rejection::NotFound {}));
     }
+    // Another rewind since may have taken the prompt out.
+    let t = &prepared.target;
+    if !crate::rewind::kept(tx, &session, t.cut_run, t.cut_seq)? {
+        return Ok(rejected(Rejection::NotFound {}));
+    }
     crate::rewind::record(tx, action_id, &session, &prepared, after_run, now)?;
     if running {
         match stop::request(tx, &session, &current, now) {

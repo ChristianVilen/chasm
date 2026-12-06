@@ -167,11 +167,21 @@ impl Cuts {
 
 /// Records that `run` named the agent's session `provider`: a rewind
 /// whose runs came before it is continued.
-pub(crate) fn named(db: &Connection, session: &str, run: RunSeq) -> rusqlite::Result<()> {
+pub(crate) fn named(
+    db: &Connection,
+    session: &str,
+    run: RunSeq,
+    provider: &str,
+) -> rusqlite::Result<()> {
     let Some(latest) = latest(db, session)? else {
         return Ok(());
     };
-    if latest.continued_by.is_some() || run <= latest.after_run {
+    // The session rewound from is still the one known until the run
+    // names its own.
+    if latest.continued_by.is_some()
+        || run <= latest.after_run
+        || latest.provider.as_deref() == Some(provider)
+    {
         return Ok(());
     }
     db.execute(
@@ -279,6 +289,8 @@ pub(crate) struct Target {
     pub resume_at: Option<String>,
     /// The prompts that leave the timeline, the target first.
     pub prompts: u32,
+    /// Those of them chasm sent.
+    pub discarded: Vec<ActionId>,
     /// The agent starts afresh, owed the conversation before the prompt.
     pub catch_up: bool,
     pub live: LiveState,
@@ -335,6 +347,14 @@ pub(crate) fn target(
         .iter()
         .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }))
         .count() as u32;
+    let discarded = (items[at..].iter())
+        .filter_map(|item| match &item.body {
+            ItemBody::UserMessage {
+                action: Some(a), ..
+            } => Some(*a),
+            _ => None,
+        })
+        .collect();
     let sent = shared
         .db()
         .query_row(
@@ -389,9 +409,24 @@ pub(crate) fn target(
         provider: Some(provider),
         resume_at,
         prompts,
+        discarded,
         catch_up,
         live,
     })
+}
+
+/// Whether the prompt written to `cut_run` at `cut_seq` is still in
+/// `session`'s conversation: no rewind took it out, from its cut on
+/// through the run it ended.
+pub(crate) fn kept(
+    db: &Connection,
+    session: &str,
+    cut_run: RunSeq,
+    cut_seq: u64,
+) -> rusqlite::Result<bool> {
+    Ok(rows(db, session)?
+        .iter()
+        .all(|r| (cut_run, cut_seq) < (r.cut_run, r.cut_seq) || cut_run > r.after_run))
 }
 
 /// The `obs_seq` of the `Accepted` record of write `req_id` to `run`.
@@ -546,7 +581,8 @@ pub(crate) fn record(
     tx.execute(
         "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
          cut_run, cut_seq, after_run, provider, resume_at, files, top, created_at, \
-         catch_up) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         catch_up, discarded) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             action.to_string(),
             session,
@@ -564,6 +600,7 @@ pub(crate) fn record(
                 .map(|f| f.top.to_string_lossy().into_owned()),
             now,
             t.catch_up,
+            serde_json::to_string(&t.discarded).expect("ids encode"),
         ],
     )?;
     crate::command::draft_prepend(tx, session, &t.text, &t.attachments)
@@ -615,8 +652,9 @@ fn restore_files(session: &str, action: ActionId, files: &Files) -> Result<(u32,
 /// What undoing a rewind leaves to do after its transaction: the files
 /// to put back.
 pub(crate) struct Undone {
-    /// The worktree's top and the ref keeping what the rewind found.
-    files: Option<(PathBuf, String)>,
+    /// The worktree's top, the ref keeping what the rewind found, and the
+    /// checkpoint it restored.
+    files: Option<(PathBuf, String, String)>,
 }
 
 /// Deletes rewind `rewind` of `session` in `tx`, if it is the latest and
@@ -660,6 +698,11 @@ pub(crate) fn undo(
             |r| r.get(0),
         )
         .optional()?;
+    let prompt: String = tx.query_row(
+        "SELECT prompt_action FROM session_rewinds WHERE action_id = ?1",
+        [rewind.to_string()],
+        |r| r.get(0),
+    )?;
     tx.execute(
         "DELETE FROM session_rewinds WHERE action_id = ?1",
         [rewind.to_string()],
@@ -667,26 +710,42 @@ pub(crate) fn undo(
     let attachments = crate::attach::from_json(&attachments.unwrap_or_default());
     crate::command::draft_unprepend(tx, session, &latest.prompt_text, &attachments)?;
     let files = match (&latest.files, &latest.top, &latest.undo_ref) {
-        (RewoundFiles::Restored { .. }, Some(top), Some(undo)) => {
-            Some((PathBuf::from(top), undo.clone()))
-        }
+        (RewoundFiles::Restored { .. }, Some(top), Some(undo)) => Some((
+            PathBuf::from(top),
+            undo.clone(),
+            crate::checkpoints::reference(session, &prompt),
+        )),
         _ => None,
     };
     Ok(Ok(Undone { files }))
 }
 
 /// After undo `action` of a rewind committed: puts the files back, and
-/// has the session projected again. Once they are back, neither the
-/// rewind's undo ref nor the one this keeps meanwhile is named by a row.
+/// has the session projected again. Once they are back, no row names the
+/// rewind's undo ref, and it goes. So does the one this keeps of the
+/// files it found, unless they changed since the rewind: then it stays,
+/// and the log names it.
 pub(crate) fn undone(shared: &Shared, session: &str, action: ActionId, undone: Undone) {
-    if let Some((top, kept)) = undone.files {
+    if let Some((top, kept, restored)) = undone.files {
         let put_back = crate::worktree::tools().and_then(|tools| {
             let found = checkpoint::load(&tools, &top, &kept)?
                 .ok_or("the files the rewind found were deleted")?;
             let meanwhile = undo_ref(session, action);
-            checkpoint::restore(&tools, &top, &found, &meanwhile, now_ms())
+            let replaced = checkpoint::restore(&tools, &top, &found, &meanwhile, now_ms())
                 .map_err(|e| e.to_string())?;
-            checkpoint::delete(&tools, &top, &[kept, meanwhile])
+            let left = checkpoint::load(&tools, &top, &restored)?;
+            let unchanged = left.is_some_and(|l| {
+                (&l.index_tree, &l.work_tree) == (&replaced.index_tree, &replaced.work_tree)
+            });
+            if unchanged {
+                checkpoint::delete(&tools, &top, &[kept, meanwhile])
+            } else {
+                eprintln!(
+                    "chasmd: session {session}: the files changed after the rewind; \
+                     what the undo replaced is kept in {meanwhile}"
+                );
+                checkpoint::delete(&tools, &top, &[kept])
+            }
         });
         if let Err(e) = put_back {
             eprintln!("chasmd: session {session}: cannot put the files back: {e}");
