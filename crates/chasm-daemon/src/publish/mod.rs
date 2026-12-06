@@ -537,11 +537,27 @@ fn handle(
                     .load_older(session, conn.clone(), sub, cursor);
             }
         }
+        ClientMsg::Fetch {
+            req,
+            what: FetchReq::SearchHistory { query, limit },
+        } => {
+            let conn = conn.clone();
+            let id = conn.id;
+            shared.history.search(
+                id,
+                query,
+                limit,
+                Box::new(move |body| {
+                    conn.push_global(ServerMsg::FetchResult { req, body });
+                }),
+            );
+        }
         ClientMsg::Fetch { req, what } => {
             let session = match &what {
                 FetchReq::ItemContent { session, .. } | FetchReq::Peek { session, .. } => {
                     session.to_string()
                 }
+                FetchReq::SearchHistory { .. } => unreachable!("answered above"),
             };
             if !shared.engine().fetch(&session, conn.clone(), req, what) {
                 conn.push_global(ServerMsg::FetchResult {

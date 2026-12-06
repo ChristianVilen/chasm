@@ -87,4 +87,4 @@ pub use topic::*;
 /// instead of failing on rows it can't decode. Version 2 added terminals,
 /// version 3 window layouts, version 4 `AttentionCleared`, version 5 snooze,
 /// version 6 settle.
-pub const PROTOCOL: u16 = 6;
+pub const PROTOCOL: u16 = 7;

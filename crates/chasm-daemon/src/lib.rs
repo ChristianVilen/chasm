@@ -27,6 +27,7 @@ pub mod ctl;
 pub mod db;
 pub mod disposition;
 pub mod fold;
+mod history;
 pub mod launch;
 pub mod layout;
 mod live;
@@ -119,6 +120,8 @@ pub struct Shared {
     resuming: Mutex<HashSet<String>>,
     /// Wakes the [`stop`] worker.
     stops: OnceLock<Sender<stop::Wake>>,
+    /// Indexes and searches every harness's past sessions.
+    history: history::History,
 }
 
 #[derive(Default)]
@@ -228,6 +231,7 @@ impl Daemon {
         });
         let engine = Engine::start(paths.clone(), source)
             .map_err(|e| other("cannot start the session engine", &e))?;
+        let history = history::History::start(&paths);
         let shared = Arc::new(Shared {
             paths,
             epoch,
@@ -239,6 +243,7 @@ impl Daemon {
             worktree_ops: worktree::Running::default(),
             resuming: Mutex::default(),
             stops: OnceLock::new(),
+            history,
         });
         let publisher =
             Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;
@@ -287,6 +292,8 @@ impl Daemon {
         self.shared.publish(GlobalMsg::Phase);
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
+        // Last: indexing reads gigabytes, behind everything recovery woke.
+        self.shared.history.index();
         blockers
     }
 

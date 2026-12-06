@@ -13,7 +13,10 @@ use chasm_claude_rpc::scenario;
 use chasm_client::View;
 use chasm_daemon::outbox;
 use chasm_model::{Item, ItemBody, RequestId, RunSeq, SessionId, TurnState};
-use chasm_protocol::{ActResult, Action, Created, Draft, DraftRev, Rejection, SendMode, Topic};
+use chasm_protocol::{
+    ActResult, Action, Created, Draft, DraftRev, FetchBody, FetchReq, HistoryHit, HistoryResume,
+    Rejection, SendMode, Topic,
+};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use chasm_shim_protocol as shim;
 use support::app::App;
@@ -29,6 +32,7 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
     match app.act(Action::NewSession {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
+        resume: None,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -433,6 +437,99 @@ fn outbox_rows(live: &Live, session: &str) -> Vec<outbox::Summary> {
         .collect()
 }
 
+/// The hits of a history search once there are some, waiting for the
+/// index to read what changed.
+fn search_history(app: &mut App, query: &str) -> Vec<HistoryHit> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let body = app.fetch(FetchReq::SearchHistory {
+            query: query.into(),
+            limit: 10,
+        });
+        match body {
+            Ok(FetchBody::SearchHistory { hits, .. }) if !hits.is_empty() => return hits,
+            Ok(FetchBody::SearchHistory { .. }) => {}
+            // Sent before the client connected.
+            Err(chasm_protocol::FetchError::Internal { message }) if message == "disconnected" => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nothing found for {query:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// A session made to continue a Claude session chasm didn't start resumes
+/// it in its first run, and search finds that Claude session as the chasm
+/// session from then on.
+#[test]
+fn a_new_session_resumes_a_claude_session_search_found() {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script = format!(
+        "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n{}\n### eof\n",
+        user_line(u, "again"),
+        system_init(),
+        replay(u, "again"),
+        assistant("msg_r", "back"),
+        result()
+    );
+    let live = Live::new(&[&script]);
+    let cwd = project(&live);
+    // As Claude left it, run outside Chasm.
+    let transcript = live
+        .fake
+        .path()
+        .join("projects/-p")
+        .join(format!("{SID}.jsonl"));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(
+        &transcript,
+        format!(
+            r#"{{"type":"user","sessionId":"{SID}","cwd":"{}","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"untangle the zebra parser"}}}}"#,
+            cwd.display()
+        ) + "\n",
+    )
+    .unwrap();
+    let mut app = App::new(&live);
+    let hits = search_history(&mut app, "zebra pars");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].title, "untangle the zebra parser");
+    assert_eq!(hits[0].cwd.as_deref(), cwd.to_str());
+    assert_eq!(hits[0].session, None);
+    let HistoryResume::Claude { native_id } = hits[0].resume.clone() else {
+        panic!("{hits:?}");
+    };
+    assert_eq!(native_id, SID);
+
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: Some(native_id),
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    assert_eq!(search_history(&mut app, "zebra")[0].session, Some(session));
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    let session_id = session.to_string();
+    wait_until("the resumed turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some()
+    });
+    // An ID that isn't one passes to claude as nothing.
+    let refused = app.act(Action::NewSession {
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: Some("--help".into()),
+    });
+    assert!(matches!(refused, ActResult::Rejected { .. }), "{refused:?}");
+}
+
 /// `NewSession` allocates a session with no run; its first `Send` starts
 /// run 1, and the prompt goes out once chasmd attaches to it.
 #[test]
@@ -699,6 +796,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
     let action = Action::NewSession {
         cwd: cwd.clone(),
         project: None,
+        resume: None,
     };
     let id = chasm_client::new_action_id();
     let first = app.act_as(id, action.clone());
@@ -715,6 +813,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
     let other = Action::NewSession {
         cwd: format!("{cwd}/."),
         project: Some(chasm_protocol::ProjectId("p".into())),
+        resume: None,
     };
     assert_eq!(
         app.act_as(id, other),

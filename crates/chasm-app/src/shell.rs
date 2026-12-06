@@ -1215,6 +1215,7 @@ impl Shell {
         let action = Action::NewSession {
             cwd: target.cwd,
             project: target.project,
+            resume: None,
         };
         self.notice = None;
         self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));

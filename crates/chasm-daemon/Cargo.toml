@@ -12,6 +12,7 @@ chasm-build = { path = "../chasm-build" }
 chasm-catalog = { path = "../chasm-catalog" }
 chasm-claude = { path = "../chasm-claude" }
 chasm-core = { path = "../chasm-core" }
+chasm-history = { path = "../chasm-history" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }

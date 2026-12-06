@@ -35,6 +35,10 @@ pub enum Action {
         cwd: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
+        /// A Claude session its agent continues (`claude --resume`): the
+        /// chasm session then stands for it in search.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<String>,
     },
     /// Queues or steers a prompt and clears the draft at
     /// `consumes_draft_rev`, if given, only when it is still current.

@@ -90,6 +90,26 @@ impl App {
         self.act_as(chasm_client::new_action_id(), action)
     }
 
+    /// Fetches `what` and returns its answer, applying every event before
+    /// it.
+    pub fn fetch(
+        &mut self,
+        what: chasm_protocol::FetchReq,
+    ) -> Result<chasm_protocol::FetchBody, chasm_protocol::FetchError> {
+        let req = self.client.fetch(what);
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left).expect("a fetch result");
+            let _ = self.store.apply(event.clone());
+            if let Event::Fetched { req: r, body } = event
+                && r == req
+            {
+                return body;
+            }
+        }
+    }
+
     /// Applies events until `cond` holds of the store.
     pub fn wait(&mut self, what: &str, mut cond: impl FnMut(&Self) -> bool) {
         let deadline = Instant::now() + TIMEOUT;

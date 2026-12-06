@@ -16,6 +16,7 @@ mod act;
 mod launch_agent;
 mod layout;
 mod peek;
+mod search;
 mod terminal;
 mod watch;
 
@@ -76,6 +77,14 @@ enum Ctl {
     /// Print a session's hover preview as JSON: its latest prompt and
     /// assistant text, and what blocks it, without marking it seen
     Peek { session: String },
+    /// Search every harness's past sessions, as the app's ⌘K does, and
+    /// print the hits as JSON lines
+    Search {
+        /// Words to find; the last matches as a prefix
+        query: Vec<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
     /// Continue a session whose current run has ended in a new run
     Resume { session: String },
     /// Stop a session's current run and what it left running; its end
@@ -230,6 +239,7 @@ fn main() -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
+        Ctl::Search { query, limit } => search::run(&paths, &query.join(" "), limit)?,
         Ctl::Resume { session } => {
             match request(
                 &paths,

@@ -1995,6 +1995,7 @@ dependencies = [
  "chasm-claude-rpc",
  "chasm-client",
  "chasm-core",
+ "chasm-history",
  "chasm-model",
  "chasm-protocol",
  "chasm-run",

@@ -453,7 +453,10 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
     let worktree = worktree.map(|w| terminal::resolve(shared, w)).transpose()?;
     let mut prepared = Prepared::default();
     match action {
-        Action::NewSession { cwd, .. } => {
+        Action::NewSession { cwd, resume, .. } => {
+            if resume.as_deref().is_some_and(|id| !provider_session_id(id)) {
+                return Err(format!("{resume:?} is not a Claude session ID"));
+            }
             // Before allocating, which leaves a directory to remove.
             prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
             prepared.allocated = Some(allocate(shared, cwd));
@@ -603,6 +606,15 @@ pub(crate) fn store_receipt(
     .map(drop)
 }
 
+/// Whether `id` can be a Claude session ID: a UUID's characters, which
+/// pass to `claude --resume` as one argument.
+fn provider_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// A new session's row; its first run launches on its first prompt.
 pub(crate) fn insert_session(
     tx: &Connection,
@@ -733,9 +745,20 @@ fn decide(
     let live = live.unwrap_or(&default_live);
     let now = now_ms();
     Ok(match action {
-        Action::NewSession { .. } => match allocated.expect("allocated before deciding") {
+        Action::NewSession { resume, .. } => match allocated.expect("allocated before deciding") {
             Ok((session, cwd)) => {
                 insert_session(tx, session, &cwd, now)?;
+                if let Some(native) = resume {
+                    tx.execute(
+                        "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
+                        params![native, session.to_string()],
+                    )?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO provider_sessions \
+                         (provider_session_id, session_id) VALUES (?1, ?2)",
+                        params![native, session.to_string()],
+                    )?;
+                }
                 if let Some(owner) = &owner {
                     crate::layout::place_new_session(tx, owner, session)?;
                 }

@@ -454,7 +454,8 @@ fn dispatch(
 }
 
 /// Starts the first run of a session allocated with no run: run 1, or
-/// the run after any an interrupted launch left. Its attach pokes the
+/// the run after any an interrupted launch left, resuming the provider
+/// session the session was made to continue. Its attach pokes the
 /// scheduler again.
 fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), String> {
     let last = shared
@@ -465,9 +466,21 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         .last()
         .copied();
     let run = RunSeq(last.map_or(1, |r| r.0 + 1));
+    let resume: Option<String> = shared
+        .db()
+        .query_row(
+            "SELECT resume_from FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("cannot read the session: {e}"))?;
+    let args: Vec<String> = match resume {
+        Some(id) => vec!["--resume".into(), id],
+        None => Vec::new(),
+    };
     let cwd = PathBuf::from(cwd);
     let owner = launch::worktree_of(shared, &cwd);
-    launch::launch_run(shared, session, run, cwd, owner.as_ref(), &[], |tx| {
+    launch::launch_run(shared, session, run, cwd, owner.as_ref(), &args, |tx| {
         // A prompt edited or removed since the queue was read leaves
         // nothing to start it for.
         let queued: bool = tx

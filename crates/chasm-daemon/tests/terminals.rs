@@ -1754,6 +1754,7 @@ fn new_session(app: &mut App, cwd: &Path) -> chasm_model::SessionId {
     match app.act(Action::NewSession {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
+        resume: None,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),

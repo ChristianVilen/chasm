@@ -570,6 +570,8 @@ struct Actor {
     sched: Option<(RunState, TurnState, Option<TurnId>, bool)>,
     /// Answered once a [`Msg::CatchUp`]'s facts are reported.
     caught_up: Option<Sender<()>>,
+    /// The provider session last recorded as this session's.
+    provider: Option<String>,
 }
 
 impl Actor {
@@ -590,6 +592,7 @@ impl Actor {
             publish,
             sched: None,
             caught_up: None,
+            provider: None,
         }
     }
 
@@ -806,6 +809,30 @@ impl Actor {
 
     fn projector(&self) -> &Projector {
         self.projector.as_ref().expect("loaded")
+    }
+
+    /// Records the provider session the run reports as this session's,
+    /// once per change. Failing, it tries again on the next line.
+    fn record_provider(&mut self) {
+        let Some(sid) = self.projector().live().provider_session.clone() else {
+            return;
+        };
+        if self.provider.as_ref() == Some(&sid) {
+            return;
+        }
+        let session = self.session.clone();
+        let recorded = self.db().and_then(|db| {
+            db.execute(
+                "INSERT OR REPLACE INTO provider_sessions (provider_session_id, session_id) \
+                 VALUES (?1, ?2)",
+                [&sid, &session],
+            )
+            .map_err(|e| e.to_string())
+        });
+        match recorded {
+            Ok(_) => self.provider = Some(sid),
+            Err(e) => eprintln!("chasmd: cannot record session {session}'s provider session: {e}"),
+        }
     }
 
     fn db(&mut self) -> Result<&Connection, String> {
@@ -1077,6 +1104,7 @@ impl Actor {
                 });
         self.io = Some(io);
         self.collect(changes);
+        self.record_provider();
         self.uncommitted += 1;
         if self.uncommitted >= CATCH_UP_LINES {
             self.commit();

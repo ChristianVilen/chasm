@@ -49,6 +49,7 @@ pub fn run(paths: &ChannelPaths, session: &str) -> Result<bool> {
                     return Ok(false);
                 }
                 Err(FetchError::Internal { message }) => bail!("peek failed: {message}"),
+                Err(FetchError::Superseded {}) => bail!("peek superseded"),
             },
             Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
             Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(&why)),

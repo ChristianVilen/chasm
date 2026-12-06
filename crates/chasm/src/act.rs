@@ -37,6 +37,9 @@ enum Command {
     NewSession {
         #[arg(long)]
         cwd: std::path::PathBuf,
+        /// A Claude session ID its agent continues
+        #[arg(long)]
+        resume: Option<String>,
     },
     /// Queue a prompt to run after the current turn, or steer the turn
     Send {
@@ -235,12 +238,13 @@ fn request(run: u32, provider: String) -> RequestId {
 
 fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
     Ok(match command {
-        Command::NewSession { cwd } => Action::NewSession {
+        Command::NewSession { cwd, resume } => Action::NewSession {
             cwd: std::path::absolute(&cwd)?
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?
                 .to_owned(),
             project: None,
+            resume,
         },
         Command::Send {
             session,
