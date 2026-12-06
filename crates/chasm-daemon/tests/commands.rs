@@ -798,6 +798,63 @@ fn a_send_to_an_ended_session_resumes_it() {
     );
 }
 
+/// A prompt sent to an ended session whose transcript changed outside chasm
+/// stays queued, and the session's `Live` says why; sending it now tries
+/// the resume again, which goes once the transcript is fixed.
+#[test]
+fn a_blocked_resume_for_a_prompt_says_why() {
+    let first = fs::read_to_string(scenario::dir("resume").join("script-0")).unwrap();
+    let u = "00000000-0000-4000-8000-000000000001";
+    let second = format!(
+        "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n### eof\n",
+        user_line(u, "again"),
+        replay(u, "again"),
+        assistant("msg_r", "back"),
+        result()
+    );
+    let live = Live::new(&[&first, &second]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    for line in first.lines().filter_map(|l| l.strip_prefix(">>> ")) {
+        live.sent(&session_id, line);
+    }
+    wait_until("the run to end", || {
+        matches!(
+            live.live_state(&session_id).run,
+            chasm_model::RunState::Ended { .. }
+        )
+    });
+    let jsonl = live
+        .fake
+        .path()
+        .join(format!("projects/-tmp-project/{SID}.jsonl"));
+    let left = fs::read(&jsonl).unwrap();
+    fs::write(&jsonl, [&left[..], b"{}\n"].concat()).unwrap();
+
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Live { session });
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    app.wait("the blocked resume's reason", |app| {
+        app.live(handle)
+            .is_some_and(|l| l.resume_blocked.is_some() && l.queued.len() == 1)
+    });
+    let prompt = app.live(handle).unwrap().queued[0].action;
+
+    fs::remove_file(&jsonl).unwrap();
+    assert_eq!(
+        app.act(Action::SendQueuedNow { session, prompt }),
+        done(None)
+    );
+    app.wait("the resume to go", |app| {
+        app.live(handle)
+            .is_some_and(|l| l.resume_blocked.is_none() && l.queued.is_empty())
+    });
+    wait_until("the resumed turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.run == RunSeq(2))
+    });
+}
+
 /// A prompt sent to an ended session asks for the resume durably: a chasmd
 /// that dies before resuming leaves it to the next, which resumes the
 /// session for it. Here the first resume fails, as chasmd can't find the

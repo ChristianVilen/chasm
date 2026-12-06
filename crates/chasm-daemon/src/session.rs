@@ -310,6 +310,7 @@ impl Engine {
                     },
                     queued: Vec::new(),
                     outbox: Vec::new(),
+                    resume_blocked: None,
                 }),
             },
             _ => TopicSnapshot::Timeline {

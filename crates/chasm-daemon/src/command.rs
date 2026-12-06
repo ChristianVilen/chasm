@@ -86,6 +86,9 @@ pub struct Control {
     pub seen: Option<TurnId>,
     /// The runs the user asked to stop ([`crate::stop`]).
     pub stopped: Vec<chasm_model::RunSeq>,
+    /// Why the last resume from the current run was blocked, while no
+    /// resume from it has started since.
+    pub resume_blocked: Option<String>,
 }
 
 impl Control {
@@ -138,7 +141,23 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         queued,
         seen,
         stopped: crate::stop::stopped_runs(db, session)?,
+        resume_blocked: resume_blocked(db, session)?,
     })
+}
+
+/// The detail of the session's last resume attempt from its current run,
+/// if that attempt was blocked: a resume that starts moves the current run
+/// on.
+fn resume_blocked(db: &Connection, session: &str) -> rusqlite::Result<Option<String>> {
+    let last: Option<(Option<String>, String)> = db
+        .prepare_cached(
+            "SELECT a.new_run, a.detail FROM resume_attempts a JOIN sessions s \
+             ON s.session_id = a.session_id AND s.current_run = a.from_run \
+             WHERE a.session_id = ?1 ORDER BY a.attempt_id DESC LIMIT 1",
+        )?
+        .query_row([session], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(last.and_then(|(new_run, detail)| new_run.is_none().then_some(detail)))
 }
 
 fn draft(db: &Connection, session: &str) -> rusqlite::Result<Option<Draft>> {

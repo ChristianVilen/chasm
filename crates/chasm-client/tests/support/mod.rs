@@ -146,6 +146,7 @@ impl Publisher {
                 },
                 queued: vec![],
                 outbox: vec![],
+                resume_blocked: None,
             },
             timeline: BTreeMap::new(),
             workspace: WorkspaceView::default(),

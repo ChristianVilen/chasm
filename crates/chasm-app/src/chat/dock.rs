@@ -1149,7 +1149,20 @@ impl ChatView {
                             }
                         ))),
                 )
+                .when_some(live.resume_blocked.as_deref(), |d, why| {
+                    d.child(
+                        div()
+                            .px(style::space::S10)
+                            .pb(style::space::S6)
+                            .text_size(style::size::S11)
+                            .text_color(style::muted())
+                            .child(SharedString::from(format!(
+                                "Can't resume the agent: {why}. Send now tries again."
+                            ))),
+                    )
+                })
                 .children(live.queued.iter().enumerate().map(|(i, q)| {
+                    let blocked = live.resume_blocked.is_some();
                     let prompt = q.action;
                     let enabled = can_act && !actions.is_busy(&Busy::Queued(session, prompt));
                     let act =
@@ -1223,7 +1236,9 @@ impl ChatView {
                             )
                         })
                         .child(act("edit", "Edit", |_, _| None))
-                        .when(q.mode == SendMode::Queue, |d| {
+                        // Sending again retries a resume that can't start,
+                        // whichever way the prompt was queued.
+                        .when(q.mode == SendMode::Queue || blocked, |d| {
                             d.child(act("send", "Send now", |session, prompt| {
                                 Some(Action::SendQueuedNow { session, prompt })
                             }))

@@ -1211,6 +1211,7 @@ pub(crate) mod tests {
             },
             queued: Vec::new(),
             outbox: Vec::new(),
+            resume_blocked: None,
         }
     }
 

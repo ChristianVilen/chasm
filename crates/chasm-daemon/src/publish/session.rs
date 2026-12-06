@@ -310,6 +310,7 @@ impl SessionPub {
             draft: control.draft(),
             queued: control.queued,
             outbox: self.outbox.clone().expect("read"),
+            resume_blocked: control.resume_blocked,
         }
     }
 
@@ -1006,6 +1007,7 @@ mod tests {
             },
             queued: Vec::new(),
             outbox: Vec::new(),
+            resume_blocked: None,
         }));
         conn.push_ops(SubId(0), vec![Op::Upsert(Box::new(row))], || unreachable!());
         let action_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();

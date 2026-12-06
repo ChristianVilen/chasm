@@ -943,6 +943,10 @@ fn resume_ended(
             if tried && let Err(e) = unmark(&shared, &session, &run, &marked) {
                 eprintln!("chasmd: session {session}: {e}");
             }
+            // The session's `Live` says why the resume couldn't start.
+            if matches!(resumed, Ok(resume::Resumed::Blocked { .. })) {
+                shared.engine().control_changed(&session);
+            }
             // A send's poke while the permit was held found it taken, so
             // its mark is looked for only once the permit is free.
             drop(permit);

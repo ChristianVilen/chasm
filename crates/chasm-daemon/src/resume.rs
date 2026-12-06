@@ -240,6 +240,11 @@ fn resume_from(
     };
     if !matches!(check, Check::Match | Check::Restored) {
         attempt(&shared.db(), None)?;
+        // The session's `Live` says why; for a prompt, once its mark is
+        // cleared, so that a retry the user sees it for isn't cleared too.
+        if !matches!(trigger, Trigger::Prompt { .. }) {
+            shared.engine().control_changed(session);
+        }
         return Ok(Resumed::Blocked { check, detail });
     }
 
@@ -324,6 +329,7 @@ fn resume_from(
             RunState::Starting
         }
     };
+    shared.engine().control_changed(session);
     Ok(Resumed::Started {
         run_id,
         state,
