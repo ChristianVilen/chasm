@@ -1,0 +1,24 @@
+files:
+  symlink:
+    - .env
+    - history
+
+panes:
+  - command: <agent>
+    focus: true
+  # - command: pnpm install && pnpm dev
+  #   split: horizontal
+
+post_create:
+  - ./scripts/worktree-db reset
+  - direnv allow
+  - history
+
+# Workmux runs pre_remove in the target worktree and aborts removal on failure.
+# The hook drops only the application and test databases assigned to WM_HANDLE.
+# Names include a handle hash, and .env.local identifies legacy assignments.
+pre_remove:
+  - ./scripts/worktree-db drop
+
+pre_merge:
+  - just check

@@ -1,0 +1,9 @@
+panes:
+  - command: nvim .
+  - command: pnpm install && pnpm dev
+    split: horizontal
+    percentage: 60
+  - command: claude
+    split: vertical
+    focus: true
+    percentage: 70

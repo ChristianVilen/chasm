@@ -1,0 +1,5 @@
+files:
+  copy:
+    - 'App/provider.json'
+  symlink:
+    - history/

@@ -1,10 +1,13 @@
 //! The sheet that asks for a new worktree's name and creates it with an
-//! agent, showing the hook log if creating it fails.
+//! agent, showing each setup step and the hooks' output as they run, and
+//! the log if a step fails.
 
+use chasm_client::View;
 use chasm_editor::{Editor, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    ActResult, Action, Created, ProjectId, Rejection, WorktreeFailure, WorktreeStage,
+    ActResult, Action, Created, Key, ProjectId, Rejection, Row, Topic, WorktreeFailure,
+    WorktreeOpRow, WorktreeStage,
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -13,7 +16,10 @@ use gpui::{
 
 use crate::actions::draft::describe;
 use crate::style;
-use crate::sync::{Acked, SyncHub};
+use crate::sync::{Acked, Lease, SyncHub};
+
+/// Lines of a running operation's output the sheet shows.
+const LOG_LINES: usize = 12;
 
 actions!(new_worktree, [Submit, Dismiss]);
 
@@ -36,13 +42,18 @@ pub enum SheetEvent {
 }
 
 enum Stage {
-    Editing { error: Option<String> },
+    Editing {
+        error: Option<String>,
+    },
     Creating(ActionId),
-    Failed(WorktreeFailure),
+    /// The operation's ID, and how it failed.
+    Failed(ActionId, WorktreeFailure),
 }
 
 pub struct NewWorktree {
     hub: Entity<SyncHub>,
+    /// The index, for the operation's row while it runs.
+    index: Lease,
     project: ProjectId,
     project_name: String,
     name: Entity<Editor>,
@@ -71,6 +82,8 @@ impl NewWorktree {
         })
         .detach();
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
+        cx.observe(index.cell(), |_, _, cx| cx.notify()).detach();
         let name = cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_markdown(false, cx);
@@ -81,6 +94,7 @@ impl NewWorktree {
         window.focus(&handle, cx);
         Self {
             hub,
+            index,
             project,
             project_name,
             name,
@@ -143,7 +157,7 @@ impl NewWorktree {
             ActResult::Done { .. } => cx.emit(SheetEvent::Dismissed),
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(failure),
-            } => self.stage = Stage::Failed(failure.clone()),
+            } => self.stage = Stage::Failed(id, failure.clone()),
             ActResult::Rejected { reason } => {
                 self.stage = Stage::Editing {
                     error: Some(describe(reason)),
@@ -153,11 +167,34 @@ impl NewWorktree {
         cx.notify();
     }
 
+    /// Forgets a failed operation the sheet showed: nothing offers to
+    /// retry it once the sheet goes. The worktree stays as it is.
+    fn forget_failed(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Failed(id, _) = self.stage
+            && self.op_row(id, cx).is_some()
+        {
+            self.hub
+                .update(cx, |hub, _| hub.act(Action::DismissWorktreeOp { op: id }));
+        }
+    }
+
     fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.forget_failed(cx);
         match self.stage {
             // Creating goes on; its agent shows in the sidebar.
             Stage::Creating(id) => cx.emit(SheetEvent::DismissedCreating(id)),
             _ => cx.emit(SheetEvent::Dismissed),
+        }
+    }
+
+    /// The running operation's row, once the index has it.
+    fn op_row(&self, id: ActionId, cx: &App) -> Option<WorktreeOpRow> {
+        match self.hub.read(cx).view(&self.index) {
+            Some((View::Index(rows), _)) => match rows.get(&Key::WorktreeOp { id }) {
+                Some(Row::WorktreeOp(row)) => Some((**row).clone()),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -204,18 +241,49 @@ impl NewWorktree {
                         }))),
                 )
                 .into_any_element(),
-            Stage::Creating(_) => div()
-                .text_size(style::size::S12_5)
-                .text_color(style::muted())
-                .child("Creating the worktree and running its hooks…")
-                .into_any_element(),
-            Stage::Failed(failure) => {
+            Stage::Creating(id) => {
+                let row = self.op_row(*id, cx);
+                let step = row.as_ref().map_or_else(
+                    || "Creating the worktree…".to_owned(),
+                    |row| match row.steps.get(row.step as usize) {
+                        Some(label) => {
+                            format!("Step {} of {}: {label}", row.step + 1, row.steps.len())
+                        }
+                        None => "Finishing…".to_owned(),
+                    },
+                );
+                let log = row.map(|row| {
+                    let skip = row.log.len().saturating_sub(LOG_LINES);
+                    row.log[skip..].to_vec()
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(style::size::S12_5)
+                            .text_color(style::muted())
+                            .child(SharedString::from(step)),
+                    )
+                    .when_some(log.filter(|l| !l.is_empty()), |d, log| {
+                        d.child(tail_well(log))
+                    })
+                    .into_any_element()
+            }
+            Stage::Failed(_, failure) => {
                 let stage = match failure.stage {
-                    WorktreeStage::Spawn => "workmux didn't start",
+                    WorktreeStage::Plan => "The worktree can't be created",
                     WorktreeStage::Create => "Creating the worktree failed",
+                    WorktreeStage::Files => "Copying or linking its files failed",
                     WorktreeStage::Hook => "A post-create hook failed",
-                    WorktreeStage::Timeout => "Creating the worktree timed out",
-                    WorktreeStage::Parse => "workmux's output wasn't understood",
+                    WorktreeStage::Timeout => "A post-create hook timed out",
+                    WorktreeStage::Stopped => "Setup was stopped",
+                    WorktreeStage::Interrupted => "chasmd stopped during setup",
+                    WorktreeStage::Session => "The agent didn't start",
+                    WorktreeStage::Check | WorktreeStage::Snapshot | WorktreeStage::Remove => {
+                        "Creating the worktree failed"
+                    }
                 };
                 let exit = failure
                     .exit_code
@@ -223,7 +291,8 @@ impl NewWorktree {
                     .unwrap_or_default();
                 let mut log = failure.output.clone();
                 if failure.truncated {
-                    log.push_str("\n…");
+                    // Older lines were dropped.
+                    log.insert_str(0, "…\n");
                 }
                 div()
                     .flex()
@@ -242,28 +311,46 @@ impl NewWorktree {
                             .child(SharedString::from(failure.message.clone())),
                     )
                     .when(!log.trim().is_empty(), |d| {
-                        d.child(
-                            div()
-                                .id("hook-log")
-                                .h(px(132.))
-                                .overflow_y_scroll()
-                                .px(px(10.))
-                                .py(px(8.))
-                                .rounded(style::radius::R6)
-                                .bg(style::well())
-                                .border_1()
-                                .border_color(style::border())
-                                .font_family(style::mono())
-                                .text_size(style::size::S11_5)
-                                .line_height(gpui::relative(1.55))
-                                .text_color(style::muted())
-                                .child(SharedString::from(log)),
-                        )
+                        d.child(log_well("hook-log", log))
                     })
                     .into_any_element()
             }
         }
     }
+}
+
+/// The newest lines of running output, the last one at the bottom of a
+/// monospace well and older ones cut off above it.
+fn tail_well(lines: Vec<String>) -> gpui::Div {
+    well(div())
+        .flex()
+        .flex_col()
+        .justify_end()
+        .overflow_hidden()
+        .children(
+            lines
+                .into_iter()
+                .map(|line| div().flex_none().child(SharedString::from(line))),
+        )
+}
+
+/// Hook output in a scrolling monospace well.
+fn log_well(id: &'static str, log: String) -> gpui::Stateful<gpui::Div> {
+    well(div().id(id).overflow_y_scroll()).child(SharedString::from(log))
+}
+
+fn well<E: Styled>(el: E) -> E {
+    el.h(px(132.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(style::radius::R6)
+        .bg(style::well())
+        .border_1()
+        .border_color(style::border())
+        .font_family(style::mono())
+        .text_size(style::size::S11_5)
+        .line_height(gpui::relative(1.55))
+        .text_color(style::muted())
 }
 
 /// The dark ring and long drop shadow under a modal sheet or picker.
@@ -323,7 +410,7 @@ impl Render for NewWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editing = matches!(self.stage, Stage::Editing { .. });
         let can_act = self.hub.read(cx).state().can_act();
-        let failed = matches!(self.stage, Stage::Failed(_));
+        let failed = matches!(self.stage, Stage::Failed(..));
         let buttons = div()
             .flex()
             .gap(px(8.))
@@ -349,6 +436,7 @@ impl Render for NewWorktree {
                 d.child(
                     sheet_button("sheet-again", "Edit name", true).on_click(cx.listener(
                         |this, _, window, cx| {
+                            this.forget_failed(cx);
                             this.stage = Stage::Editing { error: None };
                             let handle = this.name.read(cx).focus_handle(cx);
                             window.focus(&handle, cx);

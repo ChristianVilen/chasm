@@ -522,7 +522,12 @@ fn snapshot_view(
 fn upsert_index(rows: &mut HashMap<Key, Row>, row: Row) -> Result<(Key, Option<Row>), DesyncKind> {
     if !matches!(
         row,
-        Row::Session(_) | Row::Terminal(_) | Row::Project(_) | Row::Worktree(_) | Row::Daemon(_)
+        Row::Session(_)
+            | Row::Terminal(_)
+            | Row::Project(_)
+            | Row::Worktree(_)
+            | Row::WorktreeOp(_)
+            | Row::Daemon(_)
     ) {
         return Err(DesyncKind::WrongShape);
     }
@@ -609,6 +614,7 @@ fn apply_op(
                     | Key::Terminal { .. }
                     | Key::Project { .. }
                     | Key::Worktree { .. }
+                    | Key::WorktreeOp { .. }
                     | Key::Daemon {}
             ) {
                 return Err(DesyncKind::WrongShape);

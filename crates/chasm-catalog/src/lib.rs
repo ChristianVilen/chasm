@@ -3,15 +3,13 @@
 //! A project is a git repository identified by its canonical common git dir,
 //! so every path inside it, including paths in linked worktrees, resolves to
 //! the same project. Worktrees are read from `git worktree list --porcelain
-//! -z` on each call, and new ones are created with `workmux add --headless
-//! --json`. Worktrees' diff stats and their branches' pull requests are read
+//! -z` on each call. Worktrees' diff stats and their branches' pull requests are read
 //! on request. Nothing is cached or persisted here.
 
 mod diff;
 mod git;
 pub mod github;
-mod proc;
-mod workmux;
+pub mod proc;
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
@@ -20,11 +18,11 @@ use std::process::{Command, Stdio};
 
 pub use diff::DiffStat;
 pub use git::{Catalog, CatalogError, Project, Worktree, list_worktrees, parse_worktree_list};
-pub use workmux::{CreateFailure, CreateRequest, Created, FailureKind, Log, create_worktree};
+pub use proc::Log;
 
 /// Variables that point git at a repository other than the one named by the
 /// working directory. chasm passes repositories explicitly, so these are never
-/// forwarded to git or workmux.
+/// forwarded to the tools chasm runs.
 const REPOSITORY_ENV: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -36,30 +34,30 @@ const REPOSITORY_ENV: &[&str] = &[
     "GIT_PREFIX",
 ];
 
-/// How git and workmux are spawned.
+/// How git and other tools are spawned.
 ///
 /// `env` is the complete child environment: children start from an empty
 /// environment, so it must carry `PATH` and anything else the tools and
-/// workmux hooks need. Children also start with no signal blocked, whatever
+/// hooks need. Children also start with no signal blocked, whatever
 /// the calling thread blocks, so hooks can be stopped as usual.
 #[derive(Clone, Debug)]
 pub struct Tools {
     pub git: PathBuf,
-    pub workmux: PathBuf,
     pub env: Vec<(OsString, OsString)>,
 }
 
 impl Tools {
-    /// `git` and `workmux` from `PATH`, with this process's environment.
+    /// `git` from `PATH`, with this process's environment.
     pub fn inherit() -> Self {
         Self {
             git: "git".into(),
-            workmux: "workmux".into(),
             env: std::env::vars_os().collect(),
         }
     }
 
-    fn command(&self, program: &Path) -> Command {
+    /// A command for `program` with `env` as its whole environment, stdin
+    /// closed and no signal blocked.
+    pub fn command(&self, program: &Path) -> Command {
         let mut cmd = Command::new(program);
         cmd.env_clear()
             .envs(

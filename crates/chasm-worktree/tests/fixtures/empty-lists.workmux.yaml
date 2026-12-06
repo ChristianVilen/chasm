@@ -1,0 +1,19 @@
+agent: luna
+panes:
+  - command: <agent>
+    focus: true
+  - split: horizontal
+files:
+  copy: []
+  symlink: []
+remote_files:
+  copy:
+    - .qa-copy.txt
+  symlink:
+    - .qa-shared
+post_create:
+  - 'printf "post_create\n" >> .qa-hooks.log'
+pre_merge:
+  - python3 -m unittest discover -v
+pre_remove:
+  - 'printf "pre_remove\n" >> .qa-hooks.log'

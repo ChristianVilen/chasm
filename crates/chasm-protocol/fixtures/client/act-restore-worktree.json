@@ -1,0 +1,11 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "RestoreWorktree": {
+        "project": "p-chasm",
+        "snapshot": "fix-sidebar-20261206T133045Z"
+      }
+    }
+  }
+}

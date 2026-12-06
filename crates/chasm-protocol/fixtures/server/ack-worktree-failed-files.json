@@ -5,10 +5,10 @@
       "Rejected": {
         "reason": {
           "WorktreeFailed": {
-            "stage": "Spawn",
-            "message": "failed",
+            "stage": "Files",
+            "message": "cannot copy .env: No such file or directory",
             "output": "",
-            "truncated": true
+            "truncated": false
           }
         }
       }

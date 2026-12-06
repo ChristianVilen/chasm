@@ -12,15 +12,15 @@ use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{self, Response};
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
 use chasm_protocol::{
-    ActResult, Action, DraftRev, ProjectId, QuestionAnswer, SendMode, ServerMsg, SnoozeUntil,
-    Topic, TopicSnapshot, WorktreeRef,
+    ActResult, Action, DraftRev, FetchBody, FetchError, FetchReq, ProjectId, QuestionAnswer,
+    SendMode, ServerMsg, SnoozeUntil, Topic, TopicSnapshot, WorktreeRef,
 };
 
 /// How long to wait for the action's result.
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long to wait for a worktree's: workmux and its hooks may take
-/// minutes, and chasmd stops them after ten.
-const WORKTREE_TIMEOUT: Duration = Duration::from_secs(11 * 60);
+/// How long to wait for a worktree operation's: each hook may take minutes,
+/// and chasmd stops one after ten.
+const WORKTREE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Args)]
 pub struct Act {
@@ -139,8 +139,8 @@ enum Command {
     },
     /// Replace the app's stored UI state
     SetUiState { ui_state: String },
-    /// Create a worktree on branch `name` with workmux, registering the
-    /// project if needed
+    /// Create a worktree on branch `name`, as the project's .workmux.yaml
+    /// configures, registering the project if needed
     NewWorktree {
         /// Any path in the project's repository
         #[arg(long)]
@@ -156,6 +156,34 @@ enum Command {
         #[arg(long)]
         prompt: Option<String>,
     },
+    /// Remove a worktree if it still matches the token of an inspection
+    /// (`chasm ctl worktree inspect`), keeping a snapshot of it
+    RemoveWorktree {
+        #[command(flatten)]
+        worktree: WorktreeArgs,
+        #[arg(long)]
+        token: String,
+        /// Delete its branch too
+        #[arg(long)]
+        delete_branch: bool,
+    },
+    /// Restore a removed worktree's snapshot as a new worktree
+    RestoreWorktree {
+        /// Any path in the project's repository
+        #[arg(long)]
+        project: std::path::PathBuf,
+        /// The snapshot's ref, or its name under refs/chasm/removed/
+        snapshot: String,
+    },
+    /// Run a failed or interrupted worktree operation again from the step
+    /// it stopped at
+    RetryWorktreeOp { op: ActionId },
+    /// Skip the step a worktree creation stopped at and run the rest
+    ContinueWorktreeOp { op: ActionId },
+    /// Stop a worktree operation's running step
+    StopWorktreeOp { op: ActionId },
+    /// Forget a failed or interrupted worktree operation
+    DismissWorktreeOp { op: ActionId },
     /// Start a new shell in a worktree, registering its project if needed
     CreateShell(WorktreeArgs),
     /// Name the worktree's popup shell, starting one if it has none
@@ -227,6 +255,16 @@ pub struct WorktreeArgs {
     /// resolved, so it may name a directory that is gone
     #[arg(long)]
     project_id: Option<String>,
+}
+
+/// The project containing `path`, registering it if needed.
+pub fn project_id(paths: &ChannelPaths, path: &std::path::Path) -> Result<ProjectId> {
+    let path = std::path::absolute(path)?;
+    match ctl::request(paths, &ctl::Request::ProjectAdd { path })? {
+        Response::ProjectAdded { project_id, .. } => Ok(ProjectId(project_id)),
+        Response::Error(e) => bail!("{e}"),
+        other => bail!("unexpected response {other:?}"),
+    }
 }
 
 pub fn worktree(paths: &ChannelPaths, args: WorktreeArgs) -> Result<WorktreeRef> {
@@ -434,12 +472,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             agent,
             prompt,
         } => {
-            let path = std::path::absolute(&project)?;
-            let project = match ctl::request(paths, &ctl::Request::ProjectAdd { path })? {
-                Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
-                Response::Error(e) => bail!("{e}"),
-                other => bail!("unexpected response {other:?}"),
-            };
+            let project = project_id(paths, &project)?;
             Action::CreateWorktree {
                 project,
                 name,
@@ -448,6 +481,23 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 agent,
             }
         }
+        Command::RemoveWorktree {
+            worktree: args,
+            token,
+            delete_branch,
+        } => Action::RemoveWorktree {
+            worktree: worktree(paths, args)?,
+            token,
+            delete_branch,
+        },
+        Command::RestoreWorktree { project, snapshot } => Action::RestoreWorktree {
+            project: project_id(paths, &project)?,
+            snapshot,
+        },
+        Command::RetryWorktreeOp { op } => Action::RetryWorktreeOp { op },
+        Command::ContinueWorktreeOp { op } => Action::ContinueWorktreeOp { op },
+        Command::StopWorktreeOp { op } => Action::StopWorktreeOp { op },
+        Command::DismissWorktreeOp { op } => Action::DismissWorktreeOp { op },
     })
 }
 
@@ -502,7 +552,11 @@ impl<'a> Conn<'a> {
     /// Sends `action` under `id` and returns its result.
     pub fn ack(&self, id: ActionId, action: Action) -> Result<ActResult> {
         let timeout = match action {
-            Action::CreateWorktree { .. } => WORKTREE_TIMEOUT,
+            Action::CreateWorktree { .. }
+            | Action::RestoreWorktree { .. }
+            | Action::RemoveWorktree { .. }
+            | Action::RetryWorktreeOp { .. }
+            | Action::ContinueWorktreeOp { .. } => WORKTREE_TIMEOUT,
             _ => ACK_TIMEOUT,
         };
         self.client.act_with_id(id, action);
@@ -520,6 +574,24 @@ impl<'a> Conn<'a> {
     /// rejected.
     pub fn send(&self, id: ActionId, action: Action) -> Result<bool> {
         print_result(id, self.ack(id, action)?)
+    }
+
+    /// Fetches `what` and returns its answer. A fetch fails unless
+    /// connected, so this waits for the connection: call it before
+    /// anything else on the connection.
+    pub fn first_fetch(
+        &self,
+        what: FetchReq,
+        timeout: Duration,
+    ) -> Result<std::result::Result<FetchBody, FetchError>> {
+        self.wait(timeout, "connection", |event| {
+            matches!(event, Event::Welcome { .. }).then_some(())
+        })?;
+        let req = self.client.fetch(what);
+        self.wait(timeout, "fetch result", |event| match event {
+            Event::Fetched { req: r, body } if r == req => Some(body),
+            _ => None,
+        })
     }
 
     /// The first full snapshot of `topic`.

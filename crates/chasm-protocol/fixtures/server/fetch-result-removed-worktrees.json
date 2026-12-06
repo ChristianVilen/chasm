@@ -1,0 +1,19 @@
+{
+  "FetchResult": {
+    "req": 12,
+    "body": {
+      "Ok": {
+        "RemovedWorktrees": {
+          "snapshots": [
+            {
+              "snapshot": "refs/chasm/removed/fix-sidebar-20261206T133045Z",
+              "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
+              "branch": "fix-sidebar",
+              "removed_ms": 1796563845123
+            }
+          ]
+        }
+      }
+    }
+  }
+}

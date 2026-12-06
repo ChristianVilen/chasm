@@ -20,6 +20,7 @@ chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
+chasm-worktree = { path = "../chasm-worktree" }
 base64 = "0.22"
 libc = "0.2"
 rusqlite = { version = "0.37", features = ["bundled"] }

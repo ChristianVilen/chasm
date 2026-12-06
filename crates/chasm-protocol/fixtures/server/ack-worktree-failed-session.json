@@ -5,10 +5,10 @@
       "Rejected": {
         "reason": {
           "WorktreeFailed": {
-            "stage": "Parse",
-            "message": "failed",
+            "stage": "Session",
+            "message": "claude is not installed",
             "output": "",
-            "truncated": true
+            "truncated": false
           }
         }
       }

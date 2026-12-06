@@ -689,7 +689,9 @@ impl SessionPub {
                 item, offset, max, ..
             } => item_content(items, source, items.session, &item, offset, max),
             // Not a session's to answer.
-            FetchReq::SearchHistory { .. } => Err(FetchError::NotFound {}),
+            FetchReq::SearchHistory { .. }
+            | FetchReq::InspectWorktree { .. }
+            | FetchReq::RemovedWorktrees { .. } => Err(FetchError::NotFound {}),
         };
         conn.push_global(ServerMsg::FetchResult { req, body });
     }

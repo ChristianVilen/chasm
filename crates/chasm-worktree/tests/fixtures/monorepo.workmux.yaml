@@ -1,0 +1,15 @@
+files:
+  copy:
+    - .envrc
+    - .env
+
+post_create:
+  - ./scripts/worktree-env
+
+panes:
+  - command: npm run api
+  - command: npm run web
+    split: horizontal
+  - command: <agent>
+    split: vertical
+    focus: true

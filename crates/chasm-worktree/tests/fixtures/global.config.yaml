@@ -1,0 +1,184 @@
+auto_name:
+  # command: "llm"
+  # model: "gemini-2.5-flash-lite"
+  background: true
+  system_prompt: |
+    Generate a concise git branch name based on the task description.
+
+    Rules:
+    - Use kebab-case (lowercase with hyphens)
+    - Keep it short: 1-3 words, max 4 if necessary
+    - Focus on the core task/feature, not implementation details
+    - No prefixes like feat/, fix/, chore/
+
+    Examples of good branch names:
+    - "Add dark mode toggle" → dark-mode
+    - "Fix the search results not showing" → fix-search
+    - "Refactor the authentication module" → auth-refactor
+    - "Add CSV export to reports" → export-csv
+    - "Shell completion is broken" → shell-completion
+
+    Output ONLY the branch name, nothing else.
+
+merge_strategy: rebase
+
+hook_shell:
+  - /home/user/.local/bin/workmux-hook-bash
+  - -c
+
+agent: claude
+
+remotes:
+  vps:
+    host: remote-host
+    binary: /home/user/code/workmux__worktrees/issue-330/target/remote-dev/wm-remote-test/workmux
+
+# window_placement: rightmost
+
+agents:
+  deepseek-flash:
+    type: pi
+    command: pi
+    args:
+      - --model
+      - deepseek/deepseek-flash
+      - --thinking
+      - high
+  luna:
+    type: pi
+    command: pi
+    args:
+      - --model
+      - openai-codex/gpt-6-luna
+      - --thinking
+      - xhigh
+  luna-xhigh:
+    type: pi
+    command: pi
+    args:
+      - --model
+      - openai-codex/gpt-6-luna
+      - --thinking
+      - xhigh
+  astra:
+    type: pi
+    command: pi
+    args:
+      - --model
+      - openai-codex/gpt-6-astra
+      - --thinking
+      - medium
+  claude:
+    type: claude
+    command: claude
+  # claude-deepseek-flash:
+  #   type: claude
+  #   command: /home/user/.local/bin/claude
+  #   args:
+  #     - --dangerously-skip-permissions
+  #   env:
+  #     ANTHROPIC_BASE_URL: https://api.deepseek.com/anthropic
+  #     ANTHROPIC_AUTH_TOKEN:
+  #       from_env: DEEPSEEK_API_KEY
+  #     ANTHROPIC_MODEL: "deepseek-v4-flash[1m]"
+  #     ANTHROPIC_SMALL_FAST_MODEL: "deepseek-v4-flash[1m]"
+  #     ANTHROPIC_DEFAULT_OPUS_MODEL: deepseek-v4-flash
+  #     ANTHROPIC_DEFAULT_SONNET_MODEL: deepseek-v4-flash
+  #     ANTHROPIC_DEFAULT_HAIKU_MODEL: deepseek-v4-flash
+  #     CLAUDE_CODE_SUBAGENT_MODEL: deepseek-v4-pro
+  #     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+  #     CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1"
+  #     CLAUDE_CODE_EFFORT_LEVEL: max
+  #     CLAUDE_CODE_ENABLE_TELEMETRY: "0"
+  # claude-codex-luna-high:
+  #   type: claude
+  #   command: /home/user/.bun/bin/claude
+  #   args:
+  #     - --dangerously-skip-permissions
+  #   env:
+  #     ANTHROPIC_BASE_URL: http://localhost:18765
+  #     ANTHROPIC_AUTH_TOKEN: anything
+  #     ANTHROPIC_MODEL: "gpt-5.6-luna[1m]"
+  #     ANTHROPIC_SMALL_FAST_MODEL: "gpt-5.6-luna[1m]"
+  #     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+  #     CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1"
+  #     CLAUDE_CODE_EFFORT_LEVEL: high
+  #     CLAUDE_CODE_ENABLE_TELEMETRY: "0"
+  # claude-composer-fast:
+  #   type: claude
+  #   command: /home/user/.local/bin/claude
+  #   args:
+  #     - --dangerously-skip-permissions
+  #   env:
+  #     ANTHROPIC_BASE_URL: http://localhost:18765
+  #     ANTHROPIC_AUTH_TOKEN: anything
+  #     ANTHROPIC_MODEL: composer-2.5-fast
+  #     ANTHROPIC_SMALL_FAST_MODEL: composer-2.5-fast
+  #     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+  #     CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1"
+  #     CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: "1"
+  #     CLAUDE_CODE_EFFORT_LEVEL: max
+  #     CLAUDE_CODE_ENABLE_TELEMETRY: "0"
+
+panes:
+  - command: <agent>
+    focus: true
+
+dashboard:
+  merge: "/merge"
+  commit: "/commit"
+  agent_columns: [number, project, worktree, git, pr, status, time, title, prompt]
+nerdfont: true
+
+files:
+  symlink:
+    - .claude/settings.local.json
+    - CLAUDE.local.md
+    - .ignore
+    - history
+
+sidebar:
+  views:
+    - name: My stuff
+      other: true
+    - name: Work
+      project_dirs: [~/work/other]
+  group_by: project
+  collapse_stale: true
+  sort: priority
+  height: 3 # rows for top bar
+  horizontal:
+    item_width: 30
+
+  # position: top # left (default) or top
+
+sandbox:
+  enabled: false
+  backend: container
+  container:
+    runtime: apple-container
+  toolchain: "off"
+  host_commands: ["just", "task-prime", "pbcopy"]
+  host_action_allow_env:
+    - SOPS_AGE_KEY_FILE
+  host_action_allow_read:
+    - ~/.config/sops
+  extra_mounts:
+    - ~/Screenshots
+  # extra_mounts:
+  #   - host_path: ~/.local/share/workmux/shared
+  #     guest_path: /shared
+  #     writable: true
+  # lima:
+  #   isolation: shared
+  #   projects_dir: /home/user/code
+  network:
+    policy: allow
+    allowed_domains:
+      - "api.anthropic.com"
+      - "platform.claude.com"
+  # dangerously_allow_unsandboxed_host_exec: false
+# theme: default
+
+notifications:
+  desktop: [waiting, done]

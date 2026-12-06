@@ -1,7 +1,7 @@
 //! `Index` topic rows: the sidebar.
 
 use chasm_model::{
-    ApprovalMode, Harness, InterruptReason, PlanUsage, RunSeq, SessionId, TerminalId,
+    ActionId, ApprovalMode, Harness, InterruptReason, PlanUsage, RunSeq, SessionId, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -315,6 +315,55 @@ pub struct WorktreeRow {
     /// chasmd can't tell (no GitHub remote, no `gh`, not signed in).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<PullRequest>,
+}
+
+/// A worktree operation: a create, restore or removal chasmd runs as a
+/// plan of steps, keyed by the action that started it. Published while it
+/// runs, and after it fails or is interrupted until it is retried,
+/// continued or dismissed; removed once it succeeds. Updated when a step
+/// starts or ends, and with new output at most a few times a second.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeOpRow {
+    pub id: ActionId,
+    pub kind: WorktreeOpKind,
+    pub project: ProjectId,
+    /// The worktree's path, as it is or will be.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Each step's label, in order.
+    pub steps: Vec<String>,
+    /// The step running, or the one it stopped at; `steps.len()` once
+    /// every step is done.
+    pub step: u32,
+    pub state: WorktreeOpState,
+    /// The latest output lines, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log: Vec<String>,
+    /// Older lines were dropped from `log`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub log_truncated: bool,
+    pub started_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorktreeOpKind {
+    Create,
+    Restore,
+    Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorktreeOpState {
+    Running {},
+    /// A stop was asked for; the step hasn't ended yet.
+    Stopping {},
+    /// Its step failed; [`crate::Action::RetryWorktreeOp`] runs it again.
+    Failed {
+        failure: crate::WorktreeFailure,
+    },
+    /// chasmd stopped while it ran.
+    Interrupted {},
 }
 
 /// A worktree branch's pull request, as chasmd last read it from GitHub.

@@ -1,0 +1,879 @@
+//! The lifecycle on throwaway repositories, with an environment built from
+//! scratch so the user's git and workmux configuration never leak in.
+//! Hooks run through a `hook_shell` that records each call.
+
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use chasm_catalog::{Catalog, Project, Tools};
+use chasm_worktree::inspect::{self, Upstream};
+use chasm_worktree::remove::{self, BranchOutcome, RemoveError};
+use chasm_worktree::snapshot::{self, EXPIRY_MS};
+use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, create};
+
+/// Records its call, then runs the command with sh.
+const RECORDER: &str = r#"#!/bin/sh
+cmd="$2"
+{
+  printf 'cmd=%s\n' "$cmd"
+  printf 'cwd=%s\n' "$(pwd -P)"
+  printf 'handle=%s wm=%s path=%s root=%s config=%s\n' "$WM_HANDLE" "$WORKMUX_HANDLE" "$WM_WORKTREE_PATH" "$WM_PROJECT_ROOT" "$WM_CONFIG_DIR"
+} >> "$RECORD"
+exec sh -c "$cmd"
+"#;
+
+const NOW: i64 = 1_796_563_845_000;
+
+struct Sandbox {
+    _dir: tempfile::TempDir,
+    tools: Tools,
+    root: PathBuf,
+}
+
+impl Sandbox {
+    fn new(workmux_yaml: &str) -> Self {
+        let dir = tempfile::Builder::new()
+            .prefix("chasm wt ")
+            .tempdir()
+            .unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        for sub in ["bin", "home", "xdg"] {
+            fs::create_dir_all(base.join(sub)).unwrap();
+        }
+        let recorder = base.join("bin/recorder");
+        fs::write(&recorder, RECORDER).unwrap();
+        fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut path = OsString::from(base.join("bin"));
+        path.push(":/usr/bin:/bin");
+        let env: Vec<(OsString, OsString)> = vec![
+            ("PATH".into(), path),
+            ("HOME".into(), base.join("home").into()),
+            ("XDG_CONFIG_HOME".into(), base.join("xdg").into()),
+            ("RECORD".into(), base.join("record").into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_AUTHOR_NAME".into(), "t".into()),
+            ("GIT_AUTHOR_EMAIL".into(), "t@t".into()),
+            ("GIT_COMMITTER_NAME".into(), "t".into()),
+            ("GIT_COMMITTER_EMAIL".into(), "t@t".into()),
+        ];
+        let tools = Tools {
+            git: "git".into(),
+            env,
+        };
+        let root = base.join("repo");
+        fs::create_dir(&root).unwrap();
+        let sb = Self {
+            _dir: dir,
+            tools,
+            root,
+        };
+        sb.git(&sb.root, &["init", "-q", "-b", "main"]);
+        fs::write(sb.root.join("README"), "hello\n").unwrap();
+        fs::write(
+            sb.root.join(".gitignore"),
+            "*.log\n.env\nhistory/\nnode_modules/\n",
+        )
+        .unwrap();
+        fs::write(
+            sb.root.join(".workmux.yaml"),
+            format!("hook_shell: [recorder, -c]\n{workmux_yaml}"),
+        )
+        .unwrap();
+        sb.git(&sb.root, &["add", "-A"]);
+        sb.git(&sb.root, &["commit", "-q", "-m", "init"]);
+        sb
+    }
+
+    fn base(&self) -> PathBuf {
+        self.root.parent().unwrap().to_path_buf()
+    }
+
+    fn git(&self, cwd: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .env_clear()
+            .envs(self.tools.env.iter().cloned())
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn project(&self) -> Project {
+        Catalog::load(&self.tools, &self.root).unwrap().project
+    }
+
+    fn record(&self) -> String {
+        fs::read_to_string(self.base().join("record")).unwrap_or_default()
+    }
+
+    fn plan(&self, branch: &str) -> CreatePlan {
+        create::plan(
+            &self.tools,
+            &self.project(),
+            &CreateRequest {
+                branch,
+                base: None,
+                start: None,
+            },
+        )
+        .unwrap()
+    }
+
+    /// Runs every step; the index and error of the first that fails.
+    fn create(
+        &self,
+        plan: &CreatePlan,
+        from: usize,
+    ) -> (Vec<String>, Result<(), (usize, chasm_worktree::StepError)>) {
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut on_line = |l: &str| lines.push(l.to_owned());
+        let mut ctx = StepCtx {
+            tools: &self.tools,
+            timeout: Duration::from_secs(30),
+            stop: &stop,
+            on_line: &mut on_line,
+            on_spawn: &mut |_| {},
+        };
+        for i in from..plan.steps.len() {
+            if let Err(e) = plan.run(i, &mut ctx) {
+                return (lines, Err((i, e)));
+            }
+        }
+        (lines, Ok(()))
+    }
+
+    fn created(&self, branch: &str) -> PathBuf {
+        let plan = self.plan(branch);
+        let (_, result) = self.create(&plan, 0);
+        result.unwrap();
+        plan.path
+    }
+
+    fn remove(
+        &self,
+        path: &Path,
+        token: &inspect::Token,
+        delete_branch: bool,
+    ) -> Result<remove::Removed, RemoveError> {
+        let plan = remove::plan(&self.tools, &self.project(), path, delete_branch).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut on_line = |_: &str| {};
+        let mut ctx = StepCtx {
+            tools: &self.tools,
+            timeout: Duration::from_secs(30),
+            stop: &stop,
+            on_line: &mut on_line,
+            on_spawn: &mut |_| {},
+        };
+        plan.run(token, NOW, &mut ctx, &mut |_| {})
+    }
+}
+
+#[test]
+fn create_copies_links_and_runs_hooks_in_the_configured_shell() {
+    let sb = Sandbox::new(
+        "files:\n  copy: ['conf/*.toml']\n  symlink: [history/, .env]\npost_create:\n  - echo one\n  - echo two >&2\n",
+    );
+    fs::create_dir_all(sb.root.join("conf")).unwrap();
+    fs::write(sb.root.join("conf/a.toml"), "a").unwrap();
+    fs::write(sb.root.join("conf/b.txt"), "b").unwrap();
+    fs::create_dir(sb.root.join("history")).unwrap();
+    fs::write(sb.root.join(".env"), "SECRET=1").unwrap();
+
+    let plan = sb.plan("feature/Login");
+    assert_eq!(plan.handle, "feature-login");
+    assert_eq!(plan.path, sb.base().join("repo__worktrees/feature-login"));
+    assert_eq!(plan.steps.len(), 4, "{:?}", plan.steps);
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert!(lines.contains(&"one".to_owned()), "{lines:?}");
+    assert!(lines.contains(&"two".to_owned()), "{lines:?}");
+
+    let wt = &plan.path;
+    assert_eq!(sb.git(wt, &["branch", "--show-current"]), "feature/Login");
+    assert_eq!(
+        sb.git(&sb.root, &["config", "branch.feature/Login.workmux-base"]),
+        "main"
+    );
+    assert_eq!(fs::read_to_string(wt.join("conf/a.toml")).unwrap(), "a");
+    assert!(!wt.join("conf/b.txt").exists());
+    assert_eq!(
+        fs::read_link(wt.join("history")).unwrap(),
+        Path::new("../../repo/history")
+    );
+    assert_eq!(fs::read_to_string(wt.join(".env")).unwrap(), "SECRET=1");
+
+    let record = sb.record();
+    let real = fs::canonicalize(wt).unwrap();
+    assert!(record.contains("cmd=echo one\n"), "{record}");
+    assert!(
+        record.contains(&format!("cwd={}\n", real.display())),
+        "{record}"
+    );
+    assert!(
+        record.contains(&format!(
+            "handle=feature-login wm=feature-login path={} root={} config={}",
+            wt.display(),
+            sb.root.display(),
+            wt.display()
+        )),
+        "{record}"
+    );
+}
+
+#[test]
+fn a_failing_hook_keeps_the_worktree_and_runs_again_alone() {
+    let sb = Sandbox::new(
+        "post_create:\n  - echo first >> hooks.out\n  - test -e ok || { echo installing; exit 3; }\n",
+    );
+    let plan = sb.plan("flaky");
+    let (lines, result) = sb.create(&plan, 0);
+    let (step, error) = result.unwrap_err();
+    assert_eq!(step, 2);
+    assert_eq!(error.kind, FailKind::Failed);
+    assert_eq!(error.exit_code, Some(3));
+    assert!(lines.contains(&"installing".to_owned()));
+    assert!(plan.path.join("README").exists(), "the worktree stays");
+
+    fs::write(plan.path.join("ok"), "").unwrap();
+    let (_, result) = sb.create(&plan, step);
+    result.unwrap();
+    assert_eq!(
+        fs::read_to_string(plan.path.join("hooks.out")).unwrap(),
+        "first\n",
+        "the earlier hook didn't run again"
+    );
+    // The worktree step finds its own worktree.
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert!(lines.contains(&"the worktree exists already".to_owned()));
+}
+
+#[test]
+fn a_hook_is_stopped_by_its_flag_and_its_timeout() {
+    let sb = Sandbox::new("post_create:\n  - echo started; sleep 60\n");
+    let plan = sb.plan("slow");
+    let stop = AtomicBool::new(false);
+    let started = Instant::now();
+    let mut on_line = |l: &str| {
+        if l == "started" {
+            stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let mut ctx = StepCtx {
+        tools: &sb.tools,
+        timeout: Duration::from_secs(60),
+        stop: &stop,
+        on_line: &mut on_line,
+        on_spawn: &mut |_| {},
+    };
+    plan.run(0, &mut ctx).unwrap();
+    assert_eq!(plan.run(1, &mut ctx).unwrap_err().kind, FailKind::Stopped);
+    let never = AtomicBool::new(false);
+    let mut quiet = |_: &str| {};
+    let mut ctx = StepCtx {
+        tools: &sb.tools,
+        timeout: Duration::from_millis(300),
+        stop: &never,
+        on_line: &mut quiet,
+        on_spawn: &mut |_| {},
+    };
+    assert_eq!(plan.run(1, &mut ctx).unwrap_err().kind, FailKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
+    let sb = Sandbox::new("");
+    let remote = sb.base().join("remote.git");
+    sb.git(
+        &sb.base(),
+        &["init", "-q", "--bare", remote.to_str().unwrap()],
+    );
+    sb.git(
+        &sb.root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    sb.git(&sb.root, &["push", "-q", "origin", "main"]);
+    sb.git(
+        &sb.root,
+        &["commit", "-q", "--allow-empty", "-m", "local only"],
+    );
+    let plan = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: "from-remote",
+            base: Some("origin/main"),
+            start: None,
+        },
+    )
+    .unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    assert_eq!(
+        sb.git(&plan.path, &["rev-parse", "HEAD"]),
+        sb.git(&sb.root, &["rev-parse", "origin/main"])
+    );
+    // --no-track: a remote base isn't the new branch's upstream.
+    assert_eq!(
+        sb.git(
+            &sb.root,
+            &["config", "--get-regexp", "^branch\\.from-remote\\."]
+        ),
+        "branch.from-remote.workmux-base origin/main"
+    );
+
+    let err = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: "main",
+            base: None,
+            start: None,
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("already checked out"), "{err}");
+    fs::create_dir_all(sb.base().join("repo__worktrees/busy")).unwrap();
+    fs::write(sb.base().join("repo__worktrees/busy/x"), "").unwrap();
+    let err = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: "busy",
+            base: None,
+            start: None,
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("isn't empty"), "{err}");
+}
+
+#[test]
+fn inspection_finds_what_removal_would_lose() {
+    let sb = Sandbox::new("");
+    let remote = sb.base().join("remote.git");
+    sb.git(
+        &sb.base(),
+        &["init", "-q", "--bare", remote.to_str().unwrap()],
+    );
+    sb.git(
+        &sb.root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    sb.git(&sb.root, &["push", "-q", "origin", "main"]);
+    let wt = sb.created("work");
+    let project = sb.project();
+
+    let clean = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert!(clean.changed.is_empty() && clean.untracked.is_empty() && clean.ignored.is_empty());
+    assert_eq!(clean.unpushed_count, 0, "main is on the remote");
+    assert_eq!(clean.upstream, Upstream::None);
+    assert!(!clean.main);
+
+    fs::write(wt.join("README"), "changed\n").unwrap();
+    fs::write(wt.join("new.txt"), "new\n").unwrap();
+    fs::write(wt.join("debug.log"), "ignored\n").unwrap();
+    sb.git(
+        &wt,
+        &["commit", "-q", "--allow-empty", "-m", "unpushed work"],
+    );
+    let dirty = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(dirty.changed, ["README"]);
+    assert_eq!(dirty.untracked, ["new.txt"]);
+    assert_eq!(dirty.ignored, ["debug.log"]);
+    assert_eq!(dirty.unpushed_count, 1);
+    assert_eq!(dirty.unpushed[0].subject, "unpushed work");
+    assert_ne!(dirty.token.work_tree, clean.token.work_tree);
+    // The worktree's own index is untouched.
+    assert_eq!(sb.git(&wt, &["diff", "--cached", "--name-only"]), "");
+
+    sb.git(&wt, &["push", "-q", "-u", "origin", "work"]);
+    sb.git(&sb.root, &["push", "-q", "origin", "--delete", "work"]);
+    let gone = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(
+        gone.upstream,
+        Upstream::Gone {
+            name: "origin/work".into()
+        }
+    );
+
+    sb.git(&wt, &["checkout", "-q", "--detach"]);
+    let detached = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(detached.upstream, Upstream::Detached);
+    assert_eq!(detached.branch, None);
+    assert!(
+        inspect::inspect(&sb.tools, &project, &sb.root)
+            .unwrap()
+            .main
+    );
+}
+
+#[test]
+fn a_process_working_inside_is_found_and_changes_the_token() {
+    let sb = Sandbox::new("");
+    let wt = sb.created("busy");
+    let project = sb.project();
+    let before = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    let out = Command::new("sh")
+        .current_dir(&wt)
+        .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+        .output()
+        .unwrap();
+    let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+    // The forked shell execs sleep a moment later.
+    let mut after = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    for _ in 0..100 {
+        if after
+            .processes
+            .iter()
+            .any(|p| p.pid == pid && p.name == "sleep")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        after = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    }
+    // SAFETY: the sleep this test started.
+    unsafe { libc_kill(pid) };
+    assert!(
+        after
+            .processes
+            .iter()
+            .any(|p| p.pid == pid && p.name == "sleep")
+    );
+    assert_eq!(
+        before.token.changes(&after.token),
+        [format!("process {pid} started in it")]
+    );
+    assert!(
+        after.token.changes(&before.token).is_empty(),
+        "one that went is no change"
+    );
+}
+
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+unsafe fn libc_kill(pid: i32) {
+    // SAFETY: the caller names its own child.
+    unsafe { kill(pid, 9) };
+}
+
+#[test]
+fn a_snapshot_restores_staged_unstaged_untracked_and_unpushed_work() {
+    // Copying tracked.sh or gone.txt on restore would put back the main
+    // worktree's; .env is ignored, so it is filled in.
+    let sb = Sandbox::new("files:\n  copy: [tracked.sh, gone.txt, .env]\n  symlink: [history/]\n");
+    fs::create_dir(sb.root.join("history")).unwrap();
+    fs::write(sb.root.join("tracked.sh"), "v1\n").unwrap();
+    fs::write(sb.root.join("gone.txt"), "x\n").unwrap();
+    sb.git(&sb.root, &["add", "-A"]);
+    fs::write(sb.root.join(".env"), "MAIN=1\n").unwrap();
+    sb.git(&sb.root, &["commit", "-q", "-m", "files"]);
+    let wt = sb.created("topic");
+    sb.git(
+        &wt,
+        &["commit", "-q", "--allow-empty", "-m", "local commit"],
+    );
+    let head = sb.git(&wt, &["rev-parse", "HEAD"]);
+    fs::write(wt.join("tracked.sh"), "staged\n").unwrap();
+    sb.git(&wt, &["add", "tracked.sh"]);
+    fs::write(wt.join("tracked.sh"), "on disk\n").unwrap();
+    fs::set_permissions(wt.join("tracked.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(wt.join("gone.txt")).unwrap();
+    fs::create_dir(wt.join("notes")).unwrap();
+    fs::write(wt.join("notes/idea.md"), "untracked\n").unwrap();
+    fs::write(wt.join(".env"), "SECRET=1\n").unwrap();
+    let status_before = sb.git(&wt, &["status", "--porcelain"]);
+
+    let found = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    let removed = sb.remove(&wt, &found.token, true).unwrap();
+    assert!(!wt.exists());
+    assert_eq!(
+        removed.branch,
+        BranchOutcome::Deleted {
+            name: "topic".into()
+        }
+    );
+    let snap = &removed.snapshot;
+    assert!(
+        snap.reference
+            .starts_with("refs/chasm/removed/topic-20261206T"),
+        "{}",
+        snap.reference
+    );
+    assert_eq!(snap.head.as_deref(), Some(head.as_str()));
+    // The secret, ignored, isn't in it.
+    let files = sb.git(&sb.root, &["ls-tree", "-r", "--name-only", &snap.oid]);
+    assert!(!files.contains(".env"), "{files}");
+    assert!(files.contains("notes/idea.md"));
+
+    let listed = snapshot::list(&sb.tools, &sb.root).unwrap();
+    assert_eq!(listed, std::slice::from_ref(snap));
+    let plan = snapshot::restore_plan(&sb.tools, &sb.project(), &listed[0]).unwrap();
+    assert_eq!(plan.branch, "topic", "the deleted branch's name is free");
+    assert!(
+        plan.steps
+            .iter()
+            .all(|s| !matches!(s, chasm_worktree::Step::Hook { .. }))
+    );
+    sb.create(&plan, 0).1.unwrap();
+    let back = &plan.path;
+    assert_eq!(
+        sb.git(back, &["rev-parse", "HEAD"]),
+        head,
+        "the unpushed commit"
+    );
+    assert_eq!(sb.git(back, &["status", "--porcelain"]), status_before);
+    assert_eq!(sb.git(back, &["show", ":tracked.sh"]), "staged");
+    assert_eq!(
+        fs::read_to_string(back.join("tracked.sh")).unwrap(),
+        "on disk\n"
+    );
+    assert!(
+        fs::metadata(back.join("tracked.sh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o100
+            != 0
+    );
+    assert!(
+        back.join("history")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink(),
+        "files ran"
+    );
+    assert!(
+        !back.join("gone.txt").exists(),
+        "a deleted file stays deleted"
+    );
+    assert_eq!(fs::read_to_string(back.join(".env")).unwrap(), "MAIN=1\n");
+
+    // Restoring again picks a free branch.
+    let again = snapshot::restore_plan(&sb.tools, &sb.project(), &listed[0]).unwrap();
+    assert_eq!(again.branch, "topic-restored");
+
+    assert!(
+        snapshot::expire(&sb.tools, &sb.root, NOW + EXPIRY_MS)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        snapshot::expire(&sb.tools, &sb.root, NOW + EXPIRY_MS + 1).unwrap(),
+        std::slice::from_ref(&snap.reference)
+    );
+    assert!(snapshot::list(&sb.tools, &sb.root).unwrap().is_empty());
+}
+
+#[test]
+fn removal_stops_for_a_file_written_after_the_inspection() {
+    let sb = Sandbox::new("");
+    let wt = sb.created("raced");
+    fs::write(wt.join("README"), "dirty\n").unwrap();
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    // Written again: the same path is still just "modified".
+    fs::write(wt.join("README"), "dirtier\n").unwrap();
+    match sb.remove(&wt, &shown.token, false) {
+        Err(RemoveError::Changed {
+            changes,
+            inspection,
+            snapshot,
+        }) => {
+            assert_eq!(changes, ["files changed"]);
+            assert_eq!(inspection.changed, ["README"]);
+            assert!(snapshot.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(wt.exists());
+    assert!(snapshot::list(&sb.tools, &sb.root).unwrap().is_empty());
+
+    fs::write(wt.join("later.txt"), "new\n").unwrap();
+    match sb.remove(&wt, &shown.token, false) {
+        Err(RemoveError::Changed { changes, .. }) => assert_eq!(changes, ["files changed"]),
+        other => panic!("{other:?}"),
+    }
+    let fresh = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    let removed = sb.remove(&wt, &fresh.token, false).unwrap();
+    assert_eq!(removed.branch, BranchOutcome::Kept);
+    assert!(!wt.exists());
+    assert_eq!(sb.git(&sb.root, &["branch", "--list", "raced"]), "raced");
+}
+
+#[test]
+fn pre_remove_runs_and_new_work_it_leaves_stops_the_removal() {
+    let sb = Sandbox::new(
+        "pre_remove:\n  - rm -rf node_modules; echo cleaned\n  - test ! -e write-me || echo surprise > hook-made.txt\n",
+    );
+    let wt = sb.created("hooked");
+    fs::create_dir(wt.join("node_modules")).unwrap();
+    fs::write(wt.join("node_modules/x.js"), "").unwrap();
+    sb.git(
+        &sb.root,
+        &["config", "workmux.worktree.hooked.mode", "window"],
+    );
+
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert_eq!(shown.ignored, ["node_modules/"]);
+    let removed = sb.remove(&wt, &shown.token, false).unwrap();
+    assert!(!wt.exists(), "deleting ignored files in the hook is fine");
+    assert!(
+        sb.record()
+            .contains("cmd=rm -rf node_modules; echo cleaned")
+    );
+    let cwd_line = format!("cwd={}", wt.display());
+    assert!(sb.record().contains(&cwd_line));
+    assert_eq!(removed.config_error, None);
+    let left = Command::new("git")
+        .env_clear()
+        .envs(sb.tools.env.iter().cloned())
+        .current_dir(&sb.root)
+        .args(["config", "--get-regexp", "^workmux\\.worktree\\.hooked\\."])
+        .output()
+        .unwrap();
+    assert!(left.stdout.is_empty(), "workmux's config is cleared");
+
+    let wt = sb.created("hooked2");
+    fs::write(wt.join("write-me"), "").unwrap();
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    match sb.remove(&wt, &shown.token, true) {
+        Err(RemoveError::Changed {
+            changes, snapshot, ..
+        }) => {
+            assert_eq!(changes, ["files changed to what the snapshot doesn't have"]);
+            assert!(snapshot.is_some(), "the snapshot stays");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(wt.join("hook-made.txt").exists());
+}
+
+#[test]
+fn a_locked_worktree_is_refused_before_its_hooks_run() {
+    let sb = Sandbox::new("pre_remove:\n  - echo ran\n");
+    let wt = sb.created("locked");
+    sb.git(
+        &sb.root,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "on a usb disk",
+            &wt.to_string_lossy(),
+        ],
+    );
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    match sb.remove(&wt, &shown.token, false) {
+        Err(RemoveError::Failed {
+            step: 0,
+            error,
+            snapshot: None,
+        }) => {
+            assert!(error.message.contains("on a usb disk"), "{}", error.message);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!sb.record().contains("cmd=echo ran"));
+    assert!(snapshot::list(&sb.tools, &sb.root).unwrap().is_empty());
+}
+
+#[test]
+fn a_process_started_during_pre_remove_stops_the_removal() {
+    let sb = Sandbox::new("pre_remove:\n  - sleep 30 >/dev/null 2>&1 & echo $! > ../daemon.pid\n");
+    let wt = sb.created("spawner");
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    let result = sb.remove(&wt, &shown.token, false);
+    let pid: i32 = fs::read_to_string(wt.parent().unwrap().join("daemon.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: the sleep the hook started.
+    unsafe { libc_kill(pid) };
+    match result {
+        Err(RemoveError::Changed {
+            changes, snapshot, ..
+        }) => {
+            assert_eq!(changes, [format!("process {pid} started in it")]);
+            assert!(snapshot.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(wt.exists());
+}
+
+#[test]
+fn copying_never_writes_through_a_symlink_the_branch_has() {
+    let sb = Sandbox::new("files:\n  copy: [settings.json, conf]\n");
+    let outside = sb.base().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("settings.json"), "theirs\n").unwrap();
+    sb.git(&sb.root, &["checkout", "-q", "-b", "linked"]);
+    std::os::unix::fs::symlink(outside.join("settings.json"), sb.root.join("settings.json"))
+        .unwrap();
+    std::os::unix::fs::symlink(&outside, sb.root.join("conf")).unwrap();
+    sb.git(&sb.root, &["add", "-A"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "links"]);
+    sb.git(&sb.root, &["checkout", "-q", "main"]);
+    fs::write(sb.root.join("settings.json"), "ours\n").unwrap();
+    fs::create_dir(sb.root.join("conf")).unwrap();
+    fs::write(sb.root.join("conf/settings.json"), "ours\n").unwrap();
+
+    let plan = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: "from-linked",
+            base: Some("linked"),
+            start: None,
+        },
+    )
+    .unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    assert_eq!(
+        fs::read_to_string(outside.join("settings.json")).unwrap(),
+        "theirs\n"
+    );
+    let copied = plan.path.join("settings.json");
+    assert!(!copied.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(&copied).unwrap(), "ours\n");
+    assert!(
+        !plan
+            .path
+            .join("conf")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn a_worktree_named_unlike_a_ref_is_snapshotted_under_a_safe_name() {
+    let sb = Sandbox::new("");
+    let wt = sb.base().join("My Notes..lock");
+    sb.git(
+        &sb.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "notes",
+            &wt.to_string_lossy(),
+        ],
+    );
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    let removed = sb.remove(&wt, &shown.token, false).unwrap();
+    assert!(
+        removed
+            .snapshot
+            .reference
+            .starts_with("refs/chasm/removed/my-notes-lock-2026"),
+        "{}",
+        removed.snapshot.reference
+    );
+    let listed = snapshot::list(&sb.tools, &sb.root).unwrap();
+    assert_eq!(listed[0].handle, "My Notes..lock");
+}
+
+#[test]
+fn a_worktree_dir_through_a_symlink_plans_the_path_git_lists() {
+    let sb = Sandbox::new("worktree_dir: ../link/trees\n");
+    fs::create_dir(sb.base().join("real")).unwrap();
+    std::os::unix::fs::symlink(sb.base().join("real"), sb.base().join("link")).unwrap();
+    let plan = sb.plan("linked-dir");
+    assert_eq!(plan.path, sb.base().join("real/trees/linked-dir"));
+    sb.create(&plan, 0).1.unwrap();
+    // Run again, the step finds the worktree it made.
+    let (lines, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert!(
+        lines.iter().any(|l| l == "the worktree exists already"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn the_main_worktree_cant_be_removed() {
+    let sb = Sandbox::new("");
+    let err = remove::plan(&sb.tools, &sb.project(), &sb.root, false).unwrap_err();
+    assert!(err.contains("main worktree"), "{err}");
+}
+
+/// The shapes of real `.workmux.yaml` files and a global config, scrubbed.
+#[test]
+fn real_config_shapes_parse_and_merge() {
+    use chasm_worktree::config::{self, Naming, Split};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let read = |name: &str| config::parse(&fs::read_to_string(dir.join(name)).unwrap()).unwrap();
+    let global = read("global.config.yaml");
+    assert_eq!(
+        global.hook_shell.as_deref().unwrap(),
+        ["/home/user/.local/bin/workmux-hook-bash", "-c"]
+    );
+    let mut names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".workmux.yaml"))
+        .collect();
+    names.sort();
+    assert!(names.len() >= 10);
+    let merged = |name: &str| {
+        config::merge(
+            global.clone(),
+            read(name),
+            PathBuf::from("/nonexistent"),
+            PathBuf::new(),
+        )
+    };
+    for name in &names {
+        let c = merged(name);
+        assert_eq!(
+            c.hook_shell[0], "/home/user/.local/bin/workmux-hook-bash",
+            "{name}"
+        );
+        assert_eq!(c.worktree_naming, Naming::Full);
+    }
+    let c = merged("multiline-hook.workmux.yaml");
+    assert_eq!(c.files.symlink, ["AGENTS.md", ".env", "history"]);
+    assert_eq!(c.files.copy, [".envrc"]);
+    assert_eq!(c.post_create.len(), 1);
+    assert!(c.post_create[0].starts_with("set -euo pipefail\ndirenv allow\n"));
+    let c = merged("hooks-and-pre-remove.workmux.yaml");
+    assert_eq!(c.pre_remove, ["./scripts/worktree-db drop"]);
+    assert_eq!(c.post_create.len(), 3);
+    let c = merged("empty-lists.workmux.yaml");
+    assert!(
+        c.files.copy.is_empty() && c.files.symlink.is_empty(),
+        "empty lists override the global ones"
+    );
+    let c = merged("all-comments.workmux.yaml");
+    assert_eq!(c.files.symlink.len(), 4, "the global files");
+    assert_eq!(c.panes.as_ref().unwrap().len(), 1, "the global panes");
+    let c = merged("three-panes.workmux.yaml");
+    let panes = c.panes.unwrap();
+    assert_eq!(panes.len(), 3);
+    assert_eq!(panes[1].split, Some(Split::Horizontal));
+    assert_eq!(panes[1].percentage, Some(60));
+    assert!(panes[2].focus);
+    let c = merged("nested-copy.workmux.yaml");
+    assert_eq!(c.files.copy, ["App/provider.json"]);
+    assert_eq!(c.files.symlink, ["history/"]);
+}

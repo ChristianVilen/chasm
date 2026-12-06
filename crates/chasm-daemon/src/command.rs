@@ -21,9 +21,9 @@
 //! the global actor queue the `Ack` behind them; a new session's row is
 //! published by the global actor before its `Ack`. A client sees an
 //! action's effect no later than its result, and a connection's results in
-//! the order it sent the actions, except a `CreateWorktree`'s: it runs on a
-//! thread of its own ([`crate::worktree`]) and is answered when its hooks
-//! finish.
+//! the order it sent the actions, except a worktree operation's: it runs on
+//! a thread of its own ([`crate::worktree`]) and is answered when its steps
+//! end.
 //!
 //! Prompts aren't written by `Send`: they are durable `prompts` rows that
 //! the [`scheduler`](crate::scheduler) moves to the outbox. Terminal
@@ -211,6 +211,12 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::SetModel { session, .. } => Some(*session),
         Action::NewSession { .. }
         | Action::CreateWorktree { .. }
+        | Action::RestoreWorktree { .. }
+        | Action::RemoveWorktree { .. }
+        | Action::RetryWorktreeOp { .. }
+        | Action::ContinueWorktreeOp { .. }
+        | Action::StopWorktreeOp { .. }
+        | Action::DismissWorktreeOp { .. }
         | Action::SetUiState { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
@@ -234,6 +240,12 @@ fn needs_live(action: &Action) -> bool {
             | Action::SetApprovals { .. }
             | Action::SetModel { .. }
             | Action::CreateWorktree { .. }
+            | Action::RestoreWorktree { .. }
+            | Action::RemoveWorktree { .. }
+            | Action::RetryWorktreeOp { .. }
+            | Action::ContinueWorktreeOp { .. }
+            | Action::StopWorktreeOp { .. }
+            | Action::DismissWorktreeOp { .. }
             | Action::SetUiState { .. }
             | Action::CreateShell { .. }
             | Action::EnsurePopup { .. }
@@ -814,7 +826,13 @@ fn decide(
             }
             Err(reason) => rejected(reason),
         },
-        Action::CreateWorktree { .. } => unreachable!("decided by crate::worktree"),
+        Action::CreateWorktree { .. }
+        | Action::RestoreWorktree { .. }
+        | Action::RemoveWorktree { .. }
+        | Action::RetryWorktreeOp { .. }
+        | Action::ContinueWorktreeOp { .. }
+        | Action::StopWorktreeOp { .. }
+        | Action::DismissWorktreeOp { .. } => unreachable!("decided by crate::worktree"),
         Action::Layout(layout) => {
             crate::layout::decide(tx, layout, target, owner.as_ref(), fresh, &mut fx.terminals)?
         }
@@ -1586,7 +1604,7 @@ impl Worker {
 }
 
 fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
-    if matches!(action, Action::CreateWorktree { .. }) {
+    if crate::worktree::handles(action) {
         return crate::worktree::act(shared, conn, action_id, action);
     }
     let (result, fx) = execute(shared, action_id, action);

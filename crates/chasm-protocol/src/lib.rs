@@ -91,4 +91,4 @@ pub use topic::*;
 /// and harness-neutral always-allow offers, version 9 harness availability,
 /// harness choice and approval modes, version 10 pull requests and
 /// `Focused`, version 11 plan usage, version 12 prompt attachments.
-pub const PROTOCOL: u16 = 12;
+pub const PROTOCOL: u16 = 13;

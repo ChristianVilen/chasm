@@ -1,0 +1,49 @@
+{
+  "FetchResult": {
+    "req": 11,
+    "body": {
+      "Ok": {
+        "InspectWorktree": {
+          "inspection": {
+            "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
+            "branch": "fix-sidebar",
+            "head": "2303b1b0c4d5e6f708192a3b4c5d6e7f80912a3b",
+            "changed": [
+              "src/sidebar.rs"
+            ],
+            "untracked": [
+              "notes.md",
+              "scratch/"
+            ],
+            "ignored": [
+              "node_modules/"
+            ],
+            "unpushed": [
+              {
+                "oid": "2303b1b0c4d5e6f708192a3b4c5d6e7f80912a3b",
+                "subject": "fix sidebar width"
+              }
+            ],
+            "unpushed_count": 1,
+            "upstream": {
+              "Tracking": {
+                "name": "origin/fix-sidebar",
+                "ahead": 1,
+                "behind": 0
+              }
+            },
+            "processes": [
+              {
+                "pid": 4242,
+                "name": "node",
+                "cwd": "/Users/me/code/chasm__worktrees/fix-sidebar"
+              }
+            ],
+            "processes_incomplete": true,
+            "token": "eyJoZWFkIjoiMjMwM2IxYjAifQ"
+          }
+        }
+      }
+    }
+  }
+}

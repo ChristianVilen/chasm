@@ -1,0 +1,13 @@
+{
+  "Fetch": {
+    "req": 11,
+    "what": {
+      "InspectWorktree": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        }
+      }
+    }
+  }
+}

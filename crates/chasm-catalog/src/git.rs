@@ -12,7 +12,7 @@ pub struct Project {
     /// Canonical common git dir: the project's identity, the same from every
     /// worktree and subdirectory.
     pub git_dir: PathBuf,
-    /// Canonical root of the main worktree, where workmux runs.
+    /// Canonical root of the main worktree, where worktrees are created from.
     pub root: PathBuf,
 }
 
@@ -244,7 +244,7 @@ pub enum CatalogError {
         path: PathBuf,
         stderr: String,
     },
-    /// Bare repositories have no main worktree for workmux to run in.
+    /// Bare repositories have no main worktree to create worktrees from.
     Bare {
         git_dir: PathBuf,
     },

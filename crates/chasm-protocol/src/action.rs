@@ -133,9 +133,14 @@ pub enum Action {
         session: SessionId,
         prompt: ActionId,
     },
-    /// Creates a worktree on branch `name` with workmux, optionally
-    /// starting an agent in it. Its `Ack` comes once workmux and its hooks
-    /// finish, which may be after the `Ack`s of actions sent after it.
+    /// Creates a worktree on branch `name`, as the project's
+    /// `.workmux.yaml` configures, optionally starting an agent in it. It
+    /// runs as a worktree operation keyed by this action's ID, whose
+    /// [`Row::WorktreeOp`](crate::Row::WorktreeOp) shows its steps and
+    /// output. Its `Ack` comes once the operation ends, which may be after
+    /// the `Ack`s of actions sent after it. A step that fails keeps the
+    /// worktree and the operation, with the prompt, for
+    /// [`Self::RetryWorktreeOp`] and [`Self::ContinueWorktreeOp`].
     CreateWorktree {
         project: ProjectId,
         name: String,
@@ -148,6 +153,40 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         agent: bool,
     },
+    /// Removes `worktree` if it still matches `token`, the token of an
+    /// [`InspectWorktree`](crate::FetchReq::InspectWorktree) shown to the
+    /// user: snapshots what removing it would lose, runs `pre_remove`, then
+    /// removes the checkout and, with `delete_branch`, its branch. Runs as
+    /// a worktree operation, as `CreateWorktree` does. A change since the
+    /// inspection is rejected as [`Rejection::WorktreeChanged`] before
+    /// anything is deleted. Done with [`Created::Removed`].
+    RemoveWorktree {
+        worktree: WorktreeRef,
+        token: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        delete_branch: bool,
+    },
+    /// Restores the snapshot `snapshot` names (its ref, or the ref's name
+    /// under `refs/chasm/removed/`) as a new worktree: its branch, or
+    /// `<branch>-restored`, with the files it had and no hooks. Runs as a
+    /// worktree operation; done with [`Created::Worktree`].
+    RestoreWorktree {
+        project: ProjectId,
+        snapshot: String,
+    },
+    /// Runs the failed or interrupted worktree operation `op` again from
+    /// the step it stopped at; a removal starts again with its check. The
+    /// `Ack` comes once it ends, as the operation's own would.
+    RetryWorktreeOp { op: ActionId },
+    /// Skips the step a create stopped at and runs the rest. Rejected as
+    /// `Unsupported` for a removal.
+    ContinueWorktreeOp { op: ActionId },
+    /// Stops the running step of worktree operation `op`, which then fails
+    /// as stopped. Rejected as `AlreadyResolved` for one not running.
+    StopWorktreeOp { op: ActionId },
+    /// Forgets the failed or interrupted worktree operation `op`, and the
+    /// prompt it held. The worktree stays as it is.
+    DismissWorktreeOp { op: ActionId },
     /// Replaces the app's stored UI state, the [`Topic::Workspace`] blob.
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
@@ -284,6 +323,15 @@ pub enum Created {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<SessionId>,
     },
+    /// What a `RemoveWorktree` kept and did with the branch.
+    Removed {
+        /// The snapshot's ref.
+        snapshot: String,
+        branch: RemovedBranch,
+        /// Why clearing workmux's git config for the worktree failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config_error: Option<String>,
+    },
     /// The terminal a `CreateShell` started, an `EnsurePopup` found or
     /// started, or a `ReopenTerminal` started again. Its row tells its
     /// current run.
@@ -368,6 +416,17 @@ pub enum Rejection {
         worktree: String,
     },
     WorktreeFailed(WorktreeFailure),
+    /// The worktree changed since the inspection the removal named, so
+    /// nothing was deleted: `changes` says how. `snapshot` is the ref of
+    /// a snapshot taken before a `pre_remove` hook changed it.
+    WorktreeChanged {
+        changes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot: Option<String>,
+    },
+    /// The worktree operation is running, so it can't be retried,
+    /// continued or dismissed, or another operation holds the worktree.
+    WorktreeBusy {},
     /// The session is settled: it takes no prompts, snooze or pane until
     /// it is restored.
     Settled {},
@@ -396,13 +455,28 @@ pub enum BusyReason {
     Prompt {},
 }
 
+/// What a removal did with the worktree's branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemovedBranch {
+    /// Not asked to delete it, or HEAD was detached.
+    Kept {},
+    Deleted {
+        name: String,
+    },
+    /// Asked to, but not deleted, for `reason`.
+    NotDeleted {
+        name: String,
+        reason: String,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeFailure {
     pub stage: WorktreeStage,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    /// Output of the failing command or hook, bounded in size.
+    /// The operation's latest output, bounded in size.
     #[serde(default)]
     pub output: String,
     /// `output` was cut short.
@@ -412,13 +486,26 @@ pub struct WorktreeFailure {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorktreeStage {
-    /// workmux didn't start.
-    Spawn,
+    /// The request couldn't be planned: a bad or taken branch name, a
+    /// path in use, a configuration that doesn't parse.
+    Plan,
     /// Creating the branch or worktree failed.
     Create,
-    /// A `post_create` hook failed.
+    /// Copying or linking the configured files failed.
+    Files,
+    /// A `post_create` or `pre_remove` hook failed.
     Hook,
+    /// A step ran past its time limit.
     Timeout,
-    /// workmux's output wasn't understood.
-    Parse,
+    /// A step was stopped.
+    Stopped,
+    /// chasmd stopped while the operation ran.
+    Interrupted,
+    /// Inspecting the worktree again failed.
+    Check,
+    Snapshot,
+    /// `git worktree remove` failed.
+    Remove,
+    /// The worktree was made, but the session asked for wasn't.
+    Session,
 }

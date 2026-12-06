@@ -60,13 +60,15 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use chasm_history::index::INDEX_FILE;
-use chasm_model::{ApprovalMode, Harness, InstanceId, LiveState, RunSeq, SessionId, TerminalId};
+use chasm_model::{
+    ActionId, ApprovalMode, Harness, InstanceId, LiveState, RunSeq, SessionId, TerminalId,
+};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, HarnessRow,
     HarnessUsage, Key, Op, ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
     SessionSummary, SubId, TerminalCommand, TerminalKind, TerminalLifecycle, TerminalRow, Topic,
-    TopicSnapshot, WorktreeRef, WorktreeRow,
+    TopicSnapshot, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -179,6 +181,11 @@ pub enum GlobalMsg {
     TerminalMeta {
         terminal: String,
         run: String,
+    },
+    /// A worktree operation's row changed, or with `None` is gone.
+    WorktreeOp {
+        id: ActionId,
+        row: Option<Box<WorktreeOpRow>>,
     },
 }
 
@@ -323,6 +330,7 @@ struct Index {
     projects: BTreeMap<ProjectId, ProjectRow>,
     worktrees: BTreeMap<(ProjectId, String), WorktreeRow>,
     terminals: BTreeMap<TerminalId, TerminalRow>,
+    worktree_ops: BTreeMap<ActionId, WorktreeOpRow>,
     usage: Vec<HarnessUsage>,
 }
 
@@ -342,6 +350,12 @@ impl Index {
         rows.extend(self.worktrees.values().cloned().map(Row::Worktree));
         rows.extend(self.sessions.values().cloned().map(Row::Session));
         rows.extend(self.terminals.values().cloned().map(Row::Terminal));
+        rows.extend(
+            self.worktree_ops
+                .values()
+                .cloned()
+                .map(|o| Row::WorktreeOp(Box::new(o))),
+        );
         TopicSnapshot::Index { rows }
     }
 }
@@ -546,6 +560,10 @@ impl Actor {
                 }
             }
             Err(e) => eprintln!("chasmd: cannot list projects: {e}"),
+        }
+        match crate::worktree::rows(&self.setup.db) {
+            Ok(rows) => self.index.worktree_ops = rows.into_iter().map(|r| (r.id, r)).collect(),
+            Err(e) => eprintln!("chasmd: cannot list worktree operations: {e}"),
         }
         match open_terminals(&self.setup.db) {
             Ok(rows) => {
@@ -873,6 +891,19 @@ impl Actor {
                 detail,
             } => self.terminal_state(&session, &run, &state, &detail),
             GlobalMsg::TerminalMeta { terminal, run } => self.terminal_meta(&terminal, &run),
+            GlobalMsg::WorktreeOp { id, row } => match row {
+                Some(row) => {
+                    if self.index.worktree_ops.get(&id) != Some(&*row) {
+                        self.index.worktree_ops.insert(id, (*row).clone());
+                        self.push(vec![Op::Upsert(Box::new(Row::WorktreeOp(row)))]);
+                    }
+                }
+                None => {
+                    if self.index.worktree_ops.remove(&id).is_some() {
+                        self.push(vec![Op::Remove(Key::WorktreeOp { id })]);
+                    }
+                }
+            },
         }
     }
 

@@ -1,10 +1,11 @@
 //! Subscriptions, their snapshots and the ops that update them.
 
-use chasm_model::{Item, ItemId, ScopeId, SessionId, TerminalId};
+use chasm_model::{ActionId, Item, ItemId, ScopeId, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{
-    DaemonRow, ProjectId, ProjectRow, SessionSummary, TerminalRow, WorktreeRef, WorktreeRow,
+    DaemonRow, ProjectId, ProjectRow, SessionSummary, TerminalRow, WorktreeOpRow, WorktreeRef,
+    WorktreeRow,
 };
 use crate::layout::{WorkspaceSelection, WorktreeLayout};
 use crate::live::LiveSnapshot;
@@ -16,8 +17,9 @@ pub struct SubId(pub u32);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Topic {
-    /// Sessions, terminals, projects, worktrees and the daemon phase. Rows
-    /// never change while an agent streams or a terminal prints.
+    /// Sessions, terminals, projects, worktrees, worktree operations and
+    /// the daemon phase. Rows never change while an agent streams or a
+    /// terminal prints; a worktree operation's change with its output.
     Index {},
     /// One session's [`LiveSnapshot`].
     Live { session: SessionId },
@@ -99,6 +101,7 @@ pub enum Row {
     Worktree(WorktreeRow),
     Daemon(DaemonRow),
     Terminal(TerminalRow),
+    WorktreeOp(Box<WorktreeOpRow>),
     /// A `Live` topic's single row.
     Live(Box<LiveSnapshot>),
     Item(TimelineRow),
@@ -119,6 +122,7 @@ impl Row {
             },
             Row::Daemon(_) => Key::Daemon {},
             Row::Terminal(t) => Key::Terminal { id: t.id },
+            Row::WorktreeOp(o) => Key::WorktreeOp { id: o.id },
             Row::Live(_) => Key::Live {},
             Row::Item(i) => Key::Item {
                 id: i.item.id.clone(),
@@ -139,6 +143,7 @@ pub enum Key {
     Worktree { project: ProjectId, path: String },
     Daemon {},
     Terminal { id: TerminalId },
+    WorktreeOp { id: ActionId },
     Live {},
     Item { id: ItemId },
     WorktreeLayout { worktree: WorktreeRef },

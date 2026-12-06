@@ -1,40 +1,55 @@
-//! `CreateWorktree`: runs `workmux add` for a project on a thread of its
-//! own, so neither the actors nor the connection's later actions wait for
-//! its hooks.
+//! Worktree operations: `CreateWorktree`, `RestoreWorktree` and
+//! `RemoveWorktree`, run by [`chasm_worktree`] as plans of steps on a
+//! thread each, so neither the actors nor the connection's later actions
+//! wait for their hooks.
 //!
-//! An admitted operation is a `worktree_ops` row, committed before workmux
-//! starts, and an in-memory entry naming the connections waiting for its
-//! `Ack`. The same action ID sent again while it runs joins the waiters;
-//! sent after, it gets the stored receipt. When workmux finishes, the
-//! project's worktrees are read again and queued for the global actor, then
-//! one transaction allocates the session asked for, stores the receipt and
-//! deletes the row, and the session's row and every waiter's `Ack` are
-//! queued behind the worktrees.
+//! An admitted operation is a `worktree_ops` row, keyed by the action that
+//! started it and committed before its first step, and an in-memory entry
+//! naming the connections waiting for the `Ack` of the action that runs it
+//! now (`pending_action`): the starting action, or a `RetryWorktreeOp` or
+//! `ContinueWorktreeOp`. The same action ID sent again while it runs joins
+//! the waiters; sent after, it gets the stored receipt. Other actions
+//! check the table in their own transaction, so no action takes the ID of
+//! a run that has no receipt yet.
 //!
-//! Other actions check the table in their own transaction, so no action
-//! takes the ID of an operation that has no receipt yet.
+//! The row is published on the Index topic as a
+//! [`WorktreeOpRow`]: at once when a step starts or ends, and with new
+//! output lines at most every [`PUBLISH_INTERVAL`].
 //!
-//! A row found when chasmd starts belongs to an operation it stopped
-//! during. workmux isn't run again for it: recovery stores a failure
-//! saying whether git lists a worktree on its branch, whose hooks may not
-//! have finished.
+//! When the run ends, the project's worktrees are read again and queued
+//! for the global actor, then one transaction stores the receipt and
+//! either deletes the row (success, or a removal stopped by a change) or
+//! keeps it as failed, at the step that failed, with what a create was
+//! asked to start in the worktree once it is made. A created worktree's
+//! session is allocated in the same transaction.
+//!
+//! A running row found when chasmd starts belongs to an operation it
+//! stopped during: its hook, if it still runs, is stopped, and the row is
+//! interrupted at its step, for `RetryWorktreeOp`; a removal starts again
+//! with its check against the inspection the user saw.
 
-use std::collections::HashMap;
-use std::ffi::OsString;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use chasm_catalog::{Catalog, CreateFailure, CreateRequest, FailureKind, Tools};
+use chasm_catalog::{Catalog, Project, Tools};
 use chasm_model::{ActionId, Harness, SessionId};
 use chasm_protocol::{
-    ActResult, Action, Created, Rejection, SendMode, ServerMsg, WorktreeFailure, WorktreeRef,
-    WorktreeStage,
+    ActResult, Action, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,
+    RemovedBranch, RemovedWorktree, SendMode, ServerMsg, UnpushedCommit, WorktreeFailure,
+    WorktreeInspection, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeProcess,
+    WorktreeRef, WorktreeStage, WorktreeUpstream,
 };
 use chasm_shim_protocol::MAX_WRITE;
+use chasm_worktree::inspect::{self, Inspection, Upstream};
+use chasm_worktree::remove::{self, BranchOutcome, RemoveError, RemovePlan, RemoveStep};
+use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, StepError, Token, create};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 
 use crate::command::{self, allocate, internal, rejected};
 use crate::launch::{DEFAULT_PROFILE, child_env, shell_inherits};
@@ -43,57 +58,235 @@ use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
 use crate::{Shared, now_ms};
 
-/// Overrides the `workmux` chasmd runs; by default it is the first on the
-/// child's `PATH`.
-pub const WORKMUX_BIN_ENV: &str = "CHASM_WORKMUX_BIN";
-/// Overrides how long workmux and its hooks may run, in milliseconds.
-pub const WORKMUX_TIMEOUT_ENV: &str = "CHASM_WORKMUX_TIMEOUT_MS";
+/// Overrides how long one hook may run, in milliseconds.
+pub const TIMEOUT_ENV: &str = "CHASM_WORKTREE_TIMEOUT_MS";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long to wait for the project's worktrees to be read again before
 /// acknowledging without them.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a running operation's new output is published.
+const PUBLISH_INTERVAL: Duration = Duration::from_millis(250);
+/// The most lines, and bytes of them, an operation's row keeps.
+const LOG_LINES: usize = 200;
+const LOG_BYTES: usize = 32 * 1024;
+/// How long a hook left by a previous chasmd has to stop after `TERM`.
+const ORPHAN_GRACE: Duration = Duration::from_secs(3);
 
-/// Operations whose workmux is running, by action ID.
+/// Operations running now, by operation ID.
 #[derive(Default)]
 pub struct Running(Mutex<HashMap<ActionId, Waiters>>);
 
 struct Waiters {
+    /// The action whose `Ack` the run gives.
+    action: ActionId,
     hash: Vec<u8>,
     conns: Vec<Arc<Conn>>,
+    stop: Arc<AtomicBool>,
+    progress: Arc<Progress>,
 }
 
-/// What `CreateWorktree` asked for.
-struct Op {
-    action_id: ActionId,
-    hash: Vec<u8>,
-    project: String,
-    root: PathBuf,
-    /// The project's common git dir, which `root` must still be in.
-    git_dir: PathBuf,
-    branch: String,
-    base: Option<String>,
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum Plan {
+    Create(Box<CreatePlan>),
+    Remove(RemovePlan),
+}
+
+/// What the operation was asked beside its plan.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Request {
+    /// Queued as the new session's first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
+    /// A session is allocated in the new worktree.
+    #[serde(default)]
     agent: bool,
+    /// The inspection a removal is checked against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<Token>,
 }
 
-/// Handles a `CreateWorktree` from `conn`: answers it now when it is
-/// decided or rejected, or starts it, or joins it to the same operation
-/// already running. Returns without waiting for workmux.
+/// An operation as a run of it sees it.
+struct Op {
+    id: ActionId,
+    kind: WorktreeOpKind,
+    project: ProjectId,
+    plan: Plan,
+    request: Request,
+    /// The action this run answers.
+    action: ActionId,
+    hash: Vec<u8>,
+    /// The step to start at.
+    from: usize,
+    started_ms: i64,
+}
+
+impl Op {
+    fn root(&self) -> &Path {
+        match &self.plan {
+            Plan::Create(p) => &p.main_root,
+            Plan::Remove(p) => &p.main_root,
+        }
+    }
+
+    /// The worktree it creates or removes.
+    fn path(&self) -> &Path {
+        match &self.plan {
+            Plan::Create(p) => &p.path,
+            Plan::Remove(p) => &p.path,
+        }
+    }
+
+    fn row(&self, step: usize, state: WorktreeOpState) -> WorktreeOpRow {
+        let (path, branch, steps) = match &self.plan {
+            Plan::Create(p) => (
+                &p.path,
+                Some(p.branch.clone()),
+                p.steps.iter().map(|s| s.label()).collect(),
+            ),
+            Plan::Remove(p) => (
+                &p.path,
+                self.request.token.as_ref().and_then(|t| t.branch.clone()),
+                p.steps.iter().map(RemoveStep::label).collect(),
+            ),
+        };
+        WorktreeOpRow {
+            id: self.id,
+            kind: self.kind,
+            project: self.project.clone(),
+            path: path.to_string_lossy().into_owned(),
+            branch,
+            steps,
+            step: step as u32,
+            state,
+            log: Vec::new(),
+            log_truncated: false,
+            started_ms: self.started_ms,
+        }
+    }
+}
+
+/// A running operation's row as last changed, published by its own thread
+/// at most every [`PUBLISH_INTERVAL`].
+struct Progress {
+    state: Mutex<ProgressState>,
+    wake: Condvar,
+}
+
+struct ProgressState {
+    row: WorktreeOpRow,
+    log: VecDeque<String>,
+    log_bytes: usize,
+    dirty: bool,
+    done: bool,
+}
+
+impl Progress {
+    fn new(row: WorktreeOpRow) -> Arc<Self> {
+        let log = row.log.iter().cloned().collect::<VecDeque<_>>();
+        Arc::new(Self {
+            state: Mutex::new(ProgressState {
+                log_bytes: log.iter().map(String::len).sum(),
+                log,
+                row,
+                dirty: false,
+                done: false,
+            }),
+            wake: Condvar::new(),
+        })
+    }
+
+    fn line(&self, line: &str) {
+        let mut st = self.state.lock().unwrap();
+        st.log_bytes += line.len();
+        st.log.push_back(line.to_owned());
+        while st.log.len() > LOG_LINES || (st.log_bytes > LOG_BYTES && st.log.len() > 1) {
+            let dropped = st.log.pop_front().expect("not empty");
+            st.log_bytes -= dropped.len();
+            st.row.log_truncated = true;
+        }
+        st.dirty = true;
+    }
+
+    /// The row now.
+    fn row(&self) -> WorktreeOpRow {
+        let st = self.state.lock().unwrap();
+        let mut row = st.row.clone();
+        row.log = st.log.iter().cloned().collect();
+        row
+    }
+
+    /// Changes the row and publishes it at once. Published with the lock
+    /// held, as every row is, so rows go out in the order they changed.
+    fn update(&self, shared: &Shared, change: impl FnOnce(&mut WorktreeOpRow)) {
+        let mut st = self.state.lock().unwrap();
+        if st.done {
+            return;
+        }
+        change(&mut st.row);
+        st.dirty = false;
+        let mut row = st.row.clone();
+        row.log = st.log.iter().cloned().collect();
+        publish(shared, row.id, Some(row));
+    }
+
+    /// Publishes the row whenever lines arrived, at most every
+    /// [`PUBLISH_INTERVAL`], until [`Self::finish`].
+    fn publish_until_done(&self, shared: &Shared) {
+        let mut st = self.state.lock().unwrap();
+        while !st.done {
+            if st.dirty {
+                st.dirty = false;
+                let mut row = st.row.clone();
+                row.log = st.log.iter().cloned().collect();
+                publish(shared, row.id, Some(row));
+            }
+            st = self.wake.wait_timeout(st, PUBLISH_INTERVAL).unwrap().0;
+        }
+    }
+
+    /// Ends publishing: whatever is published after is the run's last row.
+    fn finish(&self) {
+        self.state.lock().unwrap().done = true;
+        self.wake.notify_all();
+    }
+
+    fn log_text(&self) -> (String, bool) {
+        let st = self.state.lock().unwrap();
+        let text = st.log.iter().cloned().collect::<Vec<_>>().join("\n");
+        (text, st.row.log_truncated)
+    }
+}
+
+fn publish(shared: &Shared, id: ActionId, row: Option<WorktreeOpRow>) {
+    shared.publish(GlobalMsg::WorktreeOp {
+        id,
+        row: row.map(Box::new),
+    });
+}
+
+/// Whether `action` is one [`act`] decides.
+pub fn handles(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::CreateWorktree { .. }
+            | Action::RestoreWorktree { .. }
+            | Action::RemoveWorktree { .. }
+            | Action::RetryWorktreeOp { .. }
+            | Action::ContinueWorktreeOp { .. }
+            | Action::StopWorktreeOp { .. }
+            | Action::DismissWorktreeOp { .. }
+    )
+}
+
+/// Handles a worktree action from `conn`: answers it now when it is
+/// decided or rejected, or starts a run, or joins it to the same run
+/// already going. Returns without waiting for the run.
 pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
-    let Action::CreateWorktree {
-        project,
-        name,
-        base,
-        prompt,
-        agent,
-    } = action
-    else {
-        unreachable!("only CreateWorktree is handled here");
-    };
     let hash = command::hash(action);
     let mut running = shared.worktree_ops.0.lock().unwrap();
-    if let Some(waiters) = running.get_mut(&action_id) {
-        if waiters.hash != hash {
+    match join(&mut running, conn, action_id, &hash) {
+        Joined::Yes => return,
+        Joined::Mismatch => {
             drop(running);
             return ack(
                 shared,
@@ -102,46 +295,111 @@ pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
                 rejected(Rejection::PayloadMismatch {}),
             );
         }
-        // A client sends a pending action again on each connection.
-        waiters.conns.retain(|c| !c.is_closed() && c.id != conn.id);
-        waiters.conns.push(conn.clone());
-        return;
+        Joined::No => {}
     }
-    let op = Op {
-        action_id,
-        hash,
-        project: project.0.clone(),
-        root: PathBuf::new(),
-        git_dir: PathBuf::new(),
-        branch: name.clone(),
-        base: base.clone(),
-        prompt: prompt.clone(),
-        agent: *agent || prompt.is_some(),
+    let started = match action {
+        Action::StopWorktreeOp { op } => {
+            let result = stop(shared, &running, action_id, &hash, *op);
+            drop(running);
+            return ack(shared, conn, action_id, result);
+        }
+        Action::DismissWorktreeOp { op } => {
+            let result = dismiss(shared, &running, action_id, &hash, *op);
+            drop(running);
+            return ack(shared, conn, action_id, result);
+        }
+        Action::RetryWorktreeOp { op } => resume(shared, &running, action_id, &hash, *op, false),
+        Action::ContinueWorktreeOp { op } => resume(shared, &running, action_id, &hash, *op, true),
+        _ => {
+            // Planning runs git, so it runs without the map locked.
+            drop(running);
+            let planned = plan(shared, action_id, &hash, action);
+            running = shared.worktree_ops.0.lock().unwrap();
+            // The same action, sent again meanwhile, may have started.
+            match join(&mut running, conn, action_id, &hash) {
+                Joined::Yes => return,
+                Joined::Mismatch => {
+                    drop(running);
+                    return ack(
+                        shared,
+                        conn,
+                        action_id,
+                        rejected(Rejection::PayloadMismatch {}),
+                    );
+                }
+                Joined::No => {}
+            }
+            planned.and_then(|op| admit(shared, &running, op))
+        }
     };
-    let op = match admit(shared, op) {
+    let op = match started {
         Ok(op) => op,
         Err(result) => {
             drop(running);
             return ack(shared, conn, action_id, result);
         }
     };
+    let progress = Progress::new(op.row(op.from, WorktreeOpState::Running {}));
+    let stop = Arc::new(AtomicBool::new(false));
     running.insert(
-        action_id,
+        op.id,
         Waiters {
+            action: op.action,
             hash: op.hash.clone(),
             conns: vec![conn.clone()],
+            stop: stop.clone(),
+            progress: progress.clone(),
         },
     );
     drop(running);
+    publish(shared, op.id, Some(progress.row()));
     let op = Arc::new(op);
-    let (thread_shared, thread_op) = (shared.clone(), op.clone());
+    let (thread_shared, thread_op, thread_stop, thread_progress) =
+        (shared.clone(), op.clone(), stop.clone(), progress.clone());
     let spawned = thread::Builder::new()
         .name("chasmd-worktree".into())
-        .spawn(move || run(&thread_shared, &thread_op));
-    if spawned.is_err() {
-        // Holds up this connection's later actions, but still answers.
-        run(shared, &op);
+        .spawn(move || run(&thread_shared, &thread_op, &thread_stop, &thread_progress));
+    if let Err(e) = spawned {
+        // Run here rather than leave it admitted with nothing running it.
+        eprintln!("chasmd: cannot start a worktree operation's thread: {e}");
+        return run(shared, &op, &stop, &progress);
     }
+    let thread_shared = shared.clone();
+    let _ = thread::Builder::new()
+        .name("chasmd-worktree-log".into())
+        .spawn(move || progress.publish_until_done(&thread_shared));
+}
+
+enum Joined {
+    No,
+    Yes,
+    Mismatch,
+}
+
+/// Adds `conn` to the waiters of the run `action_id` started, if one is
+/// going.
+fn join(
+    running: &mut HashMap<ActionId, Waiters>,
+    conn: &Arc<Conn>,
+    action_id: ActionId,
+    hash: &[u8],
+) -> Joined {
+    let Some(waiters) = running.values_mut().find(|w| w.action == action_id) else {
+        return Joined::No;
+    };
+    if waiters.hash != hash {
+        return Joined::Mismatch;
+    }
+    // A client sends a pending action again on each connection.
+    waiters.conns.retain(|c| !c.is_closed() && c.id != conn.id);
+    waiters.conns.push(conn.clone());
+    Joined::Yes
+}
+
+/// Whether a run holds the worktree at `path`.
+fn busy(running: &HashMap<ActionId, Waiters>, path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    running.values().any(|w| w.progress.row().path == path)
 }
 
 /// Queues `result` as `conn`'s `Ack` and waits until it is queued.
@@ -156,20 +414,21 @@ fn ack(shared: &Shared, conn: &Arc<Conn>, action_id: ActionId, result: ActResult
     let _ = queued.recv();
 }
 
-/// Records the operation before workmux runs, or returns the action's
-/// result: its receipt, `NotReady`, or a rejection stored as its receipt.
-fn admit(shared: &Shared, mut op: Op) -> Result<Op, ActResult> {
-    let mut db = shared.db();
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(internal)?;
-    if let Some(result) = command::receipt(&tx, op.action_id, &op.hash).map_err(internal)? {
+/// In a transaction: the receipt `action_id` already has, or a
+/// `PayloadMismatch` if a run holds its ID, or `NotReady`.
+fn decided(
+    tx: &Connection,
+    shared: &Shared,
+    action_id: ActionId,
+    hash: &[u8],
+) -> Result<(), ActResult> {
+    if let Some(result) = command::receipt(tx, action_id, hash).map_err(internal)? {
         return Err(result);
     }
-    if let Some(hash) = pending(&tx, op.action_id).map_err(internal)? {
-        // Its workmux finished but its result couldn't be stored; a restart
+    if let Some(stored) = pending(tx, action_id).map_err(internal)? {
+        // Its run ended but its result couldn't be stored; a restart
         // concludes it.
-        return Err(if hash == op.hash {
+        return Err(if stored == hash {
             internal("the operation's result isn't stored yet")
         } else {
             rejected(Rejection::PayloadMismatch {})
@@ -178,43 +437,374 @@ fn admit(shared: &Shared, mut op: Op) -> Result<Op, ActResult> {
     if !shared.state().global_blockers().is_empty() {
         return Err(rejected(Rejection::NotReady {}));
     }
-    let project: Option<(String, String)> = tx
-        .query_row(
-            "SELECT root, common_git_dir FROM projects WHERE project_id = ?1",
-            [&op.project],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(internal)?;
-    let Some((root, git_dir)) = project else {
-        let result = rejected(Rejection::NotFound {});
-        command::store_receipt(&tx, op.action_id, &op.hash, &result).map_err(internal)?;
-        tx.commit().map_err(internal)?;
-        return Err(result);
+    Ok(())
+}
+
+/// Stores `result` as `action_id`'s receipt and returns it.
+fn store_rejection(
+    shared: &Shared,
+    action_id: ActionId,
+    hash: &[u8],
+    result: ActResult,
+) -> ActResult {
+    let stored = (|| {
+        let mut db = shared.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(earlier) = command::receipt(&tx, action_id, hash)? {
+            return Ok(earlier);
+        }
+        command::store_receipt(&tx, action_id, hash, &result)?;
+        tx.commit()?;
+        Ok(result)
+    })();
+    stored.unwrap_or_else(|e: rusqlite::Error| internal(e))
+}
+
+fn plan_failure(message: impl Into<String>) -> ActResult {
+    rejected(Rejection::WorktreeFailed(WorktreeFailure {
+        stage: WorktreeStage::Plan,
+        message: message.into(),
+        exit_code: None,
+        output: String::new(),
+        truncated: false,
+    }))
+}
+
+/// Plans a new operation, or returns the action's result.
+fn plan(
+    shared: &Shared,
+    action_id: ActionId,
+    hash: &[u8],
+    action: &Action,
+) -> Result<Op, ActResult> {
+    let (project_id, kind) = match action {
+        Action::CreateWorktree { project, .. } => (project, WorktreeOpKind::Create),
+        Action::RestoreWorktree { project, .. } => (project, WorktreeOpKind::Restore),
+        Action::RemoveWorktree { worktree, .. } => (&worktree.project, WorktreeOpKind::Remove),
+        _ => unreachable!("only operations that start are admitted"),
     };
-    if let Some(text) = &op.prompt
-        && !crate::harness::prompt_fits(
-            crate::harness::driver(Harness::Claude).map_err(internal)?,
-            op.action_id,
-            &[chasm_claude_rpc::protocol::Content::Text(text.clone())],
-            MAX_WRITE,
-        )
     {
-        return Err(internal(format!(
-            "the prompt is over the {MAX_WRITE}-byte limit"
-        )));
+        let db = shared.db();
+        decided(&db, shared, action_id, hash)?;
     }
-    op.root = PathBuf::from(root);
-    op.git_dir = PathBuf::from(git_dir);
+    let Some(project) = project_of(shared, project_id).map_err(internal)? else {
+        return Err(store_rejection(
+            shared,
+            action_id,
+            hash,
+            rejected(Rejection::NotFound {}),
+        ));
+    };
+    let fail = |message: String| store_rejection(shared, action_id, hash, plan_failure(message));
+    let tools = tools().map_err(fail)?;
+    let mut request = Request::default();
+    let plan = match action {
+        Action::CreateWorktree {
+            name,
+            base,
+            prompt,
+            agent,
+            ..
+        } => {
+            if let Some(text) = prompt
+                && !crate::harness::prompt_fits(
+                    crate::harness::driver(Harness::Claude).map_err(internal)?,
+                    action_id,
+                    &[chasm_claude_rpc::protocol::Content::Text(text.clone())],
+                    MAX_WRITE,
+                )
+            {
+                return Err(internal(format!(
+                    "the prompt is over the {MAX_WRITE}-byte limit"
+                )));
+            }
+            request.prompt = prompt.clone();
+            request.agent = *agent || prompt.is_some();
+            let req = CreateRequest {
+                branch: name,
+                base: base.as_deref(),
+                start: None,
+            };
+            Plan::Create(Box::new(
+                create::plan(&tools, &project, &req).map_err(fail)?,
+            ))
+        }
+        Action::RestoreWorktree { snapshot, .. } => {
+            let found =
+                chasm_worktree::snapshot::find(&tools, &project.root, snapshot).map_err(fail)?;
+            Plan::Create(Box::new(
+                chasm_worktree::snapshot::restore_plan(&tools, &project, &found).map_err(fail)?,
+            ))
+        }
+        Action::RemoveWorktree {
+            worktree,
+            token,
+            delete_branch,
+        } => {
+            let token = Token::decode(token).map_err(fail)?;
+            let plan = remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
+                .map_err(fail)?;
+            if plan.path != token.path {
+                return Err(fail(format!(
+                    "the token is of {}, not {}",
+                    token.path.display(),
+                    plan.path.display()
+                )));
+            }
+            request.token = Some(token);
+            Plan::Remove(plan)
+        }
+        _ => unreachable!(),
+    };
+    Ok(Op {
+        id: action_id,
+        kind,
+        project: project_id.clone(),
+        plan,
+        request,
+        action: action_id,
+        hash: hash.to_vec(),
+        from: 0,
+        started_ms: now_ms(),
+    })
+}
+
+/// Records a planned operation as running, unless another run holds its
+/// worktree.
+fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Result<Op, ActResult> {
+    let (action_id, hash, kind) = (op.id, op.hash.clone(), op.kind);
+    let hash = hash.as_slice();
+    if busy(running, op.path()) {
+        return Err(store_rejection(
+            shared,
+            action_id,
+            hash,
+            rejected(Rejection::WorktreeBusy {}),
+        ));
+    }
+    let mut db = shared.db();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    decided(&tx, shared, action_id, hash)?;
     tx.execute(
-        "INSERT INTO worktree_ops (action_id, payload_hash, root, git_dir, branch, started_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+         pending_action, pending_hash, started_at, updated_at) \
+         VALUES (?1, ?2, ?3, 'running', ?4, ?5, 0, ?1, ?6, ?7, ?7)",
         params![
-            op.action_id.to_string(),
-            op.hash,
-            op.root.to_string_lossy(),
-            op.git_dir.to_string_lossy(),
-            op.branch,
+            action_id.to_string(),
+            kind_name(kind),
+            op.project.0,
+            serde_json::to_string(&op.plan).expect("a plan encodes"),
+            serde_json::to_string(&op.request).expect("a request encodes"),
+            hash,
+            op.started_ms
+        ],
+    )
+    .map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(op)
+}
+
+fn kind_name(kind: WorktreeOpKind) -> &'static str {
+    match kind {
+        WorktreeOpKind::Create => "create",
+        WorktreeOpKind::Restore => "restore",
+        WorktreeOpKind::Remove => "remove",
+    }
+}
+
+fn kind_of(name: &str) -> Option<WorktreeOpKind> {
+    Some(match name {
+        "create" => WorktreeOpKind::Create,
+        "restore" => WorktreeOpKind::Restore,
+        "remove" => WorktreeOpKind::Remove,
+        _ => return None,
+    })
+}
+
+/// The project `id` names, as git finds it at its root now.
+fn project_of(shared: &Shared, id: &ProjectId) -> Result<Option<Project>, String> {
+    let row: Option<(String, String)> = shared
+        .with_db(|db| {
+            db.query_row(
+                "SELECT root, common_git_dir FROM projects WHERE project_id = ?1",
+                [&id.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
+        .map_err(|e| e.to_string())?;
+    let Some((root, git_dir)) = row else {
+        return Ok(None);
+    };
+    let tools = tools()?;
+    let catalog = Catalog::load(&tools, Path::new(&root)).map_err(|e| e.to_string())?;
+    if catalog.project.git_dir != Path::new(&git_dir) {
+        return Err(format!(
+            "{root} is no longer in the project's repository {git_dir}"
+        ));
+    }
+    Ok(Some(catalog.project))
+}
+
+/// A stored operation.
+struct Stored {
+    op: Op,
+    state: String,
+    step: usize,
+    log: Vec<String>,
+    log_truncated: bool,
+    failure: Option<WorktreeFailure>,
+}
+
+fn read_op(db: &Connection, id: ActionId) -> rusqlite::Result<Option<Result<Stored, String>>> {
+    db.query_row(
+        "SELECT kind, project_id, state, plan, request, step, log, log_truncated, failure, \
+         started_at, pending_action, pending_hash FROM worktree_ops WHERE op_id = ?1",
+        [id.to_string()],
+        |r| {
+            let kind: String = r.get(0)?;
+            let plan: String = r.get(3)?;
+            let request: String = r.get(4)?;
+            let log: String = r.get(6)?;
+            let failure: Option<String> = r.get(8)?;
+            let pending: Option<String> = r.get(10)?;
+            let hash: Option<Vec<u8>> = r.get(11)?;
+            let parsed = (|| -> Result<Stored, String> {
+                Ok(Stored {
+                    op: Op {
+                        id,
+                        kind: kind_of(&kind).ok_or_else(|| format!("unknown kind {kind}"))?,
+                        project: ProjectId(r.get(1).map_err(|e| e.to_string())?),
+                        plan: serde_json::from_str(&plan).map_err(|e| e.to_string())?,
+                        request: serde_json::from_str(&request).map_err(|e| e.to_string())?,
+                        action: pending.and_then(|p| p.parse().ok()).unwrap_or(id),
+                        hash: hash.unwrap_or_default(),
+                        from: 0,
+                        started_ms: r.get(9).map_err(|e| e.to_string())?,
+                    },
+                    state: r.get(2).map_err(|e| e.to_string())?,
+                    step: r.get::<_, i64>(5).map_err(|e| e.to_string())? as usize,
+                    log: serde_json::from_str(&log).unwrap_or_default(),
+                    log_truncated: r.get(7).map_err(|e| e.to_string())?,
+                    failure: failure.and_then(|f| serde_json::from_str(&f).ok()),
+                })
+            })();
+            Ok(parsed)
+        },
+    )
+    .optional()
+}
+
+impl Stored {
+    fn row(&self) -> WorktreeOpRow {
+        let state = match (self.state.as_str(), &self.failure) {
+            ("failed", Some(failure)) => WorktreeOpState::Failed {
+                failure: failure.clone(),
+            },
+            ("running", _) => WorktreeOpState::Running {},
+            _ => WorktreeOpState::Interrupted {},
+        };
+        let mut row = self.op.row(self.step, state);
+        row.log = self.log.clone();
+        row.log_truncated = self.log_truncated;
+        row
+    }
+}
+
+/// The rows of every stored operation, for the Index topic.
+pub(crate) fn rows(db: &Connection) -> rusqlite::Result<Vec<WorktreeOpRow>> {
+    let ids: Vec<String> = db
+        .prepare("SELECT op_id FROM worktree_ops ORDER BY started_at")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut rows = Vec::new();
+    for id in ids {
+        let Ok(id) = id.parse::<ActionId>() else {
+            continue;
+        };
+        if let Some(Ok(stored)) = read_op(db, id)? {
+            rows.push(stored.row());
+        }
+    }
+    Ok(rows)
+}
+
+/// Whether a create may skip step `step`: copying files or a hook, not
+/// making the worktree or restoring its files.
+fn skippable(plan: &Plan, step: usize) -> bool {
+    match plan {
+        Plan::Create(p) => matches!(
+            p.steps.get(step),
+            Some(chasm_worktree::Step::Files | chasm_worktree::Step::Hook { .. })
+        ),
+        Plan::Remove(_) => false,
+    }
+}
+
+/// Starts a failed or interrupted operation again: from the step it
+/// stopped at, or with `skip`, the one after.
+fn resume(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    action_id: ActionId,
+    hash: &[u8],
+    id: ActionId,
+    skip: bool,
+) -> Result<Op, ActResult> {
+    if running.contains_key(&id) {
+        return Err(store_rejection(
+            shared,
+            action_id,
+            hash,
+            rejected(Rejection::WorktreeBusy {}),
+        ));
+    }
+    let mut db = shared.db();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)?;
+    decided(&tx, shared, action_id, hash)?;
+    let stored = match read_op(&tx, id).map_err(internal)? {
+        None => Err(rejected(Rejection::NotFound {})),
+        Some(Err(e)) => Err(internal(format!(
+            "worktree operation {id} is unreadable: {e}"
+        ))),
+        Some(Ok(stored)) if stored.state == "running" => Err(rejected(Rejection::WorktreeBusy {})),
+        Some(Ok(stored)) if busy(running, stored.op.path()) => {
+            Err(rejected(Rejection::WorktreeBusy {}))
+        }
+        // Only a step after the worktree has its files may be skipped.
+        Some(Ok(stored)) if skip && !skippable(&stored.op.plan, stored.step) => {
+            Err(rejected(Rejection::Unsupported {}))
+        }
+        Some(Ok(stored)) => Ok(stored),
+    };
+    let stored = match stored {
+        Ok(stored) => stored,
+        Err(result) => {
+            command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+            tx.commit().map_err(internal)?;
+            return Err(result);
+        }
+    };
+    let mut op = stored.op;
+    op.action = action_id;
+    op.hash = hash.to_vec();
+    op.from = match &op.plan {
+        // A removal checks the worktree against the token first.
+        Plan::Remove(_) => 0,
+        Plan::Create(p) => (stored.step + usize::from(skip)).min(p.steps.len()),
+    };
+    tx.execute(
+        "UPDATE worktree_ops SET state = 'running', step = ?2, failure = NULL, \
+         pending_action = ?3, pending_hash = ?4, updated_at = ?5 WHERE op_id = ?1",
+        params![
+            id.to_string(),
+            op.from as i64,
+            action_id.to_string(),
+            hash,
             now_ms()
         ],
     )
@@ -223,67 +813,172 @@ fn admit(shared: &Shared, mut op: Op) -> Result<Op, ActResult> {
     Ok(op)
 }
 
-/// The payload hash of `action_id`'s operation, if one is recorded.
+fn stop(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    action_id: ActionId,
+    hash: &[u8],
+    id: ActionId,
+) -> ActResult {
+    if let Err(result) = decided(&shared.db(), shared, action_id, hash) {
+        return result;
+    }
+    let result = if let Some(waiters) = running.get(&id) {
+        waiters.stop.store(true, Ordering::Relaxed);
+        waiters
+            .progress
+            .update(shared, |row| row.state = WorktreeOpState::Stopping {});
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        }
+    } else {
+        match shared.with_db(|db| read_op(db, id)) {
+            Ok(Some(_)) => rejected(Rejection::AlreadyResolved {}),
+            Ok(None) => rejected(Rejection::NotFound {}),
+            Err(e) => return internal(e),
+        }
+    };
+    store_rejection(shared, action_id, hash, result)
+}
+
+fn dismiss(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    action_id: ActionId,
+    hash: &[u8],
+    id: ActionId,
+) -> ActResult {
+    if running.contains_key(&id) {
+        return store_rejection(
+            shared,
+            action_id,
+            hash,
+            rejected(Rejection::WorktreeBusy {}),
+        );
+    }
+    let decided = (|| -> Result<ActResult, ActResult> {
+        let mut db = shared.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(internal)?;
+        decided(&tx, shared, action_id, hash)?;
+        let state: Option<String> = tx
+            .query_row(
+                "SELECT state FROM worktree_ops WHERE op_id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(internal)?;
+        let result = match state.as_deref() {
+            None => rejected(Rejection::NotFound {}),
+            Some("running") => rejected(Rejection::WorktreeBusy {}),
+            Some(_) => {
+                tx.execute(
+                    "DELETE FROM worktree_ops WHERE op_id = ?1",
+                    [id.to_string()],
+                )
+                .map_err(internal)?;
+                ActResult::Done {
+                    created: None,
+                    draft_rev: None,
+                }
+            }
+        };
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        Ok(result)
+    })();
+    let result = decided.unwrap_or_else(|r| r);
+    if matches!(result, ActResult::Done { .. }) {
+        publish(shared, id, None);
+    }
+    result
+}
+
+/// The payload hash of the action a run of an operation holds `action_id`
+/// for, if one does.
 pub(crate) fn pending(db: &Connection, action_id: ActionId) -> rusqlite::Result<Option<Vec<u8>>> {
     db.query_row(
-        "SELECT payload_hash FROM worktree_ops WHERE action_id = ?1",
+        "SELECT pending_hash FROM worktree_ops WHERE pending_action = ?1",
         [action_id.to_string()],
         |r| r.get(0),
     )
     .optional()
 }
 
-fn failure(stage: WorktreeStage, message: impl Into<String>) -> ActResult {
-    rejected(Rejection::WorktreeFailed(WorktreeFailure {
-        stage,
-        message: message.into(),
-        exit_code: None,
-        output: String::new(),
-        truncated: false,
-    }))
-}
-
-/// git and workmux as chasmd runs them, with a child's environment.
+/// git and worktree hooks as chasmd runs them, with a child's environment
+/// and `XDG_CONFIG_HOME`, where the global workmux configuration may be.
 pub(crate) fn tools() -> Result<Tools, String> {
     let env = child_env(DEFAULT_PROFILE, None, std::env::vars_os(), shell_inherits)?;
+    let mut env: Vec<_> = env.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+    if let Some(dir) = std::env::var_os(XDG_CONFIG_HOME) {
+        env.push((XDG_CONFIG_HOME.into(), dir));
+    }
     Ok(Tools {
         git: "git".into(),
-        workmux: std::env::var_os(WORKMUX_BIN_ENV).map_or_else(|| "workmux".into(), PathBuf::from),
-        env: env
-            .into_iter()
-            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
-            .collect(),
+        env,
     })
 }
 
+const XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
+
 fn timeout() -> Duration {
-    std::env::var(WORKMUX_TIMEOUT_ENV)
+    std::env::var(TIMEOUT_ENV)
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map_or(DEFAULT_TIMEOUT, Duration::from_millis)
 }
 
-/// Runs workmux for `op`, then concludes it.
-fn run(shared: &Shared, op: &Op) {
-    let made = create(op);
+/// How an operation's run ended.
+enum Outcome {
+    Created {
+        path: PathBuf,
+        working_dir: PathBuf,
+    },
+    Removed(remove::Removed),
+    /// A removal found the worktree changed: nothing was deleted.
+    Changed {
+        changes: Vec<String>,
+        snapshot: Option<String>,
+    },
+    Failed {
+        step: usize,
+        failure: WorktreeFailure,
+    },
+}
+
+/// Runs `op`'s steps from `op.from`, then concludes it.
+fn run(shared: &Shared, op: &Op, stop: &AtomicBool, progress: &Arc<Progress>) {
+    let outcome = match tools() {
+        Ok(tools) => steps(shared, op, &tools, stop, progress),
+        Err(e) => Outcome::Failed {
+            step: op.from,
+            failure: failure(WorktreeStage::Plan, e, None),
+        },
+    };
     // Whatever happened, the worktrees changed or may have.
-    refresh(shared, &op.root);
-    let (result, session) = match conclude(shared, op, made) {
+    refresh(shared, op.root());
+    let concluded = conclude(shared, op, outcome, progress);
+    progress.finish();
+    let (result, session, row) = match concluded {
         Ok(concluded) => concluded,
         Err(e) => {
-            // The row stays, so a restart concludes it.
-            eprintln!("chasmd: cannot store worktree action {}: {e}", op.action_id);
-            (internal(e), None)
+            // The row stays running, so a restart concludes it.
+            eprintln!("chasmd: cannot store worktree operation {}: {e}", op.id);
+            (internal(e), None, Some(progress.row()))
         }
     };
     let mut running = shared.worktree_ops.0.lock().unwrap();
-    let waiters = running.remove(&op.action_id);
+    let waiters = running.remove(&op.id);
     // Queued with the map locked: a retry that finds no entry reads the
     // receipt and queues its Ack after these.
+    publish(shared, op.id, row);
     if let Some(session) = session {
         shared.publish(GlobalMsg::Session(session));
         shared.publish(GlobalMsg::Workspace);
-        if op.prompt.is_some() {
+        if op.request.prompt.is_some() {
             shared.poke(&session.to_string());
         }
     }
@@ -292,7 +987,7 @@ fn run(shared: &Shared, op: &Op) {
         shared.publish(GlobalMsg::Ack(Ack {
             conn,
             msg: ServerMsg::Ack {
-                action_id: op.action_id,
+                action_id: op.action,
                 result: result.clone(),
             },
             done,
@@ -301,57 +996,125 @@ fn run(shared: &Shared, op: &Op) {
     }
 }
 
-fn create(op: &Op) -> Result<chasm_catalog::Created, WorktreeFailure> {
-    let fail = |stage, message: String| WorktreeFailure {
-        stage,
-        message,
-        exit_code: None,
-        output: String::new(),
-        truncated: false,
-    };
-    let tools = tools().map_err(|e| fail(WorktreeStage::Spawn, e))?;
-    let catalog =
-        Catalog::load(&tools, &op.root).map_err(|e| fail(WorktreeStage::Spawn, e.to_string()))?;
-    if catalog.project.git_dir != op.git_dir {
-        return Err(fail(
-            WorktreeStage::Spawn,
-            format!(
-                "{} is no longer in the project's repository {}",
-                op.root.display(),
-                op.git_dir.display()
-            ),
-        ));
-    }
-    let request = CreateRequest {
-        branch: &op.branch,
-        base: op.base.as_deref(),
-        name: None,
-        timeout: timeout(),
-    };
-    chasm_catalog::create_worktree(&tools, &catalog.project, &request)
-        .map_err(|e| worktree_failure(&e))
-}
-
-/// workmux's own message for a failing hook command.
-const HOOK_FAILED: &str = "Lifecycle hook command failed";
-
-fn worktree_failure(e: &CreateFailure) -> WorktreeFailure {
-    let (stage, exit_code) = match &e.kind {
-        FailureKind::Spawn(_) => (WorktreeStage::Spawn, None),
-        FailureKind::Io(_) => (WorktreeStage::Create, None),
-        FailureKind::Exited(status) if e.log.text.contains(HOOK_FAILED) => {
-            (WorktreeStage::Hook, status.code())
-        }
-        FailureKind::Exited(status) => (WorktreeStage::Create, status.code()),
-        FailureKind::TimedOut => (WorktreeStage::Timeout, None),
-        FailureKind::BadReceipt { .. } => (WorktreeStage::Parse, None),
-    };
+fn failure(
+    stage: WorktreeStage,
+    message: impl Into<String>,
+    exit_code: Option<i32>,
+) -> WorktreeFailure {
     WorktreeFailure {
         stage,
-        message: e.to_string(),
+        message: message.into(),
         exit_code,
-        output: e.log.text.clone(),
-        truncated: e.log.truncated,
+        output: String::new(),
+        truncated: false,
+    }
+}
+
+/// The failure of a step at `stage`, unless it timed out or was stopped.
+fn step_failure(stage: WorktreeStage, e: StepError) -> WorktreeFailure {
+    let stage = match e.kind {
+        FailKind::Failed => stage,
+        FailKind::TimedOut => WorktreeStage::Timeout,
+        FailKind::Stopped => WorktreeStage::Stopped,
+    };
+    failure(stage, e.message, e.exit_code)
+}
+
+fn steps(
+    shared: &Shared,
+    op: &Op,
+    tools: &Tools,
+    stop: &AtomicBool,
+    progress: &Arc<Progress>,
+) -> Outcome {
+    let id = op.id.to_string();
+    let on_step = |index: usize| {
+        progress.update(shared, |row| row.step = index as u32);
+        let row = progress.row();
+        let log = serde_json::to_string(&row.log).expect("lines encode");
+        let saved = shared.with_db(|db| {
+            db.execute(
+                "UPDATE worktree_ops SET step = ?2, log = ?3, log_truncated = ?4, updated_at = ?5 \
+                 WHERE op_id = ?1",
+                params![id, index as i64, log, row.log_truncated, now_ms()],
+            )
+        });
+        if let Err(e) = saved {
+            eprintln!("chasmd: cannot record worktree operation {id}'s step: {e}");
+        }
+    };
+    let mut on_line = |line: &str| progress.line(line);
+    let mut on_spawn = |pid: Option<u32>| {
+        let started = pid.and_then(|p| chasm_worktree::procs::start_us(p as i32));
+        let saved = shared.with_db(|db| {
+            db.execute(
+                "UPDATE worktree_ops SET hook_pid = ?2, hook_start_us = ?3 WHERE op_id = ?1",
+                params![id, pid, started.map(|s| s as i64)],
+            )
+        });
+        if let Err(e) = saved {
+            eprintln!("chasmd: cannot record worktree operation {id}'s hook: {e}");
+        }
+    };
+    let mut ctx = StepCtx {
+        tools,
+        timeout: timeout(),
+        stop,
+        on_line: &mut on_line,
+        on_spawn: &mut on_spawn,
+    };
+    match &op.plan {
+        Plan::Create(plan) => {
+            for index in op.from..plan.steps.len() {
+                on_step(index);
+                if let Err(e) = plan.run(index, &mut ctx) {
+                    let stage = match plan.steps[index] {
+                        chasm_worktree::Step::Worktree | chasm_worktree::Step::Restore => {
+                            WorktreeStage::Create
+                        }
+                        chasm_worktree::Step::Files => WorktreeStage::Files,
+                        chasm_worktree::Step::Hook { .. } => WorktreeStage::Hook,
+                    };
+                    return Outcome::Failed {
+                        step: index,
+                        failure: step_failure(stage, e),
+                    };
+                }
+            }
+            on_step(plan.steps.len());
+            Outcome::Created {
+                path: plan.path.clone(),
+                working_dir: plan.working_dir().to_path_buf(),
+            }
+        }
+        Plan::Remove(plan) => {
+            let token = op.request.token.as_ref().expect("a removal has its token");
+            let mut on_step = on_step;
+            match plan.run(token, now_ms(), &mut ctx, &mut on_step) {
+                Ok(removed) => {
+                    on_step(plan.steps.len());
+                    Outcome::Removed(removed)
+                }
+                Err(RemoveError::Changed {
+                    changes, snapshot, ..
+                }) => Outcome::Changed {
+                    changes,
+                    snapshot: snapshot.map(|s| s.reference),
+                },
+                Err(RemoveError::Failed { step, error, .. }) => {
+                    let stage = match plan.steps[step] {
+                        RemoveStep::Check | RemoveStep::Recheck => WorktreeStage::Check,
+                        RemoveStep::Snapshot => WorktreeStage::Snapshot,
+                        RemoveStep::Hook { .. } => WorktreeStage::Hook,
+                        RemoveStep::Checkout | RemoveStep::Branch => WorktreeStage::Remove,
+                    };
+                    Outcome::Failed {
+                        step,
+                        failure: step_failure(stage, error),
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -364,87 +1127,125 @@ pub(crate) fn refresh(shared: &Shared, root: &Path) -> Option<Loaded> {
     loaded.recv_timeout(REFRESH_TIMEOUT).ok()
 }
 
-/// Stores the result, allocating the session asked for on success.
+/// Stores the run's result: the receipt, and the row deleted or failed.
+/// Returns the result, the session allocated, and the row to publish,
+/// `None` once it is deleted.
 fn conclude(
     shared: &Shared,
     op: &Op,
-    made: Result<chasm_catalog::Created, WorktreeFailure>,
-) -> Result<(ActResult, Option<SessionId>), String> {
-    let allocated = match &made {
-        Ok(made) if op.agent => {
-            let cwd = made.working_directory.to_string_lossy();
-            match allocate(shared, &cwd) {
-                Ok(session) => Some(session),
-                Err(reason) => {
-                    // The worktree stays; only the agent is missing.
-                    let message = match reason {
-                        Rejection::Internal { message } => message,
-                        other => format!("{other:?}"),
-                    };
-                    let failure = WorktreeFailure {
-                        stage: WorktreeStage::Create,
-                        message: format!(
-                            "created {} but cannot start a session in it: {message}",
-                            made.worktree_path.display()
-                        ),
-                        exit_code: None,
-                        output: made.log.text.clone(),
-                        truncated: made.log.truncated,
-                    };
-                    let result = rejected(Rejection::WorktreeFailed(failure));
-                    return store(shared, op, result, None, None).map(|r| (r, None));
+    outcome: Outcome,
+    progress: &Progress,
+) -> Result<(ActResult, Option<SessionId>, Option<WorktreeOpRow>), String> {
+    let (output, truncated) = progress.log_text();
+    let log = progress.row().log;
+    let fail = |step: usize, mut failure: WorktreeFailure| {
+        failure.output = output.clone();
+        failure.truncated = truncated;
+        (step, failure)
+    };
+    let (result, session) = match outcome {
+        Outcome::Created { path, working_dir } => {
+            let session = if op.request.agent {
+                match allocate(shared, &working_dir.to_string_lossy()) {
+                    Ok(session) => Some(session),
+                    Err(reason) => {
+                        let message = match reason {
+                            Rejection::Internal { message } => message,
+                            other => format!("{other:?}"),
+                        };
+                        let steps = match &op.plan {
+                            Plan::Create(p) => p.steps.len(),
+                            Plan::Remove(p) => p.steps.len(),
+                        };
+                        let failed = fail(
+                            steps,
+                            failure(
+                                WorktreeStage::Session,
+                                format!(
+                                    "created {} but cannot start a session in it: {message}",
+                                    path.display()
+                                ),
+                                None,
+                            ),
+                        );
+                        return store(shared, op, &log, Err(failed), None);
+                    }
                 }
-            }
+            } else {
+                None
+            };
+            let result = ActResult::Done {
+                created: Some(Created::Worktree {
+                    path: path.to_string_lossy().into_owned(),
+                    session: session.as_ref().map(|(s, _)| *s),
+                }),
+                draft_rev: None,
+            };
+            (result, session)
         }
-        _ => None,
+        Outcome::Removed(removed) => {
+            let branch = match removed.branch {
+                BranchOutcome::Kept => RemovedBranch::Kept {},
+                BranchOutcome::Deleted { name } => RemovedBranch::Deleted { name },
+                BranchOutcome::NotDeleted { name, reason } => {
+                    RemovedBranch::NotDeleted { name, reason }
+                }
+            };
+            let result = ActResult::Done {
+                created: Some(Created::Removed {
+                    snapshot: removed.snapshot.reference,
+                    branch,
+                    config_error: removed.config_error,
+                }),
+                draft_rev: None,
+            };
+            (result, None)
+        }
+        Outcome::Changed { changes, snapshot } => (
+            rejected(Rejection::WorktreeChanged { changes, snapshot }),
+            None,
+        ),
+        Outcome::Failed { step, failure } => {
+            return store(shared, op, &log, Err(fail(step, failure)), None);
+        }
     };
-    let result = match &made {
-        Ok(made) => ActResult::Done {
-            created: Some(Created::Worktree {
-                path: made.worktree_path.to_string_lossy().into_owned(),
-                session: allocated.as_ref().map(|(s, _)| *s),
-            }),
-            draft_rev: None,
-        },
-        Err(failure) => rejected(Rejection::WorktreeFailed(failure.clone())),
-    };
+    store(shared, op, &log, Ok(result), session)
+}
+
+/// In one transaction: the session's rows, if any, with its tab in the
+/// worktree that holds its directory; the receipt; the row deleted on
+/// `Ok`, or failed at the step of an `Err`, with `log`.
+fn store(
+    shared: &Shared,
+    op: &Op,
+    log: &[String],
+    result: Result<ActResult, (usize, WorktreeFailure)>,
+    session: Option<(SessionId, String)>,
+) -> Result<(ActResult, Option<SessionId>, Option<WorktreeOpRow>), String> {
     // The session gets a tab in the worktree that holds its directory, the
     // new one, as git lists it.
-    let owner = match &allocated {
+    let owner: Option<WorktreeRef> = match &session {
         Some((_, cwd)) => crate::layout::owner_of_dir(shared, Path::new(cwd)).unwrap_or_else(|e| {
             eprintln!("chasmd: no tab for the session in {cwd}: {e}");
             None
         }),
         None => None,
     };
-    let result = store(shared, op, result, allocated.as_ref(), owner.as_ref())?;
-    Ok((result, allocated.map(|(s, _)| s)))
-}
-
-/// In one transaction: the session's rows, if any, with its tab in `owner`,
-/// the receipt, and the operation's row gone.
-fn store(
-    shared: &Shared,
-    op: &Op,
-    result: ActResult,
-    session: Option<&(SessionId, String)>,
-    owner: Option<&WorktreeRef>,
-) -> Result<ActResult, String> {
     let mut db = shared.db();
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     let now = now_ms();
-    if let Some((session, cwd)) = session {
+    if let Some((session, cwd)) = &session {
         command::insert_session(&tx, *session, cwd, Harness::Claude, false, now)
             .map_err(|e| e.to_string())?;
-        if let Some(owner) = owner {
+        if let Some(owner) = &owner {
             crate::layout::place_new_session(&tx, owner, *session).map_err(|e| e.to_string())?;
         }
-        if let Some(text) = &op.prompt {
+        if let Some(text) = &op.request.prompt {
             command::queue(
                 &tx,
-                op.action_id,
+                op.id,
                 &session.to_string(),
                 text,
                 &[],
@@ -454,83 +1255,250 @@ fn store(
             .map_err(|e| e.to_string())?;
         }
     }
-    finish(&tx, op.action_id, &op.hash, &result).map_err(|e| e.to_string())?;
+    let (result, row) = match result {
+        Err((step, failure)) => {
+            let log = serde_json::to_string(log).expect("lines encode");
+            tx.execute(
+                "UPDATE worktree_ops SET state = 'failed', step = ?2, failure = ?3, log = ?4, \
+                 log_truncated = ?5, pending_action = NULL, pending_hash = NULL, \
+                 hook_pid = NULL, hook_start_us = NULL, updated_at = ?6 WHERE op_id = ?1",
+                params![
+                    op.id.to_string(),
+                    step as i64,
+                    serde_json::to_string(&failure).expect("a failure encodes"),
+                    log,
+                    failure.truncated,
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let row = read_op(&tx, op.id)
+                .map_err(|e| e.to_string())?
+                .and_then(Result::ok)
+                .map(|s| s.row());
+            (rejected(Rejection::WorktreeFailed(failure)), row)
+        }
+        Ok(result) => {
+            tx.execute(
+                "DELETE FROM worktree_ops WHERE op_id = ?1",
+                [op.id.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            (result, None)
+        }
+    };
+    command::store_receipt(&tx, op.action, &op.hash, &result).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(result)
+    Ok((result, session.map(|(s, _)| s), row))
 }
 
-fn finish(
-    tx: &Connection,
-    action_id: ActionId,
-    hash: &[u8],
-    result: &ActResult,
-) -> rusqlite::Result<()> {
-    command::store_receipt(tx, action_id, hash, result)?;
-    tx.execute(
-        "DELETE FROM worktree_ops WHERE action_id = ?1",
-        [action_id.to_string()],
-    )?;
-    Ok(())
-}
-
-/// A `worktree_ops` row: action ID, payload hash, root and branch.
-type OpRow = (String, Vec<u8>, String, String);
-
-/// Concludes every operation a previous chasmd stopped during, before any
-/// action is taken. Returns what it couldn't do.
+/// Interrupts every operation a previous chasmd stopped during, before any
+/// action is taken: stops its hook if it still runs, marks it interrupted
+/// at its step and stores the result of the action that ran it. An
+/// interrupted removal is forgotten instead: its token may no longer
+/// match, or its worktree may be gone, so removing it starts again with
+/// a new inspection. Returns what it couldn't do.
 pub fn reconcile(shared: &Shared) -> Vec<String> {
-    let rows: rusqlite::Result<Vec<OpRow>> = shared.with_db(|db| {
-        db.prepare("SELECT action_id, payload_hash, root, branch FROM worktree_ops")?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-            .collect()
+    type Row = (
+        String,
+        Option<String>,
+        Option<Vec<u8>>,
+        i64,
+        Option<i64>,
+        Option<i64>,
+    );
+    let rows: rusqlite::Result<Vec<Row>> = shared.with_db(|db| {
+        db.prepare(
+            "SELECT op_id, pending_action, pending_hash, step, hook_pid, hook_start_us \
+             FROM worktree_ops WHERE state = 'running'",
+        )?
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect()
     });
     let rows = match rows {
         Ok(rows) => rows,
         Err(e) => return vec![format!("cannot list worktree operations: {e}")],
     };
     let mut errors = Vec::new();
-    for (action_id, hash, root, branch) in rows {
-        let Ok(id) = action_id.parse::<ActionId>() else {
-            errors.push(format!(
-                "worktree operation {action_id:?} has a bad action ID"
-            ));
+    for (op_id, action, hash, step, pid, start_us) in rows {
+        if let (Some(pid), Some(start_us)) = (pid, start_us) {
+            stop_orphan(pid as i32, start_us as u64);
+        }
+        let Ok(id) = op_id.parse::<ActionId>() else {
+            errors.push(format!("worktree operation {op_id:?} has a bad ID"));
             continue;
         };
-        let found = tools()
-            .and_then(|tools| Catalog::load(&tools, Path::new(&root)).map_err(|e| e.to_string()))
-            .map(|catalog| {
-                catalog
-                    .worktrees
-                    .into_iter()
-                    .find(|w| w.branch_name() == Some(branch.as_str()))
-                    .map(|w| w.path)
-            });
-        let message = match found {
-            Ok(Some(path)) => format!(
-                "chasmd stopped while workmux ran; {} exists on branch {branch}, \
-                 but its hooks may not have finished",
-                path.display()
-            ),
-            Ok(None) => {
-                format!("chasmd stopped while workmux ran; no worktree is on branch {branch}")
-            }
-            Err(e) => {
-                format!("chasmd stopped while workmux ran; cannot list the worktrees of {root}: {e}")
-            }
+        let label = shared
+            .with_db(|db| read_op(db, id))
+            .ok()
+            .flatten()
+            .and_then(Result::ok)
+            .and_then(|s| s.row().steps.get(step as usize).cloned());
+        let message = match label {
+            Some(label) => format!("chasmd stopped during step {}, {label}", step + 1),
+            None => "chasmd stopped while it ran".to_owned(),
         };
-        let result = failure(WorktreeStage::Create, message);
+        let result = rejected(Rejection::WorktreeFailed(failure(
+            WorktreeStage::Interrupted,
+            message,
+            None,
+        )));
         let stored = (|| {
             let mut db = shared.db();
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            finish(&tx, id, &hash, &result)?;
-            tx.commit()
+            if let (Some(action), Some(hash)) = (action.and_then(|a| a.parse().ok()), &hash)
+                && command::receipt(&tx, action, hash)?.is_none()
+            {
+                command::store_receipt(&tx, action, hash, &result)?;
+            }
+            let before = read_op(&tx, id)?.and_then(Result::ok);
+            let removal = before
+                .as_ref()
+                .is_some_and(|s| matches!(s.op.plan, Plan::Remove(_)));
+            if removal {
+                tx.execute("DELETE FROM worktree_ops WHERE op_id = ?1", [&op_id])?;
+            } else {
+                tx.execute(
+                    "UPDATE worktree_ops SET state = 'interrupted', pending_action = NULL, \
+                     pending_hash = NULL, hook_pid = NULL, hook_start_us = NULL, updated_at = ?2 \
+                     WHERE op_id = ?1",
+                    params![op_id, now_ms()],
+                )?;
+            }
+            let row = read_op(&tx, id)?.and_then(Result::ok);
+            tx.commit()?;
+            Ok::<_, rusqlite::Error>((before, row))
         })();
-        if let Err(e) = stored {
-            errors.push(format!(
-                "cannot conclude worktree operation {action_id}: {e}"
-            ));
+        match stored {
+            Ok((before, row)) => {
+                publish(shared, id, row.map(|r| r.row()));
+                if let Some(before) = before {
+                    shared.load(Load::path(before.op.root().to_string_lossy().into_owned()));
+                }
+            }
+            Err(e) => errors.push(format!("cannot interrupt worktree operation {op_id}: {e}")),
         }
-        shared.load(Load::path(root));
     }
     errors
+}
+
+/// Stops the process group of a hook a previous chasmd started, if `pid`
+/// still names the process that started at `start_us`.
+fn stop_orphan(pid: i32, start_us: u64) {
+    let same = || chasm_worktree::procs::start_us(pid) == Some(start_us);
+    if !same() {
+        return;
+    }
+    eprintln!("chasmd: stopping the worktree hook left running as process group {pid}");
+    // SAFETY: plain syscalls; the group is the hook's, checked by its
+    // leader's start time. Its ID isn't reused while any of it is left,
+    // so it stays the hook's after the leader exits.
+    unsafe { libc::killpg(pid, libc::SIGTERM) };
+    // SAFETY: as above; signal 0 only checks the group is there.
+    let left = || unsafe { libc::killpg(pid, 0) } == 0;
+    let deadline = Instant::now() + ORPHAN_GRACE;
+    while left() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+    }
+    if left() {
+        // SAFETY: as above.
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+    }
+}
+
+/// Answers `InspectWorktree` and `RemovedWorktrees`. Runs git, so on a
+/// thread of the caller's.
+pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> {
+    let internal = |message: String| FetchError::Internal { message };
+    let project_id = match what {
+        FetchReq::InspectWorktree { worktree } => &worktree.project,
+        FetchReq::RemovedWorktrees { project } => project,
+        _ => unreachable!("only worktree fetches come here"),
+    };
+    let project = project_of(shared, project_id)
+        .map_err(internal)?
+        .ok_or(FetchError::NotFound {})?;
+    let tools = tools().map_err(internal)?;
+    match what {
+        FetchReq::InspectWorktree { worktree } => {
+            let found =
+                inspect::inspect(&tools, &project, Path::new(&worktree.path)).map_err(internal)?;
+            Ok(FetchBody::InspectWorktree {
+                inspection: Box::new(inspection(found)),
+            })
+        }
+        FetchReq::RemovedWorktrees { .. } => {
+            let snapshot = chasm_worktree::snapshot::expire(&tools, &project.root, now_ms())
+                .and_then(|_| chasm_worktree::snapshot::list(&tools, &project.root))
+                .map_err(internal)?;
+            Ok(FetchBody::RemovedWorktrees {
+                snapshots: snapshot
+                    .into_iter()
+                    .map(|s| RemovedWorktree {
+                        snapshot: s.reference,
+                        path: s.path.to_string_lossy().into_owned(),
+                        branch: s.branch,
+                        removed_ms: s.removed_ms,
+                    })
+                    .collect(),
+            })
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn inspection(found: Inspection) -> WorktreeInspection {
+    WorktreeInspection {
+        path: found.path.to_string_lossy().into_owned(),
+        branch: found.branch,
+        head: found.head,
+        main: found.main,
+        locked: found.locked,
+        changed: found.changed,
+        untracked: found.untracked,
+        ignored: found.ignored,
+        unpushed: found
+            .unpushed
+            .into_iter()
+            .map(|c| UnpushedCommit {
+                oid: c.oid,
+                subject: c.subject,
+            })
+            .collect(),
+        unpushed_count: found.unpushed_count,
+        upstream: match found.upstream {
+            Upstream::Detached => WorktreeUpstream::Detached {},
+            Upstream::None => WorktreeUpstream::None {},
+            Upstream::Gone { name } => WorktreeUpstream::Gone { name },
+            Upstream::Tracking {
+                name,
+                ahead,
+                behind,
+            } => WorktreeUpstream::Tracking {
+                name,
+                ahead,
+                behind,
+            },
+        },
+        processes: found
+            .processes
+            .into_iter()
+            .map(|p| WorktreeProcess {
+                pid: p.pid,
+                name: p.name,
+                cwd: p.cwd.to_string_lossy().into_owned(),
+            })
+            .collect(),
+        processes_incomplete: !found.processes_complete,
+        token: found.token.encode(),
+    }
 }

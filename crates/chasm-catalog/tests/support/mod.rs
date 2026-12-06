@@ -1,5 +1,5 @@
 //! A disposable sandbox: a temp dir whose path contains a space, and tools
-//! whose environment is built from scratch so the user's git and workmux
+//! whose environment is built from scratch so the user's git
 //! configuration and multiplexer never leak in.
 
 #![allow(dead_code)]
@@ -57,7 +57,6 @@ impl Sandbox {
         }
         let tools = Tools {
             git: "git".into(),
-            workmux: root.join("bin/workmux"),
             env,
         };
         Self { dir, tools }

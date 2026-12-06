@@ -1,0 +1,407 @@
+//! Removing a worktree the user saw inspected.
+//!
+//! The steps: inspect again and compare with the token shown, refusing a
+//! locked worktree or one with no commit; snapshot what that inspection
+//! found; run `pre_remove`; check that what is left is in the snapshot
+//! and no process started in it; `git worktree remove`; delete the
+//! branch if asked and it still points where it did;
+//! clear workmux's `workmux.worktree.<handle>` config. A change since the
+//! inspection stops it before anything is deleted, with what changed and
+//! a new inspection to show. The checkout's and the branch's outcomes are
+//! reported apart.
+//!
+//! Between the last check and git deleting the files, a process outside
+//! chasm can still write in the worktree; git offers no way to delete a
+//! directory only if it is unchanged.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use chasm_catalog::{Project, Tools};
+use serde::{Deserialize, Serialize};
+
+use crate::config::Config;
+use crate::create;
+use crate::git;
+use crate::hooks::{self, StepCtx, StepError};
+use crate::inspect::{self, Inspection, Token};
+use crate::snapshot::{self, Snapshot};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoveStep {
+    /// Inspect again and compare with the token.
+    Check,
+    Snapshot,
+    Hook {
+        index: usize,
+        command: String,
+    },
+    /// Check, just before deleting, that what is left is in the snapshot
+    /// and no process started in it.
+    Recheck,
+    /// `git worktree remove`.
+    Checkout,
+    /// Delete the branch, when asked.
+    Branch,
+}
+
+impl RemoveStep {
+    pub fn label(&self) -> String {
+        match self {
+            RemoveStep::Check => "Check for changes".into(),
+            RemoveStep::Snapshot => "Snapshot".into(),
+            RemoveStep::Hook { command, .. } => crate::create::Step::Hook {
+                index: 0,
+                command: command.clone(),
+            }
+            .label(),
+            RemoveStep::Recheck => "Check again".into(),
+            RemoveStep::Checkout => "Remove worktree".into(),
+            RemoveStep::Branch => "Delete branch".into(),
+        }
+    }
+}
+
+/// A removal, resolved before it starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovePlan {
+    pub main_root: PathBuf,
+    pub git_dir: PathBuf,
+    pub path: PathBuf,
+    pub handle: String,
+    pub delete_branch: bool,
+    /// The main branch, which is never deleted.
+    pub main_branch: Option<String>,
+    pub hook_shell: Vec<String>,
+    pub steps: Vec<RemoveStep>,
+}
+
+/// The branch's outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BranchOutcome {
+    /// Not asked to delete it, or HEAD was detached.
+    Kept,
+    Deleted {
+        name: String,
+    },
+    /// Not deleted, for `reason`.
+    NotDeleted {
+        name: String,
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removed {
+    pub snapshot: Snapshot,
+    pub branch: BranchOutcome,
+    /// Clearing workmux's config for the worktree failed, for this reason.
+    pub config_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoveError {
+    /// The worktree changed since the token was made: nothing was
+    /// deleted. The snapshot, if one was taken, stays.
+    Changed {
+        changes: Vec<String>,
+        inspection: Box<Inspection>,
+        snapshot: Option<Box<Snapshot>>,
+    },
+    /// Step `step` failed; the worktree stays.
+    Failed {
+        step: usize,
+        error: StepError,
+        snapshot: Option<Box<Snapshot>>,
+    },
+}
+
+/// Plans removing `path`, a worktree of `project`, with the `pre_remove`
+/// hooks the config seen from the worktree names.
+pub fn plan(
+    tools: &Tools,
+    project: &Project,
+    path: &Path,
+    delete_branch: bool,
+) -> Result<RemovePlan, String> {
+    let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if path == project.root {
+        return Err("the main worktree can't be removed".into());
+    }
+    let config: Config = create::config(tools, project, &path)?;
+    let mut steps = vec![RemoveStep::Check, RemoveStep::Snapshot];
+    steps.extend(
+        config
+            .pre_remove
+            .iter()
+            .enumerate()
+            .map(|(index, command)| RemoveStep::Hook {
+                index,
+                command: command.clone(),
+            }),
+    );
+    steps.push(RemoveStep::Recheck);
+    steps.push(RemoveStep::Checkout);
+    if delete_branch {
+        steps.push(RemoveStep::Branch);
+    }
+    Ok(RemovePlan {
+        main_root: project.root.clone(),
+        git_dir: project.git_dir.clone(),
+        handle: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        path,
+        delete_branch,
+        main_branch: create::main_branch(tools, &project.root, &config).ok(),
+        hook_shell: config.hook_shell,
+        steps,
+    })
+}
+
+impl RemovePlan {
+    fn project(&self) -> Project {
+        Project {
+            git_dir: self.git_dir.clone(),
+            root: self.main_root.clone(),
+        }
+    }
+
+    /// Runs the removal if the worktree still matches `token`, calling
+    /// `on_step` as each step starts.
+    pub fn run(
+        &self,
+        token: &Token,
+        now_ms: i64,
+        ctx: &mut StepCtx<'_>,
+        on_step: &mut dyn FnMut(usize),
+    ) -> Result<Removed, RemoveError> {
+        let tools = ctx.tools;
+        let project = self.project();
+        let mut inspection: Option<Inspection> = None;
+        let mut snapshot: Option<Snapshot> = None;
+        let mut branch = BranchOutcome::Kept;
+        let mut config_error = None;
+        for (index, step) in self.steps.iter().enumerate() {
+            on_step(index);
+            let failed = |error: StepError, snapshot: &Option<Snapshot>| RemoveError::Failed {
+                step: index,
+                error,
+                snapshot: snapshot.clone().map(Box::new),
+            };
+            match step {
+                RemoveStep::Check => {
+                    let now = inspect::inspect(tools, &project, &self.path)
+                        .map_err(|e| failed(StepError::failed(e), &None))?;
+                    let changes = token.changes(&now.token);
+                    if !changes.is_empty() {
+                        return Err(RemoveError::Changed {
+                            changes,
+                            inspection: Box::new(now),
+                            snapshot: None,
+                        });
+                    }
+                    // Checked before any hook runs, as git would refuse
+                    // only at the end.
+                    if let Some(reason) = &now.locked {
+                        let why = if reason.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {reason}")
+                        };
+                        return Err(failed(
+                            StepError::failed(format!("it is locked{why}; unlock it first")),
+                            &None,
+                        ));
+                    }
+                    // A snapshot without a commit couldn't be restored.
+                    if now.head.is_none() {
+                        return Err(failed(
+                            StepError::failed("it has no commit yet, so it couldn't be restored"),
+                            &None,
+                        ));
+                    }
+                    inspection = Some(now);
+                }
+                RemoveStep::Snapshot => {
+                    let found = inspection.as_ref().expect("checked first");
+                    let taken = snapshot::take(tools, &self.main_root, found, now_ms)
+                        .map_err(|e| failed(StepError::failed(e), &None))?;
+                    (ctx.on_line)(&format!("kept as {}", taken.reference));
+                    snapshot = Some(taken);
+                }
+                RemoveStep::Hook { command, .. } => {
+                    let vars = [
+                        ("WM_HANDLE", OsString::from(&self.handle)),
+                        ("WORKMUX_HANDLE", OsString::from(&self.handle)),
+                        ("WM_WORKTREE_PATH", self.path.clone().into_os_string()),
+                        ("WM_PROJECT_ROOT", self.main_root.clone().into_os_string()),
+                    ];
+                    hooks::run(&self.hook_shell, command, &self.path, &vars, ctx)
+                        .map_err(|e| failed(e, &snapshot))?;
+                }
+                RemoveStep::Recheck => {
+                    let kept = snapshot.as_ref().expect("taken before the hooks");
+                    let now = inspect::inspect(tools, &project, &self.path)
+                        .map_err(|e| failed(StepError::failed(e), &snapshot))?;
+                    let mut changes = Vec::new();
+                    if now.token.head != kept.head
+                        || now.branch != inspection.as_ref().and_then(|i| i.branch.clone())
+                    {
+                        changes.push("HEAD moved since the snapshot".to_owned());
+                    }
+                    for process in &now.token.processes {
+                        if !token.processes.contains(process) {
+                            changes.push(format!("process {} started in it", process.0));
+                        }
+                    }
+                    let trees = [kept.work_tree.as_str(), kept.index_tree.as_str()];
+                    for (tree, what) in [
+                        (&now.token.work_tree, "files"),
+                        (&now.token.index_tree, "the index"),
+                    ] {
+                        let ok = inspect::covered(tools, &self.path, tree, &trees)
+                            .map_err(|e| failed(StepError::failed(e), &snapshot))?;
+                        if !ok {
+                            changes
+                                .push(format!("{what} changed to what the snapshot doesn't have"));
+                        }
+                    }
+                    if !changes.is_empty() {
+                        return Err(RemoveError::Changed {
+                            changes,
+                            inspection: Box::new(now),
+                            snapshot: snapshot.map(Box::new),
+                        });
+                    }
+                }
+                RemoveStep::Checkout => {
+                    // Everything git would refuse to delete is in the
+                    // snapshot, hence --force; a locked worktree still
+                    // needs unlocking.
+                    let removed = git::run(
+                        tools,
+                        &self.main_root,
+                        [
+                            "worktree".as_ref(),
+                            "remove".as_ref(),
+                            "--force".as_ref(),
+                            self.path.as_os_str(),
+                        ],
+                    );
+                    if let Err(e) = removed {
+                        let gone = !self.path.exists();
+                        if !gone {
+                            return Err(failed(StepError::failed(e), &snapshot));
+                        }
+                        (ctx.on_line)(&format!("{e}; the directory is gone"));
+                        let _ = git::run(tools, &self.main_root, ["worktree", "prune"]);
+                    }
+                    (ctx.on_line)(&format!("removed {}", self.path.display()));
+                    // workmux's record of the worktree; none is fine.
+                    let section = format!("workmux.worktree.{}", self.handle);
+                    match git::maybe(
+                        tools,
+                        &self.main_root,
+                        [
+                            "config",
+                            "--local",
+                            "--get-regexp",
+                            &format!("^{}\\.", regex_escape(&section)),
+                        ],
+                    ) {
+                        Ok(Some(_)) => {
+                            if let Err(e) = git::run(
+                                tools,
+                                &self.main_root,
+                                ["config", "--local", "--remove-section", &section],
+                            ) {
+                                config_error = Some(e);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => config_error = Some(e),
+                    }
+                }
+                RemoveStep::Branch => {
+                    let found = inspection.as_ref().expect("checked first");
+                    branch = self.delete_branch(tools, found);
+                    if let BranchOutcome::NotDeleted { reason, .. } = &branch {
+                        (ctx.on_line)(&format!("branch kept: {reason}"));
+                    }
+                }
+            }
+        }
+        if let Err(e) = snapshot::expire(tools, &self.main_root, now_ms) {
+            (ctx.on_line)(&format!("expiring old snapshots failed: {e}"));
+        }
+        Ok(Removed {
+            snapshot: snapshot.expect("taken"),
+            branch,
+            config_error,
+        })
+    }
+
+    /// Deletes the inspected branch if it still points where it did and
+    /// isn't the main branch; git refuses one checked out elsewhere.
+    fn delete_branch(&self, tools: &Tools, found: &Inspection) -> BranchOutcome {
+        let Some(name) = found.branch.clone() else {
+            return BranchOutcome::Kept;
+        };
+        let not = |reason: String| BranchOutcome::NotDeleted {
+            name: name.clone(),
+            reason,
+        };
+        if self.main_branch.as_deref() == Some(name.as_str()) {
+            return not("it is the main branch".into());
+        }
+        let Some(head) = &found.head else {
+            return not("it had no commit".into());
+        };
+        let reference = format!("refs/heads/{name}");
+        match chasm_catalog::list_worktrees(tools, &self.project()) {
+            Ok(worktrees)
+                if worktrees
+                    .iter()
+                    .any(|w| w.branch_name() == Some(name.as_str())) =>
+            {
+                return not("another worktree has it checked out".into());
+            }
+            Ok(_) => {}
+            Err(e) => return not(e.to_string()),
+        }
+        // Deleted only if it still points at the inspected commit, which
+        // the snapshot keeps.
+        if git::run(
+            tools,
+            &self.main_root,
+            ["update-ref", "-d", &reference, head],
+        )
+        .is_err()
+        {
+            return not("it moved since the inspection".into());
+        }
+        // Its config, workmux's record of its base among it, goes too.
+        let _ = git::run(
+            tools,
+            &self.main_root,
+            [
+                "config",
+                "--local",
+                "--remove-section",
+                &format!("branch.{name}"),
+            ],
+        );
+        BranchOutcome::Deleted { name }
+    }
+}
+
+fn regex_escape(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let special = "\\.^$|()[]{}*+?".contains(c);
+            special.then_some('\\').into_iter().chain([c])
+        })
+        .collect()
+}

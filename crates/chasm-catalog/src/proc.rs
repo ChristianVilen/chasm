@@ -6,10 +6,33 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
-use crate::Log;
+/// The tail of a child's stderr, or of both its streams when they are
+/// read as lines.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Log {
+    pub text: String,
+    /// The start was dropped to stay within the size cap.
+    pub truncated: bool,
+}
+
+/// How a run read as lines ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Exited(ExitStatus),
+    /// The timeout passed; the process group was stopped.
+    TimedOut,
+    /// The stop flag was set; the process group was stopped.
+    Stopped,
+}
+
+/// The longest line passed on whole; a longer one is cut into pieces of
+/// this many bytes, so a child printing no newline can't grow a buffer.
+pub const MAX_LINE: usize = 4096;
 
 /// stderr kept per run; the tail is kept because that is where the error
 /// is.
@@ -42,6 +65,66 @@ pub struct Run {
     pub stdout_eof: bool,
     stderr: Vec<u8>,
     stderr_truncated: bool,
+    /// When reading lines: each stream's unfinished line, and the lines
+    /// read and not yet taken, from both streams in the order read.
+    lines: Option<Lines>,
+}
+
+#[derive(Default)]
+struct Lines {
+    partial: [Vec<u8>; 2],
+    ready: Vec<String>,
+}
+
+impl Lines {
+    fn push(&mut self, i: usize, mut bytes: &[u8]) {
+        loop {
+            let at = bytes.iter().position(|&b| b == b'\n');
+            let (line, rest) = match at {
+                Some(at) => (&bytes[..at], Some(&bytes[at + 1..])),
+                None => (bytes, None),
+            };
+            self.partial[i].extend_from_slice(line);
+            self.cut(i);
+            let Some(rest) = rest else {
+                break;
+            };
+            self.finish(i);
+            bytes = rest;
+        }
+    }
+
+    /// Ends a line at `MAX_LINE` bytes, or a few less to keep a character
+    /// whole, and goes on with the rest.
+    fn cut(&mut self, i: usize) {
+        while self.partial[i].len() > MAX_LINE {
+            // Cut before a character's continuation bytes, not inside it.
+            let line = &self.partial[i];
+            let mut cut = MAX_LINE;
+            while cut > MAX_LINE - 3 && line.get(cut).is_some_and(|b| b & 0xC0 == 0x80) {
+                cut -= 1;
+            }
+            let rest = self.partial[i].split_off(cut);
+            self.finish(i);
+            self.partial[i] = rest;
+        }
+    }
+
+    fn finish(&mut self, i: usize) {
+        let mut line = std::mem::take(&mut self.partial[i]);
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        self.ready.push(String::from_utf8_lossy(&line).into_owned());
+    }
+
+    fn flush(&mut self) {
+        for i in 0..2 {
+            if !self.partial[i].is_empty() {
+                self.finish(i);
+            }
+        }
+    }
 }
 
 impl Run {
@@ -69,6 +152,66 @@ impl Run {
             stdout_eof: false,
             stderr: Vec::new(),
             stderr_truncated: false,
+            lines: None,
+        }
+    }
+
+    /// The child's pid, which is also its process group's ID.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Starts `cmd` like [`Run::spawn`], to be read as lines with
+    /// [`Run::wait_lines`]: both streams go to the line callback and to
+    /// [`Run::log`], stdout isn't kept apart.
+    pub fn spawn_lines(cmd: &mut Command) -> io::Result<Self> {
+        let mut run = Self::spawn(cmd, 0)?;
+        run.lines = Some(Lines::default());
+        Ok(run)
+    }
+
+    /// Waits for a child started by [`Run::spawn_lines`] to exit, passing
+    /// each line of its output to `on_line` as it is read, without its
+    /// line ending. Stops the process group as [`Run::wait`] does once
+    /// `timeout` passes or `stop` is set.
+    pub fn wait_lines(
+        &mut self,
+        timeout: Duration,
+        stop: &AtomicBool,
+        on_line: &mut dyn FnMut(&str),
+    ) -> io::Result<Ended> {
+        let deadline = Instant::now().checked_add(timeout);
+        let ended = loop {
+            self.take_lines(on_line);
+            if let Some(status) = self.child.try_wait()? {
+                self.reaped = true;
+                break Ended::Exited(status);
+            }
+            if stop.load(Ordering::Relaxed) {
+                self.terminate()?;
+                break Ended::Stopped;
+            }
+            let remaining =
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            if remaining == Some(Duration::ZERO) {
+                self.terminate()?;
+                break Ended::TimedOut;
+            }
+            self.pump(remaining.map_or(POLL_INTERVAL, |remaining| remaining.min(POLL_INTERVAL)))?;
+        };
+        self.drain()?;
+        if let Some(lines) = &mut self.lines {
+            lines.flush();
+        }
+        self.take_lines(on_line);
+        Ok(ended)
+    }
+
+    fn take_lines(&mut self, on_line: &mut dyn FnMut(&str)) {
+        if let Some(lines) = &mut self.lines {
+            for line in lines.ready.drain(..) {
+                on_line(&line);
+            }
         }
     }
 
@@ -89,6 +232,12 @@ impl Run {
             }
             self.pump(remaining.map_or(POLL_INTERVAL, |remaining| remaining.min(POLL_INTERVAL)))?;
         };
+        self.drain()?;
+        Ok(status)
+    }
+
+    /// Reads what the exited child left in the pipes, then closes them.
+    fn drain(&mut self) -> io::Result<()> {
         let drain_until = Instant::now() + DRAIN_AFTER_EXIT;
         let mut reads = 0;
         while self.pump(Duration::ZERO)?
@@ -97,7 +246,7 @@ impl Run {
             reads += 1;
         }
         self.pipes = [None, None];
-        Ok(status)
+        Ok(())
     }
 
     /// Sends the child's process group SIGTERM and gives the group up to
@@ -188,7 +337,13 @@ impl Run {
                 continue;
             }
             any = true;
-            if i == 0 {
+            if let Some(lines) = &mut self.lines {
+                lines.push(i, &buf[..n]);
+                self.stderr.extend_from_slice(&buf[..n]);
+                if self.stderr.len() > 2 * LOG_CAP {
+                    self.trim_stderr();
+                }
+            } else if i == 0 {
                 let room = self.stdout_cap.saturating_sub(self.stdout.len());
                 self.stdout_truncated |= n > room;
                 self.stdout.extend_from_slice(&buf[..n.min(room)]);
@@ -219,7 +374,7 @@ impl Run {
         }
     }
 
-    /// The tail of stderr.
+    /// The tail of stderr, or of both streams when read as lines.
     pub fn log(&mut self) -> Log {
         self.trim_stderr();
         Log {
@@ -318,6 +473,47 @@ mod tests {
         assert!(cleaned.exists());
         // And no longer than that took.
         assert!(started.elapsed() < TERM_GRACE);
+    }
+
+    #[test]
+    fn a_long_line_is_cut_between_characters() {
+        let mut lines = Lines::default();
+        let text = "é".repeat(MAX_LINE);
+        lines.push(0, format!("a{text}\n").as_bytes());
+        let ready = std::mem::take(&mut lines.ready);
+        assert!(ready.len() > 1);
+        assert!(
+            ready.iter().all(|l| !l.contains('\u{FFFD}')),
+            "no character is split"
+        );
+        assert_eq!(ready.concat(), format!("a{text}"));
+    }
+
+    #[test]
+    fn lines_of_both_streams_arrive_in_order_and_a_stop_ends_the_group() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            r#"echo one; sleep 0.1; echo two >&2; sleep 0.1; printf 'three'; sleep 0.2; printf 'x%.0s' $(seq 5000); echo; exec sleep 120"#,
+        ]);
+        let mut run = Run::spawn_lines(&mut cmd).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let ended = run
+            .wait_lines(WAIT, &stop, &mut |line| {
+                lines.push(line.to_owned());
+                if lines.len() == 4 {
+                    stop.store(true, Ordering::Relaxed);
+                }
+            })
+            .unwrap();
+        assert_eq!(ended, Ended::Stopped);
+        assert_eq!(lines[..2], ["one", "two"]);
+        // The unfinished line waits for its end; a long one is cut.
+        assert_eq!(lines[2].len(), MAX_LINE);
+        assert!(lines[2].starts_with("threex"));
+        assert_eq!(lines[3].len(), 5005 - MAX_LINE);
+        assert!(run.log().text.starts_with("one\ntwo\nthree"));
     }
 
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {

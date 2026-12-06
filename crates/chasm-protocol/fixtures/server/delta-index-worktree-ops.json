@@ -1,0 +1,113 @@
+{
+  "Delta": {
+    "sub": 1,
+    "seq": 4,
+    "ops": [
+      {
+        "Upsert": {
+          "WorktreeOp": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+            "kind": "Create",
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
+            "branch": "fix-sidebar",
+            "steps": [
+              "Create worktree",
+              "Copy and link files",
+              "pnpm install"
+            ],
+            "step": 2,
+            "log": [
+              "Progress: resolved 412, reused 410",
+              "Done in 3.1s"
+            ],
+            "log_truncated": true,
+            "state": {
+              "Running": {}
+            },
+            "started_ms": 1764850000000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "WorktreeOp": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+            "kind": "Restore",
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
+            "branch": "fix-sidebar-restored",
+            "steps": [
+              "Create worktree"
+            ],
+            "step": 0,
+            "state": {
+              "Stopping": {}
+            },
+            "started_ms": 1764850000000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "WorktreeOp": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+            "kind": "Remove",
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
+            "branch": "fix-sidebar",
+            "steps": [
+              "Check",
+              "Snapshot",
+              "./scripts/db drop",
+              "Check again",
+              "Remove worktree",
+              "Delete branch"
+            ],
+            "step": 2,
+            "log": [
+              "dropping db"
+            ],
+            "state": {
+              "Failed": {
+                "failure": {
+                  "stage": "Hook",
+                  "message": "pre_remove hook exited with status 1",
+                  "exit_code": 1,
+                  "output": "dropping db\n",
+                  "truncated": false
+                }
+              }
+            },
+            "started_ms": 1764850000000
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "WorktreeOp": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+            "kind": "Create",
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
+            "steps": [
+              "Create worktree"
+            ],
+            "step": 0,
+            "state": {
+              "Interrupted": {}
+            },
+            "started_ms": 1764850000000
+          }
+        }
+      },
+      {
+        "Remove": {
+          "WorktreeOp": {
+            "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8"
+          }
+        }
+      }
+    ]
+  }
+}

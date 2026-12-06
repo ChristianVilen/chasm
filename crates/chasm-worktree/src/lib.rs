@@ -1,0 +1,32 @@
+//! A worktree's lifecycle, as chasm runs it in place of workmux, reading
+//! workmux's configuration so existing projects keep working:
+//!
+//! - [`config`]: a project's `.workmux.yaml` over the global config.
+//! - [`create`]: a new worktree, its files and `post_create` hooks, as a
+//!   plan of steps run one at a time.
+//! - [`inspect`]: what removing a worktree would lose, and the token a
+//!   removal is checked against.
+//! - [`snapshot`]: what a removal kept, under `refs/chasm/removed/`, and
+//!   restoring it as a new worktree.
+//! - [`remove`]: the checked removal.
+//!
+//! Nothing here reads the process's environment or working directory:
+//! the git binary, the whole child environment (which `HOME` and
+//! `XDG_CONFIG_HOME` are read from) and every path are passed in, through
+//! [`chasm_catalog::Tools`] and the requests. Hooks run in the configured
+//! `hook_shell`.
+
+pub mod config;
+pub mod create;
+mod git;
+pub mod hooks;
+pub mod inspect;
+pub mod procs;
+pub mod remove;
+pub mod snapshot;
+
+pub use create::{CreatePlan, CreateRequest, Source, Step};
+pub use hooks::{FailKind, StepCtx, StepError};
+pub use inspect::{Inspection, Token};
+pub use remove::{BranchOutcome, RemoveError, RemovePlan, RemoveStep, Removed};
+pub use snapshot::Snapshot;

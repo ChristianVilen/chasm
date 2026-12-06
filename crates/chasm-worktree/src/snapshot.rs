@@ -1,0 +1,303 @@
+//! Snapshots of removed worktrees, kept as refs under
+//! `refs/chasm/removed/<handle>-<time>` in the project's repository.
+//!
+//! The ref names the worktree by its directory name made ref-safe; the
+//! trailers keep the name as it was.
+//!
+//! A snapshot is shaped like a stash: a commit of the working files git
+//! doesn't ignore, whose parents are the worktree's HEAD, which keeps its
+//! commits reachable, and a commit of its index. Restoring checks out a new
+//! branch at that HEAD, writes the working files, then puts back the
+//! index alone, so staged, unstaged and untracked files come back as they
+//! were. Its trailers name the worktree, branch and time, so the refs
+//! describe themselves. Ignored files aren't kept. A snapshot expires after
+//! [`EXPIRY_MS`].
+
+use std::path::{Path, PathBuf};
+
+use chasm_catalog::{Project, Tools};
+use serde::{Deserialize, Serialize};
+
+use crate::create::{self, CreatePlan, Source};
+use crate::git;
+use crate::inspect::Inspection;
+
+pub const PREFIX: &str = "refs/chasm/removed/";
+/// How long a snapshot is kept: 30 days.
+pub const EXPIRY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const FORMAT: &str = "1";
+
+/// A snapshot as its ref and trailers describe it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// The full ref name.
+    pub reference: String,
+    pub oid: String,
+    pub handle: String,
+    pub branch: Option<String>,
+    pub path: PathBuf,
+    pub removed_ms: i64,
+    pub head: Option<String>,
+    pub index_tree: String,
+    pub work_tree: String,
+}
+
+/// Commits what `inspection` found and points a new ref at it.
+pub fn take(
+    tools: &Tools,
+    root: &Path,
+    inspection: &Inspection,
+    now_ms: i64,
+) -> Result<Snapshot, String> {
+    let token = &inspection.token;
+    let commit = |tree: &str, parents: &[&str], message: &str| -> Result<String, String> {
+        let mut cmd = git::command(tools, root);
+        let date = format!("@{} +0000", now_ms.div_euclid(1000));
+        cmd.env("GIT_AUTHOR_NAME", "chasm")
+            .env("GIT_AUTHOR_EMAIL", "chasm@localhost")
+            .env("GIT_COMMITTER_NAME", "chasm")
+            .env("GIT_COMMITTER_EMAIL", "chasm@localhost")
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date);
+        let mut args = vec!["commit-tree".to_owned(), tree.to_owned()];
+        for p in parents {
+            args.push("-p".into());
+            args.push((*p).to_owned());
+        }
+        args.push("-m".into());
+        args.push(message.to_owned());
+        Ok(String::from_utf8_lossy(&git::run_with(cmd, args)?)
+            .trim()
+            .to_owned())
+    };
+    let head_parent: Vec<&str> = token.head.as_deref().into_iter().collect();
+    let index = commit(
+        &token.index_tree,
+        &head_parent,
+        &format!("index of {}", inspection.handle),
+    )?;
+    let mut trailers = format!(
+        "Chasm-Snapshot: {FORMAT}\nChasm-Handle: {}\nChasm-Path: {}\nChasm-Removed-Ms: {now_ms}\nChasm-Index-Tree: {}\n",
+        inspection.handle,
+        inspection.path.display(),
+        token.index_tree,
+    );
+    if let Some(branch) = &inspection.branch {
+        trailers.push_str(&format!("Chasm-Branch: {branch}\n"));
+    }
+    if let Some(head) = &token.head {
+        trailers.push_str(&format!("Chasm-Head: {head}\n"));
+    }
+    let message = format!("chasm: removed worktree {}\n\n{trailers}", inspection.handle);
+    let mut parents = head_parent.clone();
+    parents.push(&index);
+    let oid = commit(&token.work_tree, &parents, &message)?;
+    let stamp = utc_stamp(now_ms);
+    let name = match crate::config::slugify(&inspection.handle) {
+        slug if slug.is_empty() => "worktree".to_owned(),
+        slug => slug,
+    };
+    let mut last_error = String::from("every name is taken");
+    for n in 1..=20 {
+        let reference = match n {
+            1 => format!("{PREFIX}{name}-{stamp}"),
+            n => format!("{PREFIX}{name}-{stamp}-{n}"),
+        };
+        if git::maybe(tools, root, ["show-ref", "--verify", "-q", &reference])?.is_some() {
+            continue;
+        }
+        // The empty old value makes it create-only.
+        if let Err(e) = git::run(tools, root, ["update-ref", &reference, &oid, ""]) {
+            last_error = e;
+            continue;
+        }
+        return Ok(Snapshot {
+            reference,
+            oid,
+            handle: inspection.handle.clone(),
+            branch: inspection.branch.clone(),
+            path: inspection.path.clone(),
+            removed_ms: now_ms,
+            head: token.head.clone(),
+            index_tree: token.index_tree.clone(),
+            work_tree: token.work_tree.clone(),
+        });
+    }
+    Err(format!(
+        "cannot create a snapshot ref for {}: {last_error}",
+        inspection.handle
+    ))
+}
+
+/// The project's snapshots, newest first. Refs under the prefix that
+/// aren't chasm snapshots are left out.
+pub fn list(tools: &Tools, root: &Path) -> Result<Vec<Snapshot>, String> {
+    let out = git::run(
+        tools,
+        root,
+        [
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(tree)%00%(contents)%01",
+            PREFIX,
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&out);
+    let mut found: Vec<Snapshot> = text
+        .split("\u{1}\n")
+        .filter_map(|record| {
+            let mut fields = record.splitn(4, '\0');
+            let reference = fields.next()?.trim_start().to_owned();
+            let oid = fields.next()?.to_owned();
+            let work_tree = fields.next()?.to_owned();
+            let contents = fields.next()?;
+            let trailer = |key: &str| {
+                contents
+                    .lines()
+                    .find_map(|l| l.strip_prefix(key)?.strip_prefix(": "))
+                    .map(str::to_owned)
+            };
+            if trailer("Chasm-Snapshot")? != FORMAT {
+                return None;
+            }
+            Some(Snapshot {
+                reference,
+                oid,
+                handle: trailer("Chasm-Handle")?,
+                branch: trailer("Chasm-Branch"),
+                path: trailer("Chasm-Path")?.into(),
+                removed_ms: trailer("Chasm-Removed-Ms")?.parse().ok()?,
+                head: trailer("Chasm-Head"),
+                index_tree: trailer("Chasm-Index-Tree")?,
+                work_tree,
+            })
+        })
+        .collect();
+    found.sort_by_key(|s| std::cmp::Reverse(s.removed_ms));
+    Ok(found)
+}
+
+/// Deletes the snapshots older than [`EXPIRY_MS`] at `now_ms`, each only
+/// if its ref still names the snapshot read. Returns the refs deleted.
+pub fn expire(tools: &Tools, root: &Path, now_ms: i64) -> Result<Vec<String>, String> {
+    let mut deleted = Vec::new();
+    for snapshot in list(tools, root)? {
+        if now_ms - snapshot.removed_ms > EXPIRY_MS {
+            let gone = git::run(
+                tools,
+                root,
+                ["update-ref", "-d", &snapshot.reference, &snapshot.oid],
+            );
+            match gone {
+                Ok(_) => deleted.push(snapshot.reference),
+                // Another expiry deleted it first.
+                Err(_)
+                    if git::maybe(
+                        tools,
+                        root,
+                        ["show-ref", "--verify", "-q", &snapshot.reference],
+                    )?
+                    .is_none() => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(deleted)
+}
+
+/// The snapshot `reference` names, a full ref or the part after
+/// [`PREFIX`].
+pub fn find(tools: &Tools, root: &Path, reference: &str) -> Result<Snapshot, String> {
+    let full = if reference.starts_with(PREFIX) {
+        reference.to_owned()
+    } else {
+        format!("{PREFIX}{reference}")
+    };
+    list(tools, root)?
+        .into_iter()
+        .find(|s| s.reference == full)
+        .ok_or_else(|| format!("no snapshot {reference}"))
+}
+
+/// A plan restoring `snapshot` as a new worktree: on its branch if that
+/// is free, else `<branch>-restored[-n]`, with the config's files and no
+/// hooks, which could change what is restored.
+pub fn restore_plan(
+    tools: &Tools,
+    project: &Project,
+    snapshot: &Snapshot,
+) -> Result<CreatePlan, String> {
+    let head = snapshot
+        .head
+        .clone()
+        .ok_or("the snapshot's worktree had no commit to restore onto")?;
+    let root = &project.root;
+    let config = create::config(tools, project, root)?;
+    let wanted = snapshot
+        .branch
+        .clone()
+        .unwrap_or_else(|| snapshot.handle.clone());
+    let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
+    let base = create::resolved(
+        &config
+            .worktree_base(root, &tools.env)
+            .map_err(|e| e.to_string())?,
+    );
+    for n in 0..100 {
+        let branch = match n {
+            0 => wanted.clone(),
+            1 => format!("{wanted}-restored"),
+            n => format!("{wanted}-restored-{n}"),
+        };
+        if git::branch_exists(tools, root, &branch)? {
+            continue;
+        }
+        let handle = config.handle(&branch);
+        let path = base.join(&handle);
+        if create::check_free(&path, &worktrees).is_err() {
+            continue;
+        }
+        let source = Source::Snapshot {
+            reference: snapshot.reference.clone(),
+            head: head.clone(),
+            index_tree: snapshot.index_tree.clone(),
+            work_tree: snapshot.work_tree.clone(),
+        };
+        return Ok(create::build(
+            project, &branch, handle, path, source, &config, false,
+        ));
+    }
+    Err(format!("no free branch name for {wanted}"))
+}
+
+/// `now_ms` as `YYYYMMDDTHHMMSSZ`.
+fn utc_stamp(now_ms: i64) -> String {
+    let secs = now_ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamps_are_utc() {
+        assert_eq!(utc_stamp(0), "19700101T000000Z");
+        assert_eq!(utc_stamp(1_796_563_845_123), "20261206T133045Z");
+    }
+}

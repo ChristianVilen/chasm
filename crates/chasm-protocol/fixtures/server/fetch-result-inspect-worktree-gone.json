@@ -1,0 +1,23 @@
+{
+  "FetchResult": {
+    "req": 11,
+    "body": {
+      "Ok": {
+        "InspectWorktree": {
+          "inspection": {
+            "path": "/Users/me/code/chasm",
+            "main": true,
+            "locked": "in use",
+            "unpushed_count": 0,
+            "upstream": {
+              "Gone": {
+                "name": "origin/fix-sidebar"
+              }
+            },
+            "token": "e30"
+          }
+        }
+      }
+    }
+  }
+}

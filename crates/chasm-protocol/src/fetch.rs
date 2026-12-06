@@ -3,6 +3,7 @@
 use chasm_model::{Harness, ItemId, SessionId};
 use serde::{Deserialize, Serialize};
 
+use crate::index::{ProjectId, WorktreeRef};
 use crate::topic::TimelineRow;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,6 +32,12 @@ pub enum FetchReq {
     /// chasmd answers only a connection's latest search; one it skips for
     /// a later one fails as [`FetchError::Superseded`].
     SearchHistory { query: String, limit: u32 },
+    /// What removing `worktree` would lose, and the token a
+    /// [`RemoveWorktree`](crate::Action::RemoveWorktree) names it by.
+    InspectWorktree { worktree: WorktreeRef },
+    /// The project's snapshots of removed worktrees, newest first. Expired
+    /// ones are deleted first.
+    RemovedWorktrees { project: ProjectId },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,6 +61,93 @@ pub enum FetchBody {
         #[serde(default, skip_serializing_if = "is_false")]
         indexing: bool,
     },
+    InspectWorktree {
+        inspection: Box<WorktreeInspection>,
+    },
+    RemovedWorktrees {
+        snapshots: Vec<RemovedWorktree>,
+    },
+}
+
+/// A worktree as removing it would find it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeInspection {
+    /// Canonical, as git lists it.
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// The project's main worktree, which can't be removed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub main: bool,
+    /// Why git has it locked, if it does: a locked worktree isn't removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<String>,
+    /// Tracked paths with staged or unstaged changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+    /// Untracked paths git doesn't ignore; a directory ends in `/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untracked: Vec<String>,
+    /// Ignored paths, which the snapshot doesn't keep; a directory ends in
+    /// `/`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored: Vec<String>,
+    /// Commits on HEAD no remote-tracking branch has, newest first; at
+    /// most a few, of `unpushed_count`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpushed: Vec<UnpushedCommit>,
+    #[serde(default)]
+    pub unpushed_count: u64,
+    pub upstream: WorktreeUpstream,
+    /// Processes of this user working inside it, chasm's own included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<WorktreeProcess>,
+    /// Some process couldn't be read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub processes_incomplete: bool,
+    /// Opaque; passed back in `RemoveWorktree`.
+    pub token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpushedCommit {
+    pub oid: String,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorktreeUpstream {
+    /// HEAD is detached.
+    Detached {},
+    /// The branch tracks nothing.
+    None {},
+    /// The branch tracks `name`, which is gone.
+    Gone { name: String },
+    Tracking {
+        name: String,
+        ahead: u64,
+        behind: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeProcess {
+    pub pid: i32,
+    pub name: String,
+    pub cwd: String,
+}
+
+/// A snapshot of a removed worktree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedWorktree {
+    /// Its ref, which `RestoreWorktree` takes.
+    pub snapshot: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub removed_ms: i64,
 }
 
 /// One past session a search found.

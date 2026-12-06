@@ -1,0 +1,14 @@
+post_create:
+  - direnv allow
+
+files:
+  symlink:
+    - .env
+    - CLAUDE.md
+    - bot/testdata
+    - sessions.db
+    - .claude/settings.local.json
+    - stuff
+
+pre_merge:
+  - just check

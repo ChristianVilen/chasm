@@ -579,12 +579,29 @@ fn handle(
                 }),
             );
         }
+        ClientMsg::Fetch {
+            req,
+            what: what @ (FetchReq::InspectWorktree { .. } | FetchReq::RemovedWorktrees { .. }),
+        } => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            let spawned = std::thread::Builder::new()
+                .name("chasmd-worktree-fetch".into())
+                .spawn(move || {
+                    let body = crate::worktree::fetch(&shared, &what);
+                    conn.push_global(ServerMsg::FetchResult { req, body });
+                });
+            if let Err(e) = spawned {
+                eprintln!("chasmd: cannot answer a worktree fetch: {e}");
+            }
+        }
         ClientMsg::Fetch { req, what } => {
             let session = match &what {
                 FetchReq::ItemContent { session, .. } | FetchReq::Peek { session, .. } => {
                     session.to_string()
                 }
-                FetchReq::SearchHistory { .. } => unreachable!("answered above"),
+                FetchReq::SearchHistory { .. }
+                | FetchReq::InspectWorktree { .. }
+                | FetchReq::RemovedWorktrees { .. } => unreachable!("answered above"),
             };
             if !shared.engine().fetch(&session, conn.clone(), req, what) {
                 conn.push_global(ServerMsg::FetchResult {

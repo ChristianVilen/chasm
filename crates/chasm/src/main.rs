@@ -19,6 +19,7 @@ mod peek;
 mod search;
 mod terminal;
 mod watch;
+mod worktree;
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -113,6 +114,9 @@ enum Ctl {
     Act(act::Act),
     /// Show and edit the window layouts chasmd stores
     Layout(layout::Layout),
+    /// Inspect, list removed and remove worktrees
+    #[command(subcommand)]
+    Worktree(worktree::Worktree),
 }
 
 #[derive(Subcommand)]
@@ -258,6 +262,11 @@ fn main() -> Result<ExitCode> {
             }
         }
         Ctl::Search { query, limit } => search::run(&paths, &query.join(" "), limit)?,
+        Ctl::Worktree(command) => {
+            if !worktree::run(&paths, command)? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Ctl::Resume { session } => {
             match request(
                 &paths,

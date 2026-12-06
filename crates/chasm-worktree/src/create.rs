@@ -1,0 +1,639 @@
+//! Creating a worktree: a [`CreatePlan`] resolved from the request and
+//! the config before anything changes, then its steps run one at a time,
+//! so a caller can record each and run a failed one again.
+//!
+//! The steps are: the git worktree (on a new branch from a base, on an
+//! existing branch, or restored from a snapshot), the config's files, then
+//! each `post_create` hook. A failed step leaves what the earlier ones
+//! made. Running the worktree step again finds the worktree it made.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+use chasm_catalog::{Project, Tools};
+use serde::{Deserialize, Serialize};
+
+use crate::config::{self, Config, Files, Lookup};
+use crate::git;
+use crate::hooks::{self, StepCtx, StepError};
+
+/// What to create.
+#[derive(Clone, Debug)]
+pub struct CreateRequest<'a> {
+    /// The branch: checked out if it exists, else created from `base`.
+    pub branch: &'a str,
+    /// The base of a new branch, a local branch or any revision such as
+    /// `origin/main`; the config's `base_branch`, else the current branch
+    /// of `start`, by default.
+    pub base: Option<&'a str>,
+    /// Where the project config is looked up from, a directory of the
+    /// project; its main worktree's root by default.
+    pub start: Option<&'a Path>,
+}
+
+/// Where the new worktree's contents come from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Source {
+    /// A new branch from `base`, as named, at `commit`.
+    NewBranch { base: String, commit: String },
+    /// The existing local branch.
+    Existing,
+    /// A new branch at a snapshot's HEAD, with its index and working files
+    /// ([`crate::snapshot`]).
+    Snapshot {
+        reference: String,
+        head: String,
+        index_tree: String,
+        work_tree: String,
+    },
+}
+
+/// One step of a plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    Worktree,
+    /// A snapshot's working files and index, written into the new
+    /// worktree; run again on a retry, so a restore cut short completes.
+    Restore,
+    Files,
+    Hook {
+        index: usize,
+        command: String,
+    },
+}
+
+impl Step {
+    /// A short label for showing the step.
+    pub fn label(&self) -> String {
+        match self {
+            Step::Worktree => "Create worktree".into(),
+            Step::Restore => "Restore files".into(),
+            Step::Files => "Copy and link files".into(),
+            Step::Hook { command, .. } => {
+                let first = command.lines().find(|l| !l.trim().is_empty());
+                let first = first.unwrap_or_default().trim();
+                let more = command.trim().lines().count() > 1;
+                format!("{first}{}", if more { " …" } else { "" })
+            }
+        }
+    }
+}
+
+/// Everything a creation does, resolved before it starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePlan {
+    pub main_root: PathBuf,
+    pub git_dir: PathBuf,
+    pub branch: String,
+    /// The worktree's directory name.
+    pub handle: String,
+    /// The new worktree.
+    pub path: PathBuf,
+    /// The config's directory in the new worktree; see
+    /// [`CreatePlan::working_dir`].
+    pub working_dir: PathBuf,
+    pub source: Source,
+    /// Where `files` are taken from.
+    pub config_dir: PathBuf,
+    /// The config directory relative to its worktree's root.
+    pub rel_dir: PathBuf,
+    pub files: Files,
+    pub hook_shell: Vec<String>,
+    pub steps: Vec<Step>,
+}
+
+/// The config `start` sees in `project`.
+pub fn config(tools: &Tools, project: &Project, start: &Path) -> Result<Config, String> {
+    let worktree_root = PathBuf::from(git::text(tools, start, ["rev-parse", "--show-toplevel"])?);
+    let worktree_root = fs::canonicalize(&worktree_root).unwrap_or(worktree_root);
+    let start = fs::canonicalize(start).unwrap_or_else(|_| start.to_path_buf());
+    config::load(&Lookup {
+        start: &start,
+        worktree_root: &worktree_root,
+        main_root: &project.root,
+        env: &tools.env,
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Resolves `request` in `project` without changing anything.
+pub fn plan(
+    tools: &Tools,
+    project: &Project,
+    request: &CreateRequest<'_>,
+) -> Result<CreatePlan, String> {
+    let root = &project.root;
+    let start = request.start.unwrap_or(root);
+    let config = config(tools, project, start)?;
+    let branch = request.branch.trim();
+    if branch.is_empty() {
+        return Err("name the branch".into());
+    }
+    git::run(tools, root, ["check-ref-format", "--branch", branch])
+        .map_err(|_| format!("{branch:?} isn't a valid branch name"))?;
+    let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
+    let source = if git::branch_exists(tools, root, branch)? {
+        if let Some(w) = worktrees.iter().find(|w| w.branch_name() == Some(branch)) {
+            return Err(format!(
+                "branch {branch} is already checked out at {}",
+                w.path.display()
+            ));
+        }
+        if request.base.is_some() {
+            return Err(format!(
+                "branch {branch} exists already, so it has no new base"
+            ));
+        }
+        Source::Existing
+    } else {
+        let base = match request.base {
+            Some(base) => base.to_owned(),
+            None => default_base(tools, start, &config)?,
+        };
+        let commit = git::commit(tools, root, &base)?
+            .ok_or_else(|| format!("base {base:?} names no commit"))?;
+        Source::NewBranch { base, commit }
+    };
+    let handle = config.handle(branch);
+    if handle.is_empty() {
+        return Err(format!("{branch:?} gives an empty worktree name"));
+    }
+    let path = resolved(
+        &config
+            .worktree_base(root, &tools.env)
+            .map_err(|e| e.to_string())?,
+    )
+    .join(&handle);
+    check_free(&path, &worktrees)?;
+    Ok(build(project, branch, handle, path, source, &config, true))
+}
+
+/// A plan for `source` at `path`, with the config's files, and its
+/// `post_create` hooks when `hooks`.
+pub(crate) fn build(
+    project: &Project,
+    branch: &str,
+    handle: String,
+    path: PathBuf,
+    source: Source,
+    config: &Config,
+    hooks: bool,
+) -> CreatePlan {
+    let mut steps = vec![Step::Worktree];
+    if matches!(source, Source::Snapshot { .. }) {
+        steps.push(Step::Restore);
+    }
+    if !config.files.copy.is_empty() || !config.files.symlink.is_empty() || claude_local(config) {
+        steps.push(Step::Files);
+    }
+    if hooks {
+        steps.extend(
+            config
+                .post_create
+                .iter()
+                .enumerate()
+                .map(|(index, command)| Step::Hook {
+                    index,
+                    command: command.clone(),
+                }),
+        );
+    }
+    CreatePlan {
+        main_root: project.root.clone(),
+        git_dir: project.git_dir.clone(),
+        branch: branch.to_owned(),
+        handle,
+        working_dir: path.join(&config.rel_dir),
+        path,
+        source,
+        config_dir: config.config_dir.clone(),
+        rel_dir: config.rel_dir.clone(),
+        files: config.files.clone(),
+        hook_shell: config.hook_shell.clone(),
+        steps,
+    }
+}
+
+/// Whether the config's directory has a `CLAUDE.local.md` to link.
+fn claude_local(config: &Config) -> bool {
+    config.config_dir.join("CLAUDE.local.md").exists()
+}
+
+/// Refuses a path that is a worktree already or a non-empty directory.
+/// workmux deletes a leftover directory there; chasm leaves it to the user.
+pub(crate) fn check_free(path: &Path, worktrees: &[chasm_catalog::Worktree]) -> Result<(), String> {
+    if worktrees.iter().any(|w| w.path == path) {
+        return Err(format!("{} is a worktree already", path.display()));
+    }
+    match fs::read_dir(path).map(|mut entries| entries.next().is_some()) {
+        Ok(true) => Err(format!(
+            "{} exists and isn't empty; remove it or pick another name",
+            path.display()
+        )),
+        Ok(false) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+/// The base of a new branch when none is given: the config's
+/// `base_branch` (`auto` being the main branch), else the branch checked
+/// out in `start`.
+fn default_base(tools: &Tools, start: &Path, config: &Config) -> Result<String, String> {
+    match config.base_branch.as_deref() {
+        Some("auto") => main_branch(tools, start, config),
+        Some(base) => Ok(base.to_owned()),
+        None => git::maybe(tools, start, ["symbolic-ref", "--quiet", "--short", "HEAD"])?
+            .ok_or_else(|| "HEAD is detached; give a base".to_owned()),
+    }
+}
+
+/// The configured main branch, else `origin`'s HEAD, else `main` or
+/// `master`, whichever exists.
+pub fn main_branch(tools: &Tools, dir: &Path, config: &Config) -> Result<String, String> {
+    if let Some(main) = &config.main_branch {
+        return Ok(main.clone());
+    }
+    if let Some(head) = git::maybe(
+        tools,
+        dir,
+        [
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )? && let Some(name) = head.strip_prefix("origin/")
+    {
+        return Ok(name.to_owned());
+    }
+    for name in ["main", "master"] {
+        if git::branch_exists(tools, dir, name)? {
+            return Ok(name.to_owned());
+        }
+    }
+    Err("no main branch found; set main_branch".into())
+}
+
+impl CreatePlan {
+    /// Where hooks run and an agent starts: the config's directory in the
+    /// new worktree, else its root when it has no such directory.
+    pub fn working_dir(&self) -> &Path {
+        if self.working_dir.is_dir() {
+            &self.working_dir
+        } else {
+            &self.path
+        }
+    }
+
+    /// Runs step `index`.
+    pub fn run(&self, index: usize, ctx: &mut StepCtx<'_>) -> Result<(), StepError> {
+        match &self.steps[index] {
+            Step::Worktree => self.worktree(ctx).map_err(StepError::failed),
+            Step::Restore => self.restore(ctx).map_err(StepError::failed),
+            Step::Files => self.files(ctx).map_err(StepError::failed),
+            Step::Hook { command, .. } => {
+                let vars = [
+                    ("WM_HANDLE", OsString::from(&self.handle)),
+                    ("WORKMUX_HANDLE", OsString::from(&self.handle)),
+                    ("WM_WORKTREE_PATH", self.path.clone().into_os_string()),
+                    ("WM_PROJECT_ROOT", self.main_root.clone().into_os_string()),
+                    ("WM_CONFIG_DIR", self.working_dir.clone().into_os_string()),
+                ];
+                hooks::run(&self.hook_shell, command, self.working_dir(), &vars, ctx)
+            }
+        }
+    }
+
+    /// Adds the worktree, or finds the one an earlier run of this step
+    /// added.
+    fn worktree(&self, ctx: &mut StepCtx<'_>) -> Result<(), String> {
+        let tools = ctx.tools;
+        let project = Project {
+            git_dir: self.git_dir.clone(),
+            root: self.main_root.clone(),
+        };
+        let worktrees = chasm_catalog::list_worktrees(tools, &project).map_err(|e| e.to_string())?;
+        if let Some(w) = worktrees.iter().find(|w| w.path == self.path) {
+            if w.branch_name() == Some(self.branch.as_str()) {
+                (ctx.on_line)("the worktree exists already");
+                if let Source::NewBranch { base, .. } = &self.source {
+                    self.record_base(tools, base)?;
+                }
+                return Ok(());
+            }
+            return Err(format!("{} is another worktree", self.path.display()));
+        }
+        check_free(&self.path, &worktrees)?;
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        let path = self.path.as_os_str();
+        let root = &self.main_root;
+        match &self.source {
+            Source::NewBranch { base, commit } => {
+                (ctx.on_line)(&format!("git worktree add -b {} from {base}", self.branch));
+                git::run(
+                    tools,
+                    root,
+                    [
+                        "worktree".as_ref(),
+                        "add".as_ref(),
+                        "--no-track".as_ref(),
+                        "-b".as_ref(),
+                        self.branch.as_ref(),
+                        path,
+                        commit.as_ref(),
+                    ],
+                )?;
+                self.record_base(tools, base)?;
+            }
+            Source::Existing => {
+                (ctx.on_line)(&format!("git worktree add {}", self.branch));
+                git::run(
+                    tools,
+                    root,
+                    [
+                        "worktree".as_ref(),
+                        "add".as_ref(),
+                        path,
+                        self.branch.as_ref(),
+                    ],
+                )?;
+            }
+            Source::Snapshot {
+                reference, head, ..
+            } => {
+                (ctx.on_line)(&format!("restoring {reference} as branch {}", self.branch));
+                git::run(
+                    tools,
+                    root,
+                    [
+                        "worktree".as_ref(),
+                        "add".as_ref(),
+                        "--no-track".as_ref(),
+                        "-b".as_ref(),
+                        self.branch.as_ref(),
+                        path,
+                        head.as_ref(),
+                    ],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What workmux records as the branch's base, for diffs and merges.
+    fn record_base(&self, tools: &Tools, base: &str) -> Result<(), String> {
+        let key = format!("branch.{}.workmux-base", self.branch);
+        git::run(tools, &self.main_root, ["config", "--local", &key, base]).map(drop)
+    }
+
+    /// Writes the snapshot's working files, untracked ones too, then its
+    /// index alone, which leaves those untracked again.
+    fn restore(&self, ctx: &mut StepCtx<'_>) -> Result<(), String> {
+        let Source::Snapshot {
+            index_tree,
+            work_tree,
+            ..
+        } = &self.source
+        else {
+            return Err("only a snapshot is restored".into());
+        };
+        git::run(
+            ctx.tools,
+            &self.path,
+            ["read-tree", "--reset", "-u", work_tree],
+        )?;
+        git::run(ctx.tools, &self.path, ["read-tree", index_tree])?;
+        (ctx.on_line)("restored the working files and index");
+        Ok(())
+    }
+
+    /// Copies and links the config's files into the new worktree, as
+    /// workmux does: each glob's matches, from the config's directory to
+    /// the same place under the worktree's config directory.
+    /// A restore fills in only missing paths git ignores, which the
+    /// snapshot couldn't have: the rest are as the snapshot left them,
+    /// deleted ones included.
+    fn files(&self, ctx: &mut StepCtx<'_>) -> Result<(), String> {
+        let restoring = matches!(self.source, Source::Snapshot { .. });
+        let kept = |dest: &Path| -> Result<bool, String> {
+            if !restoring {
+                return Ok(false);
+            }
+            if dest.symlink_metadata().is_ok() {
+                return Ok(true);
+            }
+            let ignored = git::maybe(
+                ctx.tools,
+                &self.path,
+                ["check-ignore".as_ref(), "-q".as_ref(), dest.as_os_str()],
+            )?;
+            Ok(ignored.is_none())
+        };
+        let src_root = &self.config_dir;
+        let dest_root = self.path.join(&self.rel_dir);
+        if !dest_root.is_dir() {
+            return Err(format!(
+                "{} isn't in the new worktree",
+                self.rel_dir.display()
+            ));
+        }
+        let fence = fs::canonicalize(&self.path).map_err(|e| e.to_string())?;
+        for pattern in &self.files.copy {
+            for source in matches(src_root, pattern)? {
+                let rel = source.strip_prefix(src_root).map_err(|e| e.to_string())?;
+                let dest = dest_root.join(rel);
+                prepare(&dest, &fence)?;
+                if kept(&dest)? {
+                    (ctx.on_line)(&format!("kept {} as restored", rel.display()));
+                    continue;
+                }
+                copy(&source, &dest)
+                    .map_err(|e| format!("cannot copy {}: {e}", source.display()))?;
+                (ctx.on_line)(&format!("copied {}", rel.display()));
+            }
+        }
+        for pattern in &self.files.symlink {
+            for source in matches(src_root, pattern)? {
+                let rel = source.strip_prefix(src_root).map_err(|e| e.to_string())?;
+                let dest = dest_root.join(rel);
+                prepare(&dest, &fence)?;
+                if kept(&dest)? {
+                    (ctx.on_line)(&format!("kept {} as restored", rel.display()));
+                    continue;
+                }
+                remove_any(&dest).map_err(|e| format!("cannot replace {}: {e}", dest.display()))?;
+                link(&source, &dest)?;
+                (ctx.on_line)(&format!("linked {}", rel.display()));
+            }
+        }
+        // workmux links an ignored CLAUDE.local.md unless one is there.
+        let claude = src_root.join("CLAUDE.local.md");
+        let dest = dest_root.join("CLAUDE.local.md");
+        if claude.exists()
+            && dest.symlink_metadata().is_err()
+            && git::maybe(
+                ctx.tools,
+                src_root,
+                ["check-ignore", "-q", "CLAUDE.local.md"],
+            )?
+            .is_some()
+        {
+            link(&claude, &dest)?;
+            (ctx.on_line)("linked CLAUDE.local.md");
+        }
+        Ok(())
+    }
+}
+
+/// `path` with the part that exists resolved as git lists worktrees,
+/// symlinks and all, and the rest appended.
+pub(crate) fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut existing = path;
+    while existing.symlink_metadata().is_err() {
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_os_string());
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+    let mut out = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    out.extend(rest.iter().rev());
+    out
+}
+
+/// The paths `pattern` matches under `root`, none of them outside it.
+fn matches(root: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
+    let full = format!(
+        "{}/{}",
+        glob::Pattern::escape(&root.to_string_lossy()),
+        pattern.trim_end_matches('/')
+    );
+    let mut found = Vec::new();
+    for entry in glob::glob(&full).map_err(|e| format!("bad pattern {pattern:?}: {e}"))? {
+        let path = entry.map_err(|e| e.to_string())?;
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|_| format!("{pattern:?} matches {} outside the project", path.display()))?;
+        if rel.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(format!("{pattern:?} reaches outside the project"));
+        }
+        found.push(path);
+    }
+    Ok(found)
+}
+
+/// Checks that `dest`'s parent is inside `fence`, so a symlink already in
+/// the worktree can't send a write elsewhere, then creates it.
+fn prepare(dest: &Path, fence: &Path) -> Result<(), String> {
+    let parent = dest.parent().ok_or("no parent")?;
+    // The part that exists, with its symlinks resolved; what is missing is
+    // created as plain directories under it.
+    let existing = parent
+        .ancestors()
+        .find(|a| a.symlink_metadata().is_ok())
+        .ok_or("no parent")?;
+    let real = fs::canonicalize(existing).map_err(|e| e.to_string())?;
+    if !real.starts_with(fence) {
+        return Err(format!("{} leads outside the worktree", parent.display()));
+    }
+    fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))
+}
+
+/// Copies a file, or a directory's contents into `dest`, keeping symlinks
+/// as symlinks. A symlink at `dest` or under it is replaced, never
+/// followed.
+fn copy(source: &Path, dest: &Path) -> io::Result<()> {
+    let meta = source.symlink_metadata()?;
+    let dest_is_link = dest
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink());
+    if meta.file_type().is_symlink() {
+        remove_any(dest)?;
+        std::os::unix::fs::symlink(fs::read_link(source)?, dest)
+    } else if meta.is_dir() {
+        if dest_is_link {
+            fs::remove_file(dest)?;
+        }
+        fs::create_dir_all(dest)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy(&entry.path(), &dest.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        if dest_is_link {
+            fs::remove_file(dest)?;
+        }
+        fs::copy(source, dest).map(|_| ())
+    }
+}
+
+fn remove_any(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Links `dest` to `source` by a relative path.
+fn link(source: &Path, dest: &Path) -> Result<(), String> {
+    let parent = dest.parent().ok_or("no parent")?;
+    let target = relative(source, parent);
+    std::os::unix::fs::symlink(&target, dest)
+        .map_err(|e| format!("cannot link {}: {e}", dest.display()))
+}
+
+/// `to` relative to the directory `from`, both absolute.
+fn relative(to: &Path, from: &Path) -> PathBuf {
+    let to: Vec<_> = to.components().collect();
+    let from: Vec<_> = from.components().collect();
+    let common = to.iter().zip(&from).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in common..from.len() {
+        out.push("..");
+    }
+    for c in &to[common..] {
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths_climb_to_the_common_ancestor() {
+        assert_eq!(
+            relative(
+                Path::new("/a/repo/history"),
+                Path::new("/a/repo__worktrees/x")
+            ),
+            Path::new("../../repo/history")
+        );
+        assert_eq!(
+            relative(Path::new("/a/repo/sub/f"), Path::new("/a/wt/x/sub")),
+            Path::new("../../../repo/sub/f")
+        );
+    }
+
+    #[test]
+    fn hook_labels_show_their_first_line() {
+        let step = Step::Hook {
+            index: 0,
+            command: "\n  set -e\n  direnv allow\n".into(),
+        };
+        assert_eq!(step.label(), "set -e …");
+    }
+}

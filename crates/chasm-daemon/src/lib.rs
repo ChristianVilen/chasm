@@ -10,8 +10,8 @@
 //!    including `chasm ctl`'s requests ([`ctl`]);
 //! 4. scan every run, attach to live shims with the new epoch, fold and
 //!    reconcile the outbox ([`recovery`]);
-//! 5. conclude the worktree creations a previous chasmd stopped during
-//!    ([`worktree`]);
+//! 5. interrupt the worktree operations a previous chasmd stopped during,
+//!    stopping their hooks ([`worktree`]);
 //! 6. enable the scheduler once the scan has finished with no scan or
 //!    database error. A blocked run keeps only its own session from taking
 //!    new work ([`live`]).
@@ -118,7 +118,7 @@ pub struct Shared {
     /// Each agent run's position in its output.
     feeds: Mutex<HashMap<RunKey, Arc<Mutex<LineFeed>>>>,
     publisher: OnceLock<Publisher>,
-    /// `CreateWorktree`s whose workmux runs.
+    /// Worktree operations running now.
     worktree_ops: worktree::Running,
     /// Sessions being resumed, one resume each ([`resume::Permit`]).
     resuming: Mutex<HashSet<String>>,
@@ -272,7 +272,7 @@ impl Daemon {
         &self.shared
     }
 
-    /// Steps 4 to 6: recovers every run and worktree creation. Returns what
+    /// Steps 4 to 6: recovers every run and worktree operation. Returns what
     /// keeps the scheduler off; it is enabled once that is empty, which may
     /// be later, when a background attach succeeds.
     pub fn recover(&self) -> Vec<String> {

@@ -568,6 +568,10 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::RunNotEnded {} => "it is still running".into(),
         Rejection::CwdGone { path, .. } => format!("{path} no longer exists"),
         Rejection::WorktreeFailed(f) => f.message.clone(),
+        Rejection::WorktreeChanged { changes, .. } => {
+            format!("the worktree changed: {}", changes.join("; "))
+        }
+        Rejection::WorktreeBusy {} => "another worktree operation is running".into(),
         Rejection::Settled {} => "the session is settled; restore it first".into(),
         Rejection::Busy { reason } => match reason {
             chasm_protocol::BusyReason::Turn {} => "a turn is running".into(),

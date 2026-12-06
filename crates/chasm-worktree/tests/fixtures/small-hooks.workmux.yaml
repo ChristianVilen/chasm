@@ -1,0 +1,4 @@
+post_create:
+  - mkdir -p .app
+pre_remove:
+  - just ios-sim-teardown

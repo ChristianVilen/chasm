@@ -17,9 +17,10 @@ use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
     ActResult, Action, AttentionLevel, AttentionRank, AttentionReason, BusyReason, Checks,
     ClientKind, ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError, FetchReq,
-    Harness, HistoryResume, Key, Op, OutboxStatus, PrState, Refusal, Rejection, ResetReason,
-    Review, Row, SendMode, ServerMsg, SessionStatus, SnoozeUntil, StopState, TerminalKind,
-    TerminalLifecycle, Topic, TopicSnapshot, WorktreeStage, model,
+    Harness, HistoryResume, Key, Op, OutboxStatus, PrState, Refusal, Rejection, RemovedBranch,
+    ResetReason, Review, Row, SendMode, ServerMsg, SessionStatus, SnoozeUntil, StopState,
+    TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeOpKind, WorktreeOpState,
+    WorktreeStage, WorktreeUpstream, model,
 };
 use chasm_shim_protocol::framing::{read_frame, write_frame};
 use serde::Serialize;
@@ -351,6 +352,10 @@ fn fixtures_cover_every_variant() {
         ("SessionStatus", variants::<SessionStatus>()),
         ("DaemonPhase", variants::<DaemonPhase>()),
         ("WorktreeStage", variants::<WorktreeStage>()),
+        ("RemovedBranch", variants::<RemovedBranch>()),
+        ("WorktreeUpstream", variants::<WorktreeUpstream>()),
+        ("WorktreeOpKind", variants::<WorktreeOpKind>()),
+        ("WorktreeOpState", variants::<WorktreeOpState>()),
         ("OutboxStatus", variants::<OutboxStatus>()),
         ("AttentionLevel", variants::<AttentionLevel>()),
         ("AttentionRank", variants::<AttentionRank>()),
