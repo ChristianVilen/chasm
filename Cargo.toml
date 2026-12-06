@@ -1,7 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["vendor"]
+# crates/chasm-agy holds only agy ACP fixtures and has no manifest; drop it
+# from this list when it becomes a crate.
+exclude = ["vendor", "crates/chasm-agy"]
 # GPUI crates stay out of default-members so plain cargo commands and `just
 # check` never build gpui. Every other crate must be a default member.
 # scripts/check-no-gpui enforces both and lists the GPUI crates.
