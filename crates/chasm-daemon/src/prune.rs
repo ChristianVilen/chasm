@@ -171,7 +171,7 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     let (copies, bytes) = transcript_copies(shared).map_err(|e| e.to_string())?;
     pruned.transcript_copies = copies;
     pruned.file_bytes += bytes;
-    let (files, bytes) = attachment_files(shared, now).map_err(|e| e.to_string())?;
+    let (files, bytes) = attachment_files(shared, cutoff).map_err(|e| e.to_string())?;
     pruned.attachments = files;
     pruned.file_bytes += bytes;
     Ok(pruned)
@@ -366,14 +366,14 @@ fn named(db: &Connection, id: &str) -> rusqlite::Result<bool> {
 const ASIDE: &str = ".gc-";
 
 /// Deletes the attachment files nothing names that were last stored before
-/// the window: the app stores a file before a draft names it, and storing
+/// `cutoff`: the app stores a file before a draft names it, and storing
 /// it again refreshes its time ([`attachments::store`]).
 ///
 /// A file is first moved aside, so a store from then on writes it anew,
 /// and deleted only if, moved, it is still old and unnamed, with the
 /// database held so nothing names it meanwhile; otherwise it is put back.
 /// One a pass left aside is put back if named, else deleted.
-fn attachment_files(shared: &Shared, now: i64) -> io::Result<(u64, u64)> {
+fn attachment_files(shared: &Shared, cutoff: i64) -> io::Result<(u64, u64)> {
     let dir = attachments::dir(&shared.paths);
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -387,8 +387,7 @@ fn attachment_files(shared: &Shared, now: i64) -> io::Result<(u64, u64)> {
         eprintln!("chasmd: an attachment list doesn't decode; no attachment file is pruned");
         return Ok((0, 0));
     };
-    let cutoff =
-        SystemTime::UNIX_EPOCH + Duration::from_millis((now - retain_ms(shared)).max(0) as u64);
+    let cutoff = SystemTime::UNIX_EPOCH + Duration::from_millis(cutoff.max(0) as u64);
     let stale = |path: &Path| {
         fs::symlink_metadata(path)
             .ok()
