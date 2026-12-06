@@ -91,6 +91,7 @@ icons! {
     Undo => "undo.svg",
     Unzoom => "unzoom.svg",
     Warn => "warn.svg",
+    WindowOff => "window-off.svg",
     X => "x.svg",
     Zoom => "zoom.svg",
 }

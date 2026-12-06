@@ -1998,16 +1998,13 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
             .child(menu_button(id, cx))
             .children(settle)
     });
+    // Hidden, as the time is, under the line's actions on hover.
     let no_window = a.detached.then(|| {
         covered(div())
             .flex_none()
-            .px(style::r(5.))
-            .border_1()
-            .border_color(style::border())
-            .rounded(style::radius::R4)
-            .ty(style::ty::MICRO)
-            .text_color(style::faint())
-            .child("no window")
+            .flex()
+            .items_center()
+            .child(icon(Icon::WindowOff, style::icon::I12).text_color(style::faint()))
     });
     let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected);
     let frame = match row {
