@@ -920,6 +920,8 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     // Undone: the files and the whole conversation are back.
     assert_eq!(app.act(Action::UndoRewind { session, rewind }), done(None));
     assert_eq!(fs::read_to_string(&file).unwrap(), "third");
+    // The prompt the rewind put into the draft leaves it again.
+    assert_eq!(draft_text(&live, &id), "");
     wait_until("the undo to show", || {
         user_texts(&live.timeline(&id)).len() == 3
     });

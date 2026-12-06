@@ -576,10 +576,21 @@ pub(crate) fn undo(
     if queued || current != Some(latest.after_run.to_string().as_str()) {
         return Ok(Err(Rejection::AlreadyResolved {}));
     }
+    // The prompt leaves the draft again, unless it was edited there.
+    let attachments: Option<String> = tx
+        .query_row(
+            "SELECT p.attachments FROM session_rewinds r \
+             JOIN prompts p ON p.action_id = r.prompt_action WHERE r.action_id = ?1",
+            [rewind.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
     tx.execute(
         "DELETE FROM session_rewinds WHERE action_id = ?1",
         [rewind.to_string()],
     )?;
+    let attachments = crate::attach::from_json(&attachments.unwrap_or_default());
+    crate::command::draft_unprepend(tx, session, &latest.prompt_text, &attachments)?;
     let files = match (&latest.files, &latest.top, &latest.undo_ref) {
         (RewoundFiles::Restored { .. }, Some(top), Some(undo)) => {
             Some((PathBuf::from(top), undo.clone()))

@@ -24,7 +24,7 @@ use gpui::{
     Window, div, prelude::*, px, relative,
 };
 
-use super::{Shell, placeholder, read_only};
+use super::{PendingSheet, Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar::{self, SidebarEvent, menu::MenuTarget};
@@ -235,6 +235,15 @@ impl Shell {
             .detach();
         cx.subscribe(&chat, move |this, _, fork: &chat::ForkRequested, cx| {
             this.fork(session, fork.at.clone(), cx);
+        })
+        .detach();
+        cx.subscribe(&chat, move |this, _, rewind: &chat::RewindRequested, cx| {
+            this.pending_sheet = Some(PendingSheet::Rewind {
+                session,
+                to: rewind.to.clone(),
+                text: rewind.text.clone(),
+            });
+            cx.notify();
         })
         .detach();
         cx.subscribe(&chat, |this, _, show: &chat::ShowSession, cx| {

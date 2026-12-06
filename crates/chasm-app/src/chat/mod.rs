@@ -171,6 +171,15 @@ pub struct ForkRequested {
 
 impl EventEmitter<ForkRequested> for ChatView {}
 
+/// The user asked to rewind the session to before its prompt `to`, of
+/// `text`.
+pub struct RewindRequested {
+    pub to: chasm_model::ItemId,
+    pub text: String,
+}
+
+impl EventEmitter<RewindRequested> for ChatView {}
+
 /// How tall the transcript's fade above the composer is.
 const FADE: gpui::Pixels = px(20.);
 

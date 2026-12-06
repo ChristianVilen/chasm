@@ -46,6 +46,7 @@ use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
 use crate::remove_worktree::{RecentlyRemoved, RemoveEvent, RemoveWorktree};
+use crate::rewind::{Rewind, RewindEvent};
 use crate::sidebar::close::Closing;
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::{self, MenuTarget};
@@ -178,6 +179,12 @@ struct Renaming {
 enum PendingSheet {
     Remove(WorktreeRef),
     RecentlyRemoved(ProjectId),
+    /// Rewinding `session` to before its prompt `to`, of `text`.
+    Rewind {
+        session: SessionId,
+        to: ItemId,
+        text: String,
+    },
 }
 
 /// A session menu open in the window.
@@ -1723,6 +1730,15 @@ impl Shell {
                 let view = cx.new(|cx| RemoveWorktree::new(worktree, name, titles, window, cx));
                 let sub = cx.subscribe_in(&view, window, move |this, _, e, _, cx| {
                     on_event(this, e, cx)
+                });
+                (view.into(), sub)
+            }
+            PendingSheet::Rewind { session, to, text } => {
+                let view = cx.new(|cx| Rewind::new(session, to, text, window, cx));
+                let sub = cx.subscribe_in(&view, window, |this, _, _: &RewindEvent, _, cx| {
+                    this.sheet = None;
+                    this.focus_selected = true;
+                    cx.notify();
                 });
                 (view.into(), sub)
             }

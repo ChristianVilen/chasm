@@ -42,6 +42,8 @@ pub enum Busy {
     Seen(SessionId),
     /// An Edit, Send now or Remove of a queued prompt, by its `Send`.
     Queued(SessionId, ActionId),
+    /// An undo of a rewind.
+    Rewind(SessionId),
 }
 
 impl Busy {
@@ -53,7 +55,8 @@ impl Busy {
             | Self::Outbox(s, _)
             | Self::Resend(s, _)
             | Self::Seen(s)
-            | Self::Queued(s, _) => *s,
+            | Self::Queued(s, _)
+            | Self::Rewind(s) => *s,
         }
     }
 }

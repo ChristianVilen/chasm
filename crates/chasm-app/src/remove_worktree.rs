@@ -555,11 +555,11 @@ fn loss(i: &WorktreeInspection) -> gpui::AnyElement {
     el
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn checking(what: &str) -> gpui::AnyElement {
+pub(crate) fn checking(what: &str) -> gpui::AnyElement {
     div()
         .h(style::r(36.))
         .flex()
@@ -572,7 +572,7 @@ fn checking(what: &str) -> gpui::AnyElement {
         .into_any_element()
 }
 
-fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
+pub(crate) fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
     div()
         .text_size(style::size::S12_5)
         .line_height(gpui::relative(1.5))
@@ -581,7 +581,7 @@ fn note(text: &str, color: gpui::Rgba) -> gpui::Div {
 }
 
 /// A bordered list under a tinted heading.
-fn block(
+pub(crate) fn block(
     glyph: Icon,
     heading: String,
     color: gpui::Rgba,
@@ -622,7 +622,7 @@ fn block(
 
 /// A row of a [`block`]: a one-character kind, what, and a note on the
 /// right.
-fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -> gpui::Div {
+pub(crate) fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -> gpui::Div {
     div()
         .h(style::r(27.))
         .flex()
@@ -663,7 +663,11 @@ fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -> gpui::Div
         )
 }
 
-fn checkbox(id: &'static str, label: &'static str, checked: bool) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn checkbox(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
@@ -695,13 +699,13 @@ fn checkbox(id: &'static str, label: &'static str, checked: bool) -> gpui::State
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Look {
+pub(crate) enum Look {
     Quiet,
     Plain,
     Danger,
 }
 
-fn button(
+pub(crate) fn button(
     id: &'static str,
     label: impl Into<SharedString>,
     look: Look,
@@ -735,7 +739,7 @@ fn button(
 }
 
 /// The scrim and centered panel of a sheet.
-fn sheet(
+pub(crate) fn sheet(
     key_context: &'static str,
     focus: &FocusHandle,
     window: &Window,
@@ -774,7 +778,7 @@ fn sheet(
         )
 }
 
-fn title(prefix: &str, name: &str) -> gpui::Div {
+pub(crate) fn title(prefix: &str, name: &str) -> gpui::Div {
     div()
         .flex()
         .items_baseline()
@@ -1112,7 +1116,7 @@ impl Render for RecentlyRemoved {
     }
 }
 
-fn fetch_error(e: &FetchError) -> String {
+pub(crate) fn fetch_error(e: &FetchError) -> String {
     match e {
         FetchError::NotFound {} => "it isn't there any more".into(),
         FetchError::Superseded {} => "another request replaced it".into(),

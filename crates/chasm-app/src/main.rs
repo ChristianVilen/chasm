@@ -11,6 +11,7 @@ mod notifications;
 mod open_in;
 mod prefix;
 mod remove_worktree;
+mod rewind;
 mod search;
 mod shell;
 mod sidebar;
@@ -69,6 +70,7 @@ fn run_shell() -> Result<()> {
             chat::minimap::init(cx);
             new_worktree::init(cx);
             remove_worktree::init(cx);
+            rewind::init(cx);
             chooser::init(cx);
             tabs::init(cx);
             shell::init(cx);

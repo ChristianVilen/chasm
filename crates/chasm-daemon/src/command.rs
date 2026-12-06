@@ -1900,6 +1900,33 @@ pub(crate) fn draft_prepend(
     set_draft(tx, session, DraftRev(current.rev.0 + 1), &text, &all)
 }
 
+/// Takes `text` and `attachments`, which [`draft_prepend`] put into the
+/// session's draft, back out of it, as a new revision, if the draft still
+/// starts with them as they were put there.
+pub(crate) fn draft_unprepend(
+    tx: &Connection,
+    session: &str,
+    text: &str,
+    attachments: &[Attachment],
+) -> rusqlite::Result<()> {
+    let Some(current) = draft(tx, session)? else {
+        return Ok(());
+    };
+    let rest = match current.text.strip_prefix(text) {
+        Some("") => "",
+        Some(rest) => match rest.strip_prefix("\n\n") {
+            Some(rest) => rest,
+            None => return Ok(()),
+        },
+        None => return Ok(()),
+    };
+    if !current.attachments.starts_with(attachments) {
+        return Ok(());
+    }
+    let left = &current.attachments[attachments.len()..];
+    set_draft(tx, session, DraftRev(current.rev.0 + 1), rest, left)
+}
+
 /// Queues a prompt. Sent while the session's current run has ended, it
 /// marks that run to be resumed from, durably with the prompt.
 /// Queues a prompt to `session`; `from` is the session whose agent sent

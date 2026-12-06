@@ -134,8 +134,17 @@ impl ChatView {
                 text,
                 attachments,
                 from,
-                ..
-            } => self.user(key, text, attachments, *from, open, ix, cx),
+                action,
+            } => {
+                // A prompt Chasm sent to the main conversation can be
+                // rewound to.
+                let rewind = (action.is_some()
+                    && self.mode == super::Mode::Active
+                    && item.status == ItemStatus::Complete
+                    && item.scope == (ScopeId::Main {}))
+                .then(|| item.id.clone());
+                self.user(key, text, attachments, *from, rewind, open, ix, cx)
+            }
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
                 self.text_part(item, text, 0, ix, &me)
@@ -327,7 +336,26 @@ impl ChatView {
             ItemBody::Notice {
                 notice: Notice::SignedOut {},
             } => self.signed_out(&item.id, cx),
-            ItemBody::Notice { notice } => notice_row(notice),
+            ItemBody::Notice {
+                notice: notice @ Notice::Rewound { rewind, .. },
+            } => {
+                let undo = self.undoable(&item.id, cx).then(|| {
+                    let (session, rewind) = (self.session, *rewind);
+                    ui::text_button("undo-rewind", "Undo", true)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.actions.update(cx, |a, cx| {
+                                a.act(
+                                    crate::actions::Busy::Rewind(session),
+                                    chasm_protocol::Action::UndoRewind { session, rewind },
+                                    cx,
+                                )
+                            });
+                        }))
+                        .into_any_element()
+                });
+                notice_row(notice, undo)
+            }
+            ItemBody::Notice { notice } => notice_row(notice, None),
             ItemBody::Raw { preview, .. } => div()
                 .flex()
                 .flex_col()
@@ -487,6 +515,7 @@ impl ChatView {
         text: &str,
         attachments: &[chasm_model::Attachment],
         from: Option<chasm_model::SessionId>,
+        rewind: Option<chasm_model::ItemId>,
         open: bool,
         ix: usize,
         cx: &mut Context<Self>,
@@ -552,7 +581,51 @@ impl ChatView {
                 }))
                 .child(format!("from {}", self.sender_name(session, cx)))
         });
+        let actions = rewind.map(|to| {
+            let text = text.to_owned();
+            let rewind = div()
+                .id("rewind")
+                .group("rewind")
+                .flex()
+                .items_center()
+                .gap(style::space::S5)
+                .h(px(20.))
+                .px(px(7.))
+                .rounded(style::radius::R5)
+                .text_size(style::size::S11_5)
+                .text_color(style::muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                .tooltip(|_, cx| {
+                    crate::tabs::tip(
+                        "Go back to before this prompt, and optionally restore the files",
+                        cx,
+                    )
+                })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(super::RewindRequested {
+                        to: to.clone(),
+                        text: text.clone(),
+                    })
+                }))
+                .child(
+                    icon(Icon::Undo, style::icon::I11)
+                        .text_color(style::muted())
+                        .group_hover("rewind", |s| s.text_color(style::text())),
+                )
+                .child("Rewind to here");
+            // With an ID, it keeps its hover state and is drawn again as
+            // the pointer comes and goes.
+            div()
+                .id("prompt-actions")
+                .flex()
+                .mr(px(-7.))
+                .invisible()
+                .group_hover("prompt", |s| s.visible())
+                .child(rewind)
+        });
         div()
+            .group("prompt")
             .flex()
             .flex_col()
             .items_end()
@@ -560,7 +633,32 @@ impl ChatView {
             .children(sender)
             .children(thumbnails)
             .children(bubble)
+            .children(actions)
             .into_any_element()
+    }
+
+    /// Whether the rewind `notice` shows can be undone: nothing was sent
+    /// since and no later rewind followed it.
+    fn undoable(&self, notice: &chasm_model::ItemId, cx: &App) -> bool {
+        if self.mode != super::Mode::Active {
+            return false;
+        }
+        let hub = self.hub.read(cx);
+        let Some(view) = self.view(hub, &ScopeId::Main {}) else {
+            return false;
+        };
+        let mut seen = false;
+        for r in view.rows.values() {
+            match &r.item.body {
+                _ if r.item.id == *notice => seen = true,
+                ItemBody::UserMessage { .. }
+                | ItemBody::Notice {
+                    notice: Notice::Rewound { .. },
+                } if seen => return false,
+                _ => {}
+            }
+        }
+        seen
     }
 
     /// A sent prompt's text: a mention of a file or folder that exists as
@@ -1755,7 +1853,7 @@ impl SubagentStatus {
     }
 }
 
-fn notice_row(notice: &Notice) -> AnyElement {
+fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
     let compacted = matches!(notice, Notice::Compacted { .. });
     let (text, color) = match notice {
         Notice::Compacted {
@@ -1804,7 +1902,11 @@ fn notice_row(notice: &Notice) -> AnyElement {
         .when(matches!(notice, Notice::Forked { .. }), |d| {
             d.child(icon(Icon::Fork, style::icon::I12).text_color(style::faint()))
         })
+        .when(matches!(notice, Notice::Rewound { .. }), |d| {
+            d.child(icon(Icon::Undo, style::icon::I12).text_color(style::faint()))
+        })
         .child(div().flex_none().max_w(relative(0.8)).child(text))
+        .children(action)
         .child(
             div()
                 .flex_1()
