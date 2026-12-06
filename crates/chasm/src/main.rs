@@ -562,7 +562,7 @@ fn start(paths: &ChannelPaths) -> Result<()> {
             }
         };
         match &current {
-            Some(status) if status.phase == Phase::Ready => {
+            Some(status) if recovered(status) => {
                 if child.as_ref().is_none_or(|c| c.id() != status.pid) {
                     println!("already running");
                 }
@@ -587,6 +587,13 @@ fn start(paths: &ChannelPaths) -> Result<()> {
     }
 }
 
+/// chasmd has finished recovery. A blocked run holds up only its own session
+/// and may stay blocked for good, so it doesn't keep `start` waiting; the
+/// printed status lists it as a blocker.
+fn recovered(status: &ctl::Status) -> bool {
+    status.phase == Phase::Ready || status.scheduler_enabled
+}
+
 /// What a chasmd that isn't ready reports as keeping its scheduler off, as
 /// a suffix for an error.
 fn blockers(status: Option<&ctl::Status>) -> String {
@@ -606,6 +613,29 @@ mod tests {
     use chasm_daemon::singleton::DaemonLock;
 
     use super::*;
+
+    #[test]
+    fn a_blocked_run_doesnt_hold_up_start() {
+        let mut status = ctl::Status {
+            pid: 1,
+            channel: "test".into(),
+            epoch: 1,
+            phase: Phase::Recovering,
+            scheduler_enabled: false,
+            build_id: None,
+            blockers: vec!["recovering".into()],
+            blocked_sessions: Vec::new(),
+            stopping: false,
+            runs: Vec::new(),
+            outbox: Vec::new(),
+        };
+        assert!(!recovered(&status));
+        // Recovery done, one run blocked: the phase stays Recovering.
+        status.scheduler_enabled = true;
+        status.blockers = vec!["run s/r is blocked".into()];
+        status.blocked_sessions = vec!["s".into()];
+        assert!(recovered(&status));
+    }
 
     #[test]
     fn stop_waits_for_a_chasmd_that_holds_the_lock() {
