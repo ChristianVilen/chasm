@@ -351,6 +351,83 @@ fn list_here_and_remove_follow_the_worktree() {
     assert_eq!(worktrees(&chasm, &["--settled"]).len(), 2);
 }
 
+/// A worktree's first prompt waits through a failed setup hook, and goes,
+/// once, with its sender, when the setup is retried.
+#[test]
+fn a_new_worktree_s_prompt_waits_out_a_failed_setup() {
+    let chasm = Chasm::prepare("held", 2);
+    std::fs::write(
+        chasm.repo.join(".workmux.yaml"),
+        "post_create:\n  - test -e \"$WM_PROJECT_ROOT/../ok\" || { echo installing; exit 3; }\n",
+    )
+    .unwrap();
+    for args in [
+        &["add", "-A"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "-m",
+            "hooks",
+        ],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&chasm.repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    chasm.up();
+    let wait = ["--wait", "--timeout", "60s"];
+    let sender = started(&chasm.ok(&[&["agent", "new"][..], &wait, &["done main"]].concat()));
+    let sender_id = chasm.sessions().trim().to_owned();
+
+    let out = chasm
+        .command(
+            &[
+                &["agent", "new", "--branch", "held"][..],
+                &wait,
+                &["done first"],
+            ]
+            .concat(),
+        )
+        .env("CHASM_SESSION", &sender_id)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let shown = text(&out);
+    assert!(shown.contains("installing"), "{shown}");
+    let retry = shown
+        .lines()
+        .find_map(|l| {
+            l.split('`')
+                .nth(1)
+                .filter(|c| c.starts_with("chasm ctl act retry"))
+        })
+        .unwrap_or_else(|| panic!("no retry in {shown}"))
+        .to_owned();
+    assert_eq!(chasm.sessions().lines().count(), 1, "no run starts");
+
+    std::fs::write(chasm.repo.parent().unwrap().join("ok"), "").unwrap();
+    let args: Vec<&str> = retry.split(' ').skip(1).collect();
+    chasm.ok(&args);
+    let out = chasm.run(&["agent", "wait", "held", "--timeout", "60s"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let read = chasm.ok(&["agent", "read", "held"]);
+    assert!(
+        read.contains(&format!("prompt (from agent {sender}):")),
+        "{read}"
+    );
+    assert_eq!(read.matches("done first").count(), 1, "{read}");
+    assert_eq!(chasm.sessions().lines().count(), 2);
+}
+
 #[test]
 fn a_claude_session_from_history_resumes_as_an_agent() {
     let chasm = Chasm::prepare("resume", 1);

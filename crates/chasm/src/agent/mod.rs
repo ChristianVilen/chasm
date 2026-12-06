@@ -14,7 +14,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{self, Response};
-use chasm_model::{Harness, RequestId, SessionId, TurnState};
+use chasm_model::{ActionId, Harness, RequestId, SessionId, TurnState};
 use chasm_protocol::{
     ActResult, Action, BusyReason, Created, FetchBody, FetchError, FetchReq, LiveSnapshot,
     ProjectId, QuestionAnswer, Rejection, SendMode, TimelineRow, Topic, TopicSnapshot, WorktreeRef,
@@ -760,6 +760,20 @@ fn send(
         (_, false) => "sent".to_owned(),
         (SendMode::Queue, true) => format!("queued ({ahead} ahead)"),
     };
+    report_sent(ctx, agent, id, &sent, watch, wait, json)
+}
+
+/// Reports the prompt `id` sent to `agent`, after waiting for its turn
+/// with `watch`, if the command waits.
+fn report_sent(
+    ctx: &mut Ctx<'_>,
+    agent: &Agent,
+    id: ActionId,
+    sent: &str,
+    watch: Option<wait::Watch>,
+    wait: &Wait,
+    json: bool,
+) -> Result<ExitCode> {
     let Some(mut watch) = watch else {
         match json {
             true => println!(
@@ -1217,19 +1231,7 @@ fn new(
                     .ok_or_else(|| anyhow!("no project {name:?}"))?,
                 None => ctx.here()?.project,
             };
-            let created = ctx.act(Action::CreateWorktree {
-                project: project.clone(),
-                name,
-                pr: None,
-                base: None,
-                prompt: None,
-                agent: false,
-                harness,
-            })?;
-            let Some(Created::Worktree { path, .. }) = created else {
-                bail!("unexpected result {created:?}");
-            };
-            WorktreeRef { project, path }
+            return new_worktree(ctx, project, name, text, harness, wait, json);
         }
         (None, Some(worktree)) => ctx
             .agents
@@ -1260,6 +1262,86 @@ fn new(
     }
     let code = send(ctx, &agent, text, SendMode::Queue, wait, json)?;
     Ok(code)
+}
+
+/// Creates worktree `name` with an agent whose first prompt is `text`:
+/// chasmd holds the prompt until the worktree's setup ends, so a failed
+/// hook's retry or continue still delivers it.
+fn new_worktree(
+    ctx: &mut Ctx<'_>,
+    project: ProjectId,
+    name: String,
+    text: &str,
+    harness: Harness,
+    wait: &Wait,
+    json: bool,
+) -> Result<ExitCode> {
+    let from = me();
+    let text = match from {
+        Some(from) => header(&ctx.agents.name(from)) + text,
+        None => text.to_owned(),
+    };
+    let id = chasm_client::new_action_id();
+    let action = Action::CreateWorktree {
+        project,
+        name,
+        pr: None,
+        base: None,
+        prompt: Some(text),
+        agent: true,
+        harness,
+        from,
+    };
+    let session = match ctx.chasmd.act_with_id(id, action)? {
+        ActResult::Done {
+            created:
+                Some(Created::Worktree {
+                    session: Some(session),
+                    ..
+                }),
+            ..
+        } => session,
+        ActResult::Done { created, .. } => bail!("unexpected result {created:?}"),
+        ActResult::Rejected { reason } => {
+            let mut message = rejection(&reason);
+            // The operation kept, unless another client retried it since.
+            let kept = ctx.chasmd.index().ok().and_then(|rows| {
+                rows.into_iter().find_map(|row| match row {
+                    chasm_protocol::Row::WorktreeOp(op) if op.id == id && op.attempt == id => {
+                        Some(op)
+                    }
+                    _ => None,
+                })
+            });
+            if let Some(op) = kept {
+                message += &format!(
+                    "\nthe setup and its first prompt wait: \
+                     `chasm ctl act retry-worktree-op {id} --attempt {}` runs the step again",
+                    op.attempt
+                );
+                if op.can_continue {
+                    message += ", `continue-worktree-op` skips it";
+                }
+            }
+            bail!("{message}")
+        }
+    };
+    ctx.refresh()?;
+    let agent = ctx.agent(session)?;
+    if json && !wait.wait {
+        println!(
+            "{}",
+            serde_json::json!({ "agent": agent.address, "session": session })
+        );
+    } else {
+        println!("started {}", agent.address);
+    }
+    // The prompt may have been delivered, and its turn run, before the
+    // watch starts: it reads the timeline from the start.
+    let watch = wait
+        .wait
+        .then(|| wait::Watch::follow_new(&mut ctx.chasmd, session));
+    report_sent(ctx, &agent, id, "sent", watch, wait, json)
 }
 
 /// Continues an ended agent, or a past session from history.

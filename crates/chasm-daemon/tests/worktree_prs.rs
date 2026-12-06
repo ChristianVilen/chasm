@@ -213,6 +213,7 @@ impl Fixture {
             prompt: prompt.map(str::to_owned),
             agent: true,
             harness: chasm_model::Harness::Claude,
+            from: None,
         }
     }
 

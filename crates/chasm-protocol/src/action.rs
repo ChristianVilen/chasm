@@ -190,6 +190,9 @@ pub enum Action {
         /// The agent the session runs. Rejected as `HarnessUnavailable`
         /// when chasmd can't start it.
         harness: Harness,
+        /// The agent that sent `prompt`, as a `Send`'s `from`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
     },
     /// Removes `worktree` if it still matches `token`, the token of an
     /// [`InspectWorktree`](crate::FetchReq::InspectWorktree) shown to the

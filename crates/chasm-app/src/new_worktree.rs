@@ -263,6 +263,7 @@ impl NewWorktree {
             prompt: (!prompt.is_empty()).then_some(prompt),
             agent: true,
             harness: self.harness,
+            from: None,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.stage = Stage::Creating { op: id, ack: id };

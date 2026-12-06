@@ -525,6 +525,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 prompt,
                 agent,
                 harness,
+                from: None,
             }
         }
         Command::RemoveWorktree {

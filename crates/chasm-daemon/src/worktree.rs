@@ -112,6 +112,9 @@ struct Request {
     /// Queued as the new session's first prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
+    /// The agent that sent the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<SessionId>,
     /// A session is allocated in the new worktree.
     #[serde(default)]
     agent: bool,
@@ -397,6 +400,7 @@ fn act_now(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
                     path,
                     working_dir,
                     prompt,
+                    from,
                     harness,
                 }) => Err(reopen_admitted(
                     shared,
@@ -405,7 +409,7 @@ fn act_now(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
                     &hash,
                     &path,
                     &working_dir,
-                    prompt.as_deref(),
+                    prompt.as_deref().map(|text| (text, from)),
                     harness,
                 )),
                 // An operation the same action started may have ended
@@ -589,6 +593,7 @@ enum Planned {
         path: PathBuf,
         working_dir: PathBuf,
         prompt: Option<String>,
+        from: Option<SessionId>,
         harness: Harness,
     },
 }
@@ -629,6 +634,7 @@ fn plan(
             prompt,
             agent,
             harness,
+            from,
             ..
         } => {
             let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
@@ -659,6 +665,7 @@ fn plan(
                 }
                 request.agent = *agent || prompt.is_some();
                 request.prompt = prompt;
+                request.from = *from;
                 let pull = pull_request(&tools, &project, selector).map_err(fail)?;
                 match chasm_worktree::pr::plan(&tools, &project, &pull).map_err(fail)? {
                     PrPlan::Create(plan) => Plan::Create(plan),
@@ -671,6 +678,7 @@ fn plan(
                             path,
                             working_dir,
                             prompt: request.prompt,
+                            from: request.from,
                             harness: *harness,
                         });
                     }
@@ -684,6 +692,7 @@ fn plan(
                 }
                 request.agent = *agent || prompt.is_some();
                 request.prompt = prompt;
+                request.from = *from;
                 let req = CreateRequest {
                     branch: (!name.is_empty()).then_some(name),
                     base: base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
@@ -1669,7 +1678,7 @@ fn reopen_admitted(
     hash: &[u8],
     path: &Path,
     working_dir: &Path,
-    prompt: Option<&str>,
+    prompt: Option<(&str, Option<SessionId>)>,
     harness: Harness,
 ) -> ActResult {
     if prompt.is_some() {
@@ -1691,14 +1700,14 @@ fn reopen_admitted(
 
 /// The result of a create that found its pull request's worktree at
 /// `path`: an agent of `harness` in `working_dir` with `prompt`, if one
-/// was given, stored with the receipt.
+/// was given, and the agent that sent it, stored with the receipt.
 fn reopen(
     shared: &Shared,
     action_id: ActionId,
     hash: &[u8],
     path: &Path,
     working_dir: &Path,
-    prompt: Option<&str>,
+    prompt: Option<(&str, Option<SessionId>)>,
     harness: Harness,
 ) -> ActResult {
     let path_text = path.to_string_lossy().into_owned();
@@ -1722,7 +1731,7 @@ fn reopen(
             .map_err(internal)?;
         decided(&tx, shared, action_id, hash)?;
         let now = now_ms();
-        if let (Some((session, cwd)), Some(text)) = (&made, prompt) {
+        if let (Some((session, cwd)), Some((text, from))) = (&made, prompt) {
             command::insert_session(&tx, *session, cwd, harness, false, now).map_err(internal)?;
             if let Some(owner) = &owner {
                 crate::layout::place_new_session(&tx, owner, *session).map_err(internal)?;
@@ -1736,7 +1745,7 @@ fn reopen(
                 text,
                 &[],
                 SendMode::Queue,
-                None,
+                from,
                 now,
             )
             .map_err(internal)?;
@@ -1808,7 +1817,7 @@ fn attach(
                 text,
                 &[],
                 SendMode::Queue,
-                None,
+                op.request.from,
                 now,
             )?;
         }

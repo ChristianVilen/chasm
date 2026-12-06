@@ -61,13 +61,23 @@ pub struct Watch {
 impl Watch {
     /// Starts following what the wait looks at.
     pub fn follow(chasmd: &mut Chasmd<'_>, session: SessionId) -> Self {
+        Self::follow_tail(chasmd, session, 1)
+    }
+
+    /// [`Self::follow`] for a new session whose fenced prompt may have
+    /// been delivered already: its timeline as far back as chasmd sends.
+    pub fn follow_new(chasmd: &mut Chasmd<'_>, session: SessionId) -> Self {
+        Self::follow_tail(chasmd, session, u32::MAX)
+    }
+
+    fn follow_tail(chasmd: &mut Chasmd<'_>, session: SessionId, tail: u32) -> Self {
         Self {
             session,
             live: chasmd.follow(Topic::Live { session }),
             timeline: chasmd.follow(Topic::Timeline {
                 session,
                 scope: ScopeId::Main {},
-                tail: 1,
+                tail,
             }),
             index: chasmd.follow(Topic::Index {}),
             fence: None,

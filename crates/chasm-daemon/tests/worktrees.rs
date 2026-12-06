@@ -142,6 +142,7 @@ impl Fixture {
             prompt: agent.then(|| "go".to_owned()),
             agent,
             harness: chasm_model::Harness::Claude,
+            from: None,
         }
     }
 
@@ -894,6 +895,7 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
         prompt: prompt.map(str::to_owned),
         agent: true,
         harness: chasm_model::Harness::Claude,
+        from: None,
     }
 }
 
@@ -1095,6 +1097,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         prompt: Some("one".into()),
         agent: true,
         harness: chasm_model::Harness::Claude,
+        from: None,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");

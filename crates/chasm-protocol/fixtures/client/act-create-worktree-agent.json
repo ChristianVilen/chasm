@@ -5,8 +5,10 @@
       "CreateWorktree": {
         "project": "p-chasm",
         "name": "fix-sidebar",
+        "prompt": "Fix the sidebar",
         "agent": true,
-        "harness": "Agy"
+        "harness": "Agy",
+        "from": "01JEB6Q9X1Y2Z3A4B5C6D7E8FB"
       }
     }
   }
