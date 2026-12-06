@@ -736,6 +736,7 @@ fn workspace_script(listener: &UnixListener) -> Result<()> {
         seq: 0,
         body: TopicSnapshot::Workspace {
             ui_state: Some("blob".into()),
+            config: None,
             rows,
         },
     };
@@ -774,6 +775,7 @@ fn fresh_workspace(rows: Vec<Row>) -> View {
                 seq: 0,
                 body: TopicSnapshot::Workspace {
                     ui_state: Some("blob".into()),
+                    config: None,
                     rows,
                 },
             },

@@ -62,8 +62,8 @@ throwaway repos; costs money), with chasmd and app restarts but no shim
 kills. Real claude processes are never signalled.
 
 --retain and --prune-every shorten chasmd's retention window and the
-interval of its pass (CHASM_RETAIN_SECS, CHASM_PRUNE_INTERVAL_SECS) so
-pruning runs within the soak; the checks then expect receipts and prompt
+interval of its pass (retention.keep and retention.prune_every in the
+soak's own config file) so pruning runs within the soak; the checks then expect receipts and prompt
 rows older than the window to be gone.
 
 report: prints the summary of a run kept with --keep or still running.
@@ -398,11 +398,15 @@ class Soak:
         fake = self.work / "fake"
         fake.mkdir()
         (fake / "script-default").write_text("### respond\n")
-        self.env.update(CHASM_CHANNEL=self.channel, CHASM_SHELL_BIN="/bin/sh")
+        config = ["terminal:", "  shell: /bin/sh"]
+        if opts.retain is not None or opts.prune_every is not None:
+            config.append("retention:")
         if opts.retain is not None:
-            self.env["CHASM_RETAIN_SECS"] = str(opts.retain)
+            config.append(f"  keep: {opts.retain}s")
         if opts.prune_every is not None:
-            self.env["CHASM_PRUNE_INTERVAL_SECS"] = str(opts.prune_every)
+            config.append(f"  prune_every: {opts.prune_every}s")
+        (self.work / "config.yaml").write_text("\n".join(config) + "\n")
+        self.env.update(CHASM_CHANNEL=self.channel, CHASM_CONFIG=str(self.work / "config.yaml"))
         for var in ("CHASMD_BIN", "CHASM_SHIM_BIN", "CHASM_CLI_BIN", "CHASM_DEV_CONTROL"):
             self.env.pop(var, None)
         if not self.real:

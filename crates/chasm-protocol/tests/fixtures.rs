@@ -871,6 +871,7 @@ fn the_deepest_tree_decodes_in_a_snapshot() {
         seq: 0,
         body: TopicSnapshot::Workspace {
             ui_state: None,
+            config: None,
             rows: vec![Row::WorktreeLayout(layout)],
         },
     };

@@ -630,8 +630,10 @@ fn handle(
             // Reads the disk and the history: off the connection's thread.
             let conn = conn.clone();
             let paths = shared.paths.clone();
+            let config = shared.settings.config();
+            let roots = crate::repos::roots(config.project_roots.as_deref());
             std::thread::spawn(move || {
-                let body = crate::repos::list(&paths);
+                let body = crate::repos::list(&paths, &roots);
                 conn.push_global(ServerMsg::FetchResult { req, body });
             });
         }

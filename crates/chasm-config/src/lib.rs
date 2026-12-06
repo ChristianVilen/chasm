@@ -1,0 +1,593 @@
+//! chasm's settings: the file `config.yaml`, written by hand and never by
+//! chasm.
+//!
+//! - **Where**: [`CONFIG_ENV`] if set, else `$XDG_CONFIG_HOME/chasm/config.yaml`
+//!   when that variable is an absolute path, else
+//!   `~/.config/chasm/config.yaml` ([`path`]). Every channel reads the same
+//!   file. No file means every key has its default.
+//! - **Who reads it**: chasmd, which watches it and applies a saved change to
+//!   what starts afterwards, and publishes what the app needs; and
+//!   `chasm config`. The app never reads it.
+//! - **Merge**: a key's default, then its value at the top level, then its
+//!   value under `channels.<channel>`, the running channel's entry:
+//!
+//!   ```yaml
+//!   retention:
+//!     keep: 7d
+//!   channels:
+//!     dev-foo:
+//!       retention: { keep: 1h }
+//!   ```
+//!
+//! - **Problems**: a file that isn't valid YAML, or whose top isn't a
+//!   mapping, changes nothing: chasmd keeps what it read last ([`Parsed`]'s
+//!   `config` is `None`). A key whose value is wrong is ignored and keeps
+//!   the value from below it; the others apply. An unknown key is a
+//!   warning. Each comes with its line ([`Diagnostic`]).
+//!
+//! Durations are written like `7d`, `10m`, `30s` or `1h 30m`, and paths
+//! may start with `~/`. The keys are [`Config`]'s fields, grouped as
+//! written.
+
+mod yaml;
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::yaml::{Entry, Kind, Node};
+
+/// Names the config file instead of the default location.
+pub const CONFIG_ENV: &str = "CHASM_CONFIG";
+
+/// The effective settings of one channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// `editor`: the command that opens a worktree in an editor, the
+    /// worktree's directory appended as its last argument, e.g. `zed` or
+    /// `code --new-window`. Default: `$VISUAL`, then `$EDITOR`, if it is a
+    /// GUI editor chasm knows, else the first of Zed, Cursor, VS Code and
+    /// Sublime Text installed.
+    pub editor: Option<String>,
+    /// `project_roots`: the directories whose git repositories, those
+    /// directly inside them, the app offers to open, e.g. `[~/code,
+    /// ~/work]`. Default `~/code`, as `None`.
+    pub project_roots: Option<Vec<PathBuf>>,
+    pub retention: Retention,
+    pub terminal: Terminal,
+    pub worktree: Worktree,
+}
+
+/// `retention`: how long chasmd keeps what it no longer needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Retention {
+    /// `retention.keep`: how old receipts, delivered prompts and other
+    /// records no session reads any more get before they are deleted.
+    /// Transcripts and sessions are kept. Default `7d`.
+    pub keep: Duration,
+    /// `retention.prune_every`: the time between deletion passes. Default
+    /// `10m`.
+    pub prune_every: Duration,
+}
+
+/// `terminal`: terminals started from then on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Terminal {
+    /// `terminal.shell`: the shell terminals run, an absolute path to an
+    /// executable. Default: the user's login shell, else `/bin/zsh`.
+    pub shell: Option<PathBuf>,
+    /// `terminal.scrollback`: lines of scrollback history a terminal
+    /// keeps, 0 for none, up to the terminal's limit. Default: the
+    /// terminal's own.
+    pub scrollback: Option<usize>,
+}
+
+/// `worktree`: chasm's own worktree settings. How worktrees are made is
+/// workmux's configuration (`.workmux.yaml`), which this never overrides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    /// `worktree.hook_timeout`: how long one hook of a worktree's creation
+    /// or removal may run before it is stopped. Default `10m`.
+    pub hook_timeout: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            editor: None,
+            project_roots: None,
+            retention: Retention {
+                keep: Duration::from_secs(7 * 24 * 3600),
+                prune_every: Duration::from_secs(10 * 60),
+            },
+            terminal: Terminal {
+                shell: None,
+                scrollback: None,
+            },
+            worktree: Worktree {
+                hook_timeout: Duration::from_secs(10 * 60),
+            },
+        }
+    }
+}
+
+/// A problem with the file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    /// From 1; `None` when the problem is the whole file's.
+    pub line: Option<u32>,
+    /// The key's dotted path, e.g. `retention.keep`.
+    pub key: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Severity {
+    /// The file, or the key, isn't applied.
+    Error,
+    /// Applied, but likely not as meant: an unknown key.
+    Warning,
+}
+
+impl Diagnostic {
+    fn error(line: Option<u32>, key: Option<String>, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Error,
+            line,
+            key,
+            message: message.into(),
+        }
+    }
+
+    /// `file:line: key: message`, warnings marked as such.
+    pub fn render(&self, file: &str) -> String {
+        let mut out = file.to_owned();
+        if let Some(line) = self.line {
+            out.push_str(&format!(":{line}"));
+        }
+        out.push_str(": ");
+        if self.severity == Severity::Warning {
+            out.push_str("warning: ");
+        }
+        if let Some(key) = &self.key {
+            out.push_str(key);
+            out.push_str(": ");
+        }
+        out.push_str(&self.message);
+        out
+    }
+}
+
+/// Where a key's effective value comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Default,
+    /// The file's top level.
+    File,
+    /// The running channel's entry under `channels`.
+    Channel,
+}
+
+/// A file read for one channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parsed {
+    /// `None` when the file couldn't be read as a whole, so nothing of it
+    /// applies.
+    pub config: Option<Config>,
+    /// Each key's source, by dotted path; absent ones are defaults.
+    pub sources: BTreeMap<&'static str, Source>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Parsed {
+    /// No file: every key has its default.
+    pub fn defaults() -> Self {
+        Self {
+            config: Some(Config::default()),
+            sources: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn broken(diagnostic: Diagnostic) -> Self {
+        Self {
+            config: None,
+            sources: BTreeMap::new(),
+            diagnostics: vec![diagnostic],
+        }
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+    }
+
+    pub fn source(&self, key: &str) -> Source {
+        self.sources.get(key).copied().unwrap_or(Source::Default)
+    }
+}
+
+/// The config file: [`CONFIG_ENV`], else under `XDG_CONFIG_HOME` when it
+/// is absolute, else under `~/.config`. `var` reads the environment.
+pub fn path(var: impl Fn(&str) -> Option<OsString>, home: &Path) -> PathBuf {
+    if let Some(path) = var(CONFIG_ENV).filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    let base = var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    base.join("chasm").join("config.yaml")
+}
+
+/// [`path`] from this process's environment; `None` without a `HOME`.
+pub fn path_from_process() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(path(|name| std::env::var_os(name), Path::new(&home)))
+}
+
+/// Reads the file at `path` for `channel`. A missing file is no file.
+pub fn load(path: &Path, channel: &str, home: &Path) -> Parsed {
+    match fs::read_to_string(path) {
+        Ok(text) => parse(&text, channel, home),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Parsed::defaults(),
+        Err(e) => Parsed::broken(Diagnostic::error(None, None, format!("cannot read: {e}"))),
+    }
+}
+
+/// Reads `text` for `channel`; `home` is what `~` stands for.
+pub fn parse(text: &str, channel: &str, home: &Path) -> Parsed {
+    let (root, more) = match yaml::parse(text) {
+        Ok(parsed) => parsed,
+        Err(e) => return Parsed::broken(Diagnostic::error(e.line, None, e.message)),
+    };
+    let Some(root) = root.filter(|root| !root.is_null()) else {
+        return Parsed::defaults();
+    };
+    let Kind::Map(entries) = &root.kind else {
+        return Parsed::broken(Diagnostic::error(
+            Some(root.line),
+            None,
+            format!("expected a mapping of keys, not {}", root.kind_name()),
+        ));
+    };
+    let mut merge = Merge {
+        config: Config::default(),
+        sources: BTreeMap::new(),
+        diagnostics: Vec::new(),
+        home,
+    };
+    if more {
+        merge.diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            line: None,
+            key: None,
+            message: "only the first YAML document is read".to_owned(),
+        });
+    }
+    merge.mapping(entries, "", "", Source::File);
+    if let Some(channels) = entries.iter().rfind(|e| e.key == CHANNELS) {
+        merge.channels(&channels.value, channel);
+    }
+    Parsed {
+        config: Some(merge.config),
+        sources: merge.sources,
+        diagnostics: merge.diagnostics,
+    }
+}
+
+const CHANNELS: &str = "channels";
+
+type Setter = fn(&mut Config, &Node, &Path) -> Result<(), String>;
+type Getter = fn(&Config) -> Option<String>;
+
+/// A key: its dotted path, how it is set and shown, and what its default
+/// is when that has no value of its own.
+struct Key {
+    path: &'static str,
+    set: Setter,
+    get: Getter,
+    default: &'static str,
+}
+
+const KEYS: &[Key] = &[
+    Key {
+        path: "editor",
+        set: |c, n, _| {
+            c.editor = Some(command(n)?);
+            Ok(())
+        },
+        get: |c| c.editor.clone(),
+        default: "$VISUAL or $EDITOR if a GUI editor, else Zed, Cursor, VS Code or Sublime Text",
+    },
+    Key {
+        path: "project_roots",
+        set: |c, n, home| {
+            c.project_roots = Some(directories(n, home)?);
+            Ok(())
+        },
+        get: |c| {
+            let roots = c.project_roots.as_ref()?;
+            let shown: Vec<_> = roots.iter().map(|p| p.display().to_string()).collect();
+            Some(format!("[{}]", shown.join(", ")))
+        },
+        default: "~/code",
+    },
+    Key {
+        path: "retention.keep",
+        set: |c, n, _| {
+            c.retention.keep = duration(n)?;
+            Ok(())
+        },
+        get: |c| Some(format_duration(c.retention.keep)),
+        default: "",
+    },
+    Key {
+        path: "retention.prune_every",
+        set: |c, n, _| {
+            c.retention.prune_every = duration(n)?;
+            Ok(())
+        },
+        get: |c| Some(format_duration(c.retention.prune_every)),
+        default: "",
+    },
+    Key {
+        path: "terminal.shell",
+        set: |c, n, home| {
+            c.terminal.shell = Some(executable(n, home)?);
+            Ok(())
+        },
+        get: |c| c.terminal.shell.as_ref().map(|p| p.display().to_string()),
+        default: "the login shell, else /bin/zsh",
+    },
+    Key {
+        path: "terminal.scrollback",
+        set: |c, n, _| {
+            c.terminal.scrollback = Some(lines(n)?);
+            Ok(())
+        },
+        get: |c| c.terminal.scrollback.map(|n| n.to_string()),
+        default: "the terminal's own",
+    },
+    Key {
+        path: "worktree.hook_timeout",
+        set: |c, n, _| {
+            c.worktree.hook_timeout = duration(n)?;
+            Ok(())
+        },
+        get: |c| Some(format_duration(c.worktree.hook_timeout)),
+        default: "",
+    },
+];
+
+/// A key as `chasm config show` lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub key: &'static str,
+    /// The value in force, or what the default is when it has no value of
+    /// its own.
+    pub value: String,
+    pub source: Source,
+}
+
+/// Every key of `config`, in the order of [`Config`]'s fields.
+pub fn show(config: &Config, parsed: &Parsed) -> Vec<Shown> {
+    KEYS.iter()
+        .map(|key| Shown {
+            key: key.path,
+            value: (key.get)(config).unwrap_or_else(|| format!("({})", key.default)),
+            source: parsed.source(key.path),
+        })
+        .collect()
+}
+
+struct Merge<'a> {
+    config: Config,
+    sources: BTreeMap<&'static str, Source>,
+    diagnostics: Vec<Diagnostic>,
+    home: &'a Path,
+}
+
+impl Merge<'_> {
+    /// Applies the keys of a mapping at `prefix`, a dotted path within
+    /// the schema, `label` the path as the file spells it.
+    fn mapping(&mut self, entries: &[Entry], prefix: &str, label: &str, source: Source) {
+        for entry in entries {
+            let path = format!("{prefix}{}", entry.key);
+            let shown = format!("{label}{}", entry.key);
+            if prefix.is_empty() && entry.key == CHANNELS {
+                if source == Source::File {
+                    continue;
+                }
+                self.warn(entry, &shown, "channels can't be set per channel");
+                continue;
+            }
+            if let Some(key) = KEYS.iter().find(|k| k.path == path) {
+                if entry.value.is_null() {
+                    continue;
+                }
+                match (key.set)(&mut self.config, &entry.value, self.home) {
+                    Ok(()) => {
+                        self.sources.insert(key.path, source);
+                    }
+                    Err(message) => self.diagnostics.push(Diagnostic::error(
+                        Some(entry.value.line),
+                        Some(shown),
+                        message,
+                    )),
+                }
+                continue;
+            }
+            let group = format!("{path}.");
+            if !KEYS.iter().any(|k| k.path.starts_with(&group)) {
+                self.warn(entry, &shown, "unknown key");
+                continue;
+            }
+            match &entry.value.kind {
+                Kind::Map(inner) => self.mapping(inner, &group, &format!("{shown}."), source),
+                _ if entry.value.is_null() => {}
+                _ => self.diagnostics.push(Diagnostic::error(
+                    Some(entry.value.line),
+                    Some(shown),
+                    format!("expected a mapping, not {}", entry.value.kind_name()),
+                )),
+            }
+        }
+    }
+
+    /// Applies `channels.<channel>`. Other channels' entries are theirs to
+    /// check.
+    fn channels(&mut self, channels: &Node, channel: &str) {
+        let Kind::Map(entries) = &channels.kind else {
+            if !channels.is_null() {
+                self.diagnostics.push(Diagnostic::error(
+                    Some(channels.line),
+                    Some(CHANNELS.to_owned()),
+                    format!(
+                        "expected a mapping of channel names, not {}",
+                        channels.kind_name()
+                    ),
+                ));
+            }
+            return;
+        };
+        let Some(entry) = entries.iter().rfind(|e| e.key == channel) else {
+            return;
+        };
+        let label = format!("{CHANNELS}.{channel}.");
+        match &entry.value.kind {
+            Kind::Map(inner) => self.mapping(inner, "", &label, Source::Channel),
+            _ if entry.value.is_null() => {}
+            _ => self.diagnostics.push(Diagnostic::error(
+                Some(entry.value.line),
+                Some(format!("{CHANNELS}.{channel}")),
+                format!("expected a mapping, not {}", entry.value.kind_name()),
+            )),
+        }
+    }
+
+    fn warn(&mut self, entry: &Entry, key: &str, message: &str) {
+        self.diagnostics.push(Diagnostic {
+            severity: Severity::Warning,
+            line: Some(entry.line),
+            key: Some(key.to_owned()),
+            message: message.to_owned(),
+        });
+    }
+}
+
+fn scalar(node: &Node, expected: &str) -> Result<String, String> {
+    match &node.kind {
+        Kind::Scalar { text, .. } => Ok(text.clone()),
+        _ => Err(format!("expected {expected}, not {}", node.kind_name())),
+    }
+}
+
+fn command(node: &Node) -> Result<String, String> {
+    let text = scalar(node, "a command")?;
+    if text.trim().is_empty() {
+        return Err("expected a command, not an empty string".to_owned());
+    }
+    Ok(text)
+}
+
+fn duration(node: &Node) -> Result<Duration, String> {
+    const EXPECTED: &str = "expected a duration like 7d, 10m or 30s";
+    let text = scalar(node, EXPECTED.trim_start_matches("expected "))?;
+    let duration =
+        humantime::parse_duration(text.trim()).map_err(|_| format!("{EXPECTED}, not {text:?}"))?;
+    if duration.is_zero() {
+        return Err("must be longer than 0".to_owned());
+    }
+    Ok(duration)
+}
+
+fn lines(node: &Node) -> Result<usize, String> {
+    let text = scalar(node, "a number of lines")?;
+    text.trim()
+        .parse()
+        .map_err(|_| format!("expected a number of lines, not {text:?}"))
+}
+
+/// A list of absolute directories; one that doesn't exist (yet) is kept.
+fn directories(node: &Node, home: &Path) -> Result<Vec<PathBuf>, String> {
+    let Kind::Seq(items) = &node.kind else {
+        return Err(format!(
+            "expected a list of directories, not {}",
+            node.kind_name()
+        ));
+    };
+    items
+        .iter()
+        .map(|item| {
+            let text = scalar(item, "a directory")?;
+            let path = expand_home(&text, home);
+            if !path.is_absolute() {
+                return Err(format!("expected an absolute directory, not {text:?}"));
+            }
+            Ok(path)
+        })
+        .collect()
+}
+
+fn executable(node: &Node, home: &Path) -> Result<PathBuf, String> {
+    let text = scalar(node, "a path")?;
+    let path = expand_home(&text, home);
+    if !path.is_absolute() {
+        return Err(format!("expected an absolute path, not {text:?}"));
+    }
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.permissions().mode() & 0o111 != 0 => Ok(path),
+        Ok(_) => Err(format!("{} is not an executable file", path.display())),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// `path` with a leading `~` or `~/` standing for `home`.
+pub fn expand_home(path: &str, home: &Path) -> PathBuf {
+    if path == "~" {
+        return home.to_owned();
+    }
+    match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(path),
+    }
+}
+
+/// `d` in the largest unit it is a whole number of, as the file would
+/// spell it: `7d`, `90s`, `1500ms`.
+pub fn format_duration(d: Duration) -> String {
+    let ms = d.as_millis();
+    if !ms.is_multiple_of(1000) {
+        return format!("{ms}ms");
+    }
+    let secs = d.as_secs();
+    for (unit, size) in [("d", 86_400), ("h", 3_600), ("m", 60)] {
+        if secs != 0 && secs.is_multiple_of(size) {
+            return format!("{}{unit}", secs / size);
+        }
+    }
+    format!("{secs}s")
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Source::Default => "default",
+            Source::File => "file",
+            Source::Channel => "channel",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

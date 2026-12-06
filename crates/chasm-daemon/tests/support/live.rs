@@ -47,7 +47,17 @@ impl Live {
     }
 
     pub fn with_vars(scripts: &[&str], vars: &[(&'static str, &'static str)]) -> Self {
+        Self::with_config(scripts, vars, "")
+    }
+
+    /// A chasmd started with `config` as its config file.
+    pub fn with_config(
+        scripts: &[&str],
+        vars: &[(&'static str, &'static str)],
+        config: &str,
+    ) -> Self {
         let mut live = Self::unstarted(scripts, vars);
+        live.env.write_config(config);
         live.start();
         live
     }

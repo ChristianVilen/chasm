@@ -17,6 +17,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures-lite = "2.6.1"
 chasm-build = { path = "../chasm-build" }
 chasm-client = { path = "../chasm-client" }
+chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
 chasm-editor = { path = "../chasm-editor" }
 chasm-markup-view = { path = "../chasm-markup-view" }

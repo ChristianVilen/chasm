@@ -66,8 +66,8 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, HarnessRow,
-    HarnessUsage, Key, Op, ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
+    AppConfig, AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention,
+    HarnessRow, HarnessUsage, Key, Op, ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
     SessionSummary, SubId, TerminalCommand, TerminalKind, TerminalLifecycle, TerminalRow, Topic,
     TopicSnapshot, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
@@ -176,9 +176,9 @@ pub enum GlobalMsg {
         run: RunSeq,
         done: Sender<bool>,
     },
-    /// The stored UI state or a layout record may have changed: the
-    /// `Workspace` topic is read again. Changed rows go out as ops, a
-    /// changed UI state as a further snapshot.
+    /// The stored UI state, a layout record or the config may have
+    /// changed: the `Workspace` topic is read again. Changed rows go out as
+    /// ops, a changed UI state or config as a further snapshot.
     Workspace,
     /// Queues an action's `Ack` behind every row update sent before it.
     Ack(Ack),
@@ -414,16 +414,19 @@ struct Actor {
 #[derive(Clone, Default, PartialEq)]
 struct WorkspaceState {
     ui_state: Option<String>,
+    config: Option<AppConfig>,
     layouts: BTreeMap<(String, String), WorktreeLayout>,
     selection: Option<WorkspaceSelection>,
 }
 
 impl WorkspaceState {
-    /// Reads it in one transaction, so it is one committed state.
-    fn read(db: &Connection) -> rusqlite::Result<Self> {
+    /// Reads it in one transaction, so it is one committed state, with
+    /// `config` as chasmd holds it.
+    fn read(db: &Connection, config: Option<AppConfig>) -> rusqlite::Result<Self> {
         let tx = db.unchecked_transaction()?;
         let state = Self {
             ui_state: ui_state(&tx)?,
+            config,
             layouts: crate::layout::layouts(&tx)?
                 .into_iter()
                 .map(|l| ((l.worktree.project.0.clone(), l.worktree.path.clone()), l))
@@ -444,11 +447,13 @@ impl WorkspaceState {
         rows.extend(self.selection.clone().map(Row::WorkspaceSelection));
         TopicSnapshot::Workspace {
             ui_state: self.ui_state.clone(),
+            config: self.config.clone(),
             rows,
         }
     }
 
-    /// The ops that turn `self` into `next`, whose UI state is the same.
+    /// The ops that turn `self` into `next`, whose UI state and config are
+    /// the same.
     fn ops(&self, next: &Self) -> Vec<Op> {
         let mut ops = Vec::new();
         for (key, layout) in &self.layouts {
@@ -532,14 +537,15 @@ impl Actor {
     /// Reads the `Workspace` topic again and publishes what changed. A
     /// failed read publishes nothing: the next one catches up.
     fn reload_workspace(&mut self) {
-        let next = match WorkspaceState::read(&self.setup.db) {
+        let config = self.setup.shared.upgrade().map(|s| s.settings.app());
+        let next = match WorkspaceState::read(&self.setup.db, config) {
             Ok(next) => next,
             Err(e) => return eprintln!("chasmd: cannot read the workspace: {e}"),
         };
         if next == self.published {
             return;
         }
-        if next.ui_state != self.published.ui_state {
+        if next.ui_state != self.published.ui_state || next.config != self.published.config {
             let snapshot = next.snapshot();
             self.workspace
                 .retain(|(conn, sub)| conn.push_snapshot(*sub, snapshot.clone()));

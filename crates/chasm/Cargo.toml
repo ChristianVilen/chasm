@@ -10,6 +10,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 chasm-build = { path = "../chasm-build" }
 chasm-client = { path = "../chasm-client" }
+chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
 chasm-daemon = { path = "../chasm-daemon" }
 chasm-model = { path = "../chasm-model" }

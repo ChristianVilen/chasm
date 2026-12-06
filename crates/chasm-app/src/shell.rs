@@ -7,6 +7,7 @@
 //! shows in the main area by itself until something else is selected.
 
 mod banners;
+mod config_banner;
 mod keys;
 mod marks;
 mod sidebar_view;
@@ -233,6 +234,8 @@ pub struct Shell {
     opening: Option<ActionId>,
     /// Why the last new agent wasn't created.
     notice: Option<String>,
+    /// The config file's problems whose banner was dismissed.
+    config_dismissed: Option<Vec<chasm_config::Diagnostic>>,
     sheet: Option<(gpui::AnyView, Subscription)>,
     /// A sheet a menu asked for, opened at the next render, which has the
     /// window.
@@ -411,6 +414,7 @@ impl Shell {
             creating: None,
             opening: None,
             notice: None,
+            config_dismissed: None,
             sheet: None,
             pending_sheet: None,
             chooser: None,
@@ -2286,7 +2290,10 @@ impl Shell {
         let state = self.hub.read(cx).state();
         let (tone, message, retry) = match state.conn() {
             ConnState::Ready if state.daemon_ready() => {
-                return held.map(|held| strip(style::wait(), held, None).into_any_element());
+                return match held {
+                    Some(held) => Some(strip(style::wait(), held, None).into_any_element()),
+                    None => self.config_banner(cx),
+                };
             }
             ConnState::Ready => {
                 let progress = match &self.model.daemon {

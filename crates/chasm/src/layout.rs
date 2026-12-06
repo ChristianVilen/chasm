@@ -363,7 +363,7 @@ fn current_rev(
 /// The `Workspace` topic's first full snapshot.
 fn snapshot(conn: &act::Conn) -> Result<(Option<String>, Vec<Row>)> {
     match conn.first_snapshot(Topic::Workspace {}, SNAPSHOT_TIMEOUT)? {
-        TopicSnapshot::Workspace { ui_state, rows } => Ok((ui_state, rows)),
+        TopicSnapshot::Workspace { ui_state, rows, .. } => Ok((ui_state, rows)),
         other => bail!("unexpected Workspace snapshot {other:?}"),
     }
 }

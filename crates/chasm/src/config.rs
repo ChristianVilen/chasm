@@ -1,0 +1,125 @@
+//! `chasm config`: where the config file is, what it sets for this channel,
+//! and its problems. The file is read here, as chasmd reads it, so none of
+//! this needs chasmd; chasm never writes it.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use clap::Subcommand;
+use chasm_config::{Parsed, Source};
+use chasm_core::channel::ChannelPaths;
+
+#[derive(Subcommand)]
+pub enum ConfigCmd {
+    /// Print the config file's path
+    Path,
+    /// Print the file's problems; exits 1 if any is an error
+    Check,
+    /// Print each setting in force on this channel and where it comes from
+    Show,
+    /// Open the file in $VISUAL or $EDITOR, then check it
+    Edit,
+}
+
+struct File {
+    path: PathBuf,
+    home: PathBuf,
+}
+
+impl File {
+    fn locate() -> Result<Self> {
+        let home = std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .context("HOME is not set")?;
+        Ok(Self {
+            path: chasm_config::path(|name| std::env::var_os(name), &home),
+            home,
+        })
+    }
+
+    fn load(&self, paths: &ChannelPaths) -> Parsed {
+        chasm_config::load(&self.path, paths.channel.as_str(), &self.home)
+    }
+}
+
+/// Runs `cmd`; returns whether it succeeded.
+pub fn run(paths: &ChannelPaths, cmd: ConfigCmd) -> Result<bool> {
+    let file = File::locate()?;
+    match cmd {
+        ConfigCmd::Path => {
+            println!("{}", file.path.display());
+            Ok(true)
+        }
+        ConfigCmd::Check => Ok(check(&file.path, &file.load(paths))),
+        ConfigCmd::Show => show(paths, &file),
+        ConfigCmd::Edit => {
+            edit(&file.path)?;
+            Ok(check(&file.path, &file.load(paths)))
+        }
+    }
+}
+
+/// Prints `parsed`'s problems; returns whether none is an error.
+fn check(path: &Path, parsed: &Parsed) -> bool {
+    let shown = path.display().to_string();
+    for diagnostic in &parsed.diagnostics {
+        println!("{}", diagnostic.render(&shown));
+    }
+    if parsed.diagnostics.is_empty() {
+        if path.exists() {
+            println!("{shown}: ok");
+        } else {
+            println!("{shown}: no such file; every setting has its default");
+        }
+    }
+    !parsed.has_errors()
+}
+
+fn show(paths: &ChannelPaths, file: &File) -> Result<bool> {
+    let parsed = file.load(paths);
+    let shown = file.path.display().to_string();
+    for diagnostic in &parsed.diagnostics {
+        eprintln!("{}", diagnostic.render(&shown));
+    }
+    let Some(config) = &parsed.config else {
+        bail!("{shown} can't be read; chasmd keeps the settings it read last");
+    };
+    let rows = chasm_config::show(config, &parsed);
+    let key_width = rows.iter().map(|r| r.key.len()).max().unwrap_or(0);
+    let value_width = rows.iter().map(|r| r.value.len()).max().unwrap_or(0);
+    for row in rows {
+        let source = match row.source {
+            Source::Channel => format!("channels.{}", paths.channel),
+            source => source.to_string(),
+        };
+        println!(
+            "{:key_width$}  {:value_width$}  # {source}",
+            row.key, row.value
+        );
+    }
+    Ok(!parsed.has_errors())
+}
+
+/// Opens `path` in the user's editor, creating its directory but not the
+/// file.
+fn edit(path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
+    let editor = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| "vi".to_owned());
+    // Through the shell, so an editor with arguments works.
+    let status = Command::new("/bin/sh")
+        .args(["-c", &format!("{editor} \"$1\""), "sh"])
+        .arg(path)
+        .status()
+        .with_context(|| format!("cannot run {editor}"))?;
+    if !status.success() {
+        bail!("{editor} exited with {status}");
+    }
+    Ok(())
+}

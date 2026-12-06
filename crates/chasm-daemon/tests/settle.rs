@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use chasm_claude_rpc::scenario;
 use chasm_client::{TopicHandle, View};
 use chasm_daemon::ctl::{Request as Ctl, Response, RunState};
-use chasm_daemon::terminal::SHELL_BIN_ENV;
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placed, Placement, Side,
@@ -74,7 +73,7 @@ fn git(dir: &Path, args: &[&str]) {
 /// start a background task that ignores it too, writing their pids to
 /// `<run token>.pids` in the fake directory.
 fn live(go: &Path) -> Live {
-    let live = Live::with_vars(&[&script(go)], &[(SHELL_BIN_ENV, "/bin/sh")]);
+    let live = Live::with_config(&[&script(go)], &[], "terminal: { shell: /bin/sh }\n");
     let fake = live.fake.path().display();
     fs::write(
         &live.claude,

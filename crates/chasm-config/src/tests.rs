@@ -1,0 +1,324 @@
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::*;
+
+const HOME: &str = "/home/u";
+
+fn parse(text: &str) -> Parsed {
+    super::parse(text, "dev-x", Path::new(HOME))
+}
+
+fn config(text: &str) -> Config {
+    parse(text).config.unwrap()
+}
+
+fn rendered(parsed: &Parsed) -> Vec<String> {
+    parsed
+        .diagnostics
+        .iter()
+        .map(|d| d.render("config.yaml"))
+        .collect()
+}
+
+#[test]
+fn no_text_is_every_default() {
+    assert_eq!(parse(""), Parsed::defaults());
+    assert_eq!(parse("# just a comment\n"), Parsed::defaults());
+    assert_eq!(parse("~\n"), Parsed::defaults());
+}
+
+#[test]
+fn every_key_is_read() {
+    let c = config(
+        "editor: zed --new-window\n\
+         project_roots: [/a]\n\
+         retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
+         terminal:\n  shell: /bin/sh\n  scrollback: 500\n\
+         worktree:\n  hook_timeout: 2m\n",
+    );
+    assert_eq!(c.editor.as_deref(), Some("zed --new-window"));
+    assert_eq!(c.project_roots, Some(vec![PathBuf::from("/a")]));
+    assert_eq!(c.retention.keep, Duration::from_secs(5400));
+    assert_eq!(c.retention.prune_every, Duration::from_secs(45));
+    assert_eq!(c.terminal.shell.as_deref(), Some(Path::new("/bin/sh")));
+    assert_eq!(c.terminal.scrollback, Some(500));
+    assert_eq!(c.worktree.hook_timeout, Duration::from_secs(120));
+}
+
+#[test]
+fn a_bad_value_keeps_the_default_and_the_rest_apply() {
+    let parsed = parse("editor: zed\nretention:\n  keep: soon\n  prune_every: 1m\n");
+    let c = parsed.config.as_ref().unwrap();
+    assert_eq!(c.retention.keep, Config::default().retention.keep);
+    assert_eq!(c.retention.prune_every, Duration::from_secs(60));
+    assert_eq!(c.editor.as_deref(), Some("zed"));
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:3: retention.keep: expected a duration like 7d, 10m or 30s, not \"soon\""]
+    );
+    assert!(parsed.has_errors());
+    assert_eq!(parsed.source("retention.keep"), Source::Default);
+    assert_eq!(parsed.source("retention.prune_every"), Source::File);
+}
+
+#[test]
+fn wrong_values_of_each_kind_are_errors() {
+    for (text, message) in [
+        ("editor: [a]", "editor: expected a command, not a list"),
+        (
+            "editor: '  '",
+            "editor: expected a command, not an empty string",
+        ),
+        (
+            "retention: { keep: 0s }",
+            "retention.keep: must be longer than 0",
+        ),
+        (
+            "retention: 5",
+            "retention: expected a mapping, not a scalar",
+        ),
+        (
+            "terminal: { scrollback: -1 }",
+            "terminal.scrollback: expected a number of lines, not \"-1\"",
+        ),
+        (
+            "terminal: { shell: sh }",
+            "terminal.shell: expected an absolute path, not \"sh\"",
+        ),
+        (
+            "terminal: { shell: /nonexistent/sh }",
+            "terminal.shell: /nonexistent/sh: No such file or directory (os error 2)",
+        ),
+        (
+            "terminal: { shell: /etc }",
+            "terminal.shell: /etc is not an executable file",
+        ),
+    ] {
+        let parsed = parse(text);
+        assert_eq!(parsed.config, Some(Config::default()), "{text}");
+        assert_eq!(
+            rendered(&parsed),
+            [format!("config.yaml:1: {message}")],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn project_roots_are_absolute_directories() {
+    let c = config("project_roots: [~/code, /work, /not/there]\n");
+    assert_eq!(
+        c.project_roots,
+        Some(vec![
+            PathBuf::from("/home/u/code"),
+            PathBuf::from("/work"),
+            PathBuf::from("/not/there"),
+        ])
+    );
+    assert_eq!(config("project_roots: []\n").project_roots, Some(vec![]));
+    for (text, message) in [
+        (
+            "project_roots: ~/code",
+            "project_roots: expected a list of directories, not a scalar",
+        ),
+        (
+            "project_roots: [code]",
+            "project_roots: expected an absolute directory, not \"code\"",
+        ),
+    ] {
+        let parsed = parse(text);
+        assert_eq!(parsed.config, Some(Config::default()), "{text}");
+        assert_eq!(rendered(&parsed), [format!("config.yaml:1: {message}")]);
+    }
+}
+
+#[test]
+fn a_null_value_is_no_value() {
+    let parsed = parse("editor:\nretention: ~\n");
+    assert_eq!(parsed, Parsed::defaults());
+}
+
+#[test]
+fn unknown_keys_warn_and_apply_the_rest() {
+    let parsed = parse("editr: zed\nretention:\n  kep: 1d\n  keep: 2d\n");
+    assert_eq!(
+        parsed.config.as_ref().unwrap().retention.keep,
+        Duration::from_secs(2 * 86_400)
+    );
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:1: warning: editr: unknown key",
+            "config.yaml:3: warning: retention.kep: unknown key",
+        ]
+    );
+    assert!(!parsed.has_errors());
+}
+
+#[test]
+fn a_syntax_error_applies_nothing() {
+    let parsed = parse("editor: zed\nretention: [1d\n");
+    assert_eq!(parsed.config, None);
+    assert_eq!(parsed.diagnostics.len(), 1);
+    let d = &parsed.diagnostics[0];
+    assert_eq!(d.severity, Severity::Error);
+    assert_eq!(d.key, None);
+    assert!(d.line.is_some(), "{d:?}");
+}
+
+#[test]
+fn a_top_that_is_not_a_mapping_applies_nothing() {
+    let parsed = parse("- editor\n");
+    assert_eq!(parsed.config, None);
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:1: expected a mapping of keys, not a list"]
+    );
+}
+
+#[test]
+fn the_channel_entry_overrides_the_top_level() {
+    let parsed = parse(
+        "channels:\n  dev-x:\n    retention: { keep: 1h }\n  stable:\n    editor: code\n\
+         retention:\n  keep: 3d\n  prune_every: 5m\neditor: zed\n",
+    );
+    let c = parsed.config.as_ref().unwrap();
+    assert_eq!(c.retention.keep, Duration::from_secs(3600));
+    assert_eq!(c.retention.prune_every, Duration::from_secs(300));
+    assert_eq!(c.editor.as_deref(), Some("zed"));
+    assert_eq!(parsed.source("retention.keep"), Source::Channel);
+    assert_eq!(parsed.source("retention.prune_every"), Source::File);
+    assert_eq!(parsed.source("terminal.shell"), Source::Default);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+}
+
+#[test]
+fn a_bad_channel_value_keeps_the_top_level_one() {
+    let parsed =
+        parse("retention: { keep: 3d }\nchannels:\n  dev-x:\n    retention: { keep: x }\n");
+    assert_eq!(
+        parsed.config.unwrap().retention.keep,
+        Duration::from_secs(3 * 86_400)
+    );
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert_eq!(
+        parsed.diagnostics[0].key.as_deref(),
+        Some("channels.dev-x.retention.keep")
+    );
+    assert_eq!(parsed.diagnostics[0].line, Some(4));
+}
+
+#[test]
+fn only_the_running_channel_entry_is_checked() {
+    let parsed = parse("channels:\n  stable:\n    bogus: 1\n  dev-x:\n    channels: {}\n");
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:5: warning: channels.dev-x.channels: channels can't be set per channel"]
+    );
+    assert_eq!(
+        rendered(&parse("channels: 3\n")),
+        ["config.yaml:1: channels: expected a mapping of channel names, not a scalar"]
+    );
+}
+
+#[test]
+fn paths_expand_home() {
+    assert_eq!(
+        expand_home("~/bin/sh", Path::new(HOME)),
+        Path::new("/home/u/bin/sh")
+    );
+    assert_eq!(expand_home("~", Path::new(HOME)), Path::new(HOME));
+    assert_eq!(expand_home("/x/~/y", Path::new(HOME)), Path::new("/x/~/y"));
+    let home = tempfile::tempdir().unwrap();
+    let shell = home.path().join("sh");
+    fs::write(&shell, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    let parsed = super::parse("terminal: { shell: ~/sh }", "x", home.path());
+    assert_eq!(parsed.config.unwrap().terminal.shell, Some(shell));
+}
+
+#[test]
+fn later_documents_warn() {
+    let parsed = parse("editor: zed\n---\neditor: code\n");
+    assert_eq!(parsed.config.unwrap().editor.as_deref(), Some("zed"));
+    assert_eq!(
+        rendered(&parse("editor: zed\n---\neditor: code\n")),
+        ["config.yaml: warning: only the first YAML document is read"]
+    );
+}
+
+#[test]
+fn the_path_follows_chasm_config_then_xdg_then_home() {
+    let home = Path::new(HOME);
+    let vars = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| OsString::from(v))
+        }
+    };
+    assert_eq!(
+        path(vars(&[]), home),
+        Path::new("/home/u/.config/chasm/config.yaml")
+    );
+    assert_eq!(
+        path(vars(&[("XDG_CONFIG_HOME", "/xdg")]), home),
+        Path::new("/xdg/chasm/config.yaml")
+    );
+    assert_eq!(
+        path(vars(&[("XDG_CONFIG_HOME", "rel")]), home),
+        Path::new("/home/u/.config/chasm/config.yaml")
+    );
+    assert_eq!(
+        path(
+            vars(&[("XDG_CONFIG_HOME", "/xdg"), (CONFIG_ENV, "/c.yaml")]),
+            home
+        ),
+        Path::new("/c.yaml")
+    );
+}
+
+#[test]
+fn a_missing_file_is_every_default() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        load(&dir.path().join("config.yaml"), "x", dir.path()),
+        Parsed::defaults()
+    );
+    let unreadable = load(dir.path(), "x", dir.path());
+    assert_eq!(unreadable.config, None);
+    assert!(unreadable.has_errors());
+}
+
+#[test]
+fn show_lists_every_key_with_its_source() {
+    let parsed = parse("retention: { keep: 1h }\nchannels: { dev-x: { editor: zed } }\n");
+    let shown = show(parsed.config.as_ref().unwrap(), &parsed);
+    let line = |key: &str| shown.iter().find(|s| s.key == key).unwrap().clone();
+    assert_eq!(shown.len(), KEYS.len());
+    assert_eq!(line("editor").value, "zed");
+    assert_eq!(line("editor").source, Source::Channel);
+    assert_eq!(line("retention.keep").value, "1h");
+    assert_eq!(line("retention.keep").source, Source::File);
+    assert_eq!(line("retention.prune_every").value, "10m");
+    assert_eq!(
+        line("terminal.shell").value,
+        "(the login shell, else /bin/zsh)"
+    );
+}
+
+#[test]
+fn durations_format_in_their_largest_whole_unit() {
+    for (d, s) in [
+        (Duration::from_secs(7 * 86_400), "7d"),
+        (Duration::from_secs(5400), "90m"),
+        (Duration::from_secs(90), "90s"),
+        (Duration::from_millis(1500), "1500ms"),
+        (Duration::ZERO, "0s"),
+    ] {
+        assert_eq!(format_duration(d), s);
+    }
+}

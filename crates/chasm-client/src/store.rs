@@ -21,8 +21,8 @@ use std::fmt;
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::layout::{LayoutRev, WorkspaceSelection, WorktreeLayout, validate_workspace};
 use chasm_protocol::{
-    ItemRev, Key, LiveSnapshot, Op, PageCursor, Row, ServerMsg, SubId, TimelinePos, TimelineRow,
-    Topic, TopicSnapshot, WorktreeRef,
+    AppConfig, ItemRev, Key, LiveSnapshot, Op, PageCursor, Row, ServerMsg, SubId, TimelinePos,
+    TimelineRow, Topic, TopicSnapshot, WorktreeRef,
 };
 
 use crate::core::{ConnState, Event, TopicHandle};
@@ -71,6 +71,8 @@ pub enum View {
 pub struct WorkspaceView {
     /// The stored UI state, if any. Replaced only by snapshots.
     pub ui_state: Option<String>,
+    /// chasmd's config as the app uses it. Replaced only by snapshots.
+    pub config: Option<AppConfig>,
     pub layouts: HashMap<WorktreeRef, WorktreeLayout>,
     pub selection: Option<WorkspaceSelection>,
 }
@@ -473,9 +475,17 @@ fn snapshot_view(
             Ok(View::Index(view))
         }
         (Topic::Live { .. }, TopicSnapshot::Live { live }) => Ok(View::Live(Some(live))),
-        (Topic::Workspace {}, TopicSnapshot::Workspace { ui_state, rows }) => {
+        (
+            Topic::Workspace {},
+            TopicSnapshot::Workspace {
+                ui_state,
+                config,
+                rows,
+            },
+        ) => {
             let mut view = WorkspaceView {
                 ui_state,
+                config,
                 ..WorkspaceView::default()
             };
             let mut revs = HashMap::new();
@@ -1122,6 +1132,7 @@ mod tests {
             seq: 0,
             body: TopicSnapshot::Workspace {
                 ui_state: None,
+                config: None,
                 rows,
             },
         }));

@@ -230,6 +230,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1894,6 +1900,7 @@ dependencies = [
  "chasm-build",
  "chasm-claude-rpc",
  "chasm-client",
+ "chasm-config",
  "chasm-core",
  "chasm-daemon",
  "chasm-model",
@@ -1932,6 +1939,7 @@ dependencies = [
  "futures-lite",
  "chasm-build",
  "chasm-client",
+ "chasm-config",
  "chasm-core",
  "chasm-editor",
  "chasm-markup",
@@ -2006,6 +2014,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-config"
+version = "0.1.0"
+dependencies = [
+ "humantime",
+ "saphyr-parser",
+ "serde",
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-core"
 version = "0.1.0"
 dependencies = [
@@ -2026,6 +2044,7 @@ dependencies = [
  "chasm-claude",
  "chasm-claude-rpc",
  "chasm-client",
+ "chasm-config",
  "chasm-core",
  "chasm-history",
  "chasm-model",
@@ -2099,6 +2118,7 @@ dependencies = [
 name = "chasm-protocol"
 version = "0.1.0"
 dependencies = [
+ "chasm-config",
  "chasm-model",
  "chasm-shim-protocol",
  "proptest",
@@ -2807,6 +2827,12 @@ dependencies = [
  "serde_urlencoded",
  "url",
 ]
+
+[[package]]
+name = "humantime"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
 
 [[package]]
 name = "iana-time-zone"
@@ -5041,6 +5067,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

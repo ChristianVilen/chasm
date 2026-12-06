@@ -23,13 +23,11 @@ const INIT_OK: &str = r#"{"type":"control_response","response":{"subtype":"succe
 const RETAIN: u64 = 2;
 
 fn live(scripts: &[&str]) -> Live {
-    Live::with_vars(
+    // Passes run when the test asks.
+    Live::with_config(
         scripts,
-        &[
-            ("CHASM_RETAIN_SECS", "2"),
-            // Passes run when the test asks.
-            ("CHASM_PRUNE_INTERVAL_SECS", "3600"),
-        ],
+        &[],
+        &format!("retention:\n  keep: {RETAIN}s\n  prune_every: 1h\n"),
     )
 }
 

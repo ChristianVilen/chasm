@@ -13,6 +13,7 @@ use chasm_protocol::{ClientKind, Refusal};
 use chasm_run::session_dir;
 
 mod act;
+mod config;
 mod launch_agent;
 mod layout;
 mod peek;
@@ -40,6 +41,9 @@ enum Commands {
     /// List and restore removed worktrees
     #[command(subcommand)]
     Worktree(worktree::UserWorktree),
+    /// Find, check and show the config file, `config.yaml`
+    #[command(subcommand)]
+    Config(config::ConfigCmd),
 }
 
 #[derive(Subcommand)]
@@ -168,6 +172,12 @@ fn main() -> Result<ExitCode> {
         }
         Commands::Worktree(w) => {
             return Ok(match worktree::run_user(&paths, w)? {
+                true => ExitCode::SUCCESS,
+                false => ExitCode::FAILURE,
+            });
+        }
+        Commands::Config(c) => {
+            return Ok(match config::run(&paths, c)? {
                 true => ExitCode::SUCCESS,
                 false => ExitCode::FAILURE,
             });

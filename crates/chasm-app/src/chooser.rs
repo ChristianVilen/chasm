@@ -1090,6 +1090,7 @@ mod tests {
         layout.active = Some(ulid(202));
         WorkspaceView {
             ui_state: None,
+            config: None,
             layouts: [(wt("/a"), layout)].into_iter().collect(),
             selection: None,
         }

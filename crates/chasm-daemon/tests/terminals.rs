@@ -6,6 +6,7 @@ mod support;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use chasm_client::{Event as ClientEvent, TopicHandle, View as TopicView};
 use chasm_daemon::ctl::{Request as Ctl, Response, RunState, RunStatus};
-use chasm_daemon::terminal::{ReopenCwd, SHELL_BIN_ENV, reopen_cwd};
+use chasm_daemon::terminal::{ReopenCwd, reopen_cwd};
 use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::{
     ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, Key, Op, ProjectId, Rejection,
@@ -40,10 +41,10 @@ impl Fixture {
     /// A chasmd whose terminals run `/bin/sh`, so what they print is
     /// predictable, with a project of one linked worktree.
     fn new() -> Self {
-        Self::with_shell("/bin/sh")
+        Self::with_shell(Path::new("/bin/sh"))
     }
 
-    fn with_shell(shell: &'static str) -> Self {
+    fn with_shell(shell: &Path) -> Self {
         let repo = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(repo.path()).unwrap().join("repo");
         fs::create_dir(&root).unwrap();
@@ -74,7 +75,7 @@ impl Fixture {
                 worktree.to_str().unwrap(),
             ],
         );
-        let live = Live::with_vars(&[], &[(SHELL_BIN_ENV, shell)]);
+        let live = Live::with_config(&[], &[], &shell_config(shell));
         let project = match live.ctl(Ctl::ProjectAdd { path: root }) {
             Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
             other => panic!("{other:?}"),
@@ -474,9 +475,20 @@ fn replays_and_popup_races_converge() {
     fx.child_pid(next, "1");
 }
 
+/// A config file naming `shell` as the terminals' shell.
+fn shell_config(shell: &Path) -> String {
+    format!("terminal:\n  shell: '{}'\n", shell.display())
+}
+
 #[test]
 fn failed_starts_are_visible_and_survive_restarts() {
-    let mut fx = Fixture::with_shell("/nonexistent/shell");
+    // A shell the config accepts that is gone by the time it is run.
+    let gone = tempfile::tempdir().unwrap();
+    let shell = gone.path().join("shell");
+    fs::write(&shell, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut fx = Fixture::with_shell(&shell);
+    fs::remove_file(&shell).unwrap();
     let mut app = fx.app();
 
     // No shell.
@@ -488,7 +500,7 @@ fn failed_starts_are_visible_and_survive_restarts() {
     assert!(
         status
             .detail
-            .contains("/nonexistent/shell is not an executable"),
+            .contains(&format!("{} is not an executable", shell.display())),
         "{status:?}"
     );
 
@@ -500,7 +512,9 @@ fn failed_starts_are_visible_and_survive_restarts() {
 
     // With a shell, the popup's next run starts; with its first run never
     // having had a directory, it is still no agent session.
-    fx.live.vars = vec![(SHELL_BIN_ENV, "/bin/sh")];
+    fx.live
+        .env
+        .write_config(&shell_config(Path::new("/bin/sh")));
     fx.live.kill9();
     fx.live.start();
     let mut app = fx.app();
@@ -522,7 +536,7 @@ fn failed_starts_are_visible_and_survive_restarts() {
     let failed = terminal_row(&app, handle, no_shell).unwrap();
     assert!(
         matches!(&failed.lifecycle, TerminalLifecycle::Failed { message }
-            if message.contains("/nonexistent/shell is not an executable")),
+            if message.contains(&format!("{} is not an executable", shell.display()))),
         "{failed:?}"
     );
     match fx.live.ctl(Ctl::Live {
@@ -587,11 +601,12 @@ fn failed_starts_are_visible_and_survive_restarts() {
     };
     session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
     fx.live.start();
+    let not_executable = format!("{} is not an executable", shell.display());
     for _ in 0..2 {
         for (id, detail) in [
-            (no_shell, "/nonexistent/shell is not an executable"),
+            (no_shell, not_executable.as_str()),
             // An earlier run of the popup, which has a current run.
-            (failed_popup, "/nonexistent/shell is not an executable"),
+            (failed_popup, not_executable.as_str()),
             (no_dir, "is not a directory"),
             (unwritten, "chasmd stopped before starting the shell"),
             (unspawned, "the shim never started the child"),

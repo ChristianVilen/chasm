@@ -3,7 +3,7 @@
 //! repositories directly under the project roots, each with the latest
 //! harness session found in it.
 //!
-//! The roots are `CHASM_PROJECT_ROOTS`, separated by `:`, else `~/code`.
+//! The roots are the config file's `project_roots`, else `~/code`.
 //! Directories named `*__worktrees`, where a repository's worktrees go by
 //! default, aren't repositories of their own: a session in one counts
 //! for the repository it is named after.
@@ -24,22 +24,15 @@ use rusqlite::{Connection, OpenFlags};
 /// default, beside the repository.
 const WORKTREES_SUFFIX: &str = "__worktrees";
 
-/// The directories whose repositories are offered.
-pub(crate) fn roots() -> Vec<PathBuf> {
-    let home = chasm_history::home();
-    let expand = |s: &str| match (s.strip_prefix("~"), &home) {
-        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
-            home.join(rest.trim_start_matches('/'))
-        }
-        _ => PathBuf::from(s),
-    };
-    match std::env::var("CHASM_PROJECT_ROOTS") {
-        Ok(roots) => roots
-            .split(':')
-            .filter(|r| !r.is_empty())
-            .map(expand)
+/// The directories whose repositories are offered: `configured`, the
+/// config's `project_roots`, else `~/code`.
+pub(crate) fn roots(configured: Option<&[PathBuf]>) -> Vec<PathBuf> {
+    match configured {
+        Some(roots) => roots.to_vec(),
+        None => chasm_history::home()
+            .map(|h| h.join("code"))
+            .into_iter()
             .collect(),
-        Err(_) => home.map(|h| h.join("code")).into_iter().collect(),
     }
 }
 
@@ -144,11 +137,11 @@ fn registered(paths: &ChannelPaths) -> rusqlite::Result<Vec<Registered>> {
 /// Answers [`FetchReq::Repos`](chasm_protocol::FetchReq::Repos). The
 /// history is optional: without its index, no repository has a latest
 /// session.
-pub(crate) fn list(paths: &ChannelPaths) -> Result<FetchBody, FetchError> {
+pub(crate) fn list(paths: &ChannelPaths, roots: &[PathBuf]) -> Result<FetchBody, FetchError> {
     let registered = registered(paths).map_err(|e| FetchError::Internal {
         message: format!("cannot list projects: {e}"),
     })?;
-    let found = scan(&roots());
+    let found = scan(roots);
     let sessions = Searcher::open(&paths.data_dir.join(INDEX_FILE))
         .and_then(|s| s.latest_by_cwd())
         .unwrap_or_else(|e| {

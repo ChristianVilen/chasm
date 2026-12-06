@@ -632,6 +632,7 @@ mod tests {
     fn view(layouts: Vec<WorktreeLayout>, selected: Option<&str>) -> WorkspaceView {
         WorkspaceView {
             ui_state: None,
+            config: None,
             layouts: layouts
                 .into_iter()
                 .map(|l| (l.worktree.clone(), l))

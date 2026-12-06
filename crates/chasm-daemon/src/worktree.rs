@@ -68,9 +68,6 @@ use crate::publish::out::Conn;
 use crate::removal::RemoveToken;
 use crate::{Shared, now_ms};
 
-/// Overrides how long one hook may run, in milliseconds.
-pub const TIMEOUT_ENV: &str = "CHASM_WORKTREE_TIMEOUT_MS";
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long to wait for the project's worktrees to be read again before
 /// acknowledging without them.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1084,13 +1081,6 @@ pub(crate) fn tools() -> Result<Tools, String> {
 
 const XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
 
-fn timeout() -> Duration {
-    std::env::var(TIMEOUT_ENV)
-        .ok()
-        .and_then(|ms| ms.parse().ok())
-        .map_or(DEFAULT_TIMEOUT, Duration::from_millis)
-}
-
 /// How an operation's run ended.
 enum Outcome {
     Created {
@@ -1240,7 +1230,7 @@ fn steps(
     };
     let mut ctx = StepCtx {
         tools,
-        timeout: timeout(),
+        timeout: shared.settings.config().worktree.hook_timeout,
         stop,
         on_line: &mut on_line,
         on_spawn: &mut on_spawn,

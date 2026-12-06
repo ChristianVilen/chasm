@@ -203,7 +203,9 @@ class Bench:
         self.load_cmd = f"{py} -I {self.state / 'load.py'} {self.ctl}"
         shell.write_text(SHELL.format(cmd=self.load_cmd, scripts=ROOT / "scripts"))
         shell.chmod(0o755)
-        self.env.env.update(CHASM_SHELL_BIN=str(shell))
+        config = self.state / "config.yaml"
+        config.write_text(f"terminal:\n  shell: '{shell}'\n")
+        self.env.env.update(CHASM_CONFIG=str(config))
         (self.state / "load.py").write_text(LOAD)
         self.env.chasm("ctl", "start")
         out = self.env.chasm("ctl", "project", "add", str(repo))

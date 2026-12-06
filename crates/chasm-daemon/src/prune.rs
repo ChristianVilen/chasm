@@ -1,6 +1,7 @@
 //! Retention: what chasmd deletes once nothing it serves needs it.
 //!
-//! A pass runs every [`Policy::interval`] on a thread of its own, once
+//! A pass runs every `retention.prune_every` of the config file
+//! ([`crate::config`]) on a thread of its own, once
 //! recovery has finished with nothing blocking the scheduler, and on
 //! `chasm ctl prune`. Each rule deletes in batches of [`BATCH`] rows, one
 //! short transaction each, so client actions never wait long for the
@@ -8,9 +9,8 @@
 //! are reused by later writes, so the file stops growing rather than
 //! shrinking.
 //!
-//! Everything older than [`Policy::retain`] (seven days unless
-//! `CHASM_RETAIN_SECS` says otherwise) goes, except what the product still
-//! reads:
+//! Everything older than the config's `retention.keep` (seven days by
+//! default) goes, except what the product still reads:
 //!
 //! - **receipts** stored, and of actions whose IDs were made, before the
 //!   window, except the one of the action a session's disposition names,
@@ -50,7 +50,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, Weak};
+use std::sync::Weak;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -61,52 +61,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Shared, now_ms};
 
-/// Overrides [`Policy::retain`], in seconds.
-pub const RETAIN_ENV: &str = "CHASM_RETAIN_SECS";
-/// Overrides [`Policy::interval`], in seconds.
-pub const INTERVAL_ENV: &str = "CHASM_PRUNE_INTERVAL_SECS";
 /// Rows deleted per transaction.
 pub const BATCH: usize = 500;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Policy {
-    /// How long what isn't kept for a reason survives, in ms.
-    pub retain: i64,
-    /// Between passes.
-    pub interval: Duration,
-}
-
-impl Default for Policy {
-    fn default() -> Self {
-        Self {
-            retain: 7 * 24 * 3600 * 1000,
-            interval: Duration::from_secs(600),
-        }
-    }
-}
-
-impl Policy {
-    fn from_env() -> Self {
-        let secs = |var| {
-            std::env::var(var)
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .filter(|&s| s > 0)
-        };
-        let default = Self::default();
-        Self {
-            retain: secs(RETAIN_ENV).map_or(default.retain, |s| {
-                i64::try_from(s.saturating_mul(1000)).unwrap_or(i64::MAX)
-            }),
-            interval: secs(INTERVAL_ENV).map_or(default.interval, Duration::from_secs),
-        }
-    }
-}
-
-/// The process's policy, read from the environment once.
-pub fn policy() -> Policy {
-    static POLICY: OnceLock<Policy> = OnceLock::new();
-    *POLICY.get_or_init(Policy::from_env)
+/// How long, in ms, what isn't kept for a reason survives.
+fn retain_ms(shared: &Shared) -> i64 {
+    i64::try_from(shared.settings.config().retention.keep.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// Whether `action`, which has no receipt, is too old to be decided: a
@@ -160,13 +120,19 @@ impl std::fmt::Display for Pruned {
     }
 }
 
-/// Runs a pass every [`Policy::interval`] while chasmd runs.
+/// Runs a pass every `retention.prune_every` while chasmd runs, the
+/// interval read again after each wait.
 pub(crate) fn spawn(shared: Weak<Shared>) {
-    let interval = policy().interval;
     let _ = thread::Builder::new()
         .name("chasmd-prune".into())
         .spawn(move || {
             loop {
+                let Some(interval) = shared
+                    .upgrade()
+                    .map(|s| s.settings.config().retention.prune_every)
+                else {
+                    return;
+                };
                 thread::sleep(interval);
                 let Some(shared) = shared.upgrade() else {
                     return;
@@ -185,7 +151,7 @@ pub(crate) fn spawn(shared: Weak<Shared>) {
 
 /// One pass at `now`.
 pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
-    let cutoff = now - policy().retain;
+    let cutoff = now - retain_ms(shared);
     let mut pruned = Pruned::default();
     let db = |f: &mut dyn FnMut(&Connection) -> rusqlite::Result<usize>| {
         batched(shared, f).map_err(|e| e.to_string())
@@ -417,7 +383,7 @@ fn attachment_files(shared: &Shared, now: i64) -> io::Result<(u64, u64)> {
         return Ok((0, 0));
     };
     let cutoff =
-        SystemTime::UNIX_EPOCH + Duration::from_millis((now - policy().retain).max(0) as u64);
+        SystemTime::UNIX_EPOCH + Duration::from_millis((now - retain_ms(shared)).max(0) as u64);
     let stale = |path: &Path| {
         fs::symlink_metadata(path)
             .ok()

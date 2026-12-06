@@ -500,8 +500,11 @@ impl Shell {
             _ if !path.is_dir() => self.hint(format!("{} doesn't exist", path.display()), cx),
             OpenIn::Finder => cx.reveal_path(&path),
             OpenIn::Editor => {
+                let editor = self.app_config(cx).and_then(|c| c.editor);
                 let (done, opened) = async_channel::bounded(1);
-                std::thread::spawn(move || done.send_blocking(open_in::open_in_editor(&path)));
+                std::thread::spawn(move || {
+                    done.send_blocking(open_in::open_in_editor(&path, editor))
+                });
                 cx.spawn(async move |this, cx| {
                     if let Ok(Err(why)) = opened.recv().await {
                         let _ = this.update(cx, |this, cx| this.hint(why, cx));

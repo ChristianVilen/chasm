@@ -12,8 +12,7 @@ use std::time::{Duration, Instant};
 
 use chasm_client::{TopicHandle, View};
 use chasm_daemon::ctl::{Request as Ctl, Response};
-use chasm_daemon::terminal::SHELL_BIN_ENV;
-use chasm_daemon::worktree::{NAMING_BIN_ENV, TIMEOUT_ENV};
+use chasm_daemon::worktree::NAMING_BIN_ENV;
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, Action, ClientKind, Created, FetchBody, FetchReq, ProjectId, Rejection,
@@ -114,13 +113,12 @@ impl Fixture {
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-q", "-m", "init"]);
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-        let live = Live::with_vars(
+        let live = Live::with_config(
             scripts,
-            &[
-                (TIMEOUT_ENV, leak(timeout_ms.to_string())),
-                (NAMING_BIN_ENV, leak(namer.to_string_lossy().into_owned())),
-                (SHELL_BIN_ENV, "/bin/sh"),
-            ],
+            &[(NAMING_BIN_ENV, leak(namer.to_string_lossy().into_owned()))],
+            &format!(
+                "terminal: {{ shell: /bin/sh }}\nworktree: {{ hook_timeout: {timeout_ms}ms }}\n"
+            ),
         );
         let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
             Response::ProjectAdded { project_id, .. } => ProjectId(project_id),

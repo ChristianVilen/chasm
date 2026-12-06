@@ -2,7 +2,8 @@
 //!
 //! The editor is, in order:
 //!
-//! 1. `CHASM_EDITOR`, a command taken as given, the directory appended;
+//! 1. `editor` in Chasm's config file, a command taken as given, the
+//!    directory appended;
 //! 2. `VISUAL`, then `EDITOR`, if it names a GUI editor Chasm knows, as a
 //!    terminal editor would have no window to open in; flags that make the
 //!    command wait for the file to close are dropped;
@@ -66,16 +67,18 @@ const APP_DIRS: &[&str] = &["/Applications", "~/Applications"];
 /// The environment the editor is picked from.
 #[derive(Clone, Debug, Default)]
 pub struct EditorEnv {
-    pub chasm_editor: Option<String>,
+    /// The config file's `editor`.
+    pub configured: Option<String>,
     pub visual: Option<String>,
     pub editor: Option<String>,
 }
 
 impl EditorEnv {
-    pub fn from_process() -> Self {
+    /// `configured` and this process's `VISUAL` and `EDITOR`.
+    pub fn from_process(configured: Option<String>) -> Self {
         let var = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         Self {
-            chasm_editor: var("CHASM_EDITOR"),
+            configured,
             visual: var("VISUAL"),
             editor: var("EDITOR"),
         }
@@ -109,15 +112,15 @@ impl Launch {
 
 /// Picks the editor; the error says why none was.
 pub fn resolve(env: &EditorEnv, probe: &impl Probe) -> Result<Launch, String> {
-    if let Some(explicit) = &env.chasm_editor {
+    if let Some(explicit) = &env.configured {
         let words = shlex::split(explicit)
-            .ok_or_else(|| format!("CHASM_EDITOR can't be read: {explicit}"))?;
+            .ok_or_else(|| format!("The config's editor can't be read: {explicit}"))?;
         let (program, args) = words
             .split_first()
-            .ok_or_else(|| "CHASM_EDITOR is empty".to_owned())?;
+            .ok_or_else(|| "The config's editor is empty".to_owned())?;
         let program = probe
             .executable(program)
-            .ok_or_else(|| format!("CHASM_EDITOR's {program} wasn't found"))?;
+            .ok_or_else(|| format!("The config's editor {program} wasn't found"))?;
         return Ok(Launch {
             program,
             args: args.to_vec(),
@@ -144,7 +147,7 @@ pub fn resolve(env: &EditorEnv, probe: &impl Probe) -> Result<Launch, String> {
             });
         }
     }
-    Err("No editor found: set CHASM_EDITOR, or install Zed or VS Code".to_owned())
+    Err("No editor found: set editor in Chasm's config.yaml, or install Zed or VS Code".to_owned())
 }
 
 /// `command` from `VISUAL` or `EDITOR`, if it is a GUI editor that is
@@ -224,14 +227,15 @@ impl Probe for System {
 /// opened, and keeps running while its window is open.
 const LAUNCH_WAIT: Duration = Duration::from_secs(5);
 
-/// Opens `dir` in the editor [`resolve`] picks from the app's environment.
+/// Opens `dir` in the editor [`resolve`] picks from `configured`, the
+/// config file's `editor`, and the app's environment.
 /// Blocks for up to [`LAUNCH_WAIT`], so run it on a thread of its own; the
 /// error says what went wrong.
-pub fn open_in_editor(dir: &Path) -> Result<(), String> {
+pub fn open_in_editor(dir: &Path, configured: Option<String>) -> Result<(), String> {
     if !dir.is_dir() {
         return Err(format!("{} doesn't exist", dir.display()));
     }
-    let launch = resolve(&EditorEnv::from_process(), &System::new())?;
+    let launch = resolve(&EditorEnv::from_process(configured), &System::new())?;
     let name = launch.program.display().to_string();
     // Its output has no reader: an editor's window can outlive the app.
     let mut child = launch
@@ -296,9 +300,9 @@ mod tests {
         }
     }
 
-    fn env(chasm: Option<&str>, visual: Option<&str>, editor: Option<&str>) -> EditorEnv {
+    fn env(configured: Option<&str>, visual: Option<&str>, editor: Option<&str>) -> EditorEnv {
         EditorEnv {
-            chasm_editor: chasm.map(Into::into),
+            configured: configured.map(Into::into),
             visual: visual.map(Into::into),
             editor: editor.map(Into::into),
         }
@@ -312,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn chasm_editor_wins_and_is_taken_as_given() {
+    fn the_configured_editor_wins_and_is_taken_as_given() {
         let probe = fake(&[("myedit", "/bin/myedit"), ("zed", "/bin/zed")]);
         let e = env(Some("myedit --new-window --wait"), Some("zed"), None);
         assert_eq!(

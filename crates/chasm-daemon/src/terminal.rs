@@ -60,13 +60,8 @@ use crate::recovery;
 use crate::seal;
 use crate::{Shared, now_ms};
 
-/// Overrides the shell terminals run; by default it is the user's login
-/// shell, or `/bin/zsh` if the user has none.
-pub const SHELL_BIN_ENV: &str = "CHASM_SHELL_BIN";
+/// The shell when the config names none and the user has no login shell.
 const FALLBACK_SHELL: &str = "/bin/zsh";
-/// Lines of scrollback history new terminal runs keep, 0 for none, up to
-/// the shim's limit; unset or not a number, the shim's default.
-pub const SCROLLBACK_ENV: &str = "CHASM_TERMINAL_SCROLLBACK";
 /// `(cols, rows)` until a viewer resizes the terminal.
 const SIZE: (u16, u16) = (80, 24);
 /// How long a closed terminal's shell has to exit after its hangup.
@@ -602,7 +597,8 @@ fn start(
     cwd: &Path,
     program: &Program,
 ) -> Result<(), String> {
-    let shell = shell()?;
+    let config = shared.settings.config();
+    let shell = shell(config.terminal.shell.as_deref())?;
     if !cwd.is_dir() {
         return Err(format!("{} is not a directory", cwd.display()));
     }
@@ -635,7 +631,7 @@ fn start(
             .collect(),
         size: Some(SIZE),
         sync_markers: Vec::new(),
-        scrollback: scrollback(std::env::var(SCROLLBACK_ENV).ok().as_deref()),
+        scrollback: config.terminal.scrollback,
     };
     let dir = run_dir(&shared.paths, terminal, run);
     launch::create_dir_synced(&dir)
@@ -643,11 +639,6 @@ fn start(
         .map_err(|e| format!("cannot write {INTENT}: {e}"))?;
     launch::spawn(shared, ShimKind::Pty, terminal, run, &dir, &shim, &env);
     Ok(())
-}
-
-/// The scrollback [`SCROLLBACK_ENV`] sets, if it is a number of lines.
-fn scrollback(value: Option<&str>) -> Option<usize> {
-    value?.trim().parse().ok()
 }
 
 /// Records a run that failed before its shim was spawned. No shim runs
@@ -665,11 +656,11 @@ fn failed(shared: &Shared, terminal: &str, run: &str, detail: &str) {
     });
 }
 
-/// The shell to run: [`SHELL_BIN_ENV`], or the user's login shell, or
-/// [`FALLBACK_SHELL`].
-fn shell() -> Result<String, String> {
-    let shell = match std::env::var_os(SHELL_BIN_ENV) {
-        Some(shell) => PathBuf::from(shell),
+/// The shell to run: `configured` (the config's `terminal.shell`), or the
+/// user's login shell, or [`FALLBACK_SHELL`].
+fn shell(configured: Option<&Path>) -> Result<String, String> {
+    let shell = match configured {
+        Some(shell) => shell.to_owned(),
         None => login_shell().unwrap_or_else(|| FALLBACK_SHELL.into()),
     };
     if !shell.is_absolute() || !launch::is_executable(&shell) {
@@ -778,18 +769,4 @@ pub(crate) fn is_terminal(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     )
     .optional()
     .map(|r| r.is_some())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::scrollback;
-
-    #[test]
-    fn scrollback_takes_a_number_of_lines_or_leaves_the_default() {
-        assert_eq!(scrollback(Some("100000")), Some(100_000));
-        assert_eq!(scrollback(Some(" 0 ")), Some(0));
-        assert_eq!(scrollback(Some("lots")), None);
-        assert_eq!(scrollback(Some("-1")), None);
-        assert_eq!(scrollback(None), None);
-    }
 }

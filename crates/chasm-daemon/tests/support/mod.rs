@@ -291,6 +291,7 @@ impl Env {
             .unwrap();
         Command::new(env!("CARGO_BIN_EXE_chasmd"))
             .env("HOME", self.home.path())
+            .env(chasm_config::CONFIG_ENV, self.config_path())
             .env("CHASM_CHANNEL", self.paths.channel.as_str())
             .envs(vars.iter().copied())
             .stdin(Stdio::null())
@@ -307,6 +308,19 @@ impl Env {
         wait_until("the chasmd lock to be released", || {
             chasm_core::daemon::lock_free(&self.paths).unwrap()
         });
+    }
+
+    /// The config file chasmd reads: none until a test writes it.
+    pub fn config_path(&self) -> PathBuf {
+        self.home.path().join("config.yaml")
+    }
+
+    /// Replaces the config file.
+    pub fn write_config(&self, yaml: &str) {
+        let path = self.config_path();
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, yaml).unwrap();
+        fs::rename(&tmp, &path).unwrap();
     }
 
     pub fn chasmd_log(&self) -> PathBuf {

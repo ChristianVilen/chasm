@@ -312,6 +312,7 @@ mod tests {
         tab(&mut layout, 3, &[term(11)]);
         let view = WorkspaceView {
             ui_state: None,
+            config: None,
             layouts: HashMap::from([(wt("/a"), layout)]),
             selection: None,
         };

@@ -24,6 +24,7 @@ pub mod attach;
 pub mod cache;
 pub mod claude_jsonl;
 pub mod command;
+mod config;
 pub mod ctl;
 pub mod db;
 pub mod disposition;
@@ -131,6 +132,8 @@ pub struct Shared {
     stops: OnceLock<Sender<stop::Wake>>,
     /// Indexes and searches every harness's past sessions.
     history: history::History,
+    /// The config file's settings in force.
+    pub(crate) settings: config::Settings,
 }
 
 #[derive(Default)]
@@ -241,6 +244,7 @@ impl Daemon {
         let engine = Engine::start(paths.clone(), source)
             .map_err(|e| other("cannot start the session engine", &e))?;
         let history = history::History::start(&paths);
+        let settings = config::Settings::load(paths.channel.as_str());
         let shared = Arc::new(Shared {
             paths,
             epoch,
@@ -253,10 +257,12 @@ impl Daemon {
             resuming: Mutex::default(),
             stops: OnceLock::new(),
             history,
+            settings,
         });
         let publisher =
             Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;
         let _ = shared.publisher.set(publisher);
+        config::watch(Arc::downgrade(&shared));
         shared
             .engine
             .set_scheduler(scheduler::spawn(Arc::downgrade(&shared)));

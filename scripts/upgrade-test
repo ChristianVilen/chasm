@@ -134,12 +134,14 @@ fi
 old_rev="$(git -C "$root" rev-parse --verify "$old_rev^{commit}")"
 # Unset so nothing points outside the swapped directory.
 unset CHASMD_BIN CHASM_SHIM_BIN CHASM_CLI_BIN
-# The terminal's command is POSIX, whatever the login shell.
-export CHASM_SHELL_BIN=/bin/sh
 umask 077
 work="$(mktemp -d /tmp/chasm-upgrade.XXXXXX)"
 work="$(cd "$work" && pwd -P)"
 check_work "$work" || die "unexpected temporary directory: $work"
+# The terminal's command is POSIX, whatever the login shell. chasmd builds
+# without a config file take the shell from CHASM_SHELL_BIN.
+printf 'terminal:\n  shell: /bin/sh\n' >"$work/config.yaml"
+export CHASM_CONFIG="$work/config.yaml" CHASM_SHELL_BIN=/bin/sh
 channel="upg-$(basename "$work" | cut -d. -f2 | tr '[:upper:]' '[:lower:]')"
 export CHASM_CHANNEL=$channel
 bin="$work/bin"

@@ -106,3 +106,34 @@ fn opens_a_repository_found_under_the_project_roots() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn the_config_s_project_roots_replace_the_default() {
+    let work = tempfile::tempdir().unwrap();
+    let work = fs::canonicalize(work.path()).unwrap();
+    let live = Live::with_config(
+        &[],
+        &[],
+        &format!("project_roots: ['{}']\n", work.display()),
+    );
+    let ignored = live.env.home.path().join("code").join("old");
+    fs::create_dir_all(&ignored).unwrap();
+    git(&ignored, &["init", "-q", "-b", "main"]);
+    let repo = work.join("api");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("the daemon's row", |app| {
+        app.store.get(index).is_some_and(|t| match &t.view {
+            View::Index(rows) => rows.values().any(|r| matches!(r, Row::Daemon(_))),
+            _ => false,
+        })
+    });
+    let found = repos(&mut app);
+    assert_eq!(
+        found.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+        ["api"]
+    );
+}

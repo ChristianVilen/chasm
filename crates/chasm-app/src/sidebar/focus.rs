@@ -787,6 +787,7 @@ mod tests {
     fn view(layouts: Vec<(&str, Vec<Window>)>) -> WorkspaceView {
         WorkspaceView {
             ui_state: None,
+            config: None,
             layouts: layouts
                 .into_iter()
                 .map(|(path, windows)| {

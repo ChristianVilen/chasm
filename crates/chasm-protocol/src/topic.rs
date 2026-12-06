@@ -29,8 +29,9 @@ pub enum Topic {
         scope: ScopeId,
         tail: u32,
     },
-    /// Each worktree's window layout, the channel's selected worktree, and
-    /// an opaque blob of UI state chasmd stores for the app.
+    /// Each worktree's window layout, the channel's selected worktree, an
+    /// opaque blob of UI state chasmd stores for the app, and the settings
+    /// of chasmd's config file the app uses.
     Workspace {},
 }
 
@@ -64,11 +65,29 @@ pub enum TopicSnapshot {
         /// changes only by a further snapshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ui_state: Option<String>,
+        /// The settings the app takes from chasmd's config file; chasmd
+        /// always sends them. They change only by a further snapshot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config: Option<AppConfig>,
         /// [`Row::WorktreeLayout`]s and at most one
         /// [`Row::WorkspaceSelection`], changed by `Upsert` and `Remove`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rows: Vec<Row>,
     },
+}
+
+/// What the app uses of chasmd's config file (`chasm_config`), as chasmd
+/// last read it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    /// The file chasmd reads.
+    pub path: String,
+    /// `editor`, the command opening a worktree; `None` to pick one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+    /// The file's problems as of its last reading, for the app to show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<chasm_config::Diagnostic>,
 }
 
 /// A change to a subscription's state.
