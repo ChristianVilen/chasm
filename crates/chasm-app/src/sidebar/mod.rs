@@ -52,6 +52,8 @@ pub enum SidebarEvent {
     NewAgent,
     /// The picker of a project to open a shell in, as ⌃F ⌃O.
     OpenProject,
+    /// The search of past sessions, as ⌘K.
+    Search,
     /// Snoozes, wakes, settles or restores the session.
     Act(SessionId, FocusOp),
     /// Opens a session menu at a point in the window.
@@ -217,7 +219,8 @@ pub fn items(focus: &FocusModel) -> Vec<(ItemKey, Item)> {
 }
 
 /// The sidebar around its scrolling `list` of [`item`]s: the top row
-/// over it, the undo toast and settled sessions under it.
+/// and the search field over it, the undo toast and the History footer
+/// under it.
 pub fn render(
     focus: &FocusModel,
     top: &TopRow,
@@ -225,7 +228,6 @@ pub fn render(
     undo: Option<AnyElement>,
     on_event: OnEvent,
 ) -> Stateful<Div> {
-    let settled = (!focus.settled.is_empty()).then(|| settled_footer(&focus.settled, &on_event));
     div()
         .id("sidebar")
         .w(px(WIDTH))
@@ -237,9 +239,79 @@ pub fn render(
         .border_r_1()
         .border_color(style::border())
         .child(top_row(top, &on_event))
+        .child(search_field(&on_event))
         .child(list)
         .children(undo)
-        .children(settled)
+        .child(footer(&focus.settled, &on_event))
+}
+
+/// What looks like a search field under the top row: it opens the search
+/// of past sessions, as ⌘K does, which is where the typing goes.
+fn search_field(on_event: &OnEvent) -> Stateful<Div> {
+    let on_search = on_event.clone();
+    div()
+        .id("sidebar-search")
+        .group("sidebar-search")
+        .flex_none()
+        .mt(px(10.))
+        .mx(px(8.))
+        .mb(px(8.))
+        .h(px(30.))
+        .pl(px(9.))
+        .pr(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(style::radius::R7)
+        .border_1()
+        .border_color(style::border())
+        .bg(style::bg())
+        .text_size(style::size::S13)
+        .text_color(style::faint())
+        .cursor_text()
+        .hover(|s| s.border_color(style::edge()))
+        .on_click(move |_: &ClickEvent, window, cx| on_search(SidebarEvent::Search, window, cx))
+        .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
+        .child(div().flex_1().min_w_0().truncate().child("Search sessions"))
+        .child(crate::chat::ui::kbd("⌘K", crate::chat::ui::Cap::Outline))
+}
+
+/// The sidebar's foot: History, which lists past sessions in the search,
+/// and beside it the settled sessions to restore, while there are any.
+fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
+    let on_history = on_event.clone();
+    let history = div()
+        .id("history")
+        .group("history")
+        .flex_1()
+        .min_w_0()
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .rounded(style::radius::R7)
+        .border_1()
+        .border_color(style::border())
+        .text_size(style::size::S13)
+        .text_color(style::muted())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .tooltip(|_, cx| {
+            cx.new(|_| Tip("Past sessions of every agent (⌘K)".into()))
+                .into()
+        })
+        .on_click(move |_: &ClickEvent, window, cx| on_history(SidebarEvent::Search, window, cx))
+        .child("History");
+    div()
+        .flex_none()
+        .p(px(8.))
+        .flex()
+        .gap(px(6.))
+        .border_t_1()
+        .border_color(style::border())
+        .child(history)
+        .children((!settled.is_empty()).then(|| settled_button(settled, on_event)))
 }
 
 /// How the list holding [`item`]s is spaced in the sidebar.
@@ -441,9 +513,9 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
         )
 }
 
-/// The line under the list that opens the settled sessions, to restore
-/// one; it tells of their stops chasmd hasn't seen through.
-fn settled_footer(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
+/// The footer's button that opens the settled sessions, to restore one;
+/// it tells of their stops chasmd hasn't seen through.
+fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
     let stop = rows
         .iter()
         .filter_map(|r| r.stop.as_ref())
@@ -455,17 +527,22 @@ fn settled_footer(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .id("settled")
         .group("settled")
         .flex_none()
+        .h(px(28.))
+        .px(px(10.))
         .flex()
         .items_center()
-        .gap(px(8.))
-        .h(px(30.))
-        .px(px(15.))
-        .border_t_1()
+        .gap(px(7.))
+        .rounded(style::radius::R7)
+        .border_1()
         .border_color(style::border())
-        .text_size(style::size::S11_5)
-        .text_color(style::faint())
+        .text_size(style::size::S12)
+        .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .tooltip(|_, cx| {
+            cx.new(|_| Tip("Settled sessions, to restore one".into()))
+                .into()
+        })
         .on_click(move |event: &ClickEvent, window, cx| {
             let at = event.position();
             on_open(
@@ -479,8 +556,15 @@ fn settled_footer(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
                 .text_color(style::faint())
                 .group_hover("settled", |s| s.text_color(style::text())),
         )
-        .child(SharedString::from(format!("Settled · {}", rows.len())))
-        .children(stop.map(|(label, color)| time_label(label.to_owned(), color).ml_auto()))
+        .child("Settled")
+        .child(
+            div()
+                .font_family(style::mono())
+                .text_size(style::size::S10_5)
+                .text_color(style::faint())
+                .child(SharedString::from(rows.len().to_string())),
+        )
+        .children(stop.map(|(label, color)| time_label(label.to_owned(), color)))
 }
 
 /// The button in a session's hover strip that opens its menu, which

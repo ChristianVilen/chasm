@@ -517,14 +517,51 @@ impl SearchPalette {
     }
 }
 
+/// When a session was last active, as the recent sessions are grouped:
+/// in the last day, week or month, or before.
+pub fn period(last_ms: i64, now_ms: i64) -> &'static str {
+    const DAY: i64 = 86_400_000;
+    match now_ms - last_ms {
+        ago if ago < DAY => "Today",
+        ago if ago < 7 * DAY => "This week",
+        ago if ago < 30 * DAY => "This month",
+        _ => "Older",
+    }
+}
+
+/// A heading over the palette's list, or over a group of its rows.
+fn section(text: &str) -> gpui::Div {
+    div()
+        .flex_none()
+        .px(px(10.))
+        .pt(px(8.))
+        .pb(px(4.))
+        .text_size(style::size::S10_5)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::faint())
+        .child(SharedString::from(text.to_uppercase()))
+}
+
 impl Render for SearchPalette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let typed = !self.query.read(cx).text().trim().is_empty();
-        let rows: Vec<_> = self
-            .hits
-            .iter()
-            .enumerate()
-            .map(|(at, hit)| self.row(at, hit, cx))
+        // Untyped, the recent sessions are grouped by when they were
+        // active. A row and its group's heading are one item, so the list
+        // scrolls to a row by its place.
+        let grouped = !typed && !self.indexing;
+        let rows: Vec<_> = (self.hits.iter().enumerate())
+            .map(|(at, hit)| {
+                let here = period(hit.last_ms, self.now_ms);
+                let first = at
+                    .checked_sub(1)
+                    .is_none_or(|p| period(self.hits[p].last_ms, self.now_ms) != here);
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .when(grouped && first, |d| d.child(section(here)))
+                    .child(self.row(at, hit, cx))
+            })
             .collect();
         let status = match (&self.error, self.answered, rows.is_empty()) {
             (Some(e), ..) => Some(format!("Search failed: {e}")),
@@ -537,9 +574,11 @@ impl Render for SearchPalette {
             _ => None,
         };
         let heading = match (typed, self.indexing) {
-            (_, true) => "Still reading the history; older sessions may be missing",
-            (true, false) => "Most recently active first",
-            (false, false) => "Recent sessions",
+            (_, true) => Some("Still reading the history; older sessions may be missing"),
+            (true, false) => Some("Most recently active first"),
+            // The groups head the list.
+            (false, false) if !rows.is_empty() => None,
+            (false, false) => Some("Recent sessions"),
         };
         let max_h = window.viewport_size().height * 0.6;
         div()
@@ -611,15 +650,10 @@ impl Render for SearchPalette {
                     .child(
                         div()
                             .flex_none()
-                            .px(px(16.))
-                            .pt(px(8.))
-                            .pb(px(4.))
+                            .px(px(6.))
                             .border_t_1()
                             .border_color(style::border())
-                            .text_size(style::size::S10_5)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(style::faint())
-                            .child(heading.to_uppercase()),
+                            .children(heading.map(section)),
                     )
                     .child(
                         div()
@@ -667,6 +701,19 @@ impl Render for SearchPalette {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    #[test]
+    fn recent_sessions_group_by_day_week_and_month() {
+        const DAY: i64 = 86_400_000;
+        let now = 100 * DAY;
+        let ago = |ms: i64| super::period(now - ms, now);
+        assert_eq!(ago(0), "Today");
+        assert_eq!(ago(DAY - 1), "Today");
+        assert_eq!(ago(DAY), "This week");
+        assert_eq!(ago(7 * DAY - 1), "This week");
+        assert_eq!(ago(7 * DAY), "This month");
+        assert_eq!(ago(30 * DAY), "Older");
+    }
 
     use chasm_protocol::{HistorySnippet, ProjectId, ProjectRow, Row as IndexRow, WorktreeRow};
 

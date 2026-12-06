@@ -431,6 +431,8 @@ impl Render for SidebarView {
         let on_event: sidebar::OnEvent = Rc::new(move |event, window, cx| {
             let _ = this.update(cx, |this, cx| match event {
                 sidebar::SidebarEvent::OpenProject => this.open_project(window, cx),
+                // Run as ⌘K is, so the same states hold it back.
+                sidebar::SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
                 event => this.sidebar_event(event, cx),
             });
         });
@@ -680,6 +682,7 @@ pub(super) mod tests {
                     effective_attention: None,
                     disposition: None,
                     unseen: false,
+                    completed: false,
                     draft_preview: None,
                     queued: 0,
                     open_request: None,

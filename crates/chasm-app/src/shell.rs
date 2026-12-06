@@ -1054,7 +1054,7 @@ impl Shell {
             }
             SidebarEvent::NewAgent => self.new_agent(cx),
             // It needs the window, so it is taken where it arrives.
-            SidebarEvent::OpenProject => {}
+            SidebarEvent::OpenProject | SidebarEvent::Search => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             SidebarEvent::OpenMenu(target, at) => {
                 self.menus_opened += 1;

@@ -31,7 +31,7 @@ mod rows;
 mod settings;
 mod setup;
 mod tasks;
-mod ui;
+pub mod ui;
 
 use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
