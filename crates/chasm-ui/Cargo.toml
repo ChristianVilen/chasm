@@ -37,6 +37,7 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
     "UNNotificationSettings",
     "UNUserNotificationCenter",
 ] }
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 chasm-core = { path = "../chasm-core" }

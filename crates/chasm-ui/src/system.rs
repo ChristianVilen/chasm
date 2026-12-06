@@ -87,3 +87,28 @@ pub fn reduce_motion() -> bool {
         ]
     }
 }
+
+/// Drops whatever an input method is composing in `window`, so that it
+/// isn't committed to the input focused next. The whole window is one
+/// text input to the system, which keeps a composition across focus
+/// moving between inputs inside it.
+pub fn discard_composition(window: &gpui::Window) {
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: GPUI's view, alive as long as `window`, on the main thread;
+    // a view with no input context answers nil, which takes messages.
+    unsafe {
+        let view = handle.ns_view.cast::<AnyObject>().as_ref();
+        let context: *mut AnyObject = msg_send![view, inputContext];
+        if let Some(context) = context.as_ref() {
+            let _: () = msg_send![context, discardMarkedText];
+        }
+    }
+}

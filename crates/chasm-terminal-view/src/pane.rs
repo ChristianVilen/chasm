@@ -123,6 +123,13 @@ impl TerminalPane {
         cx.on_blur(&focus_handle, window, Self::sync_focus).detach();
         cx.observe_window_activation(window, Self::sync_focus)
             .detach();
+        // A pane closed while composing goes before its blur is seen.
+        cx.on_release_in(window, |pane, window, _| {
+            if pane.preedit.is_some() {
+                chasm_ui::system::discard_composition(window);
+            }
+        })
+        .detach();
         // The view's font and theme change the cell size and the painting.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, Self::view_request).detach();
@@ -276,9 +283,13 @@ impl TerminalPane {
         if focused != self.focused {
             self.focused = focused;
             if !focused {
-                // Releases and composition go elsewhere now.
+                // Releases and composition go elsewhere now; the input
+                // method's composition goes with the preedit, or it would
+                // be committed to the input focused next.
                 self.keyboard.reset();
-                self.preedit = None;
+                if self.preedit.take().is_some() {
+                    chasm_ui::system::discard_composition(window);
+                }
             }
             // Remembered by the viewer while it isn't attached.
             self.viewer.set_focus(focused).ok();

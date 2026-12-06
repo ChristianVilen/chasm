@@ -30,3 +30,7 @@ pub fn reduce_transparency() -> bool {
 pub fn reduce_motion() -> bool {
     false
 }
+
+/// Drops whatever an input method is composing in `window`; elsewhere
+/// than macOS, a composition goes with the input that had it.
+pub fn discard_composition(_: &gpui::Window) {}
