@@ -374,6 +374,7 @@ pub struct WorktreeOpRow {
     /// Older lines were dropped from `log`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub log_truncated: bool,
+    /// When its current or last run started.
     pub started_ms: i64,
 }
 

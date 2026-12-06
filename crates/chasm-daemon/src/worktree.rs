@@ -143,6 +143,7 @@ struct Op {
     hash: Vec<u8>,
     /// The step to start at.
     from: usize,
+    /// When this run started, or for a run that ended, the last one.
     started_ms: i64,
     /// The session a create made in its worktree.
     session: Option<SessionId>,
@@ -1008,6 +1009,8 @@ fn resume(
     let mut op = stored.op;
     op.action = action_id;
     op.hash = hash.to_vec();
+    // What a removal's run took is told apart by when the run started.
+    op.started_ms = now_ms();
     op.from = match &op.plan {
         // A removal checks the worktree against the token first.
         Plan::Remove(_) => 0,
@@ -1015,13 +1018,14 @@ fn resume(
     };
     tx.execute(
         "UPDATE worktree_ops SET state = 'running', step = ?2, failure = NULL, \
-         pending_action = ?3, pending_hash = ?4, attempt = ?3, updated_at = ?5 WHERE op_id = ?1",
+         pending_action = ?3, pending_hash = ?4, attempt = ?3, started_at = ?5, updated_at = ?5 \
+         WHERE op_id = ?1",
         params![
             id.to_string(),
             op.from as i64,
             action_id.to_string(),
             hash,
-            now_ms()
+            op.started_ms
         ],
     )
     .map_err(internal)?;
