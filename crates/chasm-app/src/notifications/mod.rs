@@ -57,6 +57,8 @@ pub struct Notifier {
     shell: Option<WindowHandle<Root>>,
     /// A clicked banner's agent or shell, until the views can show it.
     click: Option<Selection>,
+    /// A banner was clicked before the window was there to bring forward.
+    raise: bool,
 }
 
 struct GlobalNotifier(Entity<Notifier>);
@@ -102,6 +104,7 @@ impl Notifier {
                 index_snapshot: 0,
                 shell: None,
                 click: None,
+                raise: false,
             }
         });
         cx.set_global(GlobalNotifier(notifier.clone()));
@@ -134,7 +137,18 @@ impl Notifier {
     /// banners, and clicks open their agent there.
     pub fn attach(window: WindowHandle<Root>, cx: &mut App) {
         let notifier = Self::global(cx);
-        notifier.update(cx, |this, _| this.shell = Some(window));
+        let raise = notifier.update(cx, |this, _| {
+            this.shell = Some(window);
+            std::mem::take(&mut this.raise)
+        });
+        if raise {
+            cx.defer(move |cx| {
+                cx.activate(true);
+                window
+                    .update(cx, |_, window, _| window.activate_window())
+                    .ok();
+            });
+        }
         // Permission may have changed in System Settings meanwhile.
         window
             .update(cx, |_, window, cx| {
@@ -316,6 +330,7 @@ impl Notifier {
         eprintln!("chasm-app: banner clicked for {target:?}");
         self.click = Some(target);
         let shell = self.shell;
+        self.raise = shell.is_none();
         // Outside any update, as activation may call back into the app.
         cx.defer(move |cx| {
             cx.activate(true);
