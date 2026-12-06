@@ -23,8 +23,8 @@ pub struct CreateRequest<'a> {
     pub base: Option<&'a str>,
     /// Worktree handle (`--name`); derived from the branch otherwise.
     pub name: Option<&'a str>,
-    /// The workmux process group, hooks included, is killed with SIGKILL
-    /// after this long.
+    /// The workmux process group, hooks included, gets SIGTERM after this
+    /// long, and SIGKILL if it hasn't exited shortly after.
     pub timeout: Duration,
 }
 

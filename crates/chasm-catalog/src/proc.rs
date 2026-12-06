@@ -7,7 +7,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
 use crate::Log;
 
@@ -15,6 +15,9 @@ use crate::Log;
 /// is.
 const LOG_CAP: usize = 256 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How long a timed-out child's process group has after SIGTERM, to clean
+/// up what it left half done, before it gets SIGKILL.
+const TERM_GRACE: Duration = Duration::from_secs(2);
 /// How long to read output already buffered in the pipes once the child has
 /// exited. A grandchild can hold the pipes open, so completion never waits
 /// for end of file.
@@ -69,8 +72,8 @@ impl Run {
         }
     }
 
-    /// Waits for the child to exit, killing its process group after
-    /// `timeout`. Returns `None` on timeout.
+    /// Waits for the child to exit, stopping its process group after
+    /// `timeout` (see [`Run::terminate`]). Returns `None` on timeout.
     pub fn wait(&mut self, timeout: Duration) -> io::Result<Option<ExitStatus>> {
         let deadline = Instant::now().checked_add(timeout);
         let status = loop {
@@ -81,7 +84,7 @@ impl Run {
             let remaining =
                 deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
             if remaining == Some(Duration::ZERO) {
-                self.kill()?;
+                self.terminate()?;
                 break None;
             }
             self.pump(remaining.map_or(POLL_INTERVAL, |remaining| remaining.min(POLL_INTERVAL)))?;
@@ -95,6 +98,40 @@ impl Run {
         }
         self.pipes = [None, None];
         Ok(status)
+    }
+
+    /// Sends the child's process group SIGTERM and gives the group up to
+    /// [`TERM_GRACE`] to finish, reading output meanwhile: until the child
+    /// has exited and no other process is left in the group. Then kills the
+    /// group, which takes any descendant still in it, and reaps the child.
+    /// The child stays unreaped until then, so its pid still names its
+    /// group.
+    fn terminate(&mut self) -> io::Result<()> {
+        let pid = Pid::from_child(&self.child);
+        let _ = kill_process_group(pid, Signal::TERM);
+        let deadline = Instant::now() + TERM_GRACE;
+        let exited = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let mut error = None;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match waitid(WaitId::Pid(pid), exited) {
+                Ok(Some(_)) if group_empty(pid) => break,
+                Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                Err(e) => {
+                    error = Some(e.into());
+                    break;
+                }
+            }
+            if let Err(e) = self.pump(left.min(POLL_INTERVAL)) {
+                error = Some(e);
+                break;
+            }
+        }
+        let killed = self.kill();
+        error.map_or(killed, Err)
     }
 
     /// Kills the child's process group and reaps the child. Until it is
@@ -192,6 +229,11 @@ impl Run {
     }
 }
 
+/// Whether no live process is left in process group `pgid`.
+fn group_empty(pgid: Pid) -> bool {
+    rustix::process::test_kill_process_group(pgid).is_err()
+}
+
 impl Drop for Run {
     fn drop(&mut self) {
         if !self.reaped {
@@ -230,6 +272,52 @@ mod tests {
         wait_until("the descendant to die", || {
             rustix::process::test_kill_process(pid).is_err()
         });
+    }
+
+    #[test]
+    fn timeout_lets_the_group_clean_up_after_sigterm() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let cleaned = dir.path().join("cleaned");
+        let mut cmd = Command::new("sh");
+        // Cleans up on SIGTERM and then waits to be killed.
+        cmd.args([
+            "-c",
+            r#"trap ': > "$1"; trap - TERM; while :; do sleep 1; done' TERM; : > "$0"; while :; do sleep 1; done"#,
+        ])
+        .args([&ready, &cleaned]);
+        let mut run = Run::spawn(&mut cmd, 1024).unwrap();
+        wait_until("the fixture to be ready", || ready.exists());
+
+        let started = Instant::now();
+        assert_eq!(run.wait(Duration::ZERO).unwrap(), None);
+        assert!(cleaned.exists());
+        // It ignored the SIGTERM after cleaning up, so it was killed once
+        // the grace ran out.
+        assert!(started.elapsed() >= TERM_GRACE);
+    }
+
+    #[test]
+    fn timeout_gives_descendants_the_grace_after_the_child_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let cleaned = dir.path().join("cleaned");
+        let mut cmd = Command::new("sh");
+        // The child exits on SIGTERM at once; its hook takes a while to
+        // clean up.
+        cmd.args([
+            "-c",
+            r#"sh -c 'trap "sleep 0.3; : > \"$0\"; exit" TERM; while :; do sleep 0.05; done' "$1" & : > "$0"; wait"#,
+        ])
+        .args([&ready, &cleaned]);
+        let mut run = Run::spawn(&mut cmd, 1024).unwrap();
+        wait_until("the fixture to be ready", || ready.exists());
+
+        let started = Instant::now();
+        assert_eq!(run.wait(Duration::ZERO).unwrap(), None);
+        assert!(cleaned.exists());
+        // And no longer than that took.
+        assert!(started.elapsed() < TERM_GRACE);
     }
 
     fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
