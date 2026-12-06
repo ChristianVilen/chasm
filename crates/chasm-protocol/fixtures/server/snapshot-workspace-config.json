@@ -1,0 +1,29 @@
+{
+  "Snapshot": {
+    "sub": 4,
+    "seq": 0,
+    "body": {
+      "Workspace": {
+        "config": {
+          "path": "/Users/u/.config/chasm/config.yaml",
+          "editor": "zed",
+          "text_size": 14,
+          "diagnostics": [
+            {
+              "severity": "Error",
+              "line": 3,
+              "key": "retention.keep",
+              "message": "not a duration: \"soon\""
+            },
+            {
+              "severity": "Warning",
+              "line": null,
+              "key": null,
+              "message": "unknown key colour"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

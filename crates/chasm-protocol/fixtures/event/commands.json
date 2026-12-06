@@ -5,11 +5,36 @@
         "kind": "Command",
         "name": "review",
         "description": "Review a pull request",
-        "argument_hint": "<pr>"
+        "argument_hint": "<pr>",
+        "source": "Project"
       },
       {
         "kind": "Agent",
-        "name": "Explore"
+        "name": "Explore",
+        "source": "BuiltIn"
+      },
+      {
+        "kind": "Command",
+        "name": "notes",
+        "source": "User"
+      },
+      {
+        "kind": "Command",
+        "name": "lint:fix",
+        "source": {
+          "Plugin": {
+            "name": "lint"
+          }
+        }
+      },
+      {
+        "kind": "Command",
+        "name": "standup",
+        "source": "Synced"
+      },
+      {
+        "kind": "Agent",
+        "name": "general"
       }
     ]
   }

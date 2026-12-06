@@ -369,6 +369,8 @@ fn fixtures_cover_every_variant() {
         ("TodoOp", variants::<model::TodoOp>()),
         ("Notice", variants::<model::Notice>()),
         ("CommandKind", variants::<model::CommandKind>()),
+        ("CommandSource", variants::<model::CommandSource>()),
+        ("Severity", variants::<chasm_config::Severity>()),
         ("ToolKind", variants::<model::ToolKind>()),
         ("ToolOutcome", variants::<model::ToolOutcome>()),
         ("SpoolFile", variants::<model::SpoolFile>()),
