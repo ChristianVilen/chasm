@@ -64,9 +64,9 @@ use chasm_model::{ApprovalMode, Harness, InstanceId, LiveState, RunSeq, SessionI
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, HarnessRow,
-    Key, Op, ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg, SessionSummary, SubId,
-    TerminalCommand, TerminalKind, TerminalLifecycle, TerminalRow, Topic, TopicSnapshot,
-    WorktreeRef, WorktreeRow,
+    HarnessUsage, Key, Op, ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
+    SessionSummary, SubId, TerminalCommand, TerminalKind, TerminalLifecycle, TerminalRow, Topic,
+    TopicSnapshot, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -323,17 +323,21 @@ struct Index {
     projects: BTreeMap<ProjectId, ProjectRow>,
     worktrees: BTreeMap<(ProjectId, String), WorktreeRow>,
     terminals: BTreeMap<TerminalId, TerminalRow>,
+    usage: Vec<HarnessUsage>,
 }
 
 impl Index {
+    fn daemon(&self) -> Option<DaemonRow> {
+        Some(DaemonRow {
+            phase: self.phase.clone()?,
+            harnesses: harnesses(),
+            usage: self.usage.clone(),
+        })
+    }
+
     fn snapshot(&self) -> TopicSnapshot {
         let mut rows = Vec::new();
-        if let Some(phase) = &self.phase {
-            rows.push(Row::Daemon(DaemonRow {
-                phase: phase.clone(),
-                harnesses: harnesses(),
-            }));
-        }
+        rows.extend(self.daemon().map(Row::Daemon));
         rows.extend(self.projects.values().cloned().map(Row::Project));
         rows.extend(self.worktrees.values().cloned().map(Row::Worktree));
         rows.extend(self.sessions.values().cloned().map(Row::Session));
@@ -560,6 +564,7 @@ impl Actor {
         for id in ids {
             self.summarize(id);
         }
+        self.update_usage();
     }
 
     fn load_sessions(&mut self) -> rusqlite::Result<()> {
@@ -769,13 +774,18 @@ impl Actor {
                         if entry.facts == facts && entry.snooze().is_none() {
                             return;
                         }
+                        let usage = entry.facts.plan_usage != facts.plan_usage;
                         entry.facts = facts;
+                        if usage {
+                            self.update_usage();
+                        }
                     }
                     None => {
                         if !self.adopt(session, facts) {
                             return;
                         }
                         self.sessions.get_mut(&session).expect("adopted").fresh = true;
+                        self.update_usage();
                     }
                 }
                 self.publish_session(session);
@@ -1513,13 +1523,43 @@ impl Actor {
             return;
         }
         let ready = matches!(phase, DaemonPhase::Ready {});
-        self.index.phase = Some(phase.clone());
-        self.push(vec![Op::Upsert(Box::new(Row::Daemon(DaemonRow {
-            phase,
-            harnesses: harnesses(),
-        })))]);
+        self.index.phase = Some(phase);
+        self.push_daemon();
         if ready {
             self.broadcast(ServerMsg::DaemonReady {});
+        }
+    }
+
+    fn push_daemon(&mut self) {
+        let row = self
+            .index
+            .daemon()
+            .map(|d| Op::Upsert(Box::new(Row::Daemon(d))));
+        self.push(row.into_iter().collect());
+    }
+
+    /// Takes each harness's newest plan usage report among its sessions'
+    /// facts, by when it was observed, and publishes the daemon row if
+    /// that changed.
+    fn update_usage(&mut self) {
+        let mut newest: BTreeMap<Harness, &chasm_model::PlanUsage> = BTreeMap::new();
+        for entry in self.sessions.values() {
+            if let Some(usage) = &entry.facts.plan_usage {
+                let slot = newest.entry(entry.harness).or_insert(usage);
+                if usage.at_ms > slot.at_ms {
+                    *slot = usage;
+                }
+            }
+        }
+        let usage: Vec<HarnessUsage> = (newest.into_iter())
+            .map(|(harness, usage)| HarnessUsage {
+                harness,
+                usage: usage.clone(),
+            })
+            .collect();
+        if usage != self.index.usage {
+            self.index.usage = usage;
+            self.push_daemon();
         }
     }
 

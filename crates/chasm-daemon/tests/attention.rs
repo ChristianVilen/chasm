@@ -10,9 +10,9 @@ use std::time::Instant;
 
 use chasm_claude_rpc::scenario;
 use chasm_client::{Event, View};
-use chasm_model::{RequestId, RunSeq, SessionId, TurnId};
+use chasm_model::{Harness, RequestId, RunSeq, SessionId, TurnId};
 use chasm_protocol::{
-    Action, AttentionLevel, AttentionRank, AttentionReason, DraftRev, EffectiveAttention,
+    Action, AttentionLevel, AttentionRank, AttentionReason, DraftRev, EffectiveAttention, Key, Row,
     SessionStatus, SessionSummary, Topic,
 };
 use support::app::App;
@@ -247,6 +247,68 @@ fn the_index_shows_each_cause_live_after_restart_and_without_a_cache() {
     lose_cache(&live);
     live.start();
     check(&live, "the same causes without a cache");
+}
+
+/// A run that reports the plan's five-hour window `used` (a fraction) used
+/// after its first turn, then waits.
+fn usage_script(used: f64) -> String {
+    let success = result(
+        r#""subtype":"success","is_error":false,"result":"done","terminal_reason":"completed""#,
+    );
+    let usage = format!(
+        r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed","unifiedWindows":{{"five_hour":{{"utilization":{used},"resetsAt":{RESETS_AT}}}}}}},"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"}}"#
+    );
+    [
+        format!(">>> {INIT}"),
+        INIT_OK.to_owned(),
+        format!(">>> {}", user(1, "one")),
+        SYSTEM.to_owned(),
+        echo(1, "one"),
+        usage,
+        success,
+        "### hang".to_owned(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+/// The Index's plan usage for Claude, as a whole percentage.
+fn claude_usage(app: &App, handle: chasm_client::TopicHandle) -> Option<u16> {
+    let View::Index(rows) = &app.store.get(handle)?.view else {
+        return None;
+    };
+    let Some(Row::Daemon(daemon)) = rows.get(&Key::Daemon {}) else {
+        return None;
+    };
+    let usage = daemon.usage.iter().find(|u| u.harness == Harness::Claude)?;
+    Some(usage.usage.windows.first()?.used_pct)
+}
+
+#[test]
+fn the_index_shows_the_newest_plan_usage_any_session_reported() {
+    let mut live = Live::new(&[&usage_script(0.4), &usage_script(0.25)]);
+    let (mut app, handle) = index(&live);
+    assert_eq!(claude_usage(&app, handle), None);
+
+    let (a, _) = live.new_session();
+    live.sent(&a, INIT);
+    live.sent(&a, &user(1, "one"));
+    app.wait("a's usage", |app| claude_usage(app, handle) == Some(40));
+
+    // A later report wins, though it is lower: the window may have reset.
+    let (b, _) = live.new_session();
+    live.sent(&b, INIT);
+    live.sent(&b, &user(1, "one"));
+    app.wait("b's usage", |app| claude_usage(app, handle) == Some(25));
+    drop(app);
+
+    live.kill9();
+    lose_cache(&live);
+    live.start();
+    let (mut app, handle) = index(&live);
+    app.wait("the same usage without a cache", |app| {
+        claude_usage(app, handle) == Some(25)
+    });
 }
 
 /// Deletes the stopped chasmd's cache, so it rebuilds it from the runs.

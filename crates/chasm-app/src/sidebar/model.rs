@@ -396,7 +396,11 @@ impl SidebarModel {
 
     /// The pull request of the listed worktree `agent` works in.
     pub fn pr(&self, agent: &AgentRow) -> Option<&PullRequest> {
-        let at = agent.worktree.as_ref()?;
+        self.worktree_pr(agent.worktree.as_ref()?)
+    }
+
+    /// The pull request of the listed worktree `at`.
+    pub fn worktree_pr(&self, at: &WorktreeRef) -> Option<&PullRequest> {
         self.projects
             .iter()
             .find(|p| p.id == at.project)?
@@ -526,7 +530,7 @@ pub struct Target {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use Selection::{Agent, Terminal};
     use chasm_protocol::{DaemonRow, ProjectRow};
 
@@ -536,7 +540,7 @@ mod tests {
         format!("01JEB6Q8Z3M4N5P6Q7R8S9T0{:02}", n).parse().unwrap()
     }
 
-    fn project(id: &str, name: &str, root: &str) -> Row {
+    pub(crate) fn project(id: &str, name: &str, root: &str) -> Row {
         Row::Project(ProjectRow {
             id: ProjectId(id.into()),
             name: name.into(),
@@ -546,7 +550,7 @@ mod tests {
         })
     }
 
-    fn worktree(project: &str, path: &str, branch: Option<&str>, main: bool) -> Row {
+    pub(crate) fn worktree(project: &str, path: &str, branch: Option<&str>, main: bool) -> Row {
         Row::Worktree(WorktreeRow {
             project: ProjectId(project.into()),
             path: path.into(),
@@ -560,7 +564,7 @@ mod tests {
         })
     }
 
-    fn session(n: u8, cwd: &str, project: Option<&str>, status: SessionStatus) -> Row {
+    pub(crate) fn session(n: u8, cwd: &str, project: Option<&str>, status: SessionStatus) -> Row {
         Row::Session(SessionSummary {
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
@@ -792,6 +796,7 @@ mod tests {
             Row::Daemon(DaemonRow {
                 phase: DaemonPhase::Ready {},
                 harnesses: Vec::new(),
+                usage: Vec::new(),
             }),
         ];
         let model = SidebarModel::build(&rows, canonical);

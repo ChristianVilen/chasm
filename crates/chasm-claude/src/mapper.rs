@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
     AlwaysOffer, CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus,
-    PermissionRule, RateLimitInfo, RawJson, Request, RequestId, Resolution, RunEvidence, RunMapper,
-    RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, TaskId, TaskKind, TaskState, TaskStatus,
-    ToolOutcome, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request, RequestId, Resolution,
+    RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, TaskId, TaskKind,
+    TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -253,6 +253,7 @@ impl Mapper {
                     limit: RateLimitInfo {
                         status: status.to_owned(),
                         resets_at_ms: info["resetsAt"].as_i64().and_then(|s| s.checked_mul(1000)),
+                        windows: plan_windows(info),
                     },
                 });
                 true
@@ -1152,6 +1153,38 @@ fn context_split(answer: &Value) -> Option<CanonicalEvent> {
         window: answer["maxTokens"].as_u64().filter(|w| *w > 0),
         compacts_at,
     })
+}
+
+/// The plan usage windows a `rate_limit_info` reports: each of
+/// `unifiedWindows` it names, else the one its `rateLimitType` names, with
+/// its top-level `utilization`. A window without a utilization is left
+/// out.
+fn plan_windows(info: &Value) -> Vec<PlanWindow> {
+    let window = |span, w: &Value| {
+        let used = w["utilization"]
+            .as_f64()
+            .filter(|u| u.is_finite() && *u >= 0.)?;
+        Some(PlanWindow {
+            span,
+            used_pct: (used * 100.).round().min(f64::from(u16::MAX)) as u16,
+            resets_at_ms: w["resetsAt"].as_i64().and_then(|s| s.checked_mul(1000)),
+        })
+    };
+    let spans = [
+        ("five_hour", PlanSpan::FiveHours),
+        ("seven_day", PlanSpan::SevenDays),
+    ];
+    let unified: Vec<_> = (spans.iter())
+        .filter_map(|(name, span)| window(*span, &info["unifiedWindows"][name]))
+        .collect();
+    if !unified.is_empty() {
+        return unified;
+    }
+    (spans.iter())
+        .find(|(name, _)| info["rateLimitType"] == *name)
+        .and_then(|(_, span)| window(*span, info))
+        .into_iter()
+        .collect()
 }
 
 #[cfg(test)]

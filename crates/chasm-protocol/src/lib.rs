@@ -90,5 +90,5 @@ pub use topic::*;
 /// version 6 settle, version 7 history search, version 8 session harnesses
 /// and harness-neutral always-allow offers, version 9 harness availability,
 /// harness choice and approval modes, version 10 pull requests and
-/// `Focused`.
-pub const PROTOCOL: u16 = 10;
+/// `Focused`, version 11 plan usage.
+pub const PROTOCOL: u16 = 11;

@@ -770,3 +770,56 @@ fn task_list_changes_once_the_result_confirms_them() {
         ]
     );
 }
+
+#[test]
+fn rate_limit_events_report_the_plans_usage_windows() {
+    let limit = |info: Value| {
+        let frame = json!({"type": "rate_limit_event", "rate_limit_info": info});
+        match decode(&[init("claude-opus-5-5"), frame]).pop() {
+            Some(CanonicalEvent::RateLimit { limit }) => limit,
+            other => panic!("not a rate limit: {other:?}"),
+        }
+    };
+    let window = |span, used_pct, resets_at_ms| PlanWindow {
+        span,
+        used_pct,
+        resets_at_ms: Some(resets_at_ms),
+    };
+    // As Claude Code 2.1.325 reports it: both windows, the top level
+    // naming the one nearest its limit.
+    let unified = limit(json!({"status": "allowed_warning", "resetsAt": 1796410800,
+        "rateLimitType": "seven_day", "utilization": 0.76, "surpassedThreshold": 0.75,
+        "unifiedWindows": {
+            "five_hour": {"utilization": 0.1, "resetsAt": 1796415000, "status": "allowed"},
+            "seven_day": {"utilization": 0.76, "resetsAt": 1796410800,
+                "status": "allowed_warning", "surpassedThreshold": 0.75}}}));
+    assert_eq!(unified.status, "allowed_warning");
+    assert_eq!(
+        unified.windows,
+        [
+            window(PlanSpan::FiveHours, 10, 1_796_415_000_000),
+            window(PlanSpan::SevenDays, 76, 1_796_410_800_000),
+        ]
+    );
+
+    // Without unified windows, the one the top level names.
+    let top = limit(json!({"status": "allowed", "resetsAt": 1796433000,
+        "rateLimitType": "five_hour", "utilization": 0.405}));
+    assert_eq!(
+        top.windows,
+        [window(PlanSpan::FiveHours, 41, 1_796_433_000_000)]
+    );
+
+    // A window without a usable utilization is left out; a zero is kept.
+    let partial = limit(json!({"status": "allowed", "unifiedWindows": {
+        "five_hour": {"utilization": "high", "resetsAt": 1796433000},
+        "seven_day": {"utilization": 0, "resetsAt": 1797015600}}}));
+    assert_eq!(
+        partial.windows,
+        [window(PlanSpan::SevenDays, 0, 1_797_015_600_000)]
+    );
+
+    // A status alone, as fake-claude sends, reports no usage.
+    let bare = limit(json!({"status": "allowed", "rateLimitType": "five_hour"}));
+    assert_eq!(bare.windows, []);
+}

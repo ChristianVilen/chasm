@@ -15,6 +15,7 @@ mod split;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use chasm_client::terminal::Status;
 use chasm_client::{ConnState, Incompatible, View};
@@ -23,8 +24,8 @@ use chasm_editor::Editor;
 use chasm_model::{ActionId, Harness, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{LayoutAction, PlaceResource, Placement};
 use chasm_protocol::{
-    ActResult, Action, Created, DaemonPhase, ProjectId, Refusal, Rejection, TerminalLifecycle,
-    Topic, WorktreeRef,
+    ActResult, Action, Created, DaemonPhase, Key, ProjectId, Refusal, Rejection, Row,
+    TerminalLifecycle, Topic, WorktreeRef,
 };
 use chasm_shim_protocol::{InputEvent, Key as TermKey, KeyKind, Mods, Rgb};
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
@@ -48,6 +49,7 @@ use crate::sidebar::model::{AgentRow, ShellRow};
 use crate::sidebar::peek::{self, HoverPeek};
 use crate::sidebar::traversal;
 use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
+use crate::status_bar::{self, StatusBar};
 use crate::style;
 use crate::sync::{Acked, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
@@ -254,6 +256,10 @@ pub struct Shell {
     fullscreen: bool,
     /// Counts the `Index` and `Workspace` views taken in.
     sidebar_rev: u64,
+    /// The window's bottom bar, drawn only when what it shows changes.
+    status_bar: Entity<StatusBar>,
+    /// When a plan usage window next resets, and the wait for it.
+    status_reset: Option<(i64, Task<()>)>,
     /// Whether the `Index` view last taken in was current, and its
     /// snapshot count.
     index_seen: (bool, u64),
@@ -280,6 +286,7 @@ impl Shell {
         // Folds changed while chasmd was away are stored once it's back.
         cx.observe(&hub, |this, _, cx| {
             this.save_folds(cx);
+            this.refresh_status(cx);
             cx.notify()
         })
         .detach();
@@ -328,6 +335,10 @@ impl Shell {
             this.window_active = window.is_window_active();
             if this.window_active && !was_active {
                 this.hub.update(cx, |hub, _| hub.focused());
+                // A reset passed while the Mac slept, which the timer's
+                // clock didn't count, shows now.
+                this.status_reset = None;
+                this.refresh_status(cx);
             }
             if !this.window_active {
                 this.cancel_prefix(window, cx);
@@ -401,6 +412,8 @@ impl Shell {
             pane_drawn: None,
             fullscreen: false,
             sidebar_rev: 0,
+            status_bar: cx.new(|_| StatusBar::new()),
+            status_reset: None,
             index_seen: (false, 0),
             actions_shown: ActionsShown::of(Actions::global(cx).read(cx)),
             _intercept: intercept,
@@ -415,6 +428,7 @@ impl Shell {
         let hub = self.hub.read(cx);
         let Some((View::Index(rows), current)) = hub.view(&self.index) else {
             self.sidebar_rev += 1;
+            self.refresh_status(cx);
             cx.notify();
             return;
         };
@@ -449,6 +463,8 @@ impl Shell {
             // The selection may have moved since; its run is the baseline
             // for the next one.
             self.selected_run = self.selected_terminal_run();
+            // The daemon row's plan usage isn't in the model.
+            self.refresh_status(cx);
             return;
         }
         self.index_seen = seen;
@@ -508,7 +524,48 @@ impl Shell {
         }
         self.selected_run = run;
         self.update_marks(current, snapshot);
+        self.refresh_status(cx);
         cx.notify();
+    }
+
+    /// Brings the bottom bar up to date with the connection, the index and
+    /// the worktree shown, and has it draw again if that changed what it
+    /// shows. A plan usage window's reset changes it too: it is refreshed
+    /// then.
+    fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        let now_ms = sidebar::now_ms();
+        let hub = self.hub.read(cx);
+        let usage = match hub.view(&self.index) {
+            Some((View::Index(rows), _)) => match rows.get(&Key::Daemon {}) {
+                Some(Row::Daemon(daemon)) => daemon.usage.as_slice(),
+                _ => &[],
+            },
+            _ => &[],
+        };
+        let worktree = self.selected_worktree();
+        let state = status_bar::derive(&status_bar::Inputs {
+            sync: hub.state(),
+            channel: self.paths.channel.as_str(),
+            model: self.loaded.then_some(&*self.model),
+            worktree: worktree.as_ref(),
+            usage,
+            now_ms,
+        });
+        let reset = status_bar::next_reset(usage, now_ms);
+        self.status_bar.update(cx, |bar, cx| bar.show(state, cx));
+        if self.status_reset.as_ref().map(|(at, _)| *at) != reset {
+            self.status_reset = reset.map(|at| {
+                let wait = Duration::from_millis(u64::try_from(at - now_ms).unwrap_or(0));
+                let task = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.status_reset = None;
+                        this.refresh_status(cx);
+                    });
+                });
+                (at, task)
+            });
+        }
     }
 
     /// The selected terminal and its current run, if a terminal is
@@ -689,6 +746,7 @@ impl Shell {
             self.focus_selected = true;
         }
         self.send_layout(cx);
+        self.refresh_status(cx);
         cx.notify();
     }
 
@@ -739,6 +797,7 @@ impl Shell {
         self.loose_after.clear();
         if self.loose.take().is_some() {
             self.focus_selected = true;
+            self.refresh_status(cx);
             cx.notify();
         }
     }
@@ -786,6 +845,7 @@ impl Shell {
             self.loose = Some(selection);
             self.loose_after = self.ops.supersede_selections();
             self.focus_selected = true;
+            self.refresh_status(cx);
             cx.notify();
             return;
         };
@@ -2414,6 +2474,7 @@ impl Shell {
                     .child(sidebar)
                     .child(pane),
             )
+            .child(self.status_bar.clone().cached(StatusBar::frame()))
             .child(spinners)
             .children(menu)
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))

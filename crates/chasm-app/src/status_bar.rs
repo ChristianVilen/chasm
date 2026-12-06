@@ -1,0 +1,554 @@
+//! The window's bottom bar: the connection to chasmd, how many agents are
+//! live, the focused worktree's pull request and how much of the user's
+//! plan the agents' providers report used. [`BarState`] is derived from
+//! the shell's inputs when they change; the bar draws only when it does.
+
+use chasm_client::ConnState;
+use chasm_model::{Harness, PlanWindow};
+use chasm_protocol::{HarnessUsage, PullRequest, WorktreeRef};
+use gpui::{
+    Context, Div, InteractiveElement, IntoElement, ParentElement, Render, Rgba, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px,
+};
+
+use crate::sidebar::{self, SidebarModel};
+use crate::style;
+use crate::sync::state::SyncState;
+
+/// What the bar shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BarState {
+    pub conn: Conn,
+    /// The channel, unless it is `stable`.
+    pub channel: Option<String>,
+    /// Agents the sidebar lists as live; unknown until the index is.
+    pub live: Option<usize>,
+    pub pr: Option<PullRequest>,
+    pub meters: Vec<Meter>,
+}
+
+/// The connection to chasmd, as the bar names it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Conn {
+    #[default]
+    Connecting,
+    /// chasmd taking actions.
+    Connected,
+    /// Welcomed, waiting for chasmd's state.
+    Syncing,
+    /// Connected while chasmd recovers its sessions.
+    Recovering,
+    /// Lost after it was up; the app tries again on its own.
+    Reconnecting,
+    /// Refused, or never reached.
+    Unavailable,
+}
+
+impl Conn {
+    /// The connection as the banner tells it. A view still waiting for
+    /// its snapshot, as a chat just opened has, doesn't count: that is
+    /// the view's to say.
+    pub fn of(state: &SyncState) -> Self {
+        match state.conn() {
+            ConnState::Ready if state.daemon_ready() => Self::Connected,
+            ConnState::Ready => Self::Recovering,
+            ConnState::Synchronizing => Self::Syncing,
+            ConnState::Incompatible(_) => Self::Unavailable,
+            // Welcomed, before the state that says so.
+            ConnState::Negotiating if state.welcomed() => Self::Syncing,
+            _ if state.welcomed() => Self::Reconnecting,
+            _ if state.error().is_none() => Self::Connecting,
+            _ => Self::Unavailable,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Connecting => "Connecting to daemon…",
+            Self::Connected => "Daemon connected",
+            Self::Syncing => "Daemon syncing · read-only",
+            Self::Recovering => "Daemon recovering · read-only",
+            Self::Reconnecting => "Daemon disconnected · reconnecting… · read-only",
+            Self::Unavailable => "Daemon unavailable · read-only",
+        }
+    }
+
+    fn tone(self) -> Rgba {
+        match self {
+            Self::Connected => style::run(),
+            Self::Connecting => style::faint(),
+            Self::Syncing | Self::Recovering | Self::Reconnecting => style::wait(),
+            Self::Unavailable => style::fail(),
+        }
+    }
+}
+
+/// One provider's plan usage: its fullest window that hasn't reset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Meter {
+    pub harness: Harness,
+    pub used_pct: u16,
+    pub tone: Pace,
+    /// Every window that hasn't reset, shortest first.
+    pub windows: Vec<PlanWindow>,
+}
+
+/// How a window's use compares with the time gone of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    Within,
+    /// More used than the share of the window gone when it was reported.
+    Ahead,
+    /// 90% or more used.
+    Near,
+}
+
+impl Pace {
+    /// The pace of `w`, as reported at `at_ms`.
+    fn of(w: &PlanWindow, at_ms: i64) -> Self {
+        if w.used_pct >= 90 {
+            return Self::Near;
+        }
+        let elapsed_pct = w.resets_at_ms.map(|resets| {
+            let span = w.span.duration_ms();
+            let gone = (at_ms - (resets - span)).clamp(0, span);
+            gone * 100 / span
+        });
+        match elapsed_pct {
+            Some(elapsed) if i64::from(w.used_pct) > elapsed => Self::Ahead,
+            _ => Self::Within,
+        }
+    }
+
+    fn color(self) -> Rgba {
+        match self {
+            Self::Within => style::text2(),
+            Self::Ahead => style::wait(),
+            Self::Near => style::fail(),
+        }
+    }
+}
+
+/// What the bar is derived from.
+pub struct Inputs<'a> {
+    pub sync: &'a SyncState,
+    pub channel: &'a str,
+    /// The index as the sidebar has it; `None` until it is loaded.
+    pub model: Option<&'a SidebarModel>,
+    /// The worktree the window shows.
+    pub worktree: Option<&'a WorktreeRef>,
+    pub usage: &'a [HarnessUsage],
+    pub now_ms: i64,
+}
+
+pub fn derive(i: &Inputs) -> BarState {
+    let pr = (i.model.zip(i.worktree)).and_then(|(model, w)| model.worktree_pr(w).cloned());
+    BarState {
+        conn: Conn::of(i.sync),
+        channel: (i.channel != "stable").then(|| i.channel.to_owned()),
+        live: i.model.map(|m| m.agents().count()),
+        pr,
+        meters: meters(i.usage, i.now_ms),
+    }
+}
+
+/// Each provider's meter, of the windows not reset by `now_ms`.
+fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
+    usage
+        .iter()
+        .filter_map(|u| {
+            let windows: Vec<PlanWindow> = (u.usage.windows.iter())
+                .filter(|w| w.resets_at_ms.is_none_or(|r| r > now_ms))
+                .copied()
+                .collect();
+            // The fullest; the shorter of two as full.
+            let top = (windows.iter()).max_by_key(|w| (w.used_pct, std::cmp::Reverse(w.span)))?;
+            Some(Meter {
+                harness: u.harness,
+                used_pct: top.used_pct,
+                tone: Pace::of(top, u.usage.at_ms),
+                windows,
+            })
+        })
+        .collect()
+}
+
+/// When the next window of `usage` resets after `now_ms`, which changes
+/// the meters.
+pub fn next_reset(usage: &[HarnessUsage], now_ms: i64) -> Option<i64> {
+    (usage.iter())
+        .flat_map(|u| &u.usage.windows)
+        .filter_map(|w| w.resets_at_ms)
+        .filter(|&r| r > now_ms)
+        .min()
+}
+
+pub struct StatusBar {
+    state: BarState,
+}
+
+impl StatusBar {
+    pub fn new() -> Self {
+        Self {
+            state: BarState::default(),
+        }
+    }
+
+    /// Shows `state`, drawing the bar again only if it changed.
+    pub fn show(&mut self, state: BarState, cx: &mut Context<Self>) {
+        if self.state != state {
+            self.state = state;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn state(&self) -> &BarState {
+        &self.state
+    }
+
+    /// The bar's box, which the shell lays out without drawing it.
+    pub fn frame() -> gpui::StyleRefinement {
+        let mut d = div().w_full().h(style::height::H26).flex_none();
+        d.style().clone()
+    }
+}
+
+impl Render for StatusBar {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        tests::RENDERS.with(|n| n.set(n.get() + 1));
+        let s = &self.state;
+        let conn = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S7)
+            .text_color(match s.conn {
+                Conn::Connected => style::muted(),
+                other => other.tone(),
+            })
+            .child(div().size(px(7.)).rounded_full().bg(s.conn.tone()))
+            .child(s.conn.label())
+            .children(s.channel.as_ref().map(|c| {
+                div()
+                    .text_color(style::faint())
+                    .font_family(style::mono())
+                    .text_size(style::size::S10_5)
+                    .child(SharedString::from(c.clone()))
+            }));
+        let mut bar = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(style::space::S10)
+            .pl(px(13.))
+            .pr(style::space::S6)
+            .border_t_1()
+            .border_color(style::border())
+            .bg(style::panel())
+            .text_color(style::faint())
+            .text_size(style::size::S11)
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(conn);
+        if let Some(live) = s.live {
+            bar = bar
+                .child(sep())
+                .child(div().flex_none().child(format!("{live} live")));
+        }
+        if let Some(pr) = &s.pr {
+            bar = bar.child(sep()).child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S5)
+                    .child("PR")
+                    .child(sidebar::pr_badge("status-pr", pr, false)),
+            );
+        }
+        for meter in &s.meters {
+            bar = bar.child(sep()).child(meter_view(meter));
+        }
+        bar
+    }
+}
+
+fn sep() -> Div {
+    div()
+        .flex_none()
+        .w(style::border::HAIRLINE)
+        .h(px(11.))
+        .bg(style::border())
+}
+
+fn meter_view(m: &Meter) -> impl IntoElement {
+    let name = crate::harness::short_name(m.harness);
+    let windows = m.windows.clone();
+    // Read when shown, so the time to each reset is current.
+    let tip = move || -> SharedString {
+        let now_ms = sidebar::now_ms();
+        (windows.iter())
+            .map(|w| {
+                let span = match w.span {
+                    chasm_model::PlanSpan::FiveHours => "5-hour",
+                    chasm_model::PlanSpan::SevenDays => "Weekly",
+                };
+                let mut line = format!("{span} limit: {}% used", w.used_pct);
+                if let Some(resets) = w.resets_at_ms {
+                    line += &format!(", resets in {}", until(resets - now_ms));
+                }
+                line
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into()
+    };
+    div()
+        .id(SharedString::from(format!("usage-{name}")))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S5)
+        .text_color(style::muted())
+        .tooltip(move |_, cx| sidebar::tip(tip(), cx))
+        .child(name)
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .font_features(style::tabular())
+                .text_color(m.tone.color())
+                .child(m.used_pct.to_string())
+                .child(div().text_size(px(11. * 0.82)).opacity(0.7).child("%")),
+        )
+}
+
+/// `ms` from now, to the minute: `4d 3h`, `2h 5m`, `12m`.
+fn until(ms: i64) -> String {
+    let minutes = (ms.max(0) + 59_999) / 60_000;
+    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    match (days, hours) {
+        (0, 0) => format!("{minutes}m"),
+        (0, _) => format!("{hours}h {minutes}m"),
+        _ => format!("{days}d {hours}h"),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::cell::Cell;
+
+    use std::path::PathBuf;
+
+    use chasm_client::{Event, Incompatible};
+    use chasm_model::{PlanSpan, PlanUsage};
+    use chasm_protocol::{DaemonPhase, PrState, ProjectId, Refusal, Row, SessionStatus};
+
+    use super::*;
+    use crate::sidebar::model::tests::{project, session, worktree};
+    use crate::sync::state::tests::welcome;
+
+    thread_local! {
+        /// How many times a status bar rendered on this thread.
+        pub static RENDERS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    const HOUR: i64 = 3_600_000;
+
+    fn window(span: PlanSpan, used_pct: u16, resets_at_ms: i64) -> PlanWindow {
+        PlanWindow {
+            span,
+            used_pct,
+            resets_at_ms: Some(resets_at_ms),
+        }
+    }
+
+    fn claude(at_ms: i64, windows: Vec<PlanWindow>) -> HarnessUsage {
+        HarnessUsage {
+            harness: Harness::Claude,
+            usage: PlanUsage { at_ms, windows },
+        }
+    }
+
+    #[test]
+    fn the_connection_reads_connected_only_while_the_app_can_act() {
+        let mut sync = SyncState::default();
+        assert_eq!(Conn::of(&sync), Conn::Connecting);
+        sync.apply(Event::State(ConnState::Connecting));
+        assert_eq!(Conn::of(&sync), Conn::Connecting);
+        sync.apply(welcome(DaemonPhase::Ready {}));
+        sync.apply(Event::State(ConnState::Ready));
+        assert_eq!(Conn::of(&sync), Conn::Connected);
+
+        sync.apply(Event::State(ConnState::Disconnected));
+        assert_eq!(Conn::of(&sync), Conn::Reconnecting);
+        sync.apply(Event::State(ConnState::Connecting));
+        assert_eq!(Conn::of(&sync), Conn::Reconnecting);
+        sync.apply(Event::State(ConnState::Synchronizing));
+        assert_eq!(Conn::of(&sync), Conn::Syncing);
+
+        sync.apply(Event::State(ConnState::Incompatible(
+            Incompatible::Refused(Refusal::UiLocked {}),
+        )));
+        assert_eq!(Conn::of(&sync), Conn::Unavailable);
+    }
+
+    #[test]
+    fn a_view_awaiting_its_snapshot_leaves_the_connection_connected() {
+        let mut sync = SyncState::default();
+        sync.apply(Event::State(ConnState::Negotiating));
+        // The welcome comes before the state that follows it.
+        sync.apply(welcome(DaemonPhase::Ready {}));
+        assert_eq!(Conn::of(&sync), Conn::Syncing);
+        sync.apply(Event::State(ConnState::Ready));
+        // A chat just opened waits for its topics.
+        (sync.store_mut()).track(
+            chasm_client::TopicHandle(9),
+            chasm_protocol::Topic::Workspace {},
+        );
+        assert!(!sync.can_act());
+        assert_eq!(Conn::of(&sync), Conn::Connected);
+    }
+
+    #[test]
+    fn the_time_to_a_reset_reads_to_the_minute() {
+        const MINUTE: i64 = 60_000;
+        assert_eq!(until(-5), "0m");
+        assert_eq!(until(MINUTE / 2), "1m");
+        assert_eq!(until(2 * HOUR + 5 * MINUTE), "2h 5m");
+        assert_eq!(until(4 * 24 * HOUR + 3 * HOUR), "4d 3h");
+    }
+
+    #[test]
+    fn a_recovering_chasmd_reads_recovering() {
+        let mut sync = SyncState::default();
+        sync.apply(welcome(DaemonPhase::Recovering { done: 1, total: 3 }));
+        sync.apply(Event::State(ConnState::Ready));
+        assert_eq!(Conn::of(&sync), Conn::Recovering);
+        sync.apply(Event::DaemonReady);
+        assert_eq!(Conn::of(&sync), Conn::Connected);
+    }
+
+    #[test]
+    fn the_channel_shows_unless_it_is_stable() {
+        let sync = SyncState::default();
+        let state = |channel| {
+            derive(&Inputs {
+                sync: &sync,
+                channel,
+                model: None,
+                worktree: None,
+                usage: &[],
+                now_ms: 0,
+            })
+        };
+        assert_eq!(state("stable").channel, None);
+        assert_eq!(state("dev-x").channel.as_deref(), Some("dev-x"));
+        // Nothing of the index is known before it loads.
+        assert_eq!(state("stable").live, None);
+        assert_eq!(state("stable").pr, None);
+    }
+
+    #[test]
+    fn live_agents_and_the_focused_worktrees_pull_request_come_from_the_index() {
+        let mut linked = worktree("p", "/acme-login", Some("feature/login"), false);
+        if let Row::Worktree(w) = &mut linked {
+            w.pr = Some(PullRequest {
+                number: 482,
+                url: "https://github.com/acme/acme/pull/482".into(),
+                state: PrState::Open,
+                checks: None,
+                review: None,
+            });
+        }
+        let rows = [
+            project("p", "acme", "/acme"),
+            worktree("p", "/acme", Some("main"), true),
+            linked,
+            session(1, "/acme", Some("p"), SessionStatus::Working {}),
+            session(2, "/acme-login", Some("p"), SessionStatus::Idle {}),
+            session(3, "/acme-login", Some("p"), SessionStatus::Ended {}),
+        ];
+        let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        let sync = SyncState::default();
+        let state = |path: Option<&'static str>| {
+            let worktree = path.map(|path| WorktreeRef {
+                project: ProjectId("p".into()),
+                path: path.into(),
+            });
+            derive(&Inputs {
+                sync: &sync,
+                channel: "stable",
+                model: Some(&model),
+                worktree: worktree.as_ref(),
+                usage: &[],
+                now_ms: 0,
+            })
+        };
+        let focused = state(Some("/acme-login"));
+        assert_eq!(focused.pr.map(|p| p.number), Some(482));
+        // An ended agent isn't live.
+        assert_eq!(focused.live, Some(2));
+        assert_eq!(state(Some("/acme")).pr, None);
+        assert_eq!(state(None).pr, None);
+    }
+
+    #[test]
+    fn a_meter_shows_the_fullest_window_not_yet_reset() {
+        let now = 100 * HOUR;
+        // Reported an hour ago, with two of five hours gone: 62% is ahead.
+        let usage = [claude(
+            now - HOUR,
+            vec![
+                window(PlanSpan::FiveHours, 62, now + 2 * HOUR),
+                window(PlanSpan::SevenDays, 18, now + 100 * HOUR),
+            ],
+        )];
+        let shown = meters(&usage, now);
+        assert_eq!(shown.len(), 1);
+        assert_eq!((shown[0].used_pct, shown[0].tone), (62, Pace::Ahead));
+        assert_eq!(shown[0].windows.len(), 2);
+
+        // Once the five-hour window resets, the weekly one is left, used
+        // more slowly than its time goes.
+        let later = meters(&usage, now + 2 * HOUR);
+        assert_eq!((later[0].used_pct, later[0].tone), (18, Pace::Within));
+        assert_eq!(next_reset(&usage, now), Some(now + 2 * HOUR));
+        assert_eq!(next_reset(&usage, now + 2 * HOUR), Some(now + 100 * HOUR));
+
+        // Every window reset: no meter.
+        assert!(meters(&usage, now + 100 * HOUR).is_empty());
+        assert_eq!(next_reset(&usage, now + 100 * HOUR), None);
+    }
+
+    #[test]
+    fn a_meter_is_near_from_90_percent_and_the_shorter_window_wins_a_tie() {
+        let now = 10 * HOUR;
+        let full = [claude(
+            now,
+            vec![window(PlanSpan::SevenDays, 90, now + HOUR)],
+        )];
+        assert_eq!(meters(&full, now)[0].tone, Pace::Near);
+
+        // Half used, the five-hour window is ahead of its pace with one
+        // hour of five gone; the weekly one, six days of seven gone, isn't.
+        let tie = [claude(
+            now,
+            vec![
+                window(PlanSpan::FiveHours, 50, now + 4 * HOUR),
+                window(PlanSpan::SevenDays, 50, now + 24 * HOUR),
+            ],
+        )];
+        assert_eq!(meters(&tie, now)[0].tone, Pace::Ahead);
+
+        // Without a reset time the pace is unknown, so within.
+        let unknown = PlanWindow {
+            span: PlanSpan::FiveHours,
+            used_pct: 40,
+            resets_at_ms: None,
+        };
+        assert_eq!(Pace::of(&unknown, now), Pace::Within);
+    }
+}

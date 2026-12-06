@@ -1,6 +1,8 @@
 //! `Index` topic rows: the sidebar.
 
-use chasm_model::{ApprovalMode, Harness, InterruptReason, RunSeq, SessionId, TerminalId};
+use chasm_model::{
+    ApprovalMode, Harness, InterruptReason, PlanUsage, RunSeq, SessionId, TerminalId,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::msg::AttentionLevel;
@@ -368,6 +370,17 @@ pub struct DaemonRow {
     /// Whether chasmd can start each harness's agents, every harness once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harnesses: Vec<HarnessRow>,
+    /// How much of the user's plan each harness's sessions last reported
+    /// used, one entry per harness that reported any, in harness order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<HarnessUsage>,
+}
+
+/// The latest plan usage a harness's sessions reported.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessUsage {
+    pub harness: Harness,
+    pub usage: PlanUsage,
 }
 
 /// Whether chasmd can start `harness`'s agents.

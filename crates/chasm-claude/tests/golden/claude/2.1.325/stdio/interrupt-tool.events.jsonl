@@ -15,7 +15,7 @@
 {"at":"out:12247","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:toolu_015tGsEBZyx7CataTrGMBNsT"}}}
 {"at":"out:12549","event":{"ItemCompleted":{"item":{"at_ms":9371,"body":{"ToolCall":{"input":{"command":"python3 -c 'import time; time.sleep(40)'","description":"Sleep for 40 seconds using python3"},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_015tGsEBZyx7CataTrGMBNsT","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:14052","event":{"RequestOpened":{"id":{"provider":"2a84be35-50cd-4239-acd8-6d251c9eaa9b","run":1},"req":{"Approval":{"always":{"Rules":{"rules":[{"content":"python3 -c 'import time; time.sleep(40)'","tool":"Bash"}]}},"input":{"command":"python3 -c 'import time; time.sleep(40)'","description":"Sleep for 40 seconds using python3"},"item":"tool:toolu_015tGsEBZyx7CataTrGMBNsT","tool":"Bash"}}}}}
-{"at":"out:15656","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:15656","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed","windows":[{"resets_at_ms":1796433000000,"span":"FiveHours","used_pct":41},{"resets_at_ms":1797015600000,"span":"SevenDays","used_pct":6}]}}}}
 {"at":"out:16133","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"2a84be35-50cd-4239-acd8-6d251c9eaa9b","run":1}}}}
 {"at":"out:16399","event":{"TaskUpdated":{"task":{"description":"Sleep for 40 seconds using python3","id":"bbtnw92ru","item":"tool:toolu_015tGsEBZyx7CataTrGMBNsT","kind":"Bash","status":"Running"}}}}
 {"at":"out:16852","event":{"TaskUpdated":{"task":{"description":"Sleep for 40 seconds using python3","id":"bbtnw92ru","item":"tool:toolu_015tGsEBZyx7CataTrGMBNsT","kind":"Bash","status":"Stopped"}}}}

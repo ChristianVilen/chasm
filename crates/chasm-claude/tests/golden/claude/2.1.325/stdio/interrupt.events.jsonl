@@ -13,7 +13,7 @@
 {"at":"out:11600","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
 {"at":"out:11902","event":{"ItemCompleted":{"item":{"at_ms":9346,"body":{"ToolCall":{"input":{"command":"sleep 30; echo done","description":"Sleep 30 seconds then echo done"},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:13355","event":{"ItemResult":{"id":"tool:toolu_017sKqtSQTUCoVRq2bnJdDmS","result":{"outcome":"Error","preview":"<tool_use_error>Blocked: sleep 30 followed by: echo done. To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.</tool_use_error>"}}}}
-{"at":"out:15213","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:15213","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed","windows":[{"resets_at_ms":1796433000000,"span":"FiveHours","used_pct":40},{"resets_at_ms":1797015600000,"span":"SevenDays","used_pct":6}]}}}}
 {"at":"out:15908","event":{"Context":{"tokens":20583}}}
 {"at":"out:16715","event":{"ItemStarted":{"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:20199","event":{"ItemCompleted":{"item":{"at_ms":16715,"body":{"Reasoning":{"text":""}},"id":"msg:msg_011ChhNL6ZKDCmctGTcR27i5:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

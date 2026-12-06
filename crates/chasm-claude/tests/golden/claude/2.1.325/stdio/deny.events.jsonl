@@ -13,7 +13,7 @@
 {"at":"out:11581","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k"}}}
 {"at":"out:11883","event":{"ItemCompleted":{"item":{"at_ms":9333,"body":{"ToolCall":{"input":{"command":"touch denied.txt","description":"Create empty file denied.txt"},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:13326","event":{"RequestOpened":{"id":{"provider":"b0694fe9-eece-43d9-83b8-e94b87d50106","run":1},"req":{"Approval":{"always":{"Rules":{"rules":[{"content":"touch denied.txt","tool":"Bash"}]}},"input":{"command":"touch denied.txt","description":"Create empty file denied.txt"},"item":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k","tool":"Bash"}}}}}
-{"at":"out:15092","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:15092","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed","windows":[{"resets_at_ms":1796433000000,"span":"FiveHours","used_pct":41},{"resets_at_ms":1797015600000,"span":"SevenDays","used_pct":6}]}}}}
 {"at":"out:15569","event":{"RequestResolved":{"how":{"Denied":{"message":"The user doesn't want to run this."}},"id":{"provider":"b0694fe9-eece-43d9-83b8-e94b87d50106","run":1}}}}
 {"at":"out:15760","event":{"ItemResult":{"id":"tool:toolu_01WZCEdNsF4Qd9dCzttB7o5k","result":{"outcome":"Error","preview":"The user doesn't want to run this."}}}}
 {"at":"out:16558","event":{"Context":{"tokens":20472}}}

@@ -131,6 +131,7 @@ impl Publisher {
         let daemon = Row::Daemon(DaemonRow {
             phase: DaemonPhase::Ready {},
             harnesses: Vec::new(),
+            usage: Vec::new(),
         });
         index.insert(daemon.key(), daemon);
         Self {

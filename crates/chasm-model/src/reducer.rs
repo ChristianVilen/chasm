@@ -53,8 +53,8 @@ use crate::event::{CanonicalEvent, Delta, Resolution, TurnOutcome};
 use crate::id::{AtKind, ItemId, RunSeq, ScopeId, TurnId};
 use crate::item::{Item, ItemBody, ItemKind, ItemStatus, Notice, ToolOutcome, ToolResult};
 use crate::live::{
-    LiveState, OpenRequest, RateLimitEpisode, RateLimitInfo, RunState, TaskState, TaskStatus,
-    TurnEnd, TurnState,
+    LiveState, OpenRequest, PlanUsage, RateLimitEpisode, RateLimitInfo, RunState, TaskState,
+    TaskStatus, TurnEnd, TurnState,
 };
 use crate::spool::{SpoolFile, SpoolPos};
 
@@ -544,7 +544,7 @@ impl State {
     /// Keeps the provider's latest report, and opens, extends or ends the
     /// run's rejection episode. A rejection once a known reset time has
     /// passed starts another; a status this doesn't know leaves it.
-    fn rate_limit(&mut self, ev: &Evidence, run: RunSeq, limit: RateLimitInfo) {
+    fn rate_limit(&mut self, ev: &Evidence, run: RunSeq, mut limit: RateLimitInfo) {
         match limit.status.as_str() {
             "rejected" => match &mut self.live.rate_limit_rejection {
                 Some(episode) if episode.active_at(ev.at_ms) => {
@@ -563,6 +563,14 @@ impl State {
             },
             "allowed" | "allowed_warning" => self.live.rate_limit_rejection = None,
             _ => {}
+        }
+        // Kept once, as the plan's usage.
+        let windows = std::mem::take(&mut limit.windows);
+        if !windows.is_empty() {
+            self.live.plan_usage = Some(PlanUsage {
+                at_ms: ev.at_ms,
+                windows,
+            });
         }
         self.live.rate_limit = Some(limit);
     }

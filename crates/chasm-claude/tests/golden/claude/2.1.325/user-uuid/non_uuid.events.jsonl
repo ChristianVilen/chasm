@@ -21,7 +21,7 @@
 {"at":"out:7625","event":{"ItemDelta":{"delta":{"Text":{"text":" one"}},"id":"msg:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
 {"at":"out:7914","event":{"ItemDelta":{"delta":{"Text":{"text":" up."}},"id":"msg:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
 {"at":"out:8203","event":{"ItemCompleted":{"item":{"at_ms":3174,"body":{"AssistantText":{"text":"Hi! What can I help you with today? I'm running in `/private/var/folders/.../tmp.JRN07EzxHv`, which isn't a git repository yet, so if you're starting a project here I can set one up."}},"id":"msg:msg_011ChgzTXkWVBurzPozU38TR:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:10450","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning"}}}}
+{"at":"out:10450","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning","windows":[{"resets_at_ms":1796415000000,"span":"FiveHours","used_pct":11},{"resets_at_ms":1796410800000,"span":"SevenDays","used_pct":76}]}}}}
 {"at":"out:11037","event":{"Context":{"window":1000000}}}
 {"at":"out:11037","event":{"Usage":{"usage":{"cache_creation_tokens":461,"cache_read_tokens":2622,"context_window":1000000,"cost_usd":0.00015412,"input_tokens":2,"output_tokens":71}}}}
 {"at":"out:11037","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

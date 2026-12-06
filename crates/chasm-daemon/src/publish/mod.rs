@@ -37,7 +37,9 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_model::{InstanceId, LiveState, RunOutcome, RunState, SessionId, TurnOutcome, TurnState};
+use chasm_model::{
+    InstanceId, LiveState, PlanUsage, RunOutcome, RunState, SessionId, TurnOutcome, TurnState,
+};
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
     ActResult, Attention, AttentionLevel, AttentionReason, ClientKind, ClientMsg,
@@ -86,6 +88,8 @@ pub struct SessionFacts {
     pub title: Option<String>,
     /// Its first prompt, shortened ([`LiveState::first_prompt`]).
     pub first_prompt: Option<String>,
+    /// Its agent's latest report of plan usage ([`LiveState::plan_usage`]).
+    pub plan_usage: Option<PlanUsage>,
 }
 
 /// A cause of attention, in force until `until_ms` if that is known.
@@ -133,6 +137,7 @@ impl SessionFacts {
             queued: 0,
             title: live.title.clone(),
             first_prompt: live.first_prompt.clone(),
+            plan_usage: live.plan_usage.clone(),
         }
     }
 
@@ -202,6 +207,7 @@ impl SessionFacts {
             && self.queued == other.queued
             && self.title == other.title
             && self.first_prompt == other.first_prompt
+            && self.plan_usage == other.plan_usage
     }
 
     /// The session's title: its agent's name for it, else its first

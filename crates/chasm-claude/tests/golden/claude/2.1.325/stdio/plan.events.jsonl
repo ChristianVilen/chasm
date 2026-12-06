@@ -28,7 +28,7 @@
 {"at":"out:18406","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"}"}},"id":"tool:toolu_01VBLVQtb73pwhwdQEjn84Zm"}}}
 {"at":"out:18706","event":{"ItemCompleted":{"item":{"at_ms":15865,"body":{"ToolCall":{"input":{"max_results":1,"query":"select:ExitPlanMode"},"name":"ToolSearch","tool":"Other"}},"id":"tool:toolu_01VBLVQtb73pwhwdQEjn84Zm","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:19977","event":{"ItemResult":{"id":"tool:toolu_01VBLVQtb73pwhwdQEjn84Zm","result":{"outcome":"Success","preview":"ExitPlanMode"}}}}
-{"at":"out:21696","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:21696","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed","windows":[{"resets_at_ms":1796433000000,"span":"FiveHours","used_pct":40},{"resets_at_ms":1797015600000,"span":"SevenDays","used_pct":6}]}}}}
 {"at":"out:22391","event":{"Context":{"tokens":22387}}}
 {"at":"out:23202","event":{"ItemStarted":{"id":"tool:toolu_01Lyp5V2ABLwGMT7byaTizzV","kind":{"Plan":{}},"scope":{"Main":{}}}}}
 {"at":"out:23880","event":{"ItemCompleted":{"item":{"at_ms":23202,"body":{"Plan":{"markdown":"1. Write the word \"hi\" to hello.txt in the working directory using the Write tool.\n2. Verify by reading the file back.\n"}},"id":"tool:toolu_01Lyp5V2ABLwGMT7byaTizzV","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

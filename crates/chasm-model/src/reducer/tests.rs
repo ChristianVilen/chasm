@@ -6,7 +6,7 @@ use super::*;
 use crate::event::{Request, RunOutcome, TurnCause};
 use crate::id::{RequestId, TaskId};
 use crate::item::ToolKind;
-use crate::live::{TaskKind, TaskState};
+use crate::live::{PlanSpan, PlanWindow, TaskKind, TaskState};
 use crate::spool::SpoolFile;
 
 mod props;
@@ -1090,6 +1090,7 @@ fn rate_limit(status: &str, resets_at_ms: Option<i64>) -> CanonicalEvent {
         limit: RateLimitInfo {
             status: status.into(),
             resets_at_ms,
+            windows: Vec::new(),
         },
     }
 }
@@ -1196,6 +1197,44 @@ fn rate_limit_rejections_form_episodes_of_their_run() {
     assert_eq!(f.live().rate_limit_rejection, None);
     f.ev_in(1, rate_limit("rejected", None));
     assert_eq!(f.live().rate_limit_rejection, None);
+}
+
+#[test]
+fn plan_usage_is_the_latest_report_that_gave_it() {
+    let window = |span, used_pct| PlanWindow {
+        span,
+        used_pct,
+        resets_at_ms: Some(90_000),
+    };
+    let report = |windows: Vec<PlanWindow>| CanonicalEvent::RateLimit {
+        limit: RateLimitInfo {
+            status: "allowed".into(),
+            resets_at_ms: None,
+            windows,
+        },
+    };
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(rate_limit("allowed", None));
+    assert_eq!(f.live().plan_usage, None);
+
+    let windows = vec![
+        window(PlanSpan::FiveHours, 10),
+        window(PlanSpan::SevenDays, 76),
+    ];
+    f.ev(report(windows.clone()));
+    let at_ms = f.at_ms_of_last();
+    let expected = Some(PlanUsage { at_ms, windows });
+    assert_eq!(f.live().plan_usage, expected);
+
+    // A report without windows, as a rejection can be, leaves it.
+    f.ev(rate_limit("rejected", Some(5_000)));
+    assert_eq!(f.live().plan_usage, expected);
+
+    f.ev(report(vec![window(PlanSpan::FiveHours, 12)]));
+    let usage = f.live().plan_usage.clone().unwrap();
+    assert_eq!(usage.at_ms, f.at_ms_of_last());
+    assert_eq!(usage.windows, [window(PlanSpan::FiveHours, 12)]);
 }
 
 #[test]

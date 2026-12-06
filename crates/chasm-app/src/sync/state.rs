@@ -295,7 +295,7 @@ fn is_snapshot(event: &Event) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
     use std::collections::VecDeque;
 
@@ -304,7 +304,7 @@ mod tests {
 
     use super::*;
 
-    fn welcome(phase: DaemonPhase) -> Event {
+    pub(crate) fn welcome(phase: DaemonPhase) -> Event {
         Event::Welcome {
             instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
             build_id: "b".into(),
@@ -318,6 +318,7 @@ mod tests {
         Row::Daemon(DaemonRow {
             phase,
             harnesses: Vec::new(),
+            usage: Vec::new(),
         })
     }
 

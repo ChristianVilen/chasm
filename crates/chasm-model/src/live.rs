@@ -60,6 +60,10 @@ pub struct LiveState {
     pub usage: Option<UsageSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit: Option<RateLimitInfo>,
+    /// The provider's latest report of how much of the user's plan is
+    /// used, kept across runs: a report without it leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_usage: Option<PlanUsage>,
     /// The running run's provider rate-limit rejection, until the provider
     /// allows requests again or the run ends. Whether its reset time has
     /// passed is for the reader to judge.
@@ -325,6 +329,46 @@ pub struct RateLimitInfo {
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at_ms: Option<i64>,
+    /// How much of each of the plan's usage windows is used, as far as
+    /// the report says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<PlanWindow>,
+}
+
+/// One usage window of the user's plan, as the provider reported it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanWindow {
+    pub span: PlanSpan,
+    /// The share of the window's allowance used, in whole percent; above
+    /// 100 when the provider says so.
+    pub used_pct: u16,
+    /// When the window starts afresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
+}
+
+/// How long a plan usage window lasts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum PlanSpan {
+    FiveHours,
+    SevenDays,
+}
+
+impl PlanSpan {
+    pub const fn duration_ms(self) -> i64 {
+        match self {
+            Self::FiveHours => 5 * 3_600_000,
+            Self::SevenDays => 7 * 86_400_000,
+        }
+    }
+}
+
+/// A provider's report of plan usage, with when it was observed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanUsage {
+    pub at_ms: i64,
+    /// Each window once, shortest first.
+    pub windows: Vec<PlanWindow>,
 }
 
 impl Default for RunState {

@@ -23,7 +23,7 @@
 {"at":"out:16090","event":{"RequestOpened":{"id":{"provider":"018abfd4-cbe8-4168-bab9-81d53da4c441","run":1},"req":{"Question":{"questions":[{"header":"Color","multi_select":false,"options":[{"description":"Choose red as your preferred color.","label":"Red"},{"description":"Choose blue as your preferred color.","label":"Blue"}],"question":"Which color do you prefer?"}]}}}}}
 {"at":"out:16846","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"018abfd4-cbe8-4168-bab9-81d53da4c441","run":1}}}}
 {"at":"out:17298","event":{"ItemResult":{"id":"tool:toolu_01XvRQxEq5WVrZxoR6CnPHQQ","result":{"outcome":"Success","preview":"Your questions have been answered: \"Which color do you prefer?\"=\"Red\". You can now continue with these answers in mind."}}}}
-{"at":"out:19129","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:19129","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed","windows":[{"resets_at_ms":1796433000000,"span":"FiveHours","used_pct":40},{"resets_at_ms":1797015600000,"span":"SevenDays","used_pct":6}]}}}}
 {"at":"out:19824","event":{"Context":{"tokens":20568}}}
 {"at":"out:20631","event":{"ItemStarted":{"id":"msg:msg_011ChhNL6nhPpAXxYTvMaoye:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:20918","event":{"ItemDelta":{"delta":{"Text":{"text":"You prefer red."}},"id":"msg:msg_011ChhNL6nhPpAXxYTvMaoye:0"}}}

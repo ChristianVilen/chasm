@@ -11,6 +11,7 @@ mod prefix;
 mod search;
 mod shell;
 mod sidebar;
+mod status_bar;
 mod style;
 mod sync;
 mod tabs;

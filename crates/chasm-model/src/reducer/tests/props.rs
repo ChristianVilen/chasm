@@ -415,6 +415,7 @@ impl Interp {
                     limit: RateLimitInfo {
                         status: status[i as usize % status.len()].into(),
                         resets_at_ms: resets[i as usize / status.len() % resets.len()],
+                        windows: Vec::new(),
                     },
                 });
             }

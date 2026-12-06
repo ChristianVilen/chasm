@@ -13,7 +13,7 @@
 {"at":"out:11646","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" then echo finished"}},"id":"tool:toolu_01BxqoFCE3ApcVbAEDjW3BvH"}}}
 {"at":"out:11964","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:toolu_01BxqoFCE3ApcVbAEDjW3BvH"}}}
 {"at":"out:12266","event":{"ItemCompleted":{"item":{"at_ms":9376,"body":{"ToolCall":{"input":{"command":"sleep 4; echo finished","description":"Sleep 4 seconds then echo finished","run_in_background":true},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_01BxqoFCE3ApcVbAEDjW3BvH","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:14748","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:14748","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed","windows":[{"resets_at_ms":1796433000000,"span":"FiveHours","used_pct":40},{"resets_at_ms":1797015600000,"span":"SevenDays","used_pct":6}]}}}}
 {"at":"out:15517","event":{"TaskUpdated":{"task":{"description":"Sleep 4 seconds then echo finished","id":"bcr2c5en8","item":"tool:toolu_01BxqoFCE3ApcVbAEDjW3BvH","kind":"Bash","status":"Running"}}}}
 {"at":"out:15856","event":{"ItemResult":{"id":"tool:toolu_01BxqoFCE3ApcVbAEDjW3BvH","result":{"outcome":"Success","preview":"Command running in background with ID: bcr2c5en8. Output is being written to: /private/tmp/claude-501/-private-var-folders-n7-sg58bw5n6kj3m8j3xq2gk0vr0000gn-T-tmp-IpK4L8tOcD/30cd1568-6f79-4a60-ab04-1e1d885b74e3/tasks/bcr2c5en8.output. You will be notified when it completes. To check interim output, use Read on that file path."}}}}
 {"at":"out:17012","event":{"Context":{"tokens":20661}}}
@@ -46,7 +46,7 @@
 {"at":"out:39078","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" 300 seconds in background"}},"id":"tool:toolu_01Mv83Hba2zGa3E6Rw7MKzhv"}}}
 {"at":"out:39403","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:toolu_01Mv83Hba2zGa3E6Rw7MKzhv"}}}
 {"at":"out:39705","event":{"ItemCompleted":{"item":{"at_ms":37126,"body":{"ToolCall":{"input":{"command":"sleep 300","description":"Sleep for 300 seconds in background","run_in_background":true},"name":"Bash","tool":"Bash"}},"id":"tool:toolu_01Mv83Hba2zGa3E6Rw7MKzhv","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
-{"at":"out:42160","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:42160","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed","windows":[{"resets_at_ms":1796433000000,"span":"FiveHours","used_pct":41},{"resets_at_ms":1797015600000,"span":"SevenDays","used_pct":6}]}}}}
 {"at":"out:42931","event":{"TaskUpdated":{"task":{"description":"Sleep for 300 seconds in background","id":"bsc2c2wxb","item":"tool:toolu_01Mv83Hba2zGa3E6Rw7MKzhv","kind":"Bash","status":"Running"}}}}
 {"at":"out:43271","event":{"ItemResult":{"id":"tool:toolu_01Mv83Hba2zGa3E6Rw7MKzhv","result":{"outcome":"Success","preview":"Command running in background with ID: bsc2c2wxb. Output is being written to: /private/tmp/claude-501/-private-var-folders-n7-sg58bw5n6kj3m8j3xq2gk0vr0000gn-T-tmp-IpK4L8tOcD/30cd1568-6f79-4a60-ab04-1e1d885b74e3/tasks/bsc2c2wxb.output. You will be notified when it completes. To check interim output, use Read on that file path."}}}}
 {"at":"out:44427","event":{"Context":{"tokens":21465}}}

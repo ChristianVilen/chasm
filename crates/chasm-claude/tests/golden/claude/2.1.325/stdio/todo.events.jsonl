@@ -13,7 +13,7 @@
 {"at":"out:16119","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"}"}},"id":"tool:toolu_01F9DsApzuMw7qDnEuRgMAM9"}}}
 {"at":"out:16419","event":{"ItemCompleted":{"item":{"at_ms":14494,"body":{"ToolCall":{"input":{"max_results":1,"query":"select:TodoWrite"},"name":"ToolSearch","tool":"Other"}},"id":"tool:toolu_01F9DsApzuMw7qDnEuRgMAM9","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:17684","event":{"ItemResult":{"id":"tool:toolu_01F9DsApzuMw7qDnEuRgMAM9","result":{"outcome":"Success","preview":"TodoWrite"}}}}
-{"at":"out:19226","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed"}}}}
+{"at":"out:19226","event":{"RateLimit":{"limit":{"resets_at_ms":1796433000000,"status":"allowed","windows":[{"resets_at_ms":1796433000000,"span":"FiveHours","used_pct":42},{"resets_at_ms":1797015600000,"span":"SevenDays","used_pct":6}]}}}}
 {"at":"out:19922","event":{"Context":{"tokens":20919}}}
 {"at":"out:20730","event":{"ItemStarted":{"id":"tool:toolu_01U5KYNXijZUxqNYzgESqm9X","kind":{"TodoList":{}},"scope":{"Main":{}}}}}
 {"at":"out:21405","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"todos\": ["}},"id":"tool:toolu_01U5KYNXijZUxqNYzgESqm9X"}}}

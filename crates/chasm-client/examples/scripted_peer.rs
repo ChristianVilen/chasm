@@ -82,6 +82,7 @@ fn daemon(phase: DaemonPhase) -> Row {
     Row::Daemon(DaemonRow {
         phase,
         harnesses: Vec::new(),
+        usage: Vec::new(),
     })
 }
 

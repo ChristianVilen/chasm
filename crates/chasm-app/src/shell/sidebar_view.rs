@@ -561,6 +561,64 @@ pub(super) mod tests {
         assert!(renders() > drawn, "the sidebar didn't draw a changed fold");
     }
 
+    #[gpui::test]
+    fn the_status_bar_draws_only_when_what_it_shows_changes(cx: &mut TestAppContext) {
+        use chasm_model::{PlanSpan, PlanUsage, PlanWindow};
+        use chasm_protocol::{DaemonPhase, DaemonRow, HarnessUsage, Row, Topic};
+
+        use crate::status_bar::tests::RENDERS as BAR;
+        let daemon = |used_pct| {
+            Row::Daemon(DaemonRow {
+                phase: DaemonPhase::Ready {},
+                harnesses: Vec::new(),
+                usage: vec![HarnessUsage {
+                    harness: chasm_model::Harness::Claude,
+                    usage: PlanUsage {
+                        at_ms: 0,
+                        windows: vec![PlanWindow {
+                            span: PlanSpan::FiveHours,
+                            used_pct,
+                            resets_at_ms: None,
+                        }],
+                    },
+                }],
+            })
+        };
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let mut listed = rows(2, 0);
+        listed.push(daemon(40));
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(handle, true, 0, listed), cx)
+        });
+        cx.run_until_parked();
+        let drawn = |cx: &mut VisualTestContext| {
+            let rev = shell.read_with(cx, |shell, _| shell.sidebar_rev);
+            (rev, BAR.with(Cell::get))
+        };
+        let before = drawn(cx);
+        assert!(before.1 > 0, "the bar never drew");
+
+        // The shell draws again for its own reasons.
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(drawn(cx), before, "the bar drew for the shell");
+
+        // Only the plan's usage changes: the bar draws, the sidebar not.
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(handle, false, 1, vec![daemon(55)]), cx)
+        });
+        cx.run_until_parked();
+        let after = drawn(cx);
+        assert_eq!(after.0, before.0, "the usage drew the sidebar");
+        assert!(after.1 > before.1, "the bar didn't draw the usage");
+        let meter = shell.read_with(cx, |shell, cx| {
+            shell.status_bar.read(cx).state().meters[0].used_pct
+        });
+        assert_eq!(meter, 55);
+    }
+
     /// One project of `worktrees` worktrees with two agents each, the
     /// first `working` of them working.
     fn rows(worktrees: u16, working: u16) -> Vec<chasm_protocol::Row> {

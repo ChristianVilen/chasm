@@ -741,6 +741,7 @@ mod tests {
                 DaemonPhase::ShuttingDown {}
             },
             harnesses: Vec::new(),
+            usage: Vec::new(),
         })
     }
 
