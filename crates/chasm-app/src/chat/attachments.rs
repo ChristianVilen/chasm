@@ -11,7 +11,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::{Attachment, BlobId};
 use gpui::{
     AnyElement, App, Div, Global, Image, ImageFormat, ObjectFit, Pixels, SharedString, div, img,
-    prelude::*, px,
+    prelude::*,
 };
 use image::metadata::Orientation;
 use image::{GenericImageView, ImageDecoder, ImageFormat as Format, ImageReader};
@@ -320,8 +320,8 @@ fn image(blob: &BlobId, media_type: &str, cx: &mut App) -> Option<Arc<Image>> {
     Some(loaded)
 }
 
-/// An image attachment's picture, `w`×`h` with corners of `radius`, or a
-/// placeholder for one whose file is gone.
+/// An image attachment's picture, `w`×`h` design pixels with corners of
+/// `radius`, or a placeholder for one whose file is gone.
 fn picture(a: &Attachment, w: f32, h: f32, radius: Pixels, cx: &mut App) -> AnyElement {
     let source = match a {
         Attachment::Image {
@@ -331,20 +331,22 @@ fn picture(a: &Attachment, w: f32, h: f32, radius: Pixels, cx: &mut App) -> AnyE
     };
     match source {
         Some(source) => img(source)
-            .w(px(w))
-            .h(px(h))
+            .w(style::r(w))
+            .h(style::r(h))
             .rounded(radius)
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
         None => div()
-            .w(px(w))
-            .h(px(h))
+            .w(style::r(w))
+            .h(style::r(h))
             .flex()
             .items_center()
             .justify_center()
             .rounded(radius)
             .bg(style::panel2())
-            .child(icon(Icon::Image, (w.min(h) * 0.6).min(16.)).text_color(style::faint()))
+            .child(
+                icon(Icon::Image, style::r((w.min(h) * 0.6).min(16.))).text_color(style::faint()),
+            )
             .into_any_element(),
     }
 }
@@ -381,13 +383,13 @@ pub fn chip(
     };
     div()
         .flex_none()
-        .max_w(px(260.))
+        .max_w(style::r(260.))
         .h(style::height::H26)
-        .pl(px(5.))
-        .pr(px(3.))
+        .pl(style::r(5.))
+        .pr(style::r(3.))
         .flex()
         .items_center()
-        .gap(px(7.))
+        .gap(style::r(7.))
         .border_1()
         .border_color(style::border())
         .rounded(style::radius::R6)
@@ -413,7 +415,7 @@ pub fn chip(
             div()
                 .id(("attachment-remove", id))
                 .flex_none()
-                .p(px(3.))
+                .p(style::r(3.))
                 .rounded(style::radius::R4)
                 .cursor_pointer()
                 .hover(|s| s.bg(style::panel2()))
@@ -427,7 +429,7 @@ pub fn attaching() -> Div {
     div()
         .flex_none()
         .h(style::height::H26)
-        .px(px(9.))
+        .px(style::r(9.))
         .flex()
         .items_center()
         .border_1()
@@ -464,10 +466,10 @@ pub fn thumbnails(attachments: &[Attachment], cx: &mut App) -> Option<AnyElement
             Attachment::Text { bytes, lines, .. } => div()
                 .flex_none()
                 .h(style::height::H26)
-                .px(px(9.))
+                .px(style::r(9.))
                 .flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(style::r(7.))
                 .border_1()
                 .border_color(style::border())
                 .rounded(style::radius::R6)

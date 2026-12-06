@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::shadow;
 use crate::theme::Palette;
-use crate::tokens::{border, motion, radius, text};
+use crate::tokens::{REM, border, motion, r, radius, text};
 
 #[derive(Clone)]
 pub struct MenuItem<A> {
@@ -154,10 +154,10 @@ pub fn panel(c: &Palette) -> gpui::Div {
         .occlude()
         .flex()
         .flex_col()
-        .p(px(INSET - 1.))
+        .p(r(INSET - 1.))
         .rounded(radius::R8)
         .text_size(text::S12_5)
-        .line_height(px(16.))
+        .line_height(r(16.))
         .bg(c.menu)
         .border_1()
         .border_color(c.menu_edge)
@@ -207,14 +207,16 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .take(checked.unwrap_or(0))
             .map(|item| row_height(item, described.is_some()))
             .sum();
+        // The rows' heights are the design's, scaled with the window's rem.
+        let zoom = window.rem_size() / REM;
         let (height, visible_top, scroll_offset) =
-            popup_geometry(checked_top, window.viewport_size().height.into());
+            popup_geometry(checked_top, f32::from(window.viewport_size().height) / zoom);
         let initialize = |window: &mut Window, cx: &mut gpui::Context<MenuState>| {
             let previous = window.focused(cx);
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             let scroll = ScrollHandle::new();
-            scroll.set_offset(point(px(0.), px(-scroll_offset)));
+            scroll.set_offset(point(px(0.), px(-scroll_offset * zoom)));
             MenuState {
                 focus,
                 previous,
@@ -261,9 +263,9 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .id("menu-panel")
             .track_focus(&state.read(cx).focus)
             .key_context("Menu")
-            .min_w(px(220.))
-            .max_w(px(360.))
-            .max_h(px(height))
+            .min_w(r(220.))
+            .max_w(r(360.))
+            .max_h(r(height))
             .overflow_y_scroll()
             .track_scroll(&state.read(cx).scroll)
             .on_mouse_down_out({
@@ -299,11 +301,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 None if item.heading && described.is_some() => div()
                     .id(("menu-heading", ix))
                     .flex_none()
-                    .h(px(HEADING_HEIGHT))
+                    .h(r(HEADING_HEIGHT))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
+                    .gap(r(6.))
+                    .px(r(8.))
                     .pt(px(1.))
                     .text_size(text::S11_5)
                     .font_weight(FontWeight::MEDIUM)
@@ -312,7 +314,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         svg()
                             .flex_none()
                             .path(path)
-                            .size(px(size))
+                            .size(r(size))
                             .text_color(item.icon_color.unwrap_or(c.muted))
                     }))
                     .child(div().truncate().child(item.label.clone()))
@@ -320,11 +322,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 None if item.heading => div()
                     .id(("menu-heading", ix))
                     .flex_none()
-                    .h(px(HEADING_HEIGHT))
-                    .px(px(8.))
-                    .pt(px(5.))
-                    .pb(px(4.))
-                    .line_height(px(HEADING_LINE))
+                    .h(r(HEADING_HEIGHT))
+                    .px(r(8.))
+                    .pt(r(5.))
+                    .pb(r(4.))
+                    .line_height(r(HEADING_LINE))
                     .text_size(text::S10_5)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c.faint)
@@ -334,9 +336,9 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 None => div()
                     .id(("menu-separator", ix))
                     .flex_none()
-                    .h(px(SEPARATOR_HEIGHT))
-                    .px(px(2.))
-                    .py(px(4.))
+                    .h(r(SEPARATOR_HEIGHT))
+                    .px(r(2.))
+                    .py(r(4.))
                     .child(div().h(border::HAIRLINE).bg(c.menu_line))
                     .on_mouse_move({
                         let state = state.clone();
@@ -359,7 +361,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .px(px(8.))
+                        .px(r(8.))
                         .rounded(radius::R5)
                         .text_color(if enabled { c.text } else { c.faint })
                         .when(enabled, |row| row.active(|style| style.opacity(0.8)))
@@ -381,12 +383,12 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         });
                     if let Some(name_width) = described {
                         let lit = item.checked || selected == Some(ix);
-                        row.h(px(ROW_HEIGHT))
-                            .gap(px(12.))
+                        row.h(r(ROW_HEIGHT))
+                            .gap(r(12.))
                             .child(
                                 div()
                                     .flex_none()
-                                    .w(px(name_width))
+                                    .w(r(name_width))
                                     .truncate()
                                     .child(item.label.clone()),
                             )
@@ -402,27 +404,27 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             .child(
                                 div()
                                     .flex_none()
-                                    .w(px(26.))
-                                    .pl(px(8.))
+                                    .w(r(26.))
+                                    .pl(r(8.))
                                     .text_color(c.accent)
                                     .child(if item.checked { "✓" } else { "" }),
                             )
                             .into_any_element()
                     } else {
-                        row.h(px(row_height(item, false)))
-                            .gap(px(9.))
+                        row.h(r(row_height(item, false)))
+                            .gap(r(9.))
                             .when(checks, |row| {
                                 row.child(
                                     div()
-                                        .w(px(12.))
+                                        .w(r(12.))
                                         .flex_none()
                                         .text_center()
                                         .child(if item.checked { "✓" } else { "" }),
                                 )
                             })
                             .children(item.icon.clone().map(|(path, size)| {
-                                div().w(px(16.)).flex_none().flex().justify_center().child(
-                                    svg().path(path).size(px(size)).text_color(if enabled {
+                                div().w(r(16.)).flex_none().flex().justify_center().child(
+                                    svg().path(path).size(r(size)).text_color(if enabled {
                                         item.icon_color.unwrap_or(c.muted)
                                     } else {
                                         c.faint
@@ -440,7 +442,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                         div()
                                             .truncate()
                                             .text_size(text::S11_5)
-                                            .line_height(px(15.))
+                                            .line_height(r(15.))
                                             .text_color(c.muted)
                                             .child(subtitle)
                                     })),
@@ -449,7 +451,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                 div()
                                     .flex_none()
                                     .ml_auto()
-                                    .pl(px(14.))
+                                    .pl(r(14.))
                                     .text_size(text::S11_5)
                                     .text_color(c.faint)
                                     .child(detail)
@@ -467,7 +469,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         }
         if self.popup {
             anchored()
-                .offset(point(px(0.), px(-INSET - visible_top)))
+                .offset(point(px(0.), px(-INSET - visible_top) * zoom))
                 .snap_to_window_with_margin(px(8.))
                 .child(panel)
                 .into_any_element()

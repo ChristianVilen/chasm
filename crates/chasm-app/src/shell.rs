@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use chasm_client::terminal::Status;
 use chasm_client::{ConnState, Incompatible, View};
+use chasm_config::Ui;
 use chasm_core::channel::ChannelPaths;
 use chasm_editor::Editor;
 use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
@@ -56,12 +57,26 @@ use crate::status_bar::{self, StatusBar};
 use crate::style;
 use crate::sync::{Acked, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
+use crate::text_size::{self, TextSize};
 use crate::titlebar;
 use crate::workspace::{self, LayoutOps, Outcome, Overlay, Place, Selection};
 use marks::Seen;
 use sidebar_view::{ActionsShown, Peekable, SidebarView};
 
-actions!(shell, [NewAgent, NewWorktreeAgent, Quit]);
+actions!(
+    shell,
+    [
+        NewAgent,
+        NewWorktreeAgent,
+        Quit,
+        TextLarger,
+        TextSmaller,
+        TextReset
+    ]
+);
+
+/// ⌘= / ⌘+, ⌘- and ⌘0: the text size, from anywhere but the armed prefix.
+const TEXT_SIZE_KEYS: [&str; 4] = ["cmd-=", "cmd-+", "cmd--", "cmd-0"];
 
 /// Binds the window's keys. ⌃T and ⌃N reach the shell from the composer
 /// too, over the editor's own uses of them, but not from a terminal, whose
@@ -96,9 +111,20 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("ctrl-n", NewWorktreeAgent, ctx),
         ]);
     }
-    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new(TEXT_SIZE_KEYS[0], TextLarger, None),
+        KeyBinding::new(TEXT_SIZE_KEYS[1], TextLarger, None),
+        KeyBinding::new(TEXT_SIZE_KEYS[2], TextSmaller, None),
+        KeyBinding::new(TEXT_SIZE_KEYS[3], TextReset, None),
+    ]);
     // The editor's undo and redo are bound outside every context too.
-    prefix::bind_keys("Shell", &["cmd-q", "cmd-z", "cmd-shift-z"], cx);
+    let global = [
+        ["cmd-q", "cmd-z", "cmd-shift-z"].as_slice(),
+        &TEXT_SIZE_KEYS,
+    ]
+    .concat();
+    prefix::bind_keys("Shell", &global, cx);
     chasm_terminal_view::bind_keys(cx);
 }
 
@@ -255,13 +281,16 @@ pub struct Shell {
     ensuring: HashMap<WorktreeRef, Ensuring>,
     /// The sidebar's folds, kept in the `Workspace`'s `ui_state`.
     folds: Folds,
-    /// Folds changed since last stored.
-    folds_dirty: bool,
-    /// The `ui_state` the folds were last read from; `None` before the
-    /// first `Workspace`.
+    /// The text size: `ui.text_size` from chasmd's config, and the offset
+    /// ⌘= and ⌘- keep in the `ui_state`.
+    text_size: TextSize,
+    /// Folds or the text size changed since last stored.
+    ui_dirty: bool,
+    /// The `ui_state` the folds and text size were last read from; `None`
+    /// before the first `Workspace`.
     ui_state_seen: Option<Option<String>>,
     /// The `SetUiState` storing them, while on its way.
-    folds_sent: Option<ActionId>,
+    ui_sent: Option<ActionId>,
     /// The session menu open.
     menu: Option<OpenMenu>,
     /// How many menus were opened, each one's panel state its own.
@@ -309,7 +338,7 @@ impl Shell {
         });
         // Folds changed while chasmd was away are stored once it's back.
         cx.observe(&hub, |this, _, cx| {
-            this.save_folds(cx);
+            this.save_ui_state(cx);
             this.refresh_status(cx);
             cx.notify()
         })
@@ -429,9 +458,10 @@ impl Shell {
             peek,
             ensuring: HashMap::new(),
             folds: Folds::default(),
-            folds_dirty: false,
+            text_size: TextSize::default(),
+            ui_dirty: false,
             ui_state_seen: None,
-            folds_sent: None,
+            ui_sent: None,
             menu: None,
             menus_opened: 0,
             restoring: HashSet::new(),
@@ -717,17 +747,21 @@ impl Shell {
                 window: layout.window(layout.active?)?.clone(),
             })
         });
-        // The stored folds, first; then another's, unless the app's own
-        // are on their way. An unchanged `ui_state` leaves those the app
-        // couldn't store in it.
+        // The stored folds and text size, first; then another's, unless
+        // the app's own are on their way. An unchanged `ui_state` leaves
+        // those the app couldn't store in it.
+        let mut text_size = self.text_size;
+        text_size.base = (view.config.as_ref()).map_or(Ui::DEFAULT_TEXT_SIZE, |c| c.text_size);
         if self.ui_state_seen.as_ref() != Some(&view.ui_state) {
             let first = self.ui_state_seen.is_none();
             self.ui_state_seen = Some(view.ui_state.clone());
-            if first || (self.folds_sent.is_none() && !self.folds_dirty) {
+            if first || (self.ui_sent.is_none() && !self.ui_dirty) {
                 self.folds = Folds::parse(view.ui_state.as_deref());
-                self.folds_dirty = false;
+                text_size.offset = text_size::parse(view.ui_state.as_deref());
+                self.ui_dirty = false;
             }
         }
+        self.text_size = text_size;
         // A renamed tab that went away takes its editor with it.
         let renamed_gone = self.renaming.as_ref().is_some_and(|r| {
             view.layouts
@@ -771,7 +805,8 @@ impl Shell {
         traversal::observe(&mut self.traversal, shown);
         self.settle_preview(true);
         self.workspace_loaded = true;
-        self.save_folds(cx);
+        self.save_ui_state(cx);
+        chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
         if renamed_gone {
             self.renaming = None;
             self.focus_selected = true;
@@ -813,7 +848,7 @@ impl Shell {
         self.commit_rename(cx);
         self.leave_loose(cx);
         self.unfold(&worktree.project);
-        self.save_folds(cx);
+        self.save_ui_state(cx);
         self.layout(
             LayoutAction::SelectWorktree {
                 worktree,
@@ -871,7 +906,7 @@ impl Shell {
             };
             if let Some(project) = project {
                 self.unfold(&project);
-                self.save_folds(cx);
+                self.save_ui_state(cx);
             }
             self.loose = Some(selection);
             self.loose_after = self.ops.supersede_selections();
@@ -973,7 +1008,7 @@ impl Shell {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(&name, cx);
             editor.set_markdown(false, cx);
-            editor.set_style(rename_style(), cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| rename_style(), cx);
             editor.select_range(0..name.len(), cx);
             editor
         });
@@ -1041,20 +1076,20 @@ impl Shell {
             SidebarEvent::CloseShell(id) => self.close_shell(id, cx),
             SidebarEvent::ToggleFold(project) => {
                 self.folds.toggle_fold(&project);
-                self.folds_dirty = true;
-                self.save_folds(cx);
+                self.ui_dirty = true;
+                self.save_ui_state(cx);
                 cx.notify();
             }
             SidebarEvent::ToggleQuiet(project) => {
                 self.folds.toggle_quiet(&project);
-                self.folds_dirty = true;
-                self.save_folds(cx);
+                self.ui_dirty = true;
+                self.save_ui_state(cx);
                 cx.notify();
             }
             SidebarEvent::ToggleSnoozed => {
                 self.folds.toggle_snoozed();
-                self.folds_dirty = true;
-                self.save_folds(cx);
+                self.ui_dirty = true;
+                self.save_ui_state(cx);
                 cx.notify();
             }
             SidebarEvent::NewAgent => self.new_agent(cx),
@@ -1075,18 +1110,50 @@ impl Shell {
         }
     }
 
+    /// ⌘= (`Some(true)`), ⌘- (`Some(false)`) or ⌘0 (`None`): the text
+    /// size a step larger, smaller or back at `ui.text_size`, stored, and
+    /// said for a moment.
+    fn step_text_size(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        // Until the workspace is in, neither the size to step from nor the
+        // state to keep it in is known.
+        if !self.workspace_loaded {
+            return;
+        }
+        let next = match larger {
+            Some(up) => self.text_size.step(up),
+            None => Some(self.text_size.reset()),
+        };
+        let Some(next) = next else {
+            let limit = if larger == Some(true) {
+                "largest"
+            } else {
+                "smallest"
+            };
+            let percent = self.text_size.percent();
+            return self.hint(format!("Text size {percent}%, the {limit}"), cx);
+        };
+        if next != self.text_size {
+            self.text_size = next;
+            chasm_ui::theme::set_zoom(next.scale(), cx);
+            self.ui_dirty = true;
+            self.save_ui_state(cx);
+        }
+        self.hint(format!("Text size {}%", next.percent()), cx);
+    }
+
     /// Unfolds `project`, to be stored.
     fn unfold(&mut self, project: &ProjectId) {
         if self.folds.unfold(project) {
-            self.folds_dirty = true;
+            self.ui_dirty = true;
         }
     }
 
-    /// Stores the folds if they changed, one `SetUiState` at a time, into
-    /// the `ui_state` as last seen so the rest of it stays. A `ui_state`
-    /// the app can't read keeps them in the app alone.
-    fn save_folds(&mut self, cx: &mut Context<Self>) {
-        if !self.folds_dirty || self.folds_sent.is_some() || !self.workspace_loaded {
+    /// Stores the folds and the text size if they changed, one
+    /// `SetUiState` at a time, into the `ui_state` as last seen so the
+    /// rest of it stays. A `ui_state` the app can't read keeps them in the
+    /// app alone.
+    fn save_ui_state(&mut self, cx: &mut Context<Self>) {
+        if !self.ui_dirty || self.ui_sent.is_some() || !self.workspace_loaded {
             return;
         }
         let hub = self.hub.read(cx);
@@ -1097,15 +1164,17 @@ impl Shell {
             return;
         };
         let current = view.ui_state.as_deref();
-        self.folds_dirty = false;
-        let Some(blob) = self.folds.patch(current) else {
+        self.ui_dirty = false;
+        let Some(blob) = (self.folds.patch(current))
+            .and_then(|blob| text_size::patch(self.text_size.offset, Some(&blob)))
+        else {
             return;
         };
         if Some(blob.as_str()) == current {
             return;
         }
         let action = Action::SetUiState { ui_state: blob };
-        self.folds_sent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        self.ui_sent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
     }
 
     /// A quiet worktree's line: selects it, with a shell in a new tab
@@ -1635,14 +1704,17 @@ impl Shell {
         }
         // A conflict it sends again.
         self.send_layout(cx);
-        if self.folds_sent == Some(acked.id) {
-            self.folds_sent = None;
+        if self.ui_sent == Some(acked.id) {
+            self.ui_sent = None;
             if let ActResult::Rejected { reason } = &acked.result {
-                self.notice = Some(format!("Couldn't keep the folds: {}", describe(reason)));
+                self.notice = Some(format!(
+                    "Couldn't keep the folds and text size: {}",
+                    describe(reason)
+                ));
                 cx.notify();
             }
             // What changed meanwhile.
-            self.save_folds(cx);
+            self.save_ui_state(cx);
             return;
         }
         let ensured = self
@@ -2183,9 +2255,9 @@ impl Shell {
         let hide = cx.listener(|this, _: &ClickEvent, _, cx| this.hide_popup(cx));
         let header = div()
             .flex_none()
-            .h(px(32.))
-            .pl(px(12.))
-            .pr(px(6.))
+            .h(style::r(32.))
+            .pl(style::r(12.))
+            .pr(style::r(6.))
             .flex()
             .items_center()
             .gap_2()
@@ -2226,9 +2298,9 @@ impl Shell {
             Some(mounted) => div()
                 .flex_1()
                 .min_h_0()
-                .px(px(12.))
-                .pt(px(8.))
-                .pb(px(10.))
+                .px(style::r(12.))
+                .pt(style::r(8.))
+                .pb(style::r(10.))
                 // A cached view: output in another pane doesn't repaint this one.
                 .child(
                     mounted
@@ -2537,7 +2609,7 @@ fn placeholder(text: impl Into<SharedString>) -> Div {
 fn read_only() -> Div {
     div()
         .flex_none()
-        .px(px(7.))
+        .px(style::r(7.))
         .rounded(style::radius::R9)
         .border_1()
         .border_color(style::edge())
@@ -2559,7 +2631,11 @@ fn strip(tone: gpui::Rgba, message: String, detail: Option<SharedString>) -> gpu
         .bg(style::panel2())
         .border_b_1()
         .border_color(style::border())
-        .child(div().mt(px(5.)).child(sidebar::status_dot(tone, false)))
+        .child(
+            div()
+                .mt(style::r(5.))
+                .child(sidebar::status_dot(tone, false)),
+        )
         .child(
             div()
                 .flex_1()
@@ -2576,7 +2652,7 @@ fn strip(tone: gpui::Rgba, message: String, detail: Option<SharedString>) -> gpu
                 .children(detail.map(|d| {
                     div()
                         .id("banner-detail")
-                        .max_h(px(160.))
+                        .max_h(style::r(160.))
                         .overflow_y_scroll()
                         .text_size(style::size::S11)
                         .font_family(style::mono())
@@ -2591,7 +2667,7 @@ fn rename_style() -> chasm_editor::EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     chasm_editor::EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: style::size::S12_5,
+        font_size: style::design_px(style::size::S12_5),
         line_height: px(17.),
         padding_x: px(0.),
         padding_top: px(0.),
@@ -2608,8 +2684,8 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex_none()
-        .px(px(10.))
-        .py(px(3.))
+        .px(style::r(10.))
+        .py(style::r(3.))
         .rounded(style::radius::R6)
         .border_1()
         .border_color(style::edge())
@@ -2641,6 +2717,8 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Before anything lays out: the tokens, in rems, follow it.
+        window.set_rem_size(chasm_ui::theme::rem(cx));
         self.shell.update(cx, |shell, cx| shell.frame(window, cx))
     }
 }
@@ -2771,6 +2849,13 @@ impl Shell {
             )
             .on_action(cx.listener(|this, _: &ArmPrefix, window, cx| this.arm_prefix(window, cx)))
             .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| this.run(*cmd, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &TextLarger, _, cx| this.step_text_size(Some(true), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &TextSmaller, _, cx| this.step_text_size(Some(false), cx)),
+            )
+            .on_action(cx.listener(|this, _: &TextReset, _, cx| this.step_text_size(None, cx)))
             // A divider is let go wherever the mouse is, over what lets
             // the window see it or not.
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {

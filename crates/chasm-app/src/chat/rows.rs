@@ -6,7 +6,7 @@ use chasm_model::{
 };
 use chasm_protocol::TimelineRow;
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Pixels, Rgba,
+    AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba,
     ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, point, prelude::*,
     px, relative,
 };
@@ -155,8 +155,8 @@ impl ChatView {
                 if open {
                     col = col.child(
                         div()
-                            .pl(px(22.))
-                            .pt(px(2.))
+                            .pl(style::r(22.))
+                            .pt(style::r(2.))
                             .text_size(style::size::S12_5)
                             .line_height(relative(1.55))
                             .text_color(style::faint())
@@ -303,7 +303,7 @@ impl ChatView {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p(px(12.))
+                .p(style::r(12.))
                 .border_1()
                 .border_color(style::border())
                 .rounded(style::radius::R8)
@@ -340,16 +340,16 @@ impl ChatView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .h(px(28.))
-                        .px(px(10.))
+                        .h(style::r(28.))
+                        .px(style::r(10.))
                         .text_size(style::size::S12_5)
                         .text_color(style::muted())
                         .child("Unrecognized event"),
                 )
                 .child(
                     pre(last_lines(preview, 12).1)
-                        .pl(px(10.))
-                        .pb(px(9.))
+                        .pl(style::r(10.))
+                        .pb(style::r(9.))
                         .text_color(style::faint()),
                 )
                 .into_any_element(),
@@ -394,7 +394,7 @@ impl ChatView {
             .flex()
             .flex_col()
             .gap(style::space::S8)
-            .pt(px(11.))
+            .pt(style::r(11.))
             .px(style::space::S14)
             .pb(style::space::S12)
             .border_1()
@@ -414,7 +414,7 @@ impl ChatView {
             )
             .child(
                 div()
-                    .pl(px(21.))
+                    .pl(style::r(21.))
                     .text_size(style::size::S12_5)
                     .text_color(style::text2())
                     .child(format!(
@@ -424,7 +424,7 @@ impl ChatView {
             )
             .child(
                 div()
-                    .pl(px(21.))
+                    .pl(style::r(21.))
                     .flex()
                     .items_center()
                     .gap(style::space::S8)
@@ -501,8 +501,8 @@ impl ChatView {
         };
         let bubble = div()
             .max_w(relative(0.8))
-            .px(px(13.))
-            .py(px(8.))
+            .px(style::r(13.))
+            .py(style::r(8.))
             .bg(style::panel2())
             .border_1()
             .border_color(match from {
@@ -529,7 +529,7 @@ impl ChatView {
             .children(long.then(|| {
                 div()
                     .id("more")
-                    .mt(px(3.))
+                    .mt(style::r(3.))
                     .text_size(style::size::S12)
                     .text_color(style::accent())
                     .cursor_pointer()
@@ -600,7 +600,7 @@ impl ChatView {
                 Token::Path(path)
                     if super::composer::known_mention(&token.kind, commands, listing.as_ref()) =>
                 {
-                    mention_chip(path)
+                    mention_chip(path, self.zoom)
                 }
                 _ => continue,
             };
@@ -727,7 +727,7 @@ impl ChatView {
                 style,
                 ElementId::Name("md".into()),
                 Some(self.select_body(ix, 0)),
-                caret_inline.then(ui::inline_caret),
+                caret_inline.then(|| ui::inline_caret(self.zoom)),
             ));
         }
         if last {
@@ -762,8 +762,8 @@ impl ChatView {
             .flex()
             .items_center()
             .gap(style::space::S5)
-            .h(px(20.))
-            .px(px(7.))
+            .h(style::r(20.))
+            .px(style::r(7.))
             .rounded(style::radius::R5)
             .text_size(style::size::S11_5)
             .text_color(style::muted())
@@ -785,9 +785,9 @@ impl ChatView {
         Some(
             div()
                 .flex()
-                .gap(px(2.))
+                .gap(style::r(2.))
                 .mt(style::space::S4)
-                .ml(px(-7.))
+                .ml(style::r(-7.))
                 .invisible()
                 .group_hover("reply", |s| s.visible())
                 .child(fork),
@@ -951,7 +951,7 @@ fn text_end(mut body: Div, item: &Item, caret: bool) -> Div {
     if item.status == ItemStatus::Interrupted {
         body = body.child(
             div()
-                .mt(px(4.))
+                .mt(style::r(4.))
                 .text_size(style::size::S11_5)
                 .text_color(style::wait())
                 .child("The reply was cut off when the turn ended."),
@@ -969,9 +969,9 @@ fn toggle(
 }
 
 /// The space a row keeps above its content, inside the row.
-pub(super) fn row_gap(gap: Gap) -> Pixels {
+pub(super) fn row_gap(gap: Gap) -> gpui::Rems {
     match gap {
-        Gap::None => px(0.),
+        Gap::None => gpui::Rems::ZERO,
         Gap::Top => style::space::S16 + style::space::S8,
         Gap::Tight => style::space::S6,
         Gap::Normal => style::space::S14,
@@ -988,8 +988,8 @@ fn frame(row: &Row, content: AnyElement) -> AnyElement {
     inner = if row.depth > 0 {
         inner.child(
             div()
-                .ml(px(7. + 16. * f32::from(row.depth - 1)))
-                .pl(px(14.))
+                .ml(style::r(7. + 16. * f32::from(row.depth - 1)))
+                .pl(style::r(14.))
                 .pt(gap)
                 .border_l_1()
                 .border_color(style::border())
@@ -1019,7 +1019,7 @@ fn faint_line(text: &'static str) -> Div {
     div()
         .flex()
         .justify_center()
-        .h(px(24.))
+        .h(style::r(24.))
         .items_center()
         .text_size(style::size::S11_5)
         .text_color(style::faint())
@@ -1063,7 +1063,7 @@ fn foldable(
 fn chip(text: &'static str) -> Div {
     div()
         .flex_none()
-        .px(px(5.))
+        .px(style::r(5.))
         .rounded(style::radius::R4)
         .bg(style::panel2())
         .font_family(style::mono())
@@ -1360,7 +1360,7 @@ impl ChatView {
             .clone();
         let wheel = handle.clone();
         well.id(ElementId::Name(format!("well-{which:?}").into()))
-            .max_h(px(WELL_MAX))
+            .max_h(style::r(WELL_MAX))
             // Hidden, not scrolled: the wheel is handled here, so it
             // reaches the transcript only at an end.
             .overflow_hidden()
@@ -1492,8 +1492,8 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
         .flex()
         .items_center()
         .gap_2()
-        .h(px(28.))
-        .px(px(10.))
+        .h(style::r(28.))
+        .px(style::r(10.))
         .border_1()
         .border_dashed()
         .border_color(style::edge())
@@ -1505,7 +1505,7 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
         .child(
             div()
                 .flex_none()
-                .px(px(5.))
+                .px(style::r(5.))
                 .rounded(style::radius::R4)
                 .bg(style::panel2())
                 .font_family(style::mono())
@@ -1568,7 +1568,7 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
                 (
                     div()
                         .flex_none()
-                        .w(px(style::icon::I13))
+                        .w(style::icon::I13)
                         .flex()
                         .justify_center()
                         .child(ui::halo_dot(tone))
@@ -1636,30 +1636,33 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
 }
 
 /// A mention of `path` in a sent prompt (`.umen`): its icon, and the path
-/// in a chip.
-fn mention_chip(path: &str) -> Segment {
+/// in a chip, at text zoom `zoom`.
+fn mention_chip(path: &str, zoom: f32) -> Segment {
     let folder = path.ends_with('/');
     Segment {
         text: SharedString::from(path.to_owned()),
         family: Some(style::mono()),
         scale: Some(12. / 13.5),
         color: Some(style::text2().into()),
-        chip: Some(chasm_ui::inline_text::Chip {
-            background: style::mix(style::accent(), 0.11, style::panel2()).into(),
-            border: Some(style::mix(style::accent(), 0.26, style::border()).into()),
-            radius: style::radius::R4,
-            pad_x: px(4.5),
-            pad_top: px(1.),
-            pad_bottom: px(1.),
-            icon: Some(chasm_ui::inline_text::Icon {
-                path: (if folder { Icon::Folder } else { Icon::File })
-                    .path()
-                    .into(),
-                size: px(11.),
-                gap: px(4.),
-                color: Some(style::accent().into()),
-            }),
-        }),
+        chip: Some(
+            chasm_ui::inline_text::Chip {
+                background: style::mix(style::accent(), 0.11, style::panel2()).into(),
+                border: Some(style::mix(style::accent(), 0.26, style::border()).into()),
+                radius: style::radius::R4,
+                pad_x: px(4.5),
+                pad_top: px(1.),
+                pad_bottom: px(1.),
+                icon: Some(chasm_ui::inline_text::Icon {
+                    path: (if folder { Icon::Folder } else { Icon::File })
+                        .path()
+                        .into(),
+                    size: px(11.),
+                    gap: px(4.),
+                    color: Some(style::accent().into()),
+                }),
+            }
+            .zoomed(zoom),
+        ),
         ..Segment::default()
     }
 }

@@ -98,6 +98,9 @@ pub struct MarkupStyle {
     pub table_cell_padding: (Pixels, Pixels),
     /// Space above and below a thematic break.
     pub rule_padding: Pixels,
+    /// The scale [`MarkupStyle::zoomed`] applied, which alerts' padding
+    /// and icons and task list checkboxes follow.
+    pub zoom: f32,
     pub rule_height: Pixels,
     pub rule_color: Hsla,
     pub checkbox_checked: Hsla,
@@ -290,6 +293,7 @@ impl MarkupStyle {
             quote_padding: self.quote_padding * zoom,
             table_cell_padding: (pad_x * zoom, pad_y * zoom),
             rule_padding: self.rule_padding * zoom,
+            zoom: self.zoom * zoom,
             ..self
         }
     }
@@ -366,6 +370,7 @@ impl MarkupStyle {
             table_stripe: c(0xf6f8faff, 0x151b23ff),
             table_cell_padding: (px(13.), px(6.)),
             rule_padding: px(8.),
+            zoom: 1.,
             rule_height: px(1.),
             rule_color: c(0xd1d9e0ff, 0x3d444dff),
             checkbox_checked: c(0x0969daff, 0x4493f8ff),
@@ -745,23 +750,23 @@ impl<'a> Renderer<'a> {
                 div()
                     .border_l(style.quote_bar_width)
                     .border_color(color)
-                    .py(px(8.))
-                    .px(px(16.))
+                    .py(px(8.) * style.zoom)
+                    .px(px(16.) * style.zoom)
                     .child(
                         // A one-line-high title with its octicon, a
                         // paragraph's margin above the body.
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .mb(px(16.))
+                            .gap(px(8.) * style.zoom)
+                            .mb(px(16.) * style.zoom)
                             .line_height(relative(1.))
                             .text_color(color)
                             .font_weight(FontWeight::MEDIUM)
                             .child(
                                 svg()
                                     .path(alert_icon(*kind))
-                                    .size(px(16.))
+                                    .size(px(16.) * style.zoom)
                                     .flex_none()
                                     .text_color(color),
                             )
@@ -911,7 +916,7 @@ impl<'a> Renderer<'a> {
     /// it when the style takes clicks.
     fn checkbox(&mut self, checked: bool) -> AnyElement {
         let style = self.style;
-        let size = px(13.);
+        let size = px(13.) * style.zoom;
         // Centered on the text rather than the line box, whose center sits
         // above the text's because of the space reserved for descenders.
         let top = (style.text_size * style.line_height - size) / 2. + px(1.);
@@ -930,7 +935,7 @@ impl<'a> Renderer<'a> {
                         .child(
                             svg()
                                 .path(CHECK_ICON)
-                                .size(px(11.))
+                                .size(px(11.) * style.zoom)
                                 .text_color(gpui::white()),
                         )
                 },

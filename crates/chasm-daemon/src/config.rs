@@ -79,6 +79,7 @@ impl Settings {
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             editor: current.config.editor.clone(),
+            text_size: current.config.ui.text_size,
             diagnostics: current.diagnostics.clone(),
         }
     }

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{LiveState, LiveTodo, TodoStatus, TurnState};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, ElementId, FontWeight, Pixels, SharedString,
-    Transformation, div, prelude::*, px, radians,
+    Animation, AnimationExt, AnyElement, Context, Div, ElementId, FontWeight, SharedString,
+    Transformation, div, prelude::*, radians,
 };
 
 use super::ChatView;
@@ -19,7 +19,7 @@ use crate::style;
 use crate::tabs::tip;
 
 /// An open list scrolls past this height.
-const LIST_MAX: Pixels = px(192.);
+const LIST_MAX: gpui::Rems = style::r(192.);
 
 /// The dock's state in one chat.
 #[derive(Default)]
@@ -100,7 +100,7 @@ impl ChatView {
             .flex()
             .items_center()
             .gap(style::space::S8)
-            .min_h(px(30.))
+            .min_h(style::r(30.))
             .pl(style::space::S12)
             .pr(style::space::S6)
             .when(!inert, |d| {
@@ -128,7 +128,7 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(style::space::S4)
-                    .px(px(5.))
+                    .px(style::r(5.))
                     .py(style::space::S2)
                     .rounded(style::radius::R5)
                     .when(!inert, |d| {
@@ -244,7 +244,7 @@ fn step(k: usize, todo: &LiveTodo) -> AnyElement {
         .child(
             div()
                 .flex_none()
-                .h(px(16.))
+                .h(style::r(16.))
                 .flex()
                 .items_center()
                 .child(icon(glyph, style::icon::I14).text_color(glyph_color)),
@@ -267,7 +267,7 @@ fn row() -> Div {
         .gap(style::space::S8)
         .px(style::space::S12)
         .py(style::space::S4)
-        .line_height(px(16.))
+        .line_height(style::r(16.))
 }
 
 fn now_ms() -> i64 {

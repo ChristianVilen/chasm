@@ -10,7 +10,7 @@
 use chasm_protocol::layout::{Axis, Direction};
 use gpui::{
     App, Div, FocusHandle, FontWeight, KeyBinding, KeybindingKeystroke, Keystroke, Modifiers,
-    NoAction, SharedString, actions, div, prelude::*, px,
+    NoAction, SharedString, actions, div, prelude::*,
 };
 
 use crate::style;
@@ -372,25 +372,25 @@ pub fn bar() -> Div {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(5.))
+            .gap(style::r(5.))
             .child(
                 div()
                     .flex()
-                    .gap(px(2.))
+                    .gap(style::r(2.))
                     .children(keys.iter().map(|k| kbd(k))),
             )
             .child(description)
     };
     type Hint = (&'static [&'static str], &'static str, bool);
     let (trailing, leading): (Vec<&Hint>, Vec<&Hint>) = HINTS.iter().partition(|h| h.2);
-    let row = || div().flex().items_center().gap(px(14.));
+    let row = || div().flex().items_center().gap(style::r(14.));
     // The keys that leave the prefix stay in view however narrow the
     // window: the others give way, from the end.
     strip()
         .child(
             div()
                 .flex_none()
-                .mr(px(4.))
+                .mr(style::r(4.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(style::accent())
                 .child("⌃F"),
@@ -421,11 +421,11 @@ fn strip() -> Div {
         .left_0()
         .right_0()
         .bottom_0()
-        .h(px(26.))
+        .h(style::r(26.))
         .flex()
         .items_center()
-        .gap(px(14.))
-        .px(px(13.))
+        .gap(style::r(14.))
+        .px(style::r(13.))
         .border_t_1()
         .border_color(style::border())
         .bg(style::panel2())
@@ -437,9 +437,9 @@ fn strip() -> Div {
 
 fn kbd(label: &'static str) -> Div {
     div()
-        .min_w(px(16.))
-        .h(px(16.))
-        .px(px(4.))
+        .min_w(style::r(16.))
+        .h(style::r(16.))
+        .px(style::r(4.))
         .flex()
         .items_center()
         .justify_center()

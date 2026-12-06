@@ -216,7 +216,7 @@ impl ChatView {
             .text_size(style::size::S12)
             .text_color(style::muted())
             .child(label)
-            .child(icon(Icon::ChevronDown, 10.).text_color(style::faint()))
+            .child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
             .when(enabled, |p| {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
@@ -249,7 +249,7 @@ impl ChatView {
                 anchored()
                     .anchor(gpui::Anchor::BottomLeft)
                     .snap_to_window_with_margin(px(8.))
-                    .child(div().id(menu_id).mb(px(4.)).child(menu_panel(
+                    .child(div().id(menu_id).mb(style::r(4.)).child(menu_panel(
                         &chasm_ui::theme::Palette::dark(),
                         &items,
                         move |value: A, _, cx| {

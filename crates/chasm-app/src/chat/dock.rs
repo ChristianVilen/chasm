@@ -214,7 +214,7 @@ impl ChatView {
             .gap(style::space::S10)
             .pt(style::space::S12)
             .px(style::space::S14)
-            .pb(px(13.))
+            .pb(style::r(13.))
             .border_1()
             .border_color(style::mix(tone, edge, style::border()))
             .bg(style::mix(tone, fill, style::panel()))
@@ -242,7 +242,7 @@ impl ChatView {
                     .child(
                         div()
                             .min_w_0()
-                            .max_w(px(320.))
+                            .max_w(style::r(320.))
                             .truncate()
                             .font_family(style::mono())
                             .text_size(style::size::S12)
@@ -518,7 +518,7 @@ impl ChatView {
                 .id(SharedString::from(id))
                 .flex()
                 .items_start()
-                .gap(px(11.))
+                .gap(style::r(11.))
                 .pt(style::space::S9)
                 .pr(style::space::S12)
                 .pb(style::space::S10)
@@ -626,7 +626,7 @@ impl ChatView {
                     div()
                         .flex()
                         .items_baseline()
-                        .pl(px(3.))
+                        .pl(style::r(3.))
                         .child(number_col(qi))
                         .child(
                             div()
@@ -682,10 +682,10 @@ impl ChatView {
             .flex()
             .items_center()
             .gap(style::space::S8)
-            .pt(px(5.))
+            .pt(style::r(5.))
             .pr(style::space::S6)
-            .pb(px(5.))
-            .pl(px(3.))
+            .pb(style::r(5.))
+            .pl(style::r(3.))
             .rounded(style::radius::R6)
             .text_size(style::size::S12_5)
             .when(enabled, |d| {
@@ -710,7 +710,7 @@ impl ChatView {
             line.child(
                 div()
                     .flex_none()
-                    .w(px(14.))
+                    .w(style::r(14.))
                     .child(icon(Icon::Check, style::icon::I12).text_color(style::run())),
             )
             // The answer follows its question, as `.fq.done` reads.
@@ -793,7 +793,7 @@ impl ChatView {
                         .group(group.clone())
                         .flex()
                         .items_start()
-                        .gap(px(11.))
+                        .gap(style::r(11.))
                         .pt(style::space::S9)
                         .pr(style::space::S12)
                         .pb(style::space::S10)
@@ -1066,7 +1066,7 @@ impl ChatView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(style::r(10.))
                             .text_size(style::size::S11_5)
                             .child(div().flex_1().text_color(style::fail()).child(why))
                             .child(
@@ -1200,7 +1200,7 @@ impl ChatView {
                         .child(
                             div()
                                 .flex_none()
-                                .w(px(18.))
+                                .w(style::r(18.))
                                 .font_family(style::mono())
                                 .text_size(style::size::S11)
                                 .text_color(style::faint())
@@ -1249,7 +1249,7 @@ impl ChatView {
                             })
                             .flex()
                             .items_center()
-                            .py(px(4.))
+                            .py(style::r(4.))
                             .child(icon(Icon::X, style::icon::I11).text_color(style::muted())),
                         )
                 }))
@@ -1435,7 +1435,7 @@ fn bubble(text: String) -> Div {
         .flex()
         .flex_col()
         .gap(style::space::S5)
-        .px(px(13.))
+        .px(style::r(13.))
         .py(style::space::S8)
         .rounded_tl(style::radius::R12)
         .rounded_tr(style::radius::R12)
@@ -1469,7 +1469,7 @@ fn card_heading(tone: gpui::Rgba) -> Div {
         .flex()
         .items_center()
         .gap(style::space::S10)
-        .pl(px(3.))
+        .pl(style::r(3.))
         .text_size(style::size::S13_5)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::strong())
@@ -1561,7 +1561,7 @@ fn answered(picks: Option<&Picks>, form: Option<&Form>, qi: usize) -> bool {
 fn number_col(qi: usize) -> Div {
     div()
         .flex_none()
-        .w(px(14.))
+        .w(style::r(14.))
         .font_family(style::mono())
         .text_size(style::size::S11)
         .text_color(style::faint())
@@ -1572,8 +1572,8 @@ fn number_col(qi: usize) -> Div {
 fn checkbox(on: bool) -> Div {
     div()
         .flex_none()
-        .mt(px(2.))
-        .size(px(14.))
+        .mt(style::r(2.))
+        .size(style::r(14.))
         .flex()
         .items_center()
         .justify_center()
@@ -1581,7 +1581,7 @@ fn checkbox(on: bool) -> Div {
         .map(|d| {
             if on {
                 d.bg(style::ask())
-                    .child(icon(Icon::Check, 10.).text_color(style::bg()))
+                    .child(icon(Icon::Check, style::r(10.)).text_color(style::bg()))
             } else {
                 d.border(px(1.5)).border_color(style::edge())
             }
@@ -1595,7 +1595,7 @@ fn form_keys(n: usize) -> Div {
         .flex_wrap()
         .items_center()
         .gap(style::space::S5)
-        .pl(px(3.))
+        .pl(style::r(3.))
         .text_size(style::size::S11_5)
         .text_color(style::faint())
         .child("Press")
@@ -1615,7 +1615,7 @@ fn key_hint(n: usize) -> Div {
         .flex()
         .items_center()
         .gap(style::space::S5)
-        .pl(px(3.))
+        .pl(style::r(3.))
         .text_size(style::size::S11_5)
         .text_color(style::faint())
         .child("Press")
@@ -1661,7 +1661,7 @@ fn well(shell: bool, text: String) -> Div {
     div()
         .flex()
         .gap(style::space::S9)
-        .px(px(11.))
+        .px(style::r(11.))
         .py(style::space::S8)
         .rounded(style::radius::R6)
         .bg(style::well())

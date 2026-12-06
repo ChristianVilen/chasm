@@ -81,7 +81,7 @@ impl ChatView {
             );
         let bar = div()
             .relative()
-            .h(px(3.))
+            .h(style::r(3.))
             .mt(style::space::S7)
             .mb(style::space::S6)
             .rounded(px(2.))
@@ -128,7 +128,7 @@ impl ChatView {
                     style::strong(),
                 )
             } else if k == at {
-                (ui::spinner(11., style::run()), style::strong())
+                (ui::spinner(style::icon::I11, style::run()), style::strong())
             } else {
                 (
                     icon(Icon::Circle, style::icon::I12)
@@ -142,9 +142,9 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(style::space::S8)
-                    .h(px(24.))
+                    .h(style::r(24.))
                     .text_color(tone)
-                    .child(div().flex_none().w(px(12.)).child(mark))
+                    .child(div().flex_none().w(style::r(12.)).child(mark))
                     .child(
                         div()
                             .flex_1()
@@ -182,7 +182,7 @@ impl ChatView {
             })
             .map(|why| {
                 div()
-                    .mt(px(9.))
+                    .mt(style::r(9.))
                     .text_size(style::size::S12)
                     .text_color(style::fail())
                     .debug_selector(|| "setup-refused".into())
@@ -203,7 +203,7 @@ impl ChatView {
             .map(|f| f.cwd.clone())
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| row.path.clone());
-        let mut buttons = div().flex().gap(style::space::S8).mt(px(9.));
+        let mut buttons = div().flex().gap(style::space::S8).mt(style::r(9.));
         if stopped {
             buttons = buttons.child(
                 ui::button(
@@ -263,10 +263,10 @@ impl ChatView {
             .max_w(style::column::MAX_WIDTH)
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(style::r(2.))
             .px(style::space::S14)
             .pt(style::space::S12)
-            .pb(px(13.))
+            .pb(style::r(13.))
             .border_1()
             .border_color(if failure.is_some() {
                 style::alpha(style::fail(), 0.45)
@@ -282,11 +282,11 @@ impl ChatView {
             .child(
                 div()
                     .id("setup-steps")
-                    .max_h(px(320.))
+                    .max_h(style::r(320.))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(style::r(2.))
                     .children(steps)
                     .children(why),
             )
@@ -356,12 +356,12 @@ pub(super) struct SetupActed {
 /// at the bottom.
 fn log_well(log: &[String], lines: usize, cut: bool) -> Div {
     div()
-        .ml(px(20.))
-        .mt(px(2.))
+        .ml(style::r(20.))
+        .mt(style::r(2.))
         .mb(style::space::S4)
         .px(style::space::S10)
         .py(style::space::S6)
-        .max_h(px(lines as f32 * 11.5 * 1.55 + 14.))
+        .max_h(style::r(lines as f32 * 11.5 * 1.55 + 14.))
         .flex()
         .flex_col()
         .justify_end()

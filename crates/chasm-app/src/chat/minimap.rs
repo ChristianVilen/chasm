@@ -25,8 +25,8 @@ use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::{FetchBody, FetchId, FetchReq, PageCursor, PromptSummary};
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, Focusable, HighlightStyle, KeyBinding,
-    ListOffset, MouseButton, Pixels, Rgba, ScrollHandle, SharedString, StyledText, Subscription,
-    Task, Window, actions, div, prelude::*, px,
+    ListOffset, MouseButton, Pixels, Rems, Rgba, ScrollHandle, SharedString, StyledText,
+    Subscription, Task, Window, actions, div, prelude::*, px,
 };
 
 use super::ChatView;
@@ -75,9 +75,10 @@ const RAIL_RIGHT: Pixels = px(10.);
 /// A tick's width at rest and while the rail is in use.
 const TICK: f32 = 10.;
 const TICK_WIDE: f32 = 20.;
-/// The list's size, and the gap between it and the rail.
-const LIST_WIDTH: Pixels = px(340.);
-const LIST_HEIGHT: Pixels = px(420.);
+/// The list's size in design pixels, and the gap between it and the
+/// rail.
+const LIST_WIDTH: Rems = style::r(340.);
+const LIST_HEIGHT: f32 = 420.;
 const LIST_GAP: Pixels = px(8.);
 /// The list's header, above its rows, and each row's height.
 const LIST_HEADER: f32 = 40.;
@@ -371,10 +372,9 @@ impl ChatView {
     /// Scrolls to the prompt at `row`, [`JUMP_MARGIN`] below the top: into
     /// the space the row keeps above it.
     fn scroll_to_prompt(&mut self, row: usize) {
-        let gap = self
-            .rows
-            .get(row)
-            .map_or(px(0.), |r| super::rows::row_gap(r.gap));
+        let gap = self.rows.get(row).map_or(px(0.), |r| {
+            super::rows::row_gap(r.gap).to_pixels(chasm_ui::tokens::REM * self.zoom)
+        });
         self.list.scroll_to(ListOffset {
             item_ix: row,
             offset_in_item: (gap - JUMP_MARGIN).max(px(0.)),
@@ -518,7 +518,7 @@ impl ChatView {
         let filter = cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_markdown(false, cx);
-            editor.set_style(super::find::query_style(), cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| super::find::query_style(), cx);
             editor
         });
         let edits = cx.subscribe(&filter, |this: &mut ChatView, _, event, cx| {
@@ -533,10 +533,10 @@ impl ChatView {
         // Your place in the middle of the list.
         let n = self.minimap.len();
         if let Some(place) = self.turns_in_view().iter().position(|v| *v) {
-            let shown = (f32::from(LIST_HEIGHT) - LIST_HEADER).min(n as f32 * LIST_ROW);
+            let shown = (LIST_HEIGHT - LIST_HEADER).min(n as f32 * LIST_ROW);
             let y = (place as f32 * LIST_ROW + LIST_ROW / 2. - shown / 2.)
                 .clamp(0., (n as f32 * LIST_ROW - shown).max(0.));
-            rows.set_offset(gpui::point(px(0.), px(-y)));
+            rows.set_offset(gpui::point(px(0.), px(-y * self.zoom)));
         }
         self.minimap.list = Some(List {
             filter,
@@ -721,7 +721,7 @@ impl ChatView {
                         .top_0()
                         .bottom_0()
                         .right(RAIL_WIDTH + LIST_GAP)
-                        .py(px(8.))
+                        .py(style::r(8.))
                         .flex()
                         .flex_col()
                         .justify_center()
@@ -745,20 +745,20 @@ impl ChatView {
                 .absolute()
                 .right(RAIL_WIDTH + LIST_GAP)
                 .top(px(k as f32 * PITCH + PITCH / 2. - 16.))
-                .w(px(290.))
+                .w(style::r(290.))
                 .flex()
                 .flex_col()
-                .gap(px(5.))
-                .pt(px(9.))
-                .px(px(11.))
-                .pb(px(10.))
+                .gap(style::r(5.))
+                .pt(style::r(9.))
+                .px(style::r(11.))
+                .pb(style::r(10.))
                 .bg(style::panel2())
                 .border_1()
                 .border_color(style::edge())
                 .rounded(style::radius::R8)
                 .shadow(popup_shadow())
                 .text_size(style::size::S12)
-                .line_height(px(18.))
+                .line_height(style::r(18.))
                 .child(
                     div()
                         .text_color(style::strong())
@@ -809,11 +809,11 @@ impl ChatView {
                 .id(("minimap-row", i))
                 .relative()
                 .flex_none()
-                .h(px(LIST_ROW))
-                .px(px(8.))
+                .h(style::r(LIST_ROW))
+                .px(style::r(8.))
                 .flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(style::r(8.))
                 .rounded(style::radius::R5)
                 .cursor_pointer()
                 .text_color(style::text2())
@@ -827,8 +827,8 @@ impl ChatView {
                         div()
                             .absolute()
                             .left(px(1.))
-                            .top(px(6.))
-                            .bottom(px(6.))
+                            .top(style::r(6.))
+                            .bottom(style::r(6.))
                             .w(px(2.))
                             .rounded(px(1.))
                             .bg(style::accent()),
@@ -841,7 +841,7 @@ impl ChatView {
                 .child(
                     div()
                         .flex_none()
-                        .min_w(px(18.))
+                        .min_w(style::r(18.))
                         .text_right()
                         .text_color(style::faint())
                         .font_features(style::tabular())
@@ -879,14 +879,14 @@ impl ChatView {
         });
         let field = div()
             .flex_none()
-            .mt(px(8.))
-            .mx(px(8.))
-            .mb(px(4.))
-            .px(px(8.))
+            .mt(style::r(8.))
+            .mx(style::r(8.))
+            .mb(style::r(4.))
+            .px(style::r(8.))
             .h(style::height::H28)
             .flex()
             .items_center()
-            .gap(px(7.))
+            .gap(style::r(7.))
             .border_1()
             .border_color(if focused {
                 style::edge()
@@ -915,9 +915,9 @@ impl ChatView {
             );
         let none = shown.is_empty().then(|| {
             div()
-                .pt(px(6.))
-                .px(px(8.))
-                .pb(px(8.))
+                .pt(style::r(6.))
+                .px(style::r(8.))
+                .pb(style::r(8.))
                 .text_color(style::faint())
                 .child("No messages match")
         });
@@ -937,7 +937,7 @@ impl ChatView {
                 .flex_shrink(1.)
                 .min_h_0()
                 .w(LIST_WIDTH)
-                .max_h(LIST_HEIGHT)
+                .max_h(style::r(LIST_HEIGHT))
                 .flex()
                 .flex_col()
                 .bg(style::panel2())
@@ -954,8 +954,8 @@ impl ChatView {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&list.rows)
-                        .px(px(4.))
-                        .pb(px(4.))
+                        .px(style::r(4.))
+                        .pb(style::r(4.))
                         .flex()
                         .flex_col()
                         .children(rows)
@@ -1283,7 +1283,7 @@ mod tests {
         let (top, gap, viewport) = chat.read_with(cx, |c, _| {
             (
                 c.list.bounds_for_item(row).unwrap().top(),
-                super::super::rows::row_gap(c.rows[row].gap),
+                super::super::rows::row_gap(c.rows[row].gap).to_pixels(chasm_ui::tokens::REM),
                 c.list.viewport_bounds().top(),
             )
         });
@@ -1333,8 +1333,8 @@ mod tests {
         assert!(open(&chat, cx), "didn't open after 200ms");
         frames(cx);
         let list = cx.debug_bounds("minimap-list").expect("the list shows");
-        assert_eq!(list.size.width, LIST_WIDTH);
-        assert!(list.size.height <= LIST_HEIGHT);
+        assert_eq!(list.size.width, LIST_WIDTH.to_pixels(chasm_ui::tokens::REM));
+        assert!(list.size.height <= px(LIST_HEIGHT));
         assert!(list.right() <= rail.left());
 
         // Leaving the rail for the list keeps it open.

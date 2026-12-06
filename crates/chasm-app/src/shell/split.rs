@@ -905,9 +905,9 @@ impl Shell {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .px(px(12.))
-                        .pt(px(8.))
-                        .pb(px(10.))
+                        .px(style::r(12.))
+                        .pt(style::r(8.))
+                        .pb(style::r(10.))
                         // A cached view: output in another pane doesn't repaint this one.
                         .child(
                             mounted
@@ -926,17 +926,15 @@ impl Shell {
                             |screen, opacity| screen.opacity(opacity),
                         ),
                 )
-                .children(
-                    ended
-                        .as_ref()
-                        .map(|(reason, next)| ended_line(reason, next).px(px(12.)).pb(px(10.))),
-                ),
+                .children(ended.as_ref().map(|(reason, next)| {
+                    ended_line(reason, next).px(style::r(12.)).pb(style::r(10.))
+                })),
             // The screen is gone: what it said is lost, as after a restart.
             (None, Some((reason, next))) => div()
                 .flex_1()
                 .bg(style::well())
-                .px(px(12.))
-                .pt(px(8.))
+                .px(style::r(12.))
+                .pt(style::r(8.))
                 .child(ended_line(reason, next)),
             (None, None) => {
                 let text = match row.map(|r| &r.lifecycle) {
@@ -1295,7 +1293,7 @@ fn ended_line(reason: &str, next: &str) -> Div {
         .flex_none()
         .font_family(style::mono())
         .text_size(style::size::S12)
-        .line_height(px(18.))
+        .line_height(style::r(18.))
         .text_color(style::wait())
         .child(text)
 }

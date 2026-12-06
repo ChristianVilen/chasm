@@ -18,6 +18,7 @@ mod status_bar;
 mod style;
 mod sync;
 mod tabs;
+mod text_size;
 mod titlebar;
 mod workspace;
 

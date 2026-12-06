@@ -10,8 +10,8 @@ use chasm_ui::tokens::motion;
 use gpui::{
     AnyElement, App, AssetSource, Background, Bounds, ContentMask, Corners, Div, ElementId,
     EntityId, Font, Global, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels, Position,
-    Result, Rgba, SharedString, Size, Style, Svg, TextAlign, TextRun, Transformation,
-    TransformationMatrix, Window, div, fill, percentage, prelude::*, px, size, svg,
+    Rems, Result, Rgba, SharedString, Size, Style, Svg, TextAlign, TextRun, Transformation,
+    TransformationMatrix, Window, div, fill, percentage, prelude::*, size, svg,
 };
 
 macro_rules! icons {
@@ -93,14 +93,14 @@ icons! {
     Zoom => "zoom.svg",
 }
 
-/// `icon` at `size` px square.
-pub fn icon(icon: Icon, size: f32) -> Svg {
-    svg().path(icon.path()).flex_none().size(px(size))
+/// `icon` at `size` square.
+pub fn icon(icon: Icon, size: Rems) -> Svg {
+    svg().path(icon.path()).flex_none().size(size)
 }
 
 /// An agent's status `glyph` in `color`; the running one turns, in step
 /// with every other, unless the system asks for reduced motion.
-pub fn status_icon(glyph: Icon, size: f32, color: Rgba) -> AnyElement {
+pub fn status_icon(glyph: Icon, size: Rems, color: Rgba) -> AnyElement {
     let svg = icon(glyph, size).text_color(color);
     if glyph == Icon::StatusRunning {
         Spinner {
@@ -748,7 +748,8 @@ pub fn shimmer(text: impl Into<SharedString>, low: Rgba, high: Rgba) -> AnyEleme
     .into_any_element()
 }
 
-/// A block `size` large with corners of `radius`, blinking once per
+/// A block `size` large at the design's text size, scaled with the
+/// window's rem, with corners of `radius`, blinking once per
 /// [`motion::CARET_BLINK`]: shown for the first half.
 pub fn caret(size: Size<Pixels>, radius: Pixels, color: Hsla) -> AnyElement {
     Live::Caret {
@@ -899,7 +900,7 @@ impl Element for Live {
                 radius,
                 color,
             } => (
-                *size,
+                size.map(|d| d * (window.rem_size() / chasm_ui::tokens::REM)),
                 Ink::Caret {
                     color: *color,
                     radius: *radius,
@@ -970,7 +971,8 @@ pub(crate) mod tests {
     use std::cell::Cell;
 
     use gpui::{
-        Context, Entity, Render, TestAppContext, VisualTestContext, WindowVisibility, div, relative,
+        Context, Entity, Render, TestAppContext, VisualTestContext, WindowVisibility, div, px,
+        relative,
     };
 
     use super::*;
@@ -1023,8 +1025,16 @@ pub(crate) mod tests {
                     )
                     .fade_bottom(px(20.), gpui::black().into()),
                 ),
-                (true, false) => rows.child(status_icon(Icon::StatusRunning, 14., color)),
-                (false, _) => rows.child(status_icon(Icon::StatusIdle, 14., color)),
+                (true, false) => rows.child(status_icon(
+                    Icon::StatusRunning,
+                    chasm_ui::tokens::icon::I14,
+                    color,
+                )),
+                (false, _) => rows.child(status_icon(
+                    Icon::StatusIdle,
+                    chasm_ui::tokens::icon::I14,
+                    color,
+                )),
             };
             spin_scope(cx.entity_id(), rows).into_any_element()
         }

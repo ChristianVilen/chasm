@@ -118,6 +118,8 @@ pub struct ChatView {
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
     markup_plain: Rc<MarkupStyle>,
+    /// The text zoom the markup styles and row heights are for.
+    zoom: f32,
     /// Where each open tool card's wells are scrolled to.
     wells: HashMap<(RowKey, rows::Well), ScrollHandle>,
     /// The transcript's selected text. Its paragraphs are keyed by row,
@@ -249,6 +251,7 @@ impl ChatView {
         };
         let editor = Self::new_editor(session, mode, &actions, window, cx);
         let main = Self::hold(&hub, timeline(session, ScopeId::Main {}), cx);
+        let zoom = chasm_ui::theme::zoom(cx);
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
         list.set_follow_mode(FollowMode::Tail);
         let selection = cx.new(|cx| {
@@ -295,8 +298,9 @@ impl ChatView {
             markdown: MarkdownCache::default(),
             diffs: diff::DiffCache::default(),
             setup_acted: None,
-            markup: Rc::new(style::chat_markup(true)),
-            markup_plain: Rc::new(style::chat_markup(false)),
+            markup: Rc::new(style::chat_markup(true, zoom)),
+            markup_plain: Rc::new(style::chat_markup(false, zoom)),
+            zoom,
             wells: HashMap::new(),
             selection,
             find: None,
@@ -788,6 +792,13 @@ impl Render for ChatView {
             self.dirty = false;
             self.sync(window, cx);
         }
+        let zoom = chasm_ui::theme::zoom(cx);
+        if zoom != self.zoom {
+            self.zoom = zoom;
+            self.markup = Rc::new(style::chat_markup(true, zoom));
+            self.markup_plain = Rc::new(style::chat_markup(false, zoom));
+            self.list.remeasure();
+        }
         self.reconcile(window, cx);
         let transcript = list(
             self.list.clone(),
@@ -797,7 +808,7 @@ impl Render for ChatView {
             }),
         )
         .size_full()
-        .pb(px(32.));
+        .pb(style::r(32.));
         // The transcript fades out above the composer instead of being cut
         // by it (`.composer::before`).
         let fade_background = gpui::linear_gradient(

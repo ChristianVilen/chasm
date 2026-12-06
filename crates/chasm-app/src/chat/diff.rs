@@ -689,7 +689,7 @@ impl ChatView {
                 div()
                     .id("copy-diff")
                     .px(style::space::S7)
-                    .py(gpui::px(3.))
+                    .py(style::r(3.))
                     .rounded(style::radius::R5)
                     .text_size(style::size::S11_5)
                     .text_color(style::muted())

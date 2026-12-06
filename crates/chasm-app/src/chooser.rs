@@ -491,7 +491,7 @@ impl Chooser {
         let query = cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_markdown(false, cx);
-            editor.set_style(query_style(), cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| query_style(), cx);
             editor
         });
         let edits = cx.subscribe(&query, |this, _, event, cx| {
@@ -670,16 +670,16 @@ impl Chooser {
         let line = div()
             .id(("chooser-row", at))
             .flex_none()
-            .h(px(34.))
-            .pl(px(match (tab, row.typed_only) {
+            .h(style::r(34.))
+            .pl(style::r(match (tab, row.typed_only) {
                 (true, _) => 52.,
                 (false, true) => 44.,
                 (false, false) => 30.,
             }))
-            .pr(px(10.))
+            .pr(style::r(10.))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(style::r(10.))
             .rounded(style::radius::R7)
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
@@ -695,7 +695,7 @@ impl Chooser {
                 d.child(
                     div()
                         .flex_none()
-                        .w(px(10.))
+                        .w(style::r(10.))
                         .flex()
                         .justify_end()
                         .text_size(style::size::S11)
@@ -709,7 +709,7 @@ impl Chooser {
             .child(
                 div()
                     .flex_none()
-                    .w(px(if tab { 30. } else { 16. }))
+                    .w(style::r(if tab { 30. } else { 16. }))
                     .flex()
                     .justify_center()
                     .child(mark),
@@ -781,9 +781,9 @@ impl Chooser {
             .children(heading.map(|first| {
                 div()
                     .flex_none()
-                    .px(px(10.))
-                    .pt(px(if first { 4. } else { 8. }))
-                    .pb(px(4.))
+                    .px(style::r(10.))
+                    .pt(style::r(if first { 4. } else { 8. }))
+                    .pb(style::r(4.))
                     .text_size(style::size::S10_5)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::faint())
@@ -801,8 +801,8 @@ impl Chooser {
 pub(crate) fn tag(text: &'static str) -> impl IntoElement {
     div()
         .flex_none()
-        .h(px(17.))
-        .px(px(6.))
+        .h(style::r(17.))
+        .px(style::r(6.))
         .flex()
         .items_center()
         .rounded(style::radius::R9)
@@ -817,7 +817,7 @@ pub(crate) fn query_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
-        font_size: style::size::S14_5,
+        font_size: style::design_px(style::size::S14_5),
         line_height: px(20.),
         padding_x: px(0.),
         padding_top: px(0.),
@@ -834,12 +834,12 @@ pub(crate) fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoEl
     div()
         .flex()
         .items_center()
-        .gap(px(5.))
+        .gap(style::r(5.))
         .children(keys.iter().map(|key| {
             div()
-                .min_w(px(17.))
-                .h(px(17.))
-                .px(px(4.))
+                .min_w(style::r(17.))
+                .h(style::r(17.))
+                .px(style::r(4.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -911,7 +911,7 @@ impl Render for Chooser {
             .child(
                 div()
                     .id("chooser")
-                    .w(px(760.))
+                    .w(style::r(760.))
                     .max_w(window.viewport_size().width - px(48.))
                     .flex()
                     .flex_col()
@@ -925,11 +925,11 @@ impl Render for Chooser {
                     .child(
                         div()
                             .flex_none()
-                            .h(px(48.))
-                            .px(px(16.))
+                            .h(style::r(48.))
+                            .px(style::r(16.))
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(style::r(10.))
                             .child(
                                 icon(
                                     if self.mode == Mode::Windows {
@@ -966,17 +966,17 @@ impl Render for Chooser {
                             .track_scroll(&self.scroll)
                             .max_h(max_h)
                             .overflow_y_scroll()
-                            .p(px(6.))
+                            .p(style::r(6.))
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
+                            .gap(style::r(2.))
                             .border_t_1()
                             .border_color(style::border())
                             .when(none, |d| {
                                 d.child(
                                     div()
-                                        .px(px(14.))
-                                        .py(px(18.))
+                                        .px(style::r(14.))
+                                        .py(style::r(18.))
                                         .text_size(style::size::S12_5)
                                         .text_color(style::faint())
                                         .child(empty),
@@ -985,8 +985,8 @@ impl Render for Chooser {
                             .children(rows)
                             .children(error.map(|e| {
                                 div()
-                                    .px(px(10.))
-                                    .py(px(8.))
+                                    .px(style::r(10.))
+                                    .py(style::r(8.))
                                     .text_size(style::size::S11_5)
                                     .text_color(style::faint())
                                     .child(SharedString::from(format!(
@@ -997,11 +997,11 @@ impl Render for Chooser {
                     .child(
                         div()
                             .flex_none()
-                            .h(px(32.))
-                            .px(px(14.))
+                            .h(style::r(32.))
+                            .px(style::r(14.))
                             .flex()
                             .items_center()
-                            .gap(px(16.))
+                            .gap(style::r(16.))
                             .border_t_1()
                             .border_color(style::border())
                             .bg(style::panel_low())

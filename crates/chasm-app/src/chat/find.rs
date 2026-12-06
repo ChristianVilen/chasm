@@ -147,7 +147,7 @@ impl Find {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_markdown(false, cx);
-            editor.set_style(query_style(), cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| query_style(), cx);
             editor
         });
         let edits = cx.subscribe(&editor, |this: &mut ChatView, _, event, cx| {
@@ -547,7 +547,7 @@ impl ChatView {
                 .occlude()
                 .absolute()
                 .top(style::space::S10)
-                .right(px(42.))
+                .right(style::r(42.))
                 .h(style::height::H32)
                 .pl(style::space::S10)
                 .pr(style::space::S4)
@@ -567,14 +567,14 @@ impl ChatView {
                 .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
                 .child(
                     div()
-                        .w(px(190.))
+                        .w(style::r(190.))
                         .ml(style::space::S6)
                         .overflow_hidden()
                         .child(find.editor.clone()),
                 )
                 .child(
                     div()
-                        .min_w(px(52.))
+                        .min_w(style::r(52.))
                         .mr(style::space::S4)
                         .flex_none()
                         .whitespace_nowrap()
@@ -631,7 +631,7 @@ fn numbered(slot: usize, texts: Vec<String>) -> Vec<(usize, usize, String)> {
 }
 
 /// A square button of the bar showing `glyph`, turned over if `up`.
-fn button(id: &'static str, glyph: Icon, size: f32, up: bool) -> gpui::Stateful<gpui::Div> {
+fn button(id: &'static str, glyph: Icon, size: gpui::Rems, up: bool) -> gpui::Stateful<gpui::Div> {
     let mut glyph = icon(glyph, size).text_color(style::muted());
     if up {
         glyph = glyph.with_transformation(gpui::Transformation::rotate(gpui::radians(
@@ -655,7 +655,7 @@ pub(super) fn query_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: style::size::S12_5,
+        font_size: style::design_px(style::size::S12_5),
         line_height: px(18.),
         padding_x: px(0.),
         padding_top: px(0.),

@@ -36,7 +36,8 @@ fn every_key_is_read() {
          project_roots: [/a]\n\
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
          terminal:\n  shell: /bin/sh\n  scrollback: 500\n\
-         worktree:\n  hook_timeout: 2m\n",
+         worktree:\n  hook_timeout: 2m\n\
+         ui:\n  text_size: 17\n",
     );
     assert_eq!(c.editor.as_deref(), Some("zed --new-window"));
     assert_eq!(c.project_roots, Some(vec![PathBuf::from("/a")]));
@@ -45,6 +46,7 @@ fn every_key_is_read() {
     assert_eq!(c.terminal.shell.as_deref(), Some(Path::new("/bin/sh")));
     assert_eq!(c.terminal.scrollback, Some(500));
     assert_eq!(c.worktree.hook_timeout, Duration::from_secs(120));
+    assert_eq!(c.ui.text_size, 17);
 }
 
 #[test]
@@ -94,6 +96,22 @@ fn wrong_values_of_each_kind_are_errors() {
         (
             "terminal: { shell: /etc }",
             "terminal.shell: /etc is not an executable file",
+        ),
+        (
+            "ui: { text_size: 10 }",
+            "ui.text_size: expected a text size from 11 to 22, not \"10\"",
+        ),
+        (
+            "ui: { text_size: 23 }",
+            "ui.text_size: expected a text size from 11 to 22, not \"23\"",
+        ),
+        (
+            "ui: { text_size: 14.5 }",
+            "ui.text_size: expected a text size from 11 to 22, not \"14.5\"",
+        ),
+        (
+            "ui: { text_size: [14] }",
+            "ui.text_size: expected a text size from 11 to 22, not a list",
         ),
     ] {
         let parsed = parse(text);
@@ -304,6 +322,8 @@ fn show_lists_every_key_with_its_source() {
     assert_eq!(line("retention.keep").value, "1h");
     assert_eq!(line("retention.keep").source, Source::File);
     assert_eq!(line("retention.prune_every").value, "10m");
+    assert_eq!(line("ui.text_size").value, "14");
+    assert_eq!(line("ui.text_size").source, Source::Default);
     assert_eq!(
         line("terminal.shell").value,
         "(the login shell, else /bin/zsh)"

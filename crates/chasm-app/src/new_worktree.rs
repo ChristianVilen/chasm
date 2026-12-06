@@ -175,7 +175,7 @@ impl NewWorktree {
             cx.new(|cx| {
                 let mut editor = Editor::new("", cx);
                 editor.set_markdown(false, cx);
-                editor.set_style(field_style(rows), cx);
+                chasm_ui::theme::follow_zoom(&mut editor, move |_| field_style(rows), cx);
                 editor
             })
         };
@@ -391,7 +391,7 @@ impl NewWorktree {
             Stage::Editing { error } => div()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
+                .gap(style::r(10.))
                 .child(self.tabs(cx))
                 .map(|d| match self.source {
                     Source::Branch => d
@@ -461,7 +461,7 @@ impl NewWorktree {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(style::r(8.))
                     .child(
                         div()
                             .text_size(style::size::S12_5)
@@ -502,7 +502,7 @@ impl NewWorktree {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(style::r(8.))
                     .child(
                         div()
                             .text_size(style::size::S12_5)
@@ -665,8 +665,8 @@ impl NewWorktree {
             let on = self.source == source;
             div()
                 .id(id)
-                .h(px(24.))
-                .px(px(10.))
+                .h(style::r(24.))
+                .px(style::r(10.))
                 .flex()
                 .items_center()
                 .rounded(style::radius::R6)
@@ -683,8 +683,8 @@ impl NewWorktree {
         };
         div()
             .flex()
-            .gap(px(2.))
-            .p(px(2.))
+            .gap(style::r(2.))
+            .p(style::r(2.))
             .rounded(style::radius::R7)
             .border_1()
             .border_color(style::border())
@@ -698,10 +698,10 @@ impl NewWorktree {
     fn pull_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let note = |text: String, fail: bool| {
             div()
-                .h(px(PR_ROW_HEIGHT))
+                .h(style::r(PR_ROW_HEIGHT))
                 .flex()
                 .items_center()
-                .px(px(10.))
+                .px(style::r(10.))
                 .text_size(style::size::S12)
                 .text_color(if fail { style::fail() } else { style::faint() })
                 .child(SharedString::from(text))
@@ -731,10 +731,10 @@ impl NewWorktree {
             .id("pull-list")
             .flex()
             .flex_col()
-            .max_h(px(PR_ROWS * PR_ROW_HEIGHT + 6.))
+            .max_h(style::r(PR_ROWS * PR_ROW_HEIGHT + 6.))
             .overflow_y_scroll()
             .track_scroll(&self.pulls.scroll)
-            .p(px(3.))
+            .p(style::r(3.))
             .rounded(style::radius::R6)
             .border_1()
             .border_color(style::border())
@@ -762,11 +762,11 @@ impl NewWorktree {
         div()
             .id(("pull-row", at))
             .flex_none()
-            .h(px(PR_ROW_HEIGHT))
-            .px(px(8.))
+            .h(style::r(PR_ROW_HEIGHT))
+            .px(style::r(8.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(style::r(8.))
             .rounded(style::radius::R4)
             .cursor_pointer()
             .text_size(style::size::S12_5)
@@ -786,7 +786,7 @@ impl NewWorktree {
             )
             .child(
                 div()
-                    .w(px(10.))
+                    .w(style::r(10.))
                     .flex()
                     .justify_center()
                     .when_some(mark, |d, m| d.child(m)),
@@ -816,7 +816,7 @@ impl NewWorktree {
                 d.child(
                     div()
                         .flex_none()
-                        .px(px(6.))
+                        .px(style::r(6.))
                         .rounded(style::radius::R4)
                         .bg(style::alpha(style::accent(), 0.16))
                         .text_size(style::size::S11_5)
@@ -847,7 +847,7 @@ impl NewWorktree {
         div()
             .flex()
             .flex_col()
-            .gap(px(5.))
+            .gap(style::r(5.))
             .child(
                 div()
                     .text_size(style::size::S12)
@@ -881,8 +881,8 @@ impl NewWorktree {
                         d.child(
                             div()
                                 .absolute()
-                                .top(px(6.))
-                                .left(px(10.))
+                                .top(style::r(6.))
+                                .left(style::r(10.))
                                 .text_size(style::size::S13)
                                 .text_color(style::faint())
                                 .child(placeholder),
@@ -913,9 +913,9 @@ fn log_well(id: &'static str, log: String) -> gpui::Stateful<gpui::Div> {
 }
 
 fn well<E: Styled>(el: E) -> E {
-    el.h(px(132.))
-        .px(px(10.))
-        .py(px(8.))
+    el.h(style::r(132.))
+        .px(style::r(10.))
+        .py(style::r(8.))
         .rounded(style::radius::R6)
         .bg(style::well())
         .border_1()
@@ -938,7 +938,7 @@ fn field_style(rows: (usize, usize)) -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
-        font_size: style::size::S13,
+        font_size: style::design_px(style::size::S13),
         line_height: px(18.),
         padding_x: px(9.),
         padding_top: px(5.),
@@ -959,8 +959,8 @@ fn sheet_button(id: &'static str, label: &'static str, primary: bool) -> gpui::S
     };
     div()
         .id(id)
-        .h(px(26.))
-        .px(px(11.))
+        .h(style::r(26.))
+        .px(style::r(11.))
         .flex()
         .items_center()
         .rounded(style::radius::R6)
@@ -995,7 +995,7 @@ impl Render for NewWorktree {
         };
         let buttons = div()
             .flex()
-            .gap(px(8.))
+            .gap(style::r(8.))
             .justify_end()
             .child(
                 sheet_button(
@@ -1065,13 +1065,16 @@ impl Render for NewWorktree {
             .bg(style::modal_scrim())
             .child(
                 div()
-                    .w(px(520.))
+                    .id("new-worktree-panel")
+                    .w(style::r(520.))
                     .max_w(window.viewport_size().width - px(48.))
+                    .max_h(window.viewport_size().height * 0.8)
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
-                    .px(px(18.))
-                    .py(px(16.))
+                    .gap(style::r(12.))
+                    .px(style::r(18.))
+                    .py(style::r(16.))
                     .rounded(style::radius::R12)
                     .border_1()
                     .border_color(style::edge())

@@ -5,27 +5,23 @@
 //! [`Theme`] is a gpui global read at render time, so any window can use it
 //! with [`get`] or [`palette`]. Appearance changes call [`sync_window`], which
 //! refreshes every window; editors made with [`editor`] restyle themselves.
-//! The same goes for the text zoom the user sets with [`set_zoom`].
+//! The same goes for the text zoom set with [`set_zoom`].
 
 use std::rc::Rc;
 
 use crate::menu::{MenuItem, menu_panel};
 use crate::system;
 use editor::{ContextMenuItem, Editor, EditorStyle};
-use gpui::{AnyElement, App, AppContext, Entity, Global, Hsla, IntoElement, Window};
-
-/// How much one Zoom In or Zoom Out changes the text size.
-pub const ZOOM_STEP: f32 = 0.1;
-const MIN_ZOOM: f32 = 0.7;
-const MAX_ZOOM: f32 = 2.;
+use gpui::{AnyElement, App, AppContext, Context, Entity, Global, Hsla, IntoElement, Window};
 
 pub struct Theme {
     /// Whether the system appearance is dark. The palette is dark either
     /// way.
     pub dark: bool,
     pub palette: Palette,
-    /// The size of the editors', preview's and chat's text relative to the
-    /// default.
+    /// The size of the UI's text relative to the design's: windows set
+    /// their rem from it ([`rem`]), and editors made or styled here, and
+    /// the chat's markdown, scale with it. Terminals don't.
     pub zoom: f32,
     /// Keeps the accessibility display options observer registered.
     _observer: system::AppearanceObserver,
@@ -76,15 +72,24 @@ fn update(dark: bool, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Sets the text zoom, limited to the range the layout supports and rounded
-/// to a step, and returns what it was set to.
-pub fn set_zoom(zoom: f32, cx: &mut App) -> f32 {
-    let zoom = (zoom.clamp(MIN_ZOOM, MAX_ZOOM) / ZOOM_STEP).round() * ZOOM_STEP;
-    if get(cx).zoom != zoom {
+/// Sets the text zoom and redraws every window at it; nothing before
+/// [`init`].
+pub fn set_zoom(zoom: f32, cx: &mut App) {
+    if cx.has_global::<Theme>() && get(cx).zoom != zoom {
         cx.global_mut::<Theme>().zoom = zoom;
         cx.refresh_windows();
     }
-    zoom
+}
+
+/// The text zoom; 1 before [`init`].
+pub fn zoom(cx: &App) -> f32 {
+    cx.try_global::<Theme>().map_or(1., |t| t.zoom)
+}
+
+/// The window's rem at the text zoom: a window's root sets it before
+/// drawing, so the design tokens, in rems, scale with the text.
+pub fn rem(cx: &App) -> gpui::Pixels {
+    crate::tokens::REM * zoom(cx)
 }
 
 /// `style` with its text and the space around it scaled by `zoom`.
@@ -104,15 +109,24 @@ pub fn zoom_editor(style: EditorStyle, zoom: f32) -> EditorStyle {
 pub fn editor(style: fn(&Palette) -> EditorStyle, cx: &mut App) -> Entity<Editor> {
     cx.new(|cx| {
         let mut editor = Editor::new("", cx);
-        editor.set_style(zoom_editor(style(palette(cx)), get(cx).zoom), cx);
+        follow_zoom(&mut editor, move |cx| style(palette(cx)), cx);
         editor.set_context_menu(Rc::new(context_menu));
-        cx.observe_global::<Theme>(move |editor: &mut Editor, cx| {
-            let style = zoom_editor(style(palette(cx)), get(cx).zoom);
-            editor.set_style(style, cx);
-        })
-        .detach();
         editor
     })
+}
+
+/// Styles `editor` by `style`, its sizes at the design's text size,
+/// zoomed, and again whenever the theme or zoom changes.
+pub fn follow_zoom(
+    editor: &mut Editor,
+    style: impl Fn(&App) -> EditorStyle + 'static,
+    cx: &mut Context<Editor>,
+) {
+    editor.set_style(zoom_editor(style(cx), zoom(cx)), cx);
+    cx.observe_global::<Theme>(move |editor: &mut Editor, cx| {
+        editor.set_style(zoom_editor(style(cx), zoom(cx)), cx);
+    })
+    .detach();
 }
 
 /// The editor's right-click menu, drawn like the app's other menus.

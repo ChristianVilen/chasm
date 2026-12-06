@@ -233,7 +233,7 @@ impl Render for StatusBar {
                 Conn::Connected => style::muted(),
                 other => other.tone(),
             })
-            .child(div().size(px(7.)).rounded_full().bg(s.conn.tone()))
+            .child(div().size(style::r(7.)).rounded_full().bg(s.conn.tone()))
             .child(s.conn.label())
             .children(s.channel.as_ref().map(|c| {
                 div()
@@ -247,7 +247,7 @@ impl Render for StatusBar {
             .flex()
             .items_center()
             .gap(style::space::S10)
-            .pl(px(13.))
+            .pl(style::r(13.))
             .pr(style::space::S6)
             .border_t_1()
             .border_color(style::border())
@@ -298,7 +298,7 @@ fn sep() -> Div {
     div()
         .flex_none()
         .w(style::border::HAIRLINE)
-        .h(px(11.))
+        .h(style::r(11.))
         .bg(style::border())
 }
 
@@ -329,7 +329,12 @@ fn meter_view(m: &Meter) -> impl IntoElement {
                 .font_features(style::tabular())
                 .text_color(m.tone.color())
                 .child(m.used_pct.to_string())
-                .child(div().text_size(px(11. * 0.82)).opacity(0.7).child("%")),
+                .child(
+                    div()
+                        .text_size(style::r(11. * 0.82))
+                        .opacity(0.7)
+                        .child("%"),
+                ),
         )
 }
 
@@ -345,25 +350,25 @@ impl Render for UsageTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let tick = || {
             div()
-                .w(px(2.))
+                .w(style::r(2.))
                 .rounded(style::radius::R1)
                 .bg(style::strong())
         };
         div()
-            .w(px(290.))
+            .w(style::r(290.))
             .flex()
             .flex_col()
             .gap(style::space::S12)
             .pt(style::space::S10)
             .px(style::space::S12)
-            .pb(px(11.))
+            .pb(style::r(11.))
             .rounded(style::radius::R8)
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())
             .shadow(vec![chasm_ui::shadow(style::shadow().into(), 12., 32., 0.)])
             .text_size(style::size::S12)
-            .line_height(px(18.))
+            .line_height(style::r(18.))
             .text_color(style::muted())
             .child(
                 div()
@@ -379,7 +384,7 @@ impl Render for UsageTip {
                     .gap(style::space::S7)
                     .text_size(style::size::S11)
                     .text_color(style::faint())
-                    .child(tick().h(px(9.)))
+                    .child(tick().h(style::r(9.)))
                     .child("time passed in the window"),
             )
     }
@@ -460,7 +465,7 @@ fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl F
         .child(
             div()
                 .relative()
-                .h(px(5.))
+                .h(style::r(5.))
                 .my(style::space::S5)
                 .rounded(style::radius::R3)
                 .bg(gpui::rgba(0xffffff12))
@@ -481,8 +486,8 @@ fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl F
                 .children(gone.map(|g| {
                     tick()
                         .absolute()
-                        .top(px(-3.))
-                        .h(px(11.))
+                        .top(style::r(-3.))
+                        .h(style::r(11.))
                         .left(relative(g as f32 / 100.))
                         .ml(px(-1.))
                 })),

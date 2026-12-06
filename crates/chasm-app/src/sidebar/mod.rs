@@ -230,7 +230,7 @@ pub fn render(
 ) -> Stateful<Div> {
     div()
         .id("sidebar")
-        .w(px(WIDTH))
+        .w(style::r(WIDTH))
         .flex_none()
         .h_full()
         .flex()
@@ -253,15 +253,15 @@ fn search_field(on_event: &OnEvent) -> Stateful<Div> {
         .id("sidebar-search")
         .group("sidebar-search")
         .flex_none()
-        .mt(px(10.))
-        .mx(px(8.))
-        .mb(px(8.))
-        .h(px(30.))
-        .pl(px(9.))
-        .pr(px(6.))
+        .mt(style::r(10.))
+        .mx(style::r(8.))
+        .mb(style::r(8.))
+        .h(style::r(30.))
+        .pl(style::r(9.))
+        .pr(style::r(6.))
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(style::r(8.))
         .rounded(style::radius::R7)
         .border_1()
         .border_color(style::border())
@@ -285,11 +285,11 @@ fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
         .group("history")
         .flex_1()
         .min_w_0()
-        .h(px(28.))
+        .h(style::r(28.))
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(8.))
+        .gap(style::r(8.))
         .rounded(style::radius::R7)
         .border_1()
         .border_color(style::border())
@@ -305,9 +305,9 @@ fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
         .child("History");
     div()
         .flex_none()
-        .p(px(8.))
+        .p(style::r(8.))
         .flex()
-        .gap(px(6.))
+        .gap(style::r(6.))
         .border_t_1()
         .border_color(style::border())
         .child(history)
@@ -316,7 +316,11 @@ fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
 
 /// How the list holding [`item`]s is spaced in the sidebar.
 pub fn list_style<E: Styled>(list: E) -> E {
-    list.flex_1().min_h_0().px(px(8.)).pt(px(2.)).pb(px(12.))
+    list.flex_1()
+        .min_h_0()
+        .px(style::r(8.))
+        .pt(style::r(2.))
+        .pb(style::r(12.))
 }
 
 /// Row `item` of the list.
@@ -371,8 +375,8 @@ pub fn item(
         }
         Item::Empty if !props.loaded => row.child(
             div()
-                .px(px(14.))
-                .py(px(26.))
+                .px(style::r(14.))
+                .py(style::r(26.))
                 .text_center()
                 .text_size(style::size::S13)
                 .text_color(style::faint())
@@ -394,7 +398,7 @@ fn top_row(top: &TopRow, on_event: &OnEvent) -> Div {
     div()
         .flex_none()
         .h(px(titlebar::ROW_HEIGHT))
-        .pr(px(9.))
+        .pr(style::r(9.))
         .flex()
         .items_center()
         .child(
@@ -404,7 +408,7 @@ fn top_row(top: &TopRow, on_event: &OnEvent) -> Div {
                 .min_w_0()
                 .h_full()
                 .pl(px(inset))
-                .pr(px(8.))
+                .pr(style::r(8.))
                 .flex()
                 .items_center()
                 .children(top.channel.map(|channel| {
@@ -426,7 +430,7 @@ fn new_agent_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
         .id("new-agent")
         .group("new-agent")
         .flex_none()
-        .size(px(26.))
+        .size(style::r(26.))
         .flex()
         .items_center()
         .justify_center()
@@ -451,9 +455,9 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
     let on_open = on_event.clone();
     let key = |label: &'static str| {
         div()
-            .min_w(px(16.))
-            .h(px(16.))
-            .px(px(4.))
+            .min_w(style::r(16.))
+            .h(style::r(16.))
+            .px(style::r(4.))
             .flex()
             .items_center()
             .justify_center()
@@ -465,12 +469,12 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
             .child(label)
     };
     div()
-        .mx(px(18.))
-        .pt(px(40.))
+        .mx(style::r(18.))
+        .pt(style::r(40.))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(10.))
+        .gap(style::r(10.))
         .text_center()
         .child(
             div()
@@ -489,12 +493,12 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
         .child(
             div()
                 .id("open-project")
-                .mt(px(4.))
-                .px(px(9.))
-                .py(px(4.))
+                .mt(style::r(4.))
+                .px(style::r(9.))
+                .py(style::r(4.))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(style::r(6.))
                 .rounded(style::radius::R6)
                 .border_1()
                 .border_color(style::border())
@@ -509,7 +513,13 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
                 })
                 .child(icon(Icon::Repo, style::icon::I13).text_color(style::muted()))
                 .child("Open project…")
-                .child(div().flex().gap(px(3.)).child(key("⌃F")).child(key("⌃O"))),
+                .child(
+                    div()
+                        .flex()
+                        .gap(style::r(3.))
+                        .child(key("⌃F"))
+                        .child(key("⌃O")),
+                ),
         )
 }
 
@@ -527,11 +537,11 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .id("settled")
         .group("settled")
         .flex_none()
-        .h(px(28.))
-        .px(px(10.))
+        .h(style::r(28.))
+        .px(style::r(10.))
         .flex()
         .items_center()
-        .gap(px(7.))
+        .gap(style::r(7.))
         .rounded(style::radius::R7)
         .border_1()
         .border_color(style::border())
@@ -633,10 +643,10 @@ fn heading_frame() -> Div {
         .flex()
         .items_center()
         .gap_2()
-        .h(px(32.))
-        .mt(px(4.))
-        .pl(px(6.))
-        .pr(px(8.))
+        .h(style::r(32.))
+        .mt(style::r(4.))
+        .pl(style::r(6.))
+        .pr(style::r(8.))
 }
 
 fn heading_name(name: &str, color: Rgba, weight: FontWeight) -> Div {
@@ -657,7 +667,7 @@ fn heading_name(name: &str, color: Rgba, weight: FontWeight) -> Div {
 fn tic(child: impl IntoElement) -> Div {
     div()
         .flex_none()
-        .size(px(14.))
+        .size(style::r(14.))
         .flex()
         .items_center()
         .justify_center()
@@ -716,10 +726,12 @@ pub fn fit_pips(required: &[bool], room: f32, marker: impl Fn(usize) -> f32) -> 
 
 /// The width `text` takes in the window's font at `size` and `weight`,
 /// or in `family`.
+/// `text`'s width at `size`, in pixels at the design's text size, as the
+/// sidebar's widths are written.
 fn text_width(
     window: &Window,
     text: &str,
-    size: Pixels,
+    size: gpui::Rems,
     weight: FontWeight,
     family: Option<SharedString>,
 ) -> f32 {
@@ -736,8 +748,12 @@ fn text_width(
         underline: None,
         strikethrough: None,
     };
-    let line =
-        (window.text_system()).shape_line(SharedString::from(text.to_owned()), size, &[run], None);
+    let line = (window.text_system()).shape_line(
+        SharedString::from(text.to_owned()),
+        style::design_px(size),
+        &[run],
+        None,
+    );
     f32::from(line.width)
 }
 
@@ -844,7 +860,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(PIP_GAP))
+            .gap(style::r(PIP_GAP))
             .children(agent_pips)
             .children(terminal_pips)
             .children((hidden > 0).then(|| more_pips(project, hidden)))
@@ -913,8 +929,8 @@ fn more_pips(project: &FocusProject, hidden: usize) -> Stateful<Div> {
             project.group.id.0
         )))
         .flex_none()
-        .h(px(PIP))
-        .px(px(MORE_PAD))
+        .h(style::r(PIP))
+        .px(style::r(MORE_PAD))
         .flex()
         .items_center()
         .text_size(style::size::S11)
@@ -938,7 +954,7 @@ fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("pip-{id}")))
         .flex_none()
-        .size(px(20.))
+        .size(style::r(20.))
         .flex()
         .items_center()
         .justify_center()
@@ -967,7 +983,7 @@ fn terminal_pip(line: &Line, cx: &Ctx) -> Option<Stateful<Div>> {
     let pip = div()
         .id(SharedString::from(format!("tpip-{key}")))
         .flex_none()
-        .size(px(20.))
+        .size(style::r(20.))
         .flex()
         .items_center()
         .justify_center()
@@ -995,10 +1011,10 @@ fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful<Div> {
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(5.))
-        .h(px(20.))
-        .pl(px(7.))
-        .pr(px(8.))
+        .gap(style::r(5.))
+        .h(style::r(20.))
+        .pl(style::r(7.))
+        .pr(style::r(8.))
         .rounded(style::radius::R10)
         .bg(style::alpha(style::wait(), 0.14))
         .hover(|s| s.bg(style::alpha(style::wait(), 0.24)))
@@ -1049,7 +1065,7 @@ fn quiet_toggle(project: &FocusProject, cx: &Ctx) -> Option<Stateful<Div>> {
             chevron,
         )
         // Six from the card above, with the body's gap.
-        .mt(px(2.))
+        .mt(style::r(2.))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleQuiet(toggle.clone()), window, cx)
         })
@@ -1066,9 +1082,9 @@ fn fold_line(id: SharedString, chevron: Icon) -> Stateful<Div> {
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(10.))
-        .h(px(24.))
-        .px(px(8.))
+        .gap(style::r(10.))
+        .h(style::r(24.))
+        .px(style::r(8.))
         .rounded(style::radius::R6)
         .text_size(style::size::S11_5)
         .text_color(style::faint())
@@ -1094,7 +1110,7 @@ fn snoozed_heading(focus: &FocusModel, cx: &Ctx) -> Stateful<Div> {
             Icon::ChevronRight
         },
     )
-    .mt(px(6.))
+    .mt(style::r(6.))
     .on_click(move |_: &ClickEvent, window, cx| on_toggle(SidebarEvent::ToggleSnoozed, window, cx))
     .child("Snoozed")
     .child(
@@ -1134,7 +1150,7 @@ fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
                 cx.stop_propagation();
                 on_wake(SidebarEvent::Act(id, FocusOp::Wake), window, cx)
             });
-        row_actions(&group_name, selected, px(-4.))
+        row_actions(&group_name, selected, style::r(-4.))
             .child(wake)
             .child(menu_button(id, cx))
     });
@@ -1156,9 +1172,9 @@ fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
     let l2 = div()
         .flex()
         .items_center()
-        .gap(px(7.))
-        .h(px(16.))
-        .pl(px(40.))
+        .gap(style::r(7.))
+        .h(style::r(16.))
+        .pl(style::r(40.))
         .min_w_0()
         .text_color(style::muted())
         .child(
@@ -1180,10 +1196,10 @@ fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
         .flex()
         .flex_col()
         .gap(px(1.))
-        .pl(px(6.))
-        .pr(px(8.))
-        .pt(px(4.))
-        .pb(px(5.))
+        .pl(style::r(6.))
+        .pr(style::r(8.))
+        .pt(style::r(4.))
+        .pb(style::r(5.))
         .rounded(style::radius::R6)
         .cursor_pointer()
         .when(selected, |d| d.bg(style::sel()))
@@ -1196,7 +1212,7 @@ fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
             on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
         })
         .child(
-            l1().h(px(18.))
+            l1().h(style::r(18.))
                 .child(shortcut(None, selected))
                 .child(tic(
                     icon(Icon::Alarm, style::icon::I13).text_color(style::accent())
@@ -1246,11 +1262,11 @@ fn body_part(edge: Edge) -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        .when(edge.first, |d| d.mt(px(4.)))
-        .when(edge.last, |d| d.mb(px(10.)))
-        .when(!edge.last, |d| d.pb(px(4.)))
-        .ml(px(12.))
-        .pl(px(7.))
+        .when(edge.first, |d| d.mt(style::r(4.)))
+        .when(edge.last, |d| d.mb(style::r(10.)))
+        .when(!edge.last, |d| d.pb(style::r(4.)))
+        .ml(style::r(12.))
+        .pl(style::r(7.))
         .border_l_1()
         .border_color(style::border())
 }
@@ -1261,8 +1277,8 @@ struct Tip(SharedString);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         div()
-            .px(px(8.))
-            .py(px(4.))
+            .px(style::r(8.))
+            .py(style::r(4.))
             .rounded(style::radius::R6)
             .border_1()
             .border_color(style::edge())
@@ -1402,7 +1418,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         let row = div()
             .flex_none()
             .flex()
-            .gap(px(6.))
+            .gap(style::r(6.))
             .text_size(style::size::S11)
             .font_family(style::mono());
         if d.added == 0 && d.deleted == 0 {
@@ -1452,8 +1468,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     });
     let strip = div()
         .absolute()
-        .top(px(3.))
-        .right(px(4.))
+        .top(style::r(3.))
+        .right(style::r(4.))
         .flex()
         .gap(px(1.))
         .invisible()
@@ -1466,10 +1482,10 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .relative()
         .flex()
         .items_center()
-        .gap(px(7.))
-        .h(px(24.))
-        .pl(px(7.))
-        .pr(px(8.))
+        .gap(style::r(7.))
+        .h(style::r(24.))
+        .pl(style::r(7.))
+        .pr(style::r(8.))
         .rounded(style::radius::R6)
         .cursor_pointer()
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
@@ -1544,8 +1560,8 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
             div()
                 .flex()
                 .items_center()
-                .h(px(24.))
-                .pl(px(7.))
+                .h(style::r(24.))
+                .pl(style::r(7.))
                 .text_size(style::size::S11_5)
                 .text_color(style::faint())
                 .child(SharedString::from(label.to_owned())),
@@ -1691,9 +1707,9 @@ fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
         // The indent under the worktree is padding, so the highlight is
         // inset by the margin alone.
         .mx(style::space::S4)
-        .pl(px(10.))
+        .pl(style::r(10.))
         .pr(style::space::S4)
-        .py(px(3.))
+        .py(style::r(3.))
         .rounded(style::radius::R6)
         .cursor_pointer()
         .when(selected, |d| d.bg(style::sel()))
@@ -1705,14 +1721,14 @@ fn l1() -> Div {
         .relative()
         .flex()
         .items_center()
-        .gap(px(8.))
-        .h(px(20.))
+        .gap(style::r(8.))
+        .h(style::r(20.))
 }
 
 fn shortcut(n: Option<usize>, selected: bool) -> Div {
     div()
         .flex_none()
-        .w(px(10.))
+        .w(style::r(10.))
         .flex()
         .justify_end()
         .text_size(style::size::S11)
@@ -1850,14 +1866,14 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
                 on_settle(SidebarEvent::Act(id, FocusOp::Settle), window, cx)
             })
         });
-        row_actions(&group_name, selected, px(0.))
+        row_actions(&group_name, selected, gpui::Rems::ZERO)
             .child(menu_button(id, cx))
             .children(settle)
     });
     let no_window = a.detached.then(|| {
         covered(div())
             .flex_none()
-            .px(px(5.))
+            .px(style::r(5.))
             .border_1()
             .border_color(style::border())
             .rounded(style::radius::R4)
@@ -1955,7 +1971,7 @@ fn terminal_line(
         })
     };
     let close = close.filter(|_| can_act).map(|terminal| {
-        row_actions(&group_name, selected, px(0.)).child(
+        row_actions(&group_name, selected, gpui::Rems::ZERO).child(
             row_button(
                 SharedString::from(format!("close-{terminal}")),
                 Icon::X,
@@ -1972,7 +1988,7 @@ fn terminal_line(
             .child(tic(icon(Icon::Terminal, style::icon::I13).text_color(
                 if live { style::muted() } else { style::faint() },
             )))
-            .child(div().flex_none().w(px(14.)))
+            .child(div().flex_none().w(style::r(14.)))
             .child(
                 title(name)
                     .text_size(style::size::S11_5)
@@ -1998,7 +2014,7 @@ fn terminal_line(
 /// prepaint and paint, so when the rows move under the pointer an
 /// element can have no display in one and some in the other, and one
 /// painted without being prepainted panics.
-fn row_actions(group: &SharedString, selected: bool, right: Pixels) -> Div {
+fn row_actions(group: &SharedString, selected: bool, right: gpui::Rems) -> Div {
     let bg = if selected {
         style::sel()
     } else {
@@ -2012,7 +2028,7 @@ fn row_actions(group: &SharedString, selected: bool, right: Pixels) -> Div {
         .flex()
         .items_center()
         .gap(px(1.))
-        .pl(px(4.))
+        .pl(style::r(4.))
         .bg(bg)
         .invisible()
         .group_hover(group.clone(), |s| s.visible())
@@ -2021,8 +2037,8 @@ fn row_actions(group: &SharedString, selected: bool, right: Pixels) -> Div {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(px(-14.))
-                .w(px(14.))
+                .left(style::r(-14.))
+                .w(style::r(14.))
                 .bg(linear_gradient(
                     90.,
                     linear_color_stop(style::alpha(bg, 0.), 0.),
@@ -2038,8 +2054,8 @@ fn row_button(id: SharedString, glyph: Icon, tip: &'static str) -> Stateful<Div>
         .id(id)
         .group(group.clone())
         .flex_none()
-        .w(px(20.))
-        .h(px(18.))
+        .w(style::r(20.))
+        .h(style::r(18.))
         .flex()
         .items_center()
         .justify_center()
@@ -2089,7 +2105,7 @@ pub fn mark_flag(mark: Mark) -> Option<AnyElement> {
         Mark::Command => Some(
             div()
                 .flex_none()
-                .size(px(6.))
+                .size(style::r(6.))
                 .rounded_full()
                 .bg(style::muted())
                 .into_any_element(),
@@ -2101,7 +2117,7 @@ pub fn mark_flag(mark: Mark) -> Option<AnyElement> {
 pub fn status_dot(color: Rgba, ring: bool) -> Div {
     div()
         .flex_none()
-        .size(px(8.))
+        .size(style::r(8.))
         .rounded_full()
         .bg(color)
         .when(ring, |d| d.border_1().border_color(style::text()))

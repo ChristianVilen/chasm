@@ -28,6 +28,7 @@ use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::MenuCtx;
 use crate::sidebar::peek::{self, HoverPeek};
 use crate::sidebar::{self, Item, ItemKey, Mark, SidebarModel};
+use crate::text_size::TextSize;
 use crate::workspace::Selection;
 
 /// How often the sidebar redraws while nothing else changes it, so its
@@ -56,6 +57,8 @@ pub(super) struct SidebarInputs {
     /// Whether the window is fullscreen, which moves the top row into the
     /// traffic lights' place.
     pub fullscreen: bool,
+    /// The text size, which changes every row's height.
+    pub text_size: TextSize,
 }
 
 /// What the sidebar shows of [`Actions`].
@@ -234,7 +237,10 @@ impl SidebarView {
 
     /// How a cached sidebar is laid out: it isn't measured from its rows.
     pub fn style() -> StyleRefinement {
-        let mut frame = div().w(px(sidebar::WIDTH)).h(relative(1.)).flex_none();
+        let mut frame = div()
+            .w(crate::style::r(sidebar::WIDTH))
+            .h(relative(1.))
+            .flex_none();
         frame.style().clone()
     }
 
@@ -285,7 +291,10 @@ impl SidebarView {
                 offset_in_item: top.offset_in_item,
             });
         }
-        self.list = self.list.clone().with_uniform_item_height(px(ROW_HINT));
+        self.list = self
+            .list
+            .clone()
+            .with_uniform_item_height(px(ROW_HINT) * chasm_ui::theme::zoom(cx));
         self.measured = None;
         self.listed = Some(Listed {
             key,
@@ -362,6 +371,7 @@ impl Shell {
             peek: self.peek.read(cx).shown().map(|(session, _)| session),
             covered: self.covered() || self.chooser.is_some(),
             fullscreen: self.fullscreen,
+            text_size: self.text_size,
         }
     }
 
@@ -633,6 +643,91 @@ pub(super) mod tests {
             shell.status_bar.read(cx).state().meters[0].used_pct
         });
         assert_eq!(meter, 55);
+    }
+
+    #[gpui::test]
+    fn the_text_size_follows_the_config_and_the_gestures(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{AppConfig, ServerMsg, SubId, Topic, TopicSnapshot};
+
+        use crate::shell::{TextLarger, TextReset, TextSmaller};
+        cx.update(chasm_ui::theme::init);
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
+        let snapshot = |seq: u64, ui_state: &str, text_size: u8| {
+            let body = TopicSnapshot::Workspace {
+                ui_state: Some(ui_state.to_owned()),
+                config: Some(AppConfig {
+                    path: "/c.yaml".into(),
+                    editor: None,
+                    text_size,
+                    diagnostics: Vec::new(),
+                }),
+                rows: Vec::new(),
+            };
+            let sub = SubId(2);
+            vec![
+                Event::Resubscribed {
+                    handle: workspace,
+                    sub,
+                },
+                Event::Topic {
+                    handle: workspace,
+                    msg: ServerMsg::Snapshot { sub, seq, body },
+                },
+            ]
+        };
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
+            hub.apply_events(snapshot(0, r#"{"v":3,"text_size_offset":2}"#, 16), cx);
+        });
+        cx.run_until_parked();
+        // `ui.text_size` 16 and two steps up: 18 px, the rem in step.
+        let shown = |cx: &mut VisualTestContext| {
+            let size = shell.read_with(cx, |shell, _| shell.text_size);
+            let rem = cx.update(|window, _| window.rem_size());
+            (size.size(), rem)
+        };
+        assert_eq!(shown(cx), (18, gpui::px(16. * 18. / 14.)));
+
+        // ⌘= stores the new offset beside the rest of the blob and says
+        // the size; the sidebar draws again at it.
+        let drawn = renders();
+        cx.dispatch_action(TextLarger);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), (19, gpui::px(16. * 19. / 14.)));
+        assert!(renders() > drawn, "the sidebar didn't draw at the new size");
+        let (offset, hint, sent) = shell.read_with(cx, |shell, _| {
+            let hint = shell.hint.as_ref().map(|(text, _)| text.to_string());
+            (shell.text_size.offset, hint, shell.ui_sent.is_some())
+        });
+        assert_eq!(
+            (offset, hint.as_deref(), sent),
+            (3, Some("Text size 136%"), true)
+        );
+
+        // Another reading of the file moves the size with it; ⌘0 goes
+        // back to the file's size, ⌘- below it.
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(snapshot(1, r#"{"v":3,"text_size_offset":3}"#, 12), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx).0, 15);
+        cx.dispatch_action(TextReset);
+        cx.run_until_parked();
+        assert_eq!(shown(cx).0, 12);
+        cx.dispatch_action(TextSmaller);
+        cx.dispatch_action(TextSmaller);
+        cx.dispatch_action(TextSmaller);
+        cx.run_until_parked();
+        let (size, hint) = shell.read_with(cx, |shell, _| {
+            let hint = shell.hint.as_ref().map(|(text, _)| text.to_string());
+            (shell.text_size, hint)
+        });
+        assert_eq!((size.size(), size.offset), (11, -1));
+        assert_eq!(hint.as_deref(), Some("Text size 79%, the smallest"));
     }
 
     /// One project of `worktrees` worktrees with two agents each, the

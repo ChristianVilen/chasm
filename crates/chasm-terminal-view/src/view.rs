@@ -56,7 +56,9 @@ impl Default for TerminalFont {
         Self {
             family: chasm_ui::tokens::font::mono(),
             fallbacks: Vec::new(),
-            size: chasm_ui::tokens::text::S12,
+            // In pixels: a terminal keeps its size when the UI's text
+            // size changes.
+            size: gpui::px(12.),
             line_height: chasm_ui::tokens::text::LINE_HEIGHT,
         }
     }

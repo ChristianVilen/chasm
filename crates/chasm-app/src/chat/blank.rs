@@ -4,7 +4,7 @@
 
 use chasm_model::Harness;
 use chasm_protocol::Action;
-use gpui::{AnyElement, App, Context, Div, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Div, FontWeight, SharedString, div, prelude::*};
 
 use super::ChatView;
 use super::facts::Facts;
@@ -76,12 +76,12 @@ impl ChatView {
                 .flex()
                 .items_center()
                 .gap(style::space::S12)
-                .min_h(px(44.))
+                .min_h(style::r(44.))
                 .px(style::space::S14)
                 .child(
                     div()
                         .flex_none()
-                        .w(px(76.))
+                        .w(style::r(76.))
                         .text_color(style::muted())
                         .child(name),
                 )
@@ -98,7 +98,7 @@ impl ChatView {
                 .text_size(style::size::S12_5)
                 .child(
                     div()
-                        .size(px(40.))
+                        .size(style::r(40.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -106,7 +106,7 @@ impl ChatView {
                         .border_1()
                         .border_color(style::edge())
                         .bg(style::panel())
-                        .child(icon(Icon::Spark, 18.).text_color(style::text())),
+                        .child(icon(Icon::Spark, style::r(18.)).text_color(style::text())),
                 )
                 .child(
                     div()
@@ -125,7 +125,7 @@ impl ChatView {
                     div()
                         .mt(style::space::S12)
                         .w_full()
-                        .max_w(px(420.))
+                        .max_w(style::r(420.))
                         .flex()
                         .flex_col()
                         .border_1()
@@ -159,7 +159,7 @@ impl ChatView {
                                     div()
                                         .flex_1()
                                         .flex()
-                                        .h(px(28.))
+                                        .h(style::r(28.))
                                         .border_1()
                                         .border_color(style::border())
                                         .rounded(style::radius::R6)
@@ -296,7 +296,7 @@ fn note_row() -> Div {
         .flex()
         .items_center()
         .gap(style::space::S8)
-        .min_h(px(30.))
+        .min_h(style::r(30.))
         .px(style::space::S16)
         .py(style::space::S6)
         .border_color(style::border())

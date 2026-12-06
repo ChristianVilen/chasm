@@ -63,7 +63,7 @@ pub fn render(
     let mut strip = div()
         .id("tabs")
         .flex_none()
-        .h(px(HEIGHT))
+        .h(style::r(HEIGHT))
         .flex()
         .items_stretch()
         // The first tab starts at the sidebar's edge, so a selected one
@@ -98,7 +98,7 @@ pub fn render(
             .flex_none()
             .flex()
             .items_center()
-            .px(px(10.))
+            .px(style::r(10.))
             .tooltip(move |_, cx| tip(label, cx))
             .when(props.can_act, |d| {
                 d.cursor_pointer()
@@ -120,7 +120,13 @@ pub fn render(
             TabEvent::NewShell,
         ))
         // Room to drag the window by however many tabs there are.
-        .child(props.drag.area("tab-strip-space").flex_1().min_w(px(32.)));
+        .child(
+            props
+                .drag
+                .area("tab-strip-space")
+                .flex_1()
+                .min_w(style::r(32.)),
+        );
     if let Some((name, live)) = &props.popup {
         let on_event = on_event.clone();
         strip = strip.child(
@@ -130,10 +136,10 @@ pub fn render(
                 .self_center()
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .h(px(22.))
-                .mr(px(8.))
-                .px(px(8.))
+                .gap(style::r(6.))
+                .h(style::r(22.))
+                .mr(style::r(8.))
+                .px(style::r(8.))
                 .border_1()
                 .border_color(style::border())
                 .rounded(style::radius::R5)
@@ -148,7 +154,7 @@ pub fn render(
                 .on_click(move |_: &ClickEvent, window, cx| {
                     on_event(TabEvent::TogglePopup, window, cx)
                 })
-                .child(div().size(px(6.)).rounded_full().bg(if *live {
+                .child(div().size(style::r(6.)).rounded_full().bg(if *live {
                     style::run()
                 } else {
                     style::faint()
@@ -194,8 +200,8 @@ fn tab_element(
         // Clicks in the editor are its own, not the tab's.
         Some(editor) => div()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .w(px(130.))
-            .px(px(5.))
+            .w(style::r(130.))
+            .px(style::r(5.))
             .py(px(1.))
             .bg(style::well())
             .border_1()
@@ -225,7 +231,7 @@ fn tab_element(
                 .tooltip(move |_, cx| tip(h.display_name(), cx))
                 .child(crate::harness::mark(
                     h,
-                    11.,
+                    style::icon::I11,
                     if tab.active {
                         style::muted()
                     } else {
@@ -238,7 +244,7 @@ fn tab_element(
     let panes = (tab.panes.len() > 1).then(|| {
         div()
             .flex_none()
-            .px(px(3.))
+            .px(style::r(3.))
             .border_1()
             .border_color(style::border())
             .rounded(style::radius::R3)
@@ -256,7 +262,7 @@ fn tab_element(
         .flex()
         .items_center()
         .justify_center()
-        .size(px(16.))
+        .size(style::r(16.))
         .rounded(style::radius::R3)
         .when(!tab.active, |d| {
             d.invisible().group_hover("tab", |s| s.visible())
@@ -285,12 +291,12 @@ fn tab_element(
         .group("tab")
         .relative()
         .flex_none()
-        .max_w(px(240.))
+        .max_w(style::r(240.))
         .flex()
         .items_center()
-        .gap(px(7.))
-        .pl(px(12.))
-        .pr(px(10.))
+        .gap(style::r(7.))
+        .pl(style::r(12.))
+        .pr(style::r(10.))
         .border_r_1()
         .border_color(style::border())
         .text_size(style::size::S12_5)
@@ -319,7 +325,7 @@ fn tab_element(
                 .top_0()
                 .left_0()
                 .right_0()
-                .h(px(2.))
+                .h(style::r(2.))
                 .bg(style::accent())
         }))
         .children(urgent.then(|| {
@@ -328,7 +334,7 @@ fn tab_element(
                 .bottom_0()
                 .left_0()
                 .right_0()
-                .h(px(2.))
+                .h(style::r(2.))
                 .bg(style::wait())
         }))
         .child(

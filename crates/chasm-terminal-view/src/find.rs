@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use chasm_client::terminal::{FindMatch, FindQuery, Found, MAX_FIND_QUERY, SendError, Viewer};
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_ui::tokens::{border, color, font, height, radius, space, text};
+use chasm_ui::tokens::{border, color, font, height, r, radius, space, text};
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -261,7 +261,7 @@ impl FindBar {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_markdown(false, cx);
-            editor.set_style(query_style(), cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| query_style(), cx);
             editor
         });
         let edits = cx.subscribe(&editor, |pane: &mut TerminalPane, _, event, cx| {
@@ -484,7 +484,7 @@ impl TerminalPane {
                 .occlude()
                 .absolute()
                 .top(space::S8)
-                .right(px(18.))
+                .right(r(18.))
                 .h(height::H32)
                 .pl(space::S10)
                 .pr(space::S4)
@@ -499,15 +499,15 @@ impl TerminalPane {
                 .text_color(color::faint())
                 .child(
                     div()
-                        .w(px(190.))
+                        .w(r(190.))
                         .ml(space::S2)
                         .overflow_hidden()
                         .child(bar.editor.clone()),
                 )
                 .child(
                     div()
-                        .min_w(px(52.))
-                        .max_w(px(200.))
+                        .min_w(r(52.))
+                        .max_w(r(200.))
                         .mr(space::S4)
                         .flex_none()
                         .overflow_hidden()
@@ -593,7 +593,7 @@ fn query_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: text::S12_5,
+        font_size: chasm_ui::tokens::design_px(text::S12_5),
         line_height: px(18.),
         padding_x: px(0.),
         padding_top: px(0.),

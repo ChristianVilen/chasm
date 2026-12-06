@@ -29,13 +29,13 @@ pub fn kbd(label: impl Into<SharedString>, cap: Cap) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .min_w(px(17.))
-        .h(px(17.))
+        .min_w(style::r(17.))
+        .h(style::r(17.))
         .px(style::space::S4)
         .rounded(style::radius::R4)
         .text_size(style::size::S10_5)
         .font_weight(FontWeight::MEDIUM)
-        .line_height(px(17.));
+        .line_height(style::r(17.));
     match cap {
         Cap::Outline => base
             .border_1()
@@ -72,7 +72,7 @@ pub fn button(
         .id(ElementId::Name(id.into()))
         .flex_none()
         .h(style::height::H26)
-        .px(px(11.))
+        .px(style::r(11.))
         .flex()
         .items_center()
         .gap(style::space::S7)
@@ -116,7 +116,7 @@ pub fn text_button(
         .id(ElementId::Name(id.into()))
         .flex_none()
         .px(style::space::S7)
-        .py(px(3.))
+        .py(style::r(3.))
         .rounded(style::radius::R5)
         .text_size(style::size::S11_5)
         .text_color(style::muted())
@@ -129,7 +129,7 @@ pub fn text_button(
 }
 
 /// A disclosure chevron, turned down when `open`.
-pub fn chevron(open: bool, size: f32) -> gpui::Svg {
+pub fn chevron(open: bool, size: gpui::Rems) -> gpui::Svg {
     icon(
         if open {
             Icon::ChevronDown
@@ -157,8 +157,8 @@ pub fn halo_dot(color: Rgba) -> Div {
         }])
 }
 
-/// A turning ring (`.st.running`), `size` px square.
-pub fn spinner(size: f32, color: Rgba) -> AnyElement {
+/// A turning ring (`.st.running`), `size` square.
+pub fn spinner(size: gpui::Rems, color: Rgba) -> AnyElement {
     status_icon(Icon::StatusRunning, size, color)
 }
 
@@ -175,15 +175,16 @@ pub fn caret() -> AnyElement {
 }
 
 /// The streaming caret's size (`.cursor`).
-const CARET: gpui::Size<gpui::Pixels> = gpui::size(style::space::S7, px(15.));
+const CARET: gpui::Size<gpui::Pixels> = gpui::size(px(7.), px(15.));
 
 /// The streaming caret drawn after the last word of a reply's text
-/// (`.cursor`: 2 px after it, its bottom 2.5 px below the baseline).
-pub fn inline_caret() -> chasm_ui::inline_text::Trailing {
+/// (`.cursor`: 2 px after it, its bottom 2.5 px below the baseline), at
+/// the text `zoom`.
+pub fn inline_caret(zoom: f32) -> chasm_ui::inline_text::Trailing {
     chasm_ui::inline_text::Trailing {
-        size: CARET,
-        gap: px(2.),
-        drop: px(2.5),
+        size: CARET.map(|d| d * zoom),
+        gap: px(2.) * zoom,
+        drop: px(2.5) * zoom,
         paint: std::rc::Rc::new(|bounds, window, cx| {
             crate::icons::paint_caret(
                 bounds,

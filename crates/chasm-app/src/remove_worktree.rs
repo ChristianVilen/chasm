@@ -285,7 +285,7 @@ impl RemoveWorktree {
     }
 
     fn body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let col = || div().flex().flex_col().gap(px(10.));
+        let col = || div().flex().flex_col().gap(style::r(10.));
         match &self.stage {
             Stage::Checking(_) => checking("Checking for work that exists only here…"),
             Stage::Removing(id) => {
@@ -317,10 +317,10 @@ impl RemoveWorktree {
                         d.child(
                             div()
                                 .id("remove-log")
-                                .max_h(px(132.))
+                                .max_h(style::r(132.))
                                 .overflow_y_scroll()
-                                .px(px(10.))
-                                .py(px(8.))
+                                .px(style::r(10.))
+                                .py(style::r(8.))
                                 .rounded(style::radius::R6)
                                 .bg(style::well())
                                 .border_1()
@@ -539,7 +539,7 @@ fn loss(i: &WorktreeInspection) -> gpui::AnyElement {
         el = div()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(style::r(6.))
             .child(el)
             .child(note(
                 "Ignored files aren't kept: restoring it brings back its commits, uncommitted changes and untracked files only.",
@@ -556,10 +556,10 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 fn checking(what: &str) -> gpui::AnyElement {
     div()
-        .h(px(36.))
+        .h(style::r(36.))
         .flex()
         .items_center()
-        .gap(px(9.))
+        .gap(style::r(9.))
         .text_size(style::size::S12_5)
         .text_color(style::muted())
         .child(icon(Icon::StatusRunning, style::icon::I12).text_color(style::run()))
@@ -595,9 +595,9 @@ fn block(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .px(px(11.))
-                .py(px(8.))
+                .gap(style::r(8.))
+                .px(style::r(11.))
+                .py(style::r(8.))
                 .bg(if ok {
                     style::panel2()
                 } else {
@@ -619,16 +619,16 @@ fn block(
 /// right.
 fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -> gpui::Div {
     div()
-        .h(px(27.))
+        .h(style::r(27.))
         .flex()
         .items_center()
-        .gap(px(9.))
-        .px(px(11.))
+        .gap(style::r(9.))
+        .px(style::r(11.))
         .border_t_1()
         .border_color(style::border())
         .child(
             div()
-                .w(px(12.))
+                .w(style::r(12.))
                 .flex_none()
                 .text_center()
                 .font_family(style::mono())
@@ -663,14 +663,14 @@ fn checkbox(id: &'static str, label: &'static str, checked: bool) -> gpui::State
         .id(id)
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(style::r(8.))
         .cursor_pointer()
         .text_size(style::size::S12_5)
         .text_color(style::muted())
         .hover(|s| s.text_color(style::text()))
         .child(
             div()
-                .size(px(14.))
+                .size(style::r(14.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -708,11 +708,11 @@ fn button(
     };
     div()
         .id(id)
-        .h(px(26.))
-        .px(px(11.))
+        .h(style::r(26.))
+        .px(style::r(11.))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(style::r(6.))
         .rounded(style::radius::R6)
         .border_1()
         .border_color(border)
@@ -751,15 +751,15 @@ fn sheet(
         .child(
             div()
                 .id("remove-panel")
-                .w(px(520.))
+                .w(style::r(520.))
                 .max_w(window.viewport_size().width - px(48.))
                 .max_h(window.viewport_size().height * 0.8)
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap(px(12.))
-                .px(px(18.))
-                .py(px(16.))
+                .gap(style::r(12.))
+                .px(style::r(18.))
+                .py(style::r(16.))
                 .rounded(style::radius::R12)
                 .border_1()
                 .border_color(style::edge())
@@ -773,7 +773,7 @@ fn title(prefix: &str, name: &str) -> gpui::Div {
     div()
         .flex()
         .items_baseline()
-        .gap(px(6.))
+        .gap(style::r(6.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(style::size::S14)
         .text_color(style::strong())
@@ -801,7 +801,7 @@ impl Render for RemoveWorktree {
         };
         let removing = matches!(self.stage, Stage::Removing(_));
         let retry = matches!(self.stage, Stage::Failed(..) | Stage::Unavailable(_));
-        let mut buttons = div().flex().gap(px(8.)).justify_end().child(
+        let mut buttons = div().flex().gap(style::r(8.)).justify_end().child(
             button(
                 "remove-cancel",
                 if removing { "Close" } else { "Cancel" },
@@ -862,7 +862,7 @@ impl Render for RemoveWorktree {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(12.))
+                .gap(style::r(12.))
                 .child(title("Remove worktree", &self.name))
                 .child(note(
                     &format!(
@@ -1021,9 +1021,9 @@ impl Render for RecentlyRemoved {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
-                            .px(px(11.))
-                            .py(px(7.))
+                            .gap(style::r(10.))
+                            .px(style::r(11.))
+                            .py(style::r(7.))
                             .when(n > 0, |d| d.border_t_1().border_color(style::border()))
                             .child(icon(Icon::Branch, style::icon::I13).text_color(style::muted()))
                             .child(
@@ -1075,7 +1075,7 @@ impl Render for RecentlyRemoved {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(12.))
+                .gap(style::r(12.))
                 .child(
                     div()
                         .flex()

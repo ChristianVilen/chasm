@@ -96,5 +96,5 @@ pub use topic::*;
 /// settling and fencing a worktree being removed, version 16 worktrees
 /// of pull requests, version 17 forking a session from a reply, version 18
 /// blocked terminal runs, version 19 a session's prompts on unloaded pages
-/// and a new worktree's harness.
-pub const PROTOCOL: u16 = 19;
+/// and a new worktree's harness, version 20 the configured text size.
+pub const PROTOCOL: u16 = 20;

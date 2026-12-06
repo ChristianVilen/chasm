@@ -15,7 +15,7 @@ use crate::icons::{Icon, icon};
 use crate::style;
 
 /// The ring's size and stroke (`ringSvg`: r 5.5 in 14, 2 wide).
-const RING: Pixels = px(14.);
+const RING: gpui::Rems = style::icon::I14;
 const RING_STROKE: f32 = 2.;
 
 /// What the session's model pill and menu show.
@@ -81,7 +81,7 @@ pub(super) fn model_pill(
         .items_center()
         .gap(style::space::S5)
         .h(style::height::H22)
-        .ml(px(-6.))
+        .ml(style::r(-6.))
         .px(style::space::S6)
         .rounded(style::radius::R5)
         .text_size(style::size::S12)
@@ -100,7 +100,7 @@ pub(super) fn model_pill(
                 .child(name.unwrap_or_else(|| "Model".to_owned())),
         )
         .when(menu, |pill| {
-            pill.child(icon(Icon::ChevronDown, 10.).text_color(style::faint()))
+            pill.child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
         })
         .when(!inert, |pill| {
             pill.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
@@ -275,7 +275,7 @@ impl Render for ContextPop {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let bar = div()
             .relative()
-            .h(px(4.))
+            .h(style::r(4.))
             .my(style::space::S2)
             .rounded(px(2.))
             .bg(style::border())
@@ -293,8 +293,8 @@ impl Render for ContextPop {
                 let at = (at as f32 / self.window as f32).min(1.);
                 div()
                     .absolute()
-                    .top(px(-3.))
-                    .bottom(px(-3.))
+                    .top(style::r(-3.))
+                    .bottom(style::r(-3.))
                     .left(gpui::relative(at))
                     .w(px(1.5))
                     .bg(style::wait())
@@ -326,7 +326,7 @@ impl Render for ContextPop {
             (None, None) => "As of the agent's latest model call or compaction".into(),
         };
         div()
-            .w(px(250.))
+            .w(style::r(250.))
             .flex()
             .flex_col()
             .gap(style::space::S5)

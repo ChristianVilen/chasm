@@ -31,7 +31,7 @@ fn wait_for(
 
 #[test]
 fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
-    let live = Live::with_config(&[], &[], "editor: zed\n");
+    let live = Live::with_config(&[], &[], "editor: zed\nui: { text_size: 16 }\n");
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::Workspace {});
     let first = wait_for(&mut app, handle, "the config", |c| {
@@ -39,6 +39,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     });
     assert!(first.diagnostics.is_empty(), "{first:?}");
     assert_eq!(first.path, live.env.config_path().display().to_string());
+    assert_eq!(first.text_size, 16);
 
     // A save by rename with a bad value: the rest applies.
     live.env
@@ -66,9 +67,10 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
 
     // Removed: every default, no problems.
     fs::remove_file(live.env.config_path()).unwrap();
-    wait_for(&mut app, handle, "the removed file", |c| {
+    let removed = wait_for(&mut app, handle, "the removed file", |c| {
         c.diagnostics.is_empty()
     });
+    assert_eq!(removed.text_size, chasm_config::Ui::DEFAULT_TEXT_SIZE);
 }
 
 #[test]

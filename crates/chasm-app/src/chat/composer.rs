@@ -153,8 +153,8 @@ fn editor_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
-        font_size: style::size::S13_5,
-        line_height: style::size::S13_5 * style::size::LINE_HEIGHT,
+        font_size: style::design_px(style::size::S13_5),
+        line_height: style::design_px(style::size::S13_5) * style::size::LINE_HEIGHT,
         padding_x: px(14.),
         padding_top: px(11.),
         padding_bottom: px(4.),
@@ -209,7 +209,7 @@ impl ChatView {
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(&text, cx);
             editor.set_markdown(false, cx);
-            editor.set_style(editor_style(), cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| editor_style(), cx);
             editor.set_read_only(mode != Mode::Active, cx);
             let end = text.len();
             editor.select_range(end..end, cx);
@@ -610,11 +610,12 @@ impl ChatView {
         let (width, left) = match kind {
             Kind::Command => (full, px(0.)),
             Kind::File => {
-                let width = full.min(px(FILE_MENU_WIDTH));
+                let rem = window.rem_size();
+                let width = full.min(style::r(FILE_MENU_WIDTH).to_pixels(rem));
                 let start = menu.trigger.as_ref().map_or(0, |t| t.range.start);
                 let x = match (editor.offset_bounds(start), bounds) {
                     (Some(at), Some(b)) => {
-                        let x = at.origin.x - b.origin.x - px(FILE_MENU_LEAD);
+                        let x = at.origin.x - b.origin.x - style::r(FILE_MENU_LEAD).to_pixels(rem);
                         menu.left.set(Some((start, x)));
                         x
                     }
@@ -676,7 +677,7 @@ impl ChatView {
             .id("completion-menu")
             .flex()
             .flex_col()
-            .max_h(px(MENU_LIST_MAX))
+            .max_h(style::r(MENU_LIST_MAX))
             .overflow_y_scroll()
             .track_scroll(&menu.scroll)
             .p(style::space::S4)
@@ -717,10 +718,10 @@ impl ChatView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
+                    .gap(style::r(3.))
                     .px(style::space::S6)
-                    .pt(px(8.))
-                    .pb(px(9.))
+                    .pt(style::r(8.))
+                    .pb(style::r(9.))
                     .child(title)
                     .child(
                         div()
@@ -768,7 +769,7 @@ impl ChatView {
             .flex()
             .items_center()
             .gap(style::space::S12)
-            .h(px(29.))
+            .h(style::r(29.))
             .px(style::space::S10)
             .border_t_1()
             .border_color(style::border())
@@ -786,7 +787,7 @@ impl ChatView {
             .bg(style::panel2())
             .border_color(style::edge())
             .overflow_hidden()
-            .mb(px(6.))
+            .mb(style::r(6.))
             // The editor keeps the focus when the pointer misses a row.
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 cx.stop_propagation();
@@ -863,8 +864,8 @@ impl ChatView {
                 .flex()
                 .flex_wrap()
                 .gap(style::space::S6)
-                .px(px(10.))
-                .pt(px(10.))
+                .px(style::r(10.))
+                .pt(style::r(10.))
                 .children(chips)
                 .into_any_element(),
         )
@@ -1104,7 +1105,7 @@ impl ChatView {
         let placeholder = (empty && draft.is_none_or(|d| d.text().is_empty())).then(|| {
             div()
                 .absolute()
-                .top(px(11.))
+                .top(style::r(11.))
                 .left(style::space::S14)
                 .text_size(style::size::S13_5)
                 .text_color(style::faint())
@@ -1267,8 +1268,8 @@ impl ChatView {
             send_button("send", "Send", Some("↵"), false, Press::Idle)
         };
         let body = div()
-            .h(px(58.))
-            .pt(px(11.))
+            .h(style::r(58.))
+            .pt(style::r(11.))
             .px(style::space::S14)
             .pb(style::space::S4)
             .overflow_hidden()
@@ -1365,7 +1366,7 @@ impl ChatView {
             .text_color(style::muted())
             .child(icon(glyph, style::icon::I12).text_color(style::muted()))
             .child(label)
-            .child(icon(Icon::ChevronDown, 10.).text_color(style::faint()))
+            .child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
             .when(enabled, |p| {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
@@ -1434,24 +1435,29 @@ impl ChatView {
                 anchored()
                     .anchor(gpui::Anchor::BottomLeft)
                     .snap_to_window_with_margin(px(8.))
-                    .child(div().id("approvals-menu").mb(px(4.)).child(menu_panel(
-                        &chasm_ui::theme::Palette::dark(),
-                        &items,
-                        move |mode: Option<ApprovalMode>, _, cx| {
-                            if let Some(mode) = mode {
-                                this.update(cx, |this, cx| this.set_approvals(mode, cx))
-                                    .ok();
-                            }
-                        },
-                        move |_, cx| {
-                            dismiss
-                                .update(cx, |this, cx| {
-                                    this.approvals_menu = false;
-                                    cx.notify();
-                                })
-                                .ok();
-                        },
-                    ))),
+                    .child(
+                        div()
+                            .id("approvals-menu")
+                            .mb(style::r(4.))
+                            .child(menu_panel(
+                                &chasm_ui::theme::Palette::dark(),
+                                &items,
+                                move |mode: Option<ApprovalMode>, _, cx| {
+                                    if let Some(mode) = mode {
+                                        this.update(cx, |this, cx| this.set_approvals(mode, cx))
+                                            .ok();
+                                    }
+                                },
+                                move |_, cx| {
+                                    dismiss
+                                        .update(cx, |this, cx| {
+                                            this.approvals_menu = false;
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                },
+                            )),
+                    ),
             )
             .with_priority(1)
         });
@@ -1546,7 +1552,7 @@ impl ChatView {
                     .anchor(gpui::Anchor::BottomLeft)
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        div().id("model-menu").mb(px(4.)).child(
+                        div().id("model-menu").mb(style::r(4.)).child(
                             menu_panel(
                                 &chasm_ui::theme::Palette::dark(),
                                 &items,
@@ -1682,12 +1688,12 @@ impl ChatView {
 fn bar(tone: gpui::Rgba) -> Div {
     div()
         .w_full()
-        .max_w(px(752.))
+        .max_w(style::r(752.))
         .flex()
         .items_center()
-        .gap(px(12.))
-        .px(px(10.))
-        .py(px(6.))
+        .gap(style::r(12.))
+        .px(style::r(10.))
+        .py(style::r(6.))
         .rounded(style::radius::R8)
         .border_1()
         .border_color(style::alpha(tone, 0.4))
@@ -1863,14 +1869,14 @@ fn command_row(command: &chasm_model::AgentCommand, hits: &[usize], lit: bool) -
                 .flex_none()
                 .flex()
                 .items_baseline()
-                .min_w(px(150.))
+                .min_w(style::r(150.))
                 .font_family(style::mono())
                 .text_size(style::size::S12)
                 .text_color(style::text())
                 .child(marked(&name, &shown, &[]))
                 .children(command.argument_hint.clone().map(|hint| {
                     div()
-                        .ml(px(7.))
+                        .ml(style::r(7.))
                         .text_size(style::size::S11)
                         .text_color(style::faint())
                         .child(hint)
@@ -1887,13 +1893,13 @@ fn command_row(command: &chasm_model::AgentCommand, hits: &[usize], lit: bool) -
         .children(tag.map(|tag| {
             div()
                 .flex_none()
-                .h(px(17.))
+                .h(style::r(17.))
                 .px(style::space::S6)
                 .border_1()
                 .border_color(color.map_or(style::edge(), |c| style::mix(c, 0.35, style::edge())))
                 .rounded(style::radius::R9)
                 .text_size(style::size::S10_5)
-                .line_height(px(15.))
+                .line_height(style::r(15.))
                 .text_color(color.unwrap_or(style::faint()))
                 .child(tag)
         }))
@@ -1942,7 +1948,7 @@ fn file_row(path: &str, hits: &[usize], change: Option<&crate::files::Changed>, 
             row.child(
                 div()
                     .flex_none()
-                    .w(px(10.))
+                    .w(style::r(10.))
                     .text_center()
                     .font_family(style::mono())
                     .text_size(style::size::S11)
@@ -1953,7 +1959,7 @@ fn file_row(path: &str, hits: &[usize], change: Option<&crate::files::Changed>, 
             .child(
                 div()
                     .flex_none()
-                    .min_w(px(22.))
+                    .min_w(style::r(22.))
                     .text_right()
                     .text_size(style::size::S11)
                     .text_color(style::faint())
@@ -1976,7 +1982,7 @@ fn menu_row(lit: bool) -> Div {
         .flex()
         .items_center()
         .gap(style::space::S10)
-        .h(px(28.))
+        .h(style::r(28.))
         .px(style::space::S8)
         .rounded(style::radius::R5)
         .cursor_pointer()
@@ -2022,7 +2028,7 @@ fn menu_heading(text: &str, code: bool, first: bool) -> Div {
         .flex_none()
         .flex()
         .px(style::space::S8)
-        .pt(if first { px(3.) } else { px(7.) })
+        .pt(if first { style::r(3.) } else { style::r(7.) })
         .pb(style::space::S4)
         .text_size(style::size::S10_5)
         .text_color(style::faint());

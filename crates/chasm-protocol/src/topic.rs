@@ -78,13 +78,15 @@ pub enum TopicSnapshot {
 
 /// What the app uses of chasmd's config file (`chasm_config`), as chasmd
 /// last read it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     /// The file chasmd reads.
     pub path: String,
     /// `editor`, the command opening a worktree; `None` to pick one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// `ui.text_size`, the app's text size before ⌘= and ⌘- change it.
+    pub text_size: u8,
     /// The file's problems as of its last reading, for the app to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<chasm_config::Diagnostic>,

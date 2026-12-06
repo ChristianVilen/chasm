@@ -6,6 +6,28 @@
 //! prototype's CSS has one counterpart. The scales are named by their pixel
 //! values (`text::S11_5` is 11.5 px), as the prototype writes them; a
 //! surface picks the step its CSS rule uses.
+//!
+//! The sizes that follow the text size (type, spacing, row heights, icons
+//! and the chat's column) are rems, of [`REM`] at the design's size, so
+//! they scale with the window's rem. Radii and borders stay in pixels.
+
+use gpui::{Pixels, Rems, px, rems};
+
+const REM_PX: f32 = 16.;
+
+/// The window's rem at the design's text size.
+pub const REM: Pixels = px(REM_PX);
+
+/// `design_px` as rems: `design_px` pixels at the design's text size,
+/// scaled with the window's rem.
+pub const fn r(design_px: f32) -> Rems {
+    rems(design_px / REM_PX)
+}
+
+/// `length` in pixels at the design's text size, unscaled.
+pub fn design_px(length: Rems) -> Pixels {
+    length.to_pixels(REM)
+}
 
 /// Colours. The prototype's `:root` variables first, then the neutrals and
 /// overlays its class rules repeat.
@@ -271,20 +293,21 @@ pub mod font {
 
 /// Text sizes, the prototype's `font-size` steps.
 pub mod text {
-    use gpui::{Pixels, px};
+    use super::r;
+    use gpui::Rems;
 
-    pub const S10: Pixels = px(10.);
-    pub const S10_5: Pixels = px(10.5);
-    pub const S11: Pixels = px(11.);
-    pub const S11_5: Pixels = px(11.5);
-    pub const S12: Pixels = px(12.);
-    pub const S12_5: Pixels = px(12.5);
-    pub const S13: Pixels = px(13.);
-    pub const S13_5: Pixels = px(13.5);
-    pub const S14: Pixels = px(14.);
-    pub const S14_5: Pixels = px(14.5);
-    pub const S15: Pixels = px(15.);
-    pub const S15_5: Pixels = px(15.5);
+    pub const S10: Rems = r(10.);
+    pub const S10_5: Rems = r(10.5);
+    pub const S11: Rems = r(11.);
+    pub const S11_5: Rems = r(11.5);
+    pub const S12: Rems = r(12.);
+    pub const S12_5: Rems = r(12.5);
+    pub const S13: Rems = r(13.);
+    pub const S13_5: Rems = r(13.5);
+    pub const S14: Rems = r(14.);
+    pub const S14_5: Rems = r(14.5);
+    pub const S15: Rems = r(15.);
+    pub const S15_5: Rems = r(15.5);
     /// Chat prose's line height, as a multiple of its size.
     pub const BODY_LINE_HEIGHT: f32 = 1.62;
     /// Most other multi-line text's line height.
@@ -313,30 +336,32 @@ pub mod radius {
 
 /// Gaps and padding, the prototype's most used `gap` and `padding` steps.
 pub mod space {
-    use gpui::{Pixels, px};
+    use super::r;
+    use gpui::Rems;
 
-    pub const S2: Pixels = px(2.);
-    pub const S4: Pixels = px(4.);
-    pub const S5: Pixels = px(5.);
-    pub const S6: Pixels = px(6.);
-    pub const S7: Pixels = px(7.);
-    pub const S8: Pixels = px(8.);
-    pub const S9: Pixels = px(9.);
-    pub const S10: Pixels = px(10.);
-    pub const S12: Pixels = px(12.);
-    pub const S14: Pixels = px(14.);
-    pub const S16: Pixels = px(16.);
-    pub const S20: Pixels = px(20.);
+    pub const S2: Rems = r(2.);
+    pub const S4: Rems = r(4.);
+    pub const S5: Rems = r(5.);
+    pub const S6: Rems = r(6.);
+    pub const S7: Rems = r(7.);
+    pub const S8: Rems = r(8.);
+    pub const S9: Rems = r(9.);
+    pub const S10: Rems = r(10.);
+    pub const S12: Rems = r(12.);
+    pub const S14: Rems = r(14.);
+    pub const S16: Rems = r(16.);
+    pub const S20: Rems = r(20.);
 }
 
 /// The chat's centered column.
 pub mod column {
-    use gpui::{Pixels, px};
+    use super::r;
+    use gpui::Rems;
 
     /// The widest a transcript, dock or composer gets, inside its gutters.
-    pub const MAX_WIDTH: Pixels = px(752.);
+    pub const MAX_WIDTH: Rems = r(752.);
     /// The space on either side of the column.
-    pub const GUTTER: Pixels = px(24.);
+    pub const GUTTER: Rems = r(24.);
 }
 
 /// Border widths.
@@ -350,28 +375,32 @@ pub mod border {
 
 /// Row and control heights, the prototype's most used `height` steps.
 pub mod height {
-    use gpui::{Pixels, px};
+    use super::r;
+    use gpui::Rems;
 
-    pub const H16: Pixels = px(16.);
-    pub const H18: Pixels = px(18.);
-    pub const H20: Pixels = px(20.);
-    pub const H22: Pixels = px(22.);
-    pub const H24: Pixels = px(24.);
-    pub const H26: Pixels = px(26.);
-    pub const H28: Pixels = px(28.);
-    pub const H30: Pixels = px(30.);
-    pub const H32: Pixels = px(32.);
+    pub const H16: Rems = r(16.);
+    pub const H18: Rems = r(18.);
+    pub const H20: Rems = r(20.);
+    pub const H22: Rems = r(22.);
+    pub const H24: Rems = r(24.);
+    pub const H26: Rems = r(26.);
+    pub const H28: Rems = r(28.);
+    pub const H30: Rems = r(30.);
+    pub const H32: Rems = r(32.);
 }
 
 /// Icon sizes, the prototype's `<svg>` widths.
 pub mod icon {
-    pub const I9: f32 = 9.;
-    pub const I10: f32 = 10.;
-    pub const I11: f32 = 11.;
-    pub const I12: f32 = 12.;
-    pub const I13: f32 = 13.;
-    pub const I14: f32 = 14.;
-    pub const I15: f32 = 15.;
+    use super::r;
+    use gpui::Rems;
+
+    pub const I9: Rems = r(9.);
+    pub const I10: Rems = r(10.);
+    pub const I11: Rems = r(11.);
+    pub const I12: Rems = r(12.);
+    pub const I13: Rems = r(13.);
+    pub const I14: Rems = r(14.);
+    pub const I15: Rems = r(15.);
 }
 
 /// Durations of the prototype's transitions and animations.

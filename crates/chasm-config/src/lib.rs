@@ -63,6 +63,7 @@ pub struct Config {
     pub retention: Retention,
     pub terminal: Terminal,
     pub worktree: Worktree,
+    pub ui: Ui,
 }
 
 /// `retention`: how long chasmd keeps what it no longer needs.
@@ -98,6 +99,23 @@ pub struct Worktree {
     pub hook_timeout: Duration,
 }
 
+/// `ui`: the app's look.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ui {
+    /// `ui.text_size`: the size in pixels of the app's body text, from
+    /// [`Ui::MIN_TEXT_SIZE`] to [`Ui::MAX_TEXT_SIZE`]; the rest of its
+    /// text, and the rows and icons around it, scale with it. Terminals
+    /// keep their own size. ⌘= and ⌘- change the size from this, and ⌘0
+    /// goes back to it. Default 14.
+    pub text_size: u8,
+}
+
+impl Ui {
+    pub const DEFAULT_TEXT_SIZE: u8 = 14;
+    pub const MIN_TEXT_SIZE: u8 = 11;
+    pub const MAX_TEXT_SIZE: u8 = 22;
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -113,6 +131,9 @@ impl Default for Config {
             },
             worktree: Worktree {
                 hook_timeout: Duration::from_secs(10 * 60),
+            },
+            ui: Ui {
+                text_size: Ui::DEFAULT_TEXT_SIZE,
             },
         }
     }
@@ -367,6 +388,15 @@ const KEYS: &[Key] = &[
         get: |c| Some(format_duration(c.worktree.hook_timeout)),
         default: "",
     },
+    Key {
+        path: "ui.text_size",
+        set: |c, n, _| {
+            c.ui.text_size = text_size(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.text_size.to_string()),
+        default: "",
+    },
 ];
 
 /// A key as `chasm config show` lists it.
@@ -516,6 +546,20 @@ fn lines(node: &Node) -> Result<usize, String> {
     text.trim()
         .parse()
         .map_err(|_| format!("expected a number of lines, not {text:?}"))
+}
+
+fn text_size(node: &Node) -> Result<u8, String> {
+    let expected = format!(
+        "expected a text size from {} to {}",
+        Ui::MIN_TEXT_SIZE,
+        Ui::MAX_TEXT_SIZE
+    );
+    let text = scalar(node, expected.trim_start_matches("expected "))?;
+    text.trim()
+        .parse()
+        .ok()
+        .filter(|size| (Ui::MIN_TEXT_SIZE..=Ui::MAX_TEXT_SIZE).contains(size))
+        .ok_or_else(|| format!("{expected}, not {text:?}"))
 }
 
 /// A list of absolute directories; one that doesn't exist (yet) is kept.

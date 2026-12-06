@@ -244,7 +244,7 @@ impl SearchPalette {
         let query = cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_markdown(false, cx);
-            editor.set_style(query_style(), cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| query_style(), cx);
             editor
         });
         let edits = cx.subscribe(&query, |this, _, event, cx| {
@@ -424,11 +424,11 @@ impl SearchPalette {
         div()
             .id(("search-row", at))
             .flex_none()
-            .px(px(12.))
-            .py(px(7.))
+            .px(style::r(12.))
+            .py(style::r(7.))
             .flex()
             .items_start()
-            .gap(px(10.))
+            .gap(style::r(10.))
             .rounded(style::radius::R7)
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
@@ -444,8 +444,8 @@ impl SearchPalette {
             .child(
                 div()
                     .flex_none()
-                    .pt(px(2.))
-                    .w(px(16.))
+                    .pt(style::r(2.))
+                    .w(style::r(16.))
                     .flex()
                     .justify_center()
                     .child(match hit.harness {
@@ -461,7 +461,7 @@ impl SearchPalette {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(style::r(2.))
                     .child(
                         line(div())
                             .text_size(style::size::S13)
@@ -477,7 +477,7 @@ impl SearchPalette {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(style::r(6.))
                             .text_size(style::size::S11_5)
                             .text_color(style::faint())
                             .child(
@@ -508,7 +508,7 @@ impl SearchPalette {
             .child(
                 div()
                     .flex_none()
-                    .pt(px(2.))
+                    .pt(style::r(2.))
                     .text_size(style::size::S11_5)
                     .font_features(style::tabular())
                     .text_color(style::faint())
@@ -533,9 +533,9 @@ pub fn period(last_ms: i64, now_ms: i64) -> &'static str {
 fn section(text: &str) -> gpui::Div {
     div()
         .flex_none()
-        .px(px(10.))
-        .pt(px(8.))
-        .pb(px(4.))
+        .px(style::r(10.))
+        .pt(style::r(8.))
+        .pb(style::r(4.))
         .text_size(style::size::S10_5)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::faint())
@@ -608,7 +608,7 @@ impl Render for SearchPalette {
             .child(
                 div()
                     .id("search")
-                    .w(px(820.))
+                    .w(style::r(820.))
                     .max_w(window.viewport_size().width - px(48.))
                     .flex()
                     .flex_col()
@@ -622,11 +622,11 @@ impl Render for SearchPalette {
                     .child(
                         div()
                             .flex_none()
-                            .h(px(48.))
-                            .px(px(16.))
+                            .h(style::r(48.))
+                            .px(style::r(16.))
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(style::r(10.))
                             .child(icon(Icon::Search, style::icon::I14).text_color(style::faint()))
                             .child(
                                 div()
@@ -650,7 +650,7 @@ impl Render for SearchPalette {
                     .child(
                         div()
                             .flex_none()
-                            .px(px(6.))
+                            .px(style::r(6.))
                             .border_t_1()
                             .border_color(style::border())
                             .children(heading.map(section)),
@@ -661,15 +661,15 @@ impl Render for SearchPalette {
                             .track_scroll(&self.scroll)
                             .max_h(max_h)
                             .overflow_y_scroll()
-                            .px(px(6.))
-                            .pb(px(6.))
+                            .px(style::r(6.))
+                            .pb(style::r(6.))
                             .flex()
                             .flex_col()
                             .gap(px(1.))
                             .children(status.map(|s| {
                                 div()
-                                    .px(px(14.))
-                                    .py(px(18.))
+                                    .px(style::r(14.))
+                                    .py(style::r(18.))
                                     .text_size(style::size::S12_5)
                                     .text_color(style::faint())
                                     .child(SharedString::from(s))
@@ -679,11 +679,11 @@ impl Render for SearchPalette {
                     .child(
                         div()
                             .flex_none()
-                            .h(px(32.))
-                            .px(px(14.))
+                            .h(style::r(32.))
+                            .px(style::r(14.))
                             .flex()
                             .items_center()
-                            .gap(px(16.))
+                            .gap(style::r(16.))
                             .border_t_1()
                             .border_color(style::border())
                             .bg(style::panel_low())

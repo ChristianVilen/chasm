@@ -496,8 +496,8 @@ fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
     let tinted = color != style::muted();
     Some(
         div()
-            .px(px(8.))
-            .py(px(5.))
+            .px(style::r(8.))
+            .py(style::r(5.))
             .rounded(style::radius::R6)
             .bg(if tinted {
                 style::alpha(color, 0.1)
@@ -561,7 +561,7 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
     let activity_shown = activity.is_some();
     let meta = div()
         .flex()
-        .gap(px(12.))
+        .gap(style::r(12.))
         .text_size(style::size::S11)
         .text_color(style::faint())
         .children(shown.branch.clone().map(|b| {
@@ -575,13 +575,13 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
         }))
         .children(activity.map(|a| div().flex_none().child(SharedString::from(a))));
     div()
-        .w(px(WIDTH))
+        .w(style::r(WIDTH))
         .flex()
         .flex_col()
-        .gap(px(9.))
-        .px(px(12.))
-        .pt(px(10.))
-        .pb(px(11.))
+        .gap(style::r(9.))
+        .px(style::r(12.))
+        .pt(style::r(10.))
+        .pb(style::r(11.))
         .rounded(style::radius::R8)
         .border_1()
         .border_color(style::edge())
