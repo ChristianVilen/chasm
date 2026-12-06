@@ -220,6 +220,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::ContinueWorktreeOp { .. }
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. }
+        | Action::OpenProject { .. }
         | Action::SetUiState { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
@@ -903,6 +904,7 @@ fn decide(
         | Action::ContinueWorktreeOp { .. }
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. } => unreachable!("decided by crate::worktree"),
+        Action::OpenProject { .. } => unreachable!("decided by open_project"),
         Action::Layout(layout) => {
             crate::layout::decide(tx, layout, target, owner.as_ref(), fresh, &mut fx.terminals)?
         }
@@ -1736,6 +1738,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if crate::worktree::handles(action) {
         return crate::worktree::act(shared, conn, action_id, action);
     }
+    if let Action::OpenProject { path } = action {
+        return open_project(shared, conn, action_id, path);
+    }
     let (result, fx) = execute(shared, action_id, action);
     // The terminal's row goes out before the states its effect gives its
     // run, and both before the `Ack`. A replay reads the rows again too:
@@ -1838,6 +1843,36 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         return wait(&queued);
     }
     shared.publish(GlobalMsg::Ack(ack));
+    wait(&queued);
+}
+
+/// Registers the repository holding `path` through the catalog, whose
+/// rows reach the global actor ahead of the `Ack` queued behind them. No
+/// receipt is kept: registering again finds the same project.
+fn open_project(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, path: &str) {
+    let result = match crate::worktree::refresh(shared, Path::new(path)) {
+        Some(Ok((row, _))) => ActResult::Done {
+            created: Some(Created::Project {
+                project: row.id,
+                root: row.root,
+            }),
+            draft_rev: None,
+        },
+        Some(Err(message)) => rejected(Rejection::NotARepository {
+            path: path.to_owned(),
+            message,
+        }),
+        None => rejected(Rejection::Internal {
+            message: "the project catalog didn't answer in time".into(),
+        }),
+    };
+    let (done, queued) = mpsc::channel();
+    shared.publish(GlobalMsg::Ack(Ack {
+        conn: conn.clone(),
+        msg: ServerMsg::Ack { action_id, result },
+        done,
+        disposition: None,
+    }));
     wait(&queued);
 }
 

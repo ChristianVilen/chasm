@@ -1,0 +1,33 @@
+{
+  "FetchResult": {
+    "req": 14,
+    "body": {
+      "Ok": {
+        "Repos": {
+          "repos": [
+            {
+              "path": "/Users/me/code/checkle",
+              "name": "checkle",
+              "root": "/Users/me/code"
+            },
+            {
+              "path": "/Users/me/code/chasm",
+              "name": "chasm",
+              "project": "p-chasm",
+              "root": "/Users/me/code",
+              "last": {
+                "harness": "Claude",
+                "at_ms": 1764979200000
+              }
+            },
+            {
+              "path": "/srv/tools",
+              "name": "tools",
+              "project": "p-tools"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

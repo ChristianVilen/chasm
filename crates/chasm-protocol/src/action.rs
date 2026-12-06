@@ -220,6 +220,10 @@ pub enum Action {
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
     SetUiState { ui_state: String },
+    /// Registers the git repository holding `path` as a project, if it
+    /// isn't one already; `Done` names it with [`Created::Project`], after
+    /// its rows. Rejected as `NotARepository` for a path in none.
+    OpenProject { path: String },
     /// Starts a new shell in `worktree`; `Done` names it with
     /// [`Created::Terminal`].
     CreateShell { worktree: WorktreeRef },
@@ -384,6 +388,12 @@ pub enum Created {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config_error: Option<String>,
     },
+    /// The project an `OpenProject` registered or found, and its main
+    /// worktree.
+    Project {
+        project: ProjectId,
+        root: String,
+    },
     /// The terminal a `CreateShell` started, an `EnsurePopup` found or
     /// started, or a `ReopenTerminal` started again. Its row tells its
     /// current run.
@@ -473,6 +483,11 @@ pub enum Rejection {
     CwdGone {
         path: String,
         worktree: String,
+    },
+    /// `path` is in no git repository, or git couldn't read it.
+    NotARepository {
+        path: String,
+        message: String,
     },
     WorktreeFailed(WorktreeFailure),
     /// The worktree changed since the inspection the removal named, so

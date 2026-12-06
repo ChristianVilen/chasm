@@ -812,6 +812,27 @@ impl Searcher {
         stmt.query_map([limit as i64], row_hit)?.collect()
     }
 
+    /// Each directory sessions ran in, with the harness of its latest
+    /// session and when that was last active.
+    pub fn latest_by_cwd(&self) -> Result<Vec<(String, Harness, i64)>> {
+        // SQLite takes the bare `harness` from the row with the maximum.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT cwd, harness, MAX(last_ms) FROM sessions WHERE cwd != '' GROUP BY cwd",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let harness: String = r.get(1)?;
+            Ok((r.get(0)?, harness, r.get(2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (cwd, harness, ms) = row?;
+            if let Some(harness) = Harness::parse(&harness) {
+                out.push((cwd, harness, ms));
+            }
+        }
+        Ok(out)
+    }
+
     /// The session `native_id` of `harness`, as a hit with no matches.
     pub fn session(&self, harness: Harness, native_id: &str) -> Result<Option<Hit>> {
         self.conn

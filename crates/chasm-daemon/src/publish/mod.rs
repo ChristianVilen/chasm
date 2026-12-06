@@ -623,6 +623,18 @@ fn handle(
                 eprintln!("chasmd: cannot answer a worktree fetch: {e}");
             }
         }
+        ClientMsg::Fetch {
+            req,
+            what: FetchReq::Repos {},
+        } => {
+            // Reads the disk and the history: off the connection's thread.
+            let conn = conn.clone();
+            let paths = shared.paths.clone();
+            std::thread::spawn(move || {
+                let body = crate::repos::list(&paths);
+                conn.push_global(ServerMsg::FetchResult { req, body });
+            });
+        }
         ClientMsg::Fetch { req, what } => {
             let session = match &what {
                 FetchReq::ItemContent { session, .. } | FetchReq::Peek { session, .. } => {
@@ -632,7 +644,8 @@ fn handle(
                 | FetchReq::PromptHistory { .. }
                 | FetchReq::InspectWorktree { .. }
                 | FetchReq::RemovedWorktrees { .. }
-                | FetchReq::PullRequests { .. } => unreachable!("answered above"),
+                | FetchReq::PullRequests { .. }
+                | FetchReq::Repos {} => unreachable!("answered above"),
             };
             if !shared.engine().fetch(&session, conn.clone(), req, what) {
                 conn.push_global(ServerMsg::FetchResult {

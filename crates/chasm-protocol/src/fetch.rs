@@ -52,6 +52,10 @@ pub enum FetchReq {
     /// most recently updated. `Internal` with why when `gh` is missing, not
     /// signed in, or the project has no GitHub remote.
     PullRequests { project: ProjectId },
+    /// The repositories the user may open: the registered projects whose
+    /// root is still there, and the git repositories directly under
+    /// chasmd's project roots, by path.
+    Repos {},
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +92,9 @@ pub enum FetchBody {
         /// `owner/name`.
         repo: String,
         pulls: Vec<OpenPullRequest>,
+    },
+    Repos {
+        repos: Vec<Repo>,
     },
 }
 
@@ -225,6 +232,32 @@ pub struct RemovedWorktree {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub removed_ms: i64,
+}
+
+/// A repository the user may open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repo {
+    /// Its main worktree, symlinks resolved.
+    pub path: String,
+    /// Its project's name, else its directory's.
+    pub name: String,
+    /// Its project, if it is registered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    /// The project root it is directly under, as configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    /// The latest harness session in it or its worktrees, if the history
+    /// has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<RepoUse>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoUse {
+    pub harness: Harness,
+    /// When it was last active, in Unix milliseconds.
+    pub at_ms: i64,
 }
 
 /// One past session a search found.

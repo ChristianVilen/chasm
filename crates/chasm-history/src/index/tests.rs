@@ -118,6 +118,29 @@ fn finds_sessions_by_message_title_and_place_newest_first() {
     assert_eq!(ids(&f.search("other")), ["p1"]);
     assert_eq!(ids(&f.search("")), ["p1", "a2", "a1"]);
     assert_eq!(ids(&f.search("parser tidy")), ["a1"]);
+
+    // Each directory's latest session.
+    let mut latest = Searcher::open(&f.tmp.path().join(INDEX_FILE))
+        .unwrap()
+        .latest_by_cwd()
+        .unwrap();
+    latest.sort();
+    let ms = |s: &str| crate::adapters::parse_time(s).unwrap();
+    assert_eq!(
+        latest,
+        [
+            (
+                "/code/other".into(),
+                Harness::Pi,
+                ms("2026-03-01T00:00:00Z")
+            ),
+            (
+                "/code/proj/wt".into(),
+                Harness::Claude,
+                ms("2026-02-01T00:00:00Z")
+            ),
+        ]
+    );
 }
 
 #[test]
