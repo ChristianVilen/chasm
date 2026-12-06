@@ -577,6 +577,23 @@ fn second_chasmd_on_a_channel_refuses_and_another_channel_starts() {
     }
 }
 
+#[test]
+fn a_chasmd_of_the_same_channel_under_another_home_refuses() {
+    let env = Env::new();
+    let first = env.daemon_unrecovered();
+    let other_home = tempfile::tempdir().unwrap();
+    let other =
+        chasm_core::channel::ChannelPaths::new(env.paths.channel.clone(), other_home.path(), uid());
+    // The runtime directory doesn't depend on HOME: the same sockets.
+    assert_eq!(other.runtime_dir, env.paths.runtime_dir);
+    let Err(e) = chasm_daemon::Daemon::start(other) else {
+        panic!("a second chasmd started on the channel");
+    };
+    assert!(e.to_string().contains("another home"), "{e}");
+    assert!(env.paths.runtime_dir.join("chasmd.sock").exists());
+    drop(first);
+}
+
 // Acceptance: kill -9 of chasmd while a write is accepted by the shim but
 // not yet settled in the outbox, then a restart, reattaches to the running
 // shim with a higher epoch, settles that write and writes nothing twice.

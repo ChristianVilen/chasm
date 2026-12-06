@@ -89,9 +89,16 @@ impl std::error::Error for StartError {}
 /// shims running, and unlinks `chasmd.sock` if it is still ours.
 pub struct Daemon {
     shared: Arc<Shared>,
-    // Fields drop in order: the socket goes before the lock, so whoever
-    // finds the lock free also finds no stale socket of ours.
+    // Fields drop in order: the socket goes before the locks, so whoever
+    // finds the lock free also finds no stale socket of ours, and the
+    // runtime directory's lock before the data directory's, so the next
+    // chasmd that takes the latter also gets the former.
     socket: SocketGuard,
+    /// The same lock in the runtime directory, which doesn't depend on
+    /// HOME: a chasmd of the same channel and uid under another HOME would
+    /// otherwise take its own data directory's lock and replace this one's
+    /// sockets.
+    _runtime_lock: DaemonLock,
     _lock: DaemonLock,
 }
 
@@ -200,6 +207,17 @@ impl Daemon {
         let lock = DaemonLock::try_acquire(&paths.data_dir)
             .map_err(|e| other("cannot lock chasmd.lock", &e))?
             .ok_or(StartError::AlreadyRunning)?;
+        let runtime_dir = paths
+            .ensure_runtime_dir()
+            .map_err(|e| other("cannot create the runtime directory", &e))?;
+        let runtime_lock = DaemonLock::try_acquire(runtime_dir)
+            .map_err(|e| other("cannot lock the runtime directory's chasmd.lock", &e))?
+            .ok_or_else(|| {
+                StartError::Other(format!(
+                    "another chasmd serves channel {} from another home directory",
+                    paths.channel
+                ))
+            })?;
         let conn = db::open(&paths.data_dir.join(db::DB_FILE))
             .map_err(|e| other("cannot open the database", &e))?;
         let epoch = db::bump_epoch(&conn).map_err(|e| other("cannot raise the epoch", &e))?;
@@ -232,6 +250,7 @@ impl Daemon {
         Ok(Self {
             shared,
             socket,
+            _runtime_lock: runtime_lock,
             _lock: lock,
         })
     }
