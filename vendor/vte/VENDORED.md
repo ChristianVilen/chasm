@@ -34,6 +34,10 @@ the published crate's. Not copied: `tests/`, `examples/`, `CHANGELOG.md`,
   output reached the terminal: a read can end one synchronized update and
   begin the next, which applies the first without ending the timeout, or
   only begin one, which changes nothing.
+- `src/lib.rs`: with the `std` feature, an OSC sequence buffers at most
+  2 MiB (`MAX_OSC_RAW_STD`); a longer one is dropped whole when it ends
+  instead of growing the buffer without limit, and the buffer shrinks back
+  after it. Upstream bounds it only without `std`.
 - `Cargo.toml` drops the `[[example]]` target, whose source isn't copied.
 
 Files here are committed without the pre-commit hook (`--no-verify`) so

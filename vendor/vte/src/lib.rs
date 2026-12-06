@@ -44,6 +44,10 @@ pub use params::{Params, ParamsIter};
 const MAX_INTERMEDIATES: usize = 2;
 const MAX_OSC_PARAMS: usize = 16;
 const MAX_OSC_RAW: usize = 1024;
+/// Most bytes of one OSC sequence buffered with the `std` feature. A longer
+/// sequence is dropped whole when it ends, rather than dispatched cut.
+#[cfg(feature = "std")]
+const MAX_OSC_RAW_STD: usize = 2 << 20;
 
 /// Parser for raw _VTE_ protocol which delegates actions to a [`Perform`]
 ///
@@ -64,6 +68,9 @@ pub struct Parser<const OSC_RAW_BUF_SIZE: usize = MAX_OSC_RAW> {
     osc_raw: Vec<u8>,
     osc_params: [(usize, usize); MAX_OSC_PARAMS],
     osc_num_params: usize,
+    /// The OSC sequence went over [`MAX_OSC_RAW_STD`].
+    #[cfg(feature = "std")]
+    osc_cut: bool,
     ignoring: bool,
     partial_utf8: [u8; 4],
     partial_utf8_len: usize,
@@ -122,7 +129,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                     let byte = bytes[i];
                     self.change_state(performer, byte);
                     i += 1;
-                },
+                }
             }
         }
     }
@@ -157,7 +164,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                     let byte = bytes[i];
                     self.change_state(performer, byte);
                     i += 1;
-                },
+                }
             }
         }
 
@@ -191,23 +198,23 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x20..=0x2F => {
                 self.action_collect(byte);
                 self.state = State::CsiIntermediate
-            },
+            }
             0x30..=0x39 => {
                 self.action_paramnext(byte);
                 self.state = State::CsiParam
-            },
+            }
             0x3A => {
                 self.action_subparam();
                 self.state = State::CsiParam
-            },
+            }
             0x3B => {
                 self.action_param();
                 self.state = State::CsiParam
-            },
+            }
             0x3C..=0x3F => {
                 self.action_collect(byte);
                 self.state = State::CsiParam
-            },
+            }
             0x40..=0x7E => self.action_csi_dispatch(performer, byte),
             _ => self.anywhere(performer, byte),
         }
@@ -242,7 +249,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x20..=0x2F => {
                 self.action_collect(byte);
                 self.state = State::CsiIntermediate
-            },
+            }
             0x30..=0x39 => self.action_paramnext(byte),
             0x3A => self.action_subparam(),
             0x3B => self.action_param(),
@@ -260,23 +267,23 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x20..=0x2F => {
                 self.action_collect(byte);
                 self.state = State::DcsIntermediate
-            },
+            }
             0x30..=0x39 => {
                 self.action_paramnext(byte);
                 self.state = State::DcsParam
-            },
+            }
             0x3A => {
                 self.action_subparam();
                 self.state = State::DcsParam
-            },
+            }
             0x3B => {
                 self.action_param();
                 self.state = State::DcsParam
-            },
+            }
             0x3C..=0x3F => {
                 self.action_collect(byte);
                 self.state = State::DcsParam
-            },
+            }
             0x40..=0x7E => self.action_hook(performer, byte),
             0x7F => (),
             _ => self.anywhere(performer, byte),
@@ -302,7 +309,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x20..=0x2F => {
                 self.action_collect(byte);
                 self.state = State::DcsIntermediate
-            },
+            }
             0x30..=0x39 => self.action_paramnext(byte),
             0x3A => self.action_subparam(),
             0x3B => self.action_param(),
@@ -321,17 +328,17 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 performer.unhook();
                 performer.execute(byte);
                 self.state = State::Ground
-            },
+            }
             0x1B => {
                 performer.unhook();
                 self.reset_params();
                 self.state = State::Escape
-            },
+            }
             0x7F => (),
             0x9C => {
                 performer.unhook();
                 self.state = State::Ground
-            },
+            }
             _ => (),
         }
     }
@@ -343,47 +350,51 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x20..=0x2F => {
                 self.action_collect(byte);
                 self.state = State::EscapeIntermediate
-            },
+            }
             0x30..=0x4F => {
                 performer.esc_dispatch(self.intermediates(), self.ignoring, byte);
                 self.state = State::Ground
-            },
+            }
             0x50 => {
                 self.reset_params();
                 self.state = State::DcsEntry
-            },
+            }
             0x51..=0x57 => {
                 performer.esc_dispatch(self.intermediates(), self.ignoring, byte);
                 self.state = State::Ground
-            },
+            }
             0x58 => self.state = State::SosPmApcString,
             0x59..=0x5A => {
                 performer.esc_dispatch(self.intermediates(), self.ignoring, byte);
                 self.state = State::Ground
-            },
+            }
             0x5B => {
                 self.reset_params();
                 self.state = State::CsiEntry
-            },
+            }
             0x5C => {
                 performer.esc_dispatch(self.intermediates(), self.ignoring, byte);
                 self.state = State::Ground
-            },
+            }
             0x5D => {
                 self.osc_raw.clear();
                 self.osc_num_params = 0;
+                #[cfg(feature = "std")]
+                {
+                    self.osc_cut = false;
+                }
                 self.state = State::OscString
-            },
+            }
             0x5E..=0x5F => self.state = State::SosPmApcString,
             0x60..=0x7E => {
                 performer.esc_dispatch(self.intermediates(), self.ignoring, byte);
                 self.state = State::Ground
-            },
+            }
             // Anywhere.
             0x18 | 0x1A => {
                 performer.execute(byte);
                 self.state = State::Ground
-            },
+            }
             0x1B => (),
             _ => (),
         }
@@ -397,7 +408,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x30..=0x7E => {
                 performer.esc_dispatch(self.intermediates(), self.ignoring, byte);
                 self.state = State::Ground
-            },
+            }
             0x7F => (),
             _ => self.anywhere(performer, byte),
         }
@@ -410,17 +421,17 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x07 => {
                 self.osc_end(performer, byte);
                 self.state = State::Ground
-            },
+            }
             0x18 | 0x1A => {
                 self.osc_end(performer, byte);
                 performer.execute(byte);
                 self.state = State::Ground
-            },
+            }
             0x1B => {
                 self.osc_end(performer, byte);
                 self.reset_params();
                 self.state = State::Escape
-            },
+            }
             0x3B => {
                 #[cfg(not(feature = "std"))]
                 {
@@ -429,7 +440,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                     }
                 }
                 self.action_osc_put_param()
-            },
+            }
             _ => self.action_osc_put(byte),
         }
     }
@@ -440,11 +451,11 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
             0x18 | 0x1A => {
                 performer.execute(byte);
                 self.state = State::Ground
-            },
+            }
             0x1B => {
                 self.reset_params();
                 self.state = State::Escape
-            },
+            }
             _ => (),
         }
     }
@@ -456,7 +467,12 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         } else {
             self.params.push(self.param);
         }
-        performer.csi_dispatch(self.params(), self.intermediates(), self.ignoring, byte as char);
+        performer.csi_dispatch(
+            self.params(),
+            self.intermediates(),
+            self.ignoring,
+            byte as char,
+        );
 
         self.state = State::Ground
     }
@@ -468,7 +484,12 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
         } else {
             self.params.push(self.param);
         }
-        performer.hook(self.params(), self.intermediates(), self.ignoring, byte as char);
+        performer.hook(
+            self.params(),
+            self.intermediates(),
+            self.ignoring,
+            byte as char,
+        );
         self.state = State::DcsPassthrough;
     }
 
@@ -534,7 +555,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 let prev = self.osc_params[param_idx - 1];
                 let begin = prev.1;
                 self.osc_params[param_idx] = (begin, idx);
-            },
+            }
         }
 
         self.osc_num_params += 1;
@@ -548,14 +569,29 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 return;
             }
         }
+        #[cfg(feature = "std")]
+        {
+            if self.osc_raw.len() >= MAX_OSC_RAW_STD {
+                self.osc_cut = true;
+                return;
+            }
+        }
         self.osc_raw.push(byte);
     }
 
     fn osc_end<P: Perform>(&mut self, performer: &mut P, byte: u8) {
         self.action_osc_put_param();
-        self.osc_dispatch(performer, byte);
+        #[cfg(feature = "std")]
+        let cut = std::mem::take(&mut self.osc_cut);
+        #[cfg(not(feature = "std"))]
+        let cut = false;
+        if !cut {
+            self.osc_dispatch(performer, byte);
+        }
         self.osc_raw.clear();
         self.osc_num_params = 0;
+        #[cfg(feature = "std")]
+        self.osc_raw.shrink_to(MAX_OSC_RAW);
     }
 
     /// Reset escape sequence parameters and intermediates.
@@ -619,7 +655,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                 }
 
                 processed
-            },
+            }
             // Handle invalid and partial utf8.
             Err(err) => {
                 // Dispatch all the valid bytes.
@@ -642,7 +678,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                         // `bytes[valid_bytes + len..plain_chars]`, it's easier
                         // to just skip it and invalid utf8 is pretty rare anyway.
                         valid_bytes + len
-                    },
+                    }
                     None => {
                         if plain_chars < num_bytes {
                             // Process bytes cut off by escape.
@@ -659,9 +695,9 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
                             self.partial_utf8_len = partial_len;
                             num_bytes
                         }
-                    },
+                    }
                 }
-            },
+            }
         }
     }
 
@@ -683,7 +719,7 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
 
                 self.partial_utf8_len = 0;
                 c.len_utf8() - old_bytes
-            },
+            }
             Err(err) => {
                 let valid_bytes = err.valid_up_to();
                 // If we have any valid bytes, that means we partially copied another
@@ -709,11 +745,11 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
 
                         self.partial_utf8_len = 0;
                         invalid_len - old_bytes
-                    },
+                    }
                     // If the character still isn't complete, wait for more data.
                     None => to_copy,
                 }
-            },
+            }
         }
     }
 
@@ -868,18 +904,21 @@ mod tests {
         fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, c: char) {
             let params = params.iter().map(|subparam| subparam.to_vec()).collect();
             let intermediates = intermediates.to_vec();
-            self.dispatched.push(Sequence::Csi(params, intermediates, ignore, c));
+            self.dispatched
+                .push(Sequence::Csi(params, intermediates, ignore, c));
         }
 
         fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
             let intermediates = intermediates.to_vec();
-            self.dispatched.push(Sequence::Esc(intermediates, ignore, byte));
+            self.dispatched
+                .push(Sequence::Esc(intermediates, ignore, byte));
         }
 
         fn hook(&mut self, params: &Params, intermediates: &[u8], ignore: bool, c: char) {
             let params = params.iter().map(|subparam| subparam.to_vec()).collect();
             let intermediates = intermediates.to_vec();
-            self.dispatched.push(Sequence::DcsHook(params, intermediates, ignore, c));
+            self.dispatched
+                .push(Sequence::DcsHook(params, intermediates, ignore, c));
         }
 
         fn put(&mut self, byte: u8) {
@@ -912,7 +951,7 @@ mod tests {
                 assert_eq!(params.len(), 2);
                 assert_eq!(params[0], &OSC_BYTES[2..3]);
                 assert_eq!(params[1], &OSC_BYTES[4..(OSC_BYTES.len() - 1)]);
-            },
+            }
             _ => panic!("expected osc sequence"),
         }
     }
@@ -945,7 +984,7 @@ mod tests {
             Sequence::Osc(params, _) => {
                 assert_eq!(params.len(), MAX_OSC_PARAMS);
                 assert!(params.iter().all(Vec::is_empty));
-            },
+            }
             _ => panic!("expected osc sequence"),
         }
     }
@@ -994,7 +1033,10 @@ mod tests {
 
         assert_eq!(dispatcher.dispatched[0], Sequence::Execute(b'\r'));
         let osc_data = INPUT[5..(INPUT.len() - 1)].into();
-        assert_eq!(dispatcher.dispatched[1], Sequence::Osc(vec![vec![b'2'], osc_data], true));
+        assert_eq!(
+            dispatcher.dispatched[1],
+            Sequence::Osc(vec![vec![b'2'], osc_data], true)
+        );
         assert_eq!(dispatcher.dispatched.len(), 2);
     }
 
@@ -1010,7 +1052,7 @@ mod tests {
         match &dispatcher.dispatched[0] {
             Sequence::Osc(params, _) => {
                 assert_eq!(params[1], &INPUT[4..(INPUT.len() - 2)]);
-            },
+            }
             _ => panic!("expected osc sequence"),
         }
     }
@@ -1044,9 +1086,33 @@ mod tests {
 
                 #[cfg(not(feature = "std"))]
                 assert_eq!(params[1].len(), MAX_OSC_RAW - params[0].len());
-            },
+            }
             _ => panic!("expected osc sequence"),
         }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn exceed_max_std_buffer_size() {
+        let mut dispatcher = Dispatcher::default();
+        let mut parser = Parser::new();
+
+        parser.advance(&mut dispatcher, b"\x1b]52;s;");
+        for _ in 0..3 {
+            parser.advance(&mut dispatcher, &[b'a'; MAX_OSC_RAW_STD]);
+            assert!(parser.osc_raw.capacity() <= MAX_OSC_RAW_STD);
+        }
+        parser.advance(&mut dispatcher, b"\x07");
+        // Dropped, and the buffer shrank back.
+        assert!(dispatcher.dispatched.is_empty());
+        assert!(parser.osc_raw.capacity() <= MAX_OSC_RAW);
+
+        // The next sequence is parsed as usual.
+        parser.advance(&mut dispatcher, b"\x1b]2;title\x07");
+        assert_eq!(
+            dispatcher.dispatched,
+            vec![Sequence::Osc(vec![b"2".to_vec(), b"title".to_vec()], true)]
+        );
     }
 
     #[test]
@@ -1067,7 +1133,7 @@ mod tests {
             Sequence::Csi(params, _, ignore, _) => {
                 assert_eq!(params.len(), params::MAX_PARAMS);
                 assert!(!ignore);
-            },
+            }
             _ => panic!("expected csi sequence"),
         }
     }
@@ -1090,7 +1156,7 @@ mod tests {
             Sequence::Csi(params, _, ignore, _) => {
                 assert_eq!(params.len(), params::MAX_PARAMS);
                 assert!(ignore);
-            },
+            }
             _ => panic!("expected csi sequence"),
         }
     }
@@ -1154,7 +1220,7 @@ mod tests {
                 assert_eq!(intermediates, b"?");
                 assert_eq!(params, &[[1049]]);
                 assert!(!ignore);
-            },
+            }
             _ => panic!("expected csi sequence"),
         }
     }
@@ -1173,7 +1239,7 @@ mod tests {
                 assert_eq!(params, &[vec![38, 2, 255, 0, 255], vec![1]]);
                 assert_eq!(intermediates, &[]);
                 assert!(!ignore);
-            },
+            }
             _ => panic!("expected csi sequence"),
         }
     }
@@ -1193,7 +1259,7 @@ mod tests {
                 assert_eq!(params.len(), params::MAX_PARAMS);
                 assert!(params.iter().all(|param| param == &[1]));
                 assert!(ignore);
-            },
+            }
             _ => panic!("expected dcs sequence"),
         }
     }
@@ -1212,7 +1278,7 @@ mod tests {
                 assert_eq!(intermediates, b"$");
                 assert_eq!(params, &[[1]]);
                 assert!(!ignore);
-            },
+            }
             _ => panic!("expected dcs sequence"),
         }
         assert_eq!(dispatcher.dispatched[1], Sequence::DcsPut(b'x'));
@@ -1232,7 +1298,7 @@ mod tests {
             Sequence::DcsHook(params, _, _, c) => {
                 assert_eq!(params, &[[0], [1]]);
                 assert_eq!(c, &'|');
-            },
+            }
             _ => panic!("expected dcs sequence"),
         }
         for (i, byte) in b"17/ab".iter().enumerate() {
@@ -1270,7 +1336,7 @@ mod tests {
                 assert_eq!(intermediates, b"(");
                 assert_eq!(*byte, b'A');
                 assert!(!ignore);
-            },
+            }
             _ => panic!("expected esc sequence"),
         }
     }
@@ -1284,7 +1350,10 @@ mod tests {
         parser.advance(&mut dispatcher, INPUT);
 
         assert_eq!(dispatcher.dispatched.len(), 2);
-        assert_eq!(dispatcher.dispatched[0], Sequence::Csi(vec![vec![2004]], vec![63], false, 'l'));
+        assert_eq!(
+            dispatcher.dispatched[0],
+            Sequence::Csi(vec![vec![2004]], vec![63], false, 'l')
+        );
         assert_eq!(dispatcher.dispatched[1], Sequence::Esc(vec![35], false, 56));
     }
 
@@ -1303,7 +1372,7 @@ mod tests {
                 assert_eq!(params, &[[0; 32]]);
                 assert_eq!(c, &'x');
                 assert!(ignore);
-            },
+            }
             _ => panic!("expected csi sequence"),
         }
     }
@@ -1323,7 +1392,7 @@ mod tests {
                 assert_eq!(intermediates, b"?");
                 assert_eq!(params, &[[1049]]);
                 assert!(!ignore);
-            },
+            }
             _ => panic!("expected csi sequence"),
         }
     }
@@ -1357,7 +1426,7 @@ mod tests {
                 for item in params[1].iter() {
                     assert_eq!(*item, b'a');
                 }
-            },
+            }
             _ => panic!("expected osc sequence"),
         }
     }
@@ -1381,7 +1450,7 @@ mod tests {
             Sequence::Osc(params, false) => {
                 assert_eq!(params[0], b"2");
                 assert_eq!(params[1], INPUT_MIDDLE);
-            },
+            }
             _ => panic!("expected osc sequence"),
         }
     }
@@ -1498,7 +1567,10 @@ mod tests {
 
         assert_eq!(dispatcher.dispatched.len(), 4);
         assert_eq!(dispatcher.dispatched[0], Sequence::Print('�'));
-        assert_eq!(dispatcher.dispatched[1], Sequence::Esc(Vec::new(), false, b'0'));
+        assert_eq!(
+            dispatcher.dispatched[1],
+            Sequence::Esc(Vec::new(), false, b'0')
+        );
         assert_eq!(dispatcher.dispatched[2], Sequence::Print('1'));
         assert_eq!(dispatcher.dispatched[3], Sequence::Print('2'));
     }
