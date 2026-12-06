@@ -43,7 +43,7 @@ use chasm_model::{
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
     ActResult, Attention, AttentionLevel, AttentionReason, ClientKind, ClientMsg,
-    EffectiveAttention, FetchError, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg,
+    EffectiveAttention, FetchBody, FetchError, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg,
     SessionStatus, SubId, Topic, wire,
 };
 
@@ -581,6 +581,32 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
+            what: FetchReq::PromptHistory { sessions, limit },
+        } => {
+            // Off the connection's thread, which waits on nothing else.
+            let shared = shared.clone();
+            let failed = conn.clone();
+            let conn = conn.clone();
+            let spawned = std::thread::Builder::new()
+                .name("chasmd-prompt-history".into())
+                .spawn(move || {
+                    let body = crate::prompts::recall(&shared.db(), &sessions, limit)
+                        .map(|prompts| FetchBody::PromptHistory { prompts })
+                        .map_err(|e| FetchError::Internal {
+                            message: e.to_string(),
+                        });
+                    conn.push_global(ServerMsg::FetchResult { req, body });
+                });
+            if let Err(e) = spawned {
+                eprintln!("chasmd: cannot read prompt history: {e}");
+                let body = Err(FetchError::Internal {
+                    message: e.to_string(),
+                });
+                failed.push_global(ServerMsg::FetchResult { req, body });
+            }
+        }
+        ClientMsg::Fetch {
+            req,
             what: what @ (FetchReq::InspectWorktree { .. } | FetchReq::RemovedWorktrees { .. }),
         } => {
             let (shared, conn) = (shared.clone(), conn.clone());
@@ -600,6 +626,7 @@ fn handle(
                     session.to_string()
                 }
                 FetchReq::SearchHistory { .. }
+                | FetchReq::PromptHistory { .. }
                 | FetchReq::InspectWorktree { .. }
                 | FetchReq::RemovedWorktrees { .. } => unreachable!("answered above"),
             };

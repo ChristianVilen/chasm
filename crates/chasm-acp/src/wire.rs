@@ -268,6 +268,16 @@ pub fn prompt_text(params: &Value) -> String {
 
 /// Cancels the session's running prompt. A notification: the prompt's
 /// reply says how it ended.
+/// Sets the session's config option `option`, such as its `mode`, to
+/// `value`, one of the values the agent listed for it.
+pub fn set_config_option(id: Id, session: &str, option: &str, value: &str) -> Message {
+    request(
+        id,
+        "session/set_config_option",
+        json!({"sessionId": session, "configId": option, "value": value}),
+    )
+}
+
 pub fn cancel(session: &str) -> Message {
     Message::Notification {
         method: "session/cancel".to_owned(),

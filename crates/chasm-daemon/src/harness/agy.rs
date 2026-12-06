@@ -18,12 +18,12 @@ use chasm_agy::form;
 use chasm_claude_rpc::protocol::Content;
 use chasm_history::agy::LatestCall;
 use chasm_model::{
-    ActionId, AlwaysOffer, ApprovalOptions, Handshake, LiveState, ModelCall, Request, RunHandshake,
-    RunMapper, RunSeq, TaskId, TurnCause,
+    ActionId, AgentMode, AlwaysOffer, ApprovalOptions, Handshake, LiveState, ModelCall, Request,
+    RunHandshake, RunMapper, RunSeq, TaskId, TurnCause,
 };
 use rusqlite::Connection;
 
-use super::{HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id};
+use super::{Choice, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id};
 use crate::Shared;
 use crate::resume::Check;
 use crate::source::RunSource;
@@ -161,6 +161,20 @@ impl HarnessDriver for Agy {
 
     fn stop_task(&self, _intent: &str, _task: &TaskId) -> Option<Vec<u8>> {
         None
+    }
+
+    /// agy takes a mode and a thinking level as its session's `mode` and
+    /// `thought_level` config options, once it has a session.
+    fn choose(&self, intent: &str, choice: Choice<'_>, session: Option<&str>) -> Option<Vec<u8>> {
+        let (option, value) = match choice {
+            Choice::Mode(AgentMode::Default) => ("mode", "default"),
+            Choice::Mode(AgentMode::AcceptEdits) => ("mode", "accept-edits"),
+            Choice::Mode(AgentMode::Plan) => ("mode", "plan"),
+            Choice::Effort(effort) => ("thought_level", effort),
+            Choice::Model(_) => return None,
+        };
+        let id = Id::Str(rpc_id(intent));
+        Some(wire::set_config_option(id, session?, option, value).to_line())
     }
 
     fn probe_context(&self, _intent: &str) -> Option<Vec<u8>> {

@@ -1435,6 +1435,154 @@ fn a_model_choice_applies_from_the_next_turn() {
     assert_eq!(switches, 2);
 }
 
+/// The composer recalls the prompts sent to the sessions it names, each
+/// session's newest first, a repeated or blank prompt once.
+#[test]
+fn prompt_history_lists_sessions_prompts_newest_first() {
+    let live = Live::new(&["### respond", "### respond"]);
+    let mut app = App::new(&live);
+    let own = new_session(&live, &mut app);
+    let other = new_session(&live, &mut app);
+    for (session, n, text) in [
+        (other, 1, "older elsewhere"),
+        (own, 1, "first"),
+        (own, 2, "second\nline"),
+        (own, 3, "first"),
+        (other, 2, "second\nline"),
+    ] {
+        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+        let id = session.to_string();
+        wait_until("the turn to end", || {
+            let state = live.live_state(&id);
+            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+        });
+    }
+    let recall = |app: &mut App, sessions: Vec<SessionId>, limit| match app
+        .fetch(FetchReq::PromptHistory { sessions, limit })
+    {
+        Ok(FetchBody::PromptHistory { prompts }) => prompts,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        recall(&mut app, vec![own, other], 10),
+        ["first", "second\nline", "older elsewhere"]
+    );
+    assert_eq!(recall(&mut app, vec![own, other], 1), ["first"]);
+    assert_eq!(
+        recall(&mut app, vec![other], 10),
+        ["second\nline", "older elsewhere"]
+    );
+}
+
+/// A mode and effort chosen before the first prompt reach Claude ahead of
+/// it, so its turn starts in them; another mode chosen later goes to the
+/// next turn. Only the harness's own modes and efforts are taken.
+#[test]
+fn mode_and_effort_choices_reach_the_agent_before_its_next_turn() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let mode = |mode| Action::SetMode { session, mode };
+    let effort = |effort: &str| Action::SetEffort {
+        session,
+        effort: effort.into(),
+    };
+
+    assert_eq!(app.act(mode(chasm_model::AgentMode::Plan)), done(None));
+    assert_eq!(app.act(effort("high")), done(None));
+    assert_eq!(
+        app.act(effort("extreme")),
+        rejected(Rejection::Unsupported {})
+    );
+    app.wait("the choices published", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.mode == Some(chasm_model::AgentMode::Plan) && s.effort.as_deref() == Some("high")
+        })
+    });
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn to end in plan mode", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {}
+            && state.last_turn.is_some_and(|t| t.n == 1)
+            && state.mode.as_deref() == Some("plan")
+            && state.effort.as_deref() == Some("high")
+    });
+    let writes: Vec<String> = accepted(&live, &session_id, "1")
+        .into_iter()
+        .map(|(_, p)| String::from_utf8_lossy(&p).into_owned())
+        .collect();
+    let at = |needles: &[&str]| {
+        writes
+            .iter()
+            .position(|w| needles.iter().all(|n| w.contains(n)))
+    };
+    let prompt = at(&[r#""type":"user""#]).expect("the prompt");
+    let plan = at(&["set_permission_mode", r#""mode":"plan""#]);
+    assert!(plan.is_some_and(|i| i < prompt), "{writes:?}");
+    let high = at(&["apply_flag_settings", r#""effortLevel":"high""#]);
+    assert!(high.is_some_and(|i| i < prompt), "{writes:?}");
+
+    // Given, the choices are the agent's to report.
+    app.wait("the choices given", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.mode.is_none() && s.effort.is_none())
+    });
+    assert_eq!(
+        app.act(mode(chasm_model::AgentMode::AcceptEdits)),
+        done(None)
+    );
+    assert_eq!(
+        app.act(send(session, "second", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the second turn to end accepting edits", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {}
+            && state.last_turn.is_some_and(|t| t.n == 2)
+            && state.mode.as_deref() == Some("acceptEdits")
+    });
+    // Each choice went to the run once.
+    let modes = accepted(&live, &session_id, "1")
+        .into_iter()
+        .filter(|(_, p)| String::from_utf8_lossy(p).contains("set_permission_mode"))
+        .count();
+    assert_eq!(modes, 2);
+}
+
+/// Approving a plan takes Claude out of plan mode, and spends the choice
+/// of it: the session shows no mode chosen, and its next run isn't put
+/// back in plan mode.
+#[test]
+fn approving_a_plan_spends_the_plan_mode_choice() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let plan = Action::SetMode {
+        session,
+        mode: chasm_model::AgentMode::Plan,
+    };
+    assert_eq!(app.act(plan), done(None));
+    assert_eq!(app.act(send(session, "plan", SendMode::Queue)), done(None));
+    wait_until("the plan's approval", || {
+        let state = live.live_state(&session_id);
+        state.mode.as_deref() == Some("plan") && !state.open_requests.is_empty()
+    });
+    let request = live.live_state(&session_id).open_requests[0].id.clone();
+    assert_eq!(app.act(Action::Approve { session, request }), done(None));
+    wait_until("plan mode left", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.mode.as_deref() == Some("default")
+    });
+    app.wait("the choice spent", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.mode.is_none())
+    });
+}
+
 /// A prompt queued behind a running turn keeps its attachments: the queue
 /// shows them, the agent gets the image and the pasted text before the
 /// typed text, and the transcript shows the typed text with them.

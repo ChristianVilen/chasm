@@ -208,7 +208,9 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::Restore { session }
         | Action::SetHarness { session, .. }
         | Action::SetApprovals { session, .. }
-        | Action::SetModel { session, .. } => Some(*session),
+        | Action::SetModel { session, .. }
+        | Action::SetMode { session, .. }
+        | Action::SetEffort { session, .. } => Some(*session),
         Action::NewSession { .. }
         | Action::CreateWorktree { .. }
         | Action::RestoreWorktree { .. }
@@ -239,6 +241,8 @@ fn needs_live(action: &Action) -> bool {
             | Action::SetHarness { .. }
             | Action::SetApprovals { .. }
             | Action::SetModel { .. }
+            | Action::SetMode { .. }
+            | Action::SetEffort { .. }
             | Action::CreateWorktree { .. }
             | Action::RestoreWorktree { .. }
             | Action::RemoveWorktree { .. }
@@ -1216,9 +1220,10 @@ fn decide(
             if let Err(unavailable) = crate::harness::startable(*harness) {
                 return Ok(rejected(unavailable.into()));
             }
-            // Another harness's model choice means nothing to it.
+            // Another harness's choices mean nothing to it.
             tx.execute(
-                "UPDATE sessions SET model = NULL, model_action = NULL \
+                "UPDATE sessions SET model = NULL, model_action = NULL, mode = NULL, \
+                 mode_action = NULL, effort = NULL, effort_action = NULL \
                  WHERE session_id = ?2 AND harness != ?1",
                 params![harness.as_str(), id],
             )?;
@@ -1269,6 +1274,42 @@ fn decide(
                 params![model, action_id.to_string(), id],
             )?;
             fx.poke = changed > 0;
+            done()
+        }
+        Action::SetMode { session, mode } => {
+            let id = session.to_string();
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            if !crate::harness::session_harness(tx, &id)?
+                .modes()
+                .contains(mode)
+            {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            // Chosen again, it is given again: the agent may have left it.
+            tx.execute(
+                "UPDATE sessions SET mode = ?1, mode_action = ?2 WHERE session_id = ?3",
+                params![mode.as_str(), action_id.to_string(), id],
+            )?;
+            fx.poke = true;
+            done()
+        }
+        Action::SetEffort { session, effort } => {
+            let id = session.to_string();
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            let harness = crate::harness::session_harness(tx, &id)?;
+            if !harness.efforts().contains(&effort.as_str()) {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            // Chosen again, it is given again, as a mode is.
+            tx.execute(
+                "UPDATE sessions SET effort = ?1, effort_action = ?2 WHERE session_id = ?3",
+                params![effort, action_id.to_string(), id],
+            )?;
+            fx.poke = true;
             done()
         }
     })
@@ -1497,6 +1538,24 @@ fn answer(
         now_ms(),
     ) {
         Ok(_) => {
+            // The agent leaves plan mode with the plan approved: the
+            // choice of it is spent, and a later run starts without it.
+            if let (
+                Action::Approve { .. } | Action::ApproveAlways { .. },
+                Request::Approval { tool, .. },
+            ) = (action, &open.req)
+                && driver.ends_plan(tool)
+            {
+                // Only a plan choice the run was given: one made since is
+                // for the next turn.
+                tx.execute(
+                    "UPDATE sessions SET mode = NULL, mode_action = NULL \
+                     WHERE session_id = ?1 AND mode = ?2 AND EXISTS (SELECT 1 FROM outbox o \
+                     WHERE o.intent_id = 'mode:' || sessions.session_id || ':' \
+                     || sessions.current_run || ':' || sessions.mode_action)",
+                    params![session, chasm_model::AgentMode::Plan.as_str()],
+                )?;
+            }
             fx.kick = Some((session.to_owned(), run));
             Ok(done())
         }
@@ -1661,7 +1720,11 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if let (
         Action::SetHarness { session, .. }
         | Action::SetApprovals { session, .. }
-        | Action::SetModel { session, .. },
+        | Action::SetModel { session, .. }
+        | Action::SetMode { session, .. }
+        | Action::SetEffort { session, .. }
+        | Action::Approve { session, .. }
+        | Action::ApproveAlways { session, .. },
         ActResult::Done { .. },
     ) = (action, &result)
     {

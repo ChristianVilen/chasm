@@ -381,6 +381,70 @@ fn a_model_switch_reports_the_model_claude_resolved() {
 }
 
 #[test]
+fn the_mode_and_an_effort_given_are_reported_as_claude_takes_them() {
+    let mut mapper = Mapper::new(RunSeq(1));
+    let mut out = Vec::new();
+    let mut read = |mapper: &mut Mapper, frame: Value| {
+        out.extend(mapper.line(0, format!("{frame}\n").as_bytes(), 0));
+    };
+    let mut init = init("claude-opus-5-5");
+    init["permissionMode"] = json!("default");
+    read(&mut mapper, init);
+    // chasm's writes, as Claude 2.1.325 answers them.
+    mapper.evidence(RunEvidence::In {
+        req_id: 1,
+        bytes: br#"{"type":"control_request","request_id":"chasm-01","request":{"subtype":"apply_flag_settings","settings":{"effortLevel":"high"}}}
+"#,
+        at_ms: 0,
+    });
+    read(
+        &mut mapper,
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "chasm-02", "response": {"mode": "plan"}}}),
+    );
+    read(
+        &mut mapper,
+        json!({"type": "system", "subtype": "status", "status": null, "permissionMode": "plan"}),
+    );
+    read(
+        &mut mapper,
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "chasm-01", "response": {}}}),
+    );
+    // Approving a plan leaves plan mode.
+    read(
+        &mut mapper,
+        json!({"type": "system", "subtype": "status", "status": null, "permissionMode": "default"}),
+    );
+    let reported: Vec<_> = out
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                CanonicalEvent::Mode { .. } | CanonicalEvent::Effort { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            CanonicalEvent::Mode {
+                mode: "default".into()
+            },
+            CanonicalEvent::Mode {
+                mode: "plan".into()
+            },
+            CanonicalEvent::Effort {
+                effort: Some("high".into())
+            },
+            CanonicalEvent::Mode {
+                mode: "default".into()
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_run_that_fails_before_a_turn_reports_it_in_one() {
     let events = decode(&[
         json!({"type": "result", "subtype": "error_during_execution",

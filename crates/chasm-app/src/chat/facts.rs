@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use chasm_model::{ApprovalMode, Harness, HarnessCaps, SessionId};
+use chasm_model::{AgentMode, ApprovalMode, Harness, HarnessCaps, SessionId};
 use chasm_protocol::{Availability, HarnessRow, Key, ProjectId, Row, SessionStatus, WorktreeRef};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,6 +13,13 @@ pub(super) struct Facts {
     pub approvals: ApprovalMode,
     /// The model chosen for its next turns, if any.
     pub model: Option<String>,
+    /// The permission mode chosen for its next turns, if any.
+    pub mode: Option<AgentMode>,
+    /// The reasoning effort chosen for its next turns, if any.
+    pub effort: Option<String>,
+    /// The sessions whose prompts its composer recalls, in order: itself,
+    /// then its project's others, the latest active first.
+    pub recall: Vec<SessionId>,
     /// The mode its current run was launched with, if not `approvals`.
     pub run_approvals: Option<ApprovalMode>,
     /// Its first run hasn't started, so its harness can still change.
@@ -60,10 +67,28 @@ impl Facts {
                 _ => {}
             }
         }
+        let mut others: Vec<_> = rows
+            .values()
+            .filter_map(|r| match r {
+                Row::Session(o)
+                    if o.id != session && s.project.is_some() && o.project == s.project =>
+                {
+                    Some((o.last_activity_ms, o.id))
+                }
+                _ => None,
+            })
+            .collect();
+        others.sort_by(|a, b| b.cmp(a));
+        let recall = std::iter::once(session)
+            .chain(others.into_iter().map(|(_, id)| id))
+            .collect();
         Some(Self {
             harness: s.harness,
             approvals: s.approvals,
             model: s.model.clone(),
+            mode: s.mode,
+            effort: s.effort.clone(),
+            recall,
             run_approvals: s.run_approvals,
             blank: s.status == SessionStatus::New {},
             harnesses: daemon,

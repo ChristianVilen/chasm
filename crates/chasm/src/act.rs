@@ -245,6 +245,15 @@ enum Command {
     /// The model the session's agent uses from its next turn on, such as
     /// opus
     SetModel { session: SessionId, model: String },
+    /// The mode the session's agent works in from its next turn on
+    SetMode {
+        session: SessionId,
+        #[arg(value_parser = ["default", "acceptEdits", "plan"])]
+        mode: String,
+    },
+    /// The reasoning effort the session's agent uses from its next turn
+    /// on, such as high
+    SetEffort { session: SessionId, effort: String },
 }
 
 #[derive(Args)]
@@ -465,6 +474,11 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             mode: chasm_model::ApprovalMode::parse(&mode).expect("checked by clap"),
         },
         Command::SetModel { session, model } => Action::SetModel { session, model },
+        Command::SetMode { session, mode } => Action::SetMode {
+            session,
+            mode: chasm_model::AgentMode::parse(&mode).expect("checked by clap"),
+        },
+        Command::SetEffort { session, effort } => Action::SetEffort { session, effort },
         Command::NewWorktree {
             project,
             name,

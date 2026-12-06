@@ -691,10 +691,53 @@ fn a_model_option_update_changes_the_model() {
         "configOptions": [{"id": "model", "currentValue": "m2"}, {"id": "mode", "currentValue": "plan"}]}));
     assert_eq!(
         ev,
-        [CanonicalEvent::Context {
-            model: Some("m2".into()),
-            tokens: None,
-            window: None,
+        [
+            CanonicalEvent::Context {
+                model: Some("m2".into()),
+                tokens: None,
+                window: None,
+            },
+            CanonicalEvent::Mode {
+                mode: "plan".into()
+            },
+        ]
+    );
+}
+
+/// agy's mode and thinking level are reported in chasm's words as they
+/// change, from its options and its mode updates.
+#[test]
+fn the_mode_and_thinking_level_are_reported_as_they_change() {
+    let mut f = Feed::new();
+    f.session();
+    let options = |mode: &str, level: &str| {
+        json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"id": "thought_level", "currentValue": level},
+            {"id": "mode", "currentValue": mode}]})
+    };
+    assert_eq!(
+        f.update(options("accept-edits", "high")),
+        [
+            CanonicalEvent::Mode {
+                mode: "acceptEdits".into()
+            },
+            CanonicalEvent::Effort {
+                effort: Some("high".into())
+            },
+        ]
+    );
+    assert_eq!(f.update(options("accept-edits", "high")), []);
+    let plan = json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"});
+    assert_eq!(
+        f.update(plan),
+        [CanonicalEvent::Mode {
+            mode: "plan".into()
+        }]
+    );
+    assert_eq!(
+        f.update(options("plan", "low")),
+        [CanonicalEvent::Effort {
+            effort: Some("low".into())
         }]
     );
 }
@@ -735,15 +778,11 @@ fn available_commands_replace_the_list() {
 }
 
 #[test]
-fn mode_and_title_updates_are_not_items() {
+fn title_updates_are_not_items() {
     let mut f = Feed::new();
     f.session();
-    for update in [
-        json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
-        json!({"sessionUpdate": "session_info_update", "title": "A title"}),
-    ] {
-        assert_eq!(f.update(update), []);
-    }
+    let update = json!({"sessionUpdate": "session_info_update", "title": "A title"});
+    assert_eq!(f.update(update), []);
 }
 
 #[test]
@@ -998,7 +1037,7 @@ fn a_new_model_reports_its_context_even_if_unchanged() {
     assert_eq!(f.update(usage.clone()).len(), 1);
     // Another option changing leaves the model as it is.
     let same = json!({"sessionUpdate": "config_option_update", "configOptions": [
-        {"id": "model", "currentValue": "m"}, {"id": "mode", "currentValue": "fast"}]});
+        {"id": "model", "currentValue": "m"}, {"id": "other", "currentValue": "fast"}]});
     assert_eq!(f.update(same), []);
     let other = json!({"sessionUpdate": "config_option_update", "configOptions": [
         {"id": "model", "currentValue": "n"}]});

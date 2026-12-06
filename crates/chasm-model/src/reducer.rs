@@ -333,6 +333,8 @@ impl State {
                 window,
             } => self.context(model, tokens, window),
             CanonicalEvent::Commands { commands } => self.live.commands = commands,
+            CanonicalEvent::Mode { mode } => self.live.mode = Some(mode),
+            CanonicalEvent::Effort { effort } => self.live.effort = effort,
             CanonicalEvent::ModelSwitched { model } => {
                 // A switch before the session's first turn, or to the
                 // model it had, changes nothing it said.
@@ -487,6 +489,9 @@ impl State {
         self.live.run = RunState::Running { run };
         self.live.turn = TurnState::Idle {};
         self.live.tasks.clear();
+        // A new process starts in the agent's own mode and effort.
+        self.live.mode = None;
+        self.live.effort = None;
         self.closed.clear();
         if provider_session.is_some() {
             self.live.provider_session = provider_session;

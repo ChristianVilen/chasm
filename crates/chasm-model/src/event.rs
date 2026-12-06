@@ -90,6 +90,16 @@ pub enum CanonicalEvent {
     ModelSwitched {
         model: String,
     },
+    /// The agent's permission mode, as it reports it at a turn's start or
+    /// on a switch: Claude Code's `default`, `acceptEdits` or `plan`.
+    Mode {
+        mode: String,
+    },
+    /// The agent's reasoning effort, as it reports it or as it took one
+    /// chasm gave it; `None` for its own default.
+    Effort {
+        effort: Option<String>,
+    },
     /// The provider's breakdown of the main context, measured between
     /// turns.
     ContextSplit {

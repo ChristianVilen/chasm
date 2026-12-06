@@ -41,6 +41,10 @@ pub struct AcpMapper<D> {
     /// The `model` config option's value, which may name the model
     /// differently from the session's model list.
     model_option: Option<String>,
+    /// The mode and reasoning effort last reported, so a repeat says
+    /// nothing.
+    mode: Option<String>,
+    effort: Option<String>,
     /// The display names the agent listed for its model IDs.
     model_names: HashMap<String, String>,
     /// The context window, from the latest `usage_update`.
@@ -161,6 +165,8 @@ impl<D: Dialect> AcpMapper<D> {
             session: None,
             model: None,
             model_option: None,
+            mode: None,
+            effort: None,
             model_names: HashMap::new(),
             window: None,
             tokens: None,
@@ -400,7 +406,9 @@ impl<D: Dialect> AcpMapper<D> {
                 let outcome = self.failure("session/prompt", &e);
                 self.end_turn(turn, outcome, out);
             }
-            (Call::Other, _) => {}
+            // A `session/set_config_option` answers with every option.
+            (Call::Other, Ok(r)) => self.mode_and_effort(&r["configOptions"], out),
+            (Call::Other, Err(_)) => {}
         }
     }
 
@@ -430,6 +438,37 @@ impl<D: Dialect> AcpMapper<D> {
         let model = r["models"]["currentModelId"].as_str().or(option);
         if let Some(model) = model {
             self.set_model(model, out);
+        }
+        self.mode_and_effort(&r["configOptions"], out);
+    }
+
+    /// Reports the `mode` and `thought_level` config options' values
+    /// where they changed, the mode in chasm's words
+    /// ([`chasm_model::AgentMode`]).
+    fn mode_and_effort(&mut self, options: &Value, out: &mut Vec<CanonicalEvent>) {
+        if let Some(mode) = option_value(options, "mode") {
+            self.set_mode(mode, out);
+        }
+        if let Some(effort) = option_value(options, "thought_level")
+            && self.effort.as_deref() != Some(effort)
+        {
+            self.effort = Some(effort.to_owned());
+            out.push(CanonicalEvent::Effort {
+                effort: Some(effort.to_owned()),
+            });
+        }
+    }
+
+    fn set_mode(&mut self, mode: &str, out: &mut Vec<CanonicalEvent>) {
+        let mode = match mode {
+            "accept-edits" => chasm_model::AgentMode::AcceptEdits.as_str(),
+            other => other,
+        };
+        if self.mode.as_deref() != Some(mode) {
+            self.mode = Some(mode.to_owned());
+            out.push(CanonicalEvent::Mode {
+                mode: mode.to_owned(),
+            });
         }
     }
 
@@ -623,6 +662,12 @@ impl<D: Dialect> AcpMapper<D> {
                     self.model_option = Some(model.to_owned());
                     self.set_model(model, out);
                 }
+                self.mode_and_effort(&u["configOptions"], out);
+            }
+            "current_mode_update" => {
+                if let Some(mode) = u["currentModeId"].as_str() {
+                    self.set_mode(mode, out);
+                }
             }
             "available_commands_update" => {
                 let Some(list) = u["availableCommands"].as_array() else {
@@ -643,8 +688,8 @@ impl<D: Dialect> AcpMapper<D> {
                 out.push(CanonicalEvent::Commands { commands });
             }
             // chasm runs agents with its own prompts and title; the user's
-            // own echo, the agent's mode and title aren't items.
-            "user_message_chunk" | "current_mode_update" | "session_info_update" => {}
+            // own echo and the agent's title aren't items.
+            "user_message_chunk" | "session_info_update" => {}
             _ => return false,
         }
         true
@@ -961,6 +1006,11 @@ fn error(message: &str) -> TurnOutcome {
 }
 
 /// The current model among ACP config options: the `model` option's value.
+/// The current value of the config option `id`.
+fn option_value<'a>(options: &'a Value, id: &str) -> Option<&'a str> {
+    options.as_array()?.iter().find(|o| o["id"] == id)?["currentValue"].as_str()
+}
+
 fn model_option(options: &Value) -> Option<&str> {
     options
         .as_array()?

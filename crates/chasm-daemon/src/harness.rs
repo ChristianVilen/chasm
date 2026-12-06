@@ -119,11 +119,22 @@ pub(crate) trait HarnessDriver: Sync {
         None
     }
 
-    /// The write switching the agent to `model`, one of the harness's
-    /// [`models`](Harness::models), for its next turn; `None` if chasm
-    /// can't switch its model.
-    fn set_model(&self, _intent: &str, _model: &str) -> Option<Vec<u8>> {
+    /// The write giving the agent `choice` for its next turn, in the
+    /// agent's session `session` as for [`HarnessDriver::prompt`]; `None`
+    /// if chasm can't give it one, or not yet.
+    fn choose(
+        &self,
+        _intent: &str,
+        _choice: Choice<'_>,
+        _session: Option<&str>,
+    ) -> Option<Vec<u8>> {
         None
+    }
+
+    /// Whether approving a call of `tool` takes the agent out of plan
+    /// mode.
+    fn ends_plan(&self, _tool: &str) -> bool {
+        false
     }
 
     /// The write answering the agent's request `req`, `provider` by its
@@ -205,6 +216,17 @@ pub(crate) enum Next {
     Write { intent: String, payload: Vec<u8> },
     /// The handshake failed: the run can't take prompts and is stopped.
     Failed,
+}
+
+/// What the user chose for a session's next turns, as a run is given it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Choice<'a> {
+    /// One of the harness's [`models`](chasm_model::Harness::models).
+    Model(&'a str),
+    /// One of its [`modes`](chasm_model::Harness::modes).
+    Mode(chasm_model::AgentMode),
+    /// One of its [`efforts`](chasm_model::Harness::efforts).
+    Effort(&'a str),
 }
 
 /// An answer to an agent's blocking request.

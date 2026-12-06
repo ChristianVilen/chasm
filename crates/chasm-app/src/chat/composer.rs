@@ -5,12 +5,20 @@
 //! A `/` starting the prompt, or an `@` starting a word, opens a menu of
 //! the agent's commands or the worktree's files ([`completion`]). While it
 //! shows, ↑ and ↓ move in it, Tab and Enter choose, and Esc closes it.
+//!
+//! Otherwise ↑ with the caret on the first row recalls earlier prompts
+//! ([`recall`]): the session's own, then its project's. ↓ on the last row
+//! steps forward again, and past the newest back to the draft.
+//!
+//! The foot shows the model, and for a harness that has them the mode and
+//! reasoning effort ([`settings`]). ⇧⇥ cycles a never-run session's agent,
+//! and any other session's mode.
 
 use std::path::{Path, PathBuf};
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
-use chasm_protocol::{Action, LiveSnapshot, SendMode};
+use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
     AnyElement, App, BoxShadow, Context, Div, Entity, ExternalPaths, Focusable, FontWeight,
@@ -19,6 +27,7 @@ use gpui::{
 };
 
 use super::completion::{self, Choice, Kind, Trigger};
+use super::recall;
 use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
 use super::{attachments, meta};
@@ -30,7 +39,16 @@ use crate::style;
 actions!(
     composer,
     [
-        Send, Steer, Stop, CycleAgent, MenuUp, MenuDown, MenuChoose, MenuClose
+        Send,
+        Steer,
+        Stop,
+        CycleAgent,
+        RecallBack,
+        RecallForward,
+        MenuUp,
+        MenuDown,
+        MenuChoose,
+        MenuClose
     ]
 );
 
@@ -48,9 +66,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Send, ctx),
         KeyBinding::new("cmd-enter", Steer, ctx),
         KeyBinding::new("escape", Stop, ctx),
-        // Over the editor's outdent, while a never-run session's form
-        // shows.
+        // Over the editor's outdent, for a harness that has a choice.
         KeyBinding::new("shift-tab", CycleAgent, ctx),
+        // Over the editor's, when the caret is on the edge row.
+        KeyBinding::new("up", RecallBack, ctx),
+        KeyBinding::new("down", RecallForward, ctx),
     ]);
     // After the composer's, so these win while the menu shows.
     let menu = Some("Completion > Editor");
@@ -188,6 +208,9 @@ impl ChatView {
         cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
             if *event == EditorEvent::Edited {
                 let text = editor.read(cx).text().to_owned();
+                if !this.recall.showing(&text) {
+                    this.recall.end();
+                }
                 if this.draft_text(cx) != text {
                     let session = this.session;
                     this.actions
@@ -262,9 +285,12 @@ impl ChatView {
     /// caret. Unless `again`, choices already found for it are kept.
     pub(super) fn complete(&mut self, again: bool, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
-        let found = (self.mode == Mode::Active && editor.extra_selections().is_empty())
-            .then(|| completion::trigger(editor.text(), editor.selected_range()))
-            .flatten();
+        // A recalled prompt opens no menu, so ↑ and ↓ go on walking.
+        let found = (self.mode == Mode::Active
+            && editor.extra_selections().is_empty()
+            && !self.recall.showing(editor.text()))
+        .then(|| completion::trigger(editor.text(), editor.selected_range()))
+        .flatten();
         let menu = &mut self.completing;
         let Some(found) = found else {
             menu.dismissed = None;
@@ -608,6 +634,90 @@ impl ChatView {
             .unwrap_or_default()
     }
 
+    /// Steps back (`back`) or forward through earlier prompts, if the caret
+    /// is on the edge row that way: back from the first, forward from the
+    /// last while a prompt shows. Whether it took the key. A first step
+    /// back asks chasmd for the prompts, and is taken once they come.
+    pub(super) fn recall_step(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        if self.mode != Mode::Active {
+            return false;
+        }
+        let editor = self.editor.read(cx);
+        let text = editor.text().to_owned();
+        let selection = editor.selected_range();
+        let edge = editor.extra_selections().is_empty()
+            && selection.is_empty()
+            && editor.caret_on_edge_row(!back);
+        if !edge || (!back && !self.recall.showing(&text)) {
+            return false;
+        }
+        if !self.recall.listed() {
+            if !back {
+                return false;
+            }
+            // One ask at a time; the step waits on it.
+            if self.recall.asked.is_some() {
+                return true;
+            }
+            let sessions = self
+                .facts
+                .as_ref()
+                .map_or_else(|| vec![self.session], |f| f.recall.clone());
+            let what = FetchReq::PromptHistory {
+                sessions,
+                limit: recall::LIMIT,
+            };
+            let req = self.hub.update(cx, |hub, _| hub.fetch(what));
+            self.recall.asked = Some((req, text, selection));
+            return true;
+        }
+        match self.recall.step(back, &text) {
+            Some(shown) => {
+                self.show_recalled(&shown, back, cx);
+                true
+            }
+            // The oldest prompt stays, with the caret where it is.
+            None => back && self.recall.walking(),
+        }
+    }
+
+    /// Takes the prompts chasmd listed for a walk, and the step back asked
+    /// for while the text and caret are still where it was asked. A failed
+    /// or empty list isn't kept, so the next ↑ asks again.
+    pub(super) fn recall_listed(&mut self, fetched: &crate::sync::Fetched, cx: &mut Context<Self>) {
+        let Some((req, asked_on, selection)) = &self.recall.asked else {
+            return;
+        };
+        if fetched.req != *req {
+            return;
+        }
+        let (asked_on, selection) = (asked_on.clone(), selection.clone());
+        self.recall.asked = None;
+        let prompts = match &fetched.body {
+            Ok(FetchBody::PromptHistory { prompts }) if !prompts.is_empty() => prompts.clone(),
+            _ => return,
+        };
+        self.recall.listed_as(prompts);
+        let editor = self.editor.read(cx);
+        let unmoved = editor.text() == asked_on
+            && editor.selected_range() == selection
+            && !self.completing.showing();
+        if unmoved && let Some(shown) = self.recall.step(true, &asked_on) {
+            self.show_recalled(&shown, true, cx);
+        }
+    }
+
+    /// Shows a recalled prompt with the caret where the walk goes on from:
+    /// its start going back, its end going forward.
+    fn show_recalled(&mut self, text: &str, back: bool, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.set_text(text, cx);
+            let at = if back { 0 } else { text.len() };
+            editor.select_range(at..at, cx);
+        });
+        self.close_menu(cx);
+    }
+
     /// Shows the draft's text if it changed other than by typing: chasmd's
     /// draft, a send clearing it, or a rejected send restoring it.
     pub(super) fn sync_editor(&mut self, cx: &mut Context<Self>) {
@@ -777,7 +887,11 @@ impl ChatView {
                 harness,
                 false,
                 self.model_pill(can_act, false, cx),
-                self.approvals_pill(self.run_alive(cx), can_act, cx),
+                [
+                    self.mode_pill(can_act, cx),
+                    self.effort_pill(can_act, cx),
+                    self.approvals_pill(self.run_alive(cx), can_act, cx),
+                ],
                 hint,
                 foot_action,
             ),
@@ -816,7 +930,17 @@ impl ChatView {
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(SendMode::Queue, cx)))
             .on_action(cx.listener(|this, _: &Steer, _, cx| this.send(SendMode::Steer, cx)))
             .on_action(cx.listener(|this, _: &CycleAgent, _, cx| {
-                if !this.cycle_harness(cx) {
+                if !this.cycle_harness(cx) && !this.cycle_mode(cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RecallBack, _, cx| {
+                if !this.recall_step(true, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RecallForward, _, cx| {
+                if !this.recall_step(false, cx) {
                     cx.propagate();
                 }
             }))
@@ -909,7 +1033,11 @@ impl ChatView {
                     self.harness(),
                     true,
                     self.model_pill(false, true, cx),
-                    self.approvals_pill(self.run_alive(cx), false, cx),
+                    [
+                        self.mode_pill(false, cx),
+                        self.effort_pill(false, cx),
+                        self.approvals_pill(self.run_alive(cx), false, cx),
+                    ],
                     status,
                     action.into_any_element(),
                 ),
@@ -1324,15 +1452,16 @@ fn composer_box(body: AnyElement, foot: Div) -> Div {
         .child(foot)
 }
 
-/// The composer's foot (`.cfoot`): the session's model and approvals, its
-/// context, a hint, then its button. An `inert` foot opens no tooltips.
+/// The composer's foot (`.cfoot`): the session's model and its other
+/// `settings`, its context, a hint, then its button. An `inert` foot opens
+/// no tooltips.
 #[allow(clippy::too_many_arguments)]
 fn foot(
     state: Option<&LiveState>,
     harness: Harness,
     inert: bool,
     model: Option<AnyElement>,
-    approvals: Option<AnyElement>,
+    settings: [Option<AnyElement>; 3],
     hint: Option<AnyElement>,
     action: AnyElement,
 ) -> Div {
@@ -1355,7 +1484,7 @@ fn foot(
                 .items_center()
                 .gap(style::space::S4)
                 .children(model)
-                .children(approvals),
+                .children(settings.into_iter().flatten()),
         )
         .children(state.and_then(|s| meta::context_ring(s, harness, inert)))
         .children(hint)

@@ -42,6 +42,7 @@ fn take_clipboard(cx: &mut App) -> Option<ClipboardItem> {
 use crate::buffer::{Affinity, Buffer, Selection, offset_from_utf16, offset_to_utf16};
 use crate::element::{EditorElement, Layout};
 use crate::highlight::{Styles, highlight};
+use crate::movement::RowGeometry;
 use crate::movement::{Granularity, drag_selection, is_word};
 
 actions!(
@@ -571,6 +572,38 @@ impl Editor {
         self.buffer.set_text(text);
         self.scroll_y = Pixels::ZERO;
         self.after_change(None, false, cx);
+    }
+
+    /// Whether the caret is on the text's first (`down` false) or last
+    /// (`down` true) visual row, as it last laid the text out, soft wraps
+    /// included; by its lines until the text it has is laid out. With a
+    /// selection, the edge in that direction counts.
+    pub fn caret_on_edge_row(&self, down: bool) -> bool {
+        let selection = self.buffer.selection();
+        let range = selection.range();
+        let (offset, affinity) = match (range.is_empty(), down) {
+            (true, _) => (selection.head, selection.affinity),
+            (false, false) => (range.start, Affinity::Downstream),
+            (false, true) => (range.end, Affinity::Downstream),
+        };
+        match &self.layout {
+            Some(layout) if layout.revision == self.buffer.revision() => {
+                let (row, _) = layout.position(offset, affinity);
+                if down {
+                    row + 1 >= layout.row_count()
+                } else {
+                    row == 0
+                }
+            }
+            _ => {
+                let text = self.buffer.text();
+                if down {
+                    !text[offset..].contains('\n')
+                } else {
+                    !text[..offset].contains('\n')
+                }
+            }
+        }
     }
 
     /// The selection as an ordered byte range.

@@ -22,7 +22,9 @@ mod facts;
 mod markdown;
 mod meta;
 pub mod model;
+mod recall;
 mod rows;
+mod settings;
 mod tasks;
 mod ui;
 
@@ -80,6 +82,10 @@ pub struct ChatView {
     approvals_menu: bool,
     /// The model menu is open.
     model_menu: bool,
+    /// The mode or effort menu that is open.
+    setting_menu: Option<settings::Setting>,
+    /// The composer's walk through earlier prompts.
+    recall: recall::Recall,
     /// The composer's menu of commands or files.
     completing: composer::Completing,
     /// Answers a question once its key-picked option has shown.
@@ -177,6 +183,10 @@ impl ChatView {
         .detach();
         // Repainted when it can act again.
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&hub, |this, _, fetched: &crate::sync::Fetched, cx| {
+            this.recall_listed(fetched, cx)
+        })
+        .detach();
         let files = crate::files::FileIndex::global(cx);
         cx.observe(&files, |this, _, cx| {
             this.choices_changed(completion::Kind::File, cx)
@@ -222,6 +232,8 @@ impl ChatView {
             forms: HashMap::new(),
             approvals_menu: false,
             model_menu: false,
+            setting_menu: None,
+            recall: recall::Recall::default(),
             completing: composer::Completing::default(),
             pick_timer: None,
             tasks: tasks::TaskDock::default(),
@@ -753,6 +765,9 @@ pub(crate) mod tests {
                     approvals: chasm_model::ApprovalMode::default(),
                     run_approvals: None,
                     model: Some(model.into()),
+                    mode: None,
+                    effort: None,
+                    recall: Vec::new(),
                     blank: false,
                     harnesses: Vec::new(),
                     last_harness: None,
@@ -1493,6 +1508,121 @@ pub(crate) mod tests {
         // Enter sends what is typed.
         cx.simulate_keystrokes("enter");
         assert_eq!(sent(cx), 1);
+    }
+
+    /// Answers the composer's ask for earlier prompts with `prompts`.
+    fn list_prompts(chat: &Entity<ChatView>, prompts: &[&str], cx: &mut VisualTestContext) {
+        chat.update(cx, |chat, cx| {
+            let (req, ..) = chat.recall.asked.clone().expect("prompts asked for");
+            let body = Ok(chasm_protocol::FetchBody::PromptHistory {
+                prompts: prompts.iter().map(|p| (*p).to_owned()).collect(),
+            });
+            chat.recall_listed(&crate::sync::Fetched { req, body }, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn asked_prompts(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
+        chat.read_with(cx, |chat, _| chat.recall.asked.is_some())
+    }
+
+    fn caret(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> usize {
+        chat.read_with(cx, |chat, cx| chat.editor.read(cx).selected_range().start)
+    }
+
+    #[gpui::test]
+    fn up_recalls_earlier_prompts_and_down_brings_back_the_draft(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("my draft");
+        cx.simulate_keystrokes("up");
+        list_prompts(&chat, &["newest", "older\nsecond line", "oldest"], cx);
+        assert_eq!(text(&chat, cx), "newest");
+        cx.simulate_keystrokes("up");
+        // A multi-line prompt shows with the caret at its start, so ↑
+        // goes on walking back.
+        assert_eq!(text(&chat, cx), "older\nsecond line");
+        assert_eq!(caret(&chat, cx), 0);
+        cx.simulate_keystrokes("up up");
+        assert_eq!(text(&chat, cx), "oldest");
+        // The oldest stays.
+        cx.simulate_keystrokes("up");
+        assert_eq!(text(&chat, cx), "oldest");
+        cx.simulate_keystrokes("down");
+        assert_eq!(text(&chat, cx), "older\nsecond line");
+        // With the caret at its end, ↓ goes on walking forward.
+        assert_eq!(caret(&chat, cx), "older\nsecond line".len());
+        cx.simulate_keystrokes("down");
+        assert_eq!(text(&chat, cx), "newest");
+        cx.simulate_keystrokes("down");
+        assert_eq!(text(&chat, cx), "my draft");
+        // ↓ past the draft is the editor's again.
+        cx.simulate_keystrokes("down");
+        assert_eq!(text(&chat, cx), "my draft");
+        assert!(!asked_prompts(&chat, cx));
+    }
+
+    #[gpui::test]
+    fn up_and_down_move_in_a_multi_line_draft_first(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("first");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("second");
+        assert_eq!(text(&chat, cx), "first\nsecond");
+        // From the last line, ↑ moves the caret up a line.
+        cx.simulate_keystrokes("up");
+        assert!(!asked_prompts(&chat, cx));
+        assert!(caret(&chat, cx) <= "first".len());
+        // From the first, it recalls.
+        cx.simulate_keystrokes("up");
+        list_prompts(&chat, &["earlier"], cx);
+        assert_eq!(text(&chat, cx), "earlier");
+        cx.simulate_keystrokes("down");
+        assert_eq!(text(&chat, cx), "first\nsecond");
+    }
+
+    #[gpui::test]
+    fn a_late_list_leaves_a_caret_that_moved_on(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("first");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("second");
+        cx.simulate_keystrokes("up up");
+        assert!(asked_prompts(&chat, cx));
+        // Down to the second line before the list comes.
+        cx.simulate_keystrokes("down");
+        list_prompts(&chat, &["earlier"], cx);
+        assert_eq!(text(&chat, cx), "first\nsecond");
+        // The list is kept: the next ↑ from the first line walks at once.
+        cx.simulate_keystrokes("up up");
+        assert!(!asked_prompts(&chat, cx));
+        assert_eq!(text(&chat, cx), "earlier");
+    }
+
+    #[gpui::test]
+    fn up_and_down_stay_in_an_open_menu(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("/co");
+        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        cx.simulate_keystrokes("down");
+        assert_eq!(menu(&chat, cx), ["/compact", "[/commit]"]);
+        cx.simulate_keystrokes("up");
+        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        assert!(!asked_prompts(&chat, cx));
+        assert_eq!(text(&chat, cx), "/co");
+        // A recalled command opens no menu, so ↑ walks on.
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes("up");
+        list_prompts(&chat, &["/compact now", "/commit"], cx);
+        assert_eq!(text(&chat, cx), "/compact now");
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+        cx.simulate_keystrokes("up");
+        assert_eq!(text(&chat, cx), "/commit");
+        // Editing it ends the walk, and the menu answers it again.
+        cx.simulate_keystrokes("cmd-right");
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(&chat, cx), "/commi");
+        chat.read_with(cx, |chat, _| assert!(!chat.recall.walking()));
+        assert_eq!(menu(&chat, cx), ["[/commit]"]);
     }
 
     #[gpui::test]

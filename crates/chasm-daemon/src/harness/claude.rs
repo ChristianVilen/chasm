@@ -12,7 +12,7 @@ use chasm_protocol::QuestionAnswer;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::{HarnessDriver, Launch, Observer, Reply};
+use super::{Choice, HarnessDriver, Launch, Observer, Reply};
 use crate::Shared;
 use crate::claude_jsonl;
 use crate::outbox;
@@ -106,13 +106,25 @@ impl HarnessDriver for Claude {
         Some(control_request(intent, json!({"subtype": "initialize"})))
     }
 
-    /// Claude answers with the model the alias resolved to, which its
-    /// next turn uses.
-    fn set_model(&self, intent: &str, model: &str) -> Option<Vec<u8>> {
-        Some(control_request(
-            intent,
-            json!({"subtype": "set_model", "model": model}),
-        ))
+    /// Claude answers a model with the model the alias resolved to, which
+    /// its next turn uses, and a mode with the mode. An effort goes to
+    /// its flag settings, which take the efforts its models list.
+    fn choose(&self, intent: &str, choice: Choice<'_>, _session: Option<&str>) -> Option<Vec<u8>> {
+        let request = match choice {
+            Choice::Model(model) => json!({"subtype": "set_model", "model": model}),
+            Choice::Mode(mode) => json!({"subtype": "set_permission_mode", "mode": mode.as_str()}),
+            Choice::Effort(effort) => json!({
+                "subtype": "apply_flag_settings",
+                "settings": {"effortLevel": effort},
+            }),
+        };
+        Some(control_request(intent, request))
+    }
+
+    /// Approving `ExitPlanMode` approves the plan, and Claude leaves plan
+    /// mode to carry it out.
+    fn ends_plan(&self, tool: &str) -> bool {
+        tool == "ExitPlanMode"
     }
 
     fn reply(&self, provider: &str, _req: &Request, reply: Reply<'_>) -> Option<Vec<u8>> {

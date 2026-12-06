@@ -144,6 +144,77 @@ impl ApprovalMode {
     }
 }
 
+/// How a session's agent treats its tools, for a harness that switches
+/// between turns ([`Harness::modes`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AgentMode {
+    /// It asks before running commands and edits that need it.
+    Default,
+    /// It makes edits without asking.
+    AcceptEdits,
+    /// It explores and proposes a plan, changing nothing until the plan
+    /// is approved.
+    Plan,
+}
+
+impl AgentMode {
+    /// Its name in `chasm ctl` and in Claude Code's `permissionMode`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::AcceptEdits => "acceptEdits",
+            Self::Plan => "plan",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Default, Self::AcceptEdits, Self::Plan]
+            .into_iter()
+            .find(|m| m.as_str() == s)
+    }
+
+    /// Its short name, as a menu lists it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::AcceptEdits => "Accept edits",
+            Self::Plan => "Plan",
+        }
+    }
+}
+
+/// The modes Claude Code and agy share, in the order Claude Code's ⇧⇥
+/// cycles them.
+const CLAUDE_MODES: &[AgentMode] = &[AgentMode::Default, AgentMode::AcceptEdits, AgentMode::Plan];
+
+/// Claude Code's reasoning efforts, lowest first, as its models list them
+/// (`supportedEffortLevels`).
+const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// agy's thinking levels (its `thought_level` option), lowest first.
+const AGY_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+
+impl Harness {
+    /// The modes a session of this harness can be switched to between
+    /// turns, in cycling order; none for a harness that can't.
+    pub fn modes(self) -> &'static [AgentMode] {
+        match self {
+            Self::Claude | Self::Agy => CLAUDE_MODES,
+            Self::Pi | Self::Codex => &[],
+        }
+    }
+
+    /// The reasoning efforts a session of this harness can be given,
+    /// lowest first; none for a harness that takes none.
+    pub fn efforts(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => CLAUDE_EFFORTS,
+            Self::Agy => AGY_EFFORTS,
+            Self::Pi | Self::Codex => &[],
+        }
+    }
+}
+
 impl std::fmt::Display for Harness {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())

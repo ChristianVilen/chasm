@@ -1,0 +1,15 @@
+{
+  "FetchResult": {
+    "req": 14,
+    "body": {
+      "Ok": {
+        "PromptHistory": {
+          "prompts": [
+            "run the tests",
+            "fix the flaky test\nin the scheduler"
+          ]
+        }
+      }
+    }
+  }
+}

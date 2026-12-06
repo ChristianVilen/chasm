@@ -61,7 +61,8 @@ use std::time::{Duration, Instant};
 
 use chasm_history::index::INDEX_FILE;
 use chasm_model::{
-    ActionId, ApprovalMode, Harness, InstanceId, LiveState, RunSeq, SessionId, TerminalId,
+    ActionId, AgentMode, ApprovalMode, Harness, InstanceId, LiveState, RunSeq, SessionId,
+    TerminalId,
 };
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
@@ -80,6 +81,20 @@ use crate::projector::Projector;
 use crate::recovery::InterruptReason;
 use crate::source::parse_run;
 use crate::{Shared, cache, disposition, now_ms, seal};
+
+/// Columns `mode` and `effort` of `sessions`, each while its current run
+/// hasn't been given it: once given, the agent's own report says what is
+/// in force, and it may have left it since.
+macro_rules! pending_choices {
+    () => {
+        "CASE WHEN NOT EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = 'mode:' \
+         || sessions.session_id || ':' || sessions.current_run || ':' || sessions.mode_action) \
+         THEN sessions.mode END, \
+         CASE WHEN NOT EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = 'effort:' \
+         || sessions.session_id || ':' || sessions.current_run || ':' \
+         || sessions.effort_action) THEN sessions.effort END"
+    };
+}
 
 /// How often the daemon phase is looked at between nudges.
 const PHASE_POLL: Duration = Duration::from_millis(250);
@@ -262,8 +277,8 @@ pub struct Setup {
 struct SessionEntry {
     harness: Harness,
     approvals: ApprovalMode,
-    /// The model chosen for its next turns (`sessions.model`).
-    model: Option<String>,
+    /// The model, mode and effort chosen for its next turns.
+    chosen: Chosen,
     /// The mode its current run was launched with, if not `approvals`.
     run_approvals: Option<ApprovalMode>,
     cwd: String,
@@ -301,7 +316,7 @@ impl SessionEntry {
         Self {
             harness,
             approvals: ApprovalMode::default(),
-            model: None,
+            chosen: Chosen::default(),
             run_approvals: None,
             cwd,
             real_cwd,
@@ -587,10 +602,12 @@ impl Actor {
 
     fn load_sessions(&mut self) -> rusqlite::Result<()> {
         let cache = cache::open_reader(&self.setup.cache_path)?;
-        let mut stmt = self.setup.db.prepare(
+        let mut stmt = self.setup.db.prepare(concat!(
             "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals, model, \
-             run_ask_approvals FROM sessions ORDER BY session_id",
-        )?;
+                 run_ask_approvals, ",
+            pending_choices!(),
+            " FROM sessions ORDER BY session_id"
+        ))?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -599,7 +616,7 @@ impl Actor {
                 r.get::<_, i64>(3)?,
                 crate::harness::column(r, 4)?,
                 approvals(r, 5)?,
-                r.get::<_, Option<String>>(6)?,
+                chosen(r, 6, 8, 9)?,
                 run_approvals(r, 5, 7)?,
             ))
         })?;
@@ -609,7 +626,7 @@ impl Actor {
         // transcripts, once for every Claude session.
         let mut claude_titles: Option<HashMap<String, String>> = None;
         for row in rows {
-            let (id, cwd, run, created_ms, harness, approvals, model, run_approvals) = row?;
+            let (id, cwd, run, created_ms, harness, approvals, chosen, run_approvals) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
             };
@@ -664,7 +681,7 @@ impl Actor {
             let disposition = disposition::read(&self.setup.db, &id)?;
             let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
             entry.approvals = approvals;
-            entry.model = model;
+            entry.chosen = chosen;
             entry.run_approvals = run_approvals;
             entry.fresh = whole;
             entry.stop = crate::stop::pending(&self.setup.db, &id)?;
@@ -730,14 +747,17 @@ impl Actor {
                         .setup
                         .db
                         .query_row(
-                            "SELECT harness, ask_approvals, model, run_ask_approvals \
-                             FROM sessions WHERE session_id = ?1",
+                            concat!(
+                                "SELECT harness, ask_approvals, model, run_ask_approvals, ",
+                                pending_choices!(),
+                                " FROM sessions WHERE session_id = ?1"
+                            ),
                             [session.to_string()],
                             |r| {
                                 Ok((
                                     crate::harness::column(r, 0)?,
                                     approvals(r, 1)?,
-                                    r.get::<_, Option<String>>(2)?,
+                                    chosen(r, 2, 4, 5)?,
                                     run_approvals(r, 1, 3)?,
                                 ))
                             },
@@ -746,7 +766,7 @@ impl Actor {
                     let current = (
                         entry.harness,
                         entry.approvals,
-                        entry.model.clone(),
+                        entry.chosen.clone(),
                         entry.run_approvals,
                     );
                     match row {
@@ -754,7 +774,7 @@ impl Actor {
                             (
                                 entry.harness,
                                 entry.approvals,
-                                entry.model,
+                                entry.chosen,
                                 entry.run_approvals,
                             ) = choice;
                             self.publish_session(session);
@@ -1146,8 +1166,11 @@ impl Actor {
             .setup
             .db
             .query_row(
-                "SELECT cwd, created_at, harness, ask_approvals, model, run_ask_approvals \
-                 FROM sessions WHERE session_id = ?1",
+                concat!(
+                    "SELECT cwd, created_at, harness, ask_approvals, model, run_ask_approvals, ",
+                    pending_choices!(),
+                    " FROM sessions WHERE session_id = ?1"
+                ),
                 [session.to_string()],
                 |r| {
                     Ok((
@@ -1155,13 +1178,13 @@ impl Actor {
                         r.get::<_, i64>(1)?,
                         crate::harness::column(r, 2)?,
                         approvals(r, 3)?,
-                        r.get::<_, Option<String>>(4)?,
+                        chosen(r, 4, 6, 7)?,
                         run_approvals(r, 3, 5)?,
                     ))
                 },
             )
             .optional();
-        let Ok(Some((cwd, created_ms, harness, approvals, model, run_approvals))) = row else {
+        let Ok(Some((cwd, created_ms, harness, approvals, chosen, run_approvals))) = row else {
             return false;
         };
         let disposition = match disposition::read(&self.setup.db, &session.to_string()) {
@@ -1174,7 +1197,7 @@ impl Actor {
         self.catalog(&cwd);
         let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
         entry.approvals = approvals;
-        entry.model = model;
+        entry.chosen = chosen;
         entry.run_approvals = run_approvals;
         entry.stop = self.read_stop(session);
         self.sessions.insert(session, entry);
@@ -1362,7 +1385,9 @@ impl Actor {
             id,
             harness: entry.harness,
             approvals: entry.approvals,
-            model: entry.model.clone(),
+            model: entry.chosen.model.clone(),
+            mode: entry.chosen.mode,
+            effort: entry.chosen.effort.clone(),
             run_approvals: entry.run_approvals,
             cwd: entry.cwd.clone(),
             project,
@@ -1832,6 +1857,31 @@ fn approvals(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<ApprovalMo
         ApprovalMode::Ask
     } else {
         ApprovalMode::Skip
+    })
+}
+
+/// What the user chose for a session's next turns: `sessions.model`,
+/// and `mode` and `effort` while still to be given.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Chosen {
+    model: Option<String>,
+    mode: Option<AgentMode>,
+    effort: Option<String>,
+}
+
+/// Columns `model`, `mode` and `effort` of `row`. A mode chasm doesn't
+/// know is none.
+fn chosen(
+    row: &rusqlite::Row<'_>,
+    model: usize,
+    mode: usize,
+    effort: usize,
+) -> rusqlite::Result<Chosen> {
+    let mode: Option<String> = row.get(mode)?;
+    Ok(Chosen {
+        model: row.get(model)?,
+        mode: mode.as_deref().and_then(AgentMode::parse),
+        effort: row.get(effort)?,
     })
 }
 

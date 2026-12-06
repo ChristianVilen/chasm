@@ -690,6 +690,7 @@ impl SessionPub {
             } => item_content(items, source, items.session, &item, offset, max),
             // Not a session's to answer.
             FetchReq::SearchHistory { .. }
+            | FetchReq::PromptHistory { .. }
             | FetchReq::InspectWorktree { .. }
             | FetchReq::RemovedWorktrees { .. } => Err(FetchError::NotFound {}),
         };

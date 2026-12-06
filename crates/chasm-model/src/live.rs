@@ -57,6 +57,14 @@ pub struct LiveState {
     /// The model the agent last reported starting a turn with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The permission mode the latest run last reported, in the agent's
+    /// own words ([`AgentMode::parse`](crate::AgentMode::parse)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The latest run's reasoning effort, as it reported it or took it
+    /// from chasm; `None` when it said nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// How full the main context is, as of the agent's latest model call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUsage>,

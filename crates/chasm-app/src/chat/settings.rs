@@ -1,0 +1,421 @@
+//! The composer foot's permission mode and reasoning effort, for a harness
+//! that has them: each pill names what the agent last reported, falling
+//! back on the choice, with a menu to choose what its next turns use. A
+//! choice the agent hasn't taken yet follows the pill. ⇧⇥ steps through
+//! the modes, as it does in Claude Code.
+
+use chasm_model::AgentMode;
+use chasm_protocol::Action;
+use chasm_ui::menu::{MenuItem, menu_panel};
+use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*, px};
+
+use super::ChatView;
+use crate::icons::{Icon, icon};
+use crate::style;
+
+/// Which of the two settings a pill or menu is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Setting {
+    Mode,
+    Effort,
+}
+
+/// What a pill shows of a setting: the value in force, and the one chosen
+/// for the next turn while the agent hasn't taken it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct SettingView<T> {
+    pub now: Option<T>,
+    pub next: Option<T>,
+}
+
+impl<T: PartialEq + Clone> SettingView<T> {
+    /// The agent's reported value leads; a choice differing from it is
+    /// still to come. With nothing reported, the choice is what the next
+    /// run starts in.
+    pub fn of(reported: Option<T>, chosen: Option<T>) -> Self {
+        match reported {
+            Some(now) => Self {
+                next: chosen.filter(|c| *c != now),
+                now: Some(now),
+            },
+            None => Self {
+                now: chosen,
+                next: None,
+            },
+        }
+    }
+}
+
+fn mode_label(mode: AgentMode) -> &'static str {
+    match mode {
+        AgentMode::Default => "Default mode",
+        AgentMode::AcceptEdits => "Accept edits",
+        AgentMode::Plan => "Plan mode",
+    }
+}
+
+fn mode_subtitle(mode: AgentMode) -> &'static str {
+    match mode {
+        AgentMode::Default => "Works as its approvals say",
+        AgentMode::AcceptEdits => "Makes edits without asking",
+        AgentMode::Plan => "Plans without changing anything, then asks to go on",
+    }
+}
+
+fn effort_label(effort: &str) -> String {
+    if effort == "xhigh" {
+        return "Extra-high".to_owned();
+    }
+    let mut chars = effort.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// A mode the agent reported, by Chasm's name for it or else its own:
+/// `bypassPermissions` is "Bypass permissions".
+fn reported_label(mode: &str) -> String {
+    if let Some(mode) = AgentMode::parse(mode) {
+        return mode_label(mode).to_owned();
+    }
+    let mut label = String::new();
+    for (i, c) in mode.chars().enumerate() {
+        match (i, c) {
+            (0, c) => label.extend(c.to_uppercase()),
+            (_, '-' | '_') => label.push(' '),
+            (_, c) if c.is_uppercase() => {
+                label.push(' ');
+                label.extend(c.to_lowercase());
+            }
+            (_, c) => label.push(c),
+        }
+    }
+    label
+}
+
+impl ChatView {
+    /// The mode in force and the one to come, by the agent's names.
+    fn mode_view(&self, cx: &gpui::App) -> SettingView<String> {
+        let reported = self.live_ref(cx).and_then(|l| l.state.mode.clone());
+        let chosen = self.facts.as_ref().and_then(|f| f.mode);
+        SettingView::of(reported, chosen.map(|m| m.as_str().to_owned()))
+    }
+
+    fn effort_view(&self, cx: &gpui::App) -> SettingView<String> {
+        let reported = self.live_ref(cx).and_then(|l| l.state.effort.clone());
+        SettingView::of(reported, self.facts.as_ref().and_then(|f| f.effort.clone()))
+    }
+
+    /// The mode pill, for a harness with modes.
+    pub(super) fn mode_pill(&self, enabled: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let facts = self.facts.as_ref()?;
+        let modes = facts.harness.modes();
+        if modes.is_empty() {
+            return None;
+        }
+        let view = self.mode_view(cx);
+        let label = view
+            .now
+            .as_deref()
+            .map_or_else(|| mode_label(AgentMode::Default).to_owned(), reported_label);
+        let checked = view
+            .next
+            .as_deref()
+            .or(view.now.as_deref())
+            .map_or(Some(AgentMode::Default), AgentMode::parse);
+        let items = modes
+            .iter()
+            .map(|m| {
+                item(
+                    mode_label(*m).into(),
+                    Some(mode_subtitle(*m)),
+                    Some(*m) == checked,
+                    *m,
+                )
+            })
+            .collect();
+        let pill = Pill {
+            setting: Setting::Mode,
+            label,
+            next: view.next.map(|m| reported_label(&m).to_lowercase()),
+            choices: items,
+            choose: Self::set_agent_mode,
+        };
+        Some(self.setting_pill(pill, enabled, cx))
+    }
+
+    /// The effort pill, for a harness with efforts.
+    pub(super) fn effort_pill(&self, enabled: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let facts = self.facts.as_ref()?;
+        let efforts = facts.harness.efforts();
+        if efforts.is_empty() {
+            return None;
+        }
+        let view = self.effort_view(cx);
+        let label = match &view.now {
+            Some(e) => format!("{} effort", effort_label(e)),
+            None => "Default effort".to_owned(),
+        };
+        let checked = view.next.as_ref().or(view.now.as_ref());
+        let items = efforts
+            .iter()
+            .map(|e| {
+                let label = effort_label(e);
+                item(label, None, checked.is_some_and(|c| c == e), *e)
+            })
+            .collect();
+        let pill = Pill {
+            setting: Setting::Effort,
+            label,
+            next: view
+                .next
+                .map(|e| format!("{} effort", effort_label(&e).to_lowercase())),
+            choices: items,
+            choose: Self::set_effort,
+        };
+        Some(self.setting_pill(pill, enabled, cx))
+    }
+
+    fn setting_pill<A: Clone + 'static>(
+        &self,
+        pill: Pill<A>,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Pill {
+            setting,
+            label,
+            next,
+            choices,
+            choose,
+        } = pill;
+        let (id, menu_id, heading, tip) = match setting {
+            Setting::Mode => (
+                "agent-mode",
+                "agent-mode-menu",
+                "Mode",
+                "How the agent works from its next turn (⇧⇥)",
+            ),
+            Setting::Effort => (
+                "agent-effort",
+                "agent-effort-menu",
+                "Reasoning effort",
+                "How hard the agent thinks from its next turn",
+            ),
+        };
+        let pill = div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S5)
+            .h(style::height::H22)
+            .px(style::space::S6)
+            .rounded(style::radius::R5)
+            .text_size(style::size::S12)
+            .text_color(style::muted())
+            .child(label)
+            .child(icon(Icon::ChevronDown, 10.).text_color(style::faint()))
+            .when(enabled, |p| {
+                p.cursor_pointer()
+                    .hover(|s| s.bg(style::hover()))
+                    .tooltip(move |_, cx| crate::tabs::tip(gpui::SharedString::from(tip), cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.setting_menu = match this.setting_menu {
+                            Some(open) if open == setting => None,
+                            _ => Some(setting),
+                        };
+                        cx.notify();
+                    }))
+            });
+        let menu = (enabled && self.setting_menu == Some(setting)).then(|| {
+            let items: Vec<_> = std::iter::once(MenuItem {
+                label: heading.into(),
+                checked: false,
+                enabled: false,
+                action: None,
+                detail: None,
+                heading: true,
+                icon: None,
+                icon_color: None,
+                subtitle: None,
+            })
+            .chain(choices)
+            .collect();
+            let this = cx.entity().downgrade();
+            let dismiss = this.clone();
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().id(menu_id).mb(px(4.)).child(menu_panel(
+                        &chasm_ui::theme::Palette::dark(),
+                        &items,
+                        move |value: A, _, cx| {
+                            this.update(cx, |this, cx| choose(this, value, cx)).ok();
+                        },
+                        move |_, cx| {
+                            dismiss
+                                .update(cx, |this, cx| {
+                                    this.setting_menu = None;
+                                    cx.notify();
+                                })
+                                .ok();
+                        },
+                    ))),
+            )
+            .with_priority(1)
+        });
+        let note = next.map(|next| {
+            div()
+                .flex_none()
+                .text_size(style::size::S11_5)
+                .text_color(style::faint())
+                .child(format!("→ {next} from the next turn"))
+        });
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .child(
+                div()
+                    .relative()
+                    .child(pill)
+                    .children(menu.map(|m| div().absolute().top_0().left_0().child(m))),
+            )
+            .children(note)
+            .into_any_element()
+    }
+
+    /// Steps to the harness's next mode after the one the next turn uses,
+    /// if it has modes; whether it does.
+    pub(super) fn cycle_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(facts) = &self.facts else {
+            return false;
+        };
+        let modes = facts.harness.modes();
+        if modes.is_empty() {
+            return false;
+        }
+        if self.mode != super::Mode::Active || !self.hub.read(cx).state().can_act() {
+            return true;
+        }
+        let view = self.mode_view(cx);
+        let current = view.next.or(view.now);
+        let current = current.as_deref().and_then(AgentMode::parse);
+        // From a mode Chasm doesn't offer, the first is next.
+        let at = current
+            .and_then(|c| modes.iter().position(|m| *m == c))
+            .unwrap_or(modes.len() - 1);
+        let next = modes[(at + 1) % modes.len()];
+        self.set_agent_mode(next, cx);
+        true
+    }
+
+    /// Asks chasmd to put the agent in `mode` from its next turn.
+    fn set_agent_mode(&mut self, mode: AgentMode, cx: &mut Context<Self>) {
+        self.setting_menu = None;
+        // Shown, and stepped on from, until the Index has it.
+        if let Some(facts) = &mut self.facts {
+            facts.mode = Some(mode);
+        }
+        let action = Action::SetMode {
+            session: self.session,
+            mode,
+        };
+        self.hub.update(cx, |hub, _| hub.act(action));
+        cx.notify();
+    }
+
+    /// Asks chasmd to give the agent `effort` from its next turn.
+    fn set_effort(&mut self, effort: &'static str, cx: &mut Context<Self>) {
+        self.setting_menu = None;
+        if let Some(facts) = &mut self.facts {
+            facts.effort = Some(effort.to_owned());
+        }
+        let action = Action::SetEffort {
+            session: self.session,
+            effort: effort.to_owned(),
+        };
+        self.hub.update(cx, |hub, _| hub.act(action));
+        cx.notify();
+    }
+}
+
+/// A setting's pill: its value, the one to come, and the choices.
+struct Pill<A> {
+    setting: Setting,
+    label: String,
+    next: Option<String>,
+    choices: Vec<MenuItem<A>>,
+    choose: fn(&mut ChatView, A, &mut Context<ChatView>),
+}
+
+fn item<A>(label: String, subtitle: Option<&'static str>, checked: bool, action: A) -> MenuItem<A> {
+    MenuItem {
+        label: label.into(),
+        checked,
+        enabled: true,
+        action: Some(action),
+        detail: None,
+        heading: false,
+        icon: None,
+        icon_color: None,
+        subtitle: subtitle.map(Into::into),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reported_value_leads_and_a_differing_choice_is_next() {
+        let view = |r: Option<&'static str>, c: Option<&'static str>| SettingView::of(r, c);
+        assert_eq!(
+            view(Some("plan"), Some("plan")),
+            SettingView {
+                now: Some("plan"),
+                next: None
+            }
+        );
+        assert_eq!(
+            view(Some("default"), Some("plan")),
+            SettingView {
+                now: Some("default"),
+                next: Some("plan")
+            }
+        );
+        // Before a run reports it, the choice is what it starts in.
+        assert_eq!(
+            view(None, Some("plan")),
+            SettingView {
+                now: Some("plan"),
+                next: None
+            }
+        );
+        assert_eq!(
+            view(None, None),
+            SettingView {
+                now: None,
+                next: None
+            }
+        );
+    }
+
+    #[test]
+    fn modes_chasm_doesnt_offer_show_by_the_agents_name() {
+        assert_eq!(reported_label("plan"), "Plan mode");
+        assert_eq!(reported_label("bypassPermissions"), "Bypass permissions");
+        assert_eq!(reported_label("auto"), "Auto");
+        assert_eq!(reported_label("accept-edits"), "Accept edits");
+    }
+
+    #[test]
+    fn efforts_are_named_for_people() {
+        assert_eq!(effort_label("high"), "High");
+        assert_eq!(effort_label("xhigh"), "Extra-high");
+    }
+}

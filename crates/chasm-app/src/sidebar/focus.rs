@@ -650,6 +650,8 @@ mod tests {
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,
+            mode: None,
+            effort: None,
             run_approvals: None,
             id: sid(n),
             cwd: cwd.into(),

@@ -5,6 +5,8 @@
 //! completes like `done`:
 //!
 //! - `approval`: asks to run a Bash command and waits for the answer.
+//! - `plan`: asks to leave plan mode with a plan (`ExitPlanMode`) and
+//!   waits for the answer; approving it leaves plan mode.
 //! - `question`: asks an `AskUserQuestion` question and waits for the
 //!   answer.
 //! - `rate-limit`: is rejected by the rate limit and fails.
@@ -50,8 +52,13 @@ use serde_json::{Value, json};
 
 /// The turn in progress.
 enum Open {
-    /// A `can_use_tool` request, by its id, for tool call `tool`.
-    Request { id: String, tool: String },
+    /// A `can_use_tool` request, by its id, for tool call `tool` of the
+    /// tool `name`.
+    Request {
+        id: String,
+        tool: String,
+        name: String,
+    },
     /// A `work` turn's tool call.
     Work { tool: String },
 }
@@ -73,6 +80,8 @@ struct Agent<'a, W: Write> {
     context: u64,
     /// The model turns report.
     model: String,
+    /// The permission mode `set_permission_mode` gave it.
+    mode: String,
 }
 
 /// The fake model's context window.
@@ -109,6 +118,7 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         prompt: None,
         rejected: false,
         model: "claude-haiku-5-5".to_owned(),
+        mode: "default".to_owned(),
         context: 18_000,
     };
     let mut line = String::new();
@@ -188,7 +198,7 @@ impl<W: Write> Agent<'_, W> {
         self.emit(json!({
             "type": "system", "subtype": "init", "cwd": self.cwd, "session_id": self.sid,
             "tools": ["Bash", "Read", "Edit", "Grep", "AskUserQuestion"],
-            "model": self.model, "permissionMode": "default",
+            "model": self.model, "permissionMode": self.mode,
         }));
         self.emit(replay);
         self.prompt = frame.get("uuid").cloned();
@@ -206,6 +216,11 @@ impl<W: Write> Agent<'_, W> {
             "approval" => {
                 let tool = self.tool_use("Bash", json!({"command": "cargo test --workspace"}));
                 self.request(tool, "Bash", json!({"command": "cargo test --workspace"}));
+            }
+            "plan" => {
+                let input = json!({"plan": "1. Read the code\n2. Change it"});
+                let tool = self.tool_use("ExitPlanMode", input.clone());
+                self.request(tool, "ExitPlanMode", input);
             }
             "question" => {
                 let input = json!({"questions": [{
@@ -304,6 +319,11 @@ impl<W: Write> Agent<'_, W> {
             let version = if alias == "fable" { "5-2" } else { "5-5" };
             self.model = format!("claude-{alias}-{version}");
             json!({"model": self.model})
+        } else if let Some(mode) = request["mode"].as_str()
+            && request["subtype"] == "set_permission_mode"
+        {
+            self.mode = mode.to_owned();
+            json!({"mode": mode})
         } else {
             json!({})
         };
@@ -323,7 +343,7 @@ impl<W: Write> Agent<'_, W> {
         }
         let tool = match self.open.take() {
             None => return,
-            Some(Open::Request { id, tool }) => {
+            Some(Open::Request { id, tool, .. }) => {
                 self.emit(json!({"type": "control_cancel_request", "request_id": id}));
                 tool
             }
@@ -366,7 +386,7 @@ impl<W: Write> Agent<'_, W> {
 
     fn control_response(&mut self, frame: &Value) {
         let response = &frame["response"];
-        let Some(Open::Request { tool, .. }) = self.open.take_if(
+        let Some(Open::Request { tool, name, .. }) = self.open.take_if(
             |open| matches!(open, Open::Request { id, .. } if response["request_id"] == *id),
         ) else {
             return;
@@ -374,6 +394,13 @@ impl<W: Write> Agent<'_, W> {
         // As claude does, which tells the reader how it was answered.
         self.emit(frame.clone());
         let answer = &response["response"];
+        if answer["behavior"] == "allow" && name == "ExitPlanMode" {
+            self.mode = "default".to_owned();
+            self.emit(
+                json!({"type": "system", "subtype": "status", "status": null,
+                "permissionMode": self.mode, "session_id": self.sid}),
+            );
+        }
         if answer["behavior"] == "allow" {
             let output = match &answer["updatedInput"]["answers"] {
                 Value::Null => "test result: ok. 42 passed; 0 failed".to_owned(),
@@ -412,7 +439,11 @@ impl<W: Write> Agent<'_, W> {
                 "permission_suggestions": suggestions,
             }}),
         );
-        self.open = Some(Open::Request { id, tool });
+        self.open = Some(Open::Request {
+            id,
+            tool,
+            name: name.to_owned(),
+        });
     }
 
     fn tool_result(&mut self, tool: &str, output: &str, error: bool) {

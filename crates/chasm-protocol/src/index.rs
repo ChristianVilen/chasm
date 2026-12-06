@@ -29,6 +29,16 @@ pub struct SessionSummary {
     /// chosen, which leaves the agent's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The mode the user chose for its turns from the next one on, one of
+    /// its harness's [`modes`](Harness::modes); `None` until one is chosen
+    /// and once the agent left it on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<chasm_model::AgentMode>,
+    /// The reasoning effort the user chose for its turns from the next
+    /// one on, one of its harness's [`efforts`](Harness::efforts); `None`
+    /// until one is chosen, which leaves the agent's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// The mode its current run was launched with, when that isn't
     /// [`Self::approvals`]: a running one restarts with the new one once
     /// its turn ends, and an ended one's next run takes it.

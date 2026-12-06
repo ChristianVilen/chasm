@@ -38,6 +38,7 @@ pub(crate) mod merge;
 pub mod outbox;
 pub mod plugin;
 pub mod projector;
+pub mod prompts;
 pub mod prune;
 pub mod publish;
 pub mod recovery;

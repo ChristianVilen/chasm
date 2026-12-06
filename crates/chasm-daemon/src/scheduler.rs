@@ -40,14 +40,18 @@
 //! breakdown (`get_context_usage`), once per turn, before the next prompt
 //! goes out; the answer comes back on the run's stdout like any other.
 //!
-//! A model the user chose ([`SetModel`](chasm_protocol::Action::SetModel)) goes to the session's
+//! A model, mode or effort the user chose
+//! ([`SetModel`](chasm_protocol::Action::SetModel),
+//! [`SetMode`](chasm_protocol::Action::SetMode),
+//! [`SetEffort`](chasm_protocol::Action::SetEffort)) goes to the session's
 //! run once, between turns: when no turn runs and no prompt is on its way
 //! to start one, ahead of the next prompt, so the turn running when it
-//! was chosen keeps its model and the next one starts with the new one.
-//! Each run of the session takes it as it starts, before its first
-//! prompt. The write is an outbox intent of the run and the choosing
-//! action, `model:<session>:<run>:<action>`, so a run is asked once per
-//! choice.
+//! was chosen keeps it and the next one starts with the new one. Each run
+//! of the session takes them as it starts, before its first prompt, the
+//! model first, as the efforts are the model's. Each write is an outbox
+//! intent of the run and the choosing action,
+//! `<setting>:<session>:<run>:<action>` (`model:…`, `effort:…`, `mode:…`),
+//! so a run is asked once per choice.
 //!
 //! The scheduler is told to look at a session (`poke`) when a prompt is
 //! queued, a run is attached, a write is settled, a session actor sees its
@@ -64,6 +68,7 @@ use chasm_model::{ActionId, LiveState, Request, RunSeq, RunState, TurnState};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::command::{Writable, turn_key, writable};
+use crate::harness::Choice;
 use crate::outbox::{self, EnqueueError, IntentId};
 use crate::{Shared, now_ms};
 use crate::{launch, resume};
@@ -124,6 +129,14 @@ fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
          AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox o \
          WHERE o.intent_id = 'model:' || s.session_id || ':' || s.current_run || ':' \
          || s.model_action) \
+         UNION SELECT s.session_id FROM sessions s WHERE s.effort IS NOT NULL \
+         AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox o \
+         WHERE o.intent_id = 'effort:' || s.session_id || ':' || s.current_run || ':' \
+         || s.effort_action) \
+         UNION SELECT s.session_id FROM sessions s WHERE s.mode IS NOT NULL \
+         AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox o \
+         WHERE o.intent_id = 'mode:' || s.session_id || ':' || s.current_run || ':' \
+         || s.mode_action) \
          UNION SELECT s.session_id FROM sessions s JOIN stop_intents st \
          ON st.session_id = s.session_id AND st.run_id = s.current_run WHERE st.restart = 1",
     )?;
@@ -200,7 +213,7 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     }
     probe_context(shared, session)?;
     list_commands(shared, session)?;
-    give_model(shared, session)?;
+    give_choices(shared, session)?;
     loop {
         if !shared.state().session_blockers(session).is_empty() {
             return Ok(());
@@ -541,32 +554,43 @@ fn enqueue_control(
     drop(db);
     shared.engine().control_changed(session);
     crate::live::kick(shared, &(session.to_owned(), run_id));
+    given(shared, session);
     Ok(())
 }
 
-/// Writes the model the user chose for the session to its current run, if
-/// the run wasn't given that choice yet and is between turns.
-fn give_model(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
+/// Tells the Index the session's choices were given to its run, so it
+/// shows them no longer as to come.
+fn given(shared: &Shared, session: &str) {
+    if let Ok(id) = session.parse() {
+        shared.publish(crate::publish::global::GlobalMsg::Session(id));
+    }
+}
+
+/// A session's choice for its turns, by its column of `sessions`, which
+/// also names its intents: in the order a run takes them.
+const CHOICES: [&str; 3] = ["model", "effort", "mode"];
+
+/// Writes the choices the user made for the session to its current run,
+/// those the run wasn't given yet, if it is between turns.
+fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     if !shared.state().session_blockers(session).is_empty() {
         return Ok(());
     }
-    let row: Option<(Option<String>, Option<String>, Option<String>)> = shared
+    let run_id: Option<String> = shared
         .db()
         .query_row(
-            "SELECT current_run, model, model_action FROM sessions WHERE session_id = ?1",
+            "SELECT current_run FROM sessions WHERE session_id = ?1",
             [session],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| r.get(0),
         )
         .optional()
-        .map_err(|e| e.to_string())?;
-    let Some((Some(run_id), Some(_), Some(action))) = row else {
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let Some(run_id) = run_id else {
         return Ok(());
     };
     let mut db = shared.db();
-    if outbox::get(&db, &IntentId::model(session, &run_id, &action))
-        .map_err(|e| e.to_string())?
-        .is_some()
-    {
+    if pending_choices(&db, session, &run_id)?.is_empty() {
         return Ok(());
     }
     let run = crate::source::parse_run(&run_id).ok_or_else(|| format!("bad run {run_id}"))?;
@@ -588,6 +612,7 @@ fn give_model(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     {
         return Ok(());
     }
+    let ready = live.ready_session(run);
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
@@ -595,7 +620,7 @@ fn give_model(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     if !matches!(
         writable(&tx, &st, session, run).map_err(|e| e.to_string())?,
         Writable::Yes(_)
-    ) || !enqueue_model(&tx, session, &run_id)?
+    ) || !enqueue_choices(&tx, session, &run_id, ready)?
     {
         return Ok(());
     }
@@ -607,44 +632,92 @@ fn give_model(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the session's model choice to `run` in `tx`, unless the run was
-/// given it already or its driver can't switch models. Whether it wrote.
-fn enqueue_model(tx: &Connection, session: &str, run: &str) -> Result<bool, String> {
-    let row: Option<(Option<String>, Option<String>)> = tx
+/// The session's choices `run` wasn't given yet, as `(setting, value,
+/// intent)`, in [`CHOICES`] order.
+fn pending_choices(
+    db: &Connection,
+    session: &str,
+    run: &str,
+) -> Result<Vec<(&'static str, String, String)>, String> {
+    let row: Option<[Option<String>; 6]> = db
         .query_row(
-            "SELECT model, model_action FROM sessions WHERE session_id = ?1",
+            "SELECT model, model_action, effort, effort_action, mode, mode_action \
+             FROM sessions WHERE session_id = ?1",
             [session],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok([
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ])
+            },
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some((Some(model), Some(action))) = row else {
-        return Ok(false);
+    let Some(row) = row else {
+        return Ok(Vec::new());
     };
-    let intent = IntentId::model(session, run, &action);
-    if outbox::get(tx, &intent)
-        .map_err(|e| e.to_string())?
-        .is_some()
-    {
+    let mut pending = Vec::new();
+    for (ix, setting) in CHOICES.into_iter().enumerate() {
+        let (Some(value), Some(action)) = (&row[2 * ix], &row[2 * ix + 1]) else {
+            continue;
+        };
+        let intent = IntentId::setting(setting, session, run, action);
+        if outbox::get(db, &intent)
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            pending.push((setting, value.clone(), intent));
+        }
+    }
+    Ok(pending)
+}
+
+/// Writes the session's choices `run` wasn't given yet to it in `tx`,
+/// those its driver can give now, in the agent's session `ready`. Whether
+/// it wrote any.
+fn enqueue_choices(
+    tx: &Connection,
+    session: &str,
+    run: &str,
+    ready: Option<&str>,
+) -> Result<bool, String> {
+    let pending = pending_choices(tx, session, run)?;
+    if pending.is_empty() {
         return Ok(false);
     }
     let driver = crate::harness::session_driver(tx, session)?;
-    let Some(payload) = driver.set_model(&intent, &model) else {
-        return Ok(false);
-    };
-    match outbox::enqueue_action(
-        tx,
-        &intent,
-        session,
-        run,
-        "control",
-        &payload,
-        None,
-        now_ms(),
-    ) {
-        Ok(_) | Err(EnqueueError::Conflict(_)) => Ok(true),
-        Err(e) => Err(e.to_string()),
+    let mut wrote = false;
+    for (setting, value, intent) in pending {
+        let choice = match setting {
+            "model" => Choice::Model(&value),
+            "effort" => Choice::Effort(&value),
+            _ => match chasm_model::AgentMode::parse(&value) {
+                Some(mode) => Choice::Mode(mode),
+                None => continue,
+            },
+        };
+        let Some(payload) = driver.choose(&intent, choice, ready) else {
+            continue;
+        };
+        match outbox::enqueue_action(
+            tx,
+            &intent,
+            session,
+            run,
+            "control",
+            &payload,
+            None,
+            now_ms(),
+        ) {
+            Ok(_) | Err(EnqueueError::Conflict(_)) => wrote = true,
+            Err(e) => return Err(e.to_string()),
+        }
     }
+    Ok(wrote)
 }
 
 /// Moves the session's current run on towards taking prompts: refuses
@@ -1007,10 +1080,8 @@ fn commit(
     if !turn.steer_only && stale_approvals(&tx, session).map_err(|e| e.to_string())? {
         return Ok(Committed::No);
     }
-    // A turn starts on the latest model choice, however recently made.
-    if !turn.steer_only {
-        enqueue_model(&tx, session, run)?;
-    }
+    // A turn starts on the latest choices, however recently made.
+    let gave = !turn.steer_only && enqueue_choices(&tx, session, run, turn.ready.as_deref())?;
     match outbox::enqueue_action(
         &tx,
         &intent,
@@ -1037,6 +1108,11 @@ fn commit(
     // Committed with the state lock held, so the run checked writable still
     // is.
     tx.commit().map_err(|e| e.to_string())?;
+    drop(st);
+    drop(db);
+    if gave {
+        given(shared, session);
+    }
     Ok(Committed::Yes)
 }
 

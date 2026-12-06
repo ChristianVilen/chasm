@@ -2,6 +2,7 @@
 {"at":"out:5425","event":{"RunStarted":{"provider_session":"30cd1568-6f79-4a60-ab04-1e1d885b74e3","run":1}}}
 {"at":"out:5623","event":{"TurnStarted":{"cause":{"Prompt":{"message":"2fb56186-6331-4a35-9c98-601700a41fc9"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:5822","event":{"Context":{"model":"claude-haiku-5-5"}}}
+{"at":"out:5822","event":{"Mode":{"mode":"default"}}}
 {"at":"out:8066","event":{"ItemCompleted":{"item":{"at_ms":8066,"body":{"UserMessage":{"text":"Use the Bash tool with run_in_background set to true to run exactly: sleep 4; echo finished. Then reply with only the word started."}},"id":"user:2fb56186-6331-4a35-9c98-601700a41fc9","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:8431","event":{"Context":{"tokens":20356}}}
 {"at":"out:9376","event":{"ItemStarted":{"id":"tool:1:toolu_01BxqoFCE3ApcVbAEDjW3BvH","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}

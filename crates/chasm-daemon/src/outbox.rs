@@ -94,9 +94,10 @@ impl IntentId {
         format!("commands:{session_id}:{run_id}")
     }
 
-    /// Switching run `run_id` of `session_id` to the model `action` chose.
-    pub fn model(session_id: &str, run_id: &str, action: &str) -> String {
-        format!("model:{session_id}:{run_id}:{action}")
+    /// Giving run `run_id` of `session_id` the model, mode or effort
+    /// (`setting`) that `action` chose.
+    pub fn setting(setting: &str, session_id: &str, run_id: &str, action: &str) -> String {
+        format!("{setting}:{session_id}:{run_id}:{action}")
     }
 
     /// Writing a line given by `chasm ctl send-raw` to run `run_id` of

@@ -274,6 +274,18 @@ pub enum Action {
     /// runs keeps the model it started with. Rejected as `Unsupported`
     /// for a harness without a model picker or a model it doesn't list.
     SetModel { session: SessionId, model: String },
+    /// Switches the session's agent to `mode`, one of its harness's
+    /// [`modes`](Harness::modes), from its next turn on. A mode the agent
+    /// leaves on its own, as approving a plan leaves plan mode, stays
+    /// left. Rejected as `Unsupported` for a harness without the mode.
+    SetMode {
+        session: SessionId,
+        mode: chasm_model::AgentMode,
+    },
+    /// Gives the session's agent the reasoning effort `effort`, one of its
+    /// harness's [`efforts`](Harness::efforts), from its next turn on.
+    /// Rejected as `Unsupported` for a harness without the effort.
+    SetEffort { session: SessionId, effort: String },
 }
 
 /// When a snooze ends by itself.

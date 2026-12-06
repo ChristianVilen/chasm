@@ -38,6 +38,14 @@ pub enum FetchReq {
     /// The project's snapshots of removed worktrees, newest first. Expired
     /// ones are deleted first.
     RemovedWorktrees { project: ProjectId },
+    /// Up to `limit` prompts the user sent to `sessions`, for the composer
+    /// to recall: each session's newest first, the sessions in the order
+    /// given, a text sent again only where it first appears. Sessions
+    /// chasmd doesn't know have none.
+    PromptHistory {
+        sessions: Vec<SessionId>,
+        limit: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,6 +74,9 @@ pub enum FetchBody {
     },
     RemovedWorktrees {
         snapshots: Vec<RemovedWorktree>,
+    },
+    PromptHistory {
+        prompts: Vec<String>,
     },
 }
 

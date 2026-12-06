@@ -78,6 +78,11 @@ pub struct Mapper {
     tasks: BTreeMap<TaskId, Task>,
     /// Open blocking requests by provider ID.
     requests: HashMap<String, Asked>,
+    /// The efforts chasm's `apply_flag_settings` requests give, by request
+    /// ID, until Claude answers them.
+    efforts: HashMap<String, Option<String>>,
+    /// The permission mode Claude last reported.
+    mode: Option<String>,
     /// Main-scope calls of the tools that change the task list, by
     /// `tool_use_id`, until both the call and its result are known: either
     /// can come first.
@@ -118,8 +123,9 @@ struct At<'a> {
     ms: i64,
 }
 
-/// Claude's stdout is all its evidence: chasm's writes come back as echoes
-/// on it, so `In` adds nothing.
+/// Claude's stdout is nearly all its evidence: chasm's writes come back as
+/// echoes on it. Of `In`, only an effort chasm gives is read, as Claude's
+/// answer to it doesn't name it.
 impl RunMapper for Mapper {
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
         match ev {
@@ -128,7 +134,10 @@ impl RunMapper for Mapper {
                 line,
                 at_ms,
             } => self.line(offset, line, at_ms),
-            RunEvidence::In { .. } => Vec::new(),
+            RunEvidence::In { bytes, .. } => {
+                self.written(bytes);
+                Vec::new()
+            }
         }
     }
 
@@ -138,6 +147,34 @@ impl RunMapper for Mapper {
 }
 
 impl Mapper {
+    /// Notes the effort of an `apply_flag_settings` chasm wrote.
+    fn written(&mut self, bytes: &[u8]) {
+        for line in bytes.split(|b| *b == b'\n') {
+            let Ok(frame) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            let request = &frame["request"];
+            if frame["type"] == "control_request"
+                && request["subtype"] == "apply_flag_settings"
+                && let Some(effort) = request["settings"].get("effortLevel")
+                && let Some(id) = frame["request_id"].as_str()
+            {
+                let effort = effort.as_str().map(str::to_owned);
+                self.efforts.insert(id.to_owned(), effort);
+            }
+        }
+    }
+
+    /// Reports Claude's permission mode, if it changed.
+    fn set_mode(&mut self, mode: &str, out: &mut Vec<CanonicalEvent>) {
+        if self.mode.as_deref() != Some(mode) {
+            self.mode = Some(mode.to_owned());
+            out.push(CanonicalEvent::Mode {
+                mode: mode.to_owned(),
+            });
+        }
+    }
+
     pub fn new(run: RunSeq) -> Self {
         Self {
             run,
@@ -158,6 +195,8 @@ impl Mapper {
             tool_tasks: HashMap::new(),
             tasks: BTreeMap::new(),
             requests: HashMap::new(),
+            efforts: HashMap::new(),
+            mode: None,
             todo_calls: HashMap::new(),
             measured: None,
             windows: HashMap::new(),
@@ -280,10 +319,21 @@ impl Mapper {
 
     fn system(&mut self, frame: &Value, subtype: &str, out: &mut Vec<CanonicalEvent>) -> bool {
         match subtype {
-            // Sent again at the start of every turn, with the model in use.
+            // Sent again at the start of every turn, with the model and
+            // permission mode in use.
             "init" => {
                 if let Some(model) = frame["model"].as_str() {
                     self.set_model(model, out);
+                }
+                if let Some(mode) = frame["permissionMode"].as_str() {
+                    self.set_mode(mode, out);
+                }
+            }
+            // Sent when the permission mode changes, as approving a plan
+            // does.
+            "status" => {
+                if let Some(mode) = frame["permissionMode"].as_str() {
+                    self.set_mode(mode, out);
                 }
             }
             "compact_boundary" => {
@@ -321,7 +371,6 @@ impl Mapper {
             // frames say; the rest is transient state.
             "task_progress"
             | "background_tasks_changed"
-            | "status"
             | "thinking_tokens"
             | "session_state_changed"
             | "hook_started"
@@ -705,11 +754,18 @@ impl Mapper {
         let id = response["request_id"].as_str().unwrap_or_default();
         let Some(&asked) = self.requests.get(id) else {
             // chasm's own requests are named `chasm-…`: a context probe, an
-            // `initialize` asking for commands, or a `set_model`, answered
-            // with the model it resolved to.
+            // `initialize` asking for commands, a `set_model`, answered
+            // with the model it resolved to, a `set_permission_mode`,
+            // answered with the mode, or an `apply_flag_settings` giving
+            // an effort, answered with nothing.
+            let effort = self.efforts.remove(id);
             if id.starts_with("chasm-") && response["subtype"] == "success" {
                 let answer = &response["response"];
-                if let Some(split) = context_split(answer) {
+                if let Some(effort) = effort {
+                    out.push(CanonicalEvent::Effort { effort });
+                } else if let Some(mode) = answer["mode"].as_str() {
+                    self.set_mode(mode, out);
+                } else if let Some(split) = context_split(answer) {
                     out.push(split);
                 } else if let Some(commands) = commands(answer) {
                     out.push(CanonicalEvent::Commands { commands });
