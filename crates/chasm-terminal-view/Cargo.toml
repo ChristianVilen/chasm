@@ -10,6 +10,7 @@ async-channel = "2.5.0"
 compact_str = "0.9"
 chasm-client = { path = "../chasm-client" }
 chasm-core = { path = "../chasm-core" }
+chasm-editor = { path = "../chasm-editor" }
 chasm-model = { path = "../chasm-model" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-ui = { path = "../chasm-ui" }

@@ -15,10 +15,12 @@ use gpui::{
 
 use super::Shell;
 use crate::chooser::{self, Chooser, ChooserEvent, Target};
+use crate::open_in;
 use crate::prefix::{Cmd, Held};
 use crate::search::{self, Continue, SearchEvent, SearchPalette};
 use crate::sidebar::SidebarEvent;
 use crate::sidebar::focus::{FocusModel, Presentation};
+use crate::sidebar::menu::OpenIn;
 use crate::sidebar::traversal::{self, Step};
 use crate::tabs::TabEvent;
 use crate::workspace::{self, Selection};
@@ -54,6 +56,13 @@ impl Shell {
         }
         if let Cmd::Reserved(why) = cmd {
             return self.hint(why, cx);
+        }
+        // The app's own: it doesn't wait for chasmd.
+        if cmd == Cmd::OpenInEditor {
+            return match self.selected_worktree() {
+                Some(worktree) => self.open_worktree(&worktree.path, OpenIn::Editor, cx),
+                None => self.hint("No worktree is selected to open.", cx),
+            };
         }
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; the layout can't change now.", cx);
@@ -470,8 +479,28 @@ impl Shell {
         self.select_worktree(worktree, cx);
     }
 
+    /// Opens the worktree at `path` in the editor or reveals it in
+    /// Finder, saying why if it can't.
+    pub(super) fn open_worktree(&mut self, path: &str, how: OpenIn, cx: &mut Context<Self>) {
+        let path = std::path::PathBuf::from(path);
+        match how {
+            _ if !path.is_dir() => self.hint(format!("{} doesn't exist", path.display()), cx),
+            OpenIn::Finder => cx.reveal_path(&path),
+            OpenIn::Editor => {
+                let (done, opened) = async_channel::bounded(1);
+                std::thread::spawn(move || done.send_blocking(open_in::open_in_editor(&path)));
+                cx.spawn(async move |this, cx| {
+                    if let Ok(Err(why)) = opened.recv().await {
+                        let _ = this.update(cx, |this, cx| this.hint(why, cx));
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
     /// Says `text` in the bar's place for a moment.
-    pub(super) fn hint(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn hint(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let task: Task<()> = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HINT).await;
             let _ = this.update(cx, |this, cx| {
@@ -479,7 +508,7 @@ impl Shell {
                 cx.notify();
             });
         });
-        self.hint = Some((SharedString::from(text), task));
+        self.hint = Some((text.into(), task));
         cx.notify();
     }
 }

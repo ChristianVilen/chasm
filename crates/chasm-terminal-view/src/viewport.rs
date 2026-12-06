@@ -337,6 +337,31 @@ impl Scrollback {
         self.position != before
     }
 
+    /// Moves the view to show primary lines `first..=last`, unless it
+    /// shows them already: `first` a third of the way down where it can.
+    /// Returns whether the view moved.
+    pub fn reveal(&mut self, screen: &Screen, first: u64, last: u64) -> bool {
+        let rows = screen.rows.len() as u64;
+        let shown = match self.position {
+            Position::Live if screen.alt_screen => 0..0,
+            Position::Live => live_top(screen)..live_top(screen) + rows,
+            Position::At(top) => top..top + rows,
+        };
+        if shown.contains(&first) && shown.contains(&last) {
+            return false;
+        }
+        let before = self.position;
+        // A third down, unless that cuts off the end; a match taller than
+        // the view shows its start.
+        let top = first
+            .saturating_sub(rows / 3)
+            .max((last + 1).saturating_sub(rows))
+            .min(first);
+        self.position = Position::At(top);
+        self.clamp(screen);
+        self.position != before
+    }
+
     /// Whether the view shows rows of the live screen, which change with
     /// output; scrolled back above them, it shows only history.
     pub fn shows_live(&self, screen: &Screen) -> bool {
@@ -561,6 +586,35 @@ mod tests {
         // Scrolling down to the live top follows live again.
         assert!(sb.scroll(&s, -10));
         assert_eq!(sb.position, Position::Live);
+    }
+
+    #[test]
+    fn reveal_moves_only_to_show_what_is_off_view() {
+        let mut sb = Scrollback::default();
+        let s = screen(20, false, 1);
+        sb.sync(&s, Vec::new(), true, None);
+        // Lines 30-32 are the live screen.
+        assert!(!sb.reveal(&s, 31, 31));
+        assert!(sb.reveal(&s, 12, 12));
+        assert_eq!(sb.position, Position::At(11));
+        assert!(!sb.reveal(&s, 13, 13));
+        // A match wrapped past the view's bottom.
+        assert!(sb.reveal(&s, 13, 14));
+        assert_eq!(sb.position, Position::At(12));
+        // A match as tall as the view, whole.
+        assert!(sb.reveal(&s, 20, 22));
+        assert_eq!(sb.position, Position::At(20));
+        // Near the oldest line, near the live screen.
+        assert!(sb.reveal(&s, 10, 10));
+        assert_eq!(sb.position, Position::At(10));
+        assert!(sb.reveal(&s, 32, 32));
+        assert_eq!(sb.position, Position::Live);
+        // On the alternate screen only history can be shown.
+        let alt = screen(20, true, 1);
+        sb.sync(&alt, Vec::new(), true, None);
+        assert_eq!(sb.position, Position::Live);
+        assert!(sb.reveal(&alt, 29, 29));
+        assert_eq!(sb.position, Position::At(27));
     }
 
     #[test]

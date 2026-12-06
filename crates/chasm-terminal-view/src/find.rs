@@ -1,0 +1,754 @@
+//! The find bar: ⌘F in a terminal searches its scrollback and screen.
+//!
+//! The shim searches, as only it has every line ([`Viewer::find`]); the bar
+//! asks again as the query changes and holds the matches of the latest
+//! answer. ↵ steps to the next older match and ⇧↵ to the next newer one,
+//! wrapping, the view scrolling to each; once output has changed the
+//! screen, a step asks the shim again first. A new query starts at the
+//! newest match at or above the view's bottom. Esc closes the bar and
+//! gives the terminal back the keyboard, the view staying where it is.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use chasm_client::terminal::{FindMatch, FindQuery, Found, MAX_FIND_QUERY, SendError, Viewer};
+use chasm_editor::{Editor, EditorEvent, EditorStyle};
+use chasm_ui::tokens::{border, color, font, height, radius, space, text};
+use gpui::{
+    App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, actions, div, prelude::FluentBuilder, px,
+};
+
+use crate::keyboard::KEY_CONTEXT;
+use crate::pane::TerminalPane;
+use crate::view::Hits;
+
+actions!(
+    terminal,
+    [
+        /// Opens the find bar, or selects its query.
+        Find,
+        /// The next older match.
+        FindOlder,
+        /// The next newer match.
+        FindNewer,
+        /// Closes the find bar.
+        CloseFind,
+        /// Takes the query as a regular expression, or as text.
+        ToggleRegex,
+        /// Matches letters in the same case only, or in either.
+        ToggleCase,
+    ]
+);
+
+/// The find bar's key context.
+pub const FIND_CONTEXT: &str = "TerminalFind";
+
+/// After the editor's bindings, so these win in the query field.
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-f", Find, Some(KEY_CONTEXT))]);
+    let field = format!("{FIND_CONTEXT} > Editor");
+    for ctx in [Some(FIND_CONTEXT), Some(field.as_str())] {
+        cx.bind_keys([
+            KeyBinding::new("cmd-f", Find, ctx),
+            KeyBinding::new("enter", FindOlder, ctx),
+            KeyBinding::new("shift-enter", FindNewer, ctx),
+            KeyBinding::new("cmd-g", FindOlder, ctx),
+            KeyBinding::new("cmd-shift-g", FindNewer, ctx),
+            KeyBinding::new("escape", CloseFind, ctx),
+            KeyBinding::new("alt-cmd-r", ToggleRegex, ctx),
+            KeyBinding::new("alt-cmd-c", ToggleCase, ctx),
+        ]);
+    }
+}
+
+/// A match's first cell, which orders matches.
+type At = (u64, u16);
+
+fn start(m: &FindMatch) -> At {
+    (m.start_line, m.start_col)
+}
+
+/// Which match to go to once an answer comes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goal {
+    /// A new query: the newest match starting at or above `bottom`, the
+    /// view's last line, shown.
+    Start { bottom: u64 },
+    /// The next match from `from` (or the newest), shown.
+    Step { older: bool, from: Option<At> },
+    /// The same screen numbered anew: the match at or before `from`, left
+    /// where it is.
+    Keep { from: Option<At> },
+}
+
+/// The match `goal` lands on in `matches`, oldest first, and whether to
+/// show it.
+fn pick(matches: &[FindMatch], goal: Goal) -> (Option<usize>, bool) {
+    if matches.is_empty() {
+        return (None, false);
+    }
+    let last = matches.len() - 1;
+    // The newest match starting at or before `at`, else the newest.
+    let at_or_before = |at: At| {
+        matches
+            .partition_point(|m| start(m) <= at)
+            .checked_sub(1)
+            .unwrap_or(last)
+    };
+    match goal {
+        Goal::Start { bottom } => (Some(at_or_before((bottom, u16::MAX))), true),
+        Goal::Keep { from } => (from.map(at_or_before), false),
+        Goal::Step { from: None, .. } => (Some(last), true),
+        Goal::Step {
+            older: true,
+            from: Some(at),
+        } => {
+            let i = matches.partition_point(|m| start(m) < at);
+            (Some(i.checked_sub(1).unwrap_or(last)), true)
+        }
+        Goal::Step {
+            older: false,
+            from: Some(at),
+        } => {
+            let i = matches.partition_point(|m| start(m) <= at);
+            (Some(if i > last { 0 } else { i }), true)
+        }
+    }
+}
+
+/// Where the view's screen is: its stream, revision and line numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub(crate) stream_gen: u64,
+    pub(crate) rev: u64,
+    pub(crate) history_gen: Option<u64>,
+}
+
+impl Seen {
+    fn frame(self) -> (u64, u64) {
+        (self.stream_gen, self.rev)
+    }
+}
+
+/// A query asked and not yet answered for the screen shown.
+#[derive(Debug)]
+pub(crate) struct Pending {
+    goal: Goal,
+    /// The screen when it was asked.
+    at: Option<Seen>,
+    /// Its answer, numbered for a screen still to come.
+    held: Option<Found>,
+}
+
+/// What the bar asks of its pane once the shim has answered or the screen
+/// has changed.
+#[derive(Debug, PartialEq)]
+enum Settle {
+    Wait,
+    /// Highlight these and show the match, if any.
+    Show(Hits, Option<FindMatch>),
+    /// Ask again, to land as the goal says.
+    Ask(Goal),
+}
+
+/// Query IDs, unique across every bar, so an answer to a closed bar's
+/// query is never taken for a later one.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The bar's queries and the answer it is at.
+#[derive(Debug, Default)]
+pub(crate) struct Search {
+    /// The ID of the query asked last.
+    asked: u64,
+    pending: Option<Pending>,
+    /// The latest answer's matches and the one the bar is at.
+    hits: Option<Hits>,
+    truncated: bool,
+    /// Why the query can't be searched for.
+    error: Option<SharedString>,
+    /// The frame the matches were found in, if they still are the
+    /// screen's: no output came between the asking and the answer.
+    answered_at: Option<(u64, u64)>,
+}
+
+/// The bar's state, kept by its pane while open.
+pub(crate) struct FindBar {
+    pub(crate) editor: Entity<Editor>,
+    regex: bool,
+    case_sensitive: bool,
+    search: Search,
+    _edits: Subscription,
+}
+
+impl std::ops::Deref for FindBar {
+    type Target = Search;
+    fn deref(&self) -> &Search {
+        &self.search
+    }
+}
+
+impl std::ops::DerefMut for FindBar {
+    fn deref_mut(&mut self) -> &mut Search {
+        &mut self.search
+    }
+}
+
+impl Search {
+    /// Takes `found`, an answer if it is to the latest query, and says
+    /// what to do with the screen `now`. An answer numbered for a screen
+    /// still to come waits for it; one for a screen already gone, or
+    /// matches the screen has been numbered anew under, are asked for
+    /// again.
+    fn settle(&mut self, found: Option<Found>, now: Option<Seen>) -> Settle {
+        let now_gen = now.and_then(|s| s.history_gen);
+        if let Some(pending) = &mut self.pending {
+            if let Some(found) = found.filter(|f| f.id == self.asked) {
+                pending.held = Some(found);
+            }
+            let Some(held) = &pending.held else {
+                return Settle::Wait;
+            };
+            if held.error.is_none() && Some(held.history_gen) != now_gen {
+                return if now_gen == pending.at.and_then(|s| s.history_gen) {
+                    Settle::Wait
+                } else {
+                    Settle::Ask(pending.goal)
+                };
+            }
+            let Pending { goal, at, held } = self.pending.take().expect("pending");
+            let found = held.expect("held");
+            self.error = found.error.map(Into::into);
+            self.truncated = found.truncated;
+            let same = |s: Option<Seen>| s.map(Seen::frame);
+            self.answered_at = (same(at) == same(now)).then(|| same(now)).flatten();
+            let (active, show) = pick(&found.matches, goal);
+            let shown = active.filter(|_| show).map(|i| found.matches[i]);
+            let hits = Hits {
+                history_gen: found.history_gen,
+                matches: found.matches,
+                active,
+            };
+            self.hits = Some(hits.clone());
+            return Settle::Show(hits, shown);
+        }
+        match &self.hits {
+            Some(hits) if now_gen.is_some() && Some(hits.history_gen) != now_gen => {
+                Settle::Ask(Goal::Keep { from: self.from() })
+            }
+            _ => Settle::Wait,
+        }
+    }
+
+    /// What to ask for once attached again: whatever was on its way when
+    /// the connection went, else the matches, numbered anew.
+    fn reattached(&self) -> Option<Goal> {
+        match &self.pending {
+            Some(p) => Some(p.goal),
+            None => self.hits.as_ref().map(|_| Goal::Keep { from: self.from() }),
+        }
+    }
+
+    /// The active match's first cell.
+    fn from(&self) -> Option<At> {
+        let hits = self.hits.as_ref()?;
+        hits.active.map(|i| start(&hits.matches[i]))
+    }
+}
+
+impl FindBar {
+    pub(crate) fn new(cx: &mut Context<TerminalPane>) -> Self {
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            editor.set_markdown(false, cx);
+            editor.set_style(query_style(), cx);
+            editor
+        });
+        let edits = cx.subscribe(&editor, |pane: &mut TerminalPane, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                pane.find_edited(cx);
+            }
+        });
+        Self {
+            editor,
+            regex: false,
+            case_sensitive: false,
+            search: Search::default(),
+            _edits: edits,
+        }
+    }
+
+    /// Asks `viewer` for the query's matches, to land as `goal` says. An
+    /// empty query clears them. Returns the highlights to show now.
+    fn ask(&mut self, goal: Goal, at: Option<Seen>, viewer: &Viewer, cx: &App) -> Option<Hits> {
+        let query = self.editor.read(cx).text().to_owned();
+        self.error = None;
+        self.pending = None;
+        if query.is_empty() || query.len() > MAX_FIND_QUERY {
+            if !query.is_empty() {
+                self.error = Some(format!("longer than {MAX_FIND_QUERY} bytes").into());
+            }
+            self.hits = None;
+            self.truncated = false;
+            return None;
+        }
+        self.asked = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let query = FindQuery {
+            id: self.asked,
+            query,
+            regex: self.regex,
+            case_sensitive: self.case_sensitive,
+        };
+        let pending = Some(Pending {
+            goal,
+            at,
+            held: None,
+        });
+        match viewer.find(query) {
+            Ok(()) => self.pending = pending,
+            // Asked again once attached.
+            Err(SendError::NotReady) => self.pending = pending,
+            Err(e) => {
+                self.hits = None;
+                self.error = Some(match e {
+                    SendError::NotNegotiated(_) => "this terminal's shim can't search".into(),
+                    e => e.to_string().into(),
+                });
+            }
+        }
+        self.hits.clone()
+    }
+
+    /// What the count says: where the bar is among the matches.
+    fn count(&self, cx: &App) -> Option<(SharedString, bool)> {
+        if let Some(error) = &self.error {
+            return Some((error.clone(), true));
+        }
+        if self.editor.read(cx).text().is_empty() {
+            return None;
+        }
+        let hits = self.hits.as_ref()?;
+        if hits.matches.is_empty() {
+            return Some(("No matches".into(), true));
+        }
+        let more = if self.truncated { "+" } else { "" };
+        let at = hits.active.map_or(0, |i| i + 1);
+        Some((format!("{at}/{}{more}", hits.matches.len()).into(), false))
+    }
+}
+
+impl TerminalPane {
+    pub(crate) fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        let bar = self.find.get_or_insert_with(|| FindBar::new(cx));
+        let editor = bar.editor.clone();
+        let len = editor.read(cx).text().len();
+        editor.update(cx, |editor, cx| editor.select_range(0..len, cx));
+        window.focus(&editor.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn close_find(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
+        self.view.update(cx, |view, cx| view.set_hits(None, cx));
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// The query changed: asks for its matches from the view's bottom.
+    fn find_edited(&mut self, cx: &mut Context<Self>) {
+        let bottom = self.view.read(cx).bottom_line();
+        self.ask_find(Goal::Start { bottom }, cx);
+    }
+
+    fn ask_find(&mut self, goal: Goal, cx: &mut Context<Self>) {
+        let seen = self.seen(cx);
+        let Some(bar) = &mut self.find else {
+            return;
+        };
+        let hits = bar.ask(goal, seen, &self.viewer, cx);
+        self.view.update(cx, |view, cx| view.set_hits(hits, cx));
+        cx.notify();
+    }
+
+    fn step(&mut self, older: bool, cx: &mut Context<Self>) {
+        let now = self.seen(cx).map(Seen::frame);
+        let Some(bar) = &mut self.find else {
+            return;
+        };
+        let from = bar.from();
+        // Steps while an answer is on its way go from where it lands.
+        if let Some(pending) = &mut bar.pending {
+            pending.goal = Goal::Step { older, from };
+            return;
+        }
+        let current = bar.answered_at.is_some() && bar.answered_at == now;
+        match &mut bar.hits {
+            Some(hits) if current => {
+                let (active, _) = pick(&hits.matches, Goal::Step { older, from });
+                hits.active = active;
+                let shown = active.map(|i| hits.matches[i]);
+                let hits = Some(hits.clone());
+                self.view.update(cx, |view, cx| {
+                    view.set_hits(hits, cx);
+                    if let Some(m) = shown {
+                        view.reveal(m, cx);
+                    }
+                });
+                cx.notify();
+            }
+            _ => self.ask_find(Goal::Step { older, from }, cx),
+        }
+    }
+
+    fn find_older(&mut self, _: &FindOlder, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(true, cx);
+    }
+
+    fn find_newer(&mut self, _: &FindNewer, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(false, cx);
+    }
+
+    fn toggle_regex(&mut self, _: &ToggleRegex, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = &mut self.find {
+            bar.regex = !bar.regex;
+            self.find_edited(cx);
+        }
+    }
+
+    fn toggle_case(&mut self, _: &ToggleCase, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = &mut self.find {
+            bar.case_sensitive = !bar.case_sensitive;
+            self.find_edited(cx);
+        }
+    }
+
+    fn seen(&self, cx: &App) -> Option<Seen> {
+        let screen = self.view.read(cx).screen()?;
+        Some(Seen {
+            stream_gen: screen.stream_gen,
+            rev: screen.rev,
+            history_gen: screen.history_gen,
+        })
+    }
+
+    /// Takes the shim's answer, if any, against the screen now shown;
+    /// `reattached` says a new connection is ready, which has none of the
+    /// last one's queries.
+    pub(crate) fn find_updates(
+        &mut self,
+        found: Option<Found>,
+        reattached: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.seen(cx);
+        let Some(bar) = &mut self.find else {
+            return;
+        };
+        if reattached && let Some(goal) = bar.reattached() {
+            return self.ask_find(goal, cx);
+        }
+        match bar.settle(found, now) {
+            Settle::Wait => {}
+            Settle::Ask(goal) => self.ask_find(goal, cx),
+            Settle::Show(hits, shown) => {
+                self.view.update(cx, |view, cx| {
+                    view.set_hits(Some(hits), cx);
+                    if let Some(m) = shown {
+                        view.reveal(m, cx);
+                    }
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// The find bar, over the terminal's top right corner.
+    pub(crate) fn render_find(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let bar = self.find.as_ref()?;
+        let count = bar.count(cx);
+        let toggle = |id: &'static str, label: &'static str, on: bool, tip: &'static str| {
+            button(id, label, tip)
+                .font_family(font::mono())
+                .when(on, |b| b.bg(color::sel()).text_color(color::text()))
+        };
+        Some(
+            div()
+                .id("terminal-find")
+                .key_context(FIND_CONTEXT)
+                .on_action(cx.listener(Self::open_find))
+                .on_action(cx.listener(Self::close_find))
+                .on_action(cx.listener(Self::find_older))
+                .on_action(cx.listener(Self::find_newer))
+                .on_action(cx.listener(Self::toggle_regex))
+                .on_action(cx.listener(Self::toggle_case))
+                .occlude()
+                .absolute()
+                .top(space::S8)
+                .right(px(18.))
+                .h(height::H32)
+                .pl(space::S10)
+                .pr(space::S4)
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .bg(color::panel2())
+                .border(border::HAIRLINE)
+                .border_color(color::accent())
+                .rounded(radius::R8)
+                .shadow_lg()
+                .text_color(color::faint())
+                .child(
+                    div()
+                        .w(px(190.))
+                        .ml(space::S2)
+                        .overflow_hidden()
+                        .child(bar.editor.clone()),
+                )
+                .child(
+                    div()
+                        .min_w(px(52.))
+                        .max_w(px(200.))
+                        .mr(space::S4)
+                        .flex_none()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_right()
+                        .text_size(text::S11)
+                        .children(count.map(|(label, bad)| {
+                            if bad {
+                                div().text_color(color::fail()).child(label)
+                            } else {
+                                div().font_family(font::mono()).child(label)
+                            }
+                        })),
+                )
+                .child(
+                    toggle("find-case", "Aa", bar.case_sensitive, "Match case (⌥⌘C)").on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.toggle_case(&ToggleCase, window, cx)
+                        }),
+                    ),
+                )
+                .child(
+                    toggle("find-regex", ".*", bar.regex, "Regular expression (⌥⌘R)").on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.toggle_regex(&ToggleRegex, window, cx)
+                        }),
+                    ),
+                )
+                .child(
+                    button("find-older", "↑", "Older match (↵)")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(true, cx))),
+                )
+                .child(
+                    button("find-newer", "↓", "Newer match (⇧↵)")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(false, cx))),
+                )
+                .child(
+                    button("find-close", "✕", "Close (esc)").on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| this.close_find(&CloseFind, window, cx),
+                    )),
+                ),
+        )
+    }
+}
+
+fn button(id: &'static str, label: &'static str, tip: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .w(height::H24)
+        .h(height::H24)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::R5)
+        .text_size(text::S12)
+        .text_color(color::muted())
+        .cursor_pointer()
+        .hover(|s| s.bg(color::hover()).text_color(color::text()))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        .child(label)
+}
+
+struct Tip(SharedString);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(space::S6)
+            .py(space::S2)
+            .rounded(radius::R5)
+            .bg(color::panel2())
+            .border(border::HAIRLINE)
+            .border_color(color::edge())
+            .text_size(text::S11_5)
+            .text_color(color::text())
+            .child(self.0.clone())
+    }
+}
+
+fn query_style() -> EditorStyle {
+    let palette = chasm_ui::theme::Palette::dark();
+    EditorStyle {
+        font: gpui::font(chasm_editor::platform::ui_font()),
+        font_size: text::S12_5,
+        line_height: px(18.),
+        padding_x: px(0.),
+        padding_top: px(0.),
+        padding_bottom: px(0.),
+        text: color::text().into(),
+        heading: color::text().into(),
+        caret: color::accent().into(),
+        grow_rows: Some((1, 1)),
+        ..palette.editor_style()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(line: u64, col: u16) -> FindMatch {
+        FindMatch {
+            start_line: line,
+            start_col: col,
+            end_line: line,
+            end_col: col + 1,
+        }
+    }
+
+    #[test]
+    fn a_new_query_starts_at_the_newest_match_on_or_above_the_view() {
+        let ms = [m(5, 0), m(5, 9), m(40, 2), m(90, 0)];
+        assert_eq!(pick(&ms, Goal::Start { bottom: 50 }), (Some(2), true));
+        assert_eq!(pick(&ms, Goal::Start { bottom: 5 }), (Some(1), true));
+        // Nothing above: the newest.
+        assert_eq!(pick(&ms, Goal::Start { bottom: 4 }), (Some(3), true));
+        assert_eq!(pick(&[], Goal::Start { bottom: 4 }), (None, false));
+    }
+
+    #[test]
+    fn steps_wrap_both_ways() {
+        let ms = [m(5, 0), m(5, 9), m(40, 2)];
+        let step = |older, from| pick(&ms, Goal::Step { older, from }).0;
+        assert_eq!(step(true, Some((5, 9))), Some(0));
+        assert_eq!(step(true, Some((5, 0))), Some(2));
+        assert_eq!(step(false, Some((5, 0))), Some(1));
+        assert_eq!(step(false, Some((40, 2))), Some(0));
+        // From a match the new answer lacks, the nearest that way.
+        assert_eq!(step(true, Some((20, 0))), Some(1));
+        assert_eq!(step(false, Some((20, 0))), Some(2));
+        assert_eq!(step(true, None), Some(2));
+        // Kept where it was, not shown.
+        assert_eq!(
+            pick(&ms, Goal::Keep { from: Some((5, 9)) }),
+            (Some(1), false)
+        );
+    }
+
+    fn seen(rev: u64, history_gen: u64) -> Option<Seen> {
+        Some(Seen {
+            stream_gen: 1,
+            rev,
+            history_gen: Some(history_gen),
+        })
+    }
+
+    fn found(id: u64, history_gen: u64, matches: Vec<FindMatch>) -> Option<Found> {
+        Some(Found {
+            id,
+            history_gen,
+            matches,
+            ..Found::default()
+        })
+    }
+
+    /// A search that asked query 7 at the screen `at`.
+    fn asked(goal: Goal, at: Option<Seen>) -> Search {
+        Search {
+            asked: 7,
+            pending: Some(Pending {
+                goal,
+                at,
+                held: None,
+            }),
+            ..Search::default()
+        }
+    }
+
+    #[test]
+    fn only_the_latest_query_is_answered() {
+        let goal = Goal::Start { bottom: 50 };
+        let mut search = asked(goal, seen(1, 1));
+        assert_eq!(
+            search.settle(found(6, 1, vec![m(5, 0)]), seen(1, 1)),
+            Settle::Wait
+        );
+        let Settle::Show(hits, shown) = search.settle(found(7, 1, vec![m(5, 0)]), seen(1, 1))
+        else {
+            panic!()
+        };
+        assert_eq!((hits.active, shown), (Some(0), Some(m(5, 0))));
+        // Steps go from it without asking while the screen stands still.
+        assert_eq!(search.answered_at, Some((1, 1)));
+        assert_eq!(search.settle(None, seen(1, 1)), Settle::Wait);
+    }
+
+    #[test]
+    fn an_answer_waits_for_the_screen_it_is_numbered_for() {
+        let goal = Goal::Start { bottom: 50 };
+        let mut search = asked(goal, seen(1, 1));
+        // Numbered anew (a resize) before the frame showing it came.
+        assert_eq!(
+            search.settle(found(7, 2, vec![m(5, 0)]), seen(1, 1)),
+            Settle::Wait
+        );
+        assert_eq!(search.settle(None, seen(2, 1)), Settle::Wait);
+        assert!(matches!(search.settle(None, seen(3, 2)), Settle::Show(..)));
+        // Output came between the asking and the answer: steps ask again.
+        assert_eq!(search.answered_at, None);
+    }
+
+    #[test]
+    fn an_answer_for_a_screen_gone_is_asked_for_again() {
+        let goal = Goal::Step {
+            older: true,
+            from: Some((5, 0)),
+        };
+        let mut search = asked(goal, seen(1, 1));
+        assert_eq!(
+            search.settle(found(7, 1, vec![m(5, 0)]), seen(2, 2)),
+            Settle::Ask(goal)
+        );
+        // Matches the screen has been numbered anew under are kept, asked
+        // for again once.
+        let mut search = Search {
+            hits: Some(Hits {
+                history_gen: 1,
+                matches: vec![m(5, 0)],
+                active: Some(0),
+            }),
+            ..Search::default()
+        };
+        let keep = Goal::Keep { from: Some((5, 0)) };
+        assert_eq!(search.settle(None, seen(1, 1)), Settle::Wait);
+        assert_eq!(search.settle(None, seen(2, 2)), Settle::Ask(keep));
+        assert_eq!(search.reattached(), Some(keep));
+        assert_eq!(asked(goal, None).reattached(), Some(goal));
+    }
+
+    #[test]
+    fn an_error_is_shown_whatever_the_screen() {
+        let mut search = asked(Goal::Start { bottom: 0 }, seen(1, 1));
+        let error = Some(Found {
+            id: 7,
+            history_gen: 9,
+            error: Some("bad".into()),
+            ..Found::default()
+        });
+        assert!(matches!(search.settle(error, seen(1, 1)), Settle::Show(..)));
+        assert_eq!(search.error.as_deref(), Some("bad"));
+    }
+}

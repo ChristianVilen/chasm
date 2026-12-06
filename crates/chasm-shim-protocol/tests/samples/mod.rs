@@ -154,6 +154,18 @@ pub fn requests() -> Vec<Request> {
         Request::Signal { sig: -9 },
         Request::Ack { out_offset: 99 },
         Request::Frames { on: false },
+        Request::Find(FindQuery {
+            id: 7,
+            query: "needle".into(),
+            regex: false,
+            case_sensitive: false,
+        }),
+        Request::Find(FindQuery {
+            id: u64::MAX,
+            query: "n[e]+dle".into(),
+            regex: true,
+            case_sensitive: true,
+        }),
     ]
 }
 
@@ -360,5 +372,32 @@ pub fn events() -> Vec<Event> {
         },
         Event::Ownership { owned: true },
         Event::Ownership { owned: false },
+        Event::Found(Found {
+            id: 7,
+            history_gen: 2,
+            matches: vec![
+                FindMatch {
+                    start_line: 3,
+                    start_col: 78,
+                    end_line: 4,
+                    end_col: 2,
+                },
+                FindMatch {
+                    start_line: 1 << 40,
+                    start_col: 0,
+                    end_line: 1 << 40,
+                    end_col: 1000,
+                },
+            ],
+            truncated: true,
+            error: None,
+        }),
+        Event::Found(Found {
+            id: 8,
+            history_gen: 0,
+            matches: vec![],
+            truncated: false,
+            error: Some("unclosed group".into()),
+        }),
     ]
 }

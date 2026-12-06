@@ -1,13 +1,15 @@
-//! The sidebar's session menus: snooze, wake and settle on an agent's
-//! line, restore in the list of settled sessions, and the toast that
-//! undoes the last snooze or settle.
+//! The sidebar's menus: snooze, wake and settle on an agent's line,
+//! restore in the list of settled sessions, open in an editor or Finder on
+//! a worktree, and the toast that undoes the last snooze or settle.
 //!
 //! Items chasmd would refuse are disabled, with the reason where it fits;
 //! chasmd still decides, and its refusals show as a notice.
 
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use chasm_model::SessionId;
-use chasm_protocol::{Disposition, ProjectId, RunStop, SessionStatus, SnoozeUntil, StopState};
+use chasm_protocol::{
+    Disposition, ProjectId, RunStop, SessionStatus, SnoozeUntil, StopState, WorktreeRef,
+};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
     AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, anchored, deferred,
@@ -25,6 +27,15 @@ pub enum Pick {
     Act(SessionId, FocusOp),
     /// Opens the session.
     Show(SessionId),
+    /// Opens the menu's worktree elsewhere.
+    OpenIn(OpenIn),
+}
+
+/// Where a worktree opens outside Chasm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenIn {
+    Editor,
+    Finder,
 }
 
 /// Where a menu opens.
@@ -36,6 +47,8 @@ pub enum MenuTarget {
     Settled,
     /// The agents of a folded project that need the user.
     NeedsYou(ProjectId),
+    /// A worktree's card or the header of an agent in it.
+    Worktree(WorktreeRef),
 }
 
 /// What besides its row decides a session's items.
@@ -272,6 +285,16 @@ pub fn needs_menu(project: &str, rows: &[&AgentRow], now_ms: i64) -> Vec<MenuIte
         }
     }));
     items
+}
+
+/// A worktree's menu: open it in the editor or reveal it in Finder. Both
+/// are the app's own, so they don't wait for chasmd.
+pub fn worktree_menu(path: &str) -> Vec<MenuItem<Pick>> {
+    vec![
+        heading(super::tilde(path)),
+        item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
+        item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
+    ]
 }
 
 /// What a snoozed session's time stands for: when it wakes, the day

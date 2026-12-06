@@ -77,6 +77,8 @@ pub enum Cmd {
     NextAttention,
     /// Searches every harness's past sessions, to continue one.
     Search,
+    /// Opens the selected worktree in the user's editor.
+    OpenInEditor,
     /// A key kept for a later feature: it only says so.
     Reserved(&'static str),
 }
@@ -177,6 +179,7 @@ pub const COMMANDS: &[(&str, Cmd)] = {
         ("p", TogglePopup),
         ("a", SendPrefix),
         ("space", NextAttention),
+        ("e", OpenInEditor),
         ("f", Reserved("⌃F f is kept for the file picker.")),
     ]
 };
@@ -227,6 +230,7 @@ pub const SHORTCUTS: &[(&str, Cmd)] = {
         ("shift-ctrl-cmd-right", Resize(Right)),
         ("cmd-w", CloseTerminal),
         ("cmd-k", Search),
+        ("cmd-o", OpenInEditor),
     ]
 };
 
@@ -246,6 +250,7 @@ const HINTS: &[(&[&str], &str, bool)] = &[
     (&["&"], "close window", false),
     (&["(", ")"], "line", false),
     (&["p"], "popup", false),
+    (&["e"], "editor", false),
     (&["h", "j", "k", "l"], "move", false),
     (&["z"], "zoom", false),
     (&["x"], "close", false),

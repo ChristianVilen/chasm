@@ -1,9 +1,10 @@
 //! [`TerminalView`]: an entity holding a terminal's screen and painting it.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::sync::Arc;
 
-use chasm_client::terminal::{Damage, HistoryPage, Status, Updates, Viewer};
+use chasm_client::terminal::{Damage, FindMatch, HistoryPage, Status, Updates, Viewer};
 use chasm_shim_protocol::{DefaultColors, Frame, InputEvent, OutOfSync, Rgb, Row, RowShift, Screen};
 use gpui::{
     Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks,
@@ -125,7 +126,23 @@ pub struct TerminalView {
     /// Whether the program can take input: it hasn't exited and the
     /// connection hasn't failed. Otherwise the mouse stays local.
     pub(crate) takes_input: bool,
+    /// The find bar's matches, highlighted.
+    pub(crate) hits: Option<Hits>,
 }
+
+/// A find's matches, as the shim numbered their lines, and the one the
+/// find bar is at.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hits {
+    pub history_gen: u64,
+    /// Oldest first.
+    pub matches: Vec<FindMatch>,
+    pub active: Option<usize>,
+}
+
+/// Cells to highlight on a displayed row: the row, its columns and whether
+/// they are the active match's.
+pub(crate) type FoundCells = (usize, Range<usize>, bool);
 
 impl EventEmitter<ViewRequest> for TerminalView {}
 
@@ -153,6 +170,7 @@ impl TerminalView {
             prepared_live: true,
             shaped: 0,
             takes_input: true,
+            hits: None,
         }
     }
 
@@ -356,6 +374,80 @@ impl TerminalView {
         self.copy_pending = false;
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         true
+    }
+
+    /// The primary line on the view's last row; past every line while it
+    /// shows the alternate screen.
+    pub(crate) fn bottom_line(&self) -> u64 {
+        let Some(screen) = &self.screen else {
+            return u64::MAX;
+        };
+        match self
+            .scroll
+            .line(screen, screen.rows.len().saturating_sub(1))
+        {
+            Some(LineId::Primary(n)) => n,
+            _ => u64::MAX,
+        }
+    }
+
+    /// Highlights `hits`, or nothing.
+    pub fn set_hits(&mut self, hits: Option<Hits>, cx: &mut Context<Self>) {
+        if self.hits != hits {
+            self.hits = hits;
+            cx.notify();
+        }
+    }
+
+    /// Scrolls to show `m` unless it is on view already.
+    pub fn reveal(&mut self, m: FindMatch, cx: &mut Context<Self>) {
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        if self.scroll.reveal(screen, m.start_line, m.end_line) {
+            self.grid.mark_all();
+            cx.emit(ViewRequest::History);
+            cx.notify();
+        }
+    }
+
+    /// The highlighted cells on the first `rows` displayed rows, while the
+    /// matches' line numbers are the screen's.
+    pub(crate) fn found_cells(&self, rows: usize) -> Vec<FoundCells> {
+        let mut out = Vec::new();
+        let (Some(screen), Some(hits)) = (&self.screen, &self.hits) else {
+            return out;
+        };
+        if screen.history_gen != Some(hits.history_gen) {
+            return out;
+        }
+        let cols = usize::from(screen.size.0);
+        for r in 0..rows {
+            let Some(LineId::Primary(n)) = self.scroll.line(screen, r) else {
+                continue;
+            };
+            let from = hits.matches.partition_point(|m| m.end_line < n);
+            for (i, m) in hits.matches.iter().enumerate().skip(from) {
+                if m.start_line > n {
+                    break;
+                }
+                let start = if m.start_line == n {
+                    usize::from(m.start_col)
+                } else {
+                    0
+                };
+                let end = if m.end_line == n {
+                    usize::from(m.end_col)
+                } else {
+                    cols
+                };
+                let end = end.min(cols);
+                if start < end {
+                    out.push((r, start..end, hits.active == Some(i)));
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn clear_selection(&mut self) {

@@ -64,6 +64,7 @@ use chasm_shim_protocol::{
     Effect, Event, Features, Hyperlink, InputEvent, Refusal, Request, Rgb, Row, RowShift, Screen,
     read_msg, write_gated,
 };
+pub use chasm_shim_protocol::{FindMatch, FindQuery, Found, MAX_FIND_QUERY};
 
 use self::state::{Handshake, State};
 
@@ -293,6 +294,8 @@ pub struct Updates {
     pub shifts: Vec<RowShift>,
     pub effects: Vec<Effect>,
     pub pages: Vec<HistoryPage>,
+    /// The answer to the latest [`Viewer::find`] that came, if one did.
+    pub found: Option<Found>,
     /// Requests the shim refused on a live connection. A PTY request has
     /// no ID, so a refusal can't be tied to one input.
     pub refusals: Vec<Refused>,
@@ -483,6 +486,14 @@ impl Viewer {
     /// meanwhile.
     pub fn get_rows(&self, from_abs_line: u64, count: u32) -> Result<(), SendError> {
         self.shared.request(|s| s.get_rows(from_abs_line, count))
+    }
+
+    /// Asks the shim for `query`'s matches in its scrollback and screen,
+    /// replacing a query not yet sent. The answer arrives in
+    /// [`Updates::found`]; one that the connection's end loses isn't
+    /// asked for again.
+    pub fn find(&self, query: FindQuery) -> Result<(), SendError> {
+        self.shared.request(|s| s.find(query))
     }
 }
 

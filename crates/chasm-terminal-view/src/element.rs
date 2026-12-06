@@ -173,7 +173,9 @@ impl Element for TerminalElement {
         let rows = usize::from(screen.size.1).min(usize::from(g.fit.1) + 1);
         let cursor = cursor(view, self.focused, self.blink_off).filter(|_| view.is_live());
         let (selected, linked) = view.decorations(rows);
+        let found = view.found_cells(rows);
         let selection = hsla(theme.selection);
+        let palette = chasm_ui::theme::Palette::dark();
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, hsla(theme.background)));
@@ -182,6 +184,15 @@ impl Element for TerminalElement {
                 for span in &row.backgrounds {
                     window.paint_quad(fill(g.cells_bounds(span.col, r, span.cols), span.color));
                 }
+            }
+            for (r, cells, active) in &found {
+                let b = g.cells_bounds(cells.start, *r, cells.len());
+                let tint = if *active {
+                    palette.found_current
+                } else {
+                    palette.found
+                };
+                window.paint_quad(fill(b, tint));
             }
             for (r, cells) in &selected {
                 let b = g.cells_bounds(cells.start, *r, cells.len());

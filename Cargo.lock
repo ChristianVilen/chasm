@@ -1942,6 +1942,7 @@ dependencies = [
  "raw-window-handle",
  "self_cell",
  "serde_json",
+ "shlex",
  "tempfile",
 ]
 
@@ -2124,6 +2125,7 @@ dependencies = [
  "chasm-run",
  "chasm-shim-protocol",
  "libc",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",
@@ -2148,6 +2150,7 @@ dependencies = [
  "compact_str",
  "chasm-client",
  "chasm-core",
+ "chasm-editor",
  "chasm-model",
  "chasm-shim",
  "chasm-shim-protocol",

@@ -345,9 +345,11 @@ fn each_gated_message_needs_its_own_feature() {
             Features::IME_COMMIT,
         ),
         (Request::Frames { on: true }, Features::PAUSE_FRAMES),
+        (Request::Find(FindQuery::default()), Features::FIND),
     ];
     let events = [
         (Event::Ownership { owned: true }, Features::OWNERSHIP),
+        (Event::Found(Found::default()), Features::FIND),
         (frame(false), Features::PALETTE_RESETS),
         (
             Event::Frame(Box::new(Frame {

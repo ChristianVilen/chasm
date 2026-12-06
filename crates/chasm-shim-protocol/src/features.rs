@@ -41,6 +41,8 @@ impl Features {
     pub const PACKED_FRAMES: Self = Self(1 << 5);
     /// `Request::Frames`.
     pub const PAUSE_FRAMES: Self = Self(1 << 6);
+    /// `Request::Find` and `Event::Found`.
+    pub const FIND: Self = Self(1 << 7);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -49,7 +51,8 @@ impl Features {
             | Self::PALETTE_RESETS.0
             | Self::CLAIM_GEOMETRY.0
             | Self::PACKED_FRAMES.0
-            | Self::PAUSE_FRAMES.0,
+            | Self::PAUSE_FRAMES.0
+            | Self::FIND.0,
     );
 
     pub const fn is_empty(&self) -> bool {
@@ -94,6 +97,7 @@ impl Gated for Request {
             | Request::Signal { .. }
             | Request::Ack { .. } => Features::EMPTY,
             Request::Frames { .. } => Features::PAUSE_FRAMES,
+            Request::Find(_) => Features::FIND,
         }
     }
 }
@@ -171,6 +175,7 @@ impl Gated for Event {
                 Features(resets.0 | packed.0)
             }
             Event::Ownership { .. } => Features::OWNERSHIP,
+            Event::Found(_) => Features::FIND,
             Event::Effect(effect) => match effect {
                 Effect::Bell | Effect::Clipboard(_) | Effect::Notify { .. } => Features::EMPTY,
             },

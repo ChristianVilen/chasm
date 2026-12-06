@@ -8,6 +8,7 @@ mod icons;
 mod markdown_demo;
 mod new_worktree;
 mod notifications;
+mod open_in;
 mod prefix;
 mod search;
 mod shell;

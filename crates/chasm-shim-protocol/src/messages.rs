@@ -73,6 +73,26 @@ pub enum Request {
     /// still brings its last frame before `Exited`. Starting again sends
     /// what changed since the last frame. Needs [`Features::PAUSE_FRAMES`].
     Frames { on: bool },
+    /// PTY: find `query` in the lines `GetRows` serves, answered by
+    /// [`Event::Found`]. Needs [`Features::FIND`].
+    Find(FindQuery),
+}
+
+/// The longest [`FindQuery::query`] a shim searches for, in bytes.
+pub const MAX_FIND_QUERY: usize = 4096;
+
+/// What [`Request::Find`] looks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindQuery {
+    /// Names the answer, [`Found::id`].
+    pub id: u64,
+    pub query: String,
+    /// `query` is a regular expression rather than literal text.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub regex: bool,
+    /// Letters match only in the same case.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub case_sensitive: bool,
 }
 
 /// A connection's role. Only a controller may `Write` or `Signal`.
@@ -297,6 +317,39 @@ pub enum Event {
     Ownership {
         owned: bool,
     },
+    /// PTY: answer to [`Request::Find`]. Needs [`Features::FIND`].
+    Found(Found),
+}
+
+/// Where a [`Request::Find`]'s query matched: every match in primary
+/// scrollback and, unless the alternate screen is active, the primary
+/// viewport, oldest first. A match runs across soft-wrapped rows but never
+/// past a line break.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Found {
+    /// The request's [`FindQuery::id`].
+    pub id: u64,
+    /// The [`Frame::history_gen`] the line numbers are in.
+    pub history_gen: u64,
+    pub matches: Vec<FindMatch>,
+    /// More matched than `matches` holds: the oldest are left out.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub truncated: bool,
+    /// Why the query couldn't be searched for, such as an invalid regular
+    /// expression; `matches` is then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A match's cells, from its first to its last, by absolute line number
+/// as `GetRows` names lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindMatch {
+    pub start_line: u64,
+    pub start_col: u16,
+    pub end_line: u64,
+    /// The column after the match's last cell on `end_line`.
+    pub end_col: u16,
 }
 
 /// Why a shim refused. After a refusal of the `Hello`, or after `Fenced`,

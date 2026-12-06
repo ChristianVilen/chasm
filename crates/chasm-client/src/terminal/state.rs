@@ -6,8 +6,8 @@ use std::collections::VecDeque;
 use std::mem;
 
 use chasm_shim_protocol::{
-    Effect, Event, Features, Frame, Gated, Hyperlink, InputEvent, Key, PROTOCOL, Request, Row,
-    Screen, ShimKind,
+    Effect, Event, Features, FindQuery, Frame, Gated, Hyperlink, InputEvent, Key, PROTOCOL,
+    Request, Row, Screen, ShimKind,
 };
 
 use super::{
@@ -25,7 +25,8 @@ pub(super) const OFFERED: Features = Features(
         | Features::PALETTE_RESETS.0
         | Features::CLAIM_GEOMETRY.0
         | Features::PACKED_FRAMES.0
-        | Features::PAUSE_FRAMES.0,
+        | Features::PAUSE_FRAMES.0
+        | Features::FIND.0,
 );
 
 /// The most shifts [`Updates::shifts`] holds; more come as
@@ -113,6 +114,7 @@ fn event_name(event: &Event) -> &'static str {
         Event::Exited { .. } => "Exited",
         Event::Refused { .. } => "Refused",
         Event::Ownership { .. } => "Ownership",
+        Event::Found(_) => "Found",
     }
 }
 
@@ -141,6 +143,8 @@ pub(super) struct Outbox {
     /// Ask for frames to stop or start again (`Frames`).
     frames: Option<bool>,
     rows: Option<Request>,
+    /// The latest `Find` not yet sent.
+    find: Option<Request>,
     input: VecDeque<InputEvent>,
     input_bytes: usize,
 }
@@ -335,6 +339,7 @@ impl State {
         self.out.clear();
         self.rows = None;
         self.updates.pages.clear();
+        self.updates.found = None;
         if !live {
             // Effects are live: those the consumer didn't take before the
             // drop aren't shown late.
@@ -465,6 +470,15 @@ impl State {
         Ok(())
     }
 
+    /// Asks for `query`'s matches, replacing a query not yet sent.
+    pub fn find(&mut self, query: FindQuery) -> Result<(), SendError> {
+        if !self.attached()?.features.contains(Features::FIND) {
+            return Err(SendError::NotNegotiated(Features::FIND));
+        }
+        self.out.find = Some(Request::Find(query));
+        Ok(())
+    }
+
     /// The next request for connection `conn`'s writer.
     pub fn next_request(&mut self, conn: u64) -> Option<Request> {
         if self.conn != conn {
@@ -489,6 +503,9 @@ impl State {
         if let Some(request) = out.rows.take() {
             return Some(request);
         }
+        if let Some(request) = out.find.take() {
+            return Some(request);
+        }
         let event = out.input.pop_front()?;
         out.input_bytes -= input_bytes(&event);
         Some(Request::Input(event))
@@ -510,6 +527,10 @@ impl State {
                 links,
             } => self.rows(from_abs_line, evicted_before, rows, history_gen, links),
             Event::Effect(effect) => self.effect(effect),
+            Event::Found(found) => {
+                self.updates.found = Some(found);
+                self.changed()
+            }
             Event::Ownership { owned } => match &mut self.status {
                 Status::Ready(attached) if attached.owned.is_some() => {
                     attached.owned = Some(owned);
@@ -1184,6 +1205,41 @@ mod tests {
         assert!(!state.apply(old, frame(&full(1, 1, "a"))));
         assert!(!state.apply(old, Event::Effect(Effect::Bell)));
         assert!(state.screen.is_none());
+    }
+
+    #[test]
+    fn find_sends_the_latest_query_and_hands_over_its_answer() {
+        let mut state = ready();
+        let conn = state.conn;
+        let query = |id| FindQuery {
+            id,
+            query: "x".into(),
+            ..FindQuery::default()
+        };
+        state.find(query(1)).unwrap();
+        state.find(query(2)).unwrap();
+        assert_eq!(drain(&mut state), vec![Request::Find(query(2))]);
+        let found = chasm_shim_protocol::Found {
+            id: 2,
+            ..Default::default()
+        };
+        assert!(state.apply(conn, Event::Found(found.clone())));
+        assert_eq!(state.take_updates().found, Some(found.clone()));
+        // An answer the connection's end cut off isn't handed over.
+        state.apply(conn, Event::Found(found));
+        state.disconnected(conn);
+        assert_eq!(state.take_updates().found, None);
+    }
+
+    #[test]
+    fn find_needs_a_shim_that_has_it() {
+        let mut state = State::new();
+        let without = Features(OFFERED.0 & !Features::FIND.0);
+        state.connected(10, "b".into(), without).unwrap();
+        assert_eq!(
+            state.find(FindQuery::default()),
+            Err(SendError::NotNegotiated(Features::FIND))
+        );
     }
 
     fn rows_reply(history_gen: Option<u64>) -> Event {

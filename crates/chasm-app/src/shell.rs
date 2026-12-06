@@ -1149,6 +1149,7 @@ impl Shell {
                 let now = chrono::Local::now().timestamp_millis();
                 (!focus.settled.is_empty()).then(|| menu::settled_menu(&focus.settled, ctx, now))
             }
+            MenuTarget::Worktree(worktree) => Some(menu::worktree_menu(&worktree.path)),
         }
     }
 
@@ -1167,10 +1168,15 @@ impl Shell {
             menu.at,
             move |pick_, _, cx| {
                 let _ = pick.update(cx, |this, cx| {
-                    this.menu = None;
+                    let target = this.menu.take().map(|m| m.target);
                     match pick_ {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
+                        menu::Pick::OpenIn(how) => {
+                            if let Some(MenuTarget::Worktree(worktree)) = target {
+                                this.open_worktree(&worktree.path, how, cx);
+                            }
+                        }
                     }
                     cx.notify();
                 });

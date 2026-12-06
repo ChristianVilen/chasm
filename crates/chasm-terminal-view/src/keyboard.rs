@@ -37,12 +37,14 @@ actions!(
     ]
 );
 
-/// Binds the pane's own keys: ⌘V pastes and ⌘C copies the selection.
+/// Binds the pane's own keys: ⌘V pastes, ⌘C copies the selection and ⌘F
+/// finds, with the find bar's keys.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-v", Paste, Some(KEY_CONTEXT)),
         KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT)),
     ]);
+    crate::find::bind_keys(cx);
 }
 
 /// What the key-down listener does with a keystroke.

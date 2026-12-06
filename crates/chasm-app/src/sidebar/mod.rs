@@ -1098,27 +1098,47 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();
     let on_new = cx.on_event.clone();
+    let on_more = cx.on_event.clone();
+    let on_menu = cx.on_event.clone();
     let select = worktree.clone();
     let new_shell = worktree.clone();
+    let more_target = menu::MenuTarget::Worktree(worktree.clone());
+    let menu_target = more_target.clone();
     let add = can_act.then(|| {
-        div()
-            .absolute()
-            .top(px(3.))
-            .right(px(4.))
-            .invisible()
-            .group_hover(group_name.clone(), |s| s.visible())
-            .child(
-                row_button(
-                    SharedString::from(format!("new-shell-{}", group.path)),
-                    Icon::Plus,
-                    "New shell here",
-                )
-                .on_click(move |_: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    on_new(SidebarEvent::NewShell(new_shell.clone()), window, cx)
-                }),
-            )
+        row_button(
+            SharedString::from(format!("new-shell-{}", group.path)),
+            Icon::Plus,
+            "New shell here",
+        )
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_new(SidebarEvent::NewShell(new_shell.clone()), window, cx)
+        })
     });
+    // Opening it elsewhere is the app's own: it doesn't wait for chasmd.
+    let more = row_button(
+        SharedString::from(format!("worktree-menu-{}", group.path)),
+        Icon::More,
+        "Open in…",
+    )
+    .on_click(move |event: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+        on_more(
+            SidebarEvent::OpenMenu(more_target.clone(), event.position()),
+            window,
+            cx,
+        )
+    });
+    let strip = div()
+        .absolute()
+        .top(px(3.))
+        .right(px(4.))
+        .flex()
+        .gap(px(1.))
+        .invisible()
+        .group_hover(group_name.clone(), |s| s.visible())
+        .children(add)
+        .child(more);
     let header = div()
         .id(header_id)
         .group(group_name.clone())
@@ -1140,6 +1160,17 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             };
             on_select(event, window, cx)
         })
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                on_menu(
+                    SidebarEvent::OpenMenu(menu_target.clone(), event.position),
+                    window,
+                    cx,
+                )
+            },
+        )
         .child(
             icon(
                 if group.pr.is_some() {
@@ -1179,7 +1210,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .map(|pr| pr_badge(format!("pr-{}", group.path), pr, false)),
         )
         .children(diff)
-        .children(add);
+        .child(strip);
     card_frame(on, quiet)
         .child(header)
         .children(card.lines.iter().map(|l| line(l, cx)))

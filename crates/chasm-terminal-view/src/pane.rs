@@ -36,6 +36,7 @@ use gpui::{
 };
 
 use crate::element::TerminalElement;
+use crate::find::FindBar;
 use crate::geometry::CellGeometry;
 use crate::ime::{Preedit, ime_layer};
 use crate::keyboard::{KEY_CONTEXT, KeyDown, Keyboard, Paste, fit};
@@ -72,9 +73,11 @@ pub struct TerminalPane {
     paths: ChannelPaths,
     terminal: TerminalId,
     run: RunSeq,
-    viewer: Viewer,
-    view: Entity<TerminalView>,
-    focus_handle: FocusHandle,
+    pub(crate) viewer: Viewer,
+    pub(crate) view: Entity<TerminalView>,
+    pub(crate) focus_handle: FocusHandle,
+    /// The find bar, while open.
+    pub(crate) find: Option<FindBar>,
     status: Status,
     size: Option<Size>,
     /// Whether the pane has focus in an active window, as last told to
@@ -132,6 +135,7 @@ impl TerminalPane {
             viewer,
             view,
             focus_handle,
+            find: None,
             status: Status::Connecting,
             size: None,
             focused: false,
@@ -331,17 +335,20 @@ impl TerminalPane {
     /// refusals.
     fn pump(&mut self, cx: &mut Context<Self>) {
         let viewer = &self.viewer;
-        let updates = self
+        let mut updates = self
             .view
             .update(cx, |view, cx| view.take_updates(viewer, cx));
         if trace::enabled() {
             self.trace("pump", cx);
         }
         // The view notifies for the screen; the pane repaints with it.
+        let mut reattached = false;
         if updates.status != self.status {
+            reattached = matches!(updates.status, Status::Ready(_));
             self.status = updates.status;
             cx.notify();
         }
+        self.find_updates(updates.found.take(), reattached, cx);
         for effect in updates.effects {
             cx.emit(match effect {
                 Effect::Bell => TerminalPaneEvent::Bell,
@@ -630,12 +637,13 @@ impl Render for TerminalPane {
             .on_layout(move |geometry, _, cx| {
                 pane.update(cx, |pane, _| pane.layout(geometry)).ok();
             });
-        pointer::pane_listeners(div(), &self.view)
+        let terminal = pointer::pane_listeners(div(), &self.view)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::open_find))
             .relative()
             .size_full()
             .child(element)
@@ -645,6 +653,13 @@ impl Render for TerminalPane {
                 self.focus_handle.clone(),
                 self.preedit.clone(),
             ))
-            .children(self.overlay(cx))
+            .children(self.overlay(cx));
+        // The find bar is beside the terminal's element, not in it, so its
+        // keys and pointer never reach the program.
+        div()
+            .relative()
+            .size_full()
+            .child(terminal)
+            .children(self.render_find(cx))
     }
 }

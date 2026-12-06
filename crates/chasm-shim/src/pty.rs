@@ -65,6 +65,7 @@ use crate::common::{
     Service, Startup, refused, wait_exited,
 };
 use crate::encode::encode;
+use crate::find;
 use crate::frames::{ClientFrames, Snapshot, get_rows};
 use crate::pty_writer::{Class, Rejected, WriteQueue};
 use crate::vt::{Core, HISTORY, MAX_HISTORY, Output, Theme};
@@ -1234,8 +1235,10 @@ impl Service for Shim {
         // Any connection may type.
         let mut features = Features::KEY_EVENTS.0 | Features::IME_COMMIT.0;
         if hello.frames {
-            features |=
-                Features::PALETTE_RESETS.0 | Features::PACKED_FRAMES.0 | Features::PAUSE_FRAMES.0;
+            features |= Features::PALETTE_RESETS.0
+                | Features::PACKED_FRAMES.0
+                | Features::PAUSE_FRAMES.0
+                | Features::FIND.0;
             // Only a display can own the terminal, and claim it only with
             // ownership.
             if hello.role == Role::Viewer {
@@ -1364,6 +1367,12 @@ impl Service for Shim {
                     conn.paused = !on;
                 }
                 self.changed.notify_all();
+            }
+            Request::Find(query) => {
+                // Compiled before taking the terminal, which output waits on.
+                let compiled = find::compile(&query);
+                let found = find::find(&self.term().core, &query, &compiled);
+                self.reply(id, found);
             }
         }
     }

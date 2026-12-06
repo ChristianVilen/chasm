@@ -23,7 +23,7 @@ use gpui::{
 use super::{Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
 use crate::icons::{Icon, icon, status_icon};
-use crate::sidebar;
+use crate::sidebar::{self, SidebarEvent, menu::MenuTarget};
 use crate::style;
 use crate::tabs::tip;
 use crate::workspace::{self, Selection};
@@ -978,11 +978,14 @@ impl Shell {
                 .child(div().flex_none().child(a.harness.display_name()))
                 .children(model.map(|m| div().text_color(style::faint()).child(m)))
         });
-        // The place gives way first in a narrow pane.
+        // The place gives way first in a narrow pane. In a worktree, it
+        // opens the worktree's menu.
+        let worktree = agent.and_then(|a| a.worktree.clone());
         let place = agent
             .and_then(|a| self.model.place(a))
             .map(|(project, at)| {
                 div()
+                    .id(SharedString::from(format!("header-place-{id}")))
                     .min_w_0()
                     .flex()
                     .items_center()
@@ -1006,6 +1009,19 @@ impl Shell {
                             .text_color(style::soft())
                             .child(SharedString::from(at)),
                     )
+                    .when_some(worktree, |place, worktree| {
+                        place
+                            .px(style::space::S4)
+                            .mx(-style::space::S4)
+                            .rounded(style::radius::R4)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(style::hover()))
+                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                let target = MenuTarget::Worktree(worktree.clone());
+                                let at = event.position();
+                                this.sidebar_event(SidebarEvent::OpenMenu(target, at), cx);
+                            }))
+                    })
             });
         let pr = agent
             .and_then(|a| self.model.pr(a))

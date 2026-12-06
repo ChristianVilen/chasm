@@ -16,6 +16,7 @@ chasm-core = { path = "../chasm-core" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 libc = "0.2"
+regex = "1"
 
 [dev-dependencies]
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }
