@@ -34,8 +34,8 @@ fn shim_bin() -> PathBuf {
     chasm_claude_rpc::scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN")
 }
 
-/// A PTY shim running `/bin/sh` in a fresh session directory on its own
-/// channel.
+/// A PTY shim running `/bin/sh` in a fresh run directory on its own
+/// channel, whose data directory is a temporary one.
 struct Shell {
     tmp: tempfile::TempDir,
     paths: ChannelPaths,
@@ -48,8 +48,15 @@ impl Shell {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let channel = format!("test-term-{}-{n}", std::process::id());
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("session");
-        fs::create_dir(&dir).unwrap();
+        let mut paths = ChannelPaths::new(
+            Channel::parse(&channel).unwrap(),
+            &std::env::home_dir().unwrap(),
+            // SAFETY: no preconditions.
+            unsafe { libc::geteuid() },
+        );
+        paths.data_dir = tmp.path().join("data");
+        let dir = chasm_run::run_dir(&paths, &terminal().to_string(), &RUN.to_string());
+        fs::create_dir_all(&dir).unwrap();
         let env = BTreeMap::from([
             ("PS1".to_owned(), "chasm$ ".to_owned()),
             ("ENV".to_owned(), String::new()),
@@ -69,12 +76,6 @@ impl Shell {
             scrollback: None,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
-        let paths = ChannelPaths::new(
-            Channel::parse(&channel).unwrap(),
-            &std::env::home_dir().unwrap(),
-            // SAFETY: no preconditions.
-            unsafe { libc::geteuid() },
-        );
         let shim = Command::new(shim_bin())
             .arg("--pty")
             .arg(&dir)
@@ -93,7 +94,7 @@ impl Shell {
     }
 
     fn dir(&self) -> PathBuf {
-        self.tmp.path().join("session")
+        chasm_run::run_dir(&self.paths, &terminal().to_string(), &RUN.to_string())
     }
 
     fn socket(&self) -> PathBuf {
@@ -551,4 +552,32 @@ fn paused_frames_hold_the_screen_but_not_input_or_the_last_frame() {
             signal: None
         }
     );
+}
+
+/// A viewer opened after the shim is gone reads how the child exited
+/// from its run directory, instead of failing to reach the shim.
+#[test]
+fn a_viewer_after_the_shim_is_gone_sees_the_exit() {
+    let mut shell = Shell::start();
+    let viewer = shell.open();
+    ready(&viewer);
+    type_line(&viewer, "exit 37");
+    until(&viewer, "the exit", |v| {
+        matches!(v.status(), Status::Exited { .. })
+    });
+    drop(viewer);
+    shell.shim.wait().unwrap();
+    let started = Instant::now();
+    let late = shell.open();
+    until(&late, "the recorded exit", |v| {
+        matches!(v.status(), Status::Exited { .. } | Status::Failed(_))
+    });
+    assert_eq!(
+        late.status(),
+        Status::Exited {
+            status: Some(37),
+            signal: None
+        }
+    );
+    assert!(started.elapsed() < chasm_client::terminal::OUTAGE_LIMIT);
 }

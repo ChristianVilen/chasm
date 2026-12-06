@@ -358,6 +358,13 @@ impl State {
         matches!(self.status, Status::Ready(_)) && self.set_status(Status::Connecting)
     }
 
+    /// The child exited, as its shim recorded, with no connection left
+    /// to tell.
+    pub fn exited(&mut self, status: Option<i32>, signal: Option<i32>) -> bool {
+        self.end_connection(true);
+        self.set_status(Status::Exited { status, signal })
+    }
+
     pub fn fail(&mut self, failure: Failure) -> bool {
         self.end_connection(false);
         self.set_status(Status::Failed(failure))
@@ -542,10 +549,7 @@ impl State {
                 }
                 _ => false,
             },
-            Event::Exited { status, signal, .. } => {
-                self.end_connection(true);
-                self.set_status(Status::Exited { status, signal })
-            }
+            Event::Exited { status, signal, .. } => self.exited(status, signal),
             Event::Refused { reason, detail, .. } => {
                 let refusals = &mut self.updates.refusals;
                 if refusals.len() >= MAX_EFFECTS {

@@ -60,6 +60,7 @@ use std::time::{Duration, Instant};
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
+use chasm_run::session_dir::{self, ExitInfo};
 use chasm_shim_protocol::{
     Effect, Event, Features, Hyperlink, InputEvent, Refusal, Request, Rgb, Row, RowShift, Screen,
     read_msg, write_gated,
@@ -107,6 +108,12 @@ impl Target {
 /// Opens a connection to a target's shim.
 pub trait ShimConnector: Send + 'static {
     fn connect(&mut self, target: &Target) -> io::Result<UnixStream>;
+
+    /// How the target's child exited, `(status, signal)`, if its shim
+    /// recorded that: the shim may be gone before a viewer hears it.
+    fn exited(&self, _target: &Target) -> Option<(Option<i32>, Option<i32>)> {
+        None
+    }
 }
 
 impl<F: FnMut(&Target) -> io::Result<UnixStream> + Send + 'static> ShimConnector for F {
@@ -127,6 +134,12 @@ impl ShimConnector for ShimSocket {
             .shim_socket_path(&target.session_id, &target.run_id)
             .map_err(io::Error::other)?;
         UnixStream::connect(path)
+    }
+
+    fn exited(&self, target: &Target) -> Option<(Option<i32>, Option<i32>)> {
+        let dir = chasm_run::run_dir(&self.0, &target.session_id, &target.run_id);
+        let exit: ExitInfo = session_dir::read_json(&dir, session_dir::EXIT).ok()??;
+        Some((exit.status, exit.signal))
     }
 }
 
@@ -588,6 +601,12 @@ impl Shared {
                 },
                 Err(e) => e.to_string(),
             };
+            // A shim that recorded its child's exit is done, or about to
+            // be: nothing more comes from it.
+            if let Some((status, signal)) = connector.exited(target) {
+                self.update(|s| s.exited(status, signal));
+                return;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 self.update(|s| s.fail(Failure::Unreachable(error)));
