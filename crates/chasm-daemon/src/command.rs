@@ -282,7 +282,8 @@ pub(crate) fn internal(message: impl ToString) -> ActResult {
 }
 
 /// The stored result of `action_id`, or `PayloadMismatch` if it was stored
-/// for another payload.
+/// for another payload. One with no receipt whose ID is older than the
+/// receipts chasmd keeps is `Expired`, unstored: it may have been decided.
 pub(crate) fn receipt(
     db: &Connection,
     action_id: ActionId,
@@ -295,6 +296,9 @@ pub(crate) fn receipt(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+    if row.is_none() && crate::prune::expired(db, action_id)? {
+        return Ok(Some(rejected(Rejection::Expired {})));
+    }
     Ok(row.map(|(stored, result)| {
         if stored != hash {
             return rejected(Rejection::PayloadMismatch {});
@@ -658,10 +662,12 @@ pub(crate) fn remember_harness(
     .map(drop)
 }
 
-/// Whether the session was ever sent a prompt.
+/// Whether the session was ever sent a prompt or started a run: pruning
+/// may leave no prompt of a session whose run ended.
 fn prompted(db: &Connection, session: &str) -> rusqlite::Result<bool> {
     db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1)",
+        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1) \
+         OR EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1 AND current_run IS NOT NULL)",
         [session],
         |r| r.get(0),
     )

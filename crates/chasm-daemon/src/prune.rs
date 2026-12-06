@@ -1,0 +1,684 @@
+//! Retention: what chasmd deletes once nothing it serves needs it.
+//!
+//! A pass runs every [`Policy::interval`] on a thread of its own, once
+//! recovery has finished with nothing blocking the scheduler, and on
+//! `chasm ctl prune`. Each rule deletes in batches of [`BATCH`] rows, one
+//! short transaction each, so client actions never wait long for the
+//! database; files are read and unlinked with no lock held. Freed pages
+//! are reused by later writes, so the file stops growing rather than
+//! shrinking.
+//!
+//! Everything older than [`Policy::retain`] (seven days unless
+//! `CHASM_RETAIN_SECS` says otherwise) goes, except what the product still
+//! reads:
+//!
+//! - **receipts** stored, and of actions whose IDs were made, before the
+//!   window, except the one of the action a session's disposition names,
+//!   which its undo looks up. An action with no receipt whose ID was made
+//!   before the latest cutoff is refused as `Expired` ([`expired`]), so a
+//!   client retrying it late can't carry it out twice.
+//! - **outbox rows** past pending, with their prompts: every written or
+//!   retired row of a run that ended and isn't its session's current run;
+//!   of a current run only prompts and context probes, keeping
+//!   the latest prompt that waited for a turn (the scheduler's
+//!   [`in_flight`](crate::scheduler::in_flight) reads it) and the latest
+//!   context probe (it stops the scheduler probing that turn again).
+//!   A prompt with attachments is kept with its row: a transcript rebuilt
+//!   from the runs' files finds its attachments through them. Rows still
+//!   offering Resend or Discard (uncertain, failed or unsent, not retired)
+//!   are kept, as are a current run's answers: one to a request the agent
+//!   hasn't closed tells a second answer it was answered. A written row's
+//!   payload is dropped when it is written
+//!   ([`crate::outbox::resolve`]).
+//! - **resume attempts**, except the one that started a session's current
+//!   run, which names the provider session it continues.
+//! - **Claude transcript copies** a later run of the same provider session
+//!   superseded with its own copy: a resume compares only the latest.
+//!   Their rows stay, so the run isn't captured again.
+//! - **attachment files** no draft or prompt names, last stored before the
+//!   window, and temporary files left by a writer that died. A file is
+//!   moved aside before it is deleted and put back if it was stored or
+//!   named meanwhile.
+//!
+//! Transcripts (the runs' files) and rows bounded by the number of
+//! sessions, terminals and projects are kept: sessions are never deleted,
+//! and a settled one can be restored.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, Weak};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use chasm_core::attachments;
+use chasm_model::ActionId;
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+use crate::{Shared, now_ms};
+
+/// Overrides [`Policy::retain`], in seconds.
+pub const RETAIN_ENV: &str = "CHASM_RETAIN_SECS";
+/// Overrides [`Policy::interval`], in seconds.
+pub const INTERVAL_ENV: &str = "CHASM_PRUNE_INTERVAL_SECS";
+/// Rows deleted per transaction.
+pub const BATCH: usize = 500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// How long what isn't kept for a reason survives, in ms.
+    pub retain: i64,
+    /// Between passes.
+    pub interval: Duration,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            retain: 7 * 24 * 3600 * 1000,
+            interval: Duration::from_secs(600),
+        }
+    }
+}
+
+impl Policy {
+    fn from_env() -> Self {
+        let secs = |var| {
+            std::env::var(var)
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&s| s > 0)
+        };
+        let default = Self::default();
+        Self {
+            retain: secs(RETAIN_ENV).map_or(default.retain, |s| {
+                i64::try_from(s.saturating_mul(1000)).unwrap_or(i64::MAX)
+            }),
+            interval: secs(INTERVAL_ENV).map_or(default.interval, Duration::from_secs),
+        }
+    }
+}
+
+/// The process's policy, read from the environment once.
+pub fn policy() -> Policy {
+    static POLICY: OnceLock<Policy> = OnceLock::new();
+    *POLICY.get_or_init(Policy::from_env)
+}
+
+/// Whether `action`, which has no receipt, is too old to be decided: a
+/// receipt it had may be gone, so carrying it out now could repeat it. An
+/// action ID carries the time its client made it, and receipts are deleted
+/// only for IDs made before the latest cutoff, which never moves back.
+pub fn expired(db: &Connection, action: ActionId) -> rusqlite::Result<bool> {
+    let before: i64 = db.query_row(
+        "SELECT receipts_pruned_before FROM daemon WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(i64::try_from(action.0.timestamp_ms()).unwrap_or(i64::MAX) < before)
+}
+
+/// What a pass deleted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pruned {
+    pub receipts: u64,
+    pub outbox: u64,
+    pub prompts: u64,
+    pub payloads: u64,
+    pub resume_attempts: u64,
+    pub transcript_copies: u64,
+    pub attachments: u64,
+    /// Bytes of the files deleted.
+    pub file_bytes: u64,
+}
+
+impl Pruned {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl std::fmt::Display for Pruned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "receipts={} outbox={} prompts={} payloads={} resume_attempts={} \
+             transcript_copies={} attachments={} file_bytes={}",
+            self.receipts,
+            self.outbox,
+            self.prompts,
+            self.payloads,
+            self.resume_attempts,
+            self.transcript_copies,
+            self.attachments,
+            self.file_bytes
+        )
+    }
+}
+
+/// Runs a pass every [`Policy::interval`] while chasmd runs.
+pub(crate) fn spawn(shared: Weak<Shared>) {
+    let interval = policy().interval;
+    let _ = thread::Builder::new()
+        .name("chasmd-prune".into())
+        .spawn(move || {
+            loop {
+                thread::sleep(interval);
+                let Some(shared) = shared.upgrade() else {
+                    return;
+                };
+                if !shared.state().global_blockers().is_empty() {
+                    continue;
+                }
+                match run(&shared, now_ms()) {
+                    Ok(p) if !p.is_empty() => eprintln!("chasmd: pruned {p}"),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("chasmd: cannot prune: {e}"),
+                }
+            }
+        });
+}
+
+/// One pass at `now`.
+pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
+    let cutoff = now - policy().retain;
+    let mut pruned = Pruned::default();
+    let db = |f: &mut dyn FnMut(&Connection) -> rusqlite::Result<usize>| {
+        batched(shared, f).map_err(|e| e.to_string())
+    };
+    pruned.payloads = db(&mut |tx| release_payloads(tx))?;
+    pruned.receipts = db(&mut |tx| receipts(tx, cutoff))?;
+    let mut prompts = 0;
+    pruned.outbox = db(&mut |tx| {
+        let (rows, p) = outbox(tx, cutoff)?;
+        prompts += p;
+        Ok(rows)
+    })?;
+    pruned.prompts = prompts;
+    pruned.resume_attempts = db(&mut |tx| resume_attempts(tx, cutoff))?;
+    let (copies, bytes) = transcript_copies(shared).map_err(|e| e.to_string())?;
+    pruned.transcript_copies = copies;
+    pruned.file_bytes += bytes;
+    let (files, bytes) = attachment_files(shared, now).map_err(|e| e.to_string())?;
+    pruned.attachments = files;
+    pruned.file_bytes += bytes;
+    Ok(pruned)
+}
+
+/// Runs `f`, which deletes at most [`BATCH`] rows, in transactions of
+/// its own until it deletes fewer, letting go of the database between
+/// them. Returns the rows deleted.
+fn batched(
+    shared: &Shared,
+    f: &mut dyn FnMut(&Connection) -> rusqlite::Result<usize>,
+) -> rusqlite::Result<u64> {
+    let mut total = 0;
+    loop {
+        let mut db = shared.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let n = f(&tx)?;
+        tx.commit()?;
+        drop(db);
+        total += n as u64;
+        if n < BATCH {
+            return Ok(total);
+        }
+    }
+}
+
+/// The payloads of rows written or retired, kept by a database from
+/// before [`crate::outbox::resolve`] dropped them.
+fn release_payloads(tx: &Connection) -> rusqlite::Result<usize> {
+    tx.execute(
+        &format!(
+            "UPDATE outbox SET payload = x'' WHERE rowid IN (SELECT rowid FROM outbox \
+             WHERE (status = 'written' OR retired_by IS NOT NULL) AND length(payload) > 0 \
+             LIMIT {BATCH})"
+        ),
+        [],
+    )
+}
+
+/// Deletes receipts stored before `cutoff` whose action IDs were made
+/// before it too, but those an undo looks for, and records the cutoff for
+/// [`expired`].
+fn receipts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        "UPDATE daemon SET receipts_pruned_before = max(receipts_pruned_before, ?1) \
+         WHERE id = 1",
+        [cutoff],
+    )?;
+    // ULIDs sort as their times do: every ID made before the cutoff sorts
+    // before the cutoff's first.
+    let first = ActionId(ulid::Ulid::from_parts(cutoff.max(0) as u64, 0)).to_string();
+    tx.execute(
+        &format!(
+            "DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts \
+             WHERE created_at < ?1 AND action_id < ?2 AND action_id NOT IN \
+             (SELECT action_id FROM dispositions WHERE action_id IS NOT NULL) LIMIT {BATCH})"
+        ),
+        params![cutoff, first],
+    )
+}
+
+/// Deletes a batch of outbox rows and their prompts. Returns the rows and
+/// the prompts deleted.
+fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
+    // A row's run is current while its session's current_run names it,
+    // ended or not: a resume starts from there, and the scheduler reads
+    // it.
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT o.intent_id FROM outbox o \
+         WHERE o.created_at < ?1 AND o.status <> 'pending' \
+         AND (o.status = 'written' OR o.retired_by IS NOT NULL) \
+         AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id \
+           AND p.attachments <> '[]') \
+         AND ( \
+           (EXISTS (SELECT 1 FROM runs r WHERE r.session_id = o.session_id \
+              AND r.run_id = o.run_id) \
+            AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = o.session_id \
+              AND s.current_run = o.run_id)) \
+           OR (o.intent_id LIKE 'context:%' AND EXISTS (SELECT 1 FROM outbox c \
+              WHERE c.session_id = o.session_id AND c.run_id = o.run_id \
+              AND c.intent_id LIKE 'context:%' AND c.seq > o.seq)) \
+           OR (o.intent_id LIKE 'dispatch:%' AND NOT EXISTS (SELECT 1 FROM prompts p \
+              WHERE p.intent_id = o.intent_id AND p.wait_turn IS NOT NULL \
+              AND NOT EXISTS (SELECT 1 FROM prompts p2 JOIN outbox o2 \
+                ON o2.intent_id = p2.intent_id WHERE p2.session_id = p.session_id \
+                AND p2.run = p.run AND p2.status = 'dispatched' \
+                AND p2.wait_turn IS NOT NULL AND o2.seq > o.seq))) \
+         ) LIMIT {BATCH}"
+    ))?;
+    let intents: Vec<String> = stmt
+        .query_map([cutoff], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut prompts = 0;
+    for intent in &intents {
+        prompts += tx.execute(
+            "DELETE FROM prompts WHERE intent_id = ?1 AND status = 'dispatched' \
+             AND attachments = '[]'",
+            [intent],
+        )? as u64;
+        tx.execute("DELETE FROM outbox WHERE intent_id = ?1", [intent])?;
+    }
+    Ok((intents.len(), prompts))
+}
+
+fn resume_attempts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        &format!(
+            "DELETE FROM resume_attempts WHERE attempt_id IN (SELECT a.attempt_id \
+             FROM resume_attempts a WHERE a.created_at < ?1 AND NOT EXISTS \
+             (SELECT 1 FROM sessions s WHERE s.session_id = a.session_id \
+              AND s.current_run = a.new_run) LIMIT {BATCH})"
+        ),
+        [cutoff],
+    )
+}
+
+/// Deletes the Claude transcript copies a later run's copy of the same
+/// provider session superseded, and forgets their paths.
+fn transcript_copies(shared: &Shared) -> io::Result<(u64, u64)> {
+    let superseded: Vec<(String, String, PathBuf)> = shared
+        .with_db(|db| {
+            let mut stmt = db.prepare(
+                "SELECT j.session_id, j.run_id, j.copy_path FROM run_jsonl j \
+                 WHERE j.state = 'copied' AND j.copy_path IS NOT NULL \
+                 AND EXISTS (SELECT 1 FROM run_jsonl k WHERE k.session_id = j.session_id \
+                   AND k.provider_session_id = j.provider_session_id AND k.state = 'copied' \
+                   AND k.copy_path IS NOT NULL \
+                   AND CAST(k.run_id AS INTEGER) > CAST(j.run_id AS INTEGER))",
+            )?;
+            stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, PathBuf::from(r.get::<_, String>(2)?)))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(io::Error::other)?;
+    let (mut n, mut bytes) = (0, 0);
+    for (session, run, path) in superseded {
+        let len = fs::symlink_metadata(&path).map_or(0, |m| m.len());
+        match fs::remove_file(&path) {
+            Ok(()) => bytes += len,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        shared
+            .with_db(|db| {
+                db.execute(
+                    "UPDATE run_jsonl SET copy_path = NULL WHERE session_id = ?1 \
+                     AND run_id = ?2",
+                    params![session, run],
+                )
+            })
+            .map_err(io::Error::other)?;
+        n += 1;
+    }
+    Ok((n, bytes))
+}
+
+/// The attachment files every draft and prompt names, or `None` if one of
+/// their lists doesn't decode: then nothing is known to be unused.
+fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>>> {
+    let mut stmt = db.prepare(
+        "SELECT attachments FROM drafts WHERE attachments <> '[]' \
+         UNION ALL SELECT attachments FROM prompts WHERE attachments <> '[]'",
+    )?;
+    let mut named = HashSet::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let json: String = row.get(0)?;
+        let Ok(list) = serde_json::from_str::<Vec<chasm_model::Attachment>>(&json) else {
+            return Ok(None);
+        };
+        named.extend(list.iter().map(|a| a.blob().as_str().to_owned()));
+    }
+    Ok(Some(named))
+}
+
+/// Whether a draft or prompt names attachment file `id`. A list that
+/// doesn't decode may name it.
+fn named(db: &Connection, id: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM drafts WHERE instr(attachments, ?1) > 0) \
+         OR EXISTS (SELECT 1 FROM prompts WHERE instr(attachments, ?1) > 0)",
+        [id],
+        |r| r.get(0),
+    )
+}
+
+/// Prefix of a file [`attachment_files`] moved aside to delete.
+const ASIDE: &str = ".gc-";
+
+/// Deletes the attachment files nothing names that were last stored before
+/// the window: the app stores a file before a draft names it, and storing
+/// it again refreshes its time ([`attachments::store`]).
+///
+/// A file is first moved aside, so a store from then on writes it anew,
+/// and deleted only if, moved, it is still old and unnamed, with the
+/// database held so nothing names it meanwhile; otherwise it is put back.
+/// One a pass left aside is put back if named, else deleted.
+fn attachment_files(shared: &Shared, now: i64) -> io::Result<(u64, u64)> {
+    let dir = attachments::dir(&shared.paths);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e),
+    };
+    let Some(listed) = shared
+        .with_db(named_attachments)
+        .map_err(io::Error::other)?
+    else {
+        eprintln!("chasmd: an attachment list doesn't decode; no attachment file is pruned");
+        return Ok((0, 0));
+    };
+    let cutoff =
+        SystemTime::UNIX_EPOCH + Duration::from_millis((now - policy().retain).max(0) as u64);
+    let stale = |path: &Path| {
+        fs::symlink_metadata(path)
+            .ok()
+            .filter(|m| m.file_type().is_file())
+            .and_then(|m| Some((m.modified().ok()?, m.len())))
+            .filter(|(at, _)| *at < cutoff)
+    };
+    let (mut n, mut bytes) = (0, 0);
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let (id, aside) = match name.strip_prefix(ASIDE) {
+            Some(id) => (id, true),
+            None => (name, false),
+        };
+        if listed.contains(id) && !aside {
+            continue;
+        }
+        let path = dir.join(id);
+        let moved = dir.join(format!("{ASIDE}{id}"));
+        if !aside {
+            if stale(&path).is_none() {
+                continue;
+            }
+            match fs::rename(&path, &moved) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        // A store that kept the file refreshed it before it was moved, or
+        // finds it gone and writes it again.
+        let db = shared.db();
+        let unnamed = !named(&db, id).map_err(io::Error::other)?;
+        match stale(&moved) {
+            Some((_, len)) if unnamed => {
+                fs::remove_file(&moved)?;
+                n += 1;
+                bytes += len;
+            }
+            _ => {
+                drop(db);
+                // One stored anew since is the same bytes.
+                if fs::symlink_metadata(&path).is_ok() {
+                    fs::remove_file(&moved)?;
+                } else {
+                    fs::rename(&moved, &path)?;
+                }
+            }
+        }
+    }
+    Ok((n, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        (dir, db)
+    }
+
+    fn count(db: &Connection, table: &str) -> i64 {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn ids(db: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = db.prepare(sql).unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    fn action(ms: i64) -> String {
+        ActionId(ulid::Ulid::from_parts(ms as u64, 1)).to_string()
+    }
+
+    #[test]
+    fn old_receipts_go_but_a_disposition_keeps_its_own() {
+        let (_dir, db) = db();
+        let (old, snooze, new, ahead) = (action(10), action(11), action(1000), action(9000));
+        for (id, at) in [(&old, 10), (&snooze, 10), (&new, 1000), (&ahead, 10)] {
+            db.execute(
+                "INSERT INTO receipts (action_id, payload_hash, result, created_at) \
+                 VALUES (?1, zeroblob(32), '{}', ?2)",
+                params![id, at],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO dispositions (session_id, generation, kind, since_ms, baseline, \
+             action_id) VALUES ('s', 1, 'snoozed', 10, '[]', ?1)",
+            [&snooze],
+        )
+        .unwrap();
+        assert_eq!(receipts(&db, 500).unwrap(), 1);
+        // A receipt stored early for an ID made later stays until the ID
+        // is past the cutoff too.
+        let mut want = vec![snooze, new, ahead];
+        want.sort();
+        assert_eq!(
+            ids(&db, "SELECT action_id FROM receipts ORDER BY action_id"),
+            want
+        );
+    }
+
+    #[test]
+    fn an_action_made_before_the_latest_cutoff_is_expired() {
+        let (_dir, db) = db();
+        let at = |ms: i64| ActionId(ulid::Ulid::from_parts(ms as u64, 1));
+        assert!(!expired(&db, at(1)).unwrap(), "nothing pruned yet");
+        receipts(&db, 500).unwrap();
+        assert!(expired(&db, at(499)).unwrap());
+        assert!(!expired(&db, at(500)).unwrap());
+        // A later pass with an earlier cutoff, as after the clock moved
+        // back or the window grew, doesn't bring older IDs back.
+        receipts(&db, 100).unwrap();
+        assert!(expired(&db, at(499)).unwrap());
+    }
+
+    /// Enqueues prompt `action` dispatched to `run` with `status`, and its
+    /// outbox row, at `at`.
+    fn prompt(db: &Connection, run: &str, action: &str, status: &str, wait: bool, at: i64) {
+        let intent = format!("dispatch:s:{run}:{action}");
+        crate::outbox::enqueue_action(db, &intent, "s", run, "user", b"x", None, at).unwrap();
+        db.execute(
+            "UPDATE outbox SET status = ?1 WHERE intent_id = ?2",
+            [status, &intent],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO prompts (action_id, session_id, text, mode, status, run, intent_id, \
+             wait_turn, queued_at) VALUES (?1, 's', 'hi', 'queue', 'dispatched', ?2, ?3, ?4, ?5)",
+            rusqlite::params![action, run, intent, wait.then_some(""), at],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn written_prompts_go_with_their_rows_but_the_latest_of_the_current_run_stays() {
+        let (_dir, db) = db();
+        db.execute_batch(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+             VALUES ('s', 'p', '/', '2', 0); \
+             INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES ('s', '1', 'exited', 0);",
+        )
+        .unwrap();
+        // Run 1 ended and isn't current: everything written goes.
+        prompt(&db, "1", "a", "written", true, 10);
+        prompt(&db, "1", "b", "written", true, 10);
+        // Offered for Resend: kept.
+        prompt(&db, "1", "c", "uncertain", true, 10);
+        // Run 2 is current: the latest that waited for a turn stays, and
+        // what is pending.
+        prompt(&db, "2", "d", "written", true, 10);
+        prompt(&db, "2", "e", "written", true, 10);
+        prompt(&db, "2", "f", "written", false, 10);
+        prompt(&db, "2", "g", "written", true, 1000);
+        prompt(&db, "2", "h", "pending", true, 10);
+        assert_eq!(outbox(&db, 500).unwrap(), (5, 5));
+        assert_eq!(
+            ids(&db, "SELECT action_id FROM prompts ORDER BY action_id"),
+            ["c", "g", "h"]
+        );
+        assert_eq!(count(&db, "outbox"), 3);
+        // Once past the window g goes too: h, still on its way, is the
+        // latest that waited for a turn.
+        assert_eq!(outbox(&db, 5000).unwrap(), (1, 1));
+        assert_eq!(
+            ids(&db, "SELECT action_id FROM prompts ORDER BY action_id"),
+            ["c", "h"]
+        );
+    }
+
+    #[test]
+    fn a_prompt_with_attachments_keeps_its_row() {
+        let (_dir, db) = db();
+        db.execute_batch(
+            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES ('s', '1', 'exited', 0);",
+        )
+        .unwrap();
+        prompt(&db, "1", "a", "written", true, 10);
+        db.execute(
+            "UPDATE prompts SET attachments = '[{\"x\":1}]' WHERE action_id = 'a'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(outbox(&db, 500).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn of_a_current_run_only_older_context_probes_go() {
+        let (_dir, db) = db();
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+             VALUES ('s', 'p', '/', '1', 0)",
+            [],
+        )
+        .unwrap();
+        for intent in [
+            "context:s:1:1",
+            "context:s:1:2",
+            "approve:s:1:req",
+            "model:s:1:act",
+            "agy:s:1:init",
+        ] {
+            crate::outbox::enqueue(&db, intent, "s", "1", "control", b"x", 10).unwrap();
+        }
+        db.execute("UPDATE outbox SET status = 'written'", [])
+            .unwrap();
+        assert_eq!(outbox(&db, 500).unwrap(), (1, 0));
+        assert_eq!(
+            ids(&db, "SELECT intent_id FROM outbox ORDER BY intent_id"),
+            [
+                "agy:s:1:init",
+                "approve:s:1:req",
+                "context:s:1:2",
+                "model:s:1:act"
+            ]
+        );
+    }
+
+    #[test]
+    fn written_payloads_are_released() {
+        let (_dir, db) = db();
+        let row = crate::outbox::enqueue(&db, "a", "s", "1", "user", b"xyz", 1).unwrap();
+        crate::outbox::enqueue(&db, "b", "s", "1", "user", b"xyz", 1).unwrap();
+        // As a database from before resolve released them.
+        db.execute(
+            "UPDATE outbox SET status = 'uncertain', retired_by = 'r' WHERE intent_id = 'b'",
+            [],
+        )
+        .unwrap();
+        assert!(crate::outbox::resolve(&db, row.req_id, crate::outbox::Status::Written).unwrap());
+        assert_eq!(release_payloads(&db).unwrap(), 1);
+        assert_eq!(
+            count(&db, "outbox WHERE length(payload) > 0"),
+            0,
+            "both released"
+        );
+        // Enqueueing a written intent again changes nothing.
+        crate::outbox::enqueue(&db, "a", "s", "1", "user", b"xyz", 2).unwrap();
+    }
+
+    #[test]
+    fn resume_attempts_keep_the_current_runs() {
+        let (_dir, db) = db();
+        db.execute_batch(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+             VALUES ('s', 'p', '/', '3', 0); \
+             INSERT INTO resume_attempts (session_id, from_run, new_run, check_result, \
+             created_at) VALUES ('s', '1', '2', 'match', 10), ('s', '2', NULL, 'diverged', 10), \
+             ('s', '2', '3', 'match', 10), ('s', '3', NULL, 'diverged', 1000);",
+        )
+        .unwrap();
+        assert_eq!(resume_attempts(&db, 500).unwrap(), 2);
+        assert_eq!(count(&db, "resume_attempts"), 2);
+    }
+}

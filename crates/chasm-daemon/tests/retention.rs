@@ -1,0 +1,181 @@
+//! Retention against a real chasmd with a two-second window: receipts go
+//! but the one an undo needs stays, an action too old to have a receipt is
+//! refused, and unnamed attachment files and superseded transcript copies
+//! are deleted.
+
+mod support;
+
+use std::fs;
+use std::time::{Duration, SystemTime};
+
+use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_daemon::prune::Pruned;
+use chasm_model::{Attachment, SessionId};
+use chasm_protocol::{ActResult, Action, Rejection, SnoozeUntil};
+use support::app::App;
+use support::live::Live;
+
+const INIT: &str =
+    r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
+const INIT_OK: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[]}}}"#;
+
+/// The window, in seconds.
+const RETAIN: u64 = 2;
+
+fn live(scripts: &[&str]) -> Live {
+    Live::with_vars(
+        scripts,
+        &[
+            ("CHASM_RETAIN_SECS", "2"),
+            // Passes run when the test asks.
+            ("CHASM_PRUNE_INTERVAL_SECS", "3600"),
+        ],
+    )
+}
+
+fn prune(live: &Live) -> Pruned {
+    match live.ctl(Ctl::Prune) {
+        Response::Pruned(pruned) => pruned,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn past_the_window() {
+    std::thread::sleep(Duration::from_secs(RETAIN) + Duration::from_millis(300));
+}
+
+fn done(result: &ActResult) -> bool {
+    matches!(result, ActResult::Done { .. })
+}
+
+#[test]
+fn receipts_go_after_the_window_but_a_snoozes_stays_for_its_undo() {
+    let script = format!(">>> {INIT}\n{INIT_OK}\n### hang\n");
+    let live = live(&[&script]);
+    let mut app = App::new(&live);
+    let (session, _) = live.new_session();
+    live.sent(&session, INIT);
+    let session: SessionId = session.parse().unwrap();
+
+    let wake = chasm_client::new_action_id();
+    assert!(done(&app.act_as(wake, Action::Wake { session })));
+    let snooze = chasm_client::new_action_id();
+    let snoozed = app.act_as(
+        snooze,
+        Action::Snooze {
+            session,
+            until: SnoozeUntil::UntilNeeded {},
+        },
+    );
+    assert!(done(&snoozed), "{snoozed:?}");
+
+    past_the_window();
+    assert_eq!(prune(&live).receipts, 1);
+    let kept: Vec<String> = live
+        .env
+        .db()
+        .prepare("SELECT action_id FROM receipts")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(kept, [snooze.to_string()]);
+
+    // The wake again: its receipt is gone and its ID too old to decide.
+    assert_eq!(
+        app.act_as(wake, Action::Wake { session }),
+        ActResult::Rejected {
+            reason: Rejection::Expired {}
+        }
+    );
+    // The snooze's undo still finds it.
+    let undone = app.act(Action::UndoSnooze { session, snooze });
+    assert!(done(&undone), "{undone:?}");
+}
+
+#[test]
+fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
+    let live = live(&[]);
+    let paths = &live.env.paths;
+    let store = |bytes: &[u8]| chasm_core::attachments::store(paths, bytes).unwrap();
+    let (named, unnamed, again) = (store(b"named"), store(b"unnamed"), store(b"again"));
+    let aside = store(b"aside");
+    let dir = chasm_core::attachments::dir(paths);
+    let tmp = dir.join(".tmp-1-0");
+    fs::write(&tmp, b"torn").unwrap();
+    let age = |path: &std::path::Path| {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+    };
+    for id in [&named, &unnamed, &again, &aside] {
+        age(&dir.join(id));
+    }
+    // Moved aside by a pass that didn't finish, while a draft names it.
+    fs::rename(dir.join(&aside), dir.join(format!(".gc-{aside}"))).unwrap();
+    age(&tmp);
+    let text = |id: &str| Attachment::Text {
+        blob: id.parse().unwrap(),
+        bytes: 5,
+        lines: 1,
+    };
+    let db = live.env.db();
+    db.execute(
+        "INSERT INTO drafts (session_id, rev, text, attachments) VALUES ('s', 1, '', ?1)",
+        [serde_json::to_string(&[text(&named), text(&aside)]).unwrap()],
+    )
+    .unwrap();
+    // Run 1's copy of provider session p is superseded by run 2's; q's and
+    // another session's aren't.
+    let copies = tempfile::tempdir().unwrap();
+    for (session, run, provider) in [
+        ("s", "1", "p"),
+        ("s", "2", "p"),
+        ("s", "3", "q"),
+        ("t", "1", "p"),
+    ] {
+        let copy = copies.path().join(format!("{session}-{run}"));
+        fs::write(&copy, b"{}\n").unwrap();
+        db.execute(
+            "INSERT INTO run_jsonl (session_id, run_id, provider_session_id, state, \
+             source_path, copy_path, len, sha256, recorded_at) \
+             VALUES (?1, ?2, ?3, 'copied', '/x', ?4, 3, zeroblob(32), 0)",
+            [session, run, provider, copy.to_str().unwrap()],
+        )
+        .unwrap();
+    }
+
+    past_the_window();
+    // Stored again, as a paste of the same bytes does.
+    store(b"again");
+    let pruned = prune(&live);
+    assert_eq!((pruned.attachments, pruned.transcript_copies), (2, 1));
+    let mut left: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    let mut want = vec![named, again, aside];
+    want.sort();
+    assert_eq!(left, want);
+    let mut copies_left: Vec<String> = fs::read_dir(copies.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    copies_left.sort();
+    assert_eq!(copies_left, ["s-2", "s-3", "t-1"]);
+    let forgotten: Option<String> = db
+        .query_row(
+            "SELECT copy_path FROM run_jsonl WHERE session_id = 's' AND run_id = '1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(forgotten, None);
+    // Nothing more to do.
+    assert!(prune(&live).is_empty());
+}

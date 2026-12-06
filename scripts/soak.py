@@ -39,6 +39,7 @@ RETRYABLE = {"NotReady", "StopPending", "Internal"}
 USAGE = """\
 scripts/soak run [--duration 2h] [--sessions 32] [--worktrees 4]
                  [--terminals 3] [--no-app] [--real N] [--seed S] [--keep]
+                 [--retain SECS] [--prune-every SECS]
 scripts/soak report DIR
 scripts/soak dry-run-cleanup DIR
 
@@ -59,6 +60,11 @@ with the same child. Anomalies go to anomalies.jsonl and the report.
 --real N runs N real claude agents instead of fake-claude (small tasks in
 throwaway repos; costs money), with chasmd and app restarts but no shim
 kills. Real claude processes are never signalled.
+
+--retain and --prune-every shorten chasmd's retention window and the
+interval of its pass (CHASM_RETAIN_SECS, CHASM_PRUNE_INTERVAL_SECS) so
+pruning runs within the soak; the checks then expect receipts and prompt
+rows older than the window to be gone.
 
 report: prints the summary of a run kept with --keep or still running.
 dry-run-cleanup: prints what cleanup would signal for work directory DIR.
@@ -87,6 +93,14 @@ CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 def ulid():
     value = (int(now() * 1000) << 80) | secrets.randbits(80)
     return "".join(CROCKFORD[(value >> (5 * i)) & 31] for i in reversed(range(26)))
+
+
+def ulid_secs(text):
+    """The time, in seconds since the epoch, a ULID was made."""
+    ms = 0
+    for c in text[:10]:
+        ms = ms * 32 + CROCKFORD.index(c)
+    return ms / 1000
 
 
 # ---------------------------------------------------------------- libproc
@@ -385,6 +399,10 @@ class Soak:
         fake.mkdir()
         (fake / "script-default").write_text("### respond\n")
         self.env.update(CHASM_CHANNEL=self.channel, CHASM_SHELL_BIN="/bin/sh")
+        if opts.retain is not None:
+            self.env["CHASM_RETAIN_SECS"] = str(opts.retain)
+        if opts.prune_every is not None:
+            self.env["CHASM_PRUNE_INTERVAL_SECS"] = str(opts.prune_every)
         for var in ("CHASMD_BIN", "CHASM_SHIM_BIN", "CHASM_CLI_BIN", "CHASM_DEV_CONTROL"):
             self.env.pop(var, None)
         if not self.real:
@@ -1095,6 +1113,15 @@ class Soak:
         if not self.stop.is_set():
             self.drive.set()
 
+    def retained(self, aid, margin=0):
+        """Whether chasmd surely still keeps what action `aid` left behind,
+        its receipt and prompt row, `margin` seconds from now (a negative
+        margin is in the past): always, unless the soak shortened the
+        window with --retain."""
+        if self.opts.retain is None:
+            return True
+        return ulid_secs(aid) > now() + margin - self.opts.retain
+
     def check_receipts(self):
         results = {}
         unresolved = set()
@@ -1126,7 +1153,9 @@ class Soak:
         self.journal("straddled", n=len(straddled), committed_before_kill=len(before))
         for aid, result in results.items():
             got = stored.get(aid)
-            if got is None:
+            if got is None and not self.retained(aid, margin=5):
+                self.count("receipt_pruned")
+            elif got is None:
                 self.anomaly("receipt_missing", id=aid, result=result)
                 problems += 1
             elif json.loads(got) != result:
@@ -1153,6 +1182,9 @@ class Soak:
                 elif e["kind"] == "result" and e["id"] in args:
                     decided[e["id"]] = e["result"]
         problems = 0
+        # Only those whose receipts outlast the replay; an older one is
+        # refused as Expired.
+        decided = {aid: r for aid, r in decided.items() if self.retained(aid, margin=120)}
         sample = self.rng.sample(sorted(decided), min(n, len(decided)))
         before = self.db_state()
         for aid in sample:
@@ -1178,10 +1210,13 @@ class Soak:
     def db_state(self):
         """What a replayed action must not change: row counts and the
         drafts' revisions."""
+        # Retention may delete prompts and receipts meanwhile.
+        tables = ("sessions", "dispositions", "terminals")
+        if self.opts.retain is None:
+            tables += ("prompts", "receipts")
         with self.db() as con:
             counts = {t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
-                      for t in ("sessions", "prompts", "receipts", "dispositions",
-                                "terminals")}
+                      for t in tables}
             counts["draft_revs"] = con.execute(
                 "SELECT coalesce(sum(rev), 0) FROM drafts").fetchone()[0]
         return counts
@@ -1263,6 +1298,9 @@ class Soak:
                 if aid in s.removed or aid in s.undelivered:
                     continue
                 row = prompts.get(aid)
+                if row is None and not self.retained(aid, margin=5):
+                    self.count("prompt_pruned")
+                    continue
                 if row is None:
                     self.anomaly("prompt_row_missing", session=s.id, action=aid,
                                  text=s.sent[aid])
@@ -1730,6 +1768,9 @@ def main():
     p.add_argument("--seed", type=int, default=random.randrange(1 << 30))
     p.add_argument("--keep", action="store_true")
     p.add_argument("--no-build", dest="build", action="store_false")
+    # chasmd's retention window and pass interval, shortened to see it work.
+    p.add_argument("--retain", type=int, metavar="SECS")
+    p.add_argument("--prune-every", type=int, metavar="SECS")
     opts = p.parse_args(sys.argv[2:])
     if opts.real:
         opts.sessions = opts.real

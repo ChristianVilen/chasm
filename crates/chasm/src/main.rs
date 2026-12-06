@@ -49,6 +49,8 @@ enum Ctl {
     Status,
     /// Stop the channel's chasmd, leaving its shims running
     Stop,
+    /// Run chasmd's retention pass now and print what it deleted
+    Prune,
     /// Manage the LaunchAgent that starts the channel's chasmd at login
     #[command(subcommand)]
     LaunchAgent(launch_agent::LaunchAgent),
@@ -174,6 +176,10 @@ fn main() -> Result<ExitCode> {
             }
         },
         Ctl::Stop => stop(&paths)?,
+        Ctl::Prune => match request(&paths, ctl::Request::Prune)? {
+            Response::Pruned(pruned) => println!("{pruned}"),
+            other => bail!("unexpected response {other:?}"),
+        },
         Ctl::LaunchAgent(command) => launch_agent::run(&paths, command)?,
         Ctl::Session(Session::New {
             cwd,

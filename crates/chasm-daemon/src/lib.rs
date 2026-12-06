@@ -38,6 +38,7 @@ pub(crate) mod merge;
 pub mod outbox;
 pub mod plugin;
 pub mod projector;
+pub mod prune;
 pub mod publish;
 pub mod recovery;
 pub mod resume;
@@ -296,6 +297,7 @@ impl Daemon {
         self.shared.publish(GlobalMsg::Phase);
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
+        prune::spawn(Arc::downgrade(&self.shared));
         // Last: indexing reads gigabytes, behind everything recovery woke.
         self.shared.history.index();
         blockers

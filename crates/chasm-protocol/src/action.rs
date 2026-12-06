@@ -363,7 +363,9 @@ pub enum Rejection {
     /// The request was answered, the snooze or settle an undo names
     /// already ended, or the session a restore names isn't settled.
     AlreadyResolved {},
-    /// The request's run ended, or a snooze's deadline already passed.
+    /// The request's run ended, a snooze's deadline already passed, or
+    /// the action's ID is older than chasmd keeps results for and none is
+    /// stored: it may have been decided, so it isn't carried out now.
     Expired {},
     NotCurrentTurn {},
     TaskNotRunning {},

@@ -32,6 +32,8 @@ pub enum Request {
     Status,
     /// Exit cleanly, leaving every shim running.
     Shutdown,
+    /// Run a retention pass now ([`crate::prune`]).
+    Prune,
     /// Start a session of `harness` with one agent run in `cwd`, an
     /// absolute path.
     SessionNew {
@@ -106,6 +108,8 @@ pub enum Request {
 pub enum Response {
     Status(Status),
     ShuttingDown,
+    /// What the retention pass deleted.
+    Pruned(crate::prune::Pruned),
     /// The session's run was started; `state` is where it got to in the
     /// time chasmd waited for it.
     SessionStarted {

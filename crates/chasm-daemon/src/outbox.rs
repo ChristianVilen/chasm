@@ -244,12 +244,15 @@ pub fn enqueue_action(
         return Err(EnqueueError::Conflict(intent_id.to_owned()));
     }
     let stored = get(conn, intent_id)?.expect("the row was just inserted or already present");
+    // A row past pending may have dropped its payload, which is never sent
+    // again.
+    let released = stored.status != Status::Pending && stored.payload.is_empty();
     if (
         stored.session_id.as_str(),
         stored.run_id.as_str(),
         stored.kind.as_str(),
-        stored.payload.as_slice(),
-    ) != (session_id, run_id, kind, payload)
+    ) != (session_id, run_id, kind)
+        || (!released && stored.payload != payload)
     {
         return Err(EnqueueError::Conflict(intent_id.to_owned()));
     }
@@ -328,10 +331,14 @@ pub fn pending_runs(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>
 }
 
 /// Moves the row with `req_id` from pending to `status`. Returns whether it
-/// was pending; a row already resolved keeps its status.
+/// was pending; a row already resolved keeps its status. A row written
+/// drops its payload, which may hold a prompt's images: it is never sent
+/// again, and the transcript shows what it became.
 pub fn resolve(conn: &Connection, req_id: u128, status: Status) -> rusqlite::Result<bool> {
     conn.execute(
-        "UPDATE outbox SET status = ?1 WHERE req_id = ?2 AND status = 'pending'",
+        "UPDATE outbox SET status = ?1, \
+         payload = CASE WHEN ?1 = 'written' THEN x'' ELSE payload END \
+         WHERE req_id = ?2 AND status = 'pending'",
         params![status.as_str(), req_id.to_be_bytes().as_slice()],
     )
     .map(|n| n > 0)

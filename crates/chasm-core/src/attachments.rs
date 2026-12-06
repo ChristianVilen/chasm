@@ -1,11 +1,13 @@
 //! The channel's attachment store: the files prompts carry, each named by
 //! the lowercase hex SHA-256 of its content, under `attachments/` in the
 //! channel's data directory. Files are written once and never change, so
-//! any number of drafts, prompts and transcript items can name one.
+//! any number of drafts, prompts and transcript items can name one. chasmd
+//! deletes a file no draft or prompt names once it wasn't stored for its
+//! retention window; storing it again counts as storing it.
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -31,14 +33,27 @@ pub fn id_of(bytes: &[u8]) -> String {
 
 /// Puts `bytes` in the store, if not there already, and returns their
 /// name. The file appears whole or not at all, readable by the user
-/// alone; one there that holds other bytes is replaced.
+/// alone; one there that holds other bytes is replaced. One kept gets
+/// the current time as its modification time.
 pub fn store(paths: &ChannelPaths, bytes: &[u8]) -> io::Result<String> {
     let id = id_of(bytes);
     let dir = dir(paths);
     let target = dir.join(&id);
+    // Refreshed, then found still in place: chasmd moves a file aside
+    // before it deletes it, and puts back one refreshed meanwhile.
     let kept = fs::symlink_metadata(&target)
         .is_ok_and(|m| m.file_type().is_file() && m.len() == bytes.len() as u64)
-        && fs::read(&target).is_ok_and(|held| held == bytes);
+        && fs::read(&target).is_ok_and(|held| held == bytes)
+        && fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .and_then(|f| {
+                f.set_modified(std::time::SystemTime::now())?;
+                f.metadata()
+            })
+            .is_ok_and(|held| {
+                fs::symlink_metadata(&target).is_ok_and(|now| now.ino() == held.ino())
+            });
     if kept {
         return Ok(id);
     }
@@ -84,7 +99,16 @@ mod tests {
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         );
         assert_eq!(fs::read(path(&paths, &id)).unwrap(), b"hello");
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        fs::File::options()
+            .write(true)
+            .open(path(&paths, &id))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         assert_eq!(store(&paths, b"hello").unwrap(), id);
         assert_eq!(fs::read_dir(dir(&paths)).unwrap().count(), 1);
+        let touched = fs::metadata(path(&paths, &id)).unwrap().modified().unwrap();
+        assert!(touched > old, "storing again refreshes its time");
     }
 }

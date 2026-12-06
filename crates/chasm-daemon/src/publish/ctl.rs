@@ -58,6 +58,14 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             shared.stop();
             Response::ShuttingDown
         }
+        // As the pass on its thread, which waits for recovery.
+        Request::Prune if !shared.state().global_blockers().is_empty() => {
+            Response::Error("chasmd is still recovering".into())
+        }
+        Request::Prune => match crate::prune::run(shared, crate::now_ms()) {
+            Ok(pruned) => Response::Pruned(pruned),
+            Err(e) => Response::Error(e),
+        },
         Request::SessionNew {
             cwd,
             harness,
