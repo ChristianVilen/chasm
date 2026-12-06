@@ -6,11 +6,11 @@
 {"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":319,"body":{"UserMessage":{"text":"Run git status."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:538","event":{"Context":{"tokens":0,"window":1048576}}}
-{"at":"out:710","event":{"ItemStarted":{"id":"tool:call_100","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
-{"at":"out:710","event":{"ItemCompleted":{"item":{"at_ms":710,"body":{"ToolCall":{"input":{"WaitMsBeforeAsync":5000,"command":"git status"},"name":"run_command","tool":"Bash"}},"id":"tool:call_100","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:1467","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Approval":{"always":{"Option":{"label":"Always allow `git` commands","option_id":"allow_always","warning":"Any git command will run without asking, including ones that rewrite history."}},"input":{"WaitMsBeforeAsync":5000,"command":"git status"},"item":"tool:call_100","options":{"allow":"allow","reject":"deny"},"tool":"run_command"}}}}}
+{"at":"out:710","event":{"ItemStarted":{"id":"tool:1:call_100","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:710","event":{"ItemCompleted":{"item":{"at_ms":710,"body":{"ToolCall":{"input":{"WaitMsBeforeAsync":5000,"command":"git status"},"name":"run_command","tool":"Bash"}},"id":"tool:1:call_100","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1467","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Approval":{"always":{"Option":{"label":"Always allow `git` commands","option_id":"allow_always","warning":"Any git command will run without asking, including ones that rewrite history."}},"input":{"WaitMsBeforeAsync":5000,"command":"git status"},"item":"tool:1:call_100","options":{"allow":"allow","reject":"deny"},"tool":"run_command"}}}}}
 {"at":"in:4","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"1","run":1}}}}
-{"at":"out:2570","event":{"ItemResult":{"id":"tool:call_100","result":{"outcome":"Success","preview":"nothing to commit, working tree clean"}}}}
+{"at":"out:2570","event":{"ItemResult":{"id":"tool:1:call_100","result":{"outcome":"Success","preview":"nothing to commit, working tree clean"}}}}
 {"at":"out:3181","event":{"ItemStarted":{"id":"text:1:out:3181","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:3181","event":{"ItemDelta":{"delta":{"Text":{"text":"The working tree is clean."}},"id":"text:1:out:3181"}}}
 {"at":"out:3398","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7600,"context_window":1048576,"input_tokens":2100,"output_tokens":40}}}}

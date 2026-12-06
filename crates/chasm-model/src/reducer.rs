@@ -41,9 +41,11 @@
 //! reopen a request, restart a turn or re-emit an item. Within a run, an item
 //! or request that has closed ignores later events that would reopen it.
 //!
-//! Item IDs are unique within a session. The reducer remembers closed items
-//! only until the next run starts, so an ID reused by a later run's evidence
-//! would emit a second item with a new [`ItemSeq`].
+//! Item IDs are unique within a session: every ID but a user message's names
+//! its run (see [`ItemId`]), and the caller drops a later run's replay of a
+//! user message. The reducer remembers closed items only until the next run
+//! starts, so it relies on that: an ID reused by a later run's evidence would
+//! emit a second item with a new [`ItemSeq`].
 
 use std::collections::BTreeSet;
 

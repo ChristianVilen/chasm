@@ -3,9 +3,9 @@
 {"at":"out:223","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:462","event":{"TurnStarted":{"cause":{"Prompt":{"message":"8b1e3c52-6d4f-4a19-b7e0-2c5f9a3d1e68"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:462","event":{"ItemCompleted":{"item":{"at_ms":462,"body":{"UserMessage":{"text":"say hello"}},"id":"user:8b1e3c52-6d4f-4a19-b7e0-2c5f9a3d1e68","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:915","event":{"ItemStarted":{"id":"msg:msg_s1:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:1120","event":{"ItemDelta":{"delta":{"Text":{"text":"héllo "}},"id":"msg:msg_s1:0"}}}
-{"at":"out:1330","event":{"ItemDelta":{"delta":{"Text":{"text":"wörld ✓ "}},"id":"msg:msg_s1:0"}}}
-{"at":"out:1708","event":{"ItemCompleted":{"item":{"at_ms":915,"body":{"AssistantText":{"text":"héllo wörld ✓ "}},"id":"msg:msg_s1:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:915","event":{"ItemStarted":{"id":"msg:1:msg_s1:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:1120","event":{"ItemDelta":{"delta":{"Text":{"text":"héllo "}},"id":"msg:1:msg_s1:0"}}}
+{"at":"out:1330","event":{"ItemDelta":{"delta":{"Text":{"text":"wörld ✓ "}},"id":"msg:1:msg_s1:0"}}}
+{"at":"out:1708","event":{"ItemCompleted":{"item":{"at_ms":915,"body":{"AssistantText":{"text":"héllo wörld ✓ "}},"id":"msg:1:msg_s1:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:2118","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

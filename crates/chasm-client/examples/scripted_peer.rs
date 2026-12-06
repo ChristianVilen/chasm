@@ -60,7 +60,7 @@ fn row(epoch: u64, pos: u64, text: &str) -> TimelineRow {
         pos: TimelinePos(pos),
         rev: ItemRev { epoch, n: 1 },
         item: Item {
-            id: ItemId::message_block("m", pos as u32),
+            id: ItemId::message_block(RunSeq(1), "m", pos as u32),
             scope: ScopeId::Main {},
             parent: None,
             turn: None,

@@ -277,7 +277,7 @@ fn deltas_stream_then_the_completed_item_replaces_them() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let msg = ItemId::message_block("m1", 0);
+    let msg = ItemId::message_block(RunSeq(1), "m1", 0);
     f.ev(started(&msg, ItemKind::AssistantText {}, main(), None));
     f.ev(text_delta(&msg, "hé"));
     let changes = f.ev(text_delta(&msg, "llo"));
@@ -317,7 +317,7 @@ fn interrupt_ends_streaming_items_and_leaves_a_notice() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let msg = ItemId::message_block("m1", 0);
+    let msg = ItemId::message_block(RunSeq(1), "m1", 0);
     f.ev(started(&msg, ItemKind::AssistantText {}, main(), None));
     f.ev(text_delta(&msg, "Let me"));
     f.ev(turn_ended(1, 1, TurnOutcome::Interrupted {}));
@@ -362,7 +362,7 @@ fn steer_supersedes_the_running_turn() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let first = ItemId::message_block("m1", 0);
+    let first = ItemId::message_block(RunSeq(1), "m1", 0);
     f.ev(started(&first, ItemKind::AssistantText {}, main(), None));
     f.ev(text_delta(&first, "Working"));
     let steer = TurnCause::Steer { action: None };
@@ -394,7 +394,7 @@ fn compaction_adds_a_notice_and_keeps_earlier_items() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let msg = ItemId::message_block("m1", 0);
+    let msg = ItemId::message_block(RunSeq(1), "m1", 0);
     f.ev(completed(&msg, main(), None, text("before")));
     let changes = f.ev(CanonicalEvent::Compacted {
         pre_tokens: Some(150_000),
@@ -532,7 +532,7 @@ fn tool_call_is_upserted_by_its_result() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let tool = ItemId::tool("toolu_1");
+    let tool = ItemId::tool(RunSeq(1), "toolu_1");
     f.ev(started(
         &tool,
         ItemKind::ToolCall {
@@ -583,7 +583,7 @@ fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let tool = ItemId::tool("call_1");
+    let tool = ItemId::tool(RunSeq(1), "call_1");
     let first = f.ev(completed(&tool, main(), None, bash("ls")));
     let [ItemChange::Upsert { seq, .. }] = first.as_slice() else {
         panic!("{first:?}");
@@ -612,7 +612,7 @@ fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
     // Once it has its result, the call is closed.
     assert!(f.ev(completed(&tool, main(), None, bash("pwd"))).is_empty());
 
-    let sub = ItemId::tool("call_2");
+    let sub = ItemId::tool(RunSeq(1), "call_2");
     let subagent = |prompt: &str| ItemBody::Subagent {
         task: None,
         description: "explore".into(),
@@ -631,7 +631,7 @@ fn subagent_items_are_scoped_under_it() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let sub = ItemId::tool("toolu_task");
+    let sub = ItemId::tool(RunSeq(1), "toolu_task");
     let task = TaskId("a1".into());
     let agent = ScopeId::Agent { task: task.clone() };
     f.ev(completed(
@@ -659,7 +659,7 @@ fn subagent_items_are_scoped_under_it() {
         ItemBody::Subagent { task: Some(t), .. } if *t == task
     ));
 
-    let child_tool = ItemId::tool("toolu_child");
+    let child_tool = ItemId::tool(RunSeq(1), "toolu_child");
     f.ev(completed(
         &child_tool,
         agent.clone(),
@@ -670,7 +670,7 @@ fn subagent_items_are_scoped_under_it() {
         id: child_tool.clone(),
         result: ok("x"),
     });
-    let child_text = ItemId::message_block("m_child", 0);
+    let child_text = ItemId::message_block(RunSeq(1), "m_child", 0);
     f.ev(started(
         &child_text,
         ItemKind::AssistantText {},
@@ -708,7 +708,7 @@ fn background_task_outlives_its_turn() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let sub = ItemId::tool("toolu_bg");
+    let sub = ItemId::tool(RunSeq(1), "toolu_bg");
     let task = TaskId("bg1".into());
     let agent = ScopeId::Agent { task: task.clone() };
     let body = ItemBody::Subagent {
@@ -728,7 +728,7 @@ fn background_task_outlives_its_turn() {
     f.ev(CanonicalEvent::TaskUpdated {
         task: running.clone(),
     });
-    let child = ItemId::message_block("m_bg", 0);
+    let child = ItemId::message_block(RunSeq(1), "m_bg", 0);
     f.ev(started(
         &child,
         ItemKind::AssistantText {},
@@ -779,7 +779,7 @@ fn run_end_expires_requests_and_interrupts_what_is_open() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let tool = ItemId::tool("toolu_1");
+    let tool = ItemId::tool(RunSeq(1), "toolu_1");
     f.ev(completed(&tool, main(), None, bash("make")));
     let req = request(1, "perm-1");
     f.ev(CanonicalEvent::RequestOpened {
@@ -788,7 +788,7 @@ fn run_end_expires_requests_and_interrupts_what_is_open() {
     });
     assert_eq!(f.live().open_requests.len(), 1);
     assert_eq!(f.live().open_requests[0].opened_ms, 1_300);
-    let msg = ItemId::message_block("m1", 0);
+    let msg = ItemId::message_block(RunSeq(1), "m1", 0);
     f.ev(started(&msg, ItemKind::AssistantText {}, main(), None));
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
@@ -966,7 +966,7 @@ fn events_outside_a_run_are_ignored_except_late_raw() {
     assert_eq!(f.state, State::default());
 
     f.ev(run_started(1));
-    let sub = ItemId::tool("toolu_task");
+    let sub = ItemId::tool(RunSeq(1), "toolu_task");
     let task = TaskId("a1".into());
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
@@ -1017,7 +1017,7 @@ fn completion_keeps_what_the_reducer_already_knows() {
     let mut f = Fold::new();
     f.ev(run_started(1));
     f.ev(turn_started(1, 1, prompt()));
-    let sub = ItemId::tool("toolu_task");
+    let sub = ItemId::tool(RunSeq(1), "toolu_task");
     let task = TaskId("a1".into());
     f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
     let started_ms = f.view.get(&sub).at_ms;

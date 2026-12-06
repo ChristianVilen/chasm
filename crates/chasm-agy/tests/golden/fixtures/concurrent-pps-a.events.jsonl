@@ -10,8 +10,8 @@
 {"at":"out:11865","event":{"ItemDelta":{"delta":{"Text":{"text":"Initial evaluation assumes polling is required after the command backgrounds. Re-evaluating execution parameters: since the timeout triggers an automatic notification upon completion, polling loops remain unnecessary, and waiting for the backgrounded process notification directly fulfills the request.\n\n"}},"id":"reasoning:1:out:11865"}}}
 {"at":"out:12362","event":{"Context":{"tokens":10038,"window":1048576}}}
 {"at":"out:12538","event":{"ItemCompleted":{"item":{"at_ms":11865,"body":{"Reasoning":{"text":"Initial evaluation assumes polling is required after the command backgrounds. Re-evaluating execution parameters: since the timeout triggers an automatic notification upon completion, polling loops remain unnecessary, and waiting for the backgrounded process notification directly fulfills the request.\n\n"}},"id":"reasoning:1:out:11865","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:12538","event":{"ItemStarted":{"id":"tool:call_11421289972522788447","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
-{"at":"out:12538","event":{"ItemCompleted":{"item":{"at_ms":12538,"body":{"ToolCall":{"input":{"NotificationTimeoutSeconds":60,"WaitMsBeforeAsync":10000,"command":"sleep 20 && echo a-done","toolSummary":"Sleep and echo"},"name":"run_command","tool":"Bash"}},"id":"tool:call_11421289972522788447","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12538","event":{"ItemStarted":{"id":"tool:1:call_11421289972522788447","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:12538","event":{"ItemCompleted":{"item":{"at_ms":12538,"body":{"ToolCall":{"input":{"NotificationTimeoutSeconds":60,"WaitMsBeforeAsync":10000,"command":"sleep 20 && echo a-done","toolSummary":"Sleep and echo"},"name":"run_command","tool":"Bash"}},"id":"tool:1:call_11421289972522788447","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:13099","event":{"ItemStarted":{"id":"reasoning:1:out:13099","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:13099","event":{"ItemDelta":{"delta":{"Text":{"text":"Execution context initiated via asynchronous background process. Avoiding idle polling loops while awaiting task resolution.\n\n"}},"id":"reasoning:1:out:13099"}}}
 {"at":"out:13418","event":{"ItemCompleted":{"item":{"at_ms":13099,"body":{"Reasoning":{"text":"Execution context initiated via asynchronous background process. Avoiding idle polling loops while awaiting task resolution.\n\n"}},"id":"reasoning:1:out:13099","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
@@ -19,7 +19,7 @@
 {"at":"out:13418","event":{"ItemDelta":{"delta":{"Text":{"text":"Waiting"}},"id":"text:1:out:13418"}}}
 {"at":"out:13616","event":{"ItemDelta":{"delta":{"Text":{"text":" for the command to finish..."}},"id":"text:1:out:13418"}}}
 {"at":"out:13836","event":{"Context":{"tokens":10630,"window":1048576}}}
-{"at":"out:14012","event":{"ItemResult":{"id":"tool:call_11421289972522788447","result":{"outcome":"Success","preview":"Duration: 20s\nCommand exited with code 0.\n\nCommand output:\na-done\r\n"}}}}
+{"at":"out:14012","event":{"ItemResult":{"id":"tool:1:call_11421289972522788447","result":{"outcome":"Success","preview":"Duration: 20s\nCommand exited with code 0.\n\nCommand output:\na-done\r\n"}}}}
 {"at":"out:14831","event":{"ItemDelta":{"delta":{"Text":{"text":"\n\na-done"}},"id":"text:1:out:13418"}}}
 {"at":"out:15032","event":{"Context":{"tokens":10923,"window":1048576}}}
 {"at":"out:15208","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":24076,"context_window":1048576,"input_tokens":6675,"output_tokens":840}}}}

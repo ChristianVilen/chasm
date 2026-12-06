@@ -329,7 +329,7 @@ mod tests {
     fn said(n: u64, scope: ScopeId, text: &str) -> Item {
         let body = ItemBody::AssistantText { text: text.into() };
         item(
-            ItemId::message_block(&format!("m{n}"), 0),
+            ItemId::message_block(RunSeq(1), &format!("m{n}"), 0),
             scope,
             n as i64,
             body,
@@ -344,7 +344,7 @@ mod tests {
             result: None,
         };
         item(
-            ItemId::tool(&format!("t{n}")),
+            ItemId::tool(RunSeq(1), &format!("t{n}")),
             ScopeId::Main {},
             n as i64,
             body,
@@ -354,7 +354,7 @@ mod tests {
     fn thought(n: u64, text: &str) -> Item {
         let body = ItemBody::Reasoning { text: text.into() };
         item(
-            ItemId::message_block(&format!("r{n}"), 0),
+            ItemId::message_block(RunSeq(1), &format!("r{n}"), 0),
             ScopeId::Main {},
             n as i64,
             body,

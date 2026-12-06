@@ -406,7 +406,7 @@ impl Publisher {
 
     /// Starts a streaming text or reasoning item.
     pub fn start_text(&mut self, reasoning: bool) -> Vec<Change> {
-        let id = ItemId::message_block(&format!("m{}", self.next_item), 0);
+        let id = ItemId::message_block(RunSeq(1), &format!("m{}", self.next_item), 0);
         let body = if reasoning {
             ItemBody::Reasoning {
                 text: String::new(),
@@ -421,7 +421,7 @@ impl Publisher {
 
     /// Adds a finished item that is never appended to.
     pub fn add_notice(&mut self) -> Vec<Change> {
-        let id = ItemId::tool(&format!("t{}", self.next_item));
+        let id = ItemId::tool(RunSeq(1), &format!("t{}", self.next_item));
         let body = ItemBody::ToolCall {
             tool: chasm_model::ToolKind::Other,
             name: "Probe".into(),

@@ -175,21 +175,33 @@ pub enum ScopeId {
 /// An item's identity, derived only from provider identifiers and raw
 /// evidence positions, so every rebuild yields the same IDs. Consumers
 /// compare whole IDs and never parse them.
+///
+/// IDs are unique within a session. Provider message and tool IDs are
+/// scoped by their run, since a provider may number them afresh in a
+/// resumed process; user message IDs are session-wide, and a later run's
+/// replay of one is the same message.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ItemId(String);
 
 impl ItemId {
     /// Content block `block` (zero-based, in the provider message's final
-    /// form) of an assistant message: text or reasoning.
-    pub fn message_block(message_id: &str, block: u32) -> Self {
-        Self(format!("msg:{message_id}:{block}"))
+    /// form) of an assistant message of run `run`: text or reasoning.
+    pub fn message_block(run: RunSeq, message_id: &str, block: u32) -> Self {
+        Self(format!("msg:{run}:{message_id}:{block}"))
     }
 
     /// A tool call and its result, which are one item. Also the item of a
-    /// subagent, todo list or plan that a tool call carries.
-    pub fn tool(tool_use_id: &str) -> Self {
-        Self(format!("tool:{tool_use_id}"))
+    /// subagent, todo list or plan that a tool call carries. `run` is the
+    /// run that made the call.
+    pub fn tool(run: RunSeq, tool_use_id: &str) -> Self {
+        Self(format!("tool:{run}:{tool_use_id}"))
+    }
+
+    /// The provider's tool use ID of an [`Self::tool`] item.
+    pub fn tool_use_id(&self) -> Option<&str> {
+        let rest = self.0.strip_prefix("tool:")?;
+        rest.split_once(':').map(|(_, id)| id)
     }
 
     /// A blocking request.
@@ -297,8 +309,13 @@ mod tests {
             run: RunSeq(2),
             provider: "perm-1".into(),
         };
-        assert_eq!(ItemId::message_block("msg_01", 1).as_str(), "msg:msg_01:1");
-        assert_eq!(ItemId::tool("toolu_9").as_str(), "tool:toolu_9");
+        assert_eq!(
+            ItemId::message_block(RunSeq(2), "msg_01", 1).as_str(),
+            "msg:2:msg_01:1"
+        );
+        let tool = ItemId::tool(RunSeq(2), "toolu_9:x");
+        assert_eq!(tool.as_str(), "tool:2:toolu_9:x");
+        assert_eq!(tool.tool_use_id(), Some("toolu_9:x"));
         assert_eq!(ItemId::request(&req).as_str(), "req:2:perm-1");
         assert_eq!(ItemId::at(AtKind::Raw, &pos).as_str(), "raw:2:out:512");
         let side = SpoolPos {

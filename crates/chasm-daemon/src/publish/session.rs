@@ -759,7 +759,7 @@ fn item_content(
                         },
                     )
                     .map_err(|e| internal(e.to_string()))?;
-                let tool_use_id = id.as_str().strip_prefix("tool:").unwrap_or_default();
+                let tool_use_id = id.tool_use_id().unwrap_or_default();
                 tool_output(&line, tool_use_id).unwrap_or_else(|| result.preview.clone())
             }
             _ => result.preview.clone(),

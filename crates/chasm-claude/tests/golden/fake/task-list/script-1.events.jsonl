@@ -4,15 +4,15 @@
 {"at":"out:424","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3f9a6c21-8e4d-4b17-b2a0-6d5c1e9f0b38"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:424","event":{"ItemCompleted":{"item":{"at_ms":424,"body":{"UserMessage":{"text":"tests pass, go on"}},"id":"user:3f9a6c21-8e4d-4b17-b2a0-6d5c1e9f0b38","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:636","event":{"Context":{"tokens":26103}}}
-{"at":"out:636","event":{"ItemCompleted":{"item":{"at_ms":636,"body":{"ToolCall":{"input":{"status":"completed","taskId":"1"},"name":"TaskUpdate","tool":"Other"}},"id":"tool:toolu_u1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:636","event":{"ItemCompleted":{"item":{"at_ms":636,"body":{"ToolCall":{"input":{"status":"completed","taskId":"1"},"name":"TaskUpdate","tool":"Other"}},"id":"tool:1:toolu_u1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:1094","event":{"Todos":{"op":{"Update":{"id":"1","status":"Completed"}}}}}
-{"at":"out:1094","event":{"ItemResult":{"id":"tool:toolu_u1","result":{"outcome":"Success","preview":"Updated task #1 status"}}}}
+{"at":"out:1094","event":{"ItemResult":{"id":"tool:1:toolu_u1","result":{"outcome":"Success","preview":"Updated task #1 status"}}}}
 {"at":"out:1485","event":{"Context":{"tokens":26303}}}
-{"at":"out:1485","event":{"ItemCompleted":{"item":{"at_ms":1485,"body":{"ToolCall":{"input":{"status":"in_progress","taskId":"2"},"name":"TaskUpdate","tool":"Other"}},"id":"tool:toolu_u2","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1485","event":{"ItemCompleted":{"item":{"at_ms":1485,"body":{"ToolCall":{"input":{"status":"in_progress","taskId":"2"},"name":"TaskUpdate","tool":"Other"}},"id":"tool:1:toolu_u2","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:1944","event":{"Todos":{"op":{"Update":{"id":"2","status":"InProgress"}}}}}
-{"at":"out:1944","event":{"ItemResult":{"id":"tool:toolu_u2","result":{"outcome":"Success","preview":"Updated task #2 status"}}}}
+{"at":"out:1944","event":{"ItemResult":{"id":"tool:1:toolu_u2","result":{"outcome":"Success","preview":"Updated task #2 status"}}}}
 {"at":"out:2333","event":{"Context":{"tokens":26453}}}
-{"at":"out:2333","event":{"ItemCompleted":{"item":{"at_ms":2333,"body":{"AssistantText":{"text":"Shipping."}},"id":"msg:msg_u3:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:2333","event":{"ItemCompleted":{"item":{"at_ms":2333,"body":{"AssistantText":{"text":"Shipping."}},"id":"msg:1:msg_u3:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:2724","event":{"Context":{"window":200000}}}
 {"at":"out:2724","event":{"Usage":{"usage":{"cache_creation_tokens":1550,"cache_read_tokens":77300,"context_window":200000,"cost_usd":0.3,"input_tokens":9,"output_tokens":45}}}}
 {"at":"out:2724","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

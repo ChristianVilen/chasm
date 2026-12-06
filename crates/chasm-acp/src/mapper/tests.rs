@@ -380,7 +380,7 @@ fn tool_calls_are_items_revised_by_updates_and_ended_by_their_result() {
     let [item] = items(&ev)[..] else {
         panic!("{ev:?}")
     };
-    assert_eq!(item.id, ItemId::tool("c1"));
+    assert_eq!(item.id, ItemId::tool(RunSeq(1), "c1"));
     // An update that changes nothing about the call gives nothing; one
     // that changes its input revises it.
     assert_eq!(
@@ -402,7 +402,7 @@ fn tool_calls_are_items_revised_by_updates_and_ended_by_their_result() {
     assert_eq!(
         ev,
         [CanonicalEvent::ItemResult {
-            id: ItemId::tool("c1"),
+            id: ItemId::tool(RunSeq(1), "c1"),
             result: ToolResult {
                 outcome: ToolOutcome::Success,
                 preview: "a.txt".into(),
@@ -590,7 +590,7 @@ fn permission_requests_are_approvals_resolved_by_the_written_answer() {
         );
         // The call it gates is announced with it.
         assert!(
-            matches!(&ev[0], CanonicalEvent::ItemStarted { id, .. } if *id == ItemId::tool("c1"))
+            matches!(&ev[0], CanonicalEvent::ItemStarted { id, .. } if *id == ItemId::tool(RunSeq(1), "c1"))
         );
         let req_id = RequestId {
             run: RunSeq(1),
@@ -603,7 +603,7 @@ fn permission_requests_are_approvals_resolved_by_the_written_answer() {
                 req: Request::Approval {
                     tool: "rm x".into(),
                     input: json!({"command": "rm x"}),
-                    item: Some(ItemId::tool("c1")),
+                    item: Some(ItemId::tool(RunSeq(1), "c1")),
                     always: Some(AlwaysOffer::Option {
                         option_id: "always".into(),
                         label: "Always".into(),
@@ -867,7 +867,10 @@ fn a_call_cancelled_mid_run_is_interrupted_whenever_it_fails() {
             _ => None,
         })
         .collect();
-    assert_eq!(outcomes, [(ItemId::tool("c"), ToolOutcome::Interrupted)]);
+    assert_eq!(
+        outcomes,
+        [(ItemId::tool(RunSeq(1), "c"), ToolOutcome::Interrupted)]
+    );
     let mut f2 = Feed::new();
     f2.session();
     f2.prompt(2, "go");

@@ -133,7 +133,7 @@ fn requests_open_and_resolve() {
                 req: Request::Approval {
                     tool: "Bash".into(),
                     input: json!({"command": "ls"}),
-                    item: Some(ItemId::tool("toolu_1")),
+                    item: Some(ItemId::tool(RunSeq(1), "toolu_1")),
                     always: None,
                     options: None,
                 },
@@ -425,7 +425,9 @@ fn background_work_after_a_turn_starts_no_turn_until_claude_does() {
         ]
     );
     let child = events.iter().find_map(|event| match event {
-        CanonicalEvent::ItemCompleted { item } if item.id == ItemId::tool("toolu_child") => {
+        CanonicalEvent::ItemCompleted { item }
+            if item.id == ItemId::tool(RunSeq(1), "toolu_child") =>
+        {
             Some(item)
         }
         _ => None,
@@ -437,7 +439,7 @@ fn background_work_after_a_turn_starts_no_turn_until_claude_does() {
             &ScopeId::Agent {
                 task: TaskId("a1".into())
             },
-            &Some(ItemId::tool("toolu_agent")),
+            &Some(ItemId::tool(RunSeq(1), "toolu_agent")),
             None
         )
     );
@@ -500,7 +502,7 @@ fn a_result_before_its_calls_final_frame_is_kept() {
         tool_use("m1", "toolu_1", "Bash", None),
     ]);
     assert!(events.iter().any(|event| matches!(event,
-        CanonicalEvent::ItemResult { id, .. } if *id == ItemId::tool("toolu_1"))));
+        CanonicalEvent::ItemResult { id, .. } if *id == ItemId::tool(RunSeq(1), "toolu_1"))));
 }
 
 #[test]
@@ -523,7 +525,7 @@ fn an_aborted_message_is_interrupted_and_echoes_are_shown_once() {
         items,
         [
             ("user:u1".to_owned(), ItemStatus::Complete),
-            ("msg:m1:0".to_owned(), ItemStatus::Interrupted),
+            ("msg:1:m1:0".to_owned(), ItemStatus::Interrupted),
         ]
     );
 }

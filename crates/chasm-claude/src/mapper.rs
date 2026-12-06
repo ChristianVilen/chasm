@@ -428,17 +428,17 @@ impl Mapper {
             let text = |key| block[key].as_str().unwrap_or_default().to_owned();
             let (id, body) = match block["type"].as_str() {
                 Some("text") => (
-                    ItemId::message_block(message_id, index),
+                    ItemId::message_block(self.run, message_id, index),
                     ItemBody::AssistantText { text: text("text") },
                 ),
                 Some("thinking") => (
-                    ItemId::message_block(message_id, index),
+                    ItemId::message_block(self.run, message_id, index),
                     ItemBody::Reasoning {
                         text: text("thinking"),
                     },
                 ),
                 Some("redacted_thinking") => (
-                    ItemId::message_block(message_id, index),
+                    ItemId::message_block(self.run, message_id, index),
                     ItemBody::Reasoning {
                         text: String::new(),
                     },
@@ -452,7 +452,7 @@ impl Mapper {
                         call.call = Some((name.to_owned(), block["input"].clone()));
                         self.apply_todo_call(tool_id, out);
                     }
-                    (ItemId::tool(tool_id), body)
+                    (ItemId::tool(self.run, tool_id), body)
                 }
                 // Kept raw with the whole frame.
                 _ => {
@@ -490,11 +490,11 @@ impl Mapper {
                 let block = &event["content_block"];
                 let (id, kind) = match block["type"].as_str() {
                     Some("text") => (
-                        ItemId::message_block(&message, index as u32),
+                        ItemId::message_block(self.run, &message, index as u32),
                         ItemKind::AssistantText {},
                     ),
                     Some("thinking" | "redacted_thinking") => (
-                        ItemId::message_block(&message, index as u32),
+                        ItemId::message_block(self.run, &message, index as u32),
                         ItemKind::Reasoning {},
                     ),
                     Some("tool_use") if let Some(tool_id) = block["id"].as_str() => {
@@ -507,7 +507,7 @@ impl Mapper {
                         let takes_result =
                             matches!(kind, ItemKind::ToolCall { .. } | ItemKind::Subagent {});
                         self.tools.insert(tool_id.to_owned(), takes_result);
-                        (ItemId::tool(tool_id), kind)
+                        (ItemId::tool(self.run, tool_id), kind)
                     }
                     // Its final frame says what it is.
                     _ => return true,
@@ -674,7 +674,9 @@ impl Mapper {
                 Request::Approval {
                     tool: tool.to_owned(),
                     input: input.clone(),
-                    item: request["tool_use_id"].as_str().map(ItemId::tool),
+                    item: request["tool_use_id"]
+                        .as_str()
+                        .map(|id| ItemId::tool(self.run, id)),
                     always: Some(allow_rules(&request["permission_suggestions"]))
                         .filter(|rules| !rules.is_empty())
                         .map(|rules| AlwaysOffer::Rules { rules }),
@@ -816,7 +818,7 @@ impl Mapper {
             });
         }
         out.push(CanonicalEvent::ItemResult {
-            id: ItemId::tool(tool_id),
+            id: ItemId::tool(self.run, tool_id),
             result,
         });
     }
@@ -911,7 +913,7 @@ impl Mapper {
             },
             description: frame["description"].as_str().unwrap_or_default().to_owned(),
             status: TaskStatus::Running,
-            item: tool_id.map(ItemId::tool),
+            item: tool_id.map(|id| ItemId::tool(self.run, id)),
         };
         self.tasks.insert(
             id.clone(),
@@ -1034,7 +1036,10 @@ impl Mapper {
             .map(|id| TaskId(id.to_owned()))
             .or_else(|| self.tool_tasks.get(parent).cloned())
             .unwrap_or_else(|| TaskId(parent.to_owned()));
-        (ScopeId::Agent { task }, Some(ItemId::tool(parent)))
+        (
+            ScopeId::Agent { task },
+            Some(ItemId::tool(self.run, parent)),
+        )
     }
 
     fn request_id(&self, provider: &str) -> RequestId {

@@ -124,13 +124,13 @@ impl Interp {
     fn new_item(&mut self, kind: u8, agent: Option<u8>) -> usize {
         let kind = kind % 4;
         let id = match kind {
-            0 | 1 => ItemId::message_block(&self.fresh("m"), 0),
-            _ => ItemId::tool(&self.fresh("toolu_")),
+            0 | 1 => ItemId::message_block(RunSeq(1), &self.fresh("m"), 0),
+            _ => ItemId::tool(RunSeq(1), &self.fresh("toolu_")),
         };
         let (scope, parent) = match agent {
             Some(t) => (
                 ScopeId::Agent { task: task_id(t) },
-                Some(ItemId::tool(&format!("sub{}", t % 3))),
+                Some(ItemId::tool(RunSeq(1), &format!("sub{}", t % 3))),
             ),
             None => (ScopeId::Main {}, None),
         };

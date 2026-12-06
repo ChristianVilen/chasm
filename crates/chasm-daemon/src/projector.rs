@@ -506,6 +506,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_later_run_reusing_message_and_tool_ids_makes_new_items() {
+        // The second process numbers its messages and tool calls afresh,
+        // so it says the same IDs again about new content.
+        let lines = script_lines(APPROVAL);
+        let mut p = Projector::new(&Claude);
+        let mut items = Items::new();
+        feed(&mut p, &mut items, RunSeq(1), &lines, true);
+        let first = items.len();
+        feed(&mut p, &mut items, RunSeq(2), &lines, true);
+        let ids: std::collections::HashSet<_> = items.values().map(|i| &i.id).collect();
+        assert_eq!(ids.len(), items.len(), "one item ID at two positions");
+        let said = |run: &str| {
+            items
+                .values()
+                .filter(|i| i.id.as_str().starts_with(&format!("msg:{run}:")))
+                .count()
+        };
+        assert!(said("1") > 0);
+        assert_eq!(said("1"), said("2"));
+        // The repeated user message is the first run's, shown once.
+        assert!(items.len() < 2 * first);
+    }
+
     /// A harness whose mapper reads chasmd's writes and the agent's lines as
     /// one stream, and whose every event depends on all evidence before
     /// it, so evidence fed out of order, twice or not at all shows.
@@ -565,7 +589,7 @@ mod tests {
                 match ev {
                     RunEvidence::In { req_id, at_ms, .. } => {
                         self.seen.push(format!("in{req_id}"));
-                        let id = ItemId::message_block(&format!("in{}-{req_id}", self.run), 0);
+                        let id = ItemId::message_block(RunSeq(self.run), &format!("in{req_id}"), 0);
                         out.push(self.done(id, at_ms));
                     }
                     RunEvidence::Out {
@@ -576,8 +600,11 @@ mod tests {
                         self.seen.push(format!("out{offset}"));
                         match (line.first(), self.open.clone()) {
                             (Some(b'('), None) => {
-                                let id =
-                                    ItemId::message_block(&format!("o{}-{offset}", self.run), 0);
+                                let id = ItemId::message_block(
+                                    RunSeq(self.run),
+                                    &format!("o{offset}"),
+                                    0,
+                                );
                                 self.open = Some(id.clone());
                                 out.push(CanonicalEvent::ItemStarted {
                                     id,
@@ -595,8 +622,11 @@ mod tests {
                                 delta: Delta::Text { text: self.text() },
                             }),
                             (_, None) => {
-                                let id =
-                                    ItemId::message_block(&format!("l{}-{offset}", self.run), 0);
+                                let id = ItemId::message_block(
+                                    RunSeq(self.run),
+                                    &format!("l{offset}"),
+                                    0,
+                                );
                                 out.push(self.done(id, at_ms));
                             }
                         }

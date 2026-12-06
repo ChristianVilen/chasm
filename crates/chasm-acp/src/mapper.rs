@@ -703,7 +703,7 @@ impl<D: Dialect> AcpMapper<D> {
     /// changes, and its result once it ends. Returns its item.
     fn tool(&mut self, update: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> Option<ItemId> {
         let call_id = update["toolCallId"].as_str()?;
-        let id = ItemId::tool(call_id);
+        let id = ItemId::tool(self.run, call_id);
         match self.tools.get_mut(call_id) {
             None => {
                 // A new tool call means the turn went on past any failure.
