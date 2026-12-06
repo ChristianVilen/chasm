@@ -7,6 +7,10 @@
 //! its terminal's screen. A terminal has one view, for its current run,
 //! shared by whatever shows it.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use chasm_model::{ActionId, DividerId, PaneId, RunSeq, TerminalId, WindowId};
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction, LayoutRev, Node, PlaceResource, Placement, Ratio, Side,
@@ -14,10 +18,10 @@ use chasm_protocol::layout::{
 };
 use chasm_protocol::{Action, Rejection, TerminalLifecycle, WorktreeRef};
 use gpui::{
-    AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, EmptyView,
-    Entity, EntityId, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
-    SharedString, SpringAnimation, Stateful, StyleRefinement, Window, div, prelude::*, px,
-    relative,
+    AnimationExt, AnyElement, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent,
+    EmptyView, Entity, EntityId, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, SpringAnimation, Stateful, StyleRefinement,
+    Window, div, prelude::*, px, relative,
 };
 
 use super::{Shell, placeholder, read_only};
@@ -80,6 +84,39 @@ pub(super) struct Preview {
     ratio: Ratio,
     /// Let go and sent; drawn until its record moves on or it is refused.
     released: bool,
+}
+
+/// Where each split was last laid out, for the ratio at the point a
+/// divider is let go, and the divider pressed last. GPUI starts a drag in
+/// the move that crosses its threshold and reports moves only after it,
+/// so a drag let go in that first move has no move of its own.
+#[derive(Default)]
+pub(super) struct Dividers {
+    bounds: Rc<RefCell<HashMap<DividerId, Bounds<Pixels>>>>,
+    pressed: Option<SplitDrag>,
+}
+
+impl Dividers {
+    /// Forgets where the dividers were laid out, keeping a pressed one's
+    /// until it is let go.
+    pub(super) fn forget_laid_out(&mut self) {
+        let pressed = self.pressed.as_ref().map(|d| d.divider);
+        self.bounds
+            .borrow_mut()
+            .retain(|id, _| Some(*id) == pressed);
+    }
+}
+
+/// The ratio that puts `axis`'s divider of a split laid out in `bounds`
+/// at `at`.
+fn ratio_at(axis: Axis, bounds: Bounds<Pixels>, at: Point<Pixels>) -> Ratio {
+    let fraction = match axis {
+        Axis::LeftRight => f32::from(at.x - bounds.origin.x) / f32::from(bounds.size.width).max(1.),
+        Axis::TopBottom => {
+            f32::from(at.y - bounds.origin.y) / f32::from(bounds.size.height).max(1.)
+        }
+    };
+    Ratio::clamped((fraction * 1000.).round() as i32)
 }
 
 /// A terminal whose directory went away: Enter opens it in its worktree
@@ -404,12 +441,14 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    this.dividers.pressed = Some(reset.clone());
                     if event.click_count == 2 {
                         this.set_ratio(&reset, Ratio::HALF, cx);
                     }
                 }),
             )
             .on_drag(drag.clone(), |_, _, _, cx| cx.new(|_| EmptyView));
+        let laid_out = self.dividers.bounds.clone();
         div()
             .relative()
             .flex()
@@ -417,22 +456,19 @@ impl Shell {
             .min_w_0()
             .min_h_0()
             .when(axis == Axis::TopBottom, |split| split.flex_col())
+            // Its panes and line fill it.
+            .on_children_prepainted(move |children, _, _| {
+                if let (Some(first), Some(second)) = (children.first(), children.get(2)) {
+                    laid_out.borrow_mut().insert(divider, first.union(second));
+                }
+            })
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<SplitDrag>, _, cx| {
                     if *event.drag(cx) != drag {
                         return;
                     }
-                    let (bounds, at) = (event.bounds, event.event.position);
-                    let fraction = match drag.axis {
-                        Axis::LeftRight => {
-                            f32::from(at.x - bounds.origin.x) / f32::from(bounds.size.width).max(1.)
-                        }
-                        Axis::TopBottom => {
-                            f32::from(at.y - bounds.origin.y)
-                                / f32::from(bounds.size.height).max(1.)
-                        }
-                    };
-                    this.drag_to(&drag, Ratio::clamped((fraction * 1000.).round() as i32), cx);
+                    let ratio = ratio_at(drag.axis, event.bounds, event.event.position);
+                    this.drag_to(&drag, ratio, cx);
                 }),
             )
             .child(first)
@@ -476,9 +512,23 @@ impl Shell {
         cx.notify();
     }
 
-    /// Lets go of the dragged divider: its ratio goes to chasmd, against
-    /// the revision the drag started at.
-    pub(super) fn release_drag(&mut self, cx: &mut Context<Self>) {
+    /// Lets go of the dragged divider at `at`: its ratio there goes to
+    /// chasmd, against the revision the drag started at.
+    pub(super) fn release_drag(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let pressed = self.dividers.pressed.take();
+        let drag = match &self.preview {
+            Some(p) if !p.released => p.drag.clone(),
+            // Started in the move it was let go in.
+            _ if cx.has_active_drag() => match pressed {
+                Some(drag) => drag,
+                None => return,
+            },
+            _ => return,
+        };
+        let bounds = self.dividers.bounds.borrow().get(&drag.divider).copied();
+        if let Some(bounds) = bounds {
+            self.drag_to(&drag, ratio_at(drag.axis, bounds, at), cx);
+        }
         let Some(preview) = self.preview.as_mut().filter(|p| !p.released) else {
             return;
         };

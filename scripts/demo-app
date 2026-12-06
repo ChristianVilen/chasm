@@ -11,6 +11,7 @@ Usage:
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y
   scripts/demo-app click --state DIR X Y [right|double]
+  scripts/demo-app drag --state DIR X Y X2 Y2
   scripts/demo-app paste --state DIR FILE
   scripts/demo-app drop --state DIR X Y FILE...
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
@@ -72,7 +73,7 @@ Options:
                with the same DIR reattaches: it starts chasmd again if it
                is stopped and skips the setup. Remove it all with `down`.
   --no-build   Use the binaries already built in target/debug.
-  --control    Let front, keys, move, click, shot and back drive the
+  --control    Let front, keys, move, click, drag, shot and back drive the
                app. Its window then opens without taking the keyboard
                from the app in front.
 
@@ -108,6 +109,9 @@ or the mouse from the app in front:
                window's content, so hover follows it. It must be in front.
   click        Move there, then click the left button, the right one, or
                the left one twice as a double click.
+  drag         Move to X, Y, then press the left button, move to X2, Y2
+               and release it there, with no frame between, as a quick
+               flick does.
   paste        Paste FILE into the focused view as ⌘V would: an image by
                its extension, or else its text. The user's clipboard is
                left alone.
@@ -140,7 +144,7 @@ unset CHASM_DEV_CONTROL
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | paste | drop | shot | back)
+  trigger | down | reap | front | keys | move | click | drag | paste | drop | shot | back)
     command=$1
     shift
     ;;
@@ -487,9 +491,9 @@ control() {
 }
 
 case "$command" in
-  front | keys | move | click | paste | drop | shot | back)
+  front | keys | move | click | drag | paste | drop | shot | back)
     case "$command:${#args[@]}" in
-      front:0 | back:0 | keys:[1-9]* | shot:1 | move:2 | click:2 | click:3) ;;
+      front:0 | back:0 | keys:[1-9]* | shot:1 | move:2 | click:2 | click:3 | drag:4) ;;
       paste:1 | drop:[3-9]* | drop:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
@@ -509,6 +513,16 @@ case "$command" in
           exit 2
         }
         control "$command ${args[*]}" >/dev/null
+        ;;
+      drag)
+        point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
+        for a in "${args[@]}"; do
+          [[ $a =~ $point ]] || {
+            usage >&2
+            exit 2
+          }
+        done
+        control "drag ${args[*]}" >/dev/null
         ;;
       paste)
         file="$(cd "$(dirname "${args[0]}")" && pwd)/$(basename "${args[0]}")"

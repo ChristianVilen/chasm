@@ -24,6 +24,9 @@
 //! - `click X Y [right|double]` moves there, waits for a frame, then
 //!   presses and releases the left (or right) button, or the left twice
 //!   as a double click. Points are inside the content.
+//! - `drag X Y X2 Y2` moves to (X, Y), waits for a frame, then presses
+//!   the left button there, moves to (X2, Y2) and releases it there, in
+//!   one turn, as a flick too quick for a frame between does.
 //! - `scroll X Y DX DY COUNT INTERVAL_MS` sends COUNT scroll events of
 //!   (DX, DY) pixels at (X, Y), INTERVAL_MS apart, as a trackpad would;
 //!   hover follows the pointer, so `move` there first.
@@ -243,6 +246,55 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                     drawn(window, cx).await?;
                 }
             }
+            Ok(String::new())
+        }
+        (Some("drag"), [x, y, x2, y2]) => {
+            let (from, to) = (parse_point(x, y)?, parse_point(x2, y2)?);
+            visible_at(window, from, cx)?;
+            visible_at(window, to, cx)?;
+            let modifiers = Modifiers::default();
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: from,
+                        pressed_button: None,
+                        modifiers,
+                    }),
+                    cx,
+                );
+            })?;
+            drawn(window, cx).await?;
+            let button = MouseButton::Left;
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position: from,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: to,
+                        pressed_button: Some(button),
+                        modifiers,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position: to,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })?;
+            drawn(window, cx).await?;
             Ok(String::new())
         }
         (Some("scroll"), [x, y, dx, dy, count, interval]) => {

@@ -191,6 +191,8 @@ pub struct Shell {
     slots: HashMap<PaneId, split::Slot>,
     /// A dragged divider, drawn where it was let go until chasmd has it.
     preview: Option<split::Preview>,
+    /// Where the splits were laid out, and a divider pressed.
+    dividers: split::Dividers,
     /// An agent or shell outside every worktree, shown instead of `place`.
     loose: Option<Selection>,
     /// Selections on their way to chasmd when `loose` was picked: where
@@ -392,6 +394,7 @@ impl Shell {
             tab: None,
             slots: HashMap::new(),
             preview: None,
+            dividers: split::Dividers::default(),
             loose: None,
             loose_after: Vec::new(),
             ops: LayoutOps::default(),
@@ -2739,12 +2742,14 @@ impl Shell {
             .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| this.run(*cmd, window, cx)))
             // A divider is let go wherever the mouse is, over what lets
             // the window see it or not.
-            .capture_any_mouse_up(
-                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.release_drag(cx)),
-            )
+            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                this.release_drag(event.position, cx)
+            }))
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, _, cx| this.release_drag(cx)),
+                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                    this.release_drag(event.position, cx)
+                }),
             )
             // A click disarms the prefix and goes on to what it clicked.
             .capture_any_mouse_down(
@@ -2850,6 +2855,8 @@ impl Render for Shell {
         #[cfg(test)]
         tests::PANES.with(|n| n.set(n.get() + 1));
         self.pane_drawn = Some(self.pane_stamp(window, cx));
+        // The splits drawn now lay their dividers out again.
+        self.dividers.forget_laid_out();
         // Fills the frame [`Root`] gives it, which isn't a flex row:
         // `flex_1` alone would leave it as narrow as what it shows.
         spin_scope(cx.entity_id(), self.pane(window, cx).size_full())
