@@ -6,9 +6,11 @@
 //! `projects` table, and its row and worktrees go to the global actor. A
 //! path in no repository is left alone.
 //!
-//! A session's directory is loaded only if no worktree the catalog has
-//! listed holds it: it would list the same worktrees again. A repository
-//! nested in that worktree is loaded, as its own project.
+//! A session's directory, or a path whose project the CLI asks for, is
+//! loaded only if no worktree the catalog has listed holds it: it would
+//! list the same worktrees again. A repository nested in that worktree is
+//! loaded, as its own project. A waiting caller is told the project as last
+//! listed.
 //!
 //! Worktree diff stats are read on a thread of their own after each load,
 //! so a caller waiting on a load never waits on them. A project loaded again
@@ -40,9 +42,26 @@ pub struct Load {
     pub path: PathBuf,
     /// Told once the project's rows are queued for the global actor, or
     /// why the path's project couldn't be read.
-    pub done: Option<Sender<Loaded>>,
-    /// Skipped if a worktree the catalog has listed holds the path.
+    pub done: Option<Done>,
+    /// Skipped if a worktree the catalog has listed holds the path; `done`
+    /// is then told the project's id.
     pub unless_listed: bool,
+}
+
+/// Whom a load tells what it came to.
+pub enum Done {
+    Rows(Sender<Loaded>),
+    Id(Sender<Result<ProjectId, String>>),
+}
+
+impl Done {
+    fn send(self, loaded: Loaded) {
+        // A caller that stopped waiting needs nothing.
+        match self {
+            Done::Rows(tx) => drop(tx.send(loaded)),
+            Done::Id(tx) => drop(tx.send(loaded.map(|(row, _)| row.id))),
+        }
+    }
 }
 
 impl Load {
@@ -66,10 +85,26 @@ impl Load {
     /// The path's project, `done` told once it is loaded.
     pub fn waited(path: impl Into<PathBuf>, done: Sender<Loaded>) -> Self {
         Self {
-            done: Some(done),
+            done: Some(Done::Rows(done)),
             ..Self::path(path)
         }
     }
+
+    /// The path's project's id, at once if a worktree the catalog has
+    /// listed holds the path, else once the project is loaded.
+    pub fn known(path: impl Into<PathBuf>, done: Sender<Result<ProjectId, String>>) -> Self {
+        Self {
+            done: Some(Done::Id(done)),
+            ..Self::unless_listed(path)
+        }
+    }
+}
+
+/// A project as the catalog last listed it.
+struct Listed {
+    id: ProjectId,
+    /// Its worktrees' directories, but for those git can prune.
+    paths: Vec<PathBuf>,
 }
 
 /// Starts the catalog thread, which reads `chasm.sqlite` at `db_path`.
@@ -91,15 +126,18 @@ pub fn spawn(
         };
         let tools = Tools::inherit();
         let diffs = spawn_diffs(tools.clone(), global.clone());
-        // The worktrees of each project as last listed, by common git dir.
-        let mut listed: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+        // Each project as last listed, by common git dir.
+        let mut listed: HashMap<PathBuf, Listed> = HashMap::new();
         while let Ok(load) = rx.recv() {
             let Load {
                 path,
                 done,
                 unless_listed,
             } = load;
-            if unless_listed && listed_already(&listed, &path) {
+            if unless_listed && let Some(id) = listing(&listed, &path) {
+                if let Some(Done::Id(done)) = done {
+                    let _ = done.send(Ok(id.clone()));
+                }
                 continue;
             }
             let loaded = match register(&db, &tools, &path) {
@@ -111,7 +149,11 @@ pub fn spawn(
                         .iter()
                         .filter(|w| !w.bare && w.prunable.is_none());
                     let paths = paths.map(|w| w.path.clone()).collect();
-                    listed.insert(catalog.project.git_dir.clone(), paths);
+                    let known = Listed {
+                        id: row.id.clone(),
+                        paths,
+                    };
+                    listed.insert(catalog.project.git_dir.clone(), known);
                     let msg = GlobalMsg::Project {
                         row: row.clone(),
                         worktrees: worktrees.clone(),
@@ -136,32 +178,46 @@ pub fn spawn(
                 Err(e) => Err(e),
             };
             if let Some(done) = done {
-                let _ = done.send(loaded);
+                done.send(loaded);
             }
         }
     });
     tx
 }
 
-/// Whether the deepest of the `listed` worktrees that holds `path` holds
-/// it with no repository nested between them, and is still a checkout.
-fn listed_already(listed: &HashMap<PathBuf, Vec<PathBuf>>, path: &Path) -> bool {
-    let Ok(path) = std::fs::canonicalize(path) else {
-        return false;
+/// The id of the `listed` project whose worktree holds `path`, a file by
+/// its directory as [`Catalog::load`] resolves it: the deepest worktree
+/// that still checks out that project's repository, if no repository is
+/// nested between it and `path`.
+fn listing<'a>(listed: &'a HashMap<PathBuf, Listed>, path: &Path) -> Option<&'a ProjectId> {
+    let dir = if path.is_dir() { path } else { path.parent()? };
+    let path = std::fs::canonicalize(dir).ok()?;
+    let (id, worktree) = listed
+        .iter()
+        .flat_map(|(git_dir, known)| known.paths.iter().map(move |w| (git_dir, known, w)))
+        .filter(|(git_dir, _, w)| path.starts_with(w) && checks_out(w, git_dir))
+        .map(|(_, known, w)| (&known.id, w))
+        .max_by_key(|(_, w)| w.components().count())?;
+    let held = path
+        .ancestors()
+        .take_while(|dir| dir != worktree)
+        .all(|dir| dir.join(".git").symlink_metadata().is_err());
+    held.then_some(id)
+}
+
+/// Whether `worktree` is a checkout of the repository at `git_dir`: its
+/// `.git` is that directory, or a `gitdir:` file pointing into it.
+fn checks_out(worktree: &Path, git_dir: &Path) -> bool {
+    let dot_git = worktree.join(".git");
+    let target = match std::fs::read_to_string(&dot_git) {
+        Ok(text) => match text.strip_prefix("gitdir:") {
+            Some(to) => worktree.join(to.trim()),
+            None => return false,
+        },
+        // A directory, or nothing, which canonicalize turns away.
+        Err(_) => dot_git,
     };
-    let Some(worktree) = listed
-        .values()
-        .flatten()
-        .filter(|w| path.starts_with(w))
-        .max_by_key(|w| w.components().count())
-    else {
-        return false;
-    };
-    worktree.join(".git").symlink_metadata().is_ok()
-        && path
-            .ancestors()
-            .take_while(|dir| dir != worktree)
-            .all(|dir| dir.join(".git").symlink_metadata().is_err())
+    std::fs::canonicalize(target).is_ok_and(|t| t.starts_with(git_dir))
 }
 
 /// Starts the diff thread, which reads the diff stats of each loaded
@@ -282,18 +338,40 @@ mod tests {
     fn a_listed_worktree_holds_only_paths_with_no_repository_between() {
         let tmp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(tmp.path()).unwrap();
+        let git_dir = base.join("git");
+        fs::create_dir_all(git_dir.join("worktrees").join("wt")).unwrap();
         let worktree = base.join("wt");
         let nested = worktree.join("sub").join("nested");
         fs::create_dir_all(nested.join("deeper")).unwrap();
-        let listed = HashMap::from([(base.join("git"), vec![worktree.clone()])]);
+        let known = Listed {
+            id: ProjectId("p".into()),
+            paths: vec![worktree.clone()],
+        };
+        let listed = HashMap::from([(git_dir.clone(), known)]);
+        let held = |path: &Path| listing(&listed, path).is_some_and(|id| id.0 == "p");
         // Its checkout is gone: nothing is listed there any more.
-        assert!(!listed_already(&listed, &worktree.join("sub")));
-        fs::write(worktree.join(".git"), "gitdir: elsewhere\n").unwrap();
-        assert!(listed_already(&listed, &worktree));
-        assert!(listed_already(&listed, &worktree.join("sub")));
+        assert!(!held(&worktree.join("sub")));
+        let pointing = |to: &Path| {
+            let text = format!("gitdir: {}\n", to.display());
+            fs::write(worktree.join(".git"), text).unwrap();
+        };
+        pointing(&git_dir.join("worktrees").join("wt"));
+        assert!(held(&worktree));
+        assert!(held(&worktree.join("sub")));
+        // A file is held by its directory, even as a link from elsewhere.
+        fs::write(worktree.join("sub").join("f"), "").unwrap();
+        assert!(held(&worktree.join("sub").join("f")));
+        fs::create_dir(base.join("out")).unwrap();
+        std::os::unix::fs::symlink(worktree.join("sub").join("f"), base.join("out").join("f"))
+            .unwrap();
+        assert!(!held(&base.join("out").join("f")));
         fs::create_dir(nested.join(".git")).unwrap();
-        assert!(!listed_already(&listed, &nested));
-        assert!(!listed_already(&listed, &nested.join("deeper")));
-        assert!(!listed_already(&listed, &base));
+        assert!(!held(&nested));
+        assert!(!held(&nested.join("deeper")));
+        assert!(!held(&base));
+        // Another repository's checkout now.
+        fs::create_dir_all(base.join("other").join("worktrees").join("wt")).unwrap();
+        pointing(&base.join("other").join("worktrees").join("wt"));
+        assert!(!held(&worktree));
     }
 }

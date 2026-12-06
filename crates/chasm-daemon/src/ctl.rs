@@ -86,6 +86,12 @@ pub enum Request {
     ProjectAdd {
         path: PathBuf,
     },
+    /// The project containing `path`: as last listed if a worktree chasmd
+    /// has listed holds `path`, else registered and listed as by
+    /// `ProjectAdd`.
+    ProjectOf {
+        path: PathBuf,
+    },
     /// Read every registered project's worktrees again.
     ProjectRefresh,
     /// Stop run `run_id`, the current run of agent session `session_id`,
@@ -147,6 +153,10 @@ pub enum Response {
         name: String,
         root: String,
         worktrees: Vec<String>,
+    },
+    /// The project `ProjectOf` asked for.
+    ProjectIs {
+        project_id: String,
     },
     /// The target `ResolveTarget` asked for: the worktree, the directory
     /// to start in (`None`: the worktree's root) and the revision of its

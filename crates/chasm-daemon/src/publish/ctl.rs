@@ -158,6 +158,15 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Err(e) => Response::Error(e),
             }
         }
+        Request::ProjectOf { path } => {
+            let (done, loaded) = std::sync::mpsc::channel();
+            shared.load(super::catalog::Load::known(path, done));
+            match loaded.recv() {
+                Ok(Ok(id)) => Response::ProjectIs { project_id: id.0 },
+                Ok(Err(e)) => Response::Error(e),
+                Err(_) => Response::Error("the project catalog has stopped".into()),
+            }
+        }
         Request::ProjectRefresh => {
             shared.publish(GlobalMsg::Refresh);
             Response::Done

@@ -212,3 +212,60 @@ fn a_repository_nested_in_a_listed_worktree_is_its_own_project() {
     want.sort();
     assert_eq!(projects(&fx), want);
 }
+
+#[test]
+fn asking_for_a_listed_worktrees_project_lists_nothing_again() {
+    let fx = Fixture::new();
+    let project_of = |path: &Path| match fx.live.ctl(Ctl::ProjectOf { path: path.into() }) {
+        Response::ProjectIs { project_id } => project_id,
+        other => panic!("{other:?}"),
+    };
+    // The diff stat of a worktree reads its index's path.
+    let diff_stats = |dir: &Path| {
+        let needle = format!(
+            "-C {} rev-parse --path-format=absolute --git-path index",
+            dir.display()
+        );
+        fs::read_to_string(&fx.log)
+            .map_or(0, |log| log.lines().filter(|l| l.contains(&needle)).count())
+    };
+    // The fixture's own loads have had their stats read.
+    wait_until("the fixture's diff stats", || diff_stats(&fx.roots[1]) == 1);
+    let before = fx.catalog_calls();
+    let stats_before = diff_stats(&fx.roots[0]) + diff_stats(&fx.linked);
+
+    let project = project_of(&fx.roots[0]);
+    for _ in 0..10 {
+        assert_eq!(project_of(&fx.linked), project);
+        assert_eq!(project_of(&fx.linked.join("sub")), project);
+        assert_eq!(project_of(&fx.roots[0]), project);
+    }
+    fx.barrier();
+    // Stats are read in the order loads queue them, so the barrier's come
+    // after any the lookups queued.
+    wait_until("the barrier's diff stats", || diff_stats(&fx.roots[1]) == 2);
+    assert_eq!(fx.catalog_calls() - before, 2, "only the barrier's");
+    assert_eq!(
+        diff_stats(&fx.roots[0]) + diff_stats(&fx.linked),
+        stats_before
+    );
+
+    // A worktree made behind chasmd's back isn't listed yet: its project is
+    // listed again, once.
+    let added = fx.linked.with_file_name("a-new");
+    git(
+        &fx.roots[0],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "new",
+            added.to_str().unwrap(),
+        ],
+    );
+    let before = fx.catalog_calls();
+    assert_eq!(project_of(&added), project);
+    assert_eq!(project_of(&added), project);
+    assert_eq!(fx.catalog_calls() - before, 2);
+}

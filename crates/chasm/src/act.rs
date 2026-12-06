@@ -282,8 +282,8 @@ pub struct WorktreeArgs {
 /// The project containing `path`, registering it if needed.
 pub fn project_id(paths: &ChannelPaths, path: &std::path::Path) -> Result<ProjectId> {
     let path = std::path::absolute(path)?;
-    match ctl::request(paths, &ctl::Request::ProjectAdd { path })? {
-        Response::ProjectAdded { project_id, .. } => Ok(ProjectId(project_id)),
+    match ctl::request(paths, &ctl::Request::ProjectOf { path })? {
+        Response::ProjectIs { project_id } => Ok(ProjectId(project_id)),
         Response::Error(e) => bail!("{e}"),
         other => bail!("unexpected response {other:?}"),
     }
@@ -297,12 +297,7 @@ pub fn worktree(paths: &ChannelPaths, args: WorktreeArgs) -> Result<WorktreeRef>
         Some(id) => (ProjectId(id), std::fs::canonicalize(&path).unwrap_or(path)),
         None => {
             let path = std::fs::canonicalize(&path)?;
-            let request = ctl::Request::ProjectAdd { path: path.clone() };
-            match ctl::request(paths, &request)? {
-                Response::ProjectAdded { project_id, .. } => (ProjectId(project_id), path),
-                Response::Error(e) => bail!("{e}"),
-                other => bail!("unexpected response {other:?}"),
-            }
+            (project_id(paths, &path)?, path)
         }
     };
     let path = path
