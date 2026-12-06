@@ -59,6 +59,15 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 session: *session,
                 at_ms: *at_ms,
             })?),
+            Event::TerminalNotice {
+                terminal,
+                title,
+                body,
+            } => Some(serde_json::to_string(&ServerMsg::TerminalNotice {
+                terminal: *terminal,
+                title: title.clone(),
+                body: body.clone(),
+            })?),
             Event::DaemonReady => Some(r#"{"DaemonReady":{}}"#.to_owned()),
             Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(why)),
             Event::State(state) => {

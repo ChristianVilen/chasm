@@ -14,6 +14,9 @@ pub struct App {
     pub client: Client,
     pub events: Events,
     pub store: Store,
+    /// The terminal notifications chasmd told, in order: terminal, title
+    /// and body.
+    pub notices: Vec<(chasm_model::TerminalId, String, String)>,
 }
 
 impl App {
@@ -38,6 +41,7 @@ impl App {
             client,
             events,
             store: Store::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -77,7 +81,7 @@ impl App {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let event = self.events.recv_timeout(left).expect("an ack");
-            let _ = self.store.apply(event.clone());
+            self.apply(event.clone());
             if let Event::Ack { action_id, result } = event
                 && action_id == id
             {
@@ -101,13 +105,25 @@ impl App {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let event = self.events.recv_timeout(left).expect("a fetch result");
-            let _ = self.store.apply(event.clone());
+            self.apply(event.clone());
             if let Event::Fetched { req: r, body } = event
                 && r == req
             {
                 return body;
             }
         }
+    }
+
+    fn apply(&mut self, event: Event) {
+        if let Event::TerminalNotice {
+            terminal,
+            title,
+            body,
+        } = &event
+        {
+            self.notices.push((*terminal, title.clone(), body.clone()));
+        }
+        let _ = self.store.apply(event);
     }
 
     /// Applies events until `cond` holds of the store.
@@ -120,7 +136,7 @@ impl App {
                 .events
                 .recv_timeout(left.min(Duration::from_millis(100)))
             {
-                let _ = self.store.apply(event);
+                self.apply(event);
             }
         }
     }

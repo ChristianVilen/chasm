@@ -1,6 +1,6 @@
 //! Top-level messages.
 
-use chasm_model::{ActionId, InstanceId, RawJson, SessionId};
+use chasm_model::{ActionId, InstanceId, RawJson, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{ActResult, Action};
@@ -154,6 +154,15 @@ pub enum ServerMsg {
         session: SessionId,
         /// When chasmd saw it go.
         at_ms: i64,
+    },
+    /// A program in terminal `terminal` asked for a desktop notification
+    /// (OSC 9 or 777), with an empty `title` if it gave none. Sent once,
+    /// live: never in a snapshot or again on reconnecting; a burst between
+    /// two of chasmd's looks at the terminal sends only the last.
+    TerminalNotice {
+        terminal: TerminalId,
+        title: String,
+        body: String,
     },
     /// Recovery finished; chasmd accepts actions.
     DaemonReady {},

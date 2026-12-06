@@ -638,6 +638,30 @@ fn the_shells_directory_is_reported_with_or_without_osc_7() {
     );
 }
 
+/// A program's notification (OSC 9) reaches chasmd's controller too, which
+/// tells the app while no view of the terminal is attached.
+#[test]
+fn notifications_reach_the_controller() {
+    let session = Session::start(
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "sleep 1; printf '\\033]9;built\\007'; sleep 30".into(),
+        ],
+        BTreeMap::new(),
+        (80, 24),
+    );
+    let mut chasmd = session.connect(Role::Controller, false);
+    let notice = chasmd.until_event("the notification", |e| matches!(e, Event::Effect(_)));
+    assert_eq!(
+        notice,
+        Event::Effect(Effect::Notify {
+            title: String::new(),
+            body: "built".into()
+        })
+    );
+}
+
 /// The launch sets how much scrollback the terminal keeps.
 #[test]
 fn the_launch_sets_the_scrollback() {

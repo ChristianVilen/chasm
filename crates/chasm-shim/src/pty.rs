@@ -500,7 +500,8 @@ fn frame_due(
 
 /// Queues `event` for connection `id`, unless it is closing. An event
 /// that states something current replaces a waiting one of its kind, so a
-/// burst of bells or titles costs one event. A connection too far behind
+/// burst of bells or titles costs one event, as one of notifications does
+/// chasmd. A connection too far behind
 /// to keep up loses its role and ownership, and its socket is shut down,
 /// so a writer blocked on it returns.
 fn queue(st: &mut State, id: u64, event: Event) {
@@ -510,11 +511,15 @@ fn queue(st: &mut State, id: u64, event: Event) {
         if !conn.features.contains(event.required_features()) {
             return;
         }
-        if let Some(kind) = latest_only(&event)
-            && let Some(waiting) = conn
-                .events
-                .iter_mut()
-                .find(|e| latest_only(e) == Some(kind))
+        // Viewers get every notification; chasmd, which tells the user of
+        // the latest, only that.
+        let controller = conn.role == Role::Controller;
+        let kind_of = |e: &Event| match e {
+            Event::Effect(Effect::Notify { .. }) if controller => Some(8),
+            e => latest_only(e),
+        };
+        if let Some(kind) = kind_of(&event)
+            && let Some(waiting) = conn.events.iter_mut().find(|e| kind_of(e) == Some(kind))
         {
             *waiting = event;
         } else if conn.events.len() >= MAX_EVENTS {
@@ -703,12 +708,18 @@ impl Shim {
                 st.remember(meta);
             }
             // Clipboard writes are for the owner, or while there is none
-            // for displays that can't own; other effects for displays, and
-            // metadata for every client.
+            // for displays that can't own; notifications for displays and
+            // the controller, which tells the app while no display is
+            // attached; other effects for displays, and metadata for every
+            // client.
             let ids: Vec<u64> = match (&event, st.focused()) {
                 (Event::Effect(Effect::Clipboard(_)), Some(owner)) => vec![owner],
                 (Event::Effect(Effect::Clipboard(_)), None) => (st.conns.iter())
                     .filter(|(_, c)| c.frames && !c.features.contains(Features::OWNERSHIP))
+                    .map(|(id, _)| *id)
+                    .collect(),
+                (Event::Effect(Effect::Notify { .. }), _) => (st.conns.iter())
+                    .filter(|(_, c)| c.frames || c.role == Role::Controller)
                     .map(|(id, _)| *id)
                     .collect(),
                 (Event::Effect(_), _) => (st.conns.iter())

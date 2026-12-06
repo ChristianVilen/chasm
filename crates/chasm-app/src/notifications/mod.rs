@@ -1,5 +1,6 @@
-//! Banners for agents that need the user or finished, the Dock's count,
-//! and routing a clicked banner to its agent.
+//! Banners for agents that need the user or finished and for programs'
+//! notifications in shells (OSC 9 and 777), the Dock's count, and routing
+//! a clicked banner to its agent or shell.
 //!
 //! [`Notifier`] is an app global. It follows chasmd's attention edges
 //! through [`SyncHub`], decides with [`policy::Policy`] against the current
@@ -16,7 +17,7 @@ use std::time::Instant;
 
 use chasm_client::View;
 use chasm_core::channel::ChannelPaths;
-use chasm_model::SessionId;
+use chasm_model::{SessionId, TerminalId};
 use chasm_protocol::{Key, Row, Topic};
 use chasm_ui::notify::{self, PostOutcome, Status, Tag};
 use gpui::{
@@ -26,10 +27,14 @@ use gpui::{
 use policy::Policy;
 
 use crate::shell::{Quit, Root};
-use crate::sync::{AttentionEdges, Lease, SyncHub};
+use crate::sync::{AttentionEdge, AttentionEdges, Lease, SyncHub};
 use crate::workspace::Selection;
 
 actions!(notifications, [EnableBanners, DisableBanners]);
+
+/// What a terminal's banner tags its terminal ID with, where an agent's
+/// has its session ID.
+const TERMINAL_TAG: &str = "terminal:";
 
 /// The file whose presence turns banners on for the channel.
 const ENABLED_FILE: &str = "app-banners-enabled";
@@ -50,8 +55,8 @@ pub struct Notifier {
     /// The `Index` snapshot bursts were gathered against.
     index_snapshot: u64,
     shell: Option<WindowHandle<Root>>,
-    /// A clicked banner's session, until the views can show it.
-    click: Option<SessionId>,
+    /// A clicked banner's agent or shell, until the views can show it.
+    click: Option<Selection>,
 }
 
 struct GlobalNotifier(Entity<Notifier>);
@@ -182,12 +187,23 @@ impl Notifier {
     }
 
     fn edges(&mut self, edges: &AttentionEdges, cx: &mut Context<Self>) {
-        // Edges count only against a current view; one arriving before the
-        // view is lost with the connection anyway.
-        if !self.enabled
-            || !notify::opted_in(cx)
-            || current_rows(&self.hub, &self.index, cx).is_none()
-        {
+        if !self.enabled || !notify::opted_in(cx) {
+            return;
+        }
+        // A program's notification is told once and says all it needs.
+        for edge in &edges.0 {
+            if let AttentionEdge::Notice {
+                terminal,
+                title,
+                body,
+            } = edge
+            {
+                self.post_notice(*terminal, title, body, cx);
+            }
+        }
+        // Attention edges count only against a current view; one arriving
+        // before the view is lost with the connection anyway.
+        if current_rows(&self.hub, &self.index, cx).is_none() {
             return;
         }
         let now = Instant::now();
@@ -195,6 +211,40 @@ impl Notifier {
             self.policy.edge(edge, now);
         }
         self.arm(cx);
+    }
+
+    /// Posts a program's notification from `terminal` at once, unless the
+    /// window shows that terminal to the user. One without a title takes
+    /// its terminal's.
+    fn post_notice(&self, terminal: TerminalId, title: &str, body: &str, cx: &mut App) {
+        let shown = self
+            .shell
+            .and_then(|root| root.read(cx).ok())
+            .is_some_and(|root| {
+                (root.shell().read(cx).visible_leaves()).contains(&Selection::Terminal(terminal))
+            });
+        if shown {
+            eprintln!("chasm-app: no banner for terminal {terminal}: it is shown");
+            return;
+        }
+        let Some(tag) = Tag::new(self.channel.clone(), format!("{TERMINAL_TAG}{terminal}")) else {
+            return;
+        };
+        let title = match title {
+            "" => current_rows(&self.hub, &self.index, cx)
+                .and_then(|rows| match rows.get(&Key::Terminal { id: terminal }) {
+                    Some(Row::Terminal(t)) => t.title.clone().or_else(|| t.foreground.clone()),
+                    _ => None,
+                })
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "Shell".to_owned()),
+            title => title.to_owned(),
+        };
+        let outcome = notify::post(cx, &tag, title, body.to_owned());
+        eprintln!("chasm-app: banner for terminal {terminal}: {outcome:?}");
+        if outcome == PostOutcome::NotAuthorized {
+            notify::refresh(cx).detach();
+        }
     }
 
     /// Wakes for the next burst due.
@@ -256,11 +306,15 @@ impl Notifier {
             );
             return;
         }
-        let Ok(session) = tag.session().parse::<SessionId>() else {
+        let target = match tag.session().strip_prefix(TERMINAL_TAG) {
+            Some(terminal) => terminal.parse().ok().map(Selection::Terminal),
+            None => tag.session().parse().ok().map(Selection::Agent),
+        };
+        let Some(target) = target else {
             return;
         };
-        eprintln!("chasm-app: banner clicked for {session}");
-        self.click = Some(session);
+        eprintln!("chasm-app: banner clicked for {target:?}");
+        self.click = Some(target);
         let shell = self.shell;
         // Outside any update, as activation may call back into the app.
         cx.defer(move |cx| {
@@ -283,7 +337,7 @@ impl Notifier {
         // After the window has followed the views that just changed.
         let this = cx.entity().downgrade();
         cx.defer(move |cx| {
-            let Some((shell, session)) = this
+            let Some((shell, target)) = this
                 .update(cx, |this, cx| {
                     let shell = this.shell?;
                     this.can_route(cx).then_some(())?;
@@ -297,7 +351,7 @@ impl Notifier {
             shell
                 .update(cx, |root, window, cx| {
                     (root.shell().clone())
-                        .update(cx, |shell, cx| shell.open_from_banner(session, window, cx))
+                        .update(cx, |shell, cx| shell.open_from_banner(target, window, cx))
                 })
                 .ok();
         });
@@ -322,9 +376,9 @@ impl Notifier {
                     PromptLevel::Info,
                     "Turn on notification banners?",
                     Some(
-                        "Chasm shows a banner when an agent needs you or finishes while \
-                         you aren't looking at it. macOS asks for permission the first \
-                         time.",
+                        "Chasm shows a banner when an agent needs you or finishes, or a \
+                         program in a shell sends a notification, while you aren't \
+                         looking at it. macOS asks for permission the first time.",
                     ),
                     &["Turn On", "Cancel"],
                     cx,

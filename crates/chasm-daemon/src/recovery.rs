@@ -41,8 +41,8 @@ use chasm_run::session_dir::{
 };
 use chasm_run::{RUNS_DIR, SESSIONS_DIR, procs};
 use chasm_shim_protocol::{
-    Event, Features, Meta, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, encode_msg,
-    read_msg, write_msg,
+    Effect, Event, Features, Meta, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState,
+    encode_msg, read_msg, write_msg,
 };
 use serde::{Deserialize, Serialize};
 
@@ -669,6 +669,9 @@ fn follow(
                 }
                 shared.publish_meta(session, run, meta);
             }
+            Ok(Some(Event::Effect(Effect::Notify { title, body }))) if kind == ShimKind::Pty => {
+                shared.publish_notice(session, run, title, body);
+            }
             Ok(Some(_)) => {}
             Ok(None) => break None,
             Err(e) if !e.is_fatal() => {}
@@ -1025,6 +1028,19 @@ impl Shared {
     }
 
     /// Hands the global actor metadata of a PTY run.
+    /// Hands a notification a program in a PTY run asked for to the global
+    /// actor, which tells the app if the run is its terminal's current one.
+    fn publish_notice(&self, terminal: &str, run: &str, title: String, body: String) {
+        if let Some(publisher) = self.publisher.get()
+            && publisher.meta.push_notice(terminal, run, title, body)
+        {
+            let _ = publisher.global.send(GlobalMsg::TerminalMeta {
+                terminal: terminal.to_owned(),
+                run: run.to_owned(),
+            });
+        }
+    }
+
     fn publish_meta(&self, terminal: &str, run: &str, meta: Meta) {
         if let Some(publisher) = self.publisher.get()
             && publisher.meta.push(terminal, run, meta)

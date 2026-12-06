@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use chasm_model::{ActionId, InstanceId, SessionId};
+use chasm_model::{ActionId, InstanceId, SessionId, TerminalId};
 use chasm_protocol::wire::{self, Routing};
 use chasm_protocol::{
     ActResult, Action, AttentionLevel, AttentionReason, ClientKind, ClientMsg, DaemonPhase,
@@ -133,6 +133,13 @@ pub enum Event {
         cause_id: String,
         session: SessionId,
         at_ms: i64,
+    },
+    /// A program in a terminal asked for a desktop notification:
+    /// [`ServerMsg::TerminalNotice`].
+    TerminalNotice {
+        terminal: TerminalId,
+        title: String,
+        body: String,
     },
     DaemonReady,
     /// A connection attempt failed; told once per distinct error in a row,
@@ -391,6 +398,15 @@ impl ClientCore {
                 cause_id,
                 session,
                 at_ms,
+            }),
+            ServerMsg::TerminalNotice {
+                terminal,
+                title,
+                body,
+            } => fx.events.push(Event::TerminalNotice {
+                terminal,
+                title,
+                body,
             }),
             // Ctl's requests aren't made through the core.
             ServerMsg::CtlResult { .. } => {}

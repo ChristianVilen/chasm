@@ -224,6 +224,8 @@ struct PendingMeta {
     /// How many commands ended, and the last one's status.
     commands: u64,
     status: Option<i32>,
+    /// The last notification a program asked for: its title and body.
+    notice: Option<(String, String)>,
 }
 
 impl MetaInbox {
@@ -231,11 +233,7 @@ impl MetaInbox {
     /// had nothing waiting, so the actor is to be sent
     /// [`GlobalMsg::TerminalMeta`].
     pub fn push(&self, terminal: &str, run: &str, meta: Meta) -> bool {
-        let mut inbox = self.0.lock().unwrap();
-        let key = (terminal.to_owned(), run.to_owned());
-        let first = !inbox.contains_key(&key);
-        let pending = inbox.entry(key).or_default();
-        match meta {
+        self.fold(terminal, run, |pending| match meta {
             Meta::Title(title) => pending.title = Some(title),
             Meta::Cwd(cwd) if crate::terminal::valid_cwd(&cwd) => pending.cwd = Some(cwd),
             Meta::Cwd(_) => {}
@@ -246,7 +244,22 @@ impl MetaInbox {
                 pending.commands += 1;
                 pending.status = status;
             }
-        }
+        })
+    }
+
+    /// Folds in a notification a program in run `run` of `terminal` asked
+    /// for, replacing one still waiting. Returns what [`Self::push`] does.
+    pub fn push_notice(&self, terminal: &str, run: &str, title: String, body: String) -> bool {
+        self.fold(terminal, run, |pending| {
+            pending.notice = Some((title, body));
+        })
+    }
+
+    fn fold(&self, terminal: &str, run: &str, f: impl FnOnce(&mut PendingMeta)) -> bool {
+        let mut inbox = self.0.lock().unwrap();
+        let key = (terminal.to_owned(), run.to_owned());
+        let first = !inbox.contains_key(&key);
+        f(inbox.entry(key).or_default());
         first
     }
 
@@ -1047,6 +1060,13 @@ impl Actor {
             }
             return;
         };
+        if let Some((title, body)) = meta.notice {
+            self.broadcast(ServerMsg::TerminalNotice {
+                terminal: id,
+                title,
+                body,
+            });
+        }
         let entry = self.terminals.get_mut(&id).expect("current");
         if let Some(cwd) = meta.cwd {
             entry.pending_cwd = (entry.row.cwd.as_ref() != Some(&cwd)).then_some(cwd);

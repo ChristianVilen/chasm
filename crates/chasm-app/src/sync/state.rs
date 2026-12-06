@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use chasm_client::{Applied, ConnState, Desync, Event, Store, TopicHandle, View};
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, SessionId, TerminalId};
 use chasm_protocol::{ActResult, DaemonPhase, FetchBody, FetchError, FetchId, ServerMsg};
 
 #[derive(Debug)]
@@ -41,6 +41,13 @@ pub enum AttentionEdge {
     Cleared {
         session: SessionId,
         cause_id: String,
+    },
+    /// A program in a terminal asked for a desktop notification; chasmd
+    /// tells each once.
+    Notice {
+        terminal: TerminalId,
+        title: String,
+        body: String,
     },
 }
 
@@ -216,6 +223,18 @@ impl SyncState {
             } => {
                 self.edges
                     .push(AttentionEdge::Cleared { session, cause_id });
+                return None;
+            }
+            Event::TerminalNotice {
+                terminal,
+                title,
+                body,
+            } => {
+                self.edges.push(AttentionEdge::Notice {
+                    terminal,
+                    title,
+                    body,
+                });
                 return None;
             }
             _ => {}

@@ -1,19 +1,19 @@
-//! What the window does for a notification banner: open its agent.
+//! What the window does for a notification banner: open its agent or
+//! shell.
 
-use chasm_model::SessionId;
 use gpui::{Context, Window};
 
 use super::Shell;
 use crate::workspace::Selection;
 
 impl Shell {
-    /// Opens a clicked banner's agent as a click on its sidebar line does,
-    /// or says why it can't. The popup, the chooser, a menu and an armed
+    /// Opens a clicked banner's agent or shell as a click on its sidebar
+    /// line does, or says why it can't. The popup, the chooser, a menu and an armed
     /// prefix, which a sidebar click couldn't get past, go first; a sheet
     /// being filled in stays.
     pub(crate) fn open_from_banner(
         &mut self,
-        session: SessionId,
+        target: Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -22,11 +22,32 @@ impl Shell {
         if self.chooser.take().is_some() {
             self.focus_selected = true;
         }
+        if let Selection::Terminal(id) = target
+            && let Some(popup) = self.model.popups.iter().find(|p| p.id == id)
+        {
+            let worktree = popup.worktree.clone();
+            if self.popup.as_ref().is_some_and(|p| p.worktree == worktree) {
+                return;
+            }
+            self.hide_popup(cx);
+            if self.selected_worktree().as_ref() == Some(&worktree) {
+                self.toggle_popup(window, cx);
+            } else {
+                self.hint("That shell is another worktree's popup", cx);
+            }
+            return;
+        }
         self.hide_popup(cx);
-        match self.model.agent(session) {
-            None => self.hint("That agent is gone", cx),
-            Some(agent) if agent.settled() => self.hint("That agent is settled", cx),
-            Some(_) => self.show(Selection::Agent(session), cx),
+        match target {
+            Selection::Agent(session) => match self.model.agent(session) {
+                None => self.hint("That agent is gone", cx),
+                Some(agent) if agent.settled() => self.hint("That agent is settled", cx),
+                Some(_) => self.show(target, cx),
+            },
+            Selection::Terminal(id) => match self.model.shell(id) {
+                None => self.hint("That shell is gone", cx),
+                Some(_) => self.show(target, cx),
+            },
         }
     }
 

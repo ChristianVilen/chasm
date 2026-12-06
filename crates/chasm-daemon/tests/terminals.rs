@@ -783,6 +783,43 @@ fn the_index_follows_a_shell_across_restarts() {
     assert!(terminal_row(&app, handle, shell).is_none());
 }
 
+/// A program's desktop notification (OSC 9 or 777) reaches the app once,
+/// live, through chasmd, and isn't told again after a restart of chasmd.
+#[test]
+fn a_programs_notification_reaches_the_app_once() {
+    let mut fx = Fixture::new();
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, handle).is_some());
+    let shell = terminal(&app.act(Action::CreateShell {
+        worktree: fx.worktree_ref(),
+    }));
+    wait_row(&mut app, handle, shell, "Running", |t| {
+        t.lifecycle == TerminalLifecycle::Running {}
+    });
+    let mut viewer = fx.viewer(shell, "1");
+    viewer.type_line(r"printf '\033]777;notify;make;built\007'");
+    // Later, so it can't be coalesced with the first.
+    viewer.type_line(r"sleep 1.5; printf '\033]9;done\007'");
+    app.wait("both notifications", |app| app.notices.len() >= 2);
+    let notice = |title: &str, body: &str| (shell, title.to_owned(), body.to_owned());
+    assert_eq!(app.notices, [notice("make", "built"), notice("", "done")]);
+
+    // A restarted chasmd takes the shell back and tells only what's new.
+    fx.live.kill9();
+    fx.live.start();
+    let mut after = fx.app();
+    let after_handle = after.subscribe(Topic::Index {});
+    wait_row(&mut after, after_handle, shell, "the shell again", |t| {
+        t.lifecycle == TerminalLifecycle::Running {}
+    });
+    viewer.type_line(r"sleep 1.5; printf '\033]9;again\007'");
+    after.wait("the next notification", |app| {
+        app.notices.iter().any(|n| n.2 == "again")
+    });
+    assert_eq!(after.notices, [notice("", "again")]);
+}
+
 #[test]
 fn a_metadata_flood_publishes_few_rows() {
     let fx = Fixture::new();

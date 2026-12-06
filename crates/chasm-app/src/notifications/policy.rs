@@ -66,6 +66,8 @@ impl Policy {
                     }
                 }
             }
+            // Posted as they come, not in bursts.
+            AttentionEdge::Notice { .. } => {}
         }
     }
 
