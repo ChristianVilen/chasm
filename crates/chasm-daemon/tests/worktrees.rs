@@ -511,6 +511,19 @@ fn a_repeated_action_id_joins_the_running_operation() {
     assert_eq!(fx.calls().len(), 2);
 }
 
+/// Waits for a hook to write its pid to `path`. The shell creates the file
+/// before it writes the pid, so the file can exist and still be empty.
+fn wait_for_pid(what: &str, path: &Path) -> i32 {
+    let mut pid = None;
+    wait_until(what, || {
+        pid = fs::read_to_string(path)
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        pid.is_some()
+    });
+    pid.unwrap()
+}
+
 /// Whether `pid` names a live process.
 fn alive(pid: i32) -> bool {
     Command::new("kill")
@@ -525,16 +538,11 @@ fn a_restart_mid_hook_stops_the_hook_and_interrupts_the_operation() {
     let mut fx = Fixture::new(30_000);
     let action = fx.create("gate-r", true);
     let id = chasm_client::new_action_id();
-    {
+    let pid = {
         let app = App::new(&fx.live);
         app.client.act_with_id(id, action.clone());
-        wait_until("the hook to start", || fx.dir.join("hook.pid").exists());
-    }
-    let pid: i32 = fs::read_to_string(fx.dir.join("hook.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+        wait_for_pid("the hook to start", &fx.dir.join("hook.pid"))
+    };
     assert!(alive(pid));
     fx.live.kill9();
     fx.live.start();
@@ -571,7 +579,7 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
     let mut fx = Fixture::new(30_000);
     let worktree = fx.worktree("hold-r");
     let id = chasm_client::new_action_id();
-    let action = {
+    let (action, pid) = {
         let mut app = App::new(&fx.live);
         created(&app.act(fx.create("hold-r", false)));
         let shown = inspect(&mut app, worktree.clone());
@@ -582,16 +590,9 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
             allow_processes: false,
         };
         app.client.act_with_id(id, action.clone());
-        wait_until("the pre_remove hook to start", || {
-            fx.dir.join("remove.pid").exists()
-        });
-        action
+        let pid = wait_for_pid("the pre_remove hook to start", &fx.dir.join("remove.pid"));
+        (action, pid)
     };
-    let pid: i32 = fs::read_to_string(fx.dir.join("remove.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
     fx.live.kill9();
     fx.live.start();
 
@@ -988,9 +989,10 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
 
     let id = chasm_client::new_action_id();
     app.client.act_with_id(id, remove(shown.token));
-    wait_until("the pre_remove hook to hold the removal", || {
-        fx.dir.join("remove.pid").exists()
-    });
+    let hook = wait_for_pid(
+        "the pre_remove hook to hold the removal",
+        &fx.dir.join("remove.pid"),
+    );
     assert!(settled(&fx, session), "settled before the hooks");
     let closed: Option<i64> = fx
         .live
@@ -1003,11 +1005,6 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         )
         .unwrap();
     assert!(closed.is_some(), "the terminal is closed");
-    let hook: i32 = fs::read_to_string(fx.dir.join("remove.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
     // Only the hook, and what it forks to `sleep` with, work there now.
     let left: Vec<_> = chasm_worktree::procs::working_in(&wt)
         .0
