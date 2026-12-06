@@ -83,7 +83,11 @@ pub fn init(cx: &mut App) {
         );
     }
     let not_terminal = format!("{shell} && !{}", chasm_terminal_view::KEY_CONTEXT);
-    for ctx in [Some(not_terminal.as_str()), Some("Composer > Editor")] {
+    // Not while the composer's completion menu shows: its ctrl-n moves in it.
+    for ctx in [
+        Some(not_terminal.as_str()),
+        Some("Composer && !Completion > Editor"),
+    ] {
         cx.bind_keys([
             KeyBinding::new("ctrl-t", NewAgent, ctx),
             KeyBinding::new("ctrl-n", NewWorktreeAgent, ctx),

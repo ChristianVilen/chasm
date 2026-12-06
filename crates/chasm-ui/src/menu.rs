@@ -83,7 +83,7 @@ fn next_enabled(enabled: &[bool], current: Option<usize>, backwards: bool) -> Op
 }
 
 /// An item's height.
-const ROW_HEIGHT: f32 = 28.;
+pub const ROW_HEIGHT: f32 = 28.;
 /// An item's height with a subtitle (`.mrow.tall`).
 const TALL_ROW_HEIGHT: f32 = 40.;
 /// A heading's height: its line and the padding above and below it.
@@ -145,6 +145,26 @@ impl<A: Clone + 'static> MenuPanel<A> {
         self.described = Some(name_width);
         self
     }
+}
+
+/// A menu's frame (`.menu`): its padding, edge, fill and shadow, for rows
+/// of [`ROW_HEIGHT`]. It takes the pointer from what is under it.
+pub fn panel(c: &Palette) -> gpui::Div {
+    div()
+        .occlude()
+        .flex()
+        .flex_col()
+        .p(px(INSET - 1.))
+        .rounded(radius::R8)
+        .text_size(text::S12_5)
+        .line_height(px(16.))
+        .bg(c.menu)
+        .border_1()
+        .border_color(c.menu_edge)
+        .shadow(vec![
+            shadow(c.menu_shadow, 0., 0., 1.),
+            shadow(c.menu_shadow, 14., 36., 0.),
+        ])
 }
 
 /// A focus-owning menu that restores the previous action target before picking.
@@ -237,29 +257,15 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 })
             }
         };
-        let mut panel = div()
+        let mut panel = panel(&c)
             .id("menu-panel")
             .track_focus(&state.read(cx).focus)
             .key_context("Menu")
-            .occlude()
-            .flex()
-            .flex_col()
             .min_w(px(220.))
             .max_w(px(360.))
             .max_h(px(height))
             .overflow_y_scroll()
             .track_scroll(&state.read(cx).scroll)
-            .p(px(INSET - 1.))
-            .rounded(radius::R8)
-            .text_size(text::S12_5)
-            .line_height(px(16.))
-            .bg(c.menu)
-            .border_1()
-            .border_color(c.menu_edge)
-            .shadow(vec![
-                shadow(c.menu_shadow, 0., 0., 1.),
-                shadow(c.menu_shadow, 14., 36., 0.),
-            ])
             .on_mouse_down_out({
                 let dismiss = dismiss.clone();
                 move |_, window, cx| dismiss(window, cx)

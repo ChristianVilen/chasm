@@ -1,6 +1,12 @@
 //! The composer under the dock: the session's draft in an editor, and what
 //! sending it does now. Enter sends, or queues while a turn runs; ⌘Enter
 //! steers the running turn; Esc in an empty composer interrupts it.
+//!
+//! A `/` starting the prompt, or an `@` starting a word, opens a menu of
+//! the agent's commands or the worktree's files ([`completion`]). While it
+//! shows, ↑ and ↓ move in it, Tab and Enter choose, and Esc closes it.
+
+use std::path::{Path, PathBuf};
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
@@ -8,20 +14,31 @@ use chasm_protocol::{Action, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
     AnyElement, App, BoxShadow, Context, Div, Entity, ExternalPaths, Focusable, FontWeight,
-    KeyBinding, SharedString, Window, actions, anchored, deferred, div, font, point, prelude::*,
-    px, relative,
+    KeyBinding, MouseButton, ScrollHandle, SharedString, Task, Window, actions, anchored, deferred,
+    div, font, point, prelude::*, px, relative,
 };
 
+use super::completion::{self, Choice, Kind, Trigger};
 use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
 use super::{attachments, meta};
 use crate::actions::{Actions, Busy};
+use crate::files::FileIndex;
 use crate::icons::{Icon, icon};
 use crate::style;
 
-actions!(composer, [Send, Steer, Stop, CycleAgent]);
+actions!(
+    composer,
+    [
+        Send, Steer, Stop, CycleAgent, MenuUp, MenuDown, MenuChoose, MenuClose
+    ]
+);
 
 const CONTEXT: &str = "Composer";
+/// The composer's context while its completion menu shows.
+const MENU_CONTEXT: &str = "Composer Completion";
+/// Lists of files up to this long are searched on the main thread.
+const SEARCH_INLINE: usize = 5_000;
 
 /// Binds the composer's keys, over the editor's own: call after
 /// [`chasm_editor::init`].
@@ -35,6 +52,55 @@ pub fn init(cx: &mut App) {
         // shows.
         KeyBinding::new("shift-tab", CycleAgent, ctx),
     ]);
+    // After the composer's, so these win while the menu shows.
+    let menu = Some("Completion > Editor");
+    cx.bind_keys([
+        KeyBinding::new("up", MenuUp, menu),
+        KeyBinding::new("ctrl-p", MenuUp, menu),
+        KeyBinding::new("down", MenuDown, menu),
+        KeyBinding::new("ctrl-n", MenuDown, menu),
+        KeyBinding::new("tab", MenuChoose, menu),
+        KeyBinding::new("enter", MenuChoose, menu),
+        KeyBinding::new("escape", MenuClose, menu),
+    ]);
+}
+
+/// The composer's completion menu.
+#[derive(Default)]
+pub(super) struct Completing {
+    /// The word being completed, while the menu is open.
+    trigger: Option<Trigger>,
+    pub(super) choices: Vec<Choice>,
+    pub(super) selected: usize,
+    /// The word whose menu Esc closed, by its kind and start: it stays
+    /// closed until the caret leaves the word.
+    dismissed: Option<(Kind, usize)>,
+    scroll: ScrollHandle,
+    /// The kind and query the choices are for. Until they are for the
+    /// word's, choosing does nothing.
+    answered: Option<(Kind, String)>,
+    /// Counts file searches; only the latest one's answer shows.
+    search: u64,
+    _searching: Option<Task<()>>,
+}
+
+impl Completing {
+    pub(super) fn showing(&self) -> bool {
+        self.trigger.is_some() && !self.choices.is_empty()
+    }
+
+    fn kind(&self) -> Option<Kind> {
+        self.trigger.as_ref().map(|t| t.kind)
+    }
+
+    /// Whether the choices answer the word being completed.
+    fn current(&self) -> bool {
+        self.trigger.as_ref().is_some_and(|t| {
+            self.answered
+                .as_ref()
+                .is_some_and(|(kind, query)| *kind == t.kind && *query == t.query)
+        })
+    }
 }
 
 /// The dark prototype's composer text.
@@ -128,6 +194,14 @@ impl ChatView {
                         .update(cx, |a, cx| a.edited(session, &text, cx));
                 }
             }
+            if matches!(
+                event,
+                EditorEvent::Edited
+                    | EditorEvent::SelectionChanged(_)
+                    | EditorEvent::ExtraSelectionsChanged
+            ) {
+                this.complete(false, cx);
+            }
         })
         .detach();
         let handle = editor.read(cx).focus_handle(cx);
@@ -182,6 +256,290 @@ impl ChatView {
                 }
             }
         }
+    }
+
+    /// Opens, updates or closes the completion menu for the word at the
+    /// caret. Unless `again`, choices already found for it are kept.
+    pub(super) fn complete(&mut self, again: bool, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let found = (self.mode == Mode::Active && editor.extra_selections().is_empty())
+            .then(|| completion::trigger(editor.text(), editor.selected_range()))
+            .flatten();
+        let menu = &mut self.completing;
+        let Some(found) = found else {
+            menu.dismissed = None;
+            self.close_menu(cx);
+            return;
+        };
+        if menu.dismissed == Some((found.kind, found.range.start)) {
+            self.close_menu(cx);
+            return;
+        }
+        menu.dismissed = None;
+        if menu.trigger.as_ref() == Some(&found) && !again && menu.current() {
+            return;
+        }
+        let same = menu
+            .trigger
+            .as_ref()
+            .is_some_and(|t| t.kind == found.kind && t.query == found.query);
+        if !same {
+            menu.selected = 0;
+            menu.scroll.scroll_to_item(0);
+        }
+        if menu.kind() != Some(found.kind) {
+            menu.choices.clear();
+            menu.answered = None;
+        }
+        let query = found.query.clone();
+        let kind = found.kind;
+        menu.trigger = Some(found);
+        match kind {
+            Kind::Command => {
+                let choices = self
+                    .live_ref(cx)
+                    .map(|l| completion::commands(&l.state.commands, &query))
+                    .unwrap_or_default();
+                self.show_choices((kind, query), choices, cx);
+            }
+            Kind::File => self.search_files(query, cx),
+        }
+    }
+
+    /// Searches the worktree's files for `query`, on the main thread for
+    /// a short list and off it for a long one. Until a list is read, or a
+    /// long search is done, the menu shows what it did.
+    fn search_files(&mut self, query: String, cx: &mut Context<Self>) {
+        let answers = (Kind::File, query.clone());
+        self.completing.search += 1;
+        self.completing._searching = None;
+        let Some((root, inside)) = self.files_root() else {
+            self.show_choices(answers, Vec::new(), cx);
+            return;
+        };
+        let index = FileIndex::global(cx);
+        let Some(paths) = index.update(cx, |index, cx| index.paths(&root, cx)) else {
+            return;
+        };
+        let resolved = completion::resolve(&query, &inside);
+        if paths.len() <= SEARCH_INLINE {
+            self.show_choices(answers, completion::files(&paths, &resolved), cx);
+            return;
+        }
+        let search = self.completing.search;
+        let task = cx.background_spawn(async move { completion::files(&paths, &resolved) });
+        self.completing._searching = Some(cx.spawn(async move |this, cx| {
+            let choices = task.await;
+            this.update(cx, |this, cx| {
+                if this.completing.search == search {
+                    this.show_choices(answers, choices, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn show_choices(
+        &mut self,
+        answers: (Kind, String),
+        choices: Vec<Choice>,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = &mut self.completing;
+        menu.selected = menu.selected.min(choices.len().saturating_sub(1));
+        menu.choices = choices;
+        menu.answered = Some(answers);
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        let menu = &mut self.completing;
+        menu._searching = None;
+        menu.answered = None;
+        if menu.trigger.take().is_some() || !menu.choices.is_empty() {
+            menu.choices.clear();
+            cx.notify();
+        }
+    }
+
+    /// The menu's choices changed under it: the agent's commands, the
+    /// worktree's files, or which worktree it is.
+    pub(super) fn choices_changed(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        if self.completing.kind() == Some(kind) {
+            self.complete(true, cx);
+        }
+    }
+
+    /// The worktree whose files `@` completes, and the session's directory
+    /// relative to it.
+    fn files_root(&self) -> Option<(PathBuf, String)> {
+        let facts = self.facts.as_ref()?;
+        let root = facts
+            .worktree
+            .as_ref()
+            .map_or(facts.cwd.as_str(), |(w, _)| w.path.as_str());
+        let inside = Path::new(&facts.cwd)
+            .strip_prefix(root)
+            .ok()
+            .and_then(Path::to_str)
+            .unwrap_or_default()
+            .to_owned();
+        Some((PathBuf::from(root), inside))
+    }
+
+    fn move_in_menu(&mut self, down: bool, cx: &mut Context<Self>) {
+        let menu = &mut self.completing;
+        let len = menu.choices.len();
+        if len == 0 {
+            return;
+        }
+        menu.selected = if down {
+            (menu.selected + 1) % len
+        } else {
+            (menu.selected + len - 1) % len
+        };
+        menu.scroll.scroll_to_item(menu.selected);
+        cx.notify();
+    }
+
+    /// Puts the choice at `ix` in the draft in place of the word.
+    fn choose(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(choice) = self.completing.choices.get(ix).cloned() {
+            let answered = self.completing.answered.clone();
+            self.put(choice, answered, window, cx);
+        }
+    }
+
+    /// Puts `choice`, one of the choices `answered`, in the draft in place
+    /// of the word, if they still answer it.
+    fn put(
+        &mut self,
+        choice: Choice,
+        answered: Option<(Kind, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = &self.completing;
+        let Some(trigger) = menu.trigger.clone() else {
+            return;
+        };
+        if !menu.current() || menu.answered != answered {
+            return;
+        }
+        let inside = self.files_root().map(|(_, d)| d).unwrap_or_default();
+        self.editor.update(cx, |editor, cx| {
+            let (range, insert, caret) = choice.accept(editor.text(), &trigger, &inside);
+            editor.replace_range(range, &insert, cx);
+            editor.select_range(caret..caret, cx);
+            editor.focus_handle(cx).focus(window, cx);
+        });
+    }
+
+    /// The completion menu above the composer, while it has choices and
+    /// the composer has focus. Choosing with the pointer leaves the focus
+    /// in the editor.
+    fn completion_menu(&self, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = &self.completing;
+        if !focused || !menu.showing() {
+            return None;
+        }
+        let c = chasm_ui::theme::Palette::dark();
+        let width = self
+            .editor
+            .read(cx)
+            .bounds()
+            .map_or(px(560.), |b| b.size.width);
+        let name_width = match menu.kind() {
+            Some(Kind::Command) => px(180.),
+            _ => px(240.),
+        };
+        let rows = menu.choices.iter().enumerate().map(|(ix, choice)| {
+            let (name, detail) = choice.label();
+            let lit = ix == menu.selected;
+            let agent =
+                matches!(choice, Choice::Command(c) if c.kind == chasm_model::CommandKind::Agent);
+            div()
+                .id(("completion", ix))
+                .flex_none()
+                .h(px(chasm_ui::menu::ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(style::space::S12)
+                .px(style::space::S8)
+                .rounded(style::radius::R5)
+                .cursor_pointer()
+                .text_color(c.text)
+                .when(lit, |row| row.bg(c.menu_selected))
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(name_width)
+                        .truncate()
+                        .child(SharedString::from(name)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(style::size::S11_5)
+                        .text_color(if lit { c.muted } else { c.faint })
+                        .children(detail.map(SharedString::from)),
+                )
+                .when(agent, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_size(style::size::S11_5)
+                            .text_color(c.faint)
+                            .child("agent"),
+                    )
+                })
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.completing.selected != ix {
+                        this.completing.selected = ix;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(MouseButton::Left, {
+                    let choice = choice.clone();
+                    let answered = menu.answered.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        this.put(choice.clone(), answered.clone(), window, cx);
+                    })
+                })
+        });
+        let panel = chasm_ui::menu::panel(&c)
+            .id("completion-menu")
+            .w(width)
+            .max_h(px(chasm_ui::menu::ROW_HEIGHT * 8.5))
+            .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
+            .mb(px(6.))
+            // The editor keeps the focus when the pointer misses a row.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.prevent_default();
+            })
+            .children(rows);
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .child(
+                    deferred(
+                        anchored()
+                            .anchor(gpui::Anchor::BottomLeft)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(panel),
+                    )
+                    .with_priority(1),
+                )
+                .into_any_element(),
+        )
     }
 
     fn detach(&mut self, attachment: &Attachment, cx: &mut Context<Self>) {
@@ -427,6 +785,8 @@ impl ChatView {
         .when(focused, |b| {
             b.border_color(style::accent()).shadow(vec![ring()])
         })
+        .relative()
+        .children(self.completion_menu(focused, cx))
         .when(self.mode == Mode::Active, |b| {
             b.drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(style::accent()))
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -434,8 +794,25 @@ impl ChatView {
                 }))
         });
 
+        let context = if self.completing.showing() {
+            MENU_CONTEXT
+        } else {
+            CONTEXT
+        };
         div()
-            .when(self.mode == Mode::Active, |d| d.key_context(CONTEXT))
+            .when(self.mode == Mode::Active, |d| d.key_context(context))
+            .on_action(cx.listener(|this, _: &MenuUp, _, cx| this.move_in_menu(false, cx)))
+            .on_action(cx.listener(|this, _: &MenuDown, _, cx| this.move_in_menu(true, cx)))
+            .on_action(cx.listener(|this, _: &MenuChoose, window, cx| {
+                let ix = this.completing.selected;
+                this.choose(ix, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MenuClose, _, cx| {
+                if let Some(t) = &this.completing.trigger {
+                    this.completing.dismissed = Some((t.kind, t.range.start));
+                }
+                this.close_menu(cx);
+            }))
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(SendMode::Queue, cx)))
             .on_action(cx.listener(|this, _: &Steer, _, cx| this.send(SendMode::Steer, cx)))
             .on_action(cx.listener(|this, _: &CycleAgent, _, cx| {

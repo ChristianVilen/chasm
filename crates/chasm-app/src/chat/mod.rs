@@ -15,6 +15,7 @@
 mod activation;
 pub mod attachments;
 mod blank;
+mod completion;
 pub mod composer;
 mod dock;
 mod facts;
@@ -79,6 +80,8 @@ pub struct ChatView {
     approvals_menu: bool,
     /// The model menu is open.
     model_menu: bool,
+    /// The composer's menu of commands or files.
+    completing: composer::Completing,
     /// Answers a question once its key-picked option has shown.
     pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
@@ -174,6 +177,11 @@ impl ChatView {
         .detach();
         // Repainted when it can act again.
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        let files = crate::files::FileIndex::global(cx);
+        cx.observe(&files, |this, _, cx| {
+            this.choices_changed(completion::Kind::File, cx)
+        })
+        .detach();
         // Marked seen when the window becomes active, or shows, again.
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
@@ -214,6 +222,7 @@ impl ChatView {
             forms: HashMap::new(),
             approvals_menu: false,
             model_menu: false,
+            completing: composer::Completing::default(),
             pick_timer: None,
             tasks: tasks::TaskDock::default(),
             live,
@@ -245,6 +254,7 @@ impl ChatView {
         };
         if facts != self.facts {
             self.facts = facts;
+            self.choices_changed(completion::Kind::File, cx);
             cx.notify();
         }
         self.tell_model(cx);
@@ -306,6 +316,7 @@ impl ChatView {
         self.editor.update(cx, |editor, cx| {
             editor.set_read_only(mode != Mode::Active, cx)
         });
+        self.complete(true, cx);
         cx.notify();
     }
 
@@ -323,7 +334,12 @@ impl ChatView {
         });
         // The dock and composer follow the rest of `Live`.
         if self.live_shown != live {
+            let new_commands = self.live_shown.as_ref().map(|l| &l.state.commands)
+                != live.as_ref().map(|l| &l.state.commands);
             self.live_shown = live;
+            if new_commands {
+                self.choices_changed(completion::Kind::Command, cx);
+            }
             cx.notify();
         }
         self.tell_model(cx);
@@ -1372,6 +1388,146 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("1");
         assert_eq!(picks(&chat, cx), [vec!["o0".to_owned()]]);
         chat.read_with(cx, |chat, _| assert!(!chat.picks.contains_key(&second.id)));
+    }
+
+    /// `session(1)`'s `Live` with commands `compact` and `commit`, and
+    /// the agent `Explore`.
+    fn commanding() -> chasm_protocol::LiveSnapshot {
+        use chasm_model::{AgentCommand, CommandKind};
+        let command = |kind, name: &str| AgentCommand {
+            kind,
+            name: name.into(),
+            description: Some(format!("{name}'s description")),
+            argument_hint: None,
+        };
+        let state = chasm_model::LiveState {
+            commands: vec![
+                command(CommandKind::Command, "compact"),
+                command(CommandKind::Command, "commit"),
+                command(CommandKind::Agent, "Explore"),
+            ],
+            ..chasm_model::LiveState::default()
+        };
+        chasm_protocol::LiveSnapshot {
+            state,
+            ..live(1, "")
+        }
+    }
+
+    fn text(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> String {
+        chat.read_with(cx, |chat, cx| chat.editor.read(cx).text().to_owned())
+    }
+
+    fn menu(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<String> {
+        chat.read_with(cx, |chat, _| {
+            let menu = &chat.completing;
+            if !menu.showing() {
+                return Vec::new();
+            }
+            menu.choices
+                .iter()
+                .enumerate()
+                .map(|(ix, c)| {
+                    let (name, _) = c.label();
+                    if ix == menu.selected {
+                        format!("[{name}]")
+                    } else {
+                        name
+                    }
+                })
+                .collect()
+        })
+    }
+
+    fn sent(cx: &mut VisualTestContext) -> usize {
+        cx.update(|_, cx| {
+            Actions::global(cx)
+                .read(cx)
+                .prompts
+                .shown(session(1), None)
+                .count()
+        })
+    }
+
+    #[gpui::test]
+    fn a_slash_lists_commands_and_enter_chooses_then_sends(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("/");
+        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit", "Explore"]);
+        cx.simulate_input("co");
+        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        cx.simulate_keystrokes("down");
+        assert_eq!(menu(&chat, cx), ["/compact", "[/commit]"]);
+        // Up wraps from the first.
+        cx.simulate_keystrokes("up up");
+        assert_eq!(menu(&chat, cx), ["/compact", "[/commit]"]);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&chat, cx), "/commit ");
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+        assert_eq!(sent(cx), 0, "choosing sent the prompt");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent(cx), 1, "enter didn't send once the menu closed");
+    }
+
+    #[gpui::test]
+    fn tab_chooses_an_agent_by_its_mention(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("/exp");
+        assert_eq!(menu(&chat, cx), ["[Explore]"]);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text(&chat, cx), "@agent-Explore ");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text(&chat, cx), "/exp", "choosing wasn't one undo step");
+    }
+
+    #[gpui::test]
+    fn escape_closes_the_menu_until_the_word_is_left(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("/c");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+        assert_eq!(text(&chat, cx), "/c");
+        // Typing on in the word keeps it closed.
+        cx.simulate_input("o");
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+        // Enter sends what is typed.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent(cx), 1);
+    }
+
+    #[gpui::test]
+    fn without_a_match_the_keys_do_what_they_did(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("/zz");
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent(cx), 1);
+        // A slash later in the prompt opens nothing.
+        cx.simulate_input("see /co");
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+    }
+
+    #[gpui::test]
+    fn commands_dont_answer_a_file_mention(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("/co");
+        assert_eq!(menu(&chat, cx).len(), 2);
+        // Without a worktree there are no files to list.
+        cx.simulate_input(" @co");
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&chat, cx), "");
+        assert_eq!(sent(cx), 1);
+    }
+
+    #[gpui::test]
+    fn digits_still_pick_with_commands_listed(cx: &mut TestAppContext) {
+        let mut live = asking(&[(3, false)]);
+        live.state.commands = commanding().state.commands;
+        let (chat, cx) = asked(cx, live);
+        cx.simulate_keystrokes("2");
+        assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
+        assert_eq!(text(&chat, cx), "");
     }
 
     /// Longer than a key's pick shows before it answers.

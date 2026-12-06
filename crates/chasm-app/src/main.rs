@@ -2,6 +2,7 @@ mod actions;
 mod chat;
 mod chooser;
 mod dev_control;
+mod files;
 mod harness;
 mod icons;
 mod markdown_demo;
