@@ -64,6 +64,7 @@ fn run_shell() -> Result<()> {
             // App bindings after the editor's, so they win in its context.
             chasm_editor::init(cx);
             chat::composer::init(cx);
+            chat::find::init(cx);
             new_worktree::init(cx);
             remove_worktree::init(cx);
             chooser::init(cx);

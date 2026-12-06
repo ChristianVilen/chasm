@@ -911,13 +911,17 @@ impl ChatView {
 
     /// A digit key picks that option of the first open question's
     /// [`pick_target`], unless the composer has focus and text or a
-    /// modifier is held. Its repeats while held do nothing more.
+    /// modifier is held. Its repeats while held do nothing more. Keys
+    /// typed into the find bar are its own.
     pub(super) fn pick_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.find_focused(window, cx) {
+            return;
+        }
         let key = &event.keystroke;
         if key.key == "enter" && !key.modifiers.modified() && !event.is_held {
             let composing = self.editor.read(cx).focus_handle(cx).is_focused(window);

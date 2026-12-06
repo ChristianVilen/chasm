@@ -479,11 +479,11 @@ impl ChatView {
     ) -> AnyElement {
         let thumbnails = super::attachments::thumbnails(attachments, cx);
         let lines = text.lines().count();
-        let long = lines > USER_LINES;
-        let shown: String = if long && !open {
-            text.lines().take(USER_LINES).collect::<Vec<_>>().join("\n")
-        } else {
-            text.to_owned()
+        let folded = folded_prompt(text);
+        let long = folded.is_some();
+        let shown = match folded.filter(|_| !open) {
+            Some(shown) => shown,
+            None => text.to_owned(),
         };
         let bubble = div()
             .max_w(relative(0.8))
@@ -536,7 +536,7 @@ impl ChatView {
 
     /// A sent prompt's text: a mention of a file or folder that exists as
     /// a chip naming it, and a command the agent has in its color.
-    fn prompt_segments(&self, text: &str, cx: &mut Context<Self>) -> Vec<Segment> {
+    pub(super) fn prompt_segments(&self, text: &str, cx: &mut Context<Self>) -> Vec<Segment> {
         use super::mentions::{self, Token};
         let found = mentions::tokens(text);
         if found.is_empty() {
@@ -636,7 +636,7 @@ impl ChatView {
                 Some(self.select_body(ix, 1)),
             )));
         }
-        text_end(body, item).into_any_element()
+        text_end(body, item, true).into_any_element()
     }
 
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
@@ -655,8 +655,13 @@ impl ChatView {
         let parsed = (self.markdown.peek(&item.id))
             .unwrap_or_else(|| self.markdown.get(&item.id, text, streaming));
         let parts = &parsed.parts;
+        let last = n + 1 >= parts.len();
         let mut body = div().flex().flex_col().w_full();
+        // While it streams, the caret follows the last part's last word.
+        let mut caret_inline = false;
         if let Some(part) = parts.get(n) {
+            caret_inline =
+                streaming && last && chasm_markup_view::ends_in_text(parsed.block(part), part.part);
             // The tail may still change, so it isn't highlighted yet.
             let style = if part.tail {
                 &self.markup_plain
@@ -671,10 +676,11 @@ impl ChatView {
                 style,
                 ElementId::Name("md".into()),
                 Some(self.select_body(ix, 0)),
+                caret_inline.then(ui::inline_caret),
             ));
         }
-        if n + 1 >= parts.len() {
-            body = text_end(body, item);
+        if last {
+            body = text_end(body, item, !caret_inline);
             if let Some(actions) = self.reply_actions(item, me) {
                 body = body.group("reply").child(actions);
             }
@@ -855,10 +861,20 @@ impl ChatView {
     }
 }
 
-/// `body` with the caret under it while `item` streams, or a note if it
-/// was cut off.
-fn text_end(mut body: Div, item: &Item) -> Div {
-    if item.status == ItemStatus::Streaming {
+/// What a prompt too long to show whole shows while folded.
+/// It is the start of the text, so offsets in it are the text's.
+pub(super) fn folded_prompt(text: &str) -> Option<String> {
+    if text.lines().count() <= USER_LINES {
+        return None;
+    }
+    let end = (text.match_indices('\n').nth(USER_LINES - 1)).map_or(text.len(), |(i, _)| i);
+    Some(text[..end].trim_end_matches('\r').to_owned())
+}
+
+/// `body` with the caret under it while `item` streams, unless `caret` is
+/// unset because the text draws it, or a note if it was cut off.
+fn text_end(mut body: Div, item: &Item, caret: bool) -> Div {
+    if caret && item.status == ItemStatus::Streaming {
         body = body.child(div().mt(style::space::S4).child(ui::caret()));
     }
     if item.status == ItemStatus::Interrupted {

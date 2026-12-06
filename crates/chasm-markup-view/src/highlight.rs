@@ -15,7 +15,7 @@ use gpui::{
 use markup::highlight::Tokens;
 
 use crate::SyntaxColors;
-use chasm_ui::inline_text::{InlineText, Segment};
+use chasm_ui::inline_text::{InlineText, Segment, Trailing};
 use chasm_ui::selectable::Select;
 
 /// Highlighted code kept before the least recently drawn is dropped.
@@ -148,6 +148,7 @@ pub(crate) struct Code {
     pub text: SharedString,
     pub colors: SyntaxColors,
     pub select: Option<Select>,
+    pub trailing: Option<Trailing>,
 }
 
 impl IntoElement for Code {
@@ -189,6 +190,7 @@ impl Element for Code {
         };
         let mut text = InlineText::new(segments)
             .selectable(self.select.take())
+            .trailing(self.trailing.take())
             .into_any_element();
         (text.request_layout(window, cx), (text, pending))
     }

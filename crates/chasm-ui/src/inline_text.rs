@@ -31,8 +31,27 @@ pub struct InlineText {
     blank_line: Option<Pixels>,
     select: Option<Select>,
     marks: Option<Rc<MarkHandlers>>,
+    trailing: Option<Trailing>,
     laid: Rc<RefCell<Option<Laid>>>,
 }
+
+/// A box drawn after the text's last character, on its last line, such as
+/// the caret of text still being written. It takes room in the line as an
+/// unbreakable inline box would, moving to a line of its own when the last
+/// one has none left, but adds nothing to the text.
+#[derive(Clone)]
+pub struct Trailing {
+    pub size: Size<Pixels>,
+    /// Space between the text and the box, unless the box starts a line.
+    pub gap: Pixels,
+    /// How far the box's bottom sits below the line's baseline.
+    pub drop: Pixels,
+    /// Paints the box at its bounds.
+    pub paint: PaintBox,
+}
+
+/// Paints a box at its bounds.
+pub type PaintBox = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 
 /// Part of a paragraph with one look. Unset fields keep the surrounding
 /// text style.
@@ -138,6 +157,7 @@ impl InlineText {
             blank_line: None,
             select: None,
             marks: None,
+            trailing: None,
             laid: Rc::default(),
         }
     }
@@ -151,6 +171,12 @@ impl InlineText {
             self.collect_text(registry, select.key);
         }
         self.select = select;
+        self
+    }
+
+    /// Draws `trailing` after the text.
+    pub fn trailing(mut self, trailing: Option<Trailing>) -> Self {
+        self.trailing = trailing;
         self
     }
 
@@ -242,6 +268,8 @@ struct Laid {
     shaped: Rc<Shaped>,
     wrap: Option<Pixels>,
     lines: Vec<Line>,
+    /// The line the trailing box is on and its left edge in it.
+    trail: Option<(usize, Pixels)>,
 }
 
 /// Hitboxes inserted in prepaint.
@@ -278,6 +306,7 @@ impl Element for InlineText {
     ) -> (LayoutId, ()) {
         let shaped = Rc::new(shape(&self.segments, self.blank_line, window, cx));
         let laid = self.laid.clone();
+        let trailing = self.trailing.as_ref().map(|t| (t.gap, t.size.width));
         let layout_id =
             window.request_measured_layout(Default::default(), move |known, available, _, _| {
                 // Words are only cut to fit a definite width; min-content
@@ -290,12 +319,14 @@ impl Element for InlineText {
                     (None, AvailableSpace::MinContent) => (Some(px(0.)), false),
                     (None, AvailableSpace::MaxContent) => (None, false),
                 };
-                let lines = break_lines(&shaped, wrap, cut);
+                let mut lines = break_lines(&shaped, wrap, cut);
+                let trail = trailing.map(|t| place_trailing(&mut lines, &shaped, wrap, t));
                 let size = size_of(&lines, &shaped);
                 laid.replace(Some(Laid {
                     shaped: shaped.clone(),
                     wrap,
                     lines,
+                    trail,
                 }));
                 size
             });
@@ -337,6 +368,10 @@ impl Element for InlineText {
         if !laid.shaped.nowrap && laid.wrap != Some(bounds.size.width) {
             laid.lines = break_lines(&laid.shaped, Some(bounds.size.width), true);
             laid.wrap = Some(bounds.size.width);
+            let wrap = laid.wrap;
+            laid.trail = (self.trailing.as_ref()).map(|t| {
+                place_trailing(&mut laid.lines, &laid.shaped, wrap, (t.gap, t.size.width))
+            });
         }
         // Placed now rather than in paint, so what's beside the text can
         // follow them in the same frame.
@@ -587,6 +622,16 @@ impl Element for InlineText {
                 .ok();
             }
         }
+        if let (Some(trailing), Some((line_ix, x))) = (&self.trailing, laid.trail)
+            && let Some((_, top, left)) = positioned(laid, bounds).nth(line_ix)
+        {
+            let bottom = top + shaped.baseline + trailing.drop;
+            let rect = Bounds::new(
+                point(left + x, bottom - trailing.size.height),
+                trailing.size,
+            );
+            (trailing.paint)(rect, window, cx);
+        }
         for (hitbox, url) in hitboxes.links.drain(..) {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
             let state = self.select.as_ref().map(|select| select.state.clone());
@@ -712,7 +757,8 @@ fn positioned(
 }
 
 fn line_height(line: &Line, shaped: &Shaped) -> Pixels {
-    if line.frags.is_empty() {
+    // A line holding only a trailing box is as tall as one with text.
+    if line.frags.is_empty() && line.width == px(0.) {
         shaped.blank_line
     } else {
         shaped.line_height
@@ -1018,6 +1064,40 @@ fn unwrapped_lines(items: &[Item], trailing_breaks: usize) -> Vec<Line> {
         lines.push(Line::default());
     }
     lines
+}
+
+/// Places a box `gap` after the end of `lines` and `width` wide, on the
+/// last line if it fits in `wrap`, else on a line of its own, widening
+/// that line to hold it. Returns the line and the box's left edge in it.
+/// Unlike the line's width, the end counts trailing spaces.
+fn place_trailing(
+    lines: &mut Vec<Line>,
+    shaped: &Shaped,
+    wrap: Option<Pixels>,
+    (gap, width): (Pixels, Pixels),
+) -> (usize, Pixels) {
+    let last = lines.last().expect("layout gives a line at least");
+    let end = last.frags.last().map(|frag| {
+        let piece = &shaped.pieces[frag.piece];
+        let mut end = frag.x + piece.line.x_for_index(frag.range.end)
+            - piece.line.x_for_index(frag.range.start);
+        if frag.range.end == piece.line.len() {
+            end += piece.trail;
+        }
+        end
+    });
+    let x = match end {
+        Some(end) if wrap.is_none_or(|wrap| end + gap + width <= wrap) => end + gap,
+        Some(_) => {
+            lines.push(Line::default());
+            px(0.)
+        }
+        None => px(0.),
+    };
+    let ix = lines.len() - 1;
+    let line = &mut lines[ix];
+    line.width = line.width.max(x + width);
+    (ix, x)
 }
 
 /// One shaped piece as the line breaker sees it.
@@ -1458,6 +1538,59 @@ mod tests {
             };
             assert_eq!(starts(&fast), starts(&slow), "case {n}");
         }
+    }
+
+    /// "One two" in a box `width` wide, with a trailing box whose painted
+    /// bounds land in `painted`.
+    struct Trailed {
+        width: Option<f32>,
+        painted: Rc<Cell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for Trailed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let painted = self.painted.clone();
+            let paragraph = InlineText::new(vec![Segment {
+                text: "One two".into(),
+                ..Default::default()
+            }])
+            .trailing(Some(Trailing {
+                size: size(px(7.), px(15.)),
+                gap: px(2.),
+                drop: px(2.5),
+                paint: Rc::new(move |bounds, _, _| painted.set(Some(bounds))),
+            }));
+            let host = gpui::div().text_size(px(12.)).line_height(px(20.));
+            match self.width {
+                Some(width) => host.w(px(width)).child(paragraph),
+                None => host.flex().child(gpui::div().flex_none().child(paragraph)),
+            }
+        }
+    }
+
+    fn trail_at(width: Option<f32>, cx: &mut gpui::TestAppContext) -> Bounds<Pixels> {
+        let painted = Rc::new(Cell::new(None));
+        let shared = painted.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Trailed {
+            width,
+            painted: shared,
+        });
+        cx.run_until_parked();
+        painted.get().expect("the trailing box is painted")
+    }
+
+    #[gpui::test]
+    fn a_trailing_box_follows_the_last_word_or_wraps(cx: &mut gpui::TestAppContext) {
+        let inline = trail_at(None, cx);
+        assert!(inline.left() > px(2.), "after the text: {inline:?}");
+        assert!(inline.top() < px(20.), "on the first line: {inline:?}");
+        // Its bottom sits below the baseline, inside the line.
+        assert!(inline.bottom() <= px(20.) && inline.size.height == px(15.));
+        // Room for the text but not the box moves it to a line of its own.
+        let full = f32::from(inline.left()) + 3.;
+        let wrapped = trail_at(Some(full), cx);
+        assert_eq!(wrapped.left(), px(0.));
+        assert_eq!(wrapped.top(), inline.top() + px(20.));
     }
 
     struct Tracked {

@@ -171,6 +171,27 @@ pub fn shimmer(text: impl Into<SharedString>) -> AnyElement {
 /// The block that ends a reply still being written, blinking
 /// (`.cursor`, `blink 1s steps(2)`).
 pub fn caret() -> AnyElement {
-    let size = gpui::size(style::space::S7, px(15.));
-    crate::icons::caret(size, style::radius::R1, style::accent().into())
+    crate::icons::caret(CARET, style::radius::R1, style::accent().into())
+}
+
+/// The streaming caret's size (`.cursor`).
+const CARET: gpui::Size<gpui::Pixels> = gpui::size(style::space::S7, px(15.));
+
+/// The streaming caret drawn after the last word of a reply's text
+/// (`.cursor`: 2 px after it, its bottom 2.5 px below the baseline).
+pub fn inline_caret() -> chasm_ui::inline_text::Trailing {
+    chasm_ui::inline_text::Trailing {
+        size: CARET,
+        gap: px(2.),
+        drop: px(2.5),
+        paint: std::rc::Rc::new(|bounds, window, cx| {
+            crate::icons::paint_caret(
+                bounds,
+                style::radius::R1,
+                style::accent().into(),
+                window,
+                cx,
+            )
+        }),
+    }
 }

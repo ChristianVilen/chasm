@@ -20,7 +20,7 @@ use chasm_ui::assets::{
     ALERT_CAUTION_ICON, ALERT_IMPORTANT_ICON, ALERT_NOTE_ICON, ALERT_TIP_ICON, ALERT_WARNING_ICON,
     CHECK_ICON,
 };
-use chasm_ui::inline_text::{Chip, InlineText, Segment, is_emoji};
+use chasm_ui::inline_text::{Chip, InlineText, Segment, Trailing, is_emoji};
 use chasm_ui::selectable::{Select, TextRegistry, TextSelection};
 
 /// Visual parameters of a markdown body.
@@ -435,7 +435,9 @@ pub fn parts(block: &Block) -> Vec<Part> {
 }
 
 /// Part `part` of `block`, block `index` of its document, which follows
-/// `prev`, as [`render`] would show it there.
+/// `prev`, as [`render`] would show it there, with `trailing` after its
+/// last text if [`ends_in_text`] says it ends in text.
+#[allow(clippy::too_many_arguments)]
 pub fn render_part(
     block: &Block,
     index: usize,
@@ -444,8 +446,13 @@ pub fn render_part(
     style: &MarkupStyle,
     id: impl Into<ElementId>,
     select: Option<SelectBody>,
+    trailing: Option<Trailing>,
 ) -> AnyElement {
     let mut renderer = Renderer::new(style, select);
+    if trailing.is_some() && ends_in_text(block, part) {
+        renderer.trail_at = Some(part_texts(block, part).len());
+        renderer.trailing = trailing;
+    }
     renderer.path.push(index);
     let (gap, body) = match (part, block) {
         (Part::Item(ix), Block::List(list)) => {
@@ -466,6 +473,74 @@ pub fn render_part(
         .id(id)
         .child(div().w_full().pt(gap).child(body))
         .into_any_element()
+}
+
+/// The text of each selectable paragraph of part `part` of `block`, in the
+/// order and as joined as [`render_part`] numbers and draws them: headings,
+/// paragraphs and table cells as their spans read, code and HTML as their
+/// source.
+pub fn part_texts(block: &Block, part: Part) -> Vec<String> {
+    let mut out = Vec::new();
+    match (part, block) {
+        (Part::Item(ix), Block::List(list)) => {
+            for block in list.items.get(ix).into_iter().flat_map(|i| &i.blocks) {
+                block_texts(block, &mut out);
+            }
+        }
+        _ => block_texts(block, &mut out),
+    }
+    out
+}
+
+/// [`part_texts`] of every block of `doc`, as [`render`] numbers them.
+pub fn doc_texts(doc: &Document) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in &doc.blocks {
+        block_texts(block, &mut out);
+    }
+    out
+}
+
+fn block_texts(block: &Block, out: &mut Vec<String>) {
+    let spans_text = |spans: &[Span]| spans.iter().map(|s| s.text.as_str()).collect();
+    match block {
+        Block::Paragraph(spans) | Block::Heading { spans, .. } => out.push(spans_text(spans)),
+        Block::Code { text, .. } | Block::Html(text) => out.push(text.clone()),
+        Block::Quote(blocks) | Block::Alert { blocks, .. } => {
+            for block in blocks {
+                block_texts(block, out);
+            }
+        }
+        Block::List(list) => {
+            for block in list.items.iter().flat_map(|i| &i.blocks) {
+                block_texts(block, out);
+            }
+        }
+        Block::Table(table) => {
+            for row in std::iter::once(&table.header).chain(&table.rows) {
+                out.extend(row.iter().map(|cell| spans_text(cell)));
+            }
+        }
+        Block::Rule => {}
+    }
+}
+
+/// Whether part `part` of `block` ends in text, which a trailing box can
+/// follow, rather than in a rule or nothing.
+pub fn ends_in_text(block: &Block, part: Part) -> bool {
+    fn last(blocks: &[Block]) -> bool {
+        blocks.last().is_some_and(|b| ends_in_text(b, Part::Block))
+    }
+    match (part, block) {
+        (Part::Item(ix), Block::List(list)) => list.items.get(ix).is_some_and(|i| last(&i.blocks)),
+        (_, Block::Paragraph(_) | Block::Heading { .. } | Block::Code { .. } | Block::Html(_)) => {
+            true
+        }
+        (_, Block::Quote(blocks) | Block::Alert { blocks, .. }) => last(blocks),
+        (_, Block::List(list)) => list.items.last().is_some_and(|i| last(&i.blocks)),
+        (_, Block::Table(table)) => !table.header.is_empty(),
+        (_, Block::Rule) => false,
+    }
 }
 
 /// [`render`] with the text in its parent's color, for a body on a surface
@@ -510,6 +585,12 @@ struct Renderer<'a> {
     paragraphs: usize,
     /// The node being rendered, as a path of block, item and cell indexes.
     path: Vec<usize>,
+    /// Text leaves rendered so far, selectable or not, in the order
+    /// [`part_texts`] lists them.
+    leaves: usize,
+    /// The leaf, counting from 1, that `trailing` follows.
+    trail_at: Option<usize>,
+    trailing: Option<Trailing>,
 }
 
 impl<'a> Renderer<'a> {
@@ -522,11 +603,23 @@ impl<'a> Renderer<'a> {
             select,
             paragraphs: 0,
             path: Vec::new(),
+            leaves: 0,
+            trail_at: None,
+            trailing: None,
         }
     }
 
     fn body(&mut self, doc: &Document) -> Vec<AnyElement> {
         self.blocks(&doc.blocks, self.style.block_gap)
+    }
+
+    /// Counts a text leaf, giving it the trailing box if it is the one
+    /// the box follows.
+    fn leaf(&mut self) -> Option<Trailing> {
+        self.leaves += 1;
+        (self.trail_at == Some(self.leaves))
+            .then(|| self.trailing.take())
+            .flatten()
     }
 
     /// What makes the next paragraph selectable, in reading order.
@@ -547,7 +640,10 @@ impl<'a> Renderer<'a> {
             text: SharedString::from(text.to_owned()),
             ..Segment::default()
         };
-        InlineText::new(vec![segment]).selectable(self.select())
+        let trailing = self.leaf();
+        InlineText::new(vec![segment])
+            .selectable(self.select())
+            .trailing(trailing)
     }
 
     /// `text`, code in `lang`, in the surrounding style, highlighted when the
@@ -564,6 +660,7 @@ impl<'a> Renderer<'a> {
             lang: SharedString::from(lang.to_owned()),
             text: SharedString::from(text.to_owned()),
             colors: colors.clone(),
+            trailing: self.leaf(),
             select: self.select(),
         }
         .into_any_element()
@@ -920,8 +1017,10 @@ impl<'a> Renderer<'a> {
     /// click.
     fn text(&mut self, spans: &[Span]) -> AnyElement {
         let segments = self.segments(spans);
+        let trailing = self.leaf();
         InlineText::new(segments)
             .selectable(self.select())
+            .trailing(trailing)
             .into_any_element()
     }
 
@@ -1130,6 +1229,33 @@ mod tests {
                 (" a@b.c", Run::Text),
             ]
         );
+    }
+
+    #[test]
+    fn lists_paragraph_texts_as_they_read() {
+        use super::{Part, doc_texts, ends_in_text, part_texts};
+        let doc = markup::github::parse(
+            "# Some **bold** title\n\n- one `code`\n- [two](https://x.y)\n\n  > quoted\n\n\
+             ```rust\nfn a() {}\n```\n\n| a | b |\n|---|---|\n| c | d |\n\n---\n",
+        );
+        assert_eq!(
+            doc_texts(&doc),
+            [
+                "Some bold title",
+                "one code",
+                "two",
+                "quoted",
+                "fn a() {}",
+                "a",
+                "b",
+                "c",
+                "d"
+            ]
+        );
+        assert_eq!(part_texts(&doc.blocks[1], Part::Item(1)), ["two", "quoted"]);
+        assert!(ends_in_text(&doc.blocks[1], Part::Item(0)));
+        assert!(ends_in_text(&doc.blocks[3], Part::Block));
+        assert!(!ends_in_text(doc.blocks.last().unwrap(), Part::Block));
     }
 
     #[test]

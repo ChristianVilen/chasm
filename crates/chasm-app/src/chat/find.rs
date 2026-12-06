@@ -1,0 +1,958 @@
+//! Find in the transcript: ⌘F while a chat has focus opens a bar over its
+//! top right corner (`.findbar`).
+//!
+//! It searches the text the transcript draws as selectable paragraphs:
+//! prompts, replies and plans, each paragraph as [`selectable`] keys it.
+//! The text comes from the timeline and the parsed markdown, not from
+//! drawn rows, so rows the list hasn't laid out are searched too, and a
+//! folded prompt is searched whole. While a query is open, the main
+//! scope's earlier pages load one after another until the transcript's
+//! start is shown; until then the count says more may come.
+//!
+//! ↵ steps to the next match down the transcript and ⇧↵ to the one up,
+//! wrapping. A step scrolls the match's row into view and, once it is
+//! laid out, centers the match's line. Esc closes the bar and gives focus
+//! back to where it was.
+//!
+//! [`selectable`]: chasm_ui::selectable
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use chasm_editor::{Editor, EditorEvent, EditorStyle};
+use chasm_model::{ItemBody, ItemStatus, ScopeId};
+use chasm_ui::selectable::{Key, Pos};
+use gpui::{
+    App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Window,
+    actions, div, prelude::*, px,
+};
+
+use super::ChatView;
+use super::model::{Row, RowKey};
+use crate::icons::{Icon, icon};
+use crate::style;
+
+actions!(
+    chat,
+    [
+        /// Opens the transcript's find bar, or selects its query.
+        FindInChat,
+        /// The next match down the transcript.
+        FindNext,
+        /// The next match up the transcript.
+        FindPrevious,
+        /// Closes the find bar.
+        CloseFind,
+    ]
+);
+
+/// A chat's key context, around its transcript and composer.
+pub const CHAT_CONTEXT: &str = "Chat";
+/// The find bar's key context.
+const FIND_CONTEXT: &str = "ChatFind";
+
+/// Binds the find bar's keys, over the editor's own: call after
+/// [`chasm_editor::init`].
+pub fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-f", FindInChat, Some(CHAT_CONTEXT))]);
+    let field = format!("{FIND_CONTEXT} > Editor");
+    for ctx in [Some(FIND_CONTEXT), Some(field.as_str())] {
+        cx.bind_keys([
+            KeyBinding::new("cmd-f", FindInChat, ctx),
+            KeyBinding::new("enter", FindNext, ctx),
+            KeyBinding::new("shift-enter", FindPrevious, ctx),
+            KeyBinding::new("cmd-g", FindNext, ctx),
+            KeyBinding::new("cmd-shift-g", FindPrevious, ctx),
+            KeyBinding::new("escape", CloseFind, ctx),
+        ]);
+    }
+}
+
+/// One match: where it is in the transcript and in its paragraph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Hit {
+    /// The row it is in, by index and key.
+    pub row: usize,
+    pub key: RowKey,
+    /// Its paragraph's selection key.
+    pub para: Key,
+    /// Bytes of the paragraph's text.
+    pub range: Range<usize>,
+    /// In a folded prompt, how much of its text shows.
+    pub folded: Option<usize>,
+}
+
+impl Hit {
+    /// What identifies it across projections, whose row indexes differ.
+    fn identity(&self) -> (RowKey, usize, usize, usize) {
+        (
+            self.key.clone(),
+            self.para.0 % 2,
+            self.para.1,
+            self.range.start,
+        )
+    }
+}
+
+/// The searchable text of a row: each paragraph's text under its body
+/// slot (0 or 1, the row's two selection bodies) and number.
+/// A match in a row's paragraph: its slot, number and range.
+type ParaMatch = (usize, usize, Range<usize>);
+
+#[derive(Default)]
+struct RowText {
+    paras: Vec<(usize, usize, String)>,
+    /// For a folded prompt, how much of its text shows.
+    folded: Option<usize>,
+    /// Whether it is a prompt's.
+    prompt: bool,
+    /// The last query's matches in `paras`: slot, number and range.
+    found: std::cell::RefCell<Option<(String, Vec<ParaMatch>)>>,
+}
+
+impl RowText {
+    /// The matches of `query` in its paragraphs.
+    fn matches(&self, query: &str) -> Vec<ParaMatch> {
+        let mut found = self.found.borrow_mut();
+        if let Some((q, hits)) = &*found
+            && q == query
+        {
+            return hits.clone();
+        }
+        let hits: Vec<_> = (self.paras.iter())
+            .flat_map(|(slot, para, t)| matches(t, query).into_iter().map(|r| (*slot, *para, r)))
+            .collect();
+        *found = Some((query.to_owned(), hits.clone()));
+        hits
+    }
+}
+
+pub(super) struct Find {
+    editor: Entity<Editor>,
+    query: String,
+    pub hits: Vec<Hit>,
+    pub current: Option<usize>,
+    /// Earlier pages are still to load, so more matches may come.
+    partial: bool,
+    /// Each row's text, by the row's version.
+    texts: HashMap<RowKey, (u64, Rc<RowText>)>,
+    /// What had focus when the bar opened.
+    restore: Option<FocusHandle>,
+    _edits: Subscription,
+}
+
+impl Find {
+    fn new(cx: &mut Context<ChatView>) -> Self {
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            editor.set_markdown(false, cx);
+            editor.set_style(query_style(), cx);
+            editor
+        });
+        let edits = cx.subscribe(&editor, |this: &mut ChatView, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                this.find_edited(cx);
+            }
+        });
+        Self {
+            editor,
+            query: String::new(),
+            hits: Vec::new(),
+            current: None,
+            partial: false,
+            texts: HashMap::new(),
+            restore: None,
+            _edits: edits,
+        }
+    }
+
+    /// The count to show, and whether it says nothing matches.
+    fn count(&self) -> Option<(String, bool)> {
+        if self.query.is_empty() {
+            return None;
+        }
+        let more = if self.partial { "+" } else { "" };
+        Some(match (self.current, self.hits.len()) {
+            (_, 0) if self.partial => ("Searching…".to_owned(), false),
+            (_, 0) => ("No matches".to_owned(), true),
+            (Some(i), n) => (format!("{}/{n}{more}", i + 1), false),
+            (None, n) => (format!("{n}{more}"), false),
+        })
+    }
+}
+
+/// The ranges of `hay` that match `needle` in either case, in order and
+/// without overlapping. Offsets are `hay`'s own, whatever lowercasing
+/// does to lengths.
+pub(super) fn matches(hay: &str, needle: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    if needle.is_empty() {
+        return out;
+    }
+    if needle.is_ascii() && hay.is_ascii() {
+        let (h, n) = (hay.as_bytes(), needle.as_bytes());
+        let mut at = 0;
+        while at + n.len() <= h.len() {
+            if h[at..at + n.len()].eq_ignore_ascii_case(n) {
+                out.push(at..at + n.len());
+                at += n.len();
+            } else {
+                at += 1;
+            }
+        }
+        return out;
+    }
+    let folded: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    let mut starts = hay.char_indices().map(|(i, _)| i).peekable();
+    while let Some(start) = starts.next() {
+        let mut want = folded.iter();
+        let mut end = start;
+        let mut chars = hay[start..].char_indices();
+        let found = loop {
+            if want.as_slice().is_empty() {
+                break true;
+            }
+            let Some((i, c)) = chars.next() else {
+                break false;
+            };
+            if !c.to_lowercase().all(|l| want.next() == Some(&l)) {
+                break false;
+            }
+            end = start + i + c.len_utf8();
+        };
+        if found && end > start {
+            out.push(start..end);
+            while starts.peek().is_some_and(|&next| next < end) {
+                starts.next();
+            }
+        }
+    }
+    out
+}
+
+impl ChatView {
+    /// Opens the find bar, or selects its query if open.
+    pub(super) fn open_find(
+        &mut self,
+        _: &FindInChat,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A session not yet run shows its form in place of a transcript.
+        if self.blank_form(cx).is_some() {
+            return;
+        }
+        if self.find.is_none() {
+            let mut find = Find::new(cx);
+            find.restore = window.focused(cx);
+            self.find = Some(find);
+        }
+        let editor = self.find.as_ref().map(|f| f.editor.clone());
+        if let Some(editor) = editor {
+            let len = editor.read(cx).text().len();
+            editor.update(cx, |e, cx| e.select_range(0..len, cx));
+            window.focus(&editor.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes the find bar, its matches no longer tinted, and gives focus
+    /// back.
+    pub(super) fn close_find(
+        &mut self,
+        _: &CloseFind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(find) = self.find.take() else {
+            return;
+        };
+        self.selection
+            .update(cx, |s, cx| s.set_found(Vec::new(), None, false, cx));
+        let back = find
+            .restore
+            .filter(|_| self.mode == super::Mode::Active)
+            .or_else(|| self.composer_focus(cx));
+        if let Some(handle) = back {
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    fn find_next(&mut self, _: &FindNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_find(true, cx);
+    }
+
+    fn find_previous(&mut self, _: &FindPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_find(false, cx);
+    }
+
+    /// Moves to the next match down the transcript, or up, wrapping.
+    pub(super) fn step_find(&mut self, down: bool, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        let n = find.hits.len();
+        if n == 0 {
+            return;
+        }
+        find.current = Some(match (find.current, down) {
+            (None, _) => 0,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        });
+        self.reveal_found(cx);
+    }
+
+    /// Makes match `ix` the current one and scrolls to it.
+    pub(super) fn go_to_match(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        if ix < find.hits.len() {
+            find.current = Some(ix);
+            self.reveal_found(cx);
+        }
+    }
+
+    fn find_edited(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else { return };
+        find.query = find.editor.read(cx).text().to_owned();
+        find.current = None;
+        self.search(cx);
+        // A new query starts at the last match at or above the view's
+        // bottom, nearest what was being read.
+        let bottom = self.last_visible_row();
+        let Some(find) = &mut self.find else { return };
+        if !find.hits.is_empty() {
+            let at = find.hits.partition_point(|h| h.row <= bottom);
+            find.current = Some(at.saturating_sub(1));
+            self.reveal_found(cx);
+        } else {
+            self.publish_found(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// The last row at least partly in view, as last laid out.
+    pub(super) fn last_visible_row(&self) -> usize {
+        self.rows_in_view()
+            .map_or(self.rows.len().saturating_sub(1), |(_, last)| last)
+    }
+
+    /// Searches the rows again after they changed, keeping the current
+    /// match where it still is, and loads the next earlier page while
+    /// there is one.
+    pub(super) fn refresh_find(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &self.find else { return };
+        if find.query.is_empty() {
+            return;
+        }
+        let was = find
+            .current
+            .and_then(|i| find.hits.get(i))
+            .map(|h| (h.identity(), h.key.clone()));
+        let had = !find.hits.is_empty();
+        self.search(cx);
+        let Some(find) = &mut self.find else { return };
+        if !had && !find.hits.is_empty() {
+            // The first matches, found on a page that came in: they are
+            // gone to as a new query's are.
+            let bottom = self.last_visible_row();
+            let Some(find) = &mut self.find else { return };
+            let at = find.hits.partition_point(|h| h.row <= bottom);
+            find.current = Some(at.saturating_sub(1));
+            self.reveal_found(cx);
+            return;
+        }
+        // The match being read stays current while it is there; gone, the
+        // next one in its row or after, by row identity.
+        find.current = was.and_then(|(identity, key)| {
+            let hits = &find.hits;
+            hits.iter()
+                .position(|h| h.identity() == identity)
+                .or_else(|| {
+                    let row = self.rows.iter().position(|r| r.key == key)?;
+                    let at = hits.partition_point(|h| h.row < row);
+                    (!hits.is_empty()).then(|| at.min(hits.len() - 1))
+                })
+        });
+        self.publish_found(false, cx);
+    }
+
+    /// Finds the query in every row, loading the next earlier page of
+    /// the main scope if there is one.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let Some(query) = self.find.as_ref().map(|f| f.query.clone()) else {
+            return;
+        };
+        let older = self.has_older(cx);
+        let mut hits = Vec::new();
+        if !query.is_empty() {
+            let rows = std::mem::take(&mut self.rows);
+            let mut old = std::mem::take(&mut self.find.as_mut().unwrap().texts);
+            let mut texts = HashMap::with_capacity(rows.len());
+            for (ix, row) in rows.iter().enumerate() {
+                let text = match old.remove(&row.key) {
+                    Some((ver, text)) if ver == row.ver => text,
+                    _ => Rc::new(self.row_text(row, cx)),
+                };
+                for (slot, para, range) in text.matches(&query) {
+                    hits.push(Hit {
+                        row: ix,
+                        key: row.key.clone(),
+                        para: (ix * 2 + slot, para),
+                        range,
+                        folded: text.folded,
+                    });
+                }
+                // A prompt's text depends on its fold and on which of its
+                // words name files, neither of which its version follows.
+                if !text.prompt {
+                    texts.insert(row.key.clone(), (row.ver, text));
+                }
+            }
+            self.rows = rows;
+            if let Some(find) = &mut self.find {
+                find.texts = texts;
+            }
+            if older {
+                self.load_older(&ScopeId::Main {}, cx);
+            }
+        }
+        if let Some(find) = &mut self.find {
+            find.hits = hits;
+            find.partial = older && !query.is_empty();
+        }
+    }
+
+    /// Whether the main scope has earlier pages to load.
+    fn has_older(&self, cx: &App) -> bool {
+        self.view(self.hub.read(cx), &ScopeId::Main {})
+            .is_some_and(|v| v.older.is_some())
+    }
+
+    /// The text `row` draws as selectable paragraphs.
+    fn row_text(&mut self, row: &Row, cx: &mut Context<Self>) -> RowText {
+        let (scope, id, n) = match &row.key {
+            RowKey::Item(scope, id) => (scope, id, 0),
+            RowKey::Part(scope, id, n) => (scope, id, *n),
+            _ => return RowText::default(),
+        };
+        let hub = self.hub.clone();
+        let Some(item) = self.view(hub.read(cx), scope).and_then(|v| v.get(id)) else {
+            return RowText::default();
+        };
+        let streaming = item.item.status == ItemStatus::Streaming;
+        match &item.item.body {
+            ItemBody::UserMessage { text, .. } => {
+                let text = text.clone();
+                let text = text.as_str();
+                let joined = |segments: Vec<chasm_ui::inline_text::Segment>| {
+                    segments.iter().map(|s| s.text.as_ref()).collect::<String>()
+                };
+                let full = joined(self.prompt_segments(text, cx));
+                let folded = (!self.model.is_open(&row.key))
+                    .then(|| super::rows::folded_prompt(text))
+                    .flatten()
+                    .map(|shown| joined(self.prompt_segments(&shown, cx)).len());
+                RowText {
+                    paras: if full.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![(0, 0, full)]
+                    },
+                    folded,
+                    prompt: true,
+                    ..RowText::default()
+                }
+            }
+            ItemBody::AssistantText { text, .. } => {
+                let parsed = match self.markdown.peek(id) {
+                    Some(parsed) => parsed,
+                    None => self.markdown.get(id, text, streaming),
+                };
+                let paras = parsed
+                    .parts
+                    .get(n)
+                    .map(|part| chasm_markup_view::part_texts(parsed.block(part), part.part))
+                    .unwrap_or_default();
+                RowText {
+                    paras: numbered(0, paras),
+                    ..RowText::default()
+                }
+            }
+            ItemBody::Plan { markdown } => {
+                let parsed = self.markdown.get(id, markdown, streaming);
+                let mut paras = numbered(0, chasm_markup_view::doc_texts(&parsed.settled));
+                if let Some(tail) = &parsed.tail {
+                    paras.extend(numbered(1, chasm_markup_view::doc_texts(tail)));
+                }
+                RowText {
+                    paras,
+                    ..RowText::default()
+                }
+            }
+            _ => RowText::default(),
+        }
+    }
+
+    /// Tints the matches, the current one strongly, and with `reveal`
+    /// scrolls to it.
+    fn publish_found(&mut self, reveal: bool, cx: &mut Context<Self>) {
+        let (ranges, current) = match &self.find {
+            Some(find) => (
+                find.hits
+                    .iter()
+                    .map(|h| {
+                        let at = |offset| Pos {
+                            key: h.para,
+                            offset,
+                        };
+                        (at(h.range.start), at(h.range.end))
+                    })
+                    .collect(),
+                find.current,
+            ),
+            None => (Vec::new(), None),
+        };
+        self.selection
+            .update(cx, |s, cx| s.set_found(ranges, current, reveal, cx));
+    }
+
+    /// Scrolls to the current match: opens the prompt it is folded in,
+    /// brings its row into view and, once laid out, centers it.
+    fn reveal_found(&mut self, cx: &mut Context<Self>) {
+        let Some(hit) = self
+            .find
+            .as_ref()
+            .and_then(|f| f.hits.get(f.current?).cloned())
+        else {
+            return;
+        };
+        if hit.folded.is_some_and(|shown| hit.range.end > shown) {
+            self.toggle(hit.key.clone(), cx);
+        }
+        // The canvas after the rows scrolls once it sees where they put
+        // the match.
+        self.reveal.set((self.reveal.get().0, 0));
+        self.publish_found(true, cx);
+        cx.notify();
+    }
+
+    /// The find bar, over the transcript's top right corner (`.findbar`).
+    pub(super) fn render_find(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let find = self.find.as_ref()?;
+        let focused = find.editor.focus_handle(cx).contains_focused(window, cx);
+        Some(
+            div()
+                .id("chat-find")
+                .key_context(FIND_CONTEXT)
+                .on_action(cx.listener(Self::open_find))
+                .on_action(cx.listener(Self::close_find))
+                .on_action(cx.listener(Self::find_next))
+                .on_action(cx.listener(Self::find_previous))
+                .occlude()
+                .absolute()
+                .top(style::space::S10)
+                .right(px(42.))
+                .h(style::height::H32)
+                .pl(style::space::S10)
+                .pr(style::space::S4)
+                .flex()
+                .items_center()
+                .gap(style::space::S2)
+                .bg(style::panel2())
+                .border_1()
+                .border_color(if focused {
+                    style::accent()
+                } else {
+                    style::edge()
+                })
+                .rounded(style::radius::R8)
+                .shadow_lg()
+                .text_color(style::faint())
+                .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
+                .child(
+                    div()
+                        .w(px(190.))
+                        .ml(style::space::S6)
+                        .overflow_hidden()
+                        .child(find.editor.clone()),
+                )
+                .child(
+                    div()
+                        .min_w(px(52.))
+                        .mr(style::space::S4)
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_right()
+                        .text_size(style::size::S11)
+                        .children(find.count().map(|(label, none)| {
+                            if none {
+                                div().text_color(style::fail()).child(label)
+                            } else {
+                                div().font_family(style::mono()).child(label)
+                            }
+                        })),
+                )
+                .child(
+                    button("find-previous", Icon::ChevronDown, style::icon::I12, true)
+                        .tooltip(|_, cx| crate::tabs::tip("Previous match (⇧↵)", cx))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(false, cx)),
+                        ),
+                )
+                .child(
+                    button("find-next", Icon::ChevronDown, style::icon::I12, false)
+                        .tooltip(|_, cx| crate::tabs::tip("Next match (↵)", cx))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(true, cx)),
+                        ),
+                )
+                .child(
+                    button("find-close", Icon::X, style::icon::I11, false)
+                        .tooltip(|_, cx| crate::tabs::tip("Close (esc)", cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.close_find(&CloseFind, window, cx)
+                        })),
+                ),
+        )
+    }
+
+    /// Whether the find bar's query has focus.
+    pub(super) fn find_focused(&self, window: &Window, cx: &App) -> bool {
+        self.find
+            .as_ref()
+            .is_some_and(|f| f.editor.focus_handle(cx).contains_focused(window, cx))
+    }
+}
+
+/// `texts` as paragraphs of body slot `slot`, numbered from 1 as the
+/// markup renderer numbers them.
+fn numbered(slot: usize, texts: Vec<String>) -> Vec<(usize, usize, String)> {
+    texts
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| (slot, i + 1, t))
+        .collect()
+}
+
+/// A square button of the bar showing `glyph`, turned over if `up`.
+fn button(id: &'static str, glyph: Icon, size: f32, up: bool) -> gpui::Stateful<gpui::Div> {
+    let mut glyph = icon(glyph, size).text_color(style::muted());
+    if up {
+        glyph = glyph.with_transformation(gpui::Transformation::rotate(gpui::radians(
+            std::f32::consts::PI,
+        )));
+    }
+    div()
+        .id(id)
+        .flex_none()
+        .size(style::height::H24)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R5)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .child(glyph)
+}
+
+fn query_style() -> EditorStyle {
+    let palette = chasm_ui::theme::Palette::dark();
+    EditorStyle {
+        font: gpui::font(chasm_editor::platform::ui_font()),
+        font_size: style::size::S12_5,
+        line_height: px(18.),
+        padding_x: px(0.),
+        padding_top: px(0.),
+        padding_bottom: px(0.),
+        text: style::text().into(),
+        heading: style::text().into(),
+        caret: style::accent().into(),
+        grow_rows: Some((1, 1)),
+        ..palette.editor_style()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{Item, ItemBody, ItemId, ItemStatus, ScopeId};
+    use chasm_protocol::{ItemRev, PageCursor, TimelinePos, TimelineRow};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::super::tests::{live, mount_split, reply, serve_live, session};
+    use super::super::{ChatView, timeline};
+    use super::*;
+    use crate::sync::SyncHub;
+
+    fn prompt(pos: u64, text: &str) -> TimelineRow {
+        TimelineRow {
+            pos: TimelinePos(pos),
+            rev: ItemRev { epoch: 1, n: 1 },
+            item: Item {
+                id: ItemId::user(&format!("i{pos}")),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: None,
+                status: ItemStatus::Complete,
+                at_ms: 0,
+                body: ItemBody::UserMessage {
+                    text: text.into(),
+                    action: None,
+                    attachments: Vec::new(),
+                },
+            },
+        }
+    }
+
+    /// Turns `from..to` of a transcript: a prompt and a reply of a few
+    /// paragraphs each, the word "zebra" in the reply of each turn of
+    /// `zebras`.
+    fn turns(from: u64, to: u64, zebras: &[u64]) -> Vec<TimelineRow> {
+        (from..to)
+            .flat_map(|t| {
+                let animal = if zebras.contains(&t) {
+                    "zebra"
+                } else {
+                    "horse"
+                };
+                let text = format!(
+                    "Turn {t} starts here.\n\n- one point\n- another point\n\n\
+                     The {animal} ran across the field.",
+                );
+                [
+                    prompt(t * 2, &format!("Question {t}")),
+                    reply(t * 2 + 1, &text, ItemStatus::Complete),
+                ]
+            })
+            .collect()
+    }
+
+    /// chasmd's snapshot of the first chat's main scope holding `rows`,
+    /// with earlier ones before `older`.
+    fn serve(cx: &mut VisualTestContext, rows: Vec<TimelineRow>, older: Option<u64>) {
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId, TopicSnapshot};
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+        });
+        let len = rows.len() as u64 + older.unwrap_or(0);
+        let events = vec![
+            Event::Resubscribed {
+                handle,
+                sub: SubId(201),
+            },
+            Event::Topic {
+                handle,
+                msg: ServerMsg::Snapshot {
+                    sub: SubId(201),
+                    seq: 0,
+                    body: TopicSnapshot::Timeline {
+                        rows,
+                        len,
+                        older: older.map(cursor),
+                    },
+                },
+            },
+        ];
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+    }
+
+    fn cursor(before: u64) -> PageCursor {
+        PageCursor {
+            epoch: 1,
+            before: TimelinePos(before),
+        }
+    }
+
+    /// Opens the first chat's find bar with ⌘F from its composer and
+    /// types `query`.
+    fn find(chat: &Entity<ChatView>, query: &str, cx: &mut VisualTestContext) {
+        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
+        cx.update(|window, cx| window.focus(&composer, cx));
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input(query);
+        frames(cx);
+    }
+
+    /// Draws frames until the chat stops asking for them.
+    fn frames(cx: &mut VisualTestContext) {
+        for _ in 0..8 {
+            cx.run_until_parked();
+            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                break;
+            }
+        }
+        cx.run_until_parked();
+    }
+
+    /// The matches' rows, the current one's index, and whether more may
+    /// come.
+    fn found(
+        chat: &Entity<ChatView>,
+        cx: &mut VisualTestContext,
+    ) -> (Vec<usize>, Option<usize>, bool) {
+        chat.read_with(cx, |c, _| {
+            let f = c.find.as_ref().unwrap();
+            (f.hits.iter().map(|h| h.row).collect(), f.current, f.partial)
+        })
+    }
+
+    /// Whether row `ix` was painted inside the transcript's viewport.
+    fn in_view(chat: &Entity<ChatView>, ix: usize, cx: &mut VisualTestContext) -> bool {
+        chat.read_with(cx, |c, _| {
+            c.rows_in_view()
+                .is_some_and(|(first, last)| (first..=last).contains(&ix))
+        })
+    }
+
+    #[gpui::test]
+    fn finds_across_a_long_transcript_and_jumps_out_of_view(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        serve(cx, turns(0, 150, &[3, 149]), None);
+        let chat = &chats[0];
+
+        find(chat, "ZEBRA", cx);
+        let (rows, current, partial) = found(chat, cx);
+        // Both found, the early one in a row never laid out.
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(!partial);
+        assert!(!in_view(chat, rows[0], cx), "row {} is in view", rows[0]);
+        // A new query starts at the match nearest the view's bottom.
+        assert_eq!(current, Some(1));
+        assert!(in_view(chat, rows[1], cx));
+
+        // ↵ wraps to the first and scrolls to it, the match placed in the
+        // viewport.
+        cx.simulate_keystrokes("enter");
+        frames(cx);
+        assert_eq!(found(chat, cx).1, Some(0));
+        assert!(in_view(chat, rows[0], cx), "row {} isn't in view", rows[0]);
+        let (rect, viewport) = chat.read_with(cx, |c, cx| {
+            let (_, _, rect) = c.selection.read(cx).found_reveal().unwrap();
+            (
+                rect.expect("the match was laid out"),
+                c.list.viewport_bounds(),
+            )
+        });
+        assert!(
+            viewport.contains(&rect.origin),
+            "{rect:?} not in {viewport:?}"
+        );
+
+        // ⇧↵ goes back; Esc closes the bar and gives the composer focus.
+        cx.simulate_keystrokes("shift-enter");
+        frames(cx);
+        assert_eq!(found(chat, cx).1, Some(1));
+        assert!(in_view(chat, rows[1], cx));
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.find.is_none()));
+        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
+        assert!(cx.update(|window, _| composer.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn a_query_loads_earlier_pages_until_the_start(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        // The latest 20 turns show; 10 earlier ones are on a page.
+        serve(cx, turns(10, 30, &[25]), Some(20));
+        let chat = &chats[0];
+
+        find(chat, "zebra", cx);
+        let (rows, _, partial) = found(chat, cx);
+        assert_eq!(rows.len(), 1);
+        assert!(partial, "the earlier page isn't searched yet");
+
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+        });
+        let page = Event::Topic {
+            handle,
+            msg: ServerMsg::PageAdded {
+                sub: SubId(201),
+                seq: 1,
+                rows: turns(0, 10, &[2]),
+                older: None,
+            },
+        };
+        hub.update(cx, |hub, cx| hub.apply_events(vec![page], cx));
+        cx.run_until_parked();
+        let (rows, current, partial) = found(chat, cx);
+        assert_eq!(rows.len(), 2, "the page's match is found");
+        assert!(!partial);
+        // The match being read stays the current one.
+        assert_eq!(current, Some(1));
+    }
+
+    #[gpui::test]
+    fn a_first_match_on_an_earlier_page_is_gone_to(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        // The latest 20 turns show; 10 earlier ones are on a page.
+        serve(cx, turns(10, 30, &[]), Some(20));
+        let chat = &chats[0];
+
+        find(chat, "zebra", cx);
+        let (rows, current, partial) = found(chat, cx);
+        assert_eq!((rows.len(), current, partial), (0, None, true));
+
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+        });
+        let page = Event::Topic {
+            handle,
+            msg: ServerMsg::PageAdded {
+                sub: SubId(201),
+                seq: 1,
+                rows: turns(0, 10, &[2]),
+                older: None,
+            },
+        };
+        hub.update(cx, |hub, cx| hub.apply_events(vec![page], cx));
+        frames(cx);
+        let (rows, current, partial) = found(chat, cx);
+        assert_eq!((rows.len(), current, partial), (1, Some(0), false));
+        assert!(in_view(chat, rows[0], cx), "row {} isn't in view", rows[0]);
+    }
+
+    #[gpui::test]
+    fn a_match_in_a_folded_prompt_opens_it(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let long: String = (0..20).map(|i| format!("line {i}\n")).collect();
+        let mut rows = turns(0, 3, &[]);
+        rows.push(prompt(6, &format!("{long}the zebra at the end")));
+        serve(cx, rows, None);
+        let chat = &chats[0];
+
+        find(chat, "zebra", cx);
+        let (rows, current, _) = found(chat, cx);
+        assert_eq!((rows.len(), current), (1, Some(0)));
+        let key = chat.read_with(cx, |c, _| c.rows[rows[0]].key.clone());
+        assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
+    }
+
+    #[test]
+    fn matches_either_case_without_overlapping() {
+        assert_eq!(matches("Find the find", "FIND"), [0..4, 9..13]);
+        assert_eq!(matches("aaaa", "aa"), [0..2, 2..4]);
+        assert!(matches("abc", "").is_empty());
+        // Offsets are the text's own, however lowercasing changes lengths.
+        assert!(matches("xİy straße", "STRASSE").is_empty());
+        assert_eq!(matches("Ünïcode ÜNÏ", "ünï"), [0..5, 10..15]);
+    }
+}

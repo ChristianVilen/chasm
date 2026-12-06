@@ -19,9 +19,11 @@ pub(crate) mod completion;
 pub mod composer;
 mod dock;
 mod facts;
+pub mod find;
 mod markdown;
 mod mentions;
 mod meta;
+mod minimap;
 pub mod model;
 mod recall;
 mod rows;
@@ -30,6 +32,7 @@ mod setup;
 mod tasks;
 mod ui;
 
+use std::cell::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -116,6 +119,16 @@ pub struct ChatView {
     /// The transcript's selected text. Its paragraphs are keyed by row,
     /// so rows moving forget it.
     selection: Entity<TextSelection>,
+    /// The find bar, while open.
+    find: Option<find::Find>,
+    /// The minimap's marks of the rows, other than what find found.
+    marks: Vec<minimap::Mark>,
+    /// The scroll to the current match last done, by its request's
+    /// serial, and how many frames the one after it has waited for its
+    /// row to be laid out.
+    reveal: Rc<Cell<(u64, u8)>>,
+    /// The rows in view as last painted.
+    shown: Rc<Shown>,
 }
 
 /// A read-only chat was clicked: its host may make it the active one.
@@ -228,6 +241,13 @@ impl ChatView {
         // Its highlight is painted from the selection, which changes
         // without the chat otherwise drawing again.
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        // What find found (`mark.fm`), and the match it is at (`.cur`).
+        selection.update(cx, |s, _| {
+            s.set_found_colors(
+                style::alpha(style::wait(), 0.3).into(),
+                style::alpha(style::wait(), 0.75).into(),
+            )
+        });
         let mut view = Self {
             session,
             mode,
@@ -259,6 +279,10 @@ impl ChatView {
             markup_plain: Rc::new(style::chat_markup(false)),
             wells: HashMap::new(),
             selection,
+            find: None,
+            marks: Vec::new(),
+            reveal: Rc::default(),
+            shown: Rc::default(),
         };
         // A topic another view holds or that lingers already has its view.
         view.live_changed(cx);
@@ -309,9 +333,9 @@ impl ChatView {
         (self.mode == Mode::Active).then(|| self.editor.read(cx).focus_handle(cx))
     }
 
-    /// The transcript has focus, for its selected text's keys.
+    /// The transcript or its find bar has focus, for their keys.
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
-        self.selection.focus_handle(cx).is_focused(window)
+        self.selection.focus_handle(cx).is_focused(window) || self.find_focused(window, cx)
     }
 
     /// Changes what the chat lets the user do. The transcript stays as it
@@ -502,6 +526,8 @@ impl ChatView {
             .filter(|k| self.model.is_open(k))
             .collect();
         self.wells.retain(|(k, _), _| open.contains(k));
+        self.marks = self.marks(cx);
+        self.refresh_find(cx);
     }
 
     /// The rows to show, holding the scope of every open subagent and
@@ -603,6 +629,111 @@ impl ChatView {
     }
 }
 
+/// The transcript's rows in view, from where the list painted them.
+#[derive(Default)]
+struct Shown {
+    /// The first and last rows in view.
+    rows: Cell<Option<(usize, usize)>>,
+    /// The rows painted so far this frame, and where.
+    painted: std::cell::RefCell<Vec<(usize, gpui::Bounds<gpui::Pixels>)>>,
+}
+
+impl Shown {
+    /// Takes this frame's painted rows as those in view of `viewport`.
+    /// Whether they changed.
+    fn settle(&self, viewport: gpui::Bounds<gpui::Pixels>) -> bool {
+        let mut painted = self.painted.borrow_mut();
+        let rows = painted
+            .drain(..)
+            .filter(|(_, b)| b.bottom() > viewport.top() && b.top() < viewport.bottom())
+            .fold(None, |acc: Option<(usize, usize)>, (ix, _)| {
+                Some(acc.map_or((ix, ix), |(a, b)| (a.min(ix), b.max(ix))))
+            });
+        self.rows.replace(rows) != rows
+    }
+}
+
+impl ChatView {
+    /// Row `ix`'s element, noting when it is painted in view.
+    fn noting_shown(&self, ix: usize, row: gpui::AnyElement) -> gpui::AnyElement {
+        let shown = self.shown.clone();
+        div()
+            .w_full()
+            .relative()
+            .child(row)
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| shown.painted.borrow_mut().push((ix, bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    }
+
+    /// The first and last rows in view, as last painted.
+    pub(super) fn rows_in_view(&self) -> Option<(usize, usize)> {
+        self.shown
+            .rows
+            .get()
+            .filter(|&(_, last)| last < self.rows.len())
+    }
+
+    /// Laid out after the transcript's rows, so it sees where this frame
+    /// placed the match find asked to scroll to: it centers that match,
+    /// or scrolls to its row while the row isn't laid out.
+    fn reveal_canvas(&self, cx: &Context<Self>) -> impl IntoElement {
+        let selection = self.selection.clone();
+        let list = self.list.clone();
+        let reveal = self.reveal.clone();
+        let shown = self.shown.clone();
+        let view = cx.entity_id();
+        gpui::canvas(
+            move |_, window, cx| {
+                // The minimap lights the turns in view.
+                if shown.settle(list.viewport_bounds()) {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+                let Some((serial, pos, rect)) = selection.read(cx).found_reveal() else {
+                    return;
+                };
+                let (done, tries) = reveal.get();
+                if serial == done {
+                    return;
+                }
+                let viewport = list.viewport_bounds();
+                match rect {
+                    Some(rect) => {
+                        // Clear of the find bar above and the fade below.
+                        // A jump to the match's row centers it too.
+                        let shown = tries == 0
+                            && rect.top() > viewport.top() + px(56.)
+                            && rect.bottom() < viewport.bottom() - px(48.);
+                        if !shown {
+                            list.scroll_by(rect.center().y - viewport.center().y);
+                            window.on_next_frame(move |_, cx| cx.notify(view));
+                        }
+                        reveal.set((serial, 0));
+                    }
+                    None if tries < 3 => {
+                        list.scroll_to(ListOffset {
+                            item_ix: pos.key.0 / 2,
+                            offset_in_item: px(0.),
+                        });
+                        reveal.set((done, tries + 1));
+                        window.on_next_frame(move |_, cx| cx.notify(view));
+                    }
+                    None => reveal.set((serial, 0)),
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0()
+    }
+}
+
 fn timeline(session: SessionId, scope: ScopeId) -> Topic {
     Topic::Timeline {
         session,
@@ -622,7 +753,10 @@ impl Render for ChatView {
         self.reconcile(window, cx);
         let transcript = list(
             self.list.clone(),
-            cx.processor(|this, ix: usize, window, cx| this.render_row(ix, window, cx)),
+            cx.processor(|this, ix: usize, window, cx| {
+                let row = this.render_row(ix, window, cx);
+                this.noting_shown(ix, row)
+            }),
         )
         .size_full()
         .pb(px(32.));
@@ -653,17 +787,22 @@ impl Render for ChatView {
                         opacity,
                         selectable::area(&self.selection, cx)
                             .size_full()
-                            .child(transcript),
+                            .child(transcript)
+                            .child(self.reveal_canvas(cx)),
                     )
                     .fade_bottom(FADE, fade_background),
                 )
-                .child(fade),
+                .child(fade)
+                .children(self.render_minimap(cx))
+                .children(self.render_find(window, cx)),
         };
         // It fills the place its host gives it as a cached view.
         let pane = div()
             .size_full()
             .flex()
             .flex_col()
+            .key_context(find::CHAT_CONTEXT)
+            .on_action(cx.listener(Self::open_find))
             .children(self.unavailable_banner(cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(self.setup_card(cx));
@@ -736,7 +875,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn session(n: u8) -> SessionId {
+    pub(super) fn session(n: u8) -> SessionId {
         format!("{:026}", n).parse().unwrap()
     }
 
@@ -744,6 +883,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             chasm_editor::init(cx);
             composer::init(cx);
+            find::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);
         });
@@ -933,7 +1073,9 @@ pub(crate) mod tests {
         }
     }
 
-    fn mount_split(cx: &mut TestAppContext) -> (Vec<Entity<ChatView>>, &mut VisualTestContext) {
+    pub(super) fn mount_split(
+        cx: &mut TestAppContext,
+    ) -> (Vec<Entity<ChatView>>, &mut VisualTestContext) {
         let (_, chats, cx) = mount_split_host(cx);
         (chats, cx)
     }
@@ -944,6 +1086,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             chasm_editor::init(cx);
             composer::init(cx);
+            find::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);
         });
@@ -972,7 +1115,7 @@ pub(crate) mod tests {
 
     /// chasmd's events serving `Live` of each `session(n)`: its snapshot at
     /// `seq` 0, a delta after.
-    fn serve_live(
+    pub(super) fn serve_live(
         cx: &mut VisualTestContext,
         lives: Vec<(u8, chasm_protocol::LiveSnapshot)>,
         seq: u64,
@@ -1038,7 +1181,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
     }
 
-    fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
+    pub(super) fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
         chasm_protocol::LiveSnapshot {
             state: chasm_model::LiveState::default(),
             draft: chasm_protocol::Draft {
@@ -1214,7 +1357,11 @@ pub(crate) mod tests {
         cx.run_until_parked();
     }
 
-    fn reply(pos: u64, text: &str, status: chasm_model::ItemStatus) -> chasm_protocol::TimelineRow {
+    pub(super) fn reply(
+        pos: u64,
+        text: &str,
+        status: chasm_model::ItemStatus,
+    ) -> chasm_protocol::TimelineRow {
         use chasm_model::{Item, ItemBody};
         use chasm_protocol::ItemRev;
         chasm_protocol::TimelineRow {

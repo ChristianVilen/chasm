@@ -759,6 +759,21 @@ pub fn caret(size: Size<Pixels>, radius: Pixels, color: Hsla) -> AnyElement {
     .into_any_element()
 }
 
+/// Paints a [`caret`] at `bounds`, for a drawing that places it itself,
+/// such as text with the caret after its last word.
+pub fn paint_caret(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let ink = Ink::Caret { color, radius };
+    if !hand_over(ink.clone(), bounds, window, cx) {
+        ink.paint(bounds, 1., cx.reduce_motion(), window, cx);
+    }
+}
+
 /// Text a [`shimmer`] shaped, and its colors.
 #[derive(Clone, Debug, PartialEq)]
 struct ShimmerText {
