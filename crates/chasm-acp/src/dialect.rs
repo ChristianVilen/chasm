@@ -14,6 +14,12 @@ pub trait Dialect: Send {
         Ok(())
     }
 
+    /// Whether an error reply to chasm's request says the agent's account
+    /// is signed out.
+    fn signed_out(&self, _error: &RpcError) -> bool {
+        false
+    }
+
     /// What an error reply to chasm's `method` request tells the user.
     fn error_message(&self, _method: &str, error: &RpcError) -> String {
         error.message.clone()

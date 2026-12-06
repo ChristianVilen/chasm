@@ -655,10 +655,7 @@ fn requests_chasm_does_not_serve_are_unsupported_and_refused() {
         ev,
         [CanonicalEvent::RequestResolved {
             id: id.clone(),
-            how: Resolution::Denied {
-                action: None,
-                message: Some("chasm doesn't serve files".into()),
-            },
+            how: Resolution::Refused {},
         }]
     );
 }

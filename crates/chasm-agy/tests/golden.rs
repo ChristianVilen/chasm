@@ -588,24 +588,11 @@ fn each_scenario_shows_what_it_is_for() {
     assert!(
         matches!(&p.requests()[..], [Request::Unsupported { subtype, .. }] if subtype == "fs/read_text_file")
     );
-    assert!(matches!(
-        p.resolutions()[..],
-        [Resolution::Denied {
-            message: Some(_),
-            ..
-        }]
-    ));
+    assert!(matches!(p.resolutions()[..], [Resolution::Refused {}]));
     assert_eq!(p.turn_ends(), [completed()]);
 
     let p = play("signed-out");
-    assert_eq!(
-        p.turn_ends(),
-        [error("agy is signed out — run `agy` once to log in")]
-    );
-    assert_eq!(
-        p.live.last_turn_error.as_deref(),
-        Some("agy is signed out — run `agy` once to log in")
-    );
+    assert_eq!(p.turn_ends(), [TurnOutcome::SignedOut {}]);
 
     let p = play("old-version");
     assert_eq!(

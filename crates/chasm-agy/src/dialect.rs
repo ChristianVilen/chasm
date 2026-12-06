@@ -40,6 +40,10 @@ impl Dialect for Agy {
         gate::check(result).map_err(|e| e.to_string())
     }
 
+    fn signed_out(&self, error: &RpcError) -> bool {
+        error.code == SIGNED_OUT
+    }
+
     fn error_message(&self, method: &str, error: &RpcError) -> String {
         match (method, error.code) {
             (_, SIGNED_OUT) => "agy is signed out — run `agy` once to log in".to_owned(),

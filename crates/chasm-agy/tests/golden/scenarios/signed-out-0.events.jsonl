@@ -2,5 +2,5 @@
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
 {"at":"out:319","event":{"Handshake":{"stage":{"Failed":{}}}}}
 {"at":"out:319","event":{"TurnStarted":{"cause":{"Resume":{}},"turn":{"n":1,"run":1}}}}
-{"at":"out:319","event":{"TurnEnded":{"outcome":{"Error":{"message":"agy is signed out — run `agy` once to log in"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:319","event":{"TurnEnded":{"outcome":{"SignedOut":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

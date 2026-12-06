@@ -421,7 +421,7 @@ fn a_failed_handshake_stops_the_run() {
         (
             "signed-out",
             &["initialize", "session/new"][..],
-            "signed out",
+            "SignedOut",
         ),
         ("old-version", &["initialize"][..], "1.4.0"),
     ] {

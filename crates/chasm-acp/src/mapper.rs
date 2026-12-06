@@ -257,6 +257,7 @@ impl<D: Dialect> AcpMapper<D> {
                     return;
                 };
                 let how = match (ask, result) {
+                    (Ask::Unsupported, Err(_)) => Resolution::Refused {},
                     (_, Err(e)) => Resolution::Denied {
                         action: None,
                         message: Some(e.message),
@@ -353,21 +354,21 @@ impl<D: Dialect> AcpMapper<D> {
                 Ok(()) => out.push(CanonicalEvent::Handshake {
                     stage: Handshake::Initialized {},
                 }),
-                Err(message) => self.fail(message, out),
+                Err(message) => self.fail(TurnOutcome::Error { message }, out),
             },
             (Call::Initialize, Err(e)) => {
-                let message = self.dialect.error_message("initialize", &e);
-                self.fail(message, out);
+                let outcome = self.failure("initialize", &e);
+                self.fail(outcome, out);
             }
             (Call::New, Ok(r)) => self.session_started(&r, None, out),
             (Call::Resume { session }, Ok(r)) => self.session_started(&r, Some(&session), out),
             (Call::New, Err(e)) => {
-                let message = self.dialect.error_message("session/new", &e);
-                self.fail(message, out);
+                let outcome = self.failure("session/new", &e);
+                self.fail(outcome, out);
             }
             (Call::Resume { .. }, Err(e)) => {
-                let message = self.dialect.error_message("session/resume", &e);
-                self.fail(message, out);
+                let outcome = self.failure("session/resume", &e);
+                self.fail(outcome, out);
             }
             (Call::Prompt { turn }, Ok(r)) => {
                 self.prompts.retain(|t| *t != turn);
@@ -395,8 +396,8 @@ impl<D: Dialect> AcpMapper<D> {
             }
             (Call::Prompt { turn }, Err(e)) => {
                 self.prompts.retain(|t| *t != turn);
-                let message = self.dialect.error_message("session/prompt", &e);
-                self.end_turn(turn, TurnOutcome::Error { message }, out);
+                let outcome = self.failure("session/prompt", &e);
+                self.end_turn(turn, outcome, out);
             }
             (Call::Other, _) => {}
         }
@@ -410,7 +411,9 @@ impl<D: Dialect> AcpMapper<D> {
             .filter(|s| !s.is_empty())
         else {
             return self.fail(
-                "the agent opened a session without naming it".to_owned(),
+                TurnOutcome::Error {
+                    message: "the agent opened a session without naming it".to_owned(),
+                },
                 out,
             );
         };
@@ -429,9 +432,20 @@ impl<D: Dialect> AcpMapper<D> {
         }
     }
 
-    /// The handshake failed: the error ends a turn of its own, so it shows
+    /// How an error reply to chasm's `method` request ends its turn.
+    fn failure(&self, method: &str, error: &RpcError) -> TurnOutcome {
+        if self.dialect.signed_out(error) {
+            TurnOutcome::SignedOut {}
+        } else {
+            TurnOutcome::Error {
+                message: self.dialect.error_message(method, error),
+            }
+        }
+    }
+
+    /// The handshake failed: `outcome` ends a turn of its own, so it shows
     /// and stays with the live state.
-    fn fail(&mut self, message: String, out: &mut Vec<CanonicalEvent>) {
+    fn fail(&mut self, outcome: TurnOutcome, out: &mut Vec<CanonicalEvent>) {
         out.push(CanonicalEvent::Handshake {
             stage: Handshake::Failed {},
         });
@@ -439,7 +453,7 @@ impl<D: Dialect> AcpMapper<D> {
             Some(turn) => turn,
             None => self.start_turn(TurnCause::Resume {}, out),
         };
-        self.end_turn(turn, TurnOutcome::Error { message }, out);
+        self.end_turn(turn, outcome, out);
     }
 
     /// A request from the agent.
