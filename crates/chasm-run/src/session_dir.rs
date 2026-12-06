@@ -78,6 +78,11 @@ pub struct Intent {
     /// Variables added to the environment the shim inherited.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Agent: substrings of a stdout line that ends a turn, which calls
+    /// for a sync of the spool once the line is written. A false match only
+    /// costs an extra sync.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sync_markers: Vec<String>,
     /// PTY: the terminal's `(cols, rows)` until a client resizes it; 80x24
     /// if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -66,6 +66,7 @@ impl Session {
             cwd: Some(tmp.path().to_owned()),
             env,
             size: Some(size),
+            sync_markers: Vec::new(),
             scrollback,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();

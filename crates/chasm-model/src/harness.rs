@@ -1,0 +1,79 @@
+//! Which coding agent a session runs, and the trait its run decoder
+//! implements.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{CanonicalEvent, RunOutcome};
+
+/// A coding agent: what a chasm session runs, and whose past sessions
+/// search indexes. One ID for sessions, the protocol and the index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Harness {
+    Claude,
+    Pi,
+    Agy,
+    Codex,
+}
+
+impl Harness {
+    pub const ALL: [Harness; 4] = [Self::Claude, Self::Pi, Self::Agy, Self::Codex];
+
+    /// The name stored in databases and taken on the command line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Pi => "pi",
+            Self::Agy => "agy",
+            Self::Codex => "codex",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|h| h.as_str() == s)
+    }
+}
+
+impl std::fmt::Display for Harness {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for Harness {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        Self::parse(s).ok_or_else(|| {
+            let names: Vec<_> = Self::ALL.iter().map(|h| h.as_str()).collect();
+            format!("unknown harness {s:?}; one of {}", names.join(", "))
+        })
+    }
+}
+
+/// One piece of a run's evidence, as the shim recorded it.
+#[derive(Clone, Copy, Debug)]
+pub enum RunEvidence<'a> {
+    /// A complete line of the agent's stdout at `offset` in `out.bin`.
+    Out {
+        offset: u64,
+        line: &'a [u8],
+        at_ms: i64,
+    },
+    /// Bytes chasmd wrote to the agent's stdin, as write `req_id`.
+    In {
+        req_id: u128,
+        bytes: &'a [u8],
+        at_ms: i64,
+    },
+}
+
+/// Decodes one run's evidence into canonical events. A mapper is a pure
+/// function of the evidence fed to it, in order: feeding a run's evidence
+/// again from the start leaves it in the same state, which is how a
+/// restored projection rebuilds one.
+pub trait RunMapper: Send {
+    fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent>;
+
+    /// Ends the run as `outcome`, after its last evidence.
+    fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent>;
+}

@@ -25,33 +25,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use adapters::{Adapter, adapters};
-
-/// A coding agent whose sessions are indexed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Harness {
-    Claude,
-    Pi,
-    Agy,
-    Codex,
-}
-
-impl Harness {
-    pub const ALL: [Harness; 4] = [Self::Claude, Self::Pi, Self::Agy, Self::Codex];
-
-    /// The name stored in the index.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Pi => "pi",
-            Self::Agy => "agy",
-            Self::Codex => "codex",
-        }
-    }
-
-    pub fn parse(s: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|h| h.as_str() == s)
-    }
-}
+pub use chasm_model::Harness;
 
 /// Who said an indexed message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

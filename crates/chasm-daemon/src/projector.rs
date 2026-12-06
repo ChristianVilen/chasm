@@ -1,5 +1,6 @@
-//! The pure core of a session's projection: Claude's stdout lines through
-//! the [`Mapper`], chasm's own additions, and the reducer.
+//! The pure core of a session's projection: the agent's stdout lines
+//! through its harness's [`RunMapper`], chasm's own additions, and the
+//! reducer.
 //!
 //! A [`Projector`] holds one session's reducer state and the position it
 //! has decoded to, run by run. It reads no files and no clock; the session
@@ -30,12 +31,14 @@
 
 use std::collections::BTreeMap;
 
-use chasm_claude::Mapper;
 use chasm_model::reducer::{Evidence, ItemChange, ItemSeq, State};
 use chasm_model::{
-    CanonicalEvent, Item, ItemId, LiveState, RunOutcome, RunSeq, SpoolFile, SpoolPos,
+    CanonicalEvent, Item, ItemId, LiveState, RunEvidence, RunMapper, RunOutcome, RunSeq, SpoolFile,
+    SpoolPos,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::harness::HarnessDriver;
 
 /// What a checkpoint holds.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -52,12 +55,13 @@ struct Saved {
 }
 
 /// One session's projection. See the module docs.
-#[derive(Debug, Default)]
 pub struct Projector {
+    /// The session's harness, whose mappers decode its runs.
+    driver: &'static dyn HarnessDriver,
     saved: Saved,
     /// The current run's mapper; `None` before a run, once it ended, and
     /// after a restore until [`Projector::warm`] has rebuilt it.
-    mapper: Option<Mapper>,
+    mapper: Option<Box<dyn RunMapper>>,
 }
 
 /// Where a projector stands.
@@ -69,14 +73,28 @@ pub struct Cursor {
 }
 
 impl Projector {
+    /// A projector of a session of `driver`'s harness with nothing decoded.
+    pub(crate) fn new(driver: &'static dyn HarnessDriver) -> Self {
+        Self {
+            driver,
+            saved: Saved::default(),
+            mapper: None,
+        }
+    }
+
     /// A projector restored from [`Projector::checkpoint`]'s JSON. If its
     /// run hasn't ended, call [`Projector::warm`] before feeding it more.
-    pub fn restore(json: &str) -> Result<Self, String> {
+    pub(crate) fn restore(driver: &'static dyn HarnessDriver, json: &str) -> Result<Self, String> {
         let saved: Saved = serde_json::from_str(json).map_err(|e| e.to_string())?;
         Ok(Self {
+            driver,
             saved,
             mapper: None,
         })
+    }
+
+    pub(crate) fn driver(&self) -> &'static dyn HarnessDriver {
+        self.driver
     }
 
     pub fn checkpoint(&self) -> String {
@@ -115,22 +133,28 @@ impl Projector {
         self.saved.run = Some(run);
         self.saved.offset = 0;
         self.saved.ended = false;
-        self.mapper = Some(Mapper::new(run));
+        self.mapper = Some(self.driver.mapper(run));
     }
 
     /// Rebuilds the mapper of a restored, unended run from the run's line
     /// at `offset`, one of those before the cursor, in order from the first.
     pub fn warm(&mut self, offset: u64, line: &[u8], at_ms: i64) {
         let run = self.saved.run.expect("a run to warm");
-        let mapper = self.mapper.get_or_insert_with(|| Mapper::new(run));
-        mapper.line(offset, line, at_ms);
+        let driver = self.driver;
+        let mapper = self.mapper.get_or_insert_with(|| driver.mapper(run));
+        mapper.evidence(RunEvidence::Out {
+            offset,
+            line,
+            at_ms,
+        });
     }
 
     /// Marks the mapper rebuilt, also when the run had no lines before the
     /// cursor.
     pub fn warmed(&mut self) {
         if let Some(run) = self.saved.run {
-            self.mapper.get_or_insert_with(|| Mapper::new(run));
+            let driver = self.driver;
+            self.mapper.get_or_insert_with(|| driver.mapper(run));
         }
     }
 
@@ -146,11 +170,15 @@ impl Projector {
     ) -> Vec<ItemChange> {
         assert_eq!(offset, self.saved.offset, "lines are decoded in order");
         let run = self.saved.run.expect("a run");
-        let events = self
-            .mapper
-            .as_mut()
-            .expect("a run being decoded")
-            .line(offset, line, at_ms);
+        let events =
+            self.mapper
+                .as_mut()
+                .expect("a run being decoded")
+                .evidence(RunEvidence::Out {
+                    offset,
+                    line,
+                    at_ms,
+                });
         self.saved.offset += line.len() as u64;
         let ev = Evidence {
             pos: SpoolPos {
@@ -168,9 +196,10 @@ impl Projector {
     /// the time of its last evidence.
     pub fn end(&mut self, outcome: RunOutcome, at_ms: i64) -> Vec<ItemChange> {
         let run = self.saved.run.expect("a run");
+        let driver = self.driver;
         let events = self
             .mapper
-            .get_or_insert_with(|| Mapper::new(run))
+            .get_or_insert_with(|| driver.mapper(run))
             .end(outcome);
         let ev = Evidence {
             pos: SpoolPos {
@@ -232,6 +261,7 @@ mod tests {
     use chasm_model::{ActionId, ItemBody};
 
     use super::*;
+    use crate::harness::claude::Claude;
 
     /// The stdout lines of a fake-claude scenario script.
     fn script_lines(script: &str) -> Vec<Vec<u8>> {
@@ -291,7 +321,7 @@ mod tests {
     fn a_checkpoint_at_any_watermark_resumes_to_the_same_items() {
         let lines = script_lines(APPROVAL);
         let run = RunSeq(1);
-        let mut whole = Projector::default();
+        let mut whole = Projector::new(&Claude);
         let mut want = Items::new();
         feed(&mut whole, &mut want, run, &lines, true);
         assert!(
@@ -301,14 +331,14 @@ mod tests {
 
         let mut checked = 0;
         for cut in 0..=lines.len() {
-            let mut first = Projector::default();
+            let mut first = Projector::new(&Claude);
             let mut got = Items::new();
             feed(&mut first, &mut got, run, &lines[..cut], false);
             if !first.at_watermark() {
                 continue;
             }
             checked += 1;
-            let mut restored = Projector::restore(&first.checkpoint()).unwrap();
+            let mut restored = Projector::restore(&Claude, &first.checkpoint()).unwrap();
             assert!(restored.needs_warm());
             let mut offset = 0;
             for (n, line) in lines[..cut].iter().enumerate() {
@@ -333,7 +363,7 @@ mod tests {
                 feed(p, items, RunSeq(n as u32 + 1), lines, true);
             }
         };
-        let mut whole = Projector::default();
+        let mut whole = Projector::new(&Claude);
         let mut want = Items::new();
         feed_all(&mut whole, &mut want, 0);
         let live = whole.live();
@@ -362,7 +392,7 @@ mod tests {
         for (n, lines) in runs.iter().enumerate() {
             let run = RunSeq(n as u32 + 1);
             for cut in 0..=lines.len() {
-                let mut first = Projector::default();
+                let mut first = Projector::new(&Claude);
                 let mut got = Items::new();
                 for (m, earlier) in runs[..n].iter().enumerate() {
                     feed(&mut first, &mut got, RunSeq(m as u32 + 1), earlier, true);
@@ -372,7 +402,7 @@ mod tests {
                     continue;
                 }
                 checked += 1;
-                let mut restored = Projector::restore(&first.checkpoint()).unwrap();
+                let mut restored = Projector::restore(&Claude, &first.checkpoint()).unwrap();
                 let mut offset = 0;
                 for (i, line) in lines[..cut].iter().enumerate() {
                     restored.warm(offset, line, i as i64);
@@ -398,11 +428,11 @@ mod tests {
             .unwrap()
             .clone();
         second.insert(2, echo);
-        let mut p = Projector::default();
+        let mut p = Projector::new(&Claude);
         let mut items = Items::new();
         feed(&mut p, &mut items, RunSeq(1), &first, true);
         // Restored between the runs, as a restart would.
-        let mut p = Projector::restore(&p.checkpoint()).unwrap();
+        let mut p = Projector::restore(&Claude, &p.checkpoint()).unwrap();
         assert!(!p.needs_warm());
         feed(&mut p, &mut items, RunSeq(2), &second, true);
         let users: Vec<&str> = items
@@ -422,7 +452,7 @@ mod tests {
     fn attribution_fills_in_the_action() {
         let lines = script_lines(APPROVAL);
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
-        let mut p = Projector::default();
+        let mut p = Projector::new(&Claude);
         p.begin_run(RunSeq(1));
         let mut items = Items::new();
         let mut offset = 0;

@@ -171,6 +171,7 @@ mod tests {
 
     fn row(session: SessionId, cause: Option<(&str, AttentionReason)>) -> Row {
         Row::Session(SessionSummary {
+            harness: chasm_protocol::Harness::Claude,
             id: session,
             cwd: "/w".into(),
             project: Some(ProjectId("p".into())),

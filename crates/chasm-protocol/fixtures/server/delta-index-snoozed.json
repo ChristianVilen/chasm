@@ -7,6 +7,7 @@
         "Upsert": {
           "Session": {
             "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "harness": "Claude",
             "cwd": "/Users/me/code/chasm",
             "status": {
               "Blocked": {}
@@ -33,6 +34,7 @@
         "Upsert": {
           "Session": {
             "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "harness": "Claude",
             "cwd": "/Users/me/code/chasm",
             "status": {
               "Blocked": {}

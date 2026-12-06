@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
-    CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus, PermissionRule,
-    RateLimitInfo, RawJson, Request, RequestId, Resolution, RunOutcome, RunSeq, ScopeId, SpoolFile,
-    SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
-    UsageSnapshot,
+    AlwaysOffer, CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus,
+    PermissionRule, RateLimitInfo, RawJson, Request, RequestId, Resolution, RunEvidence, RunMapper,
+    RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, TaskId, TaskKind, TaskState, TaskStatus,
+    ToolOutcome, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -115,6 +115,25 @@ struct At<'a> {
     offset: u64,
     bytes: &'a [u8],
     ms: i64,
+}
+
+/// Claude's stdout is all its evidence: chasm's writes come back as echoes
+/// on it, so `In` adds nothing.
+impl RunMapper for Mapper {
+    fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
+        match ev {
+            RunEvidence::Out {
+                offset,
+                line,
+                at_ms,
+            } => self.line(offset, line, at_ms),
+            RunEvidence::In { .. } => Vec::new(),
+        }
+    }
+
+    fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
+        Mapper::end(self, outcome)
+    }
 }
 
 impl Mapper {
@@ -654,7 +673,9 @@ impl Mapper {
                     tool: tool.to_owned(),
                     input: input.clone(),
                     item: request["tool_use_id"].as_str().map(ItemId::tool),
-                    rules: allow_rules(&request["permission_suggestions"]),
+                    always: Some(allow_rules(&request["permission_suggestions"]))
+                        .filter(|rules| !rules.is_empty())
+                        .map(|rules| AlwaysOffer::Rules { rules }),
                 },
             ),
             _ => (

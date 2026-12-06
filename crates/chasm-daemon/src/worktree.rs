@@ -28,7 +28,7 @@ use std::thread;
 use std::time::Duration;
 
 use chasm_catalog::{Catalog, CreateFailure, CreateRequest, FailureKind, Tools};
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, Harness, SessionId};
 use chasm_protocol::{
     ActResult, Action, Created, Rejection, SendMode, ServerMsg, WorktreeFailure, WorktreeRef,
     WorktreeStage,
@@ -37,7 +37,7 @@ use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::command::{self, allocate, internal, rejected};
-use crate::launch::{DEFAULT_PROFILE, child_env};
+use crate::launch::{DEFAULT_PROFILE, child_env, shell_inherits};
 use crate::publish::catalog::{Load, Loaded};
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
@@ -193,7 +193,11 @@ fn admit(shared: &Shared, mut op: Op) -> Result<Op, ActResult> {
         return Err(result);
     };
     if let Some(text) = &op.prompt
-        && command::user_line(op.action_id, text).len() > MAX_WRITE
+        && crate::harness::driver(Harness::Claude)
+            .map_err(internal)?
+            .prompt(op.action_id, text)
+            .len()
+            > MAX_WRITE
     {
         return Err(internal(format!(
             "the prompt is over the {MAX_WRITE}-byte limit"
@@ -240,7 +244,7 @@ fn failure(stage: WorktreeStage, message: impl Into<String>) -> ActResult {
 
 /// git and workmux as chasmd runs them, with a child's environment.
 pub(crate) fn tools() -> Result<Tools, String> {
-    let env = child_env(DEFAULT_PROFILE, None, std::env::vars_os())?;
+    let env = child_env(DEFAULT_PROFILE, None, std::env::vars_os(), shell_inherits)?;
     Ok(Tools {
         git: "git".into(),
         workmux: std::env::var_os(WORKMUX_BIN_ENV).map_or_else(|| "workmux".into(), PathBuf::from),
@@ -431,7 +435,8 @@ fn store(
         .map_err(|e| e.to_string())?;
     let now = now_ms();
     if let Some((session, cwd)) = session {
-        command::insert_session(&tx, *session, cwd, now).map_err(|e| e.to_string())?;
+        command::insert_session(&tx, *session, cwd, Harness::Claude, now)
+            .map_err(|e| e.to_string())?;
         if let Some(owner) = owner {
             crate::layout::place_new_session(&tx, owner, *session).map_err(|e| e.to_string())?;
         }

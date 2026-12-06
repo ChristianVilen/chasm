@@ -120,7 +120,10 @@ impl Fixture {
     }
 
     fn new_session(&self, cwd: &Path) {
-        match self.live.ctl(Ctl::SessionNew { cwd: cwd.into() }) {
+        match self.live.ctl(Ctl::SessionNew {
+            cwd: cwd.into(),
+            harness: chasm_model::Harness::Claude,
+        }) {
             Response::SessionStarted { .. } => {}
             other => panic!("{other:?}\n{}", self.live.log()),
         }

@@ -53,20 +53,20 @@ use std::sync::{Arc, Weak};
 use std::thread;
 
 use chasm_model::{
-    ActionId, LiveState, Request, RequestId, RunState, SessionId, TaskStatus, TerminalId,
-    TurnCause, TurnId, TurnState,
+    ActionId, Harness, LiveState, Request, RequestId, RunState, SessionId, TaskStatus, TerminalId,
+    TurnId, TurnState,
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
-    ActResult, Action, AttentionRank, BusyReason, Created, Draft, DraftRev, QuestionAnswer,
-    QueuedPrompt, Rejection, SendMode, ServerMsg, SnoozeUntil, WorktreeRef,
+    ActResult, Action, AttentionRank, BusyReason, Created, Draft, DraftRev, QueuedPrompt,
+    Rejection, SendMode, ServerMsg, SnoozeUntil, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::ctl::RunState as RunPhase;
+use crate::harness::{HarnessDriver, Reply};
 use crate::launch::DEFAULT_PROFILE;
 use crate::outbox::{self, EnqueueError, IntentId};
 use crate::publish::SessionFacts;
@@ -171,87 +171,6 @@ fn mode_str(mode: SendMode) -> &'static str {
 /// A turn as a prompt's `wait_turn` records it.
 pub fn turn_key(turn: Option<TurnId>) -> String {
     turn.map_or_else(String::new, |t| format!("{}.{}", t.run, t.n))
-}
-
-/// The stream-json line of a prompt, carrying `action`'s message UUID.
-pub fn user_line(action: ActionId, text: &str) -> Vec<u8> {
-    line(json!({
-        "type": "user",
-        "session_id": "",
-        "parent_tool_use_id": null,
-        "uuid": action.user_uuid(),
-        "message": {"role": "user", "content": text},
-    }))
-}
-
-fn line(value: Value) -> Vec<u8> {
-    let mut line = value.to_string().into_bytes();
-    line.push(b'\n');
-    line
-}
-
-fn control_success(request: &str, response: Value) -> Vec<u8> {
-    line(json!({
-        "type": "control_response",
-        "response": {"subtype": "success", "request_id": request, "response": response},
-    }))
-}
-
-/// A control request chasm sends Claude. Its `request_id` derives from the
-/// intent, so writing the intent again is the same request.
-pub(crate) fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
-    line(json!({
-        "type": "control_request",
-        "request_id": format!("chasm-{:032x}", outbox::req_id(intent_id)),
-        "request": request,
-    }))
-}
-
-/// An interrupt of a turn with `cause`. A prompt's turn is named by its
-/// user message, so Claude stops it and spares any later prompt's turn the
-/// interrupt reaches after this one ended, as one decided against a stale
-/// view of the session or delivered late would. A turn no prompt started
-/// can't be named: whatever turn runs when it arrives is stopped.
-fn interrupt_request(cause: &TurnCause) -> Value {
-    match cause {
-        TurnCause::Prompt {
-            message: Some(uuid),
-            ..
-        } => json!({"subtype": "interrupt", "for_user_message_uuids": [uuid]}),
-        _ => json!({"subtype": "interrupt"}),
-    }
-}
-
-/// The answer to a `Question` request: Claude's own input back, with the
-/// chosen labels (and any free text) per question.
-fn answer_input(questions: &[chasm_model::Question], answers: &[QuestionAnswer]) -> Value {
-    let questions_json: Vec<Value> = questions
-        .iter()
-        .map(|q| {
-            let mut v = json!({
-                "question": q.question,
-                "options": q.options.iter().map(|o| {
-                    let mut option = json!({"label": o.label});
-                    if let Some(d) = &o.description {
-                        option["description"] = json!(d);
-                    }
-                    option
-                }).collect::<Vec<_>>(),
-                "multiSelect": q.multi_select,
-            });
-            if let Some(h) = &q.header {
-                v["header"] = json!(h);
-            }
-            v
-        })
-        .collect();
-    let mut map = serde_json::Map::new();
-    for a in answers {
-        let mut parts = a.labels.clone();
-        parts.extend(a.text.clone().filter(|t| !t.is_empty()));
-        map.insert(a.question.clone(), json!(parts.join(", ")));
-    }
-    json!({"questions": questions_json, "answers": map})
 }
 
 /// The session an action targets, if any.
@@ -453,9 +372,24 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
     let worktree = worktree.map(|w| terminal::resolve(shared, w)).transpose()?;
     let mut prepared = Prepared::default();
     match action {
-        Action::NewSession { cwd, resume, .. } => {
-            if resume.as_deref().is_some_and(|id| !provider_session_id(id)) {
-                return Err(format!("{resume:?} is not a Claude session ID"));
+        Action::NewSession {
+            cwd,
+            harness,
+            resume,
+            ..
+        } => {
+            let driver = match crate::harness::driver(*harness) {
+                Ok(driver) => driver,
+                Err(unavailable) => {
+                    prepared.allocated = Some(Err(unavailable.into()));
+                    return Ok(prepared);
+                }
+            };
+            if resume
+                .as_deref()
+                .is_some_and(|id| !driver.valid_native_id(id))
+            {
+                return Err(format!("{resume:?} is not a {harness} session ID"));
             }
             // Before allocating, which leaves a directory to remove.
             prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
@@ -606,13 +540,14 @@ pub(crate) fn store_receipt(
     .map(drop)
 }
 
-/// Whether `id` can be a Claude session ID: a UUID's characters, which
-/// pass to `claude --resume` as one argument.
-fn provider_session_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && !id.starts_with('-')
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+/// The driver of `session`'s harness, or the rejection of an action on a
+/// session of a harness chasmd can't drive.
+fn driver_of(
+    tx: &Connection,
+    session: &str,
+) -> rusqlite::Result<Result<&'static dyn HarnessDriver, Rejection>> {
+    let harness = crate::harness::session_harness(tx, session)?;
+    Ok(crate::harness::driver(harness).map_err(Rejection::from))
 }
 
 /// The chasm session, not settled, that runs provider session `native`.
@@ -636,12 +571,19 @@ pub(crate) fn insert_session(
     tx: &Connection,
     session: SessionId,
     cwd: &str,
+    harness: Harness,
     now: i64,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
-         VALUES (?1, ?2, ?3, NULL, ?4)",
-        params![session.to_string(), DEFAULT_PROFILE, cwd, now],
+        "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, harness) \
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
+        params![
+            session.to_string(),
+            DEFAULT_PROFILE,
+            cwd,
+            now,
+            harness.as_str()
+        ],
     )
     .map(drop)
 }
@@ -761,7 +703,9 @@ fn decide(
     let live = live.unwrap_or(&default_live);
     let now = now_ms();
     Ok(match action {
-        Action::NewSession { resume, .. } => match allocated.expect("allocated before deciding") {
+        Action::NewSession {
+            harness, resume, ..
+        } => match allocated.expect("allocated before deciding") {
             // A chasm session runs it already: that one is the answer, and
             // no second session resumes the same conversation.
             Ok(_)
@@ -777,7 +721,7 @@ fn decide(
                 }
             }
             Ok((session, cwd)) => {
-                insert_session(tx, session, &cwd, now)?;
+                insert_session(tx, session, &cwd, *harness, now)?;
                 if let Some(native) = resume {
                     tx.execute(
                         "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
@@ -852,7 +796,11 @@ fn decide(
             if unsupported(live) {
                 return Ok(rejected(Rejection::UnsupportedRequest {}));
             }
-            if user_line(action_id, text).len() > MAX_WRITE {
+            let driver = match driver_of(tx, &session.to_string())? {
+                Ok(driver) => driver,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            if driver.prompt(action_id, text).len() > MAX_WRITE {
                 return Ok(internal(format!(
                     "the prompt is over the {MAX_WRITE}-byte limit"
                 )));
@@ -922,8 +870,12 @@ fn decide(
             };
             // One per action: interrupting again after one that went
             // nowhere writes again.
+            let driver = match driver_of(tx, &session)? {
+                Ok(driver) => driver,
+                Err(reason) => return Ok(rejected(reason)),
+            };
             let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
-            let payload = control_request(&intent, interrupt_request(cause));
+            let payload = driver.interrupt(&intent, cause);
             write(tx, &intent, &session, &run, &payload, action_id, fx)?
         }
         Action::StopTask { session, run, task } => {
@@ -944,9 +896,14 @@ fn decide(
                 Writable::Gone => return Ok(rejected(Rejection::TaskNotRunning {})),
                 Writable::NotNow => return Ok(rejected(Rejection::RunUnavailable {})),
             };
+            let driver = match driver_of(tx, &session)? {
+                Ok(driver) => driver,
+                Err(reason) => return Ok(rejected(reason)),
+            };
             let intent = format!("stop_task:{session}:{run}:{}:{action_id}", task.0);
-            let payload =
-                control_request(&intent, json!({"subtype": "stop_task", "task_id": task.0}));
+            let Some(payload) = driver.stop_task(&intent, task) else {
+                return Ok(rejected(Rejection::Unsupported {}));
+            };
             write(tx, &intent, &session, &run, &payload, action_id, fx)?
         }
         Action::Resend { session, intent_id } | Action::Discard { session, intent_id } => {
@@ -1271,48 +1228,35 @@ fn answer(
             _ => Rejection::NotFound {},
         }));
     };
-    let payload = match (action, &open.req) {
-        (Action::Deny { .. }, Request::Unsupported { .. }) => line(json!({
-            "type": "control_response",
-            "response": {
-                "subtype": "error",
-                "request_id": request.provider,
-                "error": "chasm doesn't support this request",
-            },
-        })),
+    let driver = match driver_of(tx, session)? {
+        Ok(driver) => driver,
+        Err(reason) => return Ok(rejected(reason)),
+    };
+    let reply = match (action, &open.req) {
+        (Action::Deny { .. }, Request::Unsupported { .. }) => Reply::Refuse,
         (_, Request::Unsupported { .. }) => {
             return Ok(rejected(Rejection::UnsupportedRequest {}));
         }
-        (Action::Deny { message, .. }, _) => control_success(
-            &request.provider,
-            json!({
-                "behavior": "deny",
-                "message": message.as_deref().unwrap_or("The user denied this."),
-            }),
-        ),
+        (Action::Deny { message, .. }, _) => Reply::Deny {
+            message: message.as_deref(),
+        },
         _ if unsupported(live) => return Ok(rejected(Rejection::UnsupportedRequest {})),
-        (Action::Approve { .. }, Request::Approval { input, .. }) => control_success(
-            &request.provider,
-            json!({"behavior": "allow", "updatedInput": input}),
-        ),
-        (Action::ApproveAlways { .. }, Request::Approval { input, rules, .. }) => {
-            if rules.is_empty() {
-                return Ok(rejected(Rejection::NotFound {}));
-            }
-            control_success(
-                &request.provider,
-                json!({
-                    "behavior": "allow",
-                    "updatedInput": input,
-                    "updatedPermissions": [session_rules(rules)],
-                }),
-            )
+        (Action::Approve { .. }, Request::Approval { input, .. }) => Reply::Approve { input },
+        (
+            Action::ApproveAlways { .. },
+            Request::Approval {
+                input,
+                always: Some(offer),
+                ..
+            },
+        ) => Reply::ApproveAlways { input, offer },
+        (Action::Answer { answers, .. }, Request::Question { questions }) => {
+            Reply::Answer { questions, answers }
         }
-        (Action::Answer { answers, .. }, Request::Question { questions }) => control_success(
-            &request.provider,
-            json!({"behavior": "allow", "updatedInput": answer_input(questions, answers)}),
-        ),
         _ => return Ok(rejected(Rejection::NotFound {})),
+    };
+    let Some(payload) = driver.reply(&request.provider, reply) else {
+        return Ok(rejected(Rejection::NotFound {}));
     };
     let run = match writable(tx, st, session, request.run)? {
         Writable::Yes(run) => run,
@@ -1338,20 +1282,6 @@ fn answer(
         Err(EnqueueError::Sqlite(e)) => Err(e),
         Err(e @ EnqueueError::TooLarge(_)) => Ok(internal(e)),
     }
-}
-
-/// A permission update adding `rules` as allow rules for the rest of the
-/// run, as Claude's own "don't ask again" adds them, but kept to the
-/// session rather than written to a settings file.
-fn session_rules(rules: &[chasm_model::PermissionRule]) -> Value {
-    let rules: Vec<Value> = rules
-        .iter()
-        .map(|r| match &r.content {
-            Some(content) => json!({"toolName": r.tool, "ruleContent": content}),
-            None => json!({"toolName": r.tool}),
-        })
-        .collect();
-    json!({"type": "addRules", "rules": rules, "behavior": "allow", "destination": "session"})
 }
 
 /// Commits a control write of this action's to `run`.
@@ -1580,61 +1510,4 @@ fn closes_panes(action: &Action, result: &ActResult) -> bool {
 /// An actor that stopped first drops it.
 fn wait(queued: &Receiver<()>) {
     let _ = queued.recv();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn answers_keep_claudes_question_shape() {
-        let option = |label: &str, description: Option<&str>| chasm_model::QuestionOption {
-            label: label.into(),
-            description: description.map(Into::into),
-        };
-        let questions = [chasm_model::Question {
-            question: "Which color do you prefer?".into(),
-            header: Some("Color".into()),
-            options: vec![option("Red", Some("warm")), option("Blue", None)],
-            multi_select: false,
-        }];
-        let input = answer_input(
-            &questions,
-            &[QuestionAnswer {
-                question: "Which color do you prefer?".into(),
-                labels: vec!["Red".into()],
-                text: None,
-            }],
-        );
-        assert_eq!(
-            input,
-            json!({"questions": [{"question": "Which color do you prefer?", "header": "Color",
-                "options": [{"label": "Red", "description": "warm"}, {"label": "Blue"}],
-                "multiSelect": false}],
-                "answers": {"Which color do you prefer?": "Red"}})
-        );
-    }
-
-    #[test]
-    fn a_prompt_line_carries_its_actions_uuid() {
-        let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
-        let line = user_line(action, "hi");
-        let v: Value = serde_json::from_slice(&line).unwrap();
-        assert_eq!(v["uuid"], action.user_uuid());
-        assert_eq!(v["message"]["content"], "hi");
-        assert!(line.ends_with(b"\n"));
-    }
-
-    #[test]
-    fn control_request_ids_derive_from_the_intent() {
-        let a = control_request("interrupt:s:1:2", json!({"subtype": "interrupt"}));
-        assert_eq!(
-            a,
-            control_request("interrupt:s:1:2", json!({"subtype": "interrupt"}))
-        );
-        assert_ne!(
-            a,
-            control_request("interrupt:s:1:3", json!({"subtype": "interrupt"}))
-        );
-    }
 }

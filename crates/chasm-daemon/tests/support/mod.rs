@@ -176,6 +176,7 @@ impl Env {
                 fake.path().to_str().unwrap().to_owned(),
             )]),
             size: None,
+            sync_markers: vec![r#""type":"result""#.to_owned()],
             scrollback: None,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
@@ -209,6 +210,7 @@ impl Env {
             cwd: Some(cwd.path().to_owned()),
             env: BTreeMap::new(),
             size: Some((80, 24)),
+            sync_markers: Vec::new(),
             scrollback: None,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();

@@ -9,6 +9,7 @@ license.workspace = true
 # that find and parse their transcripts, and the full-text index over
 # them that chasmd keeps. Reads the harnesses' files and never writes them.
 [dependencies]
+chasm-model = { path = "../chasm-model" }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

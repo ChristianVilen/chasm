@@ -39,7 +39,7 @@ use std::thread;
 use chasm_model::{ActionId, LiveState, Request, RunSeq, RunState, TurnState};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::command::{Writable, control_request, turn_key, user_line, writable};
+use crate::command::{Writable, turn_key, writable};
 use crate::outbox::{self, EnqueueError, IntentId};
 use crate::{Shared, now_ms};
 use crate::{launch, resume};
@@ -242,6 +242,10 @@ fn probe_context(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     let run_id = run.to_string();
     let intent = IntentId::context(session, &run_id, turn.n);
     let mut db = shared.db();
+    let driver = crate::harness::session_driver(&db, session)?;
+    let Some(payload) = driver.probe_context(&intent) else {
+        return Ok(());
+    };
     if outbox::get(&db, &intent)
         .map_err(|e| e.to_string())?
         .is_some()
@@ -258,10 +262,6 @@ fn probe_context(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     ) {
         return Ok(());
     }
-    let payload = control_request(
-        &intent,
-        serde_json::json!({"subtype": "get_context_usage", "detail": "summary"}),
-    );
     match outbox::enqueue_action(
         &tx,
         &intent,
@@ -422,8 +422,9 @@ fn dispatch(
     let Some(prompt) = next else {
         return Ok(false);
     };
+    let driver = crate::harness::session_driver(&tx, session)?;
     let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
-    let payload = user_line(prompt.action, &prompt.text);
+    let payload = driver.prompt(prompt.action, &prompt.text);
     match outbox::enqueue_action(
         &tx,
         &intent,
@@ -466,21 +467,24 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         .last()
         .copied();
     let run = RunSeq(last.map_or(1, |r| r.0 + 1));
-    let resume: Option<String> = shared
-        .db()
-        .query_row(
-            "SELECT resume_from FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| r.get(0),
-        )
-        .map_err(|e| format!("cannot read the session: {e}"))?;
-    let args: Vec<String> = match resume {
-        Some(id) => vec!["--resume".into(), id],
-        None => Vec::new(),
+    let (resume, driver) = {
+        let db = shared.db();
+        let resume: Option<String> = db
+            .query_row(
+                "SELECT resume_from FROM sessions WHERE session_id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("cannot read the session: {e}"))?;
+        (resume, crate::harness::session_driver(&db, session)?)
     };
     let cwd = PathBuf::from(cwd);
     let owner = launch::worktree_of(shared, &cwd);
-    launch::launch_run(shared, session, run, cwd, owner.as_ref(), &args, |tx| {
+    let agent = launch::Agent {
+        driver,
+        resume: resume.as_deref(),
+    };
+    launch::launch_run(shared, session, run, cwd, owner.as_ref(), agent, |tx| {
         // A prompt edited or removed since the queue was read leaves
         // nothing to start it for.
         let queued: bool = tx

@@ -1,6 +1,6 @@
 //! `Index` topic rows: the sidebar.
 
-use chasm_model::{InterruptReason, RunSeq, SessionId, TerminalId};
+use chasm_model::{Harness, InterruptReason, RunSeq, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::msg::AttentionLevel;
@@ -15,6 +15,8 @@ pub struct ProjectId(pub String);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: SessionId,
+    /// The agent the session runs.
+    pub harness: Harness,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,

@@ -841,7 +841,10 @@ fn the_index_follows_sessions_and_projects() {
 
     // A session in the linked worktree belongs to the project.
     let cwd = live.env.home.path().join("repo-wt").canonicalize().unwrap();
-    let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew { cwd }) else {
+    let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
+        cwd,
+        harness: chasm_model::Harness::Claude,
+    }) else {
         panic!("not started");
     };
     let sid = sid_of(&session_id);
@@ -922,7 +925,10 @@ fn an_app_connects_and_syncs_its_shell_topics() {
         panic!("not added");
     };
     let cwd = live.env.home.path().join("repo-wt").canonicalize().unwrap();
-    let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew { cwd }) else {
+    let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
+        cwd,
+        harness: chasm_model::Harness::Claude,
+    }) else {
         panic!("not started");
     };
     let sid = sid_of(&session_id);

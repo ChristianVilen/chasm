@@ -747,7 +747,7 @@ mod tests {
                 tool: "Bash".into(),
                 input: serde_json::Value::Null,
                 item: None,
-                rules: Vec::new(),
+                always: None,
             },
             opened_ms,
         }

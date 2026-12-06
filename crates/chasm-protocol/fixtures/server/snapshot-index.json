@@ -44,6 +44,7 @@
           {
             "Session": {
               "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+              "harness": "Claude",
               "cwd": "/Users/me/code/chasm__worktrees/contracts",
               "project": "p-chasm",
               "title": "Contracts phase",
@@ -64,6 +65,7 @@
           {
             "Session": {
               "id": "01JEB6R2A1B2C3D4E5F6G7H8J9",
+              "harness": "Claude",
               "cwd": "/Users/me/code/chasm",
               "project": "p-chasm",
               "status": {
@@ -79,6 +81,7 @@
           {
             "Session": {
               "id": "01JEB6S0000000000000000001",
+              "harness": "Claude",
               "cwd": "/tmp/x",
               "status": {
                 "Idle": {}
@@ -92,6 +95,7 @@
           {
             "Session": {
               "id": "01JEB6S0000000000000000002",
+              "harness": "Claude",
               "cwd": "/tmp/x",
               "status": {
                 "Working": {}
@@ -105,6 +109,7 @@
           {
             "Session": {
               "id": "01JEB6S0000000000000000003",
+              "harness": "Claude",
               "cwd": "/tmp/x",
               "status": {
                 "Ended": {}
@@ -118,6 +123,7 @@
           {
             "Session": {
               "id": "01JEB6S0000000000000000004",
+              "harness": "Claude",
               "cwd": "/tmp/x",
               "status": {
                 "Failed": {

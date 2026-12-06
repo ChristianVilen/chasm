@@ -21,9 +21,7 @@ use std::time::{Duration, Instant};
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions};
 use chasm_history::{Adapter, Harness, Resume, Role, SessionRef};
-use chasm_protocol::{
-    FetchBody, FetchError, Harness as WireHarness, HistoryHit, HistoryResume, HistorySnippet,
-};
+use chasm_protocol::{FetchBody, FetchError, HistoryHit, HistoryResume, HistorySnippet};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// How often the indexer looks for changed transcripts.
@@ -273,12 +271,7 @@ impl SearchWorker {
             m.into_iter().map(|(s, e)| (s as u32, e as u32)).collect()
         };
         HistoryHit {
-            harness: match hit.harness {
-                Harness::Claude => WireHarness::Claude,
-                Harness::Pi => WireHarness::Pi,
-                Harness::Agy => WireHarness::Agy,
-                Harness::Codex => WireHarness::Codex,
-            },
+            harness: hit.harness,
             native_id: hit.native_id,
             title: hit.title,
             title_matches: ranges(hit.title_matches),

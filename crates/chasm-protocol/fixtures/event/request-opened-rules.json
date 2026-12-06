@@ -11,15 +11,19 @@
           "command": "cargo test"
         },
         "item": "tool:toolu_02",
-        "rules": [
-          {
-            "tool": "Bash",
-            "content": "cargo test"
-          },
-          {
-            "tool": "WebSearch"
+        "always": {
+          "Rules": {
+            "rules": [
+              {
+                "tool": "Bash",
+                "content": "cargo test"
+              },
+              {
+                "tool": "WebSearch"
+              }
+            ]
           }
-        ]
+        }
       }
     }
   }

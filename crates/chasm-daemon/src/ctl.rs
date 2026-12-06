@@ -32,9 +32,11 @@ pub enum Request {
     Status,
     /// Exit cleanly, leaving every shim running.
     Shutdown,
-    /// Start a session with one agent run in `cwd`, an absolute path.
+    /// Start a session of `harness` with one agent run in `cwd`, an
+    /// absolute path.
     SessionNew {
         cwd: PathBuf,
+        harness: chasm_model::Harness,
     },
     /// Write `json`, one JSON value on one line, to the stdin of the
     /// session's current run. `nonce` makes the intent: the same request

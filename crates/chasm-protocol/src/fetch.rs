@@ -1,6 +1,6 @@
 //! One-shot requests, outside any subscription.
 
-use chasm_model::{ItemId, SessionId};
+use chasm_model::{Harness, ItemId, SessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::topic::TimelineRow;
@@ -54,15 +54,6 @@ pub enum FetchBody {
         #[serde(default, skip_serializing_if = "is_false")]
         indexing: bool,
     },
-}
-
-/// A coding agent whose sessions [`FetchReq::SearchHistory`] finds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Harness {
-    Claude,
-    Pi,
-    Agy,
-    Codex,
 }
 
 /// One past session a search found.

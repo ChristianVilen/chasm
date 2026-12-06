@@ -61,6 +61,7 @@
 //! and unknown variants fail to decode.
 
 mod event;
+mod harness;
 mod id;
 mod item;
 mod live;
@@ -70,6 +71,7 @@ mod spool;
 use serde::{Deserialize, Serialize};
 
 pub use event::*;
+pub use harness::*;
 pub use id::*;
 pub use item::*;
 pub use live::*;

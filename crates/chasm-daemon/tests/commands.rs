@@ -30,6 +30,7 @@ const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
 fn new_session(live: &Live, app: &mut App) -> SessionId {
     let cwd = project(live);
     match app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
@@ -507,6 +508,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         created: Some(Created::Session { session }),
         ..
     } = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: Some(native_id),
@@ -518,6 +520,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     // Resuming it again, as a second window might, answers with the same
     // session rather than a second one on the same conversation.
     let again = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: Some(SID.to_owned()),
@@ -537,6 +540,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     });
     // An ID that isn't one passes to claude as nothing.
     let refused = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: Some("--help".into()),
@@ -808,6 +812,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
     };
     let cwd = project(&live).to_str().unwrap().to_owned();
     let action = Action::NewSession {
+        harness: chasm_model::Harness::Claude,
         cwd: cwd.clone(),
         project: None,
         resume: None,
@@ -825,6 +830,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
     assert_eq!(app.act_as(id, action), first, "replayed from its receipt");
     // The same ID for another payload is refused.
     let other = Action::NewSession {
+        harness: chasm_model::Harness::Claude,
         cwd: format!("{cwd}/."),
         project: Some(chasm_protocol::ProjectId("p".into())),
         resume: None,
@@ -836,6 +842,43 @@ fn only_a_recorded_new_session_keeps_a_directory() {
         }
     );
     assert_eq!(dirs(), [session.to_string()]);
+}
+
+/// A session of a harness chasmd has no driver for is refused before
+/// anything is made for it, whether allocated or started at once.
+#[test]
+fn a_harness_without_a_driver_gets_no_session() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
+    let cwd = project(&live);
+    let refused = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Agy,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+    });
+    assert_eq!(
+        refused,
+        ActResult::Rejected {
+            reason: Rejection::HarnessUnavailable {
+                harness: chasm_model::Harness::Agy,
+                reason: "agy driver not built".into(),
+            }
+        }
+    );
+    let started = live.ctl(chasm_daemon::ctl::Request::SessionNew {
+        cwd,
+        harness: chasm_model::Harness::Agy,
+    });
+    assert_eq!(
+        started,
+        chasm_daemon::ctl::Response::Error("agy driver not built".into())
+    );
+    assert!(
+        fs::read_dir(&sessions).map_or(true, |mut d| d.next().is_none()),
+        "no session directory"
+    );
 }
 
 /// While the cache can't be written the session's items stay with its

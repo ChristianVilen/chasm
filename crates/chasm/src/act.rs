@@ -37,7 +37,10 @@ enum Command {
     NewSession {
         #[arg(long)]
         cwd: std::path::PathBuf,
-        /// A Claude session ID its agent continues
+        /// The agent it runs: claude, agy, pi or codex
+        #[arg(long, default_value = "claude")]
+        harness: chasm_model::Harness,
+        /// A session ID of the harness its agent continues
         #[arg(long)]
         resume: Option<String>,
     },
@@ -238,11 +241,16 @@ fn request(run: u32, provider: String) -> RequestId {
 
 fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
     Ok(match command {
-        Command::NewSession { cwd, resume } => Action::NewSession {
+        Command::NewSession {
+            cwd,
+            harness,
+            resume,
+        } => Action::NewSession {
             cwd: std::path::absolute(&cwd)?
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?
                 .to_owned(),
+            harness,
             project: None,
             resume,
         },

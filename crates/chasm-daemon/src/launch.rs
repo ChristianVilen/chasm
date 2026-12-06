@@ -33,22 +33,20 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
-use chasm_model::{RunSeq, SessionId};
+use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::WorktreeRef;
 use chasm_run::run_dir;
 use chasm_run::session_dir::{self, INTENT, Intent, RUN_TOKEN_ENV, SHIM_LOG};
 use chasm_shim_protocol::ShimKind;
 
 use crate::ctl::RunState;
+use crate::harness::HarnessDriver;
 use crate::{Shared, now_ms};
 use crate::{recovery, seal};
 
 /// Overrides where chasmd finds `chasm-shim`; by default it is the `chasm-shim`
 /// next to chasmd's executable.
 pub const SHIM_BIN_ENV: &str = "CHASM_SHIM_BIN";
-/// Overrides the `claude` chasmd runs; by default it is the first on the
-/// child's `PATH`.
-pub const CLAUDE_BIN_ENV: &str = "CHASM_CLAUDE_BIN";
 /// Overrides where chasmd finds the `chasm` it puts on its children's `PATH`;
 /// by default it is the `chasm` next to chasmd's executable.
 pub const CLI_BIN_ENV: &str = "CHASM_CLI_BIN";
@@ -59,10 +57,11 @@ pub const WORKTREE_ENV: &str = "CHASM_WORKTREE";
 /// The only profile: the environment of the user who runs chasmd.
 pub const DEFAULT_PROFILE: &str = "default";
 
-/// Variables a child takes from chasmd's environment, besides `LC_*` and
-/// `ANTHROPIC_*`: what a shell session, git, ssh and claude's login and
-/// network settings need. Anything else chasmd has, such as the variables of
-/// the terminal or agent session it was started from, stays out.
+/// Variables every child takes from chasmd's environment, besides `LC_*`:
+/// what a shell session, git, ssh and an agent's network settings need. A
+/// child also takes the variables its `provider` filter of [`child_env`]
+/// admits. Anything else chasmd has, such as the variables of the terminal
+/// or agent session it was started from, stays out.
 const INHERITED: &[&str] = &[
     "HOME",
     "USER",
@@ -72,7 +71,6 @@ const INHERITED: &[&str] = &[
     "TMPDIR",
     "LANG",
     "SSH_AUTH_SOCK",
-    "CLAUDE_CONFIG_DIR",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -82,6 +80,14 @@ const INHERITED: &[&str] = &[
     "SSL_CERT_FILE",
     "NODE_EXTRA_CA_CERTS",
 ];
+
+/// The agent a run runs: `driver`'s, continuing its session `resume` if
+/// given.
+#[derive(Clone, Copy)]
+pub(crate) struct Agent<'a> {
+    pub driver: &'a dyn HarnessDriver,
+    pub resume: Option<&'a str>,
+}
 
 /// What one try to attach to a launched shim came to.
 pub(crate) enum Launched {
@@ -97,8 +103,15 @@ const START_WAIT: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_millis(20);
 const MAX_RETRY: Duration = Duration::from_millis(500);
 
+/// Whether a shell or a hook chasmd runs takes `key` from chasmd's
+/// environment besides [`INHERITED`]: an agent's login settings, so one
+/// started by hand in it signs in as chasmd's own do.
+pub(crate) fn shell_inherits(key: &str) -> bool {
+    crate::harness::claude::inherits(key)
+}
+
 /// The environment of a child of `profile_id`, built from `parent`, chasmd's
-/// own: the [`INHERITED`] variables, then a run's token, if it is for one,
+/// own: the [`INHERITED`] variables and those `provider` admits, then a run's token, if it is for one,
 /// as [`RUN_TOKEN_ENV`], and `WORKMUX_DISABLE_SET_WINDOW_STATUS=1`, since the
 /// agent runs in no terminal multiplexer pane whose status workmux hooks
 /// could set.
@@ -108,6 +121,7 @@ pub fn child_env(
     profile_id: &str,
     run_token: Option<&str>,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
+    provider: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<String, String>, String> {
     if profile_id != DEFAULT_PROFILE {
         return Err(format!("unknown profile {profile_id:?}"));
@@ -115,7 +129,7 @@ pub fn child_env(
     let mut env = BTreeMap::new();
     for (key, value) in parent {
         let Some(key) = key.to_str() else { continue };
-        if !(INHERITED.contains(&key) || key.starts_with("LC_") || key.starts_with("ANTHROPIC_")) {
+        if !(INHERITED.contains(&key) || key.starts_with("LC_") || provider(key)) {
             continue;
         }
         let value = value
@@ -174,74 +188,6 @@ fn cli_dir() -> Option<PathBuf> {
         return None;
     }
     bin.parent().map(Path::to_owned)
-}
-
-/// Claude's command line: stream-json in and out with partial messages,
-/// user messages echoed back, and permission prompts asked over stdio.
-/// `claude` is [`CLAUDE_BIN_ENV`], resolved against chasmd's directory, or
-/// the first `claude` in an absolute directory on the `PATH` in `env`. It
-/// is absolute, since the agent starts in the session's directory, and the
-/// intent records what ran.
-pub fn claude_argv(
-    override_bin: Option<&OsStr>,
-    env: &BTreeMap<String, String>,
-) -> Result<Vec<String>, String> {
-    let program = match override_bin {
-        Some(bin) => {
-            let bin = std::path::absolute(bin)
-                .map_err(|e| format!("{}: {e}", Path::new(bin).display()))?;
-            if !is_executable(&bin) {
-                return Err(format!("{} is not an executable", bin.display()));
-            }
-            bin
-        }
-        None => {
-            let path = env.get("PATH").map_or("", String::as_str);
-            std::env::split_paths(path)
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join("claude"))
-                .find(|bin| is_executable(bin))
-                .ok_or_else(|| format!("no claude on PATH {path:?}"))?
-        }
-    };
-    let program = program
-        .into_os_string()
-        .into_string()
-        .map_err(|p| format!("{p:?} is not UTF-8"))?;
-    Ok([
-        program.as_str(),
-        "-p",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-partial-messages",
-        "--replay-user-messages",
-        "--permission-prompt-tool",
-        "stdio",
-    ]
-    .map(str::to_owned)
-    .to_vec())
-}
-
-/// `--plugin-dir` and chasm's Claude [`plugin`](crate::plugin), written to
-/// `data_dir` first. A run whose plugin can't be written starts without it.
-fn plugin_args(data_dir: &Path) -> Vec<String> {
-    let dir = match crate::plugin::ensure(data_dir) {
-        Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("chasmd: cannot write the claude plugin: {e}");
-            return Vec::new();
-        }
-    };
-    match dir.into_os_string().into_string() {
-        Ok(dir) => vec!["--plugin-dir".to_owned(), dir],
-        Err(dir) => {
-            eprintln!("chasmd: the claude plugin's path {dir:?} is not UTF-8");
-            Vec::new()
-        }
-    }
 }
 
 pub(crate) fn is_executable(path: &Path) -> bool {
@@ -303,7 +249,9 @@ pub(crate) fn create_dir_synced(dir: &Path) -> io::Result<()> {
 pub(crate) fn new_session(
     shared: &Arc<Shared>,
     cwd: &Path,
+    harness: Harness,
 ) -> Result<(String, String, RunState), String> {
+    let driver = crate::harness::driver(harness).map_err(|e| e.to_string())?;
     if !cwd.is_absolute() {
         return Err(format!("{} is not an absolute path", cwd.display()));
     }
@@ -319,11 +267,22 @@ pub(crate) fn new_session(
     let id = SessionId(ulid::Ulid::generate());
     let session = id.to_string();
     let run = RunSeq(1);
-    let state = start_run(shared, &session, run, cwd, owner.as_ref(), &[], |db| {
+    let agent = Agent {
+        driver,
+        resume: None,
+    };
+    let state = start_run(shared, &session, run, cwd, owner.as_ref(), agent, |db| {
         db.execute(
-            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![session, DEFAULT_PROFILE, cwd_str, run.to_string(), now_ms()],
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, harness) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                session,
+                DEFAULT_PROFILE,
+                cwd_str,
+                run.to_string(),
+                now_ms(),
+                harness.as_str()
+            ],
         )
         .map_err(|e| format!("cannot record the session: {e}"))?;
         match &owner {
@@ -345,7 +304,7 @@ pub(crate) fn worktree_of(shared: &Shared, cwd: &Path) -> Option<WorktreeRef> {
 }
 
 /// Starts agent run `run` of `session` in `cwd`, in worktree `owner` (see
-/// [`worktree_of`]), with `args` after Claude's own. `record` makes it the
+/// [`worktree_of`]), running `agent`. `record` makes it the
 /// session's current run, in the transaction that commits it; failing, it
 /// leaves the run unstarted, for the next chasmd to abandon. Returns where
 /// the run got to in [`START_WAIT`].
@@ -355,10 +314,10 @@ pub(crate) fn start_run(
     run: RunSeq,
     cwd: PathBuf,
     owner: Option<&WorktreeRef>,
-    args: &[String],
+    agent: Agent<'_>,
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
 ) -> Result<RunState, String> {
-    let run = launch_run(shared, session, run, cwd, owner, args, record)?;
+    let run = launch_run(shared, session, run, cwd, owner, agent, record)?;
     let deadline = Instant::now() + START_WAIT;
     let key = (session.to_owned(), run);
     loop {
@@ -378,9 +337,10 @@ pub(crate) fn launch_run(
     run: RunSeq,
     cwd: PathBuf,
     owner: Option<&WorktreeRef>,
-    args: &[String],
+    agent: Agent<'_>,
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
 ) -> Result<String, String> {
+    let Agent { driver, resume } = agent;
     let gate = || {
         let blockers = shared.state().global_blockers();
         match blockers.is_empty() {
@@ -391,10 +351,13 @@ pub(crate) fn launch_run(
     gate()?;
     let shim = shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
-    let mut env = child_env(DEFAULT_PROFILE, Some(&run_token), std::env::vars_os())?;
-    let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), &env)?;
-    argv.extend(plugin_args(&shared.paths.data_dir));
-    argv.extend(args.iter().cloned());
+    let mut env = child_env(
+        DEFAULT_PROFILE,
+        Some(&run_token),
+        std::env::vars_os(),
+        |key| driver.inherits(key),
+    )?;
+    let argv = driver.argv(&env, &shared.paths.data_dir, resume)?;
     // A session in no registered worktree runs without one.
     managed_env(shared, &mut env, owner.map(|w| w.path.as_str()));
     let run = run.to_string();
@@ -413,6 +376,7 @@ pub(crate) fn launch_run(
             .filter(|(key, _)| !is_secret(key))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
+        sync_markers: driver.sync_markers(),
         size: None,
         scrollback: None,
     };
@@ -609,9 +573,9 @@ mod tests {
             .into_iter()
             .chain([(OsString::from("OTHER"), latin1()), (latin1(), latin1())]);
         let parent: Vec<_> = parent.collect();
-        let untokened = child_env(DEFAULT_PROFILE, None, parent.clone()).unwrap();
+        let untokened = child_env(DEFAULT_PROFILE, None, parent.clone(), shell_inherits).unwrap();
         assert!(!untokened.contains_key("CHASM_RUN_ID"), "{untokened:?}");
-        let env = child_env(DEFAULT_PROFILE, Some("tok"), parent).unwrap();
+        let env = child_env(DEFAULT_PROFILE, Some("tok"), parent, shell_inherits).unwrap();
         let keys: Vec<&str> = env.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
@@ -626,9 +590,9 @@ mod tests {
         );
         assert_eq!(env["CHASM_RUN_ID"], "tok");
         assert_eq!(env["WORKMUX_DISABLE_SET_WINDOW_STATUS"], "1");
-        assert!(child_env("other", Some("tok"), []).is_err());
+        assert!(child_env("other", Some("tok"), [], shell_inherits).is_err());
         let path = [(OsString::from("PATH"), latin1())];
-        assert!(child_env(DEFAULT_PROFILE, Some("tok"), path).is_err());
+        assert!(child_env(DEFAULT_PROFILE, Some("tok"), path, shell_inherits).is_err());
     }
 
     #[test]
@@ -646,30 +610,5 @@ mod tests {
         for key in ["ANTHROPIC_BASE_URL", "HOME", "PATH", "CHASM_RUN_ID"] {
             assert!(!is_secret(key), "{key}");
         }
-    }
-
-    #[test]
-    fn claude_argv_streams_json_with_stdio_permission_prompts() {
-        let tmp = tempfile::tempdir().unwrap();
-        let env = BTreeMap::from([(
-            "PATH".to_owned(),
-            format!("relative:{}", tmp.path().display()),
-        )]);
-        assert!(claude_argv(None, &env).is_err());
-        assert!(claude_argv(Some(tmp.path().join("claude").as_os_str()), &env).is_err());
-        let bin = tmp.path().join("claude");
-        fs::write(&bin, "").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(claude_argv(None, &env).unwrap()[0], bin.to_str().unwrap());
-        let argv = claude_argv(Some(bin.as_os_str()), &BTreeMap::new()).unwrap();
-        assert_eq!(
-            argv.join(" "),
-            format!(
-                "{} -p --input-format stream-json --output-format stream-json --verbose \
-                 --include-partial-messages --replay-user-messages --permission-prompt-tool stdio",
-                bin.display()
-            )
-        );
     }
 }

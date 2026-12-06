@@ -602,7 +602,12 @@ fn start(
     }
     let shim = launch::shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
-    let mut env = launch::child_env(DEFAULT_PROFILE, Some(&run_token), std::env::vars_os())?;
+    let mut env = launch::child_env(
+        DEFAULT_PROFILE,
+        Some(&run_token),
+        std::env::vars_os(),
+        launch::shell_inherits,
+    )?;
     launch::managed_env(shared, &mut env, None);
     env.insert("SHELL".to_owned(), shell.clone());
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
@@ -623,6 +628,7 @@ fn start(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         size: Some(SIZE),
+        sync_markers: Vec::new(),
         scrollback: scrollback(std::env::var(SCROLLBACK_ENV).ok().as_deref()),
     };
     let dir = run_dir(&shared.paths, terminal, run);

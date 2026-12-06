@@ -592,6 +592,7 @@ pub(super) mod tests {
                     SessionStatus::Idle {}
                 };
                 rows.push(Row::Session(SessionSummary {
+                    harness: chasm_protocol::Harness::Claude,
                     id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap(),
                     cwd: path.clone(),
                     project: Some(project.clone()),

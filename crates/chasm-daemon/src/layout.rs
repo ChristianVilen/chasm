@@ -745,7 +745,13 @@ fn create(
         match fresh.expect("a resolved worktree's resource is prepared") {
             Err(reason) => return Ok(Err(reason)),
             Ok(Fresh::Agent(session, cwd)) => {
-                crate::command::insert_session(tx, session, &cwd, now)?;
+                crate::command::insert_session(
+                    tx,
+                    session,
+                    &cwd,
+                    chasm_model::Harness::Claude,
+                    now,
+                )?;
                 (Binding::Agent { session }, Placed::Agent { session })
             }
             Ok(Fresh::Terminal(cwd, command)) => {
@@ -1397,7 +1403,8 @@ mod tests {
         );
         crate::seal::record_failed(&conn, &exited.to_string(), "1", "gone", 0).unwrap();
         let session = SessionId(ulid::Ulid::generate());
-        crate::command::insert_session(&conn, session, "/w", 0).unwrap();
+        crate::command::insert_session(&conn, session, "/w", chasm_model::Harness::Claude, 0)
+            .unwrap();
         let mut effects = Vec::new();
         let act = |action: LayoutAction, effects: &mut Vec<terminal::Effect>| {
             decide(&conn, &action, None, Some(&worktree("/w")), None, effects).unwrap()

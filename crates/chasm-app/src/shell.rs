@@ -20,7 +20,7 @@ use chasm_client::terminal::Status;
 use chasm_client::{ConnState, Incompatible, View};
 use chasm_core::channel::ChannelPaths;
 use chasm_editor::Editor;
-use chasm_model::{ActionId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
+use chasm_model::{ActionId, Harness, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{LayoutAction, PlaceResource, Placement};
 use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, ProjectId, Refusal, Rejection, TerminalLifecycle,
@@ -1214,6 +1214,7 @@ impl Shell {
         };
         let action = Action::NewSession {
             cwd: target.cwd,
+            harness: Harness::Claude,
             project: target.project,
             resume: None,
         };

@@ -201,10 +201,10 @@ pub enum Request {
         /// The tool call item it gates, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<ItemId>,
-        /// The allow rules the provider offers to stop asking for calls
-        /// like this one; empty if it offers none.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        rules: Vec<PermissionRule>,
+        /// What the provider offers to stop asking for calls like this
+        /// one, if anything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        always: Option<AlwaysOffer>,
     },
     Question {
         questions: Vec<Question>,
@@ -214,6 +214,22 @@ pub enum Request {
     Unsupported {
         subtype: String,
         raw: RawJson,
+    },
+}
+
+/// How an approval can also allow calls like it from now on, without
+/// asking, in the provider's own terms.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AlwaysOffer {
+    /// Allow rules added for the rest of the run; never empty.
+    Rules { rules: Vec<PermissionRule> },
+    /// A choice among the request's own options that allows always.
+    Option {
+        option_id: String,
+        label: String,
+        /// What the provider warns allowing always risks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
 }
 

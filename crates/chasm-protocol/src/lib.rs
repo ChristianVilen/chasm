@@ -73,7 +73,8 @@ pub mod wire;
 pub use action::*;
 pub use fetch::*;
 pub use chasm_model::{
-    self as model, ActionId, DividerId, InstanceId, PaneId, RunSeq, SessionId, TerminalId, WindowId,
+    self as model, ActionId, DividerId, Harness, InstanceId, PaneId, RunSeq, SessionId, TerminalId,
+    WindowId,
 };
 pub use index::*;
 pub use live::*;
@@ -86,5 +87,6 @@ pub use topic::*;
 /// it, so a client built for an older version is stopped at the handshake
 /// instead of failing on rows it can't decode. Version 2 added terminals,
 /// version 3 window layouts, version 4 `AttentionCleared`, version 5 snooze,
-/// version 6 settle.
-pub const PROTOCOL: u16 = 7;
+/// version 6 settle, version 7 history search, version 8 session harnesses
+/// and harness-neutral always-allow offers.
+pub const PROTOCOL: u16 = 8;

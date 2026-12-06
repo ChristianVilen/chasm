@@ -250,7 +250,7 @@ fn approval() -> Request {
         tool: "Bash".into(),
         input: json!({ "command": "rm -rf build" }),
         item: None,
-        rules: Vec::new(),
+        always: None,
     }
 }
 

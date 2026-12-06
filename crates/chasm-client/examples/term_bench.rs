@@ -147,6 +147,7 @@ impl Run {
             cwd: std::env::current_dir().ok(),
             env: [("TERM".to_owned(), "xterm-256color".to_owned())].into(),
             size: Some(opts.size),
+            sync_markers: Vec::new(),
             scrollback: opts.scrollback,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).map_err(|e| e.to_string())?;

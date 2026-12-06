@@ -2022,6 +2022,7 @@ dependencies = [
 name = "chasm-history"
 version = "0.1.0"
 dependencies = [
+ "chasm-model",
  "rusqlite",
  "serde",
  "serde_json",

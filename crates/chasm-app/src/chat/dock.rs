@@ -4,7 +4,7 @@
 //! discarded from here.
 
 use chasm_model::{
-    ActionId, LiveState, OpenRequest, PermissionRule, Question, Request, RequestId, RunState,
+    ActionId, AlwaysOffer, LiveState, OpenRequest, Question, Request, RequestId, RunState,
     SessionId, TaskKind, TaskStatus, TurnState,
 };
 use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, SendMode};
@@ -201,10 +201,13 @@ impl ChatView {
         let deny = self.deny_button(&open.id, enabled, cx);
         match &open.req {
             Request::Approval {
-                tool, input, rules, ..
+                tool,
+                input,
+                always,
+                ..
             } => {
                 let (verb, body) = approval_text(tool, input);
-                let always = always_label(rules).map(|label| {
+                let always = always.as_ref().and_then(always_label).map(|label| {
                     let request = open.id.clone();
                     let on = enabled && !unsupported;
                     button(
@@ -1037,21 +1040,25 @@ fn key_hint(n: usize) -> Div {
         .child("to pick")
 }
 
-/// What Always allow names: every rule it grants, each as the command or
-/// path it matches with a trailing wildcard dropped, or as its tool for a
-/// rule over all the tool's calls. `None` when the request offers no rule.
-fn always_label(rules: &[PermissionRule]) -> Option<String> {
-    if rules.is_empty() {
-        return None;
+/// What Always allow names: for rules, every rule it grants, each as the
+/// command or path it matches with a trailing wildcard dropped, or as its
+/// tool for a rule over all the tool's calls; for an option, its label.
+/// `None` for an offer of no rules, which chasmd would refuse.
+fn always_label(offer: &AlwaysOffer) -> Option<String> {
+    match offer {
+        AlwaysOffer::Rules { rules } if rules.is_empty() => None,
+        AlwaysOffer::Rules { rules } => Some(
+            rules
+                .iter()
+                .map(|rule| match &rule.content {
+                    Some(content) => content.strip_suffix(":*").unwrap_or(content),
+                    None => &rule.tool,
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        AlwaysOffer::Option { label, .. } => Some(label.clone()),
     }
-    let names: Vec<&str> = rules
-        .iter()
-        .map(|rule| match &rule.content {
-            Some(content) => content.strip_suffix(":*").unwrap_or(content),
-            None => &rule.tool,
-        })
-        .collect();
-    Some(names.join(", "))
 }
 
 fn prefixed(prefix: &str, text: &str) -> String {

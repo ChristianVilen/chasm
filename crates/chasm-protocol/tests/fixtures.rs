@@ -336,6 +336,7 @@ fn fixtures_cover_every_variant() {
         ("ItemBody", variants::<ItemBody>()),
         ("ItemKind", variants::<ItemKind>()),
         ("Request", variants::<Request>()),
+        ("AlwaysOffer", variants::<model::AlwaysOffer>()),
         ("Refusal", variants::<Refusal>()),
         ("ResetReason", variants::<ResetReason>()),
         ("Created", variants::<Created>()),

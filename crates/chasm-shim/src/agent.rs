@@ -57,9 +57,6 @@ use chasm_run::session_dir::{
 };
 
 const CHUNK: usize = 64 * 1024;
-/// A stdout line containing this is taken for a `result` frame, which ends
-/// a turn and calls for a sync. A nested match only costs an extra sync.
-const RESULT_KEY: &[u8] = br#""type":"result""#;
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 /// Bytes of accepted writes that may wait for the child to read them. A
 /// write that would go over is refused as `Unavailable`, for the sender to
@@ -75,7 +72,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         .listener
         .try_clone()
         .map_err(|e| e.to_string())?;
-    let files = SpoolFiles::open(dir)?;
+    let files = SpoolFiles::open(dir, &startup.intent.sync_markers)?;
     let (mut child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone())?;
     let child_pid = info.pid;
 
@@ -181,8 +178,9 @@ struct SpoolFiles {
 }
 
 impl SpoolFiles {
-    /// Opens the files of a fresh session.
-    fn open(dir: &Path) -> Result<Self, String> {
+    /// Opens the files of a fresh session, syncing after a stdout line
+    /// with one of `markers`.
+    fn open(dir: &Path, markers: &[String]) -> Result<Self, String> {
         let open = |name: &str| -> Result<File, String> {
             let file = session_dir::open_append(&dir.join(name))
                 .map_err(|e| format!("cannot open {name}: {e}"))?;
@@ -204,7 +202,7 @@ impl SpoolFiles {
                 idx,
                 out_end: 0,
                 idx_len: 0,
-                result: ResultScan::default(),
+                marked: MarkerScan::new(markers),
                 obs_seq: 0,
                 dirty: false,
                 synced_out: 0,
@@ -259,8 +257,8 @@ struct Spool {
     idx: File,
     out_end: u64,
     idx_len: u64,
-    /// Whether the stdout line in progress is a `result`.
-    result: ResultScan,
+    /// Whether the stdout line in progress has a sync marker.
+    marked: MarkerScan,
     /// Last observation number handed out, shared by `out.idx` and `in.log`.
     obs_seq: u64,
     dirty: bool,
@@ -283,7 +281,7 @@ impl Spool {
     }
 
     /// Appends stdout bytes and an index record per completed line. Returns
-    /// whether a `result` line completed, which calls for a sync. On a
+    /// whether a line with a sync marker completed, which calls for a sync. On a
     /// failed write, cuts both files back to their last complete state.
     fn append_out(&mut self, bytes: &[u8]) -> bool {
         if self.broken.is_some() {
@@ -292,7 +290,7 @@ impl Spool {
         let (wall_ms, mono_ns) = (now_us() / 1000, mono_ns());
         let mut idx = Vec::new();
         let mut result = false;
-        let mut scan = self.result.clone();
+        let mut scan = self.marked.clone();
         let mut obs_seq = self.obs_seq;
         let mut line_start = 0;
         for (i, &b) in bytes.iter().enumerate() {
@@ -325,7 +323,7 @@ impl Spool {
             });
             return false;
         }
-        self.result = scan;
+        self.marked = scan;
         self.obs_seq = obs_seq;
         self.out_end += bytes.len() as u64;
         self.idx_len += idx.len() as u64;
@@ -341,27 +339,49 @@ impl Spool {
     }
 }
 
-/// Finds [`RESULT_KEY`] in a line fed in pieces.
-#[derive(Clone, Default)]
-struct ResultScan {
-    /// The line's last bytes, too few to hold the key, which may start it.
+/// Finds any of the intent's sync markers (see
+/// [`Intent::sync_markers`]) in a line fed in pieces.
+#[derive(Clone)]
+struct MarkerScan {
+    markers: Arc<[Vec<u8>]>,
+    /// The longest marker's length less one: the most of a line's end that
+    /// can start a match.
+    keep: usize,
+    /// The line's last bytes, too few to hold a marker, which may start one.
     tail: Vec<u8>,
     found: bool,
 }
 
-impl ResultScan {
-    fn feed(&mut self, bytes: &[u8]) {
-        if self.found || bytes.is_empty() {
-            return;
+impl MarkerScan {
+    fn new(markers: &[String]) -> Self {
+        let markers: Arc<[Vec<u8>]> = markers
+            .iter()
+            .filter(|m| !m.is_empty())
+            .map(|m| m.as_bytes().to_vec())
+            .collect();
+        let keep = markers.iter().map(|m| m.len() - 1).max().unwrap_or(0);
+        Self {
+            markers,
+            keep,
+            tail: Vec::new(),
+            found: false,
         }
-        let keep = RESULT_KEY.len() - 1;
-        let mut window = std::mem::take(&mut self.tail);
-        window.extend_from_slice(bytes);
-        self.found = window.windows(RESULT_KEY.len()).any(|w| w == RESULT_KEY);
-        self.tail = window[window.len().saturating_sub(keep)..].to_vec();
     }
 
-    /// Whether the line just ended had the key; starts the next line.
+    fn feed(&mut self, bytes: &[u8]) {
+        if self.found || bytes.is_empty() || self.markers.is_empty() {
+            return;
+        }
+        let mut window = std::mem::take(&mut self.tail);
+        window.extend_from_slice(bytes);
+        self.found = self
+            .markers
+            .iter()
+            .any(|m| window.windows(m.len()).any(|w| w == m.as_slice()));
+        self.tail = window[window.len().saturating_sub(self.keep)..].to_vec();
+    }
+
+    /// Whether the line just ended had a marker; starts the next line.
     fn end_line(&mut self) -> bool {
         self.tail.clear();
         std::mem::take(&mut self.found)
@@ -1020,7 +1040,12 @@ mod tests {
     }
 
     fn lines(chunks: &[&[u8]]) -> Vec<bool> {
-        let mut scan = ResultScan::default();
+        scan_lines(&[r#""type":"result""#], chunks)
+    }
+
+    fn scan_lines(markers: &[&str], chunks: &[&[u8]]) -> Vec<bool> {
+        let markers: Vec<String> = markers.iter().map(|m| (*m).to_owned()).collect();
+        let mut scan = MarkerScan::new(&markers);
         let mut found = Vec::new();
         for chunk in chunks {
             let mut start = 0;
@@ -1053,5 +1078,17 @@ mod tests {
         assert_eq!(lines(&bytes), [true, false, true]);
         // The key doesn't carry over from one line to the next.
         assert_eq!(lines(&[b"\"type\":\"\n", b"result\"\n"]), [false, false]);
+    }
+
+    #[test]
+    fn any_marker_calls_for_a_sync_and_none_never_does() {
+        let markers = [r#""stopReason""#, "x"];
+        let stream: &[u8] = b"{\"stopReason\":\"end_turn\"}\nabc\nyx\n";
+        for cut in 0..stream.len() {
+            let (a, b) = stream.split_at(cut);
+            assert_eq!(scan_lines(&markers, &[a, b]), [true, false, true]);
+        }
+        assert_eq!(scan_lines(&[], &[stream]), [false, false, false]);
+        assert_eq!(scan_lines(&[""], &[stream]), [false, false, false]);
     }
 }

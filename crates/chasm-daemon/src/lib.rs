@@ -27,6 +27,7 @@ pub mod ctl;
 pub mod db;
 pub mod disposition;
 pub mod fold;
+mod harness;
 mod history;
 pub mod launch;
 pub mod layout;

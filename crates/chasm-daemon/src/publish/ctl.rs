@@ -58,7 +58,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             shared.stop();
             Response::ShuttingDown
         }
-        Request::SessionNew { cwd } => match launch::new_session(shared, &cwd) {
+        Request::SessionNew { cwd, harness } => match launch::new_session(shared, &cwd, harness) {
             Ok((session_id, run_id, state)) => {
                 if let Ok(id) = session_id.parse::<SessionId>() {
                     shared.publish(GlobalMsg::Session(id));

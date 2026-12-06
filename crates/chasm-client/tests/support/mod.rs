@@ -500,6 +500,7 @@ impl Publisher {
             },
         };
         let row = Row::Session(SessionSummary {
+            harness: chasm_protocol::Harness::Claude,
             id,
             cwd: format!("/tmp/s{n}"),
             project: None,

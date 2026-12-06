@@ -73,7 +73,6 @@ use chasm_shim_protocol::ShimKind;
 use rusqlite::Connection;
 
 use crate::cache::{self, Checkpoint};
-use crate::claude_jsonl;
 use crate::projector::Projector;
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::{Conn, ConnId};
@@ -495,7 +494,13 @@ impl RunSink for Engine {
         };
         let running = self.actors.lock().unwrap().contains_key(&run.0);
         let recorded = || {
-            claude_jsonl::is_recorded(&self.db.lock().unwrap(), &run.0, &run.1)
+            let db = self.db.lock().unwrap();
+            crate::harness::session_driver(&db, &run.0)
+                .and_then(|driver| {
+                    driver
+                        .captured(&db, &run.0, &run.1)
+                        .map_err(|e| e.to_string())
+                })
                 .inspect_err(|e| eprintln!("chasmd: {e}"))
                 .unwrap_or(false)
         };
@@ -853,7 +858,9 @@ impl Actor {
         let cache = cache::open_reader(&self.engine.cache_path).map_err(|e| e.to_string())?;
         let checkpoint = cache::checkpoint(&cache, &self.session).map_err(|e| e.to_string())?;
         self.cache = Some(cache);
-        let restored = checkpoint.map(|c| Projector::restore(&c.state));
+        let session = self.session.clone();
+        let driver = crate::harness::session_driver(self.db()?, &session)?;
+        let restored = checkpoint.map(|c| Projector::restore(driver, &c.state));
         let mut projector = match restored {
             Some(Ok(projector)) => projector,
             Some(Err(e)) => {
@@ -862,9 +869,9 @@ impl Actor {
                     .writer
                     .clear(&self.session)
                     .map_err(|e| format!("cannot clear its cache: {e}"))?;
-                Projector::default()
+                Projector::new(driver)
             }
-            None => Projector::default(),
+            None => Projector::new(driver),
         };
         let cursor = projector.cursor();
         if let (true, Some(run)) = (projector.needs_warm(), cursor.run) {
@@ -1002,7 +1009,13 @@ impl Actor {
         };
         let source = self.engine.source.clone();
         let session = self.session.clone();
-        claude_jsonl::capture(self.db()?, &*source, &session, run, provider.as_deref())?;
+        self.projector().driver().capture(
+            self.db()?,
+            &*source,
+            &session,
+            run,
+            provider.as_deref(),
+        )?;
         let last_ms = {
             let io = self.io_mut(run);
             while let Some((_, ms)) = io.idx.pop_front() {

@@ -8,7 +8,7 @@ use chasm_client::View;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, HistoryHit, WorktreeRef};
+use chasm_protocol::{Action, Harness, HistoryHit, WorktreeRef};
 use gpui::{
     AnyView, AppContext, Context, FocusHandle, Modifiers, SharedString, Subscription, Task, Window,
 };
@@ -404,6 +404,7 @@ impl Shell {
                 }
                 let action = Action::NewSession {
                     cwd,
+                    harness: Harness::Claude,
                     project,
                     resume: Some(native_id),
                 };

@@ -1,0 +1,24 @@
+{
+  "RequestOpened": {
+    "id": {
+      "run": 1,
+      "provider": "perm-3"
+    },
+    "req": {
+      "Approval": {
+        "tool": "run_command",
+        "input": {
+          "command": "cargo test"
+        },
+        "item": "tool:call_03",
+        "always": {
+          "Option": {
+            "option_id": "allow_always",
+            "label": "Always allow",
+            "warning": "This allows any command for the rest of the conversation."
+          }
+        }
+      }
+    }
+  }
+}

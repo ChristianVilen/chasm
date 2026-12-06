@@ -59,7 +59,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use chasm_model::{InstanceId, LiveState, RunSeq, SessionId, TerminalId};
+use chasm_model::{Harness, InstanceId, LiveState, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, Key, Op,
@@ -243,6 +243,7 @@ pub struct Setup {
 }
 
 struct SessionEntry {
+    harness: Harness,
     cwd: String,
     /// `cwd` with symlinks resolved, as git reports worktree paths.
     real_cwd: PathBuf,
@@ -268,6 +269,7 @@ struct SessionEntry {
 
 impl SessionEntry {
     fn new(
+        harness: Harness,
         cwd: String,
         created_ms: i64,
         facts: SessionFacts,
@@ -275,6 +277,7 @@ impl SessionEntry {
     ) -> Self {
         let real_cwd = std::fs::canonicalize(&cwd).unwrap_or_else(|_| PathBuf::from(&cwd));
         Self {
+            harness,
             cwd,
             real_cwd,
             created_ms,
@@ -543,7 +546,8 @@ impl Actor {
     fn load_sessions(&mut self) -> rusqlite::Result<()> {
         let cache = cache::open_reader(&self.setup.cache_path)?;
         let mut stmt = self.setup.db.prepare(
-            "SELECT session_id, cwd, current_run, created_at FROM sessions ORDER BY session_id",
+            "SELECT session_id, cwd, current_run, created_at, harness FROM sessions \
+             ORDER BY session_id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -551,10 +555,11 @@ impl Actor {
                 r.get::<_, String>(1)?,
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, i64>(3)?,
+                crate::harness::column(r, 4)?,
             ))
         })?;
         for row in rows {
-            let (id, cwd, run, created_ms) = row?;
+            let (id, cwd, run, created_ms, harness) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
             };
@@ -562,7 +567,7 @@ impl Actor {
             let mut whole = true;
             let live = match run {
                 Some(run) => {
-                    let (live, stale) = cold_live(&self.setup.db, &cache, session, &run);
+                    let (live, stale) = cold_live(&self.setup.db, &cache, session, harness, &run);
                     if stale {
                         self.stale.push(session);
                     }
@@ -583,7 +588,7 @@ impl Actor {
                 }
             };
             let disposition = disposition::read(&self.setup.db, &id)?;
-            let mut entry = SessionEntry::new(cwd, created_ms, facts, disposition);
+            let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
             entry.fresh = whole;
             entry.stop = crate::stop::pending(&self.setup.db, &id)?;
             self.sessions.insert(session, entry);
@@ -989,12 +994,18 @@ impl Actor {
             .setup
             .db
             .query_row(
-                "SELECT cwd, created_at FROM sessions WHERE session_id = ?1",
+                "SELECT cwd, created_at, harness FROM sessions WHERE session_id = ?1",
                 [session.to_string()],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        crate::harness::column(r, 2)?,
+                    ))
+                },
             )
             .optional();
-        let Ok(Some((cwd, created_ms))) = row else {
+        let Ok(Some((cwd, created_ms, harness))) = row else {
             return false;
         };
         let disposition = match disposition::read(&self.setup.db, &session.to_string()) {
@@ -1005,7 +1016,7 @@ impl Actor {
             }
         };
         self.catalog(&cwd);
-        let mut entry = SessionEntry::new(cwd, created_ms, facts, disposition);
+        let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
         entry.stop = self.read_stop(session);
         self.sessions.insert(session, entry);
         true
@@ -1170,6 +1181,7 @@ impl Actor {
         let set_aside = entry.disposition.set_aside();
         let summary = SessionSummary {
             id,
+            harness: entry.harness,
             cwd: entry.cwd.clone(),
             project,
             title: None,
@@ -1393,15 +1405,24 @@ impl Actor {
 /// so that only an actor decoding the run's evidence knows its facts for
 /// sure. Short of the end, a turn the checkpoint shows running may have
 /// finished in the evidence after it, so it isn't taken as cut off.
-fn cold_live(db: &Connection, cache: &Connection, id: SessionId, run: &str) -> (LiveState, bool) {
+fn cold_live(
+    db: &Connection,
+    cache: &Connection,
+    id: SessionId,
+    harness: Harness,
+    run: &str,
+) -> (LiveState, bool) {
     let session = &id.to_string();
+    let Ok(driver) = crate::harness::driver(harness) else {
+        return (LiveState::default(), true);
+    };
     let restored = match cache::checkpoint(cache, session) {
-        Ok(Some(c)) => Projector::restore(&c.state).ok(),
-        Ok(None) => Some(Projector::default()),
+        Ok(Some(c)) => Projector::restore(driver, &c.state).ok(),
+        Ok(None) => Some(Projector::new(driver)),
         Err(_) => None,
     };
     let readable = restored.is_some();
-    let mut projector = restored.unwrap_or_default();
+    let mut projector = restored.unwrap_or_else(|| Projector::new(driver));
     let (Some(seq), Ok(Some(end))) = (parse_run(run), seal::ended(db, session, run)) else {
         return (projector.live().clone(), !readable);
     };

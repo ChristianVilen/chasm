@@ -83,6 +83,7 @@ impl Session {
             cwd: Some(tmp.path().to_owned()),
             env,
             size: None,
+            sync_markers: vec![r#""type":"result""#.to_owned()],
             scrollback: None,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();

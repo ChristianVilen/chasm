@@ -509,6 +509,7 @@ mod tests {
 
     fn session(n: u8, cwd: &str, project: Option<&str>, status: SessionStatus) -> Row {
         Row::Session(SessionSummary {
+            harness: chasm_protocol::Harness::Claude,
             id: id(n),
             cwd: cwd.into(),
             project: project.map(|p| ProjectId(p.into())),

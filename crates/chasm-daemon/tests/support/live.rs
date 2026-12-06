@@ -118,7 +118,10 @@ impl Live {
     pub fn new_session(&self) -> (String, String) {
         let cwd = self.env.home.path().join(format!("proj-{}", now_ns()));
         fs::create_dir(&cwd).unwrap();
-        match self.ctl(Ctl::SessionNew { cwd }) {
+        match self.ctl(Ctl::SessionNew {
+            cwd,
+            harness: chasm_model::Harness::Claude,
+        }) {
             Response::SessionStarted {
                 session_id,
                 run_id,

@@ -582,6 +582,7 @@ fn failed_starts_are_visible_and_survive_restarts() {
         cwd: Some("/tmp".into()),
         env: Default::default(),
         size: Some((80, 24)),
+        sync_markers: Vec::new(),
         scrollback: None,
     };
     session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
@@ -1752,6 +1753,7 @@ fn an_ended_pane_reopens_a_shell_where_it_was() {
 
 fn new_session(app: &mut App, cwd: &Path) -> chasm_model::SessionId {
     match app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
@@ -1796,6 +1798,7 @@ fn an_earlier_channels_resources_are_adopted_once() {
     };
     let Response::SessionStarted { session_id, .. } = fx.live.ctl(Ctl::SessionNew {
         cwd: fx.worktree.clone(),
+        harness: chasm_model::Harness::Claude,
     }) else {
         panic!()
     };
@@ -2089,7 +2092,10 @@ fn command_targets_resolve_and_agents_learn_theirs() {
     assert!(e.contains("is not an absolute path"), "{e}");
 
     // An agent run gets the channel and the worktree of its directory.
-    let (session, run) = match fx.live.ctl(Ctl::SessionNew { cwd: sub.clone() }) {
+    let (session, run) = match fx.live.ctl(Ctl::SessionNew {
+        cwd: sub.clone(),
+        harness: chasm_model::Harness::Claude,
+    }) {
         Response::SessionStarted {
             session_id, run_id, ..
         } => (session_id, run_id),

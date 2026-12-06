@@ -1,0 +1,472 @@
+//! Claude Code: stream-json in and out over the shim's pipes, with
+//! permission prompts asked over stdio and chasm's writes echoed back.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::Path;
+
+use chasm_model::AlwaysOffer;
+use chasm_model::{ActionId, RunMapper, RunSeq, TaskId, TurnCause};
+use chasm_protocol::QuestionAnswer;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+use super::{HarnessDriver, Reply};
+use crate::Shared;
+use crate::claude_jsonl;
+use crate::launch::is_executable;
+use crate::outbox;
+use crate::resume::Check;
+use crate::source::RunSource;
+
+/// Overrides the `claude` chasmd runs; by default it is the first on the
+/// child's `PATH`.
+pub const CLAUDE_BIN_ENV: &str = "CHASM_CLAUDE_BIN";
+/// A stdout line with this is a `result` frame, which ends a turn. A
+/// nested match only costs an extra sync.
+const RESULT_KEY: &str = r#""type":"result""#;
+
+pub(crate) struct Claude;
+
+/// Whether claude takes `key` from chasmd's environment: its config
+/// directory and its `ANTHROPIC_*` login and API settings.
+pub(crate) fn inherits(key: &str) -> bool {
+    key == "CLAUDE_CONFIG_DIR" || key.starts_with("ANTHROPIC_")
+}
+
+impl HarnessDriver for Claude {
+    fn argv(
+        &self,
+        env: &BTreeMap<String, String>,
+        data_dir: &Path,
+        resume: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), env)?;
+        argv.extend(plugin_args(data_dir));
+        if let Some(id) = resume {
+            argv.extend(["--resume".to_owned(), id.to_owned()]);
+        }
+        Ok(argv)
+    }
+
+    fn inherits(&self, key: &str) -> bool {
+        inherits(key)
+    }
+
+    fn sync_markers(&self) -> Vec<String> {
+        vec![RESULT_KEY.to_owned()]
+    }
+
+    fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper> {
+        Box::new(chasm_claude::Mapper::new(run))
+    }
+
+    fn valid_native_id(&self, id: &str) -> bool {
+        provider_session_id(id)
+    }
+
+    fn prompt(&self, action: ActionId, text: &str) -> Vec<u8> {
+        user_line(action, text)
+    }
+
+    fn interrupt(&self, intent: &str, cause: &TurnCause) -> Vec<u8> {
+        control_request(intent, interrupt_request(cause))
+    }
+
+    fn stop_task(&self, intent: &str, task: &TaskId) -> Option<Vec<u8>> {
+        Some(control_request(
+            intent,
+            json!({"subtype": "stop_task", "task_id": task.0}),
+        ))
+    }
+
+    fn probe_context(&self, intent: &str) -> Option<Vec<u8>> {
+        Some(control_request(
+            intent,
+            json!({"subtype": "get_context_usage", "detail": "summary"}),
+        ))
+    }
+
+    fn reply(&self, provider: &str, reply: Reply<'_>) -> Option<Vec<u8>> {
+        Some(match reply {
+            Reply::Refuse => line(json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "error",
+                    "request_id": provider,
+                    "error": "chasm doesn't support this request",
+                },
+            })),
+            Reply::Deny { message } => control_success(
+                provider,
+                json!({
+                    "behavior": "deny",
+                    "message": message.unwrap_or("The user denied this."),
+                }),
+            ),
+            Reply::Approve { input } => control_success(
+                provider,
+                json!({"behavior": "allow", "updatedInput": input}),
+            ),
+            Reply::ApproveAlways {
+                input,
+                offer: AlwaysOffer::Rules { rules },
+            } if !rules.is_empty() => control_success(
+                provider,
+                json!({
+                    "behavior": "allow",
+                    "updatedInput": input,
+                    "updatedPermissions": [session_rules(rules)],
+                }),
+            ),
+            Reply::ApproveAlways { .. } => return None,
+            Reply::Answer { questions, answers } => control_success(
+                provider,
+                json!({"behavior": "allow", "updatedInput": answer_input(questions, answers)}),
+            ),
+        })
+    }
+
+    fn resume_check(
+        &self,
+        shared: &Shared,
+        session: &str,
+        native: &str,
+    ) -> Result<(Check, String, Option<u64>), String> {
+        check(shared, session, native)
+    }
+
+    fn capture(
+        &self,
+        db: &Connection,
+        source: &dyn RunSource,
+        session: &str,
+        run: RunSeq,
+        provider: Option<&str>,
+    ) -> Result<(), String> {
+        claude_jsonl::capture(db, source, session, run, provider)
+    }
+
+    fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
+        claude_jsonl::is_recorded(db, session, run)
+    }
+}
+
+/// Claude's command line: stream-json in and out with partial messages,
+/// user messages echoed back, and permission prompts asked over stdio.
+/// `claude` is [`CLAUDE_BIN_ENV`], resolved against chasmd's directory, or
+/// the first `claude` in an absolute directory on the `PATH` in `env`. It
+/// is absolute, since the agent starts in the session's directory, and the
+/// intent records what ran.
+pub(crate) fn claude_argv(
+    override_bin: Option<&OsStr>,
+    env: &BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
+    let program = match override_bin {
+        Some(bin) => {
+            let bin = std::path::absolute(bin)
+                .map_err(|e| format!("{}: {e}", Path::new(bin).display()))?;
+            if !is_executable(&bin) {
+                return Err(format!("{} is not an executable", bin.display()));
+            }
+            bin
+        }
+        None => {
+            let path = env.get("PATH").map_or("", String::as_str);
+            std::env::split_paths(path)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join("claude"))
+                .find(|bin| is_executable(bin))
+                .ok_or_else(|| format!("no claude on PATH {path:?}"))?
+        }
+    };
+    let program = program
+        .into_os_string()
+        .into_string()
+        .map_err(|p| format!("{p:?} is not UTF-8"))?;
+    Ok([
+        program.as_str(),
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--replay-user-messages",
+        "--permission-prompt-tool",
+        "stdio",
+    ]
+    .map(str::to_owned)
+    .to_vec())
+}
+
+/// `--plugin-dir` and chasm's Claude [`plugin`](crate::plugin), written to
+/// `data_dir` first. A run whose plugin can't be written starts without it.
+fn plugin_args(data_dir: &Path) -> Vec<String> {
+    let dir = match crate::plugin::ensure(data_dir) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("chasmd: cannot write the claude plugin: {e}");
+            return Vec::new();
+        }
+    };
+    match dir.into_os_string().into_string() {
+        Ok(dir) => vec!["--plugin-dir".to_owned(), dir],
+        Err(dir) => {
+            eprintln!("chasmd: the claude plugin's path {dir:?} is not UTF-8");
+            Vec::new()
+        }
+    }
+}
+
+/// The stream-json line of a prompt, carrying `action`'s message UUID.
+fn user_line(action: ActionId, text: &str) -> Vec<u8> {
+    line(json!({
+        "type": "user",
+        "session_id": "",
+        "parent_tool_use_id": null,
+        "uuid": action.user_uuid(),
+        "message": {"role": "user", "content": text},
+    }))
+}
+
+fn line(value: Value) -> Vec<u8> {
+    let mut line = value.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+fn control_success(request: &str, response: Value) -> Vec<u8> {
+    line(json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": request, "response": response},
+    }))
+}
+
+/// A control request chasm sends Claude. Its `request_id` derives from the
+/// intent, so writing the intent again is the same request.
+fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
+    line(json!({
+        "type": "control_request",
+        "request_id": format!("chasm-{:032x}", outbox::req_id(intent_id)),
+        "request": request,
+    }))
+}
+
+/// An interrupt of a turn with `cause`. A prompt's turn is named by its
+/// user message, so Claude stops it and spares any later prompt's turn the
+/// interrupt reaches after this one ended, as one decided against a stale
+/// view of the session or delivered late would. A turn no prompt started
+/// can't be named: whatever turn runs when it arrives is stopped.
+fn interrupt_request(cause: &TurnCause) -> Value {
+    match cause {
+        TurnCause::Prompt {
+            message: Some(uuid),
+            ..
+        } => json!({"subtype": "interrupt", "for_user_message_uuids": [uuid]}),
+        _ => json!({"subtype": "interrupt"}),
+    }
+}
+
+/// The answer to a `Question` request: Claude's own input back, with the
+/// chosen labels (and any free text) per question.
+fn answer_input(questions: &[chasm_model::Question], answers: &[QuestionAnswer]) -> Value {
+    let questions_json: Vec<Value> = questions
+        .iter()
+        .map(|q| {
+            let mut v = json!({
+                "question": q.question,
+                "options": q.options.iter().map(|o| {
+                    let mut option = json!({"label": o.label});
+                    if let Some(d) = &o.description {
+                        option["description"] = json!(d);
+                    }
+                    option
+                }).collect::<Vec<_>>(),
+                "multiSelect": q.multi_select,
+            });
+            if let Some(h) = &q.header {
+                v["header"] = json!(h);
+            }
+            v
+        })
+        .collect();
+    let mut map = serde_json::Map::new();
+    for a in answers {
+        let mut parts = a.labels.clone();
+        parts.extend(a.text.clone().filter(|t| !t.is_empty()));
+        map.insert(a.question.clone(), json!(parts.join(", ")));
+    }
+    json!({"questions": questions_json, "answers": map})
+}
+
+/// Whether `id` can be a Claude session ID: a UUID's characters, which
+/// pass to `claude --resume` as one argument.
+fn provider_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// A permission update adding `rules` as allow rules for the rest of the
+/// run, as Claude's own "don't ask again" adds them, but kept to the
+/// session rather than written to a settings file.
+fn session_rules(rules: &[chasm_model::PermissionRule]) -> Value {
+    let rules: Vec<Value> = rules
+        .iter()
+        .map(|r| match &r.content {
+            Some(content) => json!({"toolName": r.tool, "ruleContent": content}),
+            None => json!({"toolName": r.tool}),
+        })
+        .collect();
+    json!({"type": "addRules", "rules": rules, "behavior": "allow", "destination": "session"})
+}
+
+/// Checks Claude's transcript of `sid` against the latest copy, restoring
+/// it if it is gone. See [`crate::resume`].
+fn check(
+    shared: &Shared,
+    session: &str,
+    sid: &str,
+) -> Result<(Check, String, Option<u64>), String> {
+    let recorded = claude_jsonl::latest(&shared.db(), session, sid).map_err(|e| e.to_string())?;
+    let Some(copy) = recorded else {
+        return Ok((
+            Check::Unavailable,
+            format!("no run kept a copy of the transcript of {sid}"),
+            None,
+        ));
+    };
+    let live = claude_jsonl::digest(&copy.source_path)
+        .map_err(|e| format!("cannot read {}: {e}", copy.source_path.display()))?;
+    match live {
+        None => {
+            let kept = claude_jsonl::digest(&copy.copy_path)
+                .map_err(|e| format!("cannot read {}: {e}", copy.copy_path.display()))?;
+            if kept != Some((copy.len, copy.sha256.clone())) {
+                return Ok((
+                    Check::Unavailable,
+                    format!(
+                        "the copy {} is not what run {} recorded",
+                        copy.copy_path.display(),
+                        copy.run
+                    ),
+                    None,
+                ));
+            }
+            claude_jsonl::copy_file(&copy.copy_path, &copy.source_path).map_err(|e| {
+                format!(
+                    "cannot restore {} from {}: {e}",
+                    copy.source_path.display(),
+                    copy.copy_path.display()
+                )
+            })?;
+            Ok((
+                Check::Restored,
+                format!("restored from run {}", copy.run),
+                None,
+            ))
+        }
+        Some((len, sha)) if len == copy.len && sha == copy.sha256 => Ok((
+            Check::Match,
+            format!("as run {} left it", copy.run),
+            Some(len),
+        )),
+        Some((len, _)) => Ok((
+            Check::Diverged,
+            format!(
+                "{} changed since run {} ended ({} bytes then, {len} now)",
+                copy.source_path.display(),
+                copy.run,
+                copy.len
+            ),
+            Some(len),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn answers_keep_claudes_question_shape() {
+        let option = |label: &str, description: Option<&str>| chasm_model::QuestionOption {
+            label: label.into(),
+            description: description.map(Into::into),
+        };
+        let questions = [chasm_model::Question {
+            question: "Which color do you prefer?".into(),
+            header: Some("Color".into()),
+            options: vec![option("Red", Some("warm")), option("Blue", None)],
+            multi_select: false,
+        }];
+        let input = answer_input(
+            &questions,
+            &[QuestionAnswer {
+                question: "Which color do you prefer?".into(),
+                labels: vec!["Red".into()],
+                text: None,
+            }],
+        );
+        assert_eq!(
+            input,
+            json!({"questions": [{"question": "Which color do you prefer?", "header": "Color",
+                "options": [{"label": "Red", "description": "warm"}, {"label": "Blue"}],
+                "multiSelect": false}],
+                "answers": {"Which color do you prefer?": "Red"}})
+        );
+    }
+
+    #[test]
+    fn a_prompt_line_carries_its_actions_uuid() {
+        let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
+        let line = user_line(action, "hi");
+        let v: Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(v["uuid"], action.user_uuid());
+        assert_eq!(v["message"]["content"], "hi");
+        assert!(line.ends_with(b"\n"));
+    }
+
+    #[test]
+    fn control_request_ids_derive_from_the_intent() {
+        let a = control_request("interrupt:s:1:2", json!({"subtype": "interrupt"}));
+        assert_eq!(
+            a,
+            control_request("interrupt:s:1:2", json!({"subtype": "interrupt"}))
+        );
+        assert_ne!(
+            a,
+            control_request("interrupt:s:1:3", json!({"subtype": "interrupt"}))
+        );
+    }
+
+    #[test]
+    fn claude_argv_streams_json_with_stdio_permission_prompts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = BTreeMap::from([(
+            "PATH".to_owned(),
+            format!("relative:{}", tmp.path().display()),
+        )]);
+        assert!(claude_argv(None, &env).is_err());
+        assert!(claude_argv(Some(tmp.path().join("claude").as_os_str()), &env).is_err());
+        let bin = tmp.path().join("claude");
+        fs::write(&bin, "").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(claude_argv(None, &env).unwrap()[0], bin.to_str().unwrap());
+        let argv = claude_argv(Some(bin.as_os_str()), &BTreeMap::new()).unwrap();
+        assert_eq!(
+            argv.join(" "),
+            format!(
+                "{} -p --input-format stream-json --output-format stream-json --verbose \
+                 --include-partial-messages --replay-user-messages --permission-prompt-tool stdio",
+                bin.display()
+            )
+        );
+    }
+}

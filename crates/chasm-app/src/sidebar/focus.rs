@@ -645,6 +645,7 @@ mod tests {
 
     fn summary(n: u16, cwd: &str, status: SessionStatus) -> SessionSummary {
         SessionSummary {
+            harness: chasm_protocol::Harness::Claude,
             id: sid(n),
             cwd: cwd.into(),
             project: Some(ProjectId("p".into())),

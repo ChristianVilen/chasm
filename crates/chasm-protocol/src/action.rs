@@ -1,7 +1,7 @@
 //! Commands and their results.
 
 use chasm_model::{
-    ActionId, PaneId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId, WindowId,
+    ActionId, Harness, PaneId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId, WindowId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,10 +33,12 @@ pub enum Action {
     /// Allocates a session; its first run launches on its first `Send`.
     NewSession {
         cwd: String,
+        /// The agent its runs run. chasmd rejects one it has no driver for.
+        harness: Harness,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
-        /// A Claude session its agent continues (`claude --resume`): the
-        /// chasm session then stands for it in search.
+        /// A session of `harness` its agent continues (`claude --resume`):
+        /// the chasm session then stands for it in search.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume: Option<String>,
     },
@@ -53,9 +55,10 @@ pub enum Action {
         session: SessionId,
         request: RequestId,
     },
-    /// Approves as `Approve` does, and has the agent allow the calls the
-    /// request's offered rules match for the rest of its run, without
-    /// asking. Rejected as `NotFound` for a request that offers none.
+    /// Approves as `Approve` does, and takes the request's
+    /// [`AlwaysOffer`](chasm_model::AlwaysOffer): the agent allows calls
+    /// like it from then on, without asking. Rejected as `NotFound` for a
+    /// request that offers none.
     ApproveAlways {
         session: SessionId,
         request: RequestId,
@@ -294,6 +297,11 @@ pub enum Rejection {
     UnsupportedRequest {},
     /// chasmd doesn't implement this action.
     Unsupported {},
+    /// chasmd can't run sessions of `harness`, for `reason`.
+    HarnessUnavailable {
+        harness: Harness,
+        reason: String,
+    },
     /// The layout record the action expects moved on: `current` is its
     /// revision now, `None` if it has no record.
     LayoutConflict {

@@ -125,11 +125,14 @@ enum Project {
 
 #[derive(Subcommand)]
 enum Session {
-    /// Start a session with a claude run, and print its IDs
+    /// Start a session with an agent run, and print its IDs
     New {
         /// The run's working directory
-        #[arg(long)]
+        #[arg(long, default_value = ".")]
         cwd: PathBuf,
+        /// The agent it runs: claude, agy, pi or codex
+        #[arg(long, default_value = "claude")]
+        harness: chasm_model::Harness,
     },
 }
 
@@ -164,9 +167,9 @@ fn main() -> Result<ExitCode> {
         },
         Ctl::Stop => stop(&paths)?,
         Ctl::LaunchAgent(command) => launch_agent::run(&paths, command)?,
-        Ctl::Session(Session::New { cwd }) => {
+        Ctl::Session(Session::New { cwd, harness }) => {
             let cwd = std::path::absolute(&cwd)?;
-            match request(&paths, ctl::Request::SessionNew { cwd })? {
+            match request(&paths, ctl::Request::SessionNew { cwd, harness })? {
                 Response::SessionStarted {
                     session_id,
                     run_id,

@@ -84,6 +84,7 @@ fn daemon(phase: DaemonPhase) -> Row {
 
 fn agent() -> Row {
     Row::Session(SessionSummary {
+        harness: chasm_protocol::Harness::Claude,
         id: session(),
         cwd: "/w/feature".into(),
         project: Some(ProjectId("p".into())),

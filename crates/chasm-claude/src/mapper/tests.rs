@@ -134,7 +134,7 @@ fn requests_open_and_resolve() {
                     tool: "Bash".into(),
                     input: json!({"command": "ls"}),
                     item: Some(ItemId::tool("toolu_1")),
-                    rules: Vec::new(),
+                    always: None,
                 },
             },
             CanonicalEvent::RequestOpened {
@@ -143,7 +143,7 @@ fn requests_open_and_resolve() {
                     tool: "Write".into(),
                     input: json!({}),
                     item: None,
-                    rules: Vec::new(),
+                    always: None,
                 },
             },
             CanonicalEvent::RequestResolved {
@@ -188,7 +188,11 @@ fn approvals_carry_the_allow_rules_claude_offers() {
         ]}}),
     ]);
     let Some(CanonicalEvent::RequestOpened {
-        req: Request::Approval { rules, .. },
+        req:
+            Request::Approval {
+                always: Some(AlwaysOffer::Rules { rules }),
+                ..
+            },
         ..
     }) = events.last()
     else {
@@ -214,13 +218,17 @@ fn a_malformed_allow_rule_voids_the_offer() {
                 "permission_suggestions": suggestions}}),
         ]);
         let Some(CanonicalEvent::RequestOpened {
-            req: Request::Approval { rules, .. },
+            req: Request::Approval { always, .. },
             ..
         }) = events.last()
         else {
             panic!("{events:?}");
         };
-        rules.clone()
+        match always {
+            Some(AlwaysOffer::Rules { rules }) => rules.clone(),
+            None => Vec::new(),
+            Some(other) => panic!("{other:?}"),
+        }
     };
     let offer = |rules: Value| {
         json!([{"type": "addRules", "rules": rules,
