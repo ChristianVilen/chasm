@@ -696,6 +696,14 @@ fn start(paths: &ChannelPaths) -> Result<()> {
                 if child.is_some() {
                     return Err(e).context("the chasmd started speaks another protocol");
                 }
+                // Nor is one the LaunchAgent started once the channel was
+                // free: its plist names another build's chasmd.
+                if kicked.is_some() {
+                    return Err(e).context(
+                        "the LaunchAgent's chasmd speaks another protocol; \
+                         reinstall it with `chasm ctl launch-agent install`",
+                    );
+                }
                 if !asked {
                     replace_older(paths)?;
                     asked = true;
