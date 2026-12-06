@@ -775,6 +775,7 @@ impl ChatView {
                     .child(
                         div()
                             .flex_none()
+                            .ty(style::ty::CODE)
                             .text_color(style::text())
                             .child(name.to_owned()),
                     )
@@ -786,7 +787,7 @@ impl ChatView {
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .ty(style::ty::CAPTION.mono())
-                            .text_color(style::faint())
+                            .text_color(style::muted())
                             .child(dir.to_owned()),
                     )
                     .child(change_counts(counts[i])),
