@@ -736,7 +736,7 @@ fn text_end(mut body: Div, item: &Item) -> Div {
                 .mt(px(4.))
                 .text_size(style::size::S11_5)
                 .text_color(style::wait())
-                .child("The reply was cut off when the run ended."),
+                .child("The reply was cut off when the turn ended."),
         );
     }
     body
