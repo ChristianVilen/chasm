@@ -24,6 +24,15 @@ agents, then runs chasm-app.
           Six more linked worktrees have no agents (quiet).
   beacon  one worktree per cause below, beacon-<cause>, each with an
           idle agent that answers prompts.
+  atlas   Antigravity (agy) agents, played by fake claude: idle after a
+          turn with a subagent, a refused request and a failed edit;
+          asking a form of three questions (atlas-forms); asking for an
+          approval with approvals on (atlas-ask); and signed out
+          (atlas-auth). CHASM_DEMO_AGY (ready, missing or old; ready by
+          default) says what chasmd finds of agy's install when it starts.
+          Setting one up takes ready; missing and old apply when a set-up
+          DIR starts again. With real, chasmd runs the agy installed, and
+          atlas has no agents.
 
 The beacon agents raise a cause whenever a prompt starts with its word,
 over and over, whichever agent gets it. Type the word in an agent's
@@ -348,6 +357,9 @@ else
 fi
 fake="$fixture/fake"
 export CHASM_CLAUDE_BIN="$fixture/claude"
+# chasmd runs agy's agents with Claude's driver and fake claude, unless
+# real.
+export CHASM_DEMO_AGY="${CHASM_DEMO_AGY:-ready}"
 # Where fake-claude would keep transcripts, away from the real ones.
 export CLAUDE_CONFIG_DIR="$fake"
 
@@ -359,6 +371,9 @@ setup() {
   # The path's checksum tells apart fixtures with the same name.
   sum="$(printf '%s' "$fixture" | cksum | cut -d' ' -f1)"
   channel="demo-${name:0:30}-$sum"
+  # Its agy agents can start only while agy is ready.
+  [[ $CHASM_DEMO_AGY == ready || $CHASM_DEMO_AGY == real ]] ||
+    die "CHASM_DEMO_AGY=$CHASM_DEMO_AGY: set up with ready, then start DIR again"
   # Checked before exporting it, so the cleanup leaves the other alone.
   CHASM_CHANNEL=$channel "$bin/chasm" ctl status >/dev/null 2>&1 &&
     die "channel $channel is in use"
@@ -368,8 +383,9 @@ setup() {
   # The fixture repositories, with initial commits.
   repo="$fixture/acme"
   beacon="$fixture/beacon"
+  atlas="$fixture/atlas"
   local r
-  for r in "$repo" "$beacon"; do
+  for r in "$repo" "$beacon" "$atlas"; do
     git init -q -b main "$r"
     printf '# %s\n' "$(basename "$r")" >"$r/README.md"
     git -C "$r" add README.md
@@ -388,6 +404,9 @@ setup() {
   for cause in "${causes[@]}"; do
     git -C "$beacon" worktree add -q -b "cause/$cause" "$fixture/beacon-$cause"
   done
+  git -C "$atlas" worktree add -q -b feature/forms "$fixture/atlas-forms"
+  git -C "$atlas" worktree add -q -b chore/ask "$fixture/atlas-ask"
+  git -C "$atlas" worktree add -q -b fix/auth "$fixture/atlas-auth"
 
   # fake-claude's scripts, one per process in start order. chasmd hands the
   # agent a filtered environment, so a wrapper sets FAKE_CLAUDE_DIR. Each
@@ -405,7 +424,7 @@ setup() {
     local parent=null
     [[ -n "${2:-}" ]] && parent="\"$2\""
     n=$((n + 1))
-    printf '{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_%s","type":"message","role":"assistant","content":[%s]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"msg_%s-u"}\n' "$n" "$1" "$parent" "$sid" "$n"
+    printf '{"type":"assistant","message":{"model":"%s","id":"msg_%s","type":"message","role":"assistant","content":[%s]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"msg_%s-u"}\n' "$model" "$n" "$1" "$parent" "$sid" "$n"
   }
   # A tool call: $1 name, $2 input (JSON), $3 output (JSON string body),
   # $4 true for an error, $5 the subagent's tool call.
@@ -415,6 +434,10 @@ setup() {
     [[ -n "${5:-}" ]] && parent="\"$5\""
     assistant "{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"$1\",\"input\":$2}" "${5:-}"
     printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"%s","is_error":%s}]},"parent_tool_use_id":%s,"session_id":"%s","uuid":"r%s"}\n' "$id" "$3" "${4:-false}" "$parent" "$sid" "$n"
+  }
+  # agy's form: three questions, the second picking any number.
+  form() {
+    printf '{"questions":[{"question":"Which runner should the workflow use?","header":"Runner","options":[{"label":"ubuntu-latest","description":"GitHub hosted"},{"label":"self-hosted","description":"The build box"}],"multiSelect":false},{"question":"Which targets should it build?","header":"Targets","options":[{"label":"Linux","description":"x86_64 and arm64"},{"label":"macOS","description":"Universal binary"},{"label":"Windows","description":"MSVC"}],"multiSelect":true},{"question":"Where should releases go?","header":"Publish","options":[{"label":"GitHub Releases","description":"Attached to the tag"},{"label":"crates.io","description":"The library only"}],"multiSelect":false}]}'
   }
   turn_end() {
     printf '{"type":"result","subtype":"success","is_error":false,"result":"","terminal_reason":"completed","stop_reason":"end_turn","num_turns":1,"session_id":"%s"}\n' "$sid"
@@ -426,6 +449,8 @@ setup() {
     printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"%s","parent_tool_use_id":null,"uuid":"0000%04d-0000-4000-8000-000000000000","isReplay":true}\n' "$2" "$sid" "$n"
   }
   n=0
+  # The model the scripts' messages say they come from.
+  model=claude-haiku-5-5
   main_prompt='say hello'
   login_prompt='add a login form'
   sidebar_prompt='list the files'
@@ -531,7 +556,66 @@ setup() {
     printf '### kill\n'
   } >"$fake/script-4"
 
-  # Every later process, the beacon agents', answers prompts.
+  # The atlas agents, started after the beacon ones: agy's, so their
+  # model is Gemini.
+  agy_turn() {
+    printf '{"type":"system","subtype":"init","cwd":"%s","session_id":"%s","tools":["Bash","Read","Edit"],"model":"gemini-4-neon-high","permissionMode":"default","uuid":"init-%s"}\n' "$1" "$sid" "$n"
+    printf '{"type":"user","message":{"role":"user","content":"%s"},"session_id":"%s","parent_tool_use_id":null,"uuid":"c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2","isReplay":true}\n' "$2" "$sid"
+  }
+  local atlas_n=$((5 + ${#causes[@]}))
+  model=gemini-4-neon-high
+  atlas_prompt='tidy the parser'
+  forms_prompt='set up the release workflow'
+  ask_prompt='run the migrations'
+  auth_prompt='summarise the open issues'
+  # Idle: a subagent, a request chasm refused, and an edit that failed.
+  sid='7c1e4b92-0d5a-4f3e-8b61-2a9d7e4c0f18'
+  {
+    printf '>>> %s\n' "$(user "$atlas_prompt")"
+    agy_turn "$atlas" "$atlas_prompt"
+    assistant '{"type":"text","text":"Reading the parser first."}'
+    tool Read '{"file_path":"src/parser.rs"}' 'pub fn parse(input: &str) -> Ast {\n    todo!()\n}'
+    printf '{"chasm_demo":{"Refused":{"method":"fs/read_text_file"}}}\n'
+    n=$((n + 1))
+    agent="toolu_$n"
+    assistant "{\"type\":\"tool_use\",\"id\":\"$agent\",\"name\":\"Task\",\"input\":{\"description\":\"Find the parser's callers\",\"prompt\":\"List the callers of parse.\",\"subagent_type\":\"Explore\"}}"
+    printf '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"Three callers: main, repl and tests."}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"rs1"}\n' "$agent" "$sid"
+    tool Edit '{"file_path":"src/parser.rs","old_string":"    todo!()","new_string":"    Ast::default()"}' 'The file was updated.'
+    tool Edit '{"file_path":"src/lexer.rs","old_string":"fn lex","new_string":"pub fn lex"}' 'String to replace not found in file.' true
+    assistant '{"type":"text","text":"The parser returns an empty tree for now. The lexer edit failed: its old text isn'"'"'t in src/lexer.rs."}'
+    turn_end
+    printf '### eof\n'
+  } >"$fake/script-$atlas_n"
+  # A form: three questions, the second picking any number of answers.
+  sid='2f8a6d31-9c47-4e0b-a5d2-6b13e8f7c940'
+  {
+    printf '>>> %s\n' "$(user "$forms_prompt")"
+    agy_turn "$fixture/atlas-forms" "$forms_prompt"
+    assistant '{"type":"text","text":"A few choices before I write the workflow."}'
+    printf '{"type":"assistant","message":{"model":"gemini-4-neon-high","id":"msg_f1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_f1","name":"AskUserQuestion","input":%s}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_f1-u"}\n' "$(form)" "$sid"
+    printf '{"type":"control_request","request_id":"perm-f1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":%s,"tool_use_id":"toolu_f1"}}\n' "$(form)"
+    printf '### eof\n'
+  } >"$fake/script-$((atlas_n + 1))"
+  # Asks before running a command: its approvals are on.
+  sid='e93b0c57-1a6f-4d28-9e40-c5f7a2b81d63'
+  {
+    printf '>>> %s\n' "$(user "$ask_prompt")"
+    agy_turn "$fixture/atlas-ask" "$ask_prompt"
+    printf '{"type":"assistant","message":{"model":"gemini-4-neon-high","id":"msg_k1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_k1","name":"Bash","input":{"command":"sqlx migrate run"}}]},"parent_tool_use_id":null,"session_id":"%s","uuid":"msg_k1-u"}\n' "$sid"
+    printf '{"type":"control_request","request_id":"perm-k1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"sqlx migrate run"},"tool_use_id":"toolu_k1"}}\n'
+    printf '### eof\n'
+  } >"$fake/script-$((atlas_n + 2))"
+  # Signed out: agy's turn ends on its sign-in error.
+  sid='51d7f2a8-6e39-4b0c-8d15-f4a0c9e27b36'
+  {
+    printf '>>> %s\n' "$(user "$auth_prompt")"
+    agy_turn "$fixture/atlas-auth" "$auth_prompt"
+    printf '{"chasm_demo":"SignedOut"}\n'
+    printf '{"type":"result","subtype":"success","is_error":true,"result":"Not signed in to Antigravity","terminal_reason":"completed","stop_reason":"end_turn","num_turns":1,"session_id":"%s"}\n' "$sid"
+    printf '### eof\n'
+  } >"$fake/script-$((atlas_n + 3))"
+
+  # Every later process answers prompts.
   printf '### respond\n' >"$fake/script-default"
 
   printf '#!/usr/bin/env bash\nFAKE_CLAUDE_DIR=%q exec %q "$@"\n' "$fake" "$bin/fake-claude" >"$CHASM_CLAUDE_BIN"
@@ -540,6 +624,7 @@ setup() {
   "$bin/chasm" ctl start
   "$bin/chasm" ctl project add "$repo" >/dev/null
   "$bin/chasm" ctl project add "$beacon" >/dev/null
+  "$bin/chasm" ctl project add "$atlas" >/dev/null
 
   local main login sidebar jobs flaky
   main="$(start_agent "$repo" 0)"
@@ -560,14 +645,31 @@ setup() {
     env+=$'\n'"session_${cause//-/_}=$session"
     n=$((n + 1))
   done
+  if [[ $CHASM_DEMO_AGY == real ]]; then
+    printf '%s\n' "$env" >"$fixture/demo.env.tmp"
+    mv "$fixture/demo.env.tmp" "$fixture/demo.env"
+    return
+  fi
+  local atlas_main forms ask auth
+  atlas_main="$(start_agent "$atlas" "$n" agy)"
+  "$bin/chasm" ctl send-raw "$atlas_main" "$(user "$atlas_prompt")" >/dev/null
+  forms="$(start_agent "$fixture/atlas-forms" $((n + 1)) agy)"
+  "$bin/chasm" ctl send-raw "$forms" "$(user "$forms_prompt")" >/dev/null
+  ask="$(start_agent "$fixture/atlas-ask" $((n + 2)) agy)"
+  "$bin/chasm" ctl act set-approvals "$ask" ask >/dev/null
+  "$bin/chasm" ctl send-raw "$ask" "$(user "$ask_prompt")" >/dev/null
+  auth="$(start_agent "$fixture/atlas-auth" $((n + 3)) agy)"
+  "$bin/chasm" ctl send-raw "$auth" "$(user "$auth_prompt")" >/dev/null
   printf '%s\n' "$env" >"$fixture/demo.env.tmp"
   mv "$fixture/demo.env.tmp" "$fixture/demo.env"
 }
 
-# Starts an agent in $1 and waits for its fake-claude, the $2-th started.
+# Starts an agent in $1, of harness $3 (claude if not given), and waits for
+# its fake-claude, the $2-th started.
 start_agent() {
   local session
-  session="$("$bin/chasm" ctl session new --cwd "$1" | sed -n 's/^session=//p')"
+  session="$("$bin/chasm" ctl session new --cwd "$1" --harness "${3:-claude}" |
+    sed -n 's/^session=//p')"
   [[ -n "$session" ]] || die "no session started in $1"
   for _ in $(seq 100); do
     if [[ -e "$fake/record-$2" ]]; then

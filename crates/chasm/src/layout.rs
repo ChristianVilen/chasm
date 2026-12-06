@@ -50,6 +50,9 @@ struct Resource {
     /// root by default
     #[arg(long, conflicts_with_all = ["terminal", "agent"])]
     cwd: Option<std::path::PathBuf>,
+    /// The agent a new session runs: claude, agy, pi or codex
+    #[arg(long, default_value = "claude", requires = "new_agent")]
+    harness: chasm_model::Harness,
 }
 
 #[derive(Args)]
@@ -91,7 +94,7 @@ impl Resource {
             (None, None) if k.new_shell => PlaceResource::Shell { cwd },
             (None, None) => PlaceResource::Agent {
                 cwd,
-                harness: chasm_model::Harness::Claude,
+                harness: self.harness,
                 ask_approvals: false,
             },
         })

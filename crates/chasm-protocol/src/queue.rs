@@ -740,6 +740,7 @@ mod tests {
             } else {
                 DaemonPhase::ShuttingDown {}
             },
+            harnesses: Vec::new(),
         })
     }
 

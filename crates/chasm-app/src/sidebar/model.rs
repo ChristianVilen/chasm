@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use chasm_model::{RunSeq, SessionId, TerminalId};
+use chasm_model::{ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
-    Attention, AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, ProjectId,
-    Row, RunStop, SessionStatus, SessionSummary, TerminalKind, TerminalLifecycle, TerminalRow,
-    WorktreeRef, WorktreeRow,
+    Attention, AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow,
+    ProjectId, Row, RunStop, SessionStatus, SessionSummary, TerminalKind, TerminalLifecycle,
+    TerminalRow, WorktreeRef, WorktreeRow,
 };
 
 use crate::workspace::Selection;
@@ -28,6 +28,8 @@ pub struct SidebarModel {
     /// some of them.
     pub ended: Vec<AgentRow>,
     pub daemon: Option<DaemonPhase>,
+    /// Whether chasmd can start each harness's agents.
+    pub harnesses: Vec<HarnessRow>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +37,8 @@ pub struct ProjectGroup {
     pub id: ProjectId,
     pub name: String,
     pub root: String,
+    /// The harness of its latest new session, if it had one.
+    pub last_harness: Option<Harness>,
     /// The main worktree first, then by name.
     pub worktrees: Vec<WorktreeGroup>,
     /// The project's agents in no listed worktree, such as one whose
@@ -114,6 +118,8 @@ impl ShellRow {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentRow {
     pub id: SessionId,
+    pub harness: Harness,
+    pub approvals: ApprovalMode,
     pub title: String,
     pub cwd: String,
     pub status: SessionStatus,
@@ -150,10 +156,16 @@ impl AgentRow {
     fn new(s: &SessionSummary) -> Self {
         let title = match &s.title {
             Some(t) if !t.trim().is_empty() => t.clone(),
-            _ => format!("Claude {}", short_id(s.id)),
+            _ => format!(
+                "{} {}",
+                crate::harness::short_name(s.harness),
+                short_id(s.id)
+            ),
         };
         Self {
             id: s.id,
+            harness: s.harness,
+            approvals: s.approvals,
             title,
             cwd: s.cwd.clone(),
             status: s.status.clone(),
@@ -222,6 +234,7 @@ impl SidebarModel {
         let mut terminals: Vec<&TerminalRow> = Vec::new();
         let mut popups: Vec<&TerminalRow> = Vec::new();
         let mut daemon = None;
+        let mut harnesses = Vec::new();
         for row in rows {
             match row {
                 Row::Project(p) => {
@@ -231,6 +244,7 @@ impl SidebarModel {
                             id: p.id.clone(),
                             name: p.name.clone(),
                             root: p.root.clone(),
+                            last_harness: p.last_harness,
                             worktrees: Vec::new(),
                             loose: Vec::new(),
                             loose_shells: Vec::new(),
@@ -241,7 +255,10 @@ impl SidebarModel {
                 Row::Session(s) => sessions.push(s),
                 Row::Terminal(t) if t.kind == TerminalKind::Shell => terminals.push(t),
                 Row::Terminal(t) if t.kind == TerminalKind::Popup => popups.push(t),
-                Row::Daemon(d) => daemon = Some(d.phase.clone()),
+                Row::Daemon(d) => {
+                    daemon = Some(d.phase.clone());
+                    harnesses = d.harnesses.clone();
+                }
                 _ => {}
             }
         }
@@ -340,6 +357,7 @@ impl SidebarModel {
             popups,
             ended,
             daemon,
+            harnesses,
         }
     }
 
@@ -491,6 +509,7 @@ mod tests {
             name: name.into(),
             root: root.into(),
             common_git_dir: format!("{root}/.git"),
+            last_harness: None,
         })
     }
 
@@ -510,6 +529,7 @@ mod tests {
     fn session(n: u8, cwd: &str, project: Option<&str>, status: SessionStatus) -> Row {
         Row::Session(SessionSummary {
             harness: chasm_protocol::Harness::Claude,
+            approvals: Default::default(),
             id: id(n),
             cwd: cwd.into(),
             project: project.map(|p| ProjectId(p.into())),
@@ -735,6 +755,7 @@ mod tests {
             ),
             Row::Daemon(DaemonRow {
                 phase: DaemonPhase::Ready {},
+                harnesses: Vec::new(),
             }),
         ];
         let model = SidebarModel::build(&rows, canonical);

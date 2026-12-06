@@ -624,6 +624,7 @@ mod tests {
                 name: "acme".into(),
                 root: "/a".into(),
                 common_git_dir: "/a/.git".into(),
+                last_harness: None,
             }),
             worktree("/a", Some("main"), true),
             worktree("/b", Some("feat"), false),
@@ -646,6 +647,7 @@ mod tests {
     fn summary(n: u16, cwd: &str, status: SessionStatus) -> SessionSummary {
         SessionSummary {
             harness: chasm_protocol::Harness::Claude,
+            approvals: Default::default(),
             id: sid(n),
             cwd: cwd.into(),
             project: Some(ProjectId("p".into())),
@@ -1150,6 +1152,7 @@ mod tests {
                 name: "zeta".into(),
                 root: "/z".into(),
                 common_git_dir: "/z/.git".into(),
+                last_harness: None,
             }),
             Row::Worktree(WorktreeRow {
                 project: ProjectId("q".into()),

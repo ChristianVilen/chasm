@@ -130,6 +130,7 @@ impl Publisher {
         let mut index = HashMap::new();
         let daemon = Row::Daemon(DaemonRow {
             phase: DaemonPhase::Ready {},
+            harnesses: Vec::new(),
         });
         index.insert(daemon.key(), daemon);
         Self {
@@ -501,6 +502,7 @@ impl Publisher {
         };
         let row = Row::Session(SessionSummary {
             harness: chasm_protocol::Harness::Claude,
+            approvals: Default::default(),
             id,
             cwd: format!("/tmp/s{n}"),
             project: None,

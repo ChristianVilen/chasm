@@ -691,6 +691,7 @@ mod tests {
                 name: "acme".into(),
                 root: "/code/acme".into(),
                 common_git_dir: "/code/acme/.git".into(),
+                last_harness: None,
             }),
             worktree("/code/acme", "main", true),
             worktree("/code/acme/.worktrees/login", "feat-login", false),

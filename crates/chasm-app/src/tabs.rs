@@ -210,6 +210,30 @@ fn tab_element(
             .child(SharedString::from(tab.name.clone()))
             .into_any_element(),
     };
+    // Only an agent other than Claude marks its tab, so the usual tab
+    // stays as quiet as a terminal's.
+    let harness = tab
+        .agent
+        .as_ref()
+        .map(|a| a.harness)
+        .filter(|h| *h != chasm_model::Harness::Claude)
+        .map(|h| {
+            div()
+                .id(SharedString::from(format!("tab-harness-{id}")))
+                .flex_none()
+                .flex()
+                .tooltip(move |_, cx| tip(h.display_name(), cx))
+                .child(crate::harness::mark(
+                    h,
+                    11.,
+                    if tab.active {
+                        style::muted()
+                    } else {
+                        style::faint()
+                    },
+                    if tab.active { 1. } else { 0.7 },
+                ))
+        });
     let flag = sidebar::mark_flag(tab.mark);
     let panes = (tab.panes.len() > 1).then(|| {
         div()
@@ -322,6 +346,7 @@ fn tab_element(
         )
         .child(mark)
         .child(name)
+        .children(harness)
         .children(flag)
         .children(panes)
         .child(close)

@@ -315,7 +315,10 @@ mod tests {
     }
 
     fn daemon_row(phase: DaemonPhase) -> Row {
-        Row::Daemon(DaemonRow { phase })
+        Row::Daemon(DaemonRow {
+            phase,
+            harnesses: Vec::new(),
+        })
     }
 
     fn snapshot(handle: TopicHandle, sub: u32) -> Event {

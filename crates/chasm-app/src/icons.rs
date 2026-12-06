@@ -1,5 +1,6 @@
 //! The app's icons, from the HTML prototype, served beside `chasm-ui`'s.
 //! Each is drawn in one color: an `svg()` paints it in its text color.
+//! Antigravity's mark keeps its own colours, so an `img()` draws it.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -39,6 +40,7 @@ macro_rules! icons {
 
 icons! {
     Agent => "agent.svg",
+    Agy => "agy.svg",
     Alarm => "alarm.svg",
     Bell => "bell.svg",
     Brain => "brain.svg",
@@ -50,11 +52,15 @@ icons! {
     Claude => "claude.svg",
     Compact => "compact.svg",
     Dot => "dot.svg",
+    Info => "info.svg",
     Pencil => "pencil.svg",
+    Pi => "pi.svg",
     Plus => "plus.svg",
     Search => "search.svg",
     Shield => "shield.svg",
+    ShieldOff => "shield-off.svg",
     ShieldX => "shield-x.svg",
+    Spark => "spark.svg",
     SplitDown => "split-down.svg",
     SplitRight => "split-right.svg",
     StatusApproval => "status-approval.svg",
@@ -71,6 +77,7 @@ icons! {
     Terminal => "terminal.svg",
     Undo => "undo.svg",
     Unzoom => "unzoom.svg",
+    Warn => "warn.svg",
     X => "x.svg",
     Zoom => "zoom.svg",
 }

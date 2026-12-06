@@ -648,6 +648,7 @@ mod tests {
                 name: "acme".into(),
                 root: "/a".into(),
                 common_git_dir: "/a/.git".into(),
+                last_harness: None,
             }),
             worktree("/a", "main", true),
             worktree("/b", "feat-login", false),

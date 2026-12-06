@@ -68,6 +68,8 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                     shared.publish(GlobalMsg::Session(id));
                 }
                 shared.publish(GlobalMsg::Workspace);
+                // Its harness is the project's last.
+                shared.publish(GlobalMsg::Projects);
                 // The session's rows and tab go out before the response.
                 let (done, published) = std::sync::mpsc::channel();
                 shared.publish(GlobalMsg::Fence(done));

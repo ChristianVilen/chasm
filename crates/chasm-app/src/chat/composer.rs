@@ -3,20 +3,22 @@
 //! steers the running turn; Esc in an empty composer interrupts it.
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_model::LiveState;
+use chasm_model::{ApprovalMode, Harness, LiveState};
 use chasm_protocol::{Action, LiveSnapshot, SendMode};
+use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
     AnyElement, App, BoxShadow, Context, Div, Entity, Focusable, FontWeight, KeyBinding,
-    SharedString, Window, actions, div, font, point, prelude::*, px, relative,
+    SharedString, Window, actions, anchored, deferred, div, font, point, prelude::*, px, relative,
 };
 
 use super::meta;
 use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
 use crate::actions::{Actions, Busy};
+use crate::icons::{Icon, icon};
 use crate::style;
 
-actions!(composer, [Send, Steer, Stop]);
+actions!(composer, [Send, Steer, Stop, CycleAgent]);
 
 const CONTEXT: &str = "Composer";
 
@@ -28,6 +30,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Send, ctx),
         KeyBinding::new("cmd-enter", Steer, ctx),
         KeyBinding::new("escape", Stop, ctx),
+        // Over the editor's outdent, while a never-run session's form
+        // shows.
+        KeyBinding::new("shift-tab", CycleAgent, ctx),
     ]);
 }
 
@@ -151,6 +156,13 @@ impl ChatView {
         if turn.unsupported {
             return;
         }
+        // An open form takes the text as an answer.
+        if mode == SendMode::Queue {
+            let text = self.draft_text(cx);
+            if self.own_answer(&text, cx) {
+                return;
+            }
+        }
         // A steer needs a turn to land in; without one it is a prompt.
         let mode = match (mode, turn.running) {
             (SendMode::Steer, None) => SendMode::Queue,
@@ -187,16 +199,26 @@ impl ChatView {
         let conflict = draft.is_some_and(|d| d.conflict().is_some());
         let stopping = actions.is_busy(&Busy::Interrupt(self.session));
         let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
+        let harness = self.harness();
+        // A harness that cancels at once has no stopping phase to show.
+        let lingers = harness.caps().interrupt_turn_scoped;
 
         let foot_action = if turn.running.is_some() && empty {
             let enabled = can_act && !stopping;
-            if stopping {
+            if stopping && lingers {
                 send_button("stop", "Stopping…", None, false, Press::Dimmed).into_any_element()
             } else {
                 send_button("stop", "Stop", Some("esc"), false, Press::when(enabled))
                     .child(stop_square())
                     .when(enabled, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
+                    })
+                    .when(!lingers, |b| {
+                        let tip = SharedString::from(format!(
+                            "Stop the turn. {} cancels the running command.",
+                            harness.as_str()
+                        ));
+                        b.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                     })
                     .into_any_element()
             }
@@ -253,10 +275,14 @@ impl ChatView {
                 .left(style::space::S14)
                 .text_size(style::size::S13_5)
                 .text_color(style::faint())
-                .child(if turn.running.is_some() {
-                    "Queue a follow-up, or steer with ⌘↵"
-                } else {
-                    "Message Claude"
+                .child(match (turn.running, self.own_answer_to(cx)) {
+                    (_, Some(n)) => {
+                        SharedString::from(format!("Type your own answer to question {n}"))
+                    }
+                    (Some(_), None) => "Queue a follow-up, or steer with ⌘↵".into(),
+                    (None, None) => {
+                        format!("Message {}", crate::harness::short_name(harness)).into()
+                    }
                 })
         });
         let editor_box = composer_box(
@@ -267,7 +293,9 @@ impl ChatView {
                 .into_any_element(),
             foot(
                 self.live_ref(cx).map(|l| &l.state),
+                harness,
                 false,
+                self.approvals_pill(self.run_alive(cx), can_act, cx),
                 hint,
                 foot_action,
             ),
@@ -280,6 +308,11 @@ impl ChatView {
             .when(self.mode == Mode::Active, |d| d.key_context(CONTEXT))
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(SendMode::Queue, cx)))
             .on_action(cx.listener(|this, _: &Steer, _, cx| this.send(SendMode::Steer, cx)))
+            .on_action(cx.listener(|this, _: &CycleAgent, _, cx| {
+                if !this.cycle_harness(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Stop, _, cx| {
                 let running = Turn::of(this.live_ref(cx)).running.is_some();
                 if running && this.draft_text(cx).trim().is_empty() {
@@ -344,9 +377,9 @@ impl ChatView {
             } else {
                 style::faint()
             })
-            .child(SharedString::from(
-                draft.unwrap_or_else(|| "Message Claude".to_owned()),
-            ));
+            .child(SharedString::from(draft.unwrap_or_else(|| {
+                format!("Message {}", crate::harness::short_name(self.harness()))
+            })));
         div()
             .id("composer-preview")
             .flex_none()
@@ -364,12 +397,192 @@ impl ChatView {
                 body.into_any_element(),
                 foot(
                     live.map(|l| &l.state),
+                    self.harness(),
                     true,
+                    self.approvals_pill(self.run_alive(cx), false, cx),
                     status,
                     action.into_any_element(),
                 ),
             ))
             .into_any_element()
+    }
+
+    /// The session's harness; Claude's until the `Index` says.
+    /// Whether the session's agent runs now.
+    pub(super) fn run_alive(&self, cx: &App) -> bool {
+        self.live_ref(cx)
+            .is_some_and(|l| matches!(l.state.run, chasm_model::RunState::Running { .. }))
+    }
+
+    pub(super) fn harness(&self) -> Harness {
+        self.facts.as_ref().map_or(Harness::Claude, |f| f.harness)
+    }
+
+    /// Whether the agent asks before it runs commands and edits, for a
+    /// harness that can switch, and a menu to switch it unless `inert`.
+    /// The agent takes it as it starts, so a switch while it runs applies
+    /// from its next start.
+    fn approvals_pill(
+        &self,
+        running: bool,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
+        let (now, next) = match self.approvals_next {
+            Some((was, next)) if running => (was, Some(next)),
+            _ => (facts.approvals, None),
+        };
+        let (glyph, label) = match now {
+            ApprovalMode::Ask => (Icon::Shield, "Asks for approvals"),
+            ApprovalMode::Skip => (Icon::ShieldOff, "Skips approvals"),
+        };
+        let name = facts.harness.as_str();
+        let tip = SharedString::from(format!(
+            "Whether {name} asks before running commands and edits"
+        ));
+        let pill = div()
+            .id("approvals")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S5)
+            .h(style::height::H22)
+            .px(style::space::S6)
+            .rounded(style::radius::R5)
+            .text_size(style::size::S12)
+            .text_color(style::muted())
+            .child(icon(glyph, style::icon::I12).text_color(style::muted()))
+            .child(label)
+            .child(icon(Icon::ChevronDown, 10.).text_color(style::faint()))
+            .when(enabled, |p| {
+                p.cursor_pointer()
+                    .hover(|s| s.bg(style::hover()))
+                    .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.approvals_menu = !this.approvals_menu;
+                        cx.notify();
+                    }))
+            });
+        let menu = (enabled && self.approvals_menu).then(|| {
+            let checked = next.unwrap_or(now);
+            let row = |mode: ApprovalMode, title: &str, sub: String| MenuItem {
+                label: title.to_owned().into(),
+                checked: mode == checked,
+                enabled: true,
+                action: Some(Some(mode)),
+                detail: None,
+                heading: false,
+                icon: None,
+                icon_color: None,
+                subtitle: Some(sub.into()),
+            };
+            let mut items = vec![
+                MenuItem {
+                    label: "Approvals".into(),
+                    checked: false,
+                    enabled: false,
+                    action: None,
+                    detail: None,
+                    heading: true,
+                    icon: None,
+                    icon_color: None,
+                    subtitle: None,
+                },
+                row(
+                    ApprovalMode::Skip,
+                    "Skip approvals",
+                    format!("{name} runs commands and edits without asking"),
+                ),
+                row(
+                    ApprovalMode::Ask,
+                    "Ask for approvals",
+                    "Allow or deny each command and edit".to_owned(),
+                ),
+            ];
+            if running {
+                items.push(MenuItem {
+                    label: format!("Applies when {name} next starts").into(),
+                    checked: false,
+                    enabled: false,
+                    action: Some(None),
+                    detail: None,
+                    heading: false,
+                    icon: None,
+                    icon_color: None,
+                    subtitle: None,
+                });
+            }
+            let this = cx.entity().downgrade();
+            let dismiss = this.clone();
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().id("approvals-menu").mb(px(4.)).child(menu_panel(
+                        &chasm_ui::theme::Palette::dark(),
+                        &items,
+                        move |mode: Option<ApprovalMode>, _, cx| {
+                            if let Some(mode) = mode {
+                                this.update(cx, |this, cx| this.set_approvals(mode, cx))
+                                    .ok();
+                            }
+                        },
+                        move |_, cx| {
+                            dismiss
+                                .update(cx, |this, cx| {
+                                    this.approvals_menu = false;
+                                    cx.notify();
+                                })
+                                .ok();
+                        },
+                    ))),
+            )
+            .with_priority(1)
+        });
+        let note = next.map(|next| {
+            div()
+                .flex_none()
+                .text_size(style::size::S11_5)
+                .text_color(style::faint())
+                .child(match next {
+                    ApprovalMode::Ask => "→ asks from its next start",
+                    ApprovalMode::Skip => "→ skips from its next start",
+                })
+        });
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::space::S6)
+                .child(
+                    div()
+                        .relative()
+                        .child(pill)
+                        .children(menu.map(|m| div().absolute().top_0().left_0().child(m))),
+                )
+                .children(note)
+                .into_any_element(),
+        )
+    }
+
+    /// Asks chasmd to make the agent ask for approvals, or not; while the
+    /// agent runs, the pill keeps the mode in force until it stops.
+    fn set_approvals(&mut self, mode: ApprovalMode, cx: &mut Context<Self>) {
+        self.approvals_menu = false;
+        let Some(facts) = &self.facts else { return };
+        let was = self.approvals_next.map_or(facts.approvals, |(was, _)| was);
+        let running = self.run_alive(cx);
+        self.approvals_next = (running && mode != was).then_some((was, mode));
+        // Sent also when the Index has it already: it may not have the
+        // choice this one undoes yet.
+        let action = Action::SetApprovals {
+            session: self.session,
+            mode,
+        };
+        self.hub.update(cx, |hub, _| hub.act(action));
+        cx.notify();
     }
 
     /// A conflict with the draft chasmd has, or why something failed.
@@ -466,11 +679,13 @@ fn composer_box(body: AnyElement, foot: Div) -> Div {
         .child(foot)
 }
 
-/// The composer's foot (`.cfoot`): the session's model, its context, a
-/// hint, then its button. An `inert` foot opens no tooltips.
+/// The composer's foot (`.cfoot`): the session's model and approvals, its
+/// context, a hint, then its button. An `inert` foot opens no tooltips.
 fn foot(
     state: Option<&LiveState>,
+    harness: Harness,
     inert: bool,
+    approvals: Option<AnyElement>,
     hint: Option<AnyElement>,
     action: AnyElement,
 ) -> Div {
@@ -491,9 +706,11 @@ fn foot(
                 .min_w_0()
                 .flex()
                 .items_center()
-                .children(state.and_then(|s| meta::model_pill(s, inert))),
+                .gap(style::space::S4)
+                .children(state.and_then(|s| meta::model_pill(s, harness, inert)))
+                .children(approvals),
         )
-        .children(state.and_then(|s| meta::context_ring(s, inert)))
+        .children(state.and_then(|s| meta::context_ring(s, harness, inert)))
         .children(hint)
         .child(action)
 }

@@ -571,6 +571,7 @@ pub(super) mod tests {
             name: "acme".into(),
             root: "/w/0".into(),
             common_git_dir: "/w/0/.git".into(),
+            last_harness: None,
         })];
         let mut n = 0;
         for w in 0..worktrees {
@@ -593,6 +594,7 @@ pub(super) mod tests {
                 };
                 rows.push(Row::Session(SessionSummary {
                     harness: chasm_protocol::Harness::Claude,
+                    approvals: Default::default(),
                     id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap(),
                     cwd: path.clone(),
                     project: Some(project.clone()),

@@ -510,6 +510,9 @@ impl State {
             TurnOutcome::Error { message } => {
                 self.notice(ev, Notice::Error { message }, Some(turn), out);
             }
+            TurnOutcome::SignedOut {} => {
+                self.notice(ev, Notice::SignedOut {}, Some(turn), out);
+            }
         }
     }
 

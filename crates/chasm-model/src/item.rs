@@ -192,4 +192,6 @@ pub enum Notice {
     Error {
         message: String,
     },
+    /// The turn didn't run: the agent needs the user to sign in to it.
+    SignedOut {},
 }

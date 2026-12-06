@@ -4,12 +4,13 @@
 //! keeps of a run once it ended. Everything else (the outbox, runs,
 //! projection, recovery) is the same for every harness.
 //!
-//! A session's harness is fixed when it is created ([`session_harness`]).
-//! [`driver`] refuses a harness chasmd has no driver for, so no session of
-//! one is ever created.
+//! A session's harness is fixed once it first runs ([`session_harness`]).
+//! [`startable`] refuses a harness chasmd can't start agents of, so no
+//! session of one is created, and none of one gets a new run.
 
 pub(crate) mod agy;
 pub(crate) mod claude;
+pub(crate) mod demo_agy;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,7 +20,7 @@ use chasm_model::{
     ActionId, AlwaysOffer, Harness, LiveState, Question, Request, RunMapper, RunSeq, TaskId,
     TurnCause,
 };
-use chasm_protocol::{QuestionAnswer, Rejection};
+use chasm_protocol::{Availability, QuestionAnswer, Rejection};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
@@ -214,10 +215,12 @@ impl From<Unavailable> for Rejection {
     }
 }
 
-/// The driver of `harness`.
+/// The driver of `harness`, which projects its runs and speaks to its
+/// agents. chasmd may still be unable to start new ones ([`startable`]).
 pub(crate) fn driver(harness: Harness) -> Result<&'static dyn HarnessDriver, Unavailable> {
     match harness {
         Harness::Claude => Ok(&claude::Claude),
+        Harness::Agy if demo_agy::availability().is_some() => Ok(&demo_agy::DemoAgy),
         Harness::Agy => Ok(&agy::Agy),
         Harness::Pi | Harness::Codex => Err(Unavailable {
             harness,
@@ -241,6 +244,32 @@ pub(crate) fn startable(harness: Harness) -> Result<&'static dyn HarnessDriver, 
         None => Ok(driver),
         Some(reason) => Err(Unavailable { harness, reason }),
     }
+}
+
+/// Whether chasmd can start `harness`'s agents, for clients to say.
+pub(crate) fn availability(harness: Harness) -> Availability {
+    if driver(harness).is_err() {
+        return Availability::NotBuilt {};
+    }
+    if harness == Harness::Agy
+        && let Some(demo) = demo_agy::availability()
+    {
+        return demo;
+    }
+    match startable(harness) {
+        Ok(_) => Availability::Ready {},
+        Err(_) => Availability::Missing {},
+    }
+}
+
+/// The driver of the harness `session` runs, if chasmd can start its
+/// agents now.
+pub(crate) fn session_launcher(
+    db: &Connection,
+    session: &str,
+) -> Result<&'static dyn HarnessDriver, String> {
+    let harness = session_harness(db, session).map_err(|e| e.to_string())?;
+    startable(harness).map_err(|e| format!("session {session}: {e}"))
 }
 
 /// The harness `session` runs. A session without a row, which chasmd

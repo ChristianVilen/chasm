@@ -1196,7 +1196,7 @@ impl Shell {
                     target: workspace::target(&worktree),
                     resource: PlaceResource::Agent {
                         cwd: None,
-                        harness: chasm_model::Harness::Claude,
+                        harness: self.new_harness(Some(&worktree.project)),
                         ask_approvals: false,
                     },
                     at: Placement::NewTab {
@@ -1218,7 +1218,7 @@ impl Shell {
         };
         let action = Action::NewSession {
             cwd: target.cwd,
-            harness: Harness::Claude,
+            harness: self.new_harness(target.project.as_ref()),
             project: target.project,
             resume: None,
             ask_approvals: false,
@@ -1226,6 +1226,12 @@ impl Shell {
         self.notice = None;
         self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
         cx.notify();
+    }
+
+    /// What a new agent in `project` runs: what it last ran, if that can
+    /// run. Its blank session's form can change it before its first turn.
+    fn new_harness(&self, project: Option<&ProjectId>) -> Harness {
+        crate::harness::default_for(&self.model, project).0
     }
 
     fn new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {

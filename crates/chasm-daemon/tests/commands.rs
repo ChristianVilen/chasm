@@ -1181,3 +1181,72 @@ fn queued_prompts_are_edited_sent_now_or_removed() {
     // The rejected edits left the draft alone.
     assert_eq!(app.live(handle).unwrap().draft.text, "three");
 }
+
+/// The project's row in the index, once published.
+fn project_row(app: &App, handle: chasm_client::TopicHandle) -> Option<chasm_protocol::ProjectRow> {
+    match &app.store.get(handle)?.view {
+        View::Index(rows) => rows.values().find_map(|row| match row {
+            chasm_protocol::Row::Project(p) => Some(p.clone()),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_projects_last_harness_is_its_last_prompted_sessions() {
+    let live = Live::new(&["### respond"]);
+    let repo = project(&live);
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let repo = fs::canonicalize(&repo).unwrap();
+    match live.ctl(chasm_daemon::ctl::Request::ProjectAdd { path: repo.clone() }) {
+        chasm_daemon::ctl::Response::ProjectAdded { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = match app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
+        cwd: repo.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        ask_approvals: false,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    app.wait("the session and its project", |app| {
+        app.summary(index, session).is_some() && project_row(app, index).is_some()
+    });
+    // A session made with the project's default, as a fallback may be,
+    // isn't a choice until it is used.
+    assert_eq!(project_row(&app, index).unwrap().last_harness, None);
+
+    assert_eq!(app.act(send(session, "hi", SendMode::Queue)), done(None));
+    app.wait("the project's last harness", |app| {
+        project_row(app, index).and_then(|p| p.last_harness) == Some(chasm_model::Harness::Claude)
+    });
+}

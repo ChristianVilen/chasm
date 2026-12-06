@@ -134,6 +134,11 @@ impl Projector {
         self.saved.run.is_some() && !self.saved.ended && self.mapper.is_none()
     }
 
+    /// Decodes the runs it begins from now on with `driver`'s mappers.
+    pub(crate) fn set_driver(&mut self, driver: &'static dyn HarnessDriver) {
+        self.driver = driver;
+    }
+
     /// Starts decoding `run`, which must come after the current one.
     pub fn begin_run(&mut self, run: RunSeq) {
         assert!(self.saved.run < Some(run), "run {run} doesn't come next");

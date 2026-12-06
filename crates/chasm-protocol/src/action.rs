@@ -208,6 +208,21 @@ pub enum Action {
     /// again; its draft is as it was. Rejected as `AlreadyResolved` for a
     /// session that isn't settled.
     Restore { session: SessionId },
+    /// Makes a session that never ran run `harness`'s agent instead, and
+    /// the harness of its project's next new session. Rejected as `Busy`
+    /// once it has a run or a queued prompt, and as `HarnessUnavailable`
+    /// for a harness chasmd can't start.
+    SetHarness {
+        session: SessionId,
+        harness: Harness,
+    },
+    /// Sets whether the session's agent asks before running commands and
+    /// edits, from its next run on. Rejected as `Unsupported` for a
+    /// harness that has no such choice.
+    SetApprovals {
+        session: SessionId,
+        mode: chasm_model::ApprovalMode,
+    },
 }
 
 /// When a snooze ends by itself.

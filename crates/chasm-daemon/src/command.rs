@@ -58,8 +58,8 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
-    ActResult, Action, AttentionRank, BusyReason, Created, Draft, DraftRev, QueuedPrompt,
-    Rejection, SendMode, ServerMsg, SnoozeUntil, WorktreeRef,
+    ActResult, Action, AttentionRank, BusyReason, Created, Draft, DraftRev, ProjectId,
+    QueuedPrompt, Rejection, SendMode, ServerMsg, SnoozeUntil, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -195,7 +195,9 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::UndoSnooze { session, .. }
         | Action::Settle { session }
         | Action::UndoSettle { session, .. }
-        | Action::Restore { session } => Some(*session),
+        | Action::Restore { session }
+        | Action::SetHarness { session, .. }
+        | Action::SetApprovals { session, .. } => Some(*session),
         Action::NewSession { .. }
         | Action::CreateWorktree { .. }
         | Action::SetUiState { .. }
@@ -217,6 +219,8 @@ fn needs_live(action: &Action) -> bool {
             | Action::EditQueued { .. }
             | Action::RemoveQueued { .. }
             | Action::NewSession { .. }
+            | Action::SetHarness { .. }
+            | Action::SetApprovals { .. }
             | Action::CreateWorktree { .. }
             | Action::SetUiState { .. }
             | Action::CreateShell { .. }
@@ -286,6 +290,8 @@ struct Effects {
     terminals: Vec<terminal::Effect>,
     /// A run whose stop was recorded and hasn't completed.
     stop: Option<(String, String)>,
+    /// A project's last harness changed.
+    projects: bool,
 }
 
 /// Decides and commits `action`.
@@ -394,6 +400,16 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
             // Before allocating, which leaves a directory to remove.
             prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
             prepared.allocated = Some(allocate(shared, cwd));
+        }
+        Action::SetHarness { session, .. } => {
+            prepared.owner = crate::layout::owner_of(shared, *session)?;
+        }
+        // A session's first prompt makes its harness the project's last
+        // used; git is asked only for that one.
+        Action::Send { session, .. }
+            if !prompted(&shared.db(), &session.to_string()).map_err(|e| e.to_string())? =>
+        {
+            prepared.owner = crate::layout::owner_of(shared, *session)?;
         }
         Action::Layout(layout) => {
             prepared.owner = match crate::layout::shows_agent(layout) {
@@ -589,6 +605,28 @@ pub(crate) fn insert_session(
         ],
     )
     .map(drop)
+}
+
+/// Makes `harness` the default of `project`'s next new session.
+pub(crate) fn remember_harness(
+    tx: &Connection,
+    project: &ProjectId,
+    harness: Harness,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE projects SET last_harness = ?1 WHERE project_id = ?2",
+        params![harness.as_str(), project.0],
+    )
+    .map(drop)
+}
+
+/// Whether the session was ever sent a prompt.
+fn prompted(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1)",
+        [session],
+        |r| r.get(0),
+    )
 }
 
 /// The session's `(cwd, current_run)`.
@@ -806,6 +844,14 @@ fn decide(
                 Ok(driver) => driver,
                 Err(reason) => return Ok(rejected(reason)),
             };
+            // A prompt to a session with no live run starts one.
+            if !matches!(live.run, RunState::Running { .. })
+                && let Err(unavailable) = crate::harness::startable(
+                    crate::harness::session_harness(tx, &session.to_string())?,
+                )
+            {
+                return Ok(rejected(unavailable.into()));
+            }
             if !crate::harness::prompt_fits(driver, action_id, text, MAX_WRITE) {
                 return Ok(internal(format!(
                     "the prompt is over the {MAX_WRITE}-byte limit"
@@ -824,6 +870,13 @@ fn decide(
                 let next = DraftRev(rev.0 + 1);
                 set_draft(tx, &session, next, "")?;
                 draft_rev = Some(next);
+            }
+            if let Some(owner) = &owner
+                && !prompted(tx, &session)?
+            {
+                let harness = crate::harness::session_harness(tx, &session)?;
+                remember_harness(tx, &owner.project, harness)?;
+                fx.projects = true;
             }
             queue(tx, action_id, &session, text, *mode, now)?;
             fx.queued = true;
@@ -1064,6 +1117,66 @@ fn decide(
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
             restore(tx, &session)?
+        }
+        Action::SetHarness { session, harness } => {
+            let id = session.to_string();
+            let Some((_, run)) = session_row(tx, &id)? else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            let prompts: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM prompts WHERE session_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )?;
+            if run.is_some() || prompts > 0 {
+                let reason = if run.is_some() {
+                    BusyReason::Turn {}
+                } else {
+                    BusyReason::Prompt {}
+                };
+                return Ok(rejected(Rejection::Busy { reason }));
+            }
+            if crate::disposition::is_settled(tx, &id)? {
+                return Ok(rejected(Rejection::Settled {}));
+            }
+            // It continues a conversation of its own harness.
+            let resumes: Option<String> = tx.query_row(
+                "SELECT resume_from FROM sessions WHERE session_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )?;
+            if resumes.is_some() {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            if let Err(unavailable) = crate::harness::startable(*harness) {
+                return Ok(rejected(unavailable.into()));
+            }
+            tx.execute(
+                "UPDATE sessions SET harness = ?1 WHERE session_id = ?2",
+                params![harness.as_str(), id],
+            )?;
+            if let Some(owner) = &owner {
+                remember_harness(tx, &owner.project, *harness)?;
+                fx.projects = true;
+            }
+            done()
+        }
+        Action::SetApprovals { session, mode } => {
+            let id = session.to_string();
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            if !crate::harness::session_harness(tx, &id)?
+                .caps()
+                .approvals_mode
+            {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            tx.execute(
+                "UPDATE sessions SET ask_approvals = ?1 WHERE session_id = ?2",
+                params![*mode == chasm_model::ApprovalMode::Ask, id],
+            )?;
+            done()
         }
     })
 }
@@ -1434,6 +1547,16 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     } = &result
     {
         shared.publish(GlobalMsg::Session(*session));
+    }
+    if let (
+        Action::SetHarness { session, .. } | Action::SetApprovals { session, .. },
+        ActResult::Done { .. },
+    ) = (action, &result)
+    {
+        shared.publish(GlobalMsg::Session(*session));
+    }
+    if fx.projects {
+        shared.publish(GlobalMsg::Projects);
     }
     // Republished whatever the result, ahead of the Ack: a replay's first
     // publication may still be on its way, and a conflict reports a

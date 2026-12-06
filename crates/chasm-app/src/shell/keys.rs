@@ -154,7 +154,7 @@ impl Shell {
                 let resource = if agent {
                     PlaceResource::Agent {
                         cwd: None,
-                        harness: chasm_model::Harness::Claude,
+                        harness: self.new_harness(Some(&worktree.project)),
                         ask_approvals: false,
                     }
                 } else {

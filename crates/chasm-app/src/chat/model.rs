@@ -35,6 +35,13 @@ pub enum RowKey {
     Pending(ScopeId),
 }
 
+impl RowKey {
+    /// Whether it shows an item, rather than where items load.
+    pub fn is_item(&self) -> bool {
+        matches!(self, Self::Item(..) | Self::Part(..) | Self::Run(..))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub key: RowKey,

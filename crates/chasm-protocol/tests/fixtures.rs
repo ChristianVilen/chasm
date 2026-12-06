@@ -367,6 +367,7 @@ fn fixtures_cover_every_variant() {
         ("TaskKind", variants::<model::TaskKind>()),
         ("TaskStatus", variants::<model::TaskStatus>()),
         ("TodoStatus", variants::<model::TodoStatus>()),
+        ("ApprovalMode", variants::<model::ApprovalMode>()),
         ("RunState", variants::<model::RunState>()),
         ("TurnState", variants::<model::TurnState>()),
         ("Delta", variants::<model::Delta>()),

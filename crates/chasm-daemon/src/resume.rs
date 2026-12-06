@@ -131,7 +131,7 @@ fn resume_from(
         return Err(format!("session {session} moved on to run {from_run}"));
     }
     let from = parse_run(&from_run).ok_or_else(|| format!("run {from_run} is not a run"))?;
-    let driver = crate::harness::session_driver(&shared.db(), session)?;
+    let driver = crate::harness::session_launcher(&shared.db(), session)?;
     // Checked again where the run is recorded; here before the transcript
     // is touched.
     if crate::disposition::is_settled(&shared.db(), session).map_err(|e| e.to_string())? {

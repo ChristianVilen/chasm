@@ -170,7 +170,7 @@ impl Shell {
                 None if shown => {
                     let mode = if selected { mode } else { chat::Mode::ReadOnly };
                     let session = *session;
-                    slot.chat = Some(cx.new(|cx| ChatView::new(session, mode, window, cx)));
+                    slot.chat = Some(Self::new_chat(session, mode, window, cx));
                 }
                 None => {}
             }
@@ -178,13 +178,42 @@ impl Shell {
         match (&self.loose_chat, loose_agent) {
             (Some(chat), Some(_)) => chat.update(cx, |chat, cx| chat.set_mode(mode, cx)),
             (None, Some(session)) => {
-                self.loose_chat = Some(cx.new(|cx| ChatView::new(session, mode, window, cx)));
+                self.loose_chat = Some(Self::new_chat(session, mode, window, cx));
             }
             _ => {}
         }
         for id in self.visible_terminals() {
             self.mount_terminal(id, window, cx);
         }
+    }
+
+    /// A chat of `session`, whose requests for a terminal open one in a
+    /// new tab.
+    fn new_chat(
+        session: chasm_model::SessionId,
+        mode: chat::Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ChatView> {
+        let chat = cx.new(|cx| ChatView::new(session, mode, window, cx));
+        cx.subscribe(&chat, |this, _, open: &chat::OpenCommand, cx| {
+            this.layout(
+                LayoutAction::Place {
+                    target: workspace::target(&open.worktree),
+                    resource: PlaceResource::Command {
+                        command: open.command.clone(),
+                        cwd: Some(open.cwd.clone()),
+                    },
+                    at: Placement::NewTab {
+                        name: Some(open.command.clone()),
+                        activate: true,
+                    },
+                },
+                cx,
+            );
+        })
+        .detach();
+        chat
     }
 
     /// The terminals on screen: in the selected tab's visible leaves, or
@@ -748,6 +777,29 @@ impl Shell {
                     .child(tag)
                     .into_any_element(),
             })
+            // A harness other than Claude is named after the status.
+            .children(
+                agent
+                    .map(|a| a.harness)
+                    .filter(|h| *h != chasm_model::Harness::Claude)
+                    .map(|h| {
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(style::space::S5)
+                            .ml(style::space::S4)
+                            .text_size(style::size::S11_5)
+                            .text_color(style::muted())
+                            .child(crate::harness::mark(
+                                h,
+                                style::icon::I13,
+                                style::muted(),
+                                1.,
+                            ))
+                            .child(h.display_name())
+                    }),
+            )
             .child(div().flex_1())
             .children((!can_act).then(read_only));
         let header = self.header(at.as_ref(), lead.into_any_element(), None, cx);
@@ -1155,6 +1207,7 @@ fn attention_badge(agent: &AgentRow) -> Option<(&'static str, gpui::Rgba)> {
         AttentionReason::TurnFailed { .. }
         | AttentionReason::SpawnFailed { .. }
         | AttentionReason::RunLost { .. } => ("failed", style::fail()),
+        AttentionReason::SignedOut {} => ("agy is signed out", style::fail()),
         AttentionReason::TurnCompleted {} => ("finished", style::text()),
     })
 }

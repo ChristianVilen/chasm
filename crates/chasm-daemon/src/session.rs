@@ -1086,7 +1086,18 @@ impl Actor {
     fn begin(&mut self, run: RunSeq) {
         self.dirty = true;
         self.waiting = false;
-        self.projector.as_mut().expect("loaded").begin_run(run);
+        // The harness may have changed since the projector loaded, before
+        // the first run.
+        let session = self.session.clone();
+        let driver = self
+            .db()
+            .and_then(|db| crate::harness::session_driver(db, &session));
+        let projector = self.projector.as_mut().expect("loaded");
+        match driver {
+            Ok(driver) => projector.set_driver(driver),
+            Err(e) => eprintln!("chasmd: session {session}: {e}"),
+        }
+        projector.begin_run(run);
         self.io = Some(RunIo::new(run));
     }
 
@@ -1512,7 +1523,7 @@ fn attribute(
                 Some(via) => (Key::Via(via), action),
                 None => (Key::Answer(&id.provider), action),
             },
-            Resolution::Cancelled {} | Resolution::Expired {} => return,
+            Resolution::Refused {} | Resolution::Cancelled {} | Resolution::Expired {} => return,
         },
         _ => return,
     };

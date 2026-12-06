@@ -641,7 +641,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
                 |r| r.get(0),
             )
             .map_err(|e| format!("cannot read the session: {e}"))?;
-        (resume, crate::harness::session_driver(&db, session)?)
+        (resume, crate::harness::session_launcher(&db, session)?)
     };
     let cwd = PathBuf::from(cwd);
     let owner = launch::worktree_of(shared, &cwd);

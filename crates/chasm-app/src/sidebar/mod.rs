@@ -11,14 +11,14 @@ pub mod traversal;
 
 use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
-use chasm_model::{SessionId, TerminalId};
+use chasm_model::{Harness, SessionId, TerminalId};
 use chasm_protocol::{
     AttentionRank, AttentionReason, Disposition, ProjectId, SessionStatus, SnoozeUntil,
     TerminalLifecycle, WorktreeRef,
 };
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
-    SharedString, Stateful, Svg, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
+    SharedString, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
     relative,
 };
 use model::AgentRow;
@@ -861,7 +861,7 @@ fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
                 .child(SharedString::from(branch)),
         )
         .child(div().flex_1())
-        .child(claude_mark(selected));
+        .child(harness_mark(row.harness, selected));
     let frame = div()
         .id(SharedString::from(format!("snoozed-{id}")))
         .flex_none()
@@ -1120,6 +1120,7 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
             }
             AttentionReason::RateLimited { .. } => (Icon::StatusLimited, style::wait()),
             AttentionReason::TurnFailed { .. }
+            | AttentionReason::SignedOut {}
             | AttentionReason::SpawnFailed { .. }
             | AttentionReason::RunLost { .. } => (Icon::StatusFailed, style::fail()),
             AttentionReason::TurnCompleted {} => (Icon::StatusDone, style::text()),
@@ -1164,6 +1165,7 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
                 .unwrap_or("Failed")
                 .to_owned()
         }
+        AttentionReason::SignedOut {} => "agy is signed out".into(),
         AttentionReason::RunLost { .. } => "The agent stopped unexpectedly".into(),
         AttentionReason::TurnCompleted {} => return None,
     };
@@ -1363,7 +1365,10 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
         .child(
             l1().child(shortcut(n, selected))
                 .child(tic(status_icon(glyph, style::icon::I14, color)))
-                .child(claude_mark(selected))
+                .child(harness_mark(
+                    row.map_or(Harness::Claude, |r| r.harness),
+                    selected,
+                ))
                 .child(
                     title(title_text)
                         .when(cause.is_some(), |d| d.font_weight(FontWeight::SEMIBOLD))
@@ -1393,12 +1398,18 @@ fn title(text: String) -> Div {
         .child(SharedString::from(text))
 }
 
-/// Claude's mark in its colour, dimmed unless its line is selected.
-fn claude_mark(selected: bool) -> Svg {
-    icon(Icon::Claude, style::icon::I14).text_color(style::alpha(
-        style::claude(),
+/// The session's harness mark, dimmed unless its line is selected.
+fn harness_mark(harness: Harness, selected: bool) -> AnyElement {
+    crate::harness::mark(
+        harness,
+        style::icon::I14,
+        if selected {
+            style::text()
+        } else {
+            style::muted()
+        },
         if selected { 1. } else { 0.6 },
-    ))
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

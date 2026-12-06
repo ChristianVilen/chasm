@@ -270,6 +270,7 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             TurnOutcome::Error { message } => Some(AttentionReason::TurnFailed {
                 message: bounded(message),
             }),
+            TurnOutcome::SignedOut {} => Some(AttentionReason::SignedOut {}),
             TurnOutcome::Completed {} => Some(AttentionReason::TurnCompleted {}),
             TurnOutcome::Interrupted {} => None,
         };

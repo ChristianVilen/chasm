@@ -222,7 +222,7 @@ fn register(
     .map_err(|e| e.to_string())?;
     let row = db
         .query_row(
-            "SELECT project_id, name, root, common_git_dir FROM projects \
+            "SELECT project_id, name, root, common_git_dir, last_harness FROM projects \
              WHERE common_git_dir = ?1",
             [&git_dir],
             |r| {
@@ -231,6 +231,7 @@ fn register(
                     name: r.get(1)?,
                     root: r.get(2)?,
                     common_git_dir: r.get(3)?,
+                    last_harness: super::global::last_harness(r, 4)?,
                 })
             },
         )

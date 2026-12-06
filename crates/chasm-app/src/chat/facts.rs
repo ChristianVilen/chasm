@@ -1,0 +1,84 @@
+//! What the `Index` says of the chat's session that changes how it draws:
+//! its harness and what that harness can do, and where it runs.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use chasm_model::{ApprovalMode, Harness, HarnessCaps, SessionId};
+use chasm_protocol::{Availability, HarnessRow, Key, ProjectId, Row, SessionStatus, WorktreeRef};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Facts {
+    pub harness: Harness,
+    pub approvals: ApprovalMode,
+    /// Its first run hasn't started, so its harness can still change.
+    pub blank: bool,
+    /// Whether chasmd can start each harness's agents.
+    pub harnesses: Vec<HarnessRow>,
+    /// The harness its project's last new session ran.
+    pub last_harness: Option<Harness>,
+    pub project: Option<ProjectId>,
+    /// Its project's name, if registered.
+    pub project_name: Option<String>,
+    /// The worktree its cwd is in, the innermost, and its branch.
+    pub worktree: Option<(WorktreeRef, Option<String>)>,
+    pub cwd: String,
+}
+
+impl Facts {
+    pub fn of(rows: &HashMap<Key, Row>, session: SessionId) -> Option<Self> {
+        let s = rows.values().find_map(|r| match r {
+            Row::Session(s) if s.id == session => Some(s),
+            _ => None,
+        })?;
+        let mut daemon = Vec::new();
+        let mut project = None;
+        let mut worktree: Option<(WorktreeRef, Option<String>)> = None;
+        for row in rows.values() {
+            match row {
+                Row::Daemon(d) => daemon = d.harnesses.clone(),
+                Row::Project(p) if Some(&p.id) == s.project.as_ref() => project = Some(p),
+                Row::Worktree(w)
+                    if Some(&w.project) == s.project.as_ref()
+                        && Path::new(&s.cwd).starts_with(&w.path)
+                        && worktree
+                            .as_ref()
+                            .is_none_or(|(k, _)| k.path.len() < w.path.len()) =>
+                {
+                    worktree = Some((
+                        WorktreeRef {
+                            project: w.project.clone(),
+                            path: w.path.clone(),
+                        },
+                        w.branch.clone(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Some(Self {
+            harness: s.harness,
+            approvals: s.approvals,
+            blank: s.status == SessionStatus::New {},
+            harnesses: daemon,
+            last_harness: project.and_then(|p| p.last_harness),
+            project: s.project.clone(),
+            project_name: project.map(|p| p.name.clone()),
+            worktree,
+            cwd: s.cwd.clone(),
+        })
+    }
+
+    pub fn caps(&self) -> HarnessCaps {
+        self.harness.caps()
+    }
+
+    pub fn availability(&self, harness: Harness) -> Availability {
+        crate::harness::availability(&self.harnesses, harness)
+    }
+
+    /// Why its own harness can't run now, and the fix.
+    pub fn unavailable(&self) -> Option<(String, String)> {
+        crate::harness::unavailable(self.harness, &self.availability(self.harness))
+    }
+}

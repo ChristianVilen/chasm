@@ -201,6 +201,19 @@ enum Command {
     },
     /// Restore a settled session, in no pane, once its run has stopped
     Restore { session: SessionId },
+    /// Make a session that never ran run another agent: claude, agy, pi or
+    /// codex
+    SetHarness {
+        session: SessionId,
+        harness: chasm_model::Harness,
+    },
+    /// Whether the session's agent asks before running commands and edits,
+    /// from its next run on
+    SetApprovals {
+        session: SessionId,
+        #[arg(value_parser = ["ask", "skip"])]
+        mode: String,
+    },
 }
 
 #[derive(Args)]
@@ -403,6 +416,11 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         Command::Settle { session } => Action::Settle { session },
         Command::UndoSettle { session, settle } => Action::UndoSettle { session, settle },
         Command::Restore { session } => Action::Restore { session },
+        Command::SetHarness { session, harness } => Action::SetHarness { session, harness },
+        Command::SetApprovals { session, mode } => Action::SetApprovals {
+            session,
+            mode: chasm_model::ApprovalMode::parse(&mode).expect("checked by clap"),
+        },
         Command::NewWorktree {
             project,
             name,

@@ -79,12 +79,16 @@ fn cursor(epoch: u64, before: u64) -> PageCursor {
 }
 
 fn daemon(phase: DaemonPhase) -> Row {
-    Row::Daemon(DaemonRow { phase })
+    Row::Daemon(DaemonRow {
+        phase,
+        harnesses: Vec::new(),
+    })
 }
 
 fn agent() -> Row {
     Row::Session(SessionSummary {
         harness: chasm_protocol::Harness::Claude,
+        approvals: Default::default(),
         id: session(),
         cwd: "/w/feature".into(),
         project: Some(ProjectId("p".into())),

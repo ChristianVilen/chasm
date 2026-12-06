@@ -414,6 +414,8 @@ mod tests {
     fn row(status: SessionStatus) -> AgentRow {
         AgentRow {
             id: "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap(),
+            harness: chasm_model::Harness::Claude,
+            approvals: Default::default(),
             title: "agent".into(),
             cwd: "/a".into(),
             status,

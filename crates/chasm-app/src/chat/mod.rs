@@ -13,8 +13,10 @@
 //! Constructing a chat never moves focus.
 
 mod activation;
+mod blank;
 pub mod composer;
 mod dock;
+mod facts;
 mod markdown;
 mod meta;
 pub mod model;
@@ -43,6 +45,7 @@ use crate::actions::{Actions, ChatShown};
 use crate::icons::{forget_spin_scope, spin_scope};
 use crate::style;
 use crate::sync::{Lease, SyncHub};
+use facts::Facts;
 use markdown::MarkdownCache;
 use model::{ChatModel, Row, RowKey, diff};
 
@@ -67,11 +70,22 @@ pub struct ChatView {
     editor: Entity<Editor>,
     /// Options picked on open questions, until answered.
     picks: HashMap<RequestId, dock::Picks>,
+    /// Forms' open questions and own answers, until answered.
+    forms: HashMap<RequestId, dock::Form>,
+    /// The approvals menu is open.
+    approvals_menu: bool,
+    /// A change of approvals made while the agent runs: the mode in force,
+    /// then the one it takes from its next start.
+    approvals_next: Option<(chasm_model::ApprovalMode, chasm_model::ApprovalMode)>,
     /// Answers a question once its key-picked option has shown.
     pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
     tasks: tasks::TaskDock,
     live: Held,
+    /// The `Index`, for what [`Facts`] says of the session.
+    index: Held,
+    /// `None` until the `Index` lists the session.
+    facts: Option<Facts>,
     /// The main scope and each expanded subagent's.
     scopes: HashMap<ScopeId, Held>,
     model: ChatModel,
@@ -95,6 +109,16 @@ pub struct ChatView {
 pub struct FocusRequested;
 
 impl EventEmitter<FocusRequested> for ChatView {}
+
+/// The chat asks its host to open a terminal in `worktree` running
+/// `command` in `cwd`.
+pub struct OpenCommand {
+    pub worktree: chasm_protocol::WorktreeRef,
+    pub cwd: String,
+    pub command: String,
+}
+
+impl EventEmitter<OpenCommand> for ChatView {}
 
 /// How tall the transcript's fade above the composer is.
 const FADE: gpui::Pixels = px(20.);
@@ -152,6 +176,11 @@ impl ChatView {
             _observe: cx.observe(lease.cell(), |this, _, cx| this.live_changed(cx)),
             lease,
         };
+        let lease = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
+        let index = Held {
+            _observe: cx.observe(lease.cell(), |this, _, cx| this.index_changed(cx)),
+            lease,
+        };
         let editor = Self::new_editor(session, mode, &actions, window, cx);
         let main = Self::hold(&hub, timeline(session, ScopeId::Main {}), cx);
         let list = ListState::new(0, ListAlignment::Bottom, px(600.));
@@ -173,9 +202,14 @@ impl ChatView {
             live_shown: None,
             editor,
             picks: HashMap::new(),
+            forms: HashMap::new(),
+            approvals_menu: false,
+            approvals_next: None,
             pick_timer: None,
             tasks: tasks::TaskDock::default(),
             live,
+            index,
+            facts: None,
             scopes: HashMap::from([(ScopeId::Main {}, main)]),
             model: ChatModel::default(),
             rows: Vec::new(),
@@ -189,7 +223,21 @@ impl ChatView {
         };
         // A topic another view holds or that lingers already has its view.
         view.live_changed(cx);
+        view.index_changed(cx);
         view
+    }
+
+    /// Takes what the `Index` now says of the session; the chat draws
+    /// again only if that changed.
+    fn index_changed(&mut self, cx: &mut Context<Self>) {
+        let facts = match self.hub.read(cx).view(&self.index.lease) {
+            Some((View::Index(rows), _)) => Facts::of(rows, self.session),
+            _ => None,
+        };
+        if facts != self.facts {
+            self.facts = facts;
+            cx.notify();
+        }
     }
 
     /// The session's `Live` view, if it arrived.
@@ -252,6 +300,13 @@ impl ChatView {
             };
             *live
         });
+        // A change of approvals waits only for the run it was made in.
+        let running = live
+            .as_ref()
+            .is_some_and(|l| matches!(l.state.run, chasm_model::RunState::Running { .. }));
+        if !running && self.approvals_next.take().is_some() {
+            cx.notify();
+        }
         // The dock and composer follow the rest of `Live`.
         if self.live_shown != live {
             self.live_shown = live;
@@ -535,11 +590,11 @@ impl Render for ChatView {
             .bg(fade_background);
         // An inactive chat recedes (`.apv .conv`).
         let opacity = if self.mode == Mode::ReadOnly { 0.7 } else { 1. };
-        // It fills the place its host gives it as a cached view.
-        let pane = div().size_full().flex().flex_col().child(
-            div()
-                .flex_1()
-                .min_h_0()
+        // A session that never ran shows what it will start instead.
+        let body = match self.blank_form(cx) {
+            Some(form) => div().size_full().opacity(opacity).child(form),
+            None => div()
+                .size_full()
                 .relative()
                 .child(
                     crate::icons::ink_frame(
@@ -551,7 +606,14 @@ impl Render for ChatView {
                     .fade_bottom(FADE, fade_background),
                 )
                 .child(fade),
-        );
+        };
+        // It fills the place its host gives it as a cached view.
+        let pane = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(self.unavailable_banner(cx))
+            .child(div().flex_1().min_h_0().child(body));
         let pane = match self.mode {
             Mode::Active => pane
                 .capture_key_down(cx.listener(Self::pick_key))
@@ -831,6 +893,20 @@ pub(crate) mod tests {
                 },
                 Event::State(ConnState::Synchronizing),
             ]);
+            // The chats' facts come from the Index.
+            let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+            events.push(Event::Resubscribed {
+                handle,
+                sub: SubId(99),
+            });
+            events.push(Event::Topic {
+                handle,
+                msg: ServerMsg::Snapshot {
+                    sub: SubId(99),
+                    seq: 0,
+                    body: TopicSnapshot::Index { rows: Vec::new() },
+                },
+            });
         }
         for (n, live) in lives {
             let session = session(n);

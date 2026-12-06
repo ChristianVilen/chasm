@@ -4,23 +4,32 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use chasm_model::LiveState;
+use chasm_model::{Harness, LiveState};
 use gpui::{
     AnyElement, App, Bounds, FontWeight, PathBuilder, Pixels, Rgba, SharedString, Window, canvas,
     div, point, prelude::*, px,
 };
 
-use crate::icons::{Icon, icon};
 use crate::style;
 
 /// The ring's size and stroke (`ringSvg`: r 5.5 in 14, 2 wide).
 const RING: Pixels = px(14.);
 const RING_STROKE: f32 = 2.;
 
-/// The model pill: Claude's mark and the model's name, cut short to fit,
-/// and the model's ID in its tooltip unless `inert`.
-pub(super) fn model_pill(state: &LiveState, inert: bool) -> Option<AnyElement> {
+/// The model pill: the harness's mark and the model's name, cut short to
+/// fit, and the model's ID in its tooltip unless `inert`. A harness whose
+/// model Chasm doesn't choose says so instead.
+pub(super) fn model_pill(state: &LiveState, harness: Harness, inert: bool) -> Option<AnyElement> {
     let model = SharedString::from(state.model.clone()?);
+    let tip = if harness.caps().model_picker {
+        model.clone()
+    } else {
+        SharedString::from(format!(
+            "{}'s default model. Chasm doesn't choose {} models yet.",
+            harness.as_str(),
+            harness.as_str()
+        ))
+    };
     Some(
         div()
             .id("model")
@@ -34,11 +43,12 @@ pub(super) fn model_pill(state: &LiveState, inert: bool) -> Option<AnyElement> {
             .rounded(style::radius::R5)
             .text_size(style::size::S12)
             .text_color(style::muted())
-            .child(
-                icon(Icon::Claude, style::icon::I14)
-                    .flex_none()
-                    .text_color(style::claude()),
-            )
+            .child(crate::harness::mark(
+                harness,
+                style::icon::I14,
+                style::muted(),
+                1.,
+            ))
             .child(
                 div()
                     .min_w_0()
@@ -47,7 +57,7 @@ pub(super) fn model_pill(state: &LiveState, inert: bool) -> Option<AnyElement> {
                     .child(model_name(&model)),
             )
             .when(!inert, |pill| {
-                pill.tooltip(move |_, cx| crate::tabs::tip(model.clone(), cx))
+                pill.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
             })
             .into_any_element(),
     )
@@ -55,11 +65,17 @@ pub(super) fn model_pill(state: &LiveState, inert: bool) -> Option<AnyElement> {
 
 /// How full the context is, as a ring and a percentage, once both its size
 /// and the model's window are known. The popover gives the numbers unless
-/// `inert`.
-pub(super) fn context_ring(state: &LiveState, inert: bool) -> Option<AnyElement> {
+/// `inert`; its parts too if the harness reports them.
+pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> Option<AnyElement> {
     let context = state.context.as_ref()?;
     let (tokens, window) = (context.tokens?, context.window.filter(|w| *w > 0)?);
-    let (system, compacts_at) = (context.system, context.compacts_at);
+    let split = harness.caps().context_split;
+    let (system, compacts_at) = if split {
+        (context.system, context.compacts_at)
+    } else {
+        (None, None)
+    };
+    let total_only = (!split).then_some(harness);
     let pct = (tokens as f32 / window as f32).min(1.);
     let tone = tone(pct);
     Some(
@@ -81,6 +97,7 @@ pub(super) fn context_ring(state: &LiveState, inert: bool) -> Option<AnyElement>
                         window,
                         system,
                         compacts_at,
+                        total_only,
                         pct,
                         tone,
                     })
@@ -146,6 +163,8 @@ struct ContextPop {
     system: Option<u64>,
     /// The size it compacts at, if it does.
     compacts_at: Option<u64>,
+    /// The harness, when it reports only the total.
+    total_only: Option<Harness>,
     pct: f32,
     tone: Rgba,
 }
@@ -194,9 +213,15 @@ impl Render for ContextPop {
                 row("Tools and system", system.min(self.tokens)),
             ]
         });
-        let foot = match self.compacts_at {
-            Some(at) => SharedString::from(format!("Compacts automatically at about {}", ktok(at))),
-            None => "As of the agent's latest model call or compaction".into(),
+        let foot = match (self.total_only, self.compacts_at) {
+            (Some(h), _) => SharedString::from(format!(
+                "{} reports only the total, not what it is made of",
+                h.as_str()
+            )),
+            (None, Some(at)) => {
+                SharedString::from(format!("Compacts automatically at about {}", ktok(at)))
+            }
+            (None, None) => "As of the agent's latest model call or compaction".into(),
         };
         div()
             .w(px(250.))

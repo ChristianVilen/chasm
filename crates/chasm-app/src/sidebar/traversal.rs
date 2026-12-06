@@ -131,6 +131,8 @@ mod tests {
     fn row(n: u16, rank: Option<AttentionRank>, cause_ms: i64) -> AgentRow {
         AgentRow {
             id: sid(n),
+            harness: chasm_model::Harness::Claude,
+            approvals: Default::default(),
             title: format!("agent {n}"),
             cwd: "/a".into(),
             status: SessionStatus::Idle {},

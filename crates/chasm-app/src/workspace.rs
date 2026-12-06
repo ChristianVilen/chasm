@@ -710,6 +710,7 @@ mod tests {
     fn summary(n: u8, status: SessionStatus, cause: Option<(AttentionReason, i64)>) -> Row {
         Row::Session(SessionSummary {
             harness: chasm_protocol::Harness::Claude,
+            approvals: Default::default(),
             id: session(n),
             cwd: "/a".into(),
             project: None,

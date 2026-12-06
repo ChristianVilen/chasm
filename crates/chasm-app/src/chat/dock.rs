@@ -25,7 +25,27 @@ use crate::style;
 /// The options picked for each question of an open `Question` request.
 pub(super) type Picks = Vec<Vec<String>>;
 
+/// What a form's questions hold besides their picks: a request asking
+/// several questions, or one that may take several options, which is
+/// answered as a whole.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Form {
+    /// The question the user opened, over the first unanswered one.
+    pub open: Option<usize>,
+    /// Each question's answer in the user's own words, from the composer.
+    pub own: Vec<Option<String>>,
+}
+
+/// Whether `questions` are answered as a form rather than by one pick.
 impl ChatView {
+    /// Whether the questions are answered as a form, one question at a
+    /// time: several questions, or one taking any number of answers, of a
+    /// harness other than Claude Code, whose questions keep their cards.
+    pub(super) fn is_form(&self, questions: &[Question]) -> bool {
+        self.harness() != chasm_model::Harness::Claude
+            && (questions.len() > 1 || questions.first().is_some_and(|q| q.multi_select))
+    }
+
     pub(super) fn dock(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let live = self.live_ref(cx)?;
         let can_act = self.hub.read(cx).state().can_act();
@@ -115,22 +135,24 @@ impl ChatView {
                 .overflow_hidden()
                 .children(running.into_iter().enumerate().map(|(i, task)| {
                     let busy = actions.is_busy(&Busy::Stop(session, task.id.clone()));
-                    let stop = run.filter(|_| can_act && !busy).map(|run| {
-                        let task_id = task.id.clone();
-                        move |this: &mut Self,
-                              _: &ClickEvent,
-                              _: &mut gpui::Window,
-                              cx: &mut Context<Self>| {
-                            let action = Action::StopTask {
-                                session,
-                                run,
-                                task: task_id.clone(),
-                            };
-                            this.actions.update(cx, |a, cx| {
-                                a.act(Busy::Stop(session, task_id.clone()), action, cx)
-                            });
-                        }
-                    });
+                    let stop = run
+                        .filter(|_| can_act && !busy && self.harness().caps().stop_task)
+                        .map(|run| {
+                            let task_id = task.id.clone();
+                            move |this: &mut Self,
+                                  _: &ClickEvent,
+                                  _: &mut gpui::Window,
+                                  cx: &mut Context<Self>| {
+                                let action = Action::StopTask {
+                                    session,
+                                    run,
+                                    task: task_id.clone(),
+                                };
+                                this.actions.update(cx, |a, cx| {
+                                    a.act(Busy::Stop(session, task_id.clone()), action, cx)
+                                });
+                            }
+                        });
                     div()
                         .flex()
                         .items_center()
@@ -238,9 +260,29 @@ impl ChatView {
                     })
                 });
                 let request = open.id.clone();
+                let harness = self.harness();
+                // With nothing to contrast it with, Allow is just Allow; a
+                // Claude Code approval keeps saying once.
+                let lone = always.is_none() && harness != chasm_model::Harness::Claude;
+                let no_always = lone.then(|| {
+                    let tip = SharedString::from(format!(
+                        "{} offers no always-allow for this request",
+                        harness.as_str()
+                    ));
+                    div()
+                        .id("no-always")
+                        .text_size(style::size::S11_5)
+                        .text_color(style::faint())
+                        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                        .child("No always-allow here")
+                });
                 let allow = button(
                     format!("allow-{}", open.id.provider),
-                    if busy { "Sending…" } else { "Allow once" },
+                    match (busy, lone) {
+                        (true, _) => "Sending…",
+                        (false, true) => "Allow",
+                        (false, false) => "Allow once",
+                    },
                     Tone::Primary,
                     enabled && !unsupported,
                 )
@@ -274,10 +316,20 @@ impl ChatView {
                         .child(allow)
                         .children(always)
                         .child(div().flex_1())
+                        .children(no_always)
                         .child(deny),
                 )
                 .into_any_element()
             }
+            Request::Question { questions } if self.is_form(questions) => self.form_card(
+                open,
+                questions,
+                card,
+                enabled && !unsupported,
+                busy,
+                deny,
+                cx,
+            ),
             Request::Question { questions } => {
                 let picks = self.picks.get(&open.id);
                 let single = questions.len() == 1 && !questions[0].multi_select;
@@ -300,7 +352,7 @@ impl ChatView {
                         }))
                     })
                 });
-                let options = (questions.get(pick_target(questions, picks)))
+                let options = (questions.get(pick_target(questions, picks, None)))
                     .map_or(0, |q| q.options.len().min(9));
                 let keyed = (self.live_ref(cx))
                     .and_then(|l| key_target(&l.state.open_requests))
@@ -366,6 +418,318 @@ impl ChatView {
                 });
             }))
         })
+    }
+
+    /// A form's card (`.appr.k-ask.qf`): one question open at a time, the
+    /// others a line each, answered or not yet, and Submit once each has
+    /// an answer.
+    #[allow(clippy::too_many_arguments)]
+    fn form_card(
+        &self,
+        open: &OpenRequest,
+        questions: &[Question],
+        card: Div,
+        enabled: bool,
+        busy: bool,
+        deny: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let request = &open.id;
+        let picks = self.picks.get(request);
+        let form = self.forms.get(request);
+        let n = questions.len();
+        let current = pick_target(questions, picks, form);
+        let done = (0..n).filter(|&qi| answered(picks, form, qi)).count();
+        let complete = done == n;
+        let keyed = (self.live_ref(cx))
+            .and_then(|l| key_target(&l.state.open_requests))
+            .is_some_and(|k| k.id == *request);
+        let heading = if n == 1 {
+            questions[0].question.clone()
+        } else {
+            format!("The agent has {n} questions")
+        };
+        let rows = questions.iter().enumerate().map(|(qi, q)| {
+            if qi == current {
+                self.form_question(open, questions, qi, n > 1, enabled, busy, cx)
+            } else {
+                self.form_line(open, qi, q, enabled, cx)
+            }
+        });
+        let options = questions[current].options.len().min(8);
+        let keys = keyed && enabled && options > 0;
+        let submit_enabled = enabled && complete;
+        let qs = questions.to_vec();
+        let id = request.clone();
+        let submit = button(
+            format!("submit-{}", request.provider),
+            if busy { "Sending…" } else { "Submit answers" },
+            Tone::Primary,
+            submit_enabled,
+        )
+        .child(kbd("↵", Cap::OnAccent))
+        .when(submit_enabled, |b| {
+            b.on_click(cx.listener(move |this, _, _, cx| this.submit(&id, &qs, cx)))
+        });
+        card.child(
+            card_heading(style::ask()).child(div().min_w_0().child(SharedString::from(heading))),
+        )
+        .child(div().flex().flex_col().gap(style::space::S2).children(rows))
+        .children(keys.then(|| form_keys(options)))
+        .child(
+            buttons()
+                .child(submit)
+                .child(
+                    div()
+                        .text_size(style::size::S11_5)
+                        .text_color(style::faint())
+                        .child(format!("{done} of {n} answered")),
+                )
+                .child(div().flex_1())
+                .child(deny),
+        )
+        .into_any_element()
+    }
+
+    /// The open question of a form: its line, unless it is the form's
+    /// only one, then its options and a last one for the user's own words.
+    #[allow(clippy::too_many_arguments)]
+    fn form_question(
+        &self,
+        open: &OpenRequest,
+        questions: &[Question],
+        qi: usize,
+        numbered: bool,
+        enabled: bool,
+        busy: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let q = &questions[qi];
+        let picked = self.picks.get(&open.id).and_then(|p| p.get(qi));
+        let own = self
+            .forms
+            .get(&open.id)
+            .and_then(|f| f.own.get(qi).cloned().flatten());
+        let lit = style::mix(style::ask(), 0.06, style::bg());
+        let lit_edge = style::mix(style::ask(), 0.55, style::border());
+        let option_row = |id: String, number: usize, on: bool| {
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .items_start()
+                .gap(px(11.))
+                .pt(style::space::S9)
+                .pr(style::space::S12)
+                .pb(style::space::S10)
+                .pl(style::space::S10)
+                .border_1()
+                .border_color(if on { lit_edge } else { style::border() })
+                .rounded(style::radius::R8)
+                .bg(if on { lit } else { style::bg() })
+                .when(busy, |d| d.opacity(0.6))
+                .child(div().mt(px(1.5)).child(kbd(
+                    SharedString::from(number.to_string()),
+                    if on { Cap::Accent } else { Cap::Outline },
+                )))
+        };
+        let options = q.options.iter().enumerate().map(|(oi, o)| {
+            let on = picked.is_some_and(|p| p.contains(&o.label));
+            let request = open.id.clone();
+            let label = o.label.clone();
+            let qs = questions.to_vec();
+            option_row(format!("form-{}-{qi}-{oi}", open.id.provider), oi + 1, on)
+                .when(q.multi_select, |d| d.child(checkbox(on)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(style::strong())
+                                .child(SharedString::from(o.label.clone())),
+                        )
+                        .children(o.description.clone().map(|d| {
+                            div()
+                                .mt(style::space::S2)
+                                .text_size(style::size::S12_5)
+                                .line_height(relative(style::size::LINE_HEIGHT))
+                                .text_color(style::muted())
+                                .child(SharedString::from(d))
+                        })),
+                )
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.border_color(lit_edge).bg(lit))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pick(&request, &qs, qi, label.clone(), false, cx);
+                        }))
+                })
+                .into_any_element()
+        });
+        let typed = own.is_some();
+        let something_else = option_row(
+            format!("form-{}-{qi}-own", open.id.provider),
+            q.options.len() + 1,
+            typed,
+        )
+        .when(!typed, |d| d.border_dashed())
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(style::space::S8)
+                .min_w_0()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(typed, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .text_color(if typed {
+                            style::strong()
+                        } else {
+                            style::muted()
+                        })
+                        .child(SharedString::from(
+                            own.clone().unwrap_or_else(|| "Something else".to_owned()),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(style::size::S12)
+                        .text_color(style::faint())
+                        .child(if typed {
+                            "your own answer"
+                        } else {
+                            "type it in the composer"
+                        }),
+                ),
+        )
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let focus = this.editor.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }))
+        })
+        .into_any_element();
+        div()
+            .flex()
+            .flex_col()
+            .gap(style::space::S6)
+            .py(style::space::S4)
+            .when(numbered, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .pl(px(3.))
+                        .child(number_col(qi))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(style::strong())
+                                .child(SharedString::from(q.question.clone())),
+                        )
+                        .when(q.multi_select, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .ml(style::space::S8)
+                                    .text_size(style::size::S12)
+                                    .text_color(style::muted())
+                                    .child("Pick any"),
+                            )
+                        }),
+                )
+            })
+            .children(options)
+            .child(something_else)
+            .into_any_element()
+    }
+
+    /// A form question that isn't open: its answer, or that it has none
+    /// yet. A click opens it.
+    fn form_line(
+        &self,
+        open: &OpenRequest,
+        qi: usize,
+        q: &Question,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let picks = self
+            .picks
+            .get(&open.id)
+            .and_then(|p| p.get(qi))
+            .cloned()
+            .unwrap_or_default();
+        let own = self
+            .forms
+            .get(&open.id)
+            .and_then(|f| f.own.get(qi).cloned().flatten());
+        let answer: Vec<String> = picks.into_iter().chain(own).collect();
+        let request = open.id.clone();
+        let line = div()
+            .id(SharedString::from(format!(
+                "form-{}-{qi}",
+                open.id.provider
+            )))
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .pt(px(5.))
+            .pr(style::space::S6)
+            .pb(px(5.))
+            .pl(px(3.))
+            .rounded(style::radius::R6)
+            .text_size(style::size::S12_5)
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(style::mix(style::ask(), 0.07, style::panel())))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.forms.entry(request.clone()).or_default().open = Some(qi);
+                        cx.notify();
+                    }))
+            });
+        if answer.is_empty() {
+            line.child(number_col(qi))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(style::faint())
+                        .child(SharedString::from(q.question.clone())),
+                )
+                .into_any_element()
+        } else {
+            line.child(
+                div()
+                    .flex_none()
+                    .w(px(14.))
+                    .child(icon(Icon::Check, style::icon::I12).text_color(style::run())),
+            )
+            // The answer follows its question, as `.fq.done` reads.
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(style::muted())
+                    .child(SharedString::from(q.question.clone())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(relative(0.45))
+                    .truncate()
+                    .text_color(style::text())
+                    .child(SharedString::from(answer.join(", "))),
+            )
+            .into_any_element()
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -516,6 +880,19 @@ impl ChatView {
         } else {
             *chosen = vec![label.clone()];
         }
+        if self.is_form(questions) {
+            let form = self.forms.entry(request.clone()).or_default();
+            if questions[qi].multi_select {
+                // Toggling stays on its question.
+                form.open = Some(qi);
+            } else {
+                // A pick replaces the question's own answer, and moves on.
+                if let Some(own) = form.own.get_mut(qi) {
+                    *own = None;
+                }
+                form.open = None;
+            }
+        }
         if single {
             let (request, questions) = (request.clone(), questions.to_vec());
             self.pick_timer = Some(cx.spawn(async move |this, cx| {
@@ -541,6 +918,14 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
+        if key.key == "enter" && !key.modifiers.modified() && !event.is_held {
+            let composing = self.editor.read(cx).focus_handle(cx).is_focused(window);
+            if !composing && let Some((request, questions)) = self.form_target(cx) {
+                cx.stop_propagation();
+                self.advance(&request, &questions, cx);
+            }
+            return;
+        }
         let Some(n) = (key.key.len() == 1)
             .then(|| key.key.parse::<usize>().ok())
             .flatten()
@@ -564,7 +949,21 @@ impl ChatView {
         let Some(questions) = self.can_pick(&request, cx) else {
             return;
         };
-        let qi = pick_target(&questions, self.picks.get(&request));
+        let qi = pick_target(
+            &questions,
+            self.picks.get(&request),
+            self.forms.get(&request),
+        );
+        // Past a form's options, its own answer: typed in the composer.
+        if self.is_form(&questions) && questions.get(qi).is_some_and(|q| n == q.options.len() + 1) {
+            cx.stop_propagation();
+            if !event.is_held {
+                let focus = self.editor.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+                cx.notify();
+            }
+            return;
+        }
         let Some(option) = questions.get(qi).and_then(|q| q.options.get(n - 1)) else {
             return;
         };
@@ -604,13 +1003,19 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let session = self.session;
+        let own = self
+            .forms
+            .get(request)
+            .map(|f| f.own.clone())
+            .unwrap_or_default();
         let answers = questions
             .iter()
             .zip(picks)
-            .map(|(q, labels)| QuestionAnswer {
+            .enumerate()
+            .map(|(qi, (q, labels))| QuestionAnswer {
                 question: q.question.clone(),
                 labels,
-                text: None,
+                text: own.get(qi).cloned().flatten(),
             })
             .collect();
         let action = Action::Answer {
@@ -838,6 +1243,90 @@ impl ChatView {
     /// Forgets the picks of requests no longer open.
     pub(super) fn prune_picks(&mut self, open: &[OpenRequest]) {
         self.picks.retain(|id, _| open.iter().any(|r| r.id == *id));
+        self.forms.retain(|id, _| open.iter().any(|r| r.id == *id));
+    }
+
+    /// The form keys and the composer answer now, and its questions.
+    fn form_target(&self, cx: &Context<Self>) -> Option<(RequestId, Vec<Question>)> {
+        let request = self
+            .live_ref(cx)
+            .and_then(|l| key_target(&l.state.open_requests))?
+            .id
+            .clone();
+        let questions = self.can_pick(&request, cx).filter(|q| self.is_form(q))?;
+        Some((request, questions))
+    }
+
+    /// The number of the form question the composer answers, from 1.
+    pub(super) fn own_answer_to(&self, cx: &Context<Self>) -> Option<usize> {
+        let (request, questions) = self.form_target(cx)?;
+        Some(
+            pick_target(
+                &questions,
+                self.picks.get(&request),
+                self.forms.get(&request),
+            ) + 1,
+        )
+    }
+
+    /// Whether question `qi` has an answer: a pick or the user's own.
+    fn answered(&self, request: &RequestId, qi: usize) -> bool {
+        answered(self.picks.get(request), self.forms.get(request), qi)
+    }
+
+    /// Moves on from the open question to the next one without an answer,
+    /// or submits the form once each has one.
+    fn advance(&mut self, request: &RequestId, questions: &[Question], cx: &mut Context<Self>) {
+        let n = questions.len();
+        if (0..n).all(|qi| self.answered(request, qi)) {
+            self.submit(request, questions, cx);
+            return;
+        }
+        let current = pick_target(questions, self.picks.get(request), self.forms.get(request));
+        let next = (1..n)
+            .map(|d| (current + d) % n)
+            .find(|&qi| !self.answered(request, qi));
+        if let Some(next) = next {
+            self.forms.entry(request.clone()).or_default().open = Some(next);
+            cx.notify();
+        }
+    }
+
+    fn submit(&mut self, request: &RequestId, questions: &[Question], cx: &mut Context<Self>) {
+        let mut picks = self.picks.get(request).cloned().unwrap_or_default();
+        picks.resize(questions.len(), Vec::new());
+        self.answer(request, questions, picks, cx);
+    }
+
+    /// Takes the composer's text as the open form question's own answer,
+    /// if a form is open; whether it did. Empty text moves on instead.
+    pub(super) fn own_answer(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some((request, questions)) = self.form_target(cx) else {
+            return false;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            self.advance(&request, &questions, cx);
+            return true;
+        }
+        let qi = pick_target(
+            &questions,
+            self.picks.get(&request),
+            self.forms.get(&request),
+        );
+        if !questions[qi].multi_select
+            && let Some(picks) = self.picks.get_mut(&request)
+            && let Some(p) = picks.get_mut(qi)
+        {
+            p.clear();
+        }
+        let form = self.forms.entry(request.clone()).or_default();
+        form.own.resize(questions.len(), None);
+        form.own[qi] = Some(text.to_owned());
+        form.open = None;
+        self.editor.update(cx, |editor, cx| editor.set_text("", cx));
+        cx.notify();
+        true
     }
 }
 
@@ -1014,12 +1503,70 @@ fn key_target(open: &[OpenRequest]) -> Option<&OpenRequest> {
         .find(|r| matches!(r.req, Request::Question { .. }))
 }
 
-/// The question digit keys pick for: the first with nothing picked, or
-/// once each has a pick, the last.
-fn pick_target(questions: &[Question], picks: Option<&Picks>) -> usize {
-    (0..questions.len())
-        .find(|&qi| picks.is_none_or(|p| p.get(qi).is_none_or(Vec::is_empty)))
+/// The question digit keys pick for: the one the user opened, else the
+/// first without an answer, or once each has one, the last.
+fn pick_target(questions: &[Question], picks: Option<&Picks>, form: Option<&Form>) -> usize {
+    form.and_then(|f| f.open)
+        .filter(|&qi| qi < questions.len())
+        .or_else(|| (0..questions.len()).find(|&qi| !answered(picks, form, qi)))
         .unwrap_or(questions.len().saturating_sub(1))
+}
+
+fn answered(picks: Option<&Picks>, form: Option<&Form>, qi: usize) -> bool {
+    picks.is_some_and(|p| p.get(qi).is_some_and(|p| !p.is_empty()))
+        || form.is_some_and(|f| f.own.get(qi).is_some_and(Option::is_some))
+}
+
+/// A form question's number, in its own column.
+fn number_col(qi: usize) -> Div {
+    div()
+        .flex_none()
+        .w(px(14.))
+        .font_family(style::mono())
+        .text_size(style::size::S11)
+        .text_color(style::faint())
+        .child(SharedString::from((qi + 1).to_string()))
+}
+
+/// A multiple-choice option's box, checked once picked.
+fn checkbox(on: bool) -> Div {
+    div()
+        .flex_none()
+        .mt(px(2.))
+        .size(px(14.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R4)
+        .map(|d| {
+            if on {
+                d.bg(style::ask())
+                    .child(icon(Icon::Check, 10.).text_color(style::bg()))
+            } else {
+                d.border(px(1.5)).border_color(style::edge())
+            }
+        })
+}
+
+/// What a form's keys do (`.qf .alt`).
+fn form_keys(n: usize) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(style::space::S5)
+        .pl(px(3.))
+        .text_size(style::size::S11_5)
+        .text_color(style::faint())
+        .child("Press")
+        .child(kbd("1", Cap::Outline))
+        .when(n > 1, |d| {
+            d.child("–")
+                .child(kbd(SharedString::from(n.to_string()), Cap::Outline))
+        })
+        .child("to pick (or toggle),")
+        .child(kbd("↵", Cap::Outline))
+        .child("for the next question (or to submit), or type your own answer below")
 }
 
 /// "Press 1–N to pick" for the question keys pick for (`.alt`).

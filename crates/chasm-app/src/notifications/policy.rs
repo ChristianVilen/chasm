@@ -136,6 +136,7 @@ pub fn body(reason: &AttentionReason) -> &'static str {
         AttentionReason::UnsupportedRequest { .. } => "An agent needs you",
         AttentionReason::RateLimited { .. } => "An agent hit a rate limit",
         AttentionReason::TurnFailed { .. } => "An agent's turn failed",
+        AttentionReason::SignedOut {} => "agy is signed out",
         AttentionReason::SpawnFailed { .. } => "An agent failed to start",
         AttentionReason::RunLost { .. } => "An agent stopped unexpectedly",
         AttentionReason::TurnCompleted {} => "An agent finished",
@@ -172,6 +173,7 @@ mod tests {
     fn row(session: SessionId, cause: Option<(&str, AttentionReason)>) -> Row {
         Row::Session(SessionSummary {
             harness: chasm_protocol::Harness::Claude,
+            approvals: Default::default(),
             id: session,
             cwd: "/w".into(),
             project: Some(ProjectId("p".into())),
@@ -208,6 +210,7 @@ mod tests {
             name: "Chasm".into(),
             root: "/w".into(),
             common_git_dir: "/w/.git".into(),
+            last_harness: None,
         });
         rows.insert(project.key(), project);
         rows

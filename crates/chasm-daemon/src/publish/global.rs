@@ -59,12 +59,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use chasm_model::{Harness, InstanceId, LiveState, RunSeq, SessionId, TerminalId};
+use chasm_model::{ApprovalMode, Harness, InstanceId, LiveState, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, Key, Op,
-    ProjectId, ProjectRow, Row, RunStop, ServerMsg, SessionSummary, SubId, TerminalCommand,
-    TerminalKind, TerminalLifecycle, TerminalRow, Topic, TopicSnapshot, WorktreeRef, WorktreeRow,
+    AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention, HarnessRow,
+    Key, Op, ProjectId, ProjectRow, Row, RunStop, ServerMsg, SessionSummary, SubId,
+    TerminalCommand, TerminalKind, TerminalLifecycle, TerminalRow, Topic, TopicSnapshot,
+    WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -96,8 +97,10 @@ pub enum GlobalMsg {
         done: Sender<()>,
     },
     Closed(ConnId),
-    /// A session was created.
+    /// A session was created, or its harness or approval mode changed.
     Session(SessionId),
+    /// A project's stored row changed: its last harness.
+    Projects,
     /// An `Index` or `Workspace` subscription.
     Subscribe {
         conn: Arc<Conn>,
@@ -244,6 +247,7 @@ pub struct Setup {
 
 struct SessionEntry {
     harness: Harness,
+    approvals: ApprovalMode,
     cwd: String,
     /// `cwd` with symlinks resolved, as git reports worktree paths.
     real_cwd: PathBuf,
@@ -278,6 +282,7 @@ impl SessionEntry {
         let real_cwd = std::fs::canonicalize(&cwd).unwrap_or_else(|_| PathBuf::from(&cwd));
         Self {
             harness,
+            approvals: ApprovalMode::default(),
             cwd,
             real_cwd,
             created_ms,
@@ -313,6 +318,7 @@ impl Index {
         if let Some(phase) = &self.phase {
             rows.push(Row::Daemon(DaemonRow {
                 phase: phase.clone(),
+                harnesses: harnesses(),
             }));
         }
         rows.extend(self.projects.values().cloned().map(Row::Project));
@@ -546,7 +552,7 @@ impl Actor {
     fn load_sessions(&mut self) -> rusqlite::Result<()> {
         let cache = cache::open_reader(&self.setup.cache_path)?;
         let mut stmt = self.setup.db.prepare(
-            "SELECT session_id, cwd, current_run, created_at, harness FROM sessions \
+            "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals FROM sessions \
              ORDER BY session_id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -556,10 +562,11 @@ impl Actor {
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, i64>(3)?,
                 crate::harness::column(r, 4)?,
+                approvals(r, 5)?,
             ))
         })?;
         for row in rows {
-            let (id, cwd, run, created_ms, harness) = row?;
+            let (id, cwd, run, created_ms, harness, approvals) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
             };
@@ -589,6 +596,7 @@ impl Actor {
             };
             let disposition = disposition::read(&self.setup.db, &id)?;
             let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
+            entry.approvals = approvals;
             entry.fresh = whole;
             entry.stop = crate::stop::pending(&self.setup.db, &id)?;
             self.sessions.insert(session, entry);
@@ -648,7 +656,25 @@ impl Actor {
                 }
             }
             GlobalMsg::Session(session) => {
-                if !self.sessions.contains_key(&session) {
+                if let Some(entry) = self.sessions.get_mut(&session) {
+                    let row = self
+                        .setup
+                        .db
+                        .query_row(
+                            "SELECT harness, ask_approvals FROM sessions WHERE session_id = ?1",
+                            [session.to_string()],
+                            |r| Ok((crate::harness::column(r, 0)?, approvals(r, 1)?)),
+                        )
+                        .optional();
+                    match row {
+                        Ok(Some(choice)) if choice != (entry.harness, entry.approvals) => {
+                            (entry.harness, entry.approvals) = choice;
+                            self.publish_session(session);
+                        }
+                        Ok(_) => {}
+                        Err(e) => eprintln!("chasmd: cannot read session {session}: {e}"),
+                    }
+                } else {
                     // A session can be created with a queued prompt.
                     let live = LiveState::default();
                     let mut facts = SessionFacts::from_live(&session, &live, 0);
@@ -686,6 +712,21 @@ impl Actor {
                 self.publish_session(session);
             }
             GlobalMsg::Project { row, worktrees } => self.project(row, worktrees),
+            GlobalMsg::Projects => match projects(&self.setup.db) {
+                Ok(rows) => {
+                    let mut ops = Vec::new();
+                    for row in rows {
+                        if let Some(known) = self.index.projects.get_mut(&row.id)
+                            && *known != row
+                        {
+                            *known = row.clone();
+                            ops.push(Op::Upsert(Box::new(Row::Project(row))));
+                        }
+                    }
+                    self.push(ops);
+                }
+                Err(e) => eprintln!("chasmd: cannot read projects: {e}"),
+            },
             GlobalMsg::Diffs { project, diffs } => self.diffs(project, diffs),
             GlobalMsg::Refresh => {
                 let roots: Vec<String> = self
@@ -994,18 +1035,19 @@ impl Actor {
             .setup
             .db
             .query_row(
-                "SELECT cwd, created_at, harness FROM sessions WHERE session_id = ?1",
+                "SELECT cwd, created_at, harness, ask_approvals FROM sessions WHERE session_id = ?1",
                 [session.to_string()],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, i64>(1)?,
                         crate::harness::column(r, 2)?,
+                        approvals(r, 3)?,
                     ))
                 },
             )
             .optional();
-        let Ok(Some((cwd, created_ms, harness))) = row else {
+        let Ok(Some((cwd, created_ms, harness, approvals))) = row else {
             return false;
         };
         let disposition = match disposition::read(&self.setup.db, &session.to_string()) {
@@ -1017,6 +1059,7 @@ impl Actor {
         };
         self.catalog(&cwd);
         let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
+        entry.approvals = approvals;
         entry.stop = self.read_stop(session);
         self.sessions.insert(session, entry);
         true
@@ -1182,6 +1225,7 @@ impl Actor {
         let summary = SessionSummary {
             id,
             harness: entry.harness,
+            approvals: entry.approvals,
             cwd: entry.cwd.clone(),
             project,
             title: None,
@@ -1373,7 +1417,10 @@ impl Actor {
         }
         let ready = matches!(phase, DaemonPhase::Ready {});
         self.index.phase = Some(phase.clone());
-        self.push(vec![Op::Upsert(Box::new(Row::Daemon(DaemonRow { phase })))]);
+        self.push(vec![Op::Upsert(Box::new(Row::Daemon(DaemonRow {
+            phase,
+            harnesses: harnesses(),
+        })))]);
         if ready {
             self.broadcast(ServerMsg::DaemonReady {});
         }
@@ -1586,7 +1633,8 @@ fn with_end(db: &Connection, mut row: TerminalRow) -> rusqlite::Result<TerminalR
 /// Every registered project.
 pub fn projects(db: &Connection) -> rusqlite::Result<Vec<ProjectRow>> {
     let mut stmt = db.prepare(
-        "SELECT project_id, name, root, common_git_dir FROM projects ORDER BY created_at",
+        "SELECT project_id, name, root, common_git_dir, last_harness FROM projects \
+         ORDER BY created_at",
     )?;
     stmt.query_map([], |r| {
         Ok(ProjectRow {
@@ -1594,9 +1642,40 @@ pub fn projects(db: &Connection) -> rusqlite::Result<Vec<ProjectRow>> {
             name: r.get(1)?,
             root: r.get(2)?,
             common_git_dir: r.get(3)?,
+            last_harness: last_harness(r, 4)?,
         })
     })?
     .collect()
+}
+
+/// Column `idx` of `row`, a `projects.last_harness`.
+pub(crate) fn last_harness(
+    row: &rusqlite::Row<'_>,
+    idx: usize,
+) -> rusqlite::Result<Option<Harness>> {
+    Ok(row
+        .get::<_, Option<String>>(idx)?
+        .and_then(|name| Harness::parse(&name)))
+}
+
+/// Column `idx` of `row`, a `sessions.ask_approvals`.
+fn approvals(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<ApprovalMode> {
+    Ok(if row.get(idx)? {
+        ApprovalMode::Ask
+    } else {
+        ApprovalMode::Skip
+    })
+}
+
+/// Whether chasmd can start each harness's agents.
+fn harnesses() -> Vec<HarnessRow> {
+    Harness::ALL
+        .into_iter()
+        .map(|harness| HarnessRow {
+            harness,
+            availability: crate::harness::availability(harness),
+        })
+        .collect()
 }
 
 pub(crate) fn ui_state(db: &Connection) -> rusqlite::Result<Option<String>> {

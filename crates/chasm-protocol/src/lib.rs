@@ -88,5 +88,6 @@ pub use topic::*;
 /// instead of failing on rows it can't decode. Version 2 added terminals,
 /// version 3 window layouts, version 4 `AttentionCleared`, version 5 snooze,
 /// version 6 settle, version 7 history search, version 8 session harnesses
-/// and harness-neutral always-allow offers.
-pub const PROTOCOL: u16 = 8;
+/// and harness-neutral always-allow offers, version 9 harness availability,
+/// harness choice and approval modes.
+pub const PROTOCOL: u16 = 9;

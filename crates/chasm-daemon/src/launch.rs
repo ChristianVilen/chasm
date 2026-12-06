@@ -303,8 +303,12 @@ pub(crate) fn new_session(
         )
         .map_err(|e| format!("cannot record the session: {e}"))?;
         match &owner {
-            Some(owner) => crate::layout::place_new_session(db, owner, id)
-                .map_err(|e| format!("cannot give the session a tab: {e}")),
+            Some(owner) => {
+                crate::command::remember_harness(db, &owner.project, harness)
+                    .map_err(|e| format!("cannot record the project's harness: {e}"))?;
+                crate::layout::place_new_session(db, owner, id)
+                    .map_err(|e| format!("cannot give the session a tab: {e}"))
+            }
             None => Ok(()),
         }
     })?;

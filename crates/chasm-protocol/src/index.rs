@@ -1,6 +1,6 @@
 //! `Index` topic rows: the sidebar.
 
-use chasm_model::{Harness, InterruptReason, RunSeq, SessionId, TerminalId};
+use chasm_model::{ApprovalMode, Harness, InterruptReason, RunSeq, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::msg::AttentionLevel;
@@ -17,6 +17,12 @@ pub struct SessionSummary {
     pub id: SessionId,
     /// The agent the session runs.
     pub harness: Harness,
+    /// Whether its agent asks before running commands and edits, from its
+    /// next run on; only a harness with
+    /// [`HarnessCaps::approvals_mode`](chasm_model::HarnessCaps) has the
+    /// choice.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub approvals: ApprovalMode,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
@@ -143,6 +149,8 @@ pub enum AttentionReason {
     },
     /// The latest turn ended in an error. The message is bounded.
     TurnFailed { message: String },
+    /// The latest turn didn't run: the agent wants the user to sign in.
+    SignedOut {},
     /// The latest run failed to start. The message is bounded.
     SpawnFailed { message: String },
     /// The latest run was lost: chasm lost it without seeing it exit, or
@@ -267,6 +275,9 @@ pub struct ProjectRow {
     pub root: String,
     /// The canonical common git directory, which identifies the repository.
     pub common_git_dir: String,
+    /// The harness of the project's latest new session, if it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_harness: Option<Harness>,
 }
 
 /// A worktree of a project, from `git worktree list`.
@@ -305,6 +316,41 @@ pub struct DiffStat {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonRow {
     pub phase: DaemonPhase,
+    /// Whether chasmd can start each harness's agents, every harness once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<HarnessRow>,
+}
+
+/// Whether chasmd can start `harness`'s agents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessRow {
+    pub harness: Harness,
+    pub availability: Availability,
+}
+
+/// Whether a harness can run, and why not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Availability {
+    Ready {},
+    /// chasm has no driver for it.
+    NotBuilt {},
+    /// Its command isn't installed.
+    Missing {},
+    /// Its installed `version` is older than the oldest chasm runs.
+    TooOld {
+        version: String,
+        minimum: String,
+    },
+}
+
+impl Availability {
+    pub fn ready(&self) -> bool {
+        matches!(self, Self::Ready {})
+    }
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

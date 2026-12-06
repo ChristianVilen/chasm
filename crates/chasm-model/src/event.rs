@@ -310,6 +310,9 @@ pub enum Resolution {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ActionId>,
     },
+    /// chasm refused it unseen, being a request it doesn't serve; the
+    /// agent carries on without it.
+    Refused {},
     /// The agent withdrew it.
     Cancelled {},
     /// Its run ended while it was open.
@@ -320,7 +323,11 @@ pub enum Resolution {
 pub enum TurnOutcome {
     Completed {},
     Interrupted {},
-    Error { message: String },
+    Error {
+        message: String,
+    },
+    /// The agent can't run turns until the user signs in to it again.
+    SignedOut {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

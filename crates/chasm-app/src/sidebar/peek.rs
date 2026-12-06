@@ -472,6 +472,7 @@ fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
             Some(text),
             Some(
                 AttentionReason::TurnFailed { .. }
+                | AttentionReason::SignedOut {}
                 | AttentionReason::SpawnFailed { .. }
                 | AttentionReason::RunLost { .. },
             ),

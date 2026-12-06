@@ -6,8 +6,8 @@ use chasm_model::{
 };
 use chasm_protocol::TimelineRow;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Rgba, ScrollEvent, ScrollHandle,
-    SharedString, Stateful, Window, div, point, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba, ScrollEvent,
+    ScrollHandle, SharedString, Stateful, Window, div, point, prelude::*, px, relative,
 };
 
 use std::hash::{Hash, Hasher};
@@ -164,6 +164,23 @@ impl ChatView {
                     (Some(_), _) => ("done", style::faint()),
                     (None, _) => ("running", style::run()),
                 };
+                // A harness that doesn't report a subagent's own items has
+                // no transcript to open.
+                let harness = self.harness();
+                let opens = task.is_some() && harness.caps().subagent_items;
+                let hidden = (!harness.caps().subagent_items).then(|| {
+                    let tip = SharedString::from(format!(
+                        "Chasm doesn't show {} subagent transcripts yet",
+                        harness.as_str()
+                    ));
+                    div()
+                        .id("subagent-hidden")
+                        .flex_none()
+                        .text_size(style::size::S11_5)
+                        .text_color(style::faint())
+                        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                        .child(format!("Details not shown for {}", harness.as_str()))
+                });
                 let mut header = div()
                     .id("subagent")
                     .group("subagent")
@@ -187,12 +204,11 @@ impl ChatView {
                             .flex_none()
                             .text_size(style::size::S11_5)
                             .text_color(status.1)
-                            .when(task.is_some(), |d| {
-                                d.group_hover("subagent", |s| s.invisible())
-                            })
+                            .when(opens, |d| d.group_hover("subagent", |s| s.invisible()))
                             .child(status.0),
-                    );
-                if task.is_some() {
+                    )
+                    .children(hidden);
+                if opens {
                     // Over the status while hovered, so it takes no width.
                     let action = div()
                         .absolute()
@@ -295,8 +311,16 @@ impl ChatView {
                 .child(self.markdown(item, markdown, ix))
                 .into_any_element(),
             ItemBody::Request {
+                req,
+                resolution: Some(Resolution::Refused {}),
+                ..
+            } => refused_row(req, self.harness()).into_any_element(),
+            ItemBody::Request {
                 req, resolution, ..
             } => request_line(req, resolution.as_ref()).into_any_element(),
+            ItemBody::Notice {
+                notice: Notice::SignedOut {},
+            } => self.signed_out(&item.id, cx),
             ItemBody::Notice { notice } => notice_row(notice),
             ItemBody::Raw { preview, .. } => div()
                 .flex()
@@ -324,6 +348,115 @@ impl ChatView {
                 )
                 .into_any_element(),
         }
+    }
+
+    /// The turn the harness refused to start because it is signed out:
+    /// what to do about it, and Try again once it is.
+    fn signed_out(&self, notice: &chasm_model::ItemId, cx: &mut Context<Self>) -> AnyElement {
+        let harness = self.harness();
+        let name = harness.as_str();
+        let can_act = self.mode == super::Mode::Active && self.hub.read(cx).state().can_act();
+        let where_ = self
+            .facts
+            .as_ref()
+            .and_then(|f| f.worktree.clone().map(|(w, _)| (w, f.cwd.clone())));
+        let retry = self.retry_text(notice, cx).filter(|_| can_act);
+        let open = where_.filter(|_| can_act).map(|(worktree, cwd)| {
+            ui::button(
+                "open-agy",
+                format!("Open a terminal running {name}"),
+                ui::Tone::Secondary,
+                true,
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(super::OpenCommand {
+                    worktree: worktree.clone(),
+                    cwd: cwd.clone(),
+                    command: harness.as_str().to_owned(),
+                })
+            }))
+        });
+        let again = ui::text_button("retry", "Try again", retry.is_some())
+            .when_some(retry, |b, text| {
+                b.on_click(cx.listener(move |this, _, _, cx| this.retry(&text, cx)))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap(style::space::S8)
+            .pt(px(11.))
+            .px(style::space::S14)
+            .pb(style::space::S12)
+            .border_1()
+            .border_color(style::mix(style::fail(), 0.35, style::border()))
+            .rounded(style::radius::R10)
+            .bg(style::mix(style::fail(), 0.04, style::panel()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .text_size(style::size::S13)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(style::strong())
+                    .child(icon(Icon::Warn, style::icon::I13).text_color(style::fail()))
+                    .child(format!("{name} is signed out")),
+            )
+            .child(
+                div()
+                    .pl(px(21.))
+                    .text_size(style::size::S12_5)
+                    .text_color(style::text2())
+                    .child(format!(
+                        "The turn didn't start. Run {name} in a terminal once to sign in, then \
+                         try again."
+                    )),
+            )
+            .child(
+                div()
+                    .pl(px(21.))
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .children(open)
+                    .child(again),
+            )
+            .into_any_element()
+    }
+
+    /// The prompt the agent refused at `notice` for being signed out, while
+    /// no prompt followed it and the composer is empty.
+    fn retry_text(&self, notice: &chasm_model::ItemId, cx: &App) -> Option<String> {
+        let actions = self.actions.read(cx);
+        if actions
+            .draft(self.session)
+            .is_some_and(|d| !d.text().trim().is_empty())
+        {
+            return None;
+        }
+        let hub = self.hub.read(cx);
+        let view = self.view(hub, &ScopeId::Main {})?;
+        let mut prompt = None;
+        let mut seen = false;
+        for r in view.rows.values() {
+            match &r.item.body {
+                ItemBody::UserMessage { .. } if seen => return None,
+                ItemBody::UserMessage { text, .. } => prompt = Some(text.clone()),
+                _ if r.item.id == *notice => seen = true,
+                _ => {}
+            }
+        }
+        prompt.filter(|_| seen)
+    }
+
+    fn retry(&mut self, text: &str, cx: &mut Context<Self>) {
+        let session = self.session;
+        self.editor
+            .update(cx, |editor, cx| editor.set_text(text, cx));
+        self.actions.update(cx, |a, cx| {
+            a.edited(session, text, cx);
+            a.send(session, chasm_protocol::SendMode::Queue, cx);
+        });
     }
 
     fn user(
@@ -990,12 +1123,24 @@ fn run_sentence(members: &[&TimelineRow]) -> String {
     }
     let mut groups: Vec<Group> = Vec::new();
     for m in members {
-        let ItemBody::ToolCall { tool, input, .. } = &m.item.body else {
+        let ItemBody::ToolCall {
+            tool,
+            input,
+            result,
+            ..
+        } = &m.item.body
+        else {
             continue;
         };
+        // An edit that failed or was cancelled changed nothing.
+        let failed = m.item.status == ItemStatus::Interrupted
+            || result
+                .as_ref()
+                .is_some_and(|r| r.outcome != ToolOutcome::Success);
         let (verb, noun) = match tool {
             ToolKind::Read => ("read", "file"),
             ToolKind::Grep | ToolKind::Glob | ToolKind::WebSearch => ("searched", "time"),
+            ToolKind::Edit | ToolKind::Write if failed => ("tried to edit", "file"),
             ToolKind::Edit | ToolKind::Write => ("edited", "file"),
             ToolKind::Bash => ("ran", "command"),
             ToolKind::WebFetch => ("fetched", "page"),
@@ -1048,6 +1193,63 @@ fn run_sentence(members: &[&TimelineRow]) -> String {
     }
 }
 
+/// A request the agent made that Chasm doesn't serve, and answered with an
+/// error unseen, as a dashed line (`.refused`).
+fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
+    let method = match req {
+        Request::Unsupported { subtype, .. } => subtype.clone(),
+        Request::Approval { tool, .. } => tool.clone(),
+        Request::Question { .. } => "question".to_owned(),
+    };
+    let what = match method.as_str() {
+        "fs/read_text_file" => "asked Chasm to read a file for it",
+        "fs/write_text_file" => "asked Chasm to write a file for it",
+        m if m.starts_with("terminal/") => "asked Chasm to run a terminal for it",
+        _ => "asked Chasm for something it doesn't serve",
+    };
+    div()
+        .id(SharedString::from(format!("refused-{method}")))
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(28.))
+        .px(px(10.))
+        .border_1()
+        .border_dashed()
+        .border_color(style::edge())
+        .rounded(style::radius::R8)
+        .text_size(style::size::S12_5)
+        .text_color(style::muted())
+        .child(icon(Icon::Info, style::icon::I13).text_color(style::faint()))
+        .child(ellipsis(format!("{} {what}", harness.as_str())))
+        .child(
+            div()
+                .flex_none()
+                .px(px(5.))
+                .rounded(style::radius::R4)
+                .bg(style::panel2())
+                .font_family(style::mono())
+                .text_size(style::size::S11_5)
+                .text_color(style::soft())
+                .child(SharedString::from(method.clone())),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("refused-why")
+                .flex_none()
+                .text_color(style::faint())
+                .tooltip(|_, cx| {
+                    crate::tabs::tip(
+                        "Chasm answers requests it doesn't serve with an error, and the agent \
+                         carries on",
+                        cx,
+                    )
+                })
+                .child("Refused automatically"),
+        )
+}
+
 /// A request's line in the transcript: waiting, or how it was answered.
 /// The card to answer it is in the dock while it is open.
 fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
@@ -1093,6 +1295,7 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
                 Resolution::Expired {} => {
                     (Icon::X, style::faint(), "Unanswered when the run ended")
                 }
+                Resolution::Refused {} => (Icon::X, style::faint(), "Refused automatically"),
             };
             (
                 icon(glyph, style::icon::I13)
@@ -1144,6 +1347,7 @@ fn notice_row(notice: &Notice) -> AnyElement {
         Notice::Interrupted {} => ("Interrupted".to_owned(), style::wait()),
         Notice::RunEnded { outcome } => (run_ended(outcome), style::faint()),
         Notice::Error { message } => (format!("Error · {message}"), style::fail()),
+        Notice::SignedOut {} => ("Signed out".to_owned(), style::fail()),
     };
     div()
         .flex()
@@ -1242,6 +1446,33 @@ mod tests {
         assert_eq!(
             run_sentence(&refs),
             "Read 2 files, searched once and ran 2 commands"
+        );
+    }
+
+    #[test]
+    fn a_failed_edit_changed_no_file() {
+        let fail = |mut row: TimelineRow, outcome| {
+            if let ItemBody::ToolCall { result, .. } = &mut row.item.body {
+                *result = Some(ToolResult {
+                    outcome,
+                    preview: String::new(),
+                    full: None,
+                });
+            }
+            row
+        };
+        let rows = [
+            fail(call(ToolKind::Edit, "Edit", "a.rs"), ToolOutcome::Success),
+            fail(call(ToolKind::Edit, "Edit", "b.rs"), ToolOutcome::Error),
+            fail(
+                call(ToolKind::Write, "Write", "c.rs"),
+                ToolOutcome::Interrupted,
+            ),
+        ];
+        let refs: Vec<&TimelineRow> = rows.iter().collect();
+        assert_eq!(
+            run_sentence(&refs),
+            "Edited 1 file and tried to edit 2 files"
         );
     }
 }
