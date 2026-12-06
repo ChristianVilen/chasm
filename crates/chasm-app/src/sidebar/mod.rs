@@ -1041,9 +1041,9 @@ fn pr_color(pr: &PullRequest) -> Rgba {
 }
 
 /// A pull request's badge, "#482" with a mark for its checks unless it is
-/// merged, which opens it in the browser. `pill` is the chat header's: tinted in its state's
-/// colour. Otherwise it is the sidebar card's, plain, coloured only when
-/// merged or failing.
+/// merged, which opens it in the browser. `pill` is the chat header's
+/// and the chooser's: tinted in its state's colour. Otherwise it is the
+/// sidebar card's, plain, coloured only when merged or failing.
 pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> Stateful<Div> {
     let state = match pr.state {
         PrState::Open => "open",
@@ -1106,6 +1106,8 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
         })
         .when(!pill, |d| d.text_size(style::size::S11))
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        // Before a row that acts on the press, such as the chooser's.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_: &ClickEvent, _, cx| {
             cx.stop_propagation();
             cx.open_url(&url);
@@ -1879,6 +1881,34 @@ mod tests {
         assert_eq!(until(5 * 60_000), "in 5m");
         assert_eq!(until(3 * 3_600_000), "in 3h");
         assert_eq!(until(2 * 86_400_000), "in 2d");
+    }
+
+    #[test]
+    fn pr_colour_is_its_state_unless_checks_fail() {
+        use chasm_protocol::{Checks, PrState, PullRequest};
+
+        use crate::style;
+        let pr = |state, checks| PullRequest {
+            number: 1,
+            url: String::new(),
+            state,
+            checks,
+            review: None,
+        };
+        let colour = |state, checks| super::pr_color(&pr(state, checks));
+        assert_eq!(colour(PrState::Open, None), style::run());
+        assert_eq!(
+            colour(PrState::Draft, Some(Checks::Pending)),
+            style::draft()
+        );
+        assert_eq!(colour(PrState::Open, Some(Checks::Failing)), style::fail());
+        assert_eq!(colour(PrState::Draft, Some(Checks::Failing)), style::fail());
+        // Merged is done with: its old checks don't matter.
+        assert_eq!(
+            colour(PrState::Merged, Some(Checks::Failing)),
+            style::merged()
+        );
+        assert_eq!(colour(PrState::Closed, None), style::faint());
     }
 
     #[test]

@@ -18,7 +18,7 @@ use std::rc::Rc;
 use chasm_client::WorkspaceView;
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::WindowId;
-use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq, Repo, WorktreeRef};
+use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq, PullRequest, Repo, WorktreeRef};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     MouseButton, Rgba, ScrollHandle, SharedString, Subscription, Window, actions, div, font,
@@ -93,6 +93,8 @@ pub struct Row {
     pub tag: Option<String>,
     /// It has live work, which its tag says.
     pub live: bool,
+    /// A worktree's pull request.
+    pub pr: Option<PullRequest>,
     /// Listed only once something is typed.
     pub typed_only: bool,
 }
@@ -134,6 +136,7 @@ pub fn window_rows(
                 path: sidebar::tilde(&group.path),
                 current: here && tabs.is_empty(),
                 tabs: Some(tabs.len()),
+                pr: group.pr.clone(),
                 ..Row::default()
             });
             for tab in tabs {
@@ -334,6 +337,7 @@ pub fn project_rows(
                 detail: entry.name.clone(),
                 path: sidebar::tilde(&w.path),
                 typed_only: true,
+                pr: w.pr.clone(),
                 ..Row::default()
             });
         }
@@ -744,6 +748,11 @@ impl Chooser {
                     .when(!tab, |d| d.child(SharedString::from(row.path.clone())))
                     .when(orphan, |d| d.child(SharedString::from(row.detail.clone()))),
             )
+            .children(
+                row.pr
+                    .as_ref()
+                    .map(|pr| sidebar::pr_badge(format!("chooser-pr-{at}"), pr, true)),
+            )
             .when(row.current, |d| {
                 d.child(tag(if tab { "here" } else { "current" }))
             })
@@ -1045,7 +1054,14 @@ mod tests {
                 locked: false,
                 prunable: false,
                 diff: None,
-                pr: None,
+                // feat-login has a pull request open.
+                pr: (branch == "feat-login").then(|| PullRequest {
+                    number: 482,
+                    url: "https://example.com/482".into(),
+                    state: chasm_protocol::PrState::Open,
+                    checks: None,
+                    review: None,
+                }),
             })
         };
         vec![
@@ -1117,6 +1133,12 @@ mod tests {
         // A worktree without tabs is listed, and says so.
         assert_eq!(rows[3].target, Target::Worktree(wt("/b")));
         assert_eq!(rows[3].tabs, Some(0));
+        // A worktree's row carries its pull request; its tabs' don't.
+        let prs: Vec<Option<u64>> = rows
+            .iter()
+            .map(|r| r.pr.as_ref().map(|p| p.number))
+            .collect();
+        assert_eq!(prs, [None, None, None, Some(482), None]);
     }
 
     #[test]
@@ -1221,6 +1243,9 @@ mod tests {
             ["acme", "feat-login", "fix-crash"]
         );
         assert_eq!(after[typed[1]].target, Target::NewShell(wt("/b")));
+        // A worktree's row carries its pull request; the project's doesn't.
+        assert_eq!(after[typed[1]].pr.as_ref().map(|p| p.number), Some(482));
+        assert!(after[typed[0]].pr.is_none() && after[typed[2]].pr.is_none());
 
         // A registered project chasmd doesn't list, its root gone, isn't
         // offered.
