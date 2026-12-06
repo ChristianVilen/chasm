@@ -92,6 +92,22 @@ talk to each other. A process takes the first of:
 A shim takes its channel from its run's `intent.json` instead, so it stays
 on the channel it started on.
 
+## Installing
+
+`just install` builds the release bundle and installs it at
+`~/Applications/Chasm.app`, and running it again upgrades it: it puts the
+bundle in place as below, then installs or refreshes the LaunchAgent,
+which restarts chasmd as the new build, and waits until chasmd has
+recovered the sessions, listing any it couldn't. If `~/.local/bin` exists, it links the bundle's CLI there
+as `chasm`, unless that name is taken by something else. `--channel NAME`
+installs `Chasm (NAME).app` with a `chasm-NAME` link, `--dest DIR` and
+`--bin-dir DIR` move the bundle and the link, and `--no-build` packages
+the binaries already in `target/release`.
+
+`just uninstall`, with the same options, unloads the LaunchAgent, stops
+chasmd, and removes the link and the bundle. Running sessions keep going,
+and the channel's data stays where `chasm ctl channel` says.
+
 ## Upgrading an installed bundle
 
 Replace the whole bundle in one rename. `scripts/assemble-bundle`, which

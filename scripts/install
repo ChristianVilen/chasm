@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Installs or upgrades the release Chasm.app for a channel, or uninstalls
+# it; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/install [--channel CHANNEL] [--dest DIR] [--bin-dir DIR]
+                       [--no-build]
+       scripts/install --uninstall [--channel CHANNEL] [--dest DIR]
+                       [--bin-dir DIR]
+
+Builds the release bundle with scripts/package straight into DIR, which
+replaces an installed one in one rename, so running sessions keep going.
+Then, with the installed bundle's chasm, it installs or refreshes the
+channel's LaunchAgent, which restarts chasmd as this build (shims keep
+running), and waits until chasmd has recovered; a chasmd serving the
+channel outside the LaunchAgent is replaced by one under it. Running it
+again is the upgrade.
+
+It links the bundle's CLI into the bin directory as `chasm` (stable) or
+`chasm-CHANNEL`, if that directory exists and the name is free or a link
+to a bundle of the channel. The app isn't opened.
+
+--uninstall unloads the channel's LaunchAgent unless it runs another
+bundle's chasmd, stops chasmd (shims keep running), removes the link if
+it points into the bundle and deletes the bundle. With the bundle gone
+already, it still unloads the LaunchAgent and removes the link. The
+channel's data (`chasm ctl channel` prints where) stays.
+
+  --channel CHANNEL  default stable
+  --dest DIR         default ~/Applications
+  --bin-dir DIR      default ~/.local/bin
+  --no-build         use the binaries already in target/release
+USAGE
+}
+
+die() {
+  echo "install: $*" >&2
+  exit 1
+}
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+channel=stable
+dest="$HOME/Applications"
+bin_dir="$HOME/.local/bin"
+build=true
+uninstall=false
+while (($#)); do
+  case "$1" in
+    --channel | --dest | --bin-dir)
+      (($# >= 2)) && [[ -n "$2" ]] || { usage >&2; exit 2; }
+      case "$1" in
+        --channel) channel=$2 ;;
+        --dest) dest=$2 ;;
+        --bin-dir) bin_dir=$2 ;;
+      esac
+      shift
+      ;;
+    --no-build) build=false ;;
+    --uninstall) uninstall=true ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ "$channel" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || die "invalid channel: $channel"
+
+# The names scripts/package gives the channel's bundle.
+if [[ "$channel" == stable ]]; then
+  name=chasm
+  id=dev.Chasm.app
+  link_name=chasm
+else
+  name="Chasm ($channel)"
+  id="$("$root/scripts/bundle-id" dev.Chasm.app "$channel")"
+  link_name="chasm-$channel"
+fi
+
+if $uninstall && ! $build; then usage >&2; exit 2; fi
+if ! $uninstall; then
+  mkdir -p "$dest"
+fi
+# Absolute, so the link and the LaunchAgent name the bundle wherever
+# they are used from.
+[[ ! -d "$dest" ]] || dest="$(cd -P "$dest" && pwd)"
+bundle="$dest/$name.app"
+cli="$bundle/Contents/MacOS/chasm"
+link="$bin_dir/$link_name"
+# What `chasm ctl launch-agent` names the channel's job.
+label="dev.chasm.chasmd.$channel"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+
+# The installed chasm on the channel its Info.plist names, with chasmd and
+# shims from the bundle, whatever session or checkout this runs from.
+chasm() {
+  env -u CHASM_CHANNEL -u CHASM_SESSION -u CHASM_RUN_ID -u CHASMD_BIN \
+    -u CHASM_SHIM_BIN -u CHASM_CLI_BIN "$cli" "$@"
+}
+
+if $uninstall; then
+  if [[ -e "$bundle" || -L "$bundle" ]]; then
+    [[ -d "$bundle" && ! -L "$bundle" ]] || die "not a bundle directory: $bundle"
+    bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
+      "$bundle/Contents/Info.plist" 2>/dev/null)" || bundle_id=""
+    [[ "$bundle_id" == "$id" ]] ||
+      die "$bundle is not a bundle with id $id (has ${bundle_id:-none}); not removing it"
+    present=true
+  else
+    echo "no bundle at $bundle"
+    present=false
+  fi
+  # The channel has one LaunchAgent; one running another bundle's chasmd
+  # belongs to an install elsewhere.
+  job_chasmd="$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$plist" \
+    2>/dev/null)" || job_chasmd=""
+  if [[ -n "$job_chasmd" && "$job_chasmd" != "$bundle/Contents/MacOS/chasmd" ]]; then
+    echo "left the LaunchAgent alone: it runs $job_chasmd"
+  elif $present; then
+    data_dir="$(chasm ctl channel | sed -n 's/^data_dir=//p')"
+    chasm ctl launch-agent uninstall >/dev/null
+    chasm ctl stop >/dev/null
+    echo "unloaded the LaunchAgent and stopped chasmd on channel $channel"
+  elif [[ -e "$plist" ]]; then
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    rm -f "$plist"
+    echo "unloaded the LaunchAgent of channel $channel"
+  fi
+  if [[ -L "$link" && "$(readlink "$link")" == "$cli" ]]; then
+    rm "$link"
+    echo "removed $link"
+  fi
+  if $present; then
+    rm -rf "$bundle"
+    echo "removed $bundle"
+  fi
+  echo "kept the channel's data${data_dir:+ in $data_dir}"
+  exit 0
+fi
+
+package=(--channel "$channel" --out "$dest")
+$build || package+=(--no-build)
+"$root/scripts/package" "${package[@]}" >/dev/null
+echo "installed $bundle"
+
+# The pid= of `chasm ctl` output on stdin.
+pid_of() { sed -n 's/^pid=//p'; }
+
+# Reloading the job stops a chasmd launchd runs and starts this build's.
+# Any other chasmd serving the channel, such as one an open app started
+# while the job was unloaded, is replaced by one under the job.
+chasm ctl launch-agent install >/dev/null
+status="$(chasm ctl start)"
+if [[ "$(pid_of <<<"$status")" != "$(chasm ctl launch-agent status | pid_of)" ]]; then
+  status="$(chasm ctl restart)"
+fi
+echo "LaunchAgent $label loaded; chasmd running:"
+grep -E '^(pid|build_id|blocker|blocked_session)=' <<<"$status" | sed 's/^/  /'
+[[ "$(pid_of <<<"$status")" == "$(chasm ctl launch-agent status | pid_of)" ]] ||
+  echo "warning: that chasmd isn't the LaunchAgent's; \`chasm ctl restart\` hands it over"
+
+if [[ ! -d "$bin_dir" ]]; then
+  echo "skipped the CLI link: $bin_dir does not exist"
+elif [[ -L "$link" && "$(readlink "$link")" == "$cli" ]]; then
+  echo "kept $link -> $cli"
+elif [[ ! -e "$link" && ! -L "$link" ]]; then
+  ln -s "$cli" "$link"
+  echo "linked $link -> $cli"
+elif [[ -L "$link" && "$(readlink "$link")" == */"$name.app/Contents/MacOS/chasm" ]]; then
+  # The channel's bundle at another destination.
+  ln -sfh "$cli" "$link"
+  echo "relinked $link -> $cli"
+else
+  echo "skipped the CLI link: $link exists and isn't a link to $name.app"
+fi
+
+uninstall_cmd=(just uninstall)
+[[ "$channel" == stable ]] || uninstall_cmd+=(--channel "$channel")
+[[ "$dest" == "$HOME/Applications" ]] || uninstall_cmd+=(--dest "$dest")
+[[ "$bin_dir" == "$HOME/.local/bin" ]] || uninstall_cmd+=(--bin-dir "$bin_dir")
+echo
+echo "open it:    open $(printf '%q' "$bundle")"
+echo "            (quit and reopen a running app to switch it to this build)"
+uninstall_line="$(printf '%q ' "${uninstall_cmd[@]}")"
+echo "uninstall:  ${uninstall_line% }"

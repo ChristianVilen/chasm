@@ -60,6 +60,17 @@ notify-example *args:
 package *args:
     scripts/package "$@"
 
+# Build the release Chasm.app and install or upgrade it in ~/Applications,
+# with its LaunchAgent and a `chasm` link in ~/.local/bin; sessions keep
+# running (see `scripts/install --help`)
+install *args:
+    scripts/install "$@"
+
+# Unload the LaunchAgent, remove the `chasm` link and the bundle that
+# `just install` put in place; the channel's data stays
+uninstall *args:
+    scripts/install --uninstall "$@"
+
 # Upgrade live sessions from the previous chasmd protocol's binaries to this
 # checkout's on a throwaway channel and check they survive and reattach
 upgrade-test *args:

@@ -60,6 +60,10 @@ explicitly asked:
   upgrades live sessions from the previous chasmd protocol's binaries. Run
   both when a change touches upgrades, channels or the bundle;
   `docs/compatibility.md` is the policy they check.
+- `just install` builds the release bundle and installs or upgrades it
+  (see "Installing" in `docs/compatibility.md`); `just uninstall` undoes
+  it. Test them only on a throwaway `--channel` with a temporary `--dest`
+  and `--bin-dir`.
 - `just demo-app` runs chasm-app against a demo fixture. A window launched
   from a background shell opens behind other windows, and GPUI doesn't draw
   a covered window, so captures show its first frame ("Connecting to

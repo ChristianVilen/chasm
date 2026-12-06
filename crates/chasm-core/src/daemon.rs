@@ -90,11 +90,12 @@ pub fn kickstart_launch_agent(paths: &ChannelPaths) -> io::Result<bool> {
 }
 
 /// The chasmd to start: [`CHASMD_BIN_ENV`], else the `chasmd` next to the
-/// running executable.
+/// running executable, symlinks resolved, so a `chasm` linked onto `PATH`
+/// starts the chasmd of its bundle.
 pub fn chasmd_bin() -> io::Result<PathBuf> {
     match std::env::var_os(CHASMD_BIN_ENV) {
         Some(path) => Ok(PathBuf::from(path)),
-        None => Ok(std::env::current_exe()?.with_file_name("chasmd")),
+        None => Ok(std::fs::canonicalize(std::env::current_exe()?)?.with_file_name("chasmd")),
     }
 }
 
