@@ -4,7 +4,10 @@
 //! Retry, Open terminal and Continue anyway. The session's prompts wait
 //! until setup ends.
 
-use chasm_protocol::{Action, WorktreeOpRow, WorktreeOpState, WorktreeRef, WorktreeStage};
+use chasm_model::ActionId;
+use chasm_protocol::{
+    ActResult, Action, Rejection, WorktreeOpRow, WorktreeOpState, WorktreeRef, WorktreeStage,
+};
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*, px, relative};
 
 use super::ui::{self, Tone};
@@ -164,6 +167,27 @@ impl ChatView {
                 .text_color(style::text2())
                 .child(SharedString::from(f.message.clone()))
         });
+        // Why the last Retry, Continue anyway or Stop was refused, while
+        // the setup is as it was then.
+        let refused = (self.setup_acted.as_ref())
+            .filter(|acted| acted.op == row.id && acted.state == row.state)
+            .and_then(|acted| acted.why.clone())
+            .map(|why| {
+                let mut chars = why.chars();
+                let why: String = (chars.next().into_iter())
+                    .flat_map(char::to_uppercase)
+                    .chain(chars)
+                    .collect();
+                format!("{why}.")
+            })
+            .map(|why| {
+                div()
+                    .mt(px(9.))
+                    .text_size(style::size::S12)
+                    .text_color(style::fail())
+                    .debug_selector(|| "setup-refused".into())
+                    .child(SharedString::from(why))
+            });
         let hook = failure
             .is_some_and(|f| matches!(f.stage, WorktreeStage::Hook | WorktreeStage::Timeout));
         let op = row.id;
@@ -266,7 +290,8 @@ impl ChatView {
                     .children(steps)
                     .children(why),
             )
-            .child(buttons);
+            .child(buttons)
+            .children(refused);
         Some(
             div()
                 .flex_none()
@@ -280,9 +305,51 @@ impl ChatView {
         )
     }
 
-    fn setup_act(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, _| hub.act(action));
+    pub(super) fn setup_act(&mut self, action: Action, cx: &mut Context<Self>) {
+        let Some(row) = self.setup_row() else {
+            return;
+        };
+        let (op, state) = (row.id, row.state.clone());
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.setup_acted = Some(SetupActed {
+            id,
+            op,
+            state,
+            why: None,
+        });
+        cx.notify();
     }
+
+    /// Notes why chasmd refused the checklist's last action. A failed
+    /// step shows its own failure, so a retry failing again adds none.
+    pub(super) fn setup_acked(&mut self, acked: &crate::sync::Acked, cx: &mut Context<Self>) {
+        let Some(acted) = &mut self.setup_acted else {
+            return;
+        };
+        if acked.id != acted.id {
+            return;
+        }
+        acted.why = match &acked.result {
+            ActResult::Rejected {
+                reason: Rejection::WorktreeFailed(_),
+            }
+            | ActResult::Done { .. } => None,
+            ActResult::Rejected {
+                reason: Rejection::AlreadyResolved {} | Rejection::NotFound {},
+            } => Some("setup already ended".into()),
+            ActResult::Rejected { reason } => Some(crate::actions::draft::describe(reason)),
+        };
+        cx.notify();
+    }
+}
+
+/// The setup checklist's last action, and why chasmd refused it.
+pub(super) struct SetupActed {
+    pub id: ActionId,
+    /// The setup it acted on, and its state then.
+    op: ActionId,
+    state: WorktreeOpState,
+    why: Option<String>,
 }
 
 /// The latest `lines` of a step's output in a monospace well, the newest
@@ -314,4 +381,132 @@ fn log_well(log: &[String], lines: usize, cut: bool) -> Div {
                 .whitespace_nowrap()
                 .child(SharedString::from(line.clone()))
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::{ProjectId, WorktreeFailure, WorktreeOpKind};
+    use gpui::TestAppContext;
+
+    use super::super::facts::Facts;
+    use super::super::find::tests::frames;
+    use super::super::tests::{live, mount_split, serve_live};
+    use super::*;
+    use crate::sync::Acked;
+
+    /// A failed setup's Retry that chasmd refuses says why under the
+    /// buttons; a retry that ran and failed again doesn't.
+    #[gpui::test]
+    fn a_refused_setup_action_says_why(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = chats[0].clone();
+        let op = chasm_client::new_action_id();
+        chat.update(cx, |chat, _| {
+            chat.facts = Some(Facts {
+                harness: chasm_model::Harness::Claude,
+                approvals: chasm_model::ApprovalMode::default(),
+                run_approvals: None,
+                model: None,
+                mode: None,
+                effort: None,
+                recall: Vec::new(),
+                blank: false,
+                harnesses: Vec::new(),
+                last_harness: None,
+                project: None,
+                project_name: None,
+                worktree: None,
+                cwd: "/w".into(),
+                setup: Some(Box::new(WorktreeOpRow {
+                    id: op,
+                    kind: WorktreeOpKind::Create,
+                    project: ProjectId("p".into()),
+                    path: "/w".into(),
+                    branch: Some("b".into()),
+                    steps: vec!["Create worktree".into(), "Run hook".into()],
+                    step: 1,
+                    state: WorktreeOpState::Failed {
+                        failure: WorktreeFailure {
+                            stage: WorktreeStage::Hook,
+                            message: "the hook failed".into(),
+                            exit_code: Some(1),
+                            output: String::new(),
+                            truncated: false,
+                        },
+                    },
+                    session: None,
+                    can_continue: true,
+                    log: Vec::new(),
+                    log_truncated: false,
+                    started_ms: 0,
+                })),
+            });
+        });
+        frames(cx);
+        let refused = |cx: &mut gpui::VisualTestContext| cx.debug_bounds("setup-refused").is_some();
+        assert!(!refused(cx));
+
+        let ack =
+            |result: ActResult, chat: &gpui::Entity<ChatView>, cx: &mut gpui::VisualTestContext| {
+                chat.update(cx, |chat, cx| {
+                    chat.setup_act(Action::RetryWorktreeOp { op }, cx);
+                    let id: ActionId = chat.setup_acted.as_ref().unwrap().id;
+                    chat.setup_acked(&Acked { id, result }, cx);
+                });
+                frames(cx);
+            };
+        ack(
+            ActResult::Rejected {
+                reason: Rejection::WorktreeBusy {},
+            },
+            &chat,
+            cx,
+        );
+        assert!(refused(cx));
+        // It goes once the setup moves on.
+        chat.update(cx, |chat, cx| {
+            let setup = chat.facts.as_mut().unwrap().setup.as_mut().unwrap();
+            setup.state = WorktreeOpState::Running {};
+            cx.notify();
+        });
+        frames(cx);
+        assert!(!refused(cx));
+        chat.update(cx, |chat, _| {
+            let setup = chat.facts.as_mut().unwrap().setup.as_mut().unwrap();
+            setup.state = WorktreeOpState::Failed {
+                failure: WorktreeFailure {
+                    stage: WorktreeStage::Hook,
+                    message: "the hook failed".into(),
+                    exit_code: Some(1),
+                    output: String::new(),
+                    truncated: false,
+                },
+            };
+        });
+        ack(
+            ActResult::Rejected {
+                reason: Rejection::WorktreeBusy {},
+            },
+            &chat,
+            cx,
+        );
+        assert!(refused(cx));
+        // Acting again clears it until chasmd answers; failing again shows
+        // in the step.
+        ack(
+            ActResult::Rejected {
+                reason: Rejection::WorktreeFailed(WorktreeFailure {
+                    stage: WorktreeStage::Hook,
+                    message: "again".into(),
+                    exit_code: Some(1),
+                    output: String::new(),
+                    truncated: false,
+                }),
+            },
+            &chat,
+            cx,
+        );
+        assert!(!refused(cx));
+    }
 }

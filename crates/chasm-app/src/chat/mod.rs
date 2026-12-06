@@ -114,6 +114,7 @@ pub struct ChatView {
     markdown: MarkdownCache,
     /// Edits drawn as diffs.
     diffs: diff::DiffCache,
+    setup_acted: Option<setup::SetupActed>,
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
     markup_plain: Rc<MarkupStyle>,
@@ -217,6 +218,10 @@ impl ChatView {
         .detach();
         // Repainted when it can act again.
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&hub, |this, _, acked: &crate::sync::Acked, cx| {
+            this.setup_acked(acked, cx)
+        })
+        .detach();
         cx.subscribe(&hub, |this, _, fetched: &crate::sync::Fetched, cx| {
             this.recall_listed(fetched, cx);
             this.earlier_listed(fetched, cx);
@@ -289,6 +294,7 @@ impl ChatView {
             dirty: true,
             markdown: MarkdownCache::default(),
             diffs: diff::DiffCache::default(),
+            setup_acted: None,
             markup: Rc::new(style::chat_markup(true)),
             markup_plain: Rc::new(style::chat_markup(false)),
             wells: HashMap::new(),
