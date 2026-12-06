@@ -74,9 +74,14 @@ demo-app:
 bench *args:
     scripts/bench "$@"
 
+# Soak chasm on a throwaway channel: fake agents, floods, kill -9 of chasmd
+# and shims, restarts, with invariant checks (see `scripts/soak --help`)
+soak *args:
+    scripts/soak "$@"
+
 # Lint the shell scripts and hooks
 shellcheck:
-    shellcheck $(find scripts hooks -maxdepth 1 -type f ! -name '*.py' | sort)
+    shellcheck $(find scripts hooks -maxdepth 1 -type f ! -name '*.py' ! -name '*.c' | sort)
 
 # Configure Git to use the repository hooks
 install-hooks:

@@ -1,0 +1,1805 @@
+#!/usr/bin/env python3
+"""Soaks chasm on a throwaway channel and checks its invariants; see usage.
+
+Everything runs from binaries copied into a private work directory,
+/private/tmp/chasm-soak.XXXXXX, so the soak's processes are exactly those
+whose executable lies there. Only those are ever signalled: each PID is
+checked again, by its executable path, right before its signal, and a
+selection of more than MAX_SELECTION processes is refused.
+"""
+
+import argparse
+import ctypes
+import json
+import os
+import random
+import re
+import secrets
+import selectors
+import shutil
+import signal
+import sqlite3
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORK_RE = re.compile(r"^/private/tmp/chasm-soak\.[A-Za-z0-9]{6}$")
+# The most processes one selection may signal.
+MAX_SELECTION = 50
+# Binaries staged into the work directory, by the role they play.
+ROLES = ("chasmd", "chasm-shim", "fake-claude", "chasm-app", "soak-flood")
+# Rejections chasmd doesn't store as the receipt, so the same action may be
+# sent again.
+RETRYABLE = {"NotReady", "StopPending", "Internal"}
+
+USAGE = """\
+scripts/soak run [--duration 2h] [--sessions 32] [--worktrees 4]
+                 [--terminals 3] [--no-app] [--real N] [--seed S] [--keep]
+scripts/soak report DIR
+scripts/soak dry-run-cleanup DIR
+
+run: builds chasm, chasmd, chasm-shim, fake-claude and (unless --no-app)
+chasm-app, copies them into a new /private/tmp/chasm-soak.XXXXXX and soaks a
+throwaway channel soak-xxxxxx: SESSIONS fake-claude agents across
+WORKTREES linked worktrees, TERMINALS flooded terminals, and workers that
+send prompts (approvals, questions, long, streaming and working turns),
+edit drafts, queue, edit, remove and steer prompts, interrupt, snooze,
+wake, settle and restore. Chaos windows kill -9 chasmd and shims and restart
+chasmd and chasm-app; steady windows keep them alive to measure memory and
+file descriptors. Checkpoints quiesce the agents and check: drafts match
+what the soak wrote, every action's receipt is the result it got, every
+sent prompt is in the transcript once, session and terminal ids stay
+listed, runs are attached, and runs that survived a chasmd kill reattached
+with the same child. Anomalies go to anomalies.jsonl and the report.
+
+--real N runs N real claude agents instead of fake-claude (small tasks in
+throwaway repos; costs money), with chasmd and app restarts but no shim
+kills. Real claude processes are never signalled.
+
+report: prints the summary of a run kept with --keep or still running.
+dry-run-cleanup: prints what cleanup would signal for work directory DIR.
+"""
+
+
+def die(msg):
+    print(f"soak: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def now():
+    return time.time()
+
+
+def parse_duration(text):
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([smh]?)", text)
+    if not m:
+        raise argparse.ArgumentTypeError(f"bad duration {text!r}")
+    return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
+
+
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def ulid():
+    value = (int(now() * 1000) << 80) | secrets.randbits(80)
+    return "".join(CROCKFORD[(value >> (5 * i)) & 31] for i in reversed(range(26)))
+
+
+# ---------------------------------------------------------------- libproc
+
+_libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+_libproc.proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+_libproc.proc_pidinfo.argtypes = [
+    ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+_libproc.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+_libproc.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+
+
+def pidpath(pid):
+    buf = ctypes.create_string_buffer(4096)
+    n = _libproc.proc_pidpath(pid, buf, 4096)
+    return buf.value.decode(errors="replace") if n > 0 else None
+
+
+def all_pids():
+    """Every PID; raises if the kernel can't list them, so a failed
+    listing is never taken for "none of ours"."""
+    n = _libproc.proc_listallpids(None, 0)
+    if n <= 0:
+        raise OSError(ctypes.get_errno(), "proc_listallpids failed")
+    buf = (ctypes.c_int * (n + 1024))()
+    n = _libproc.proc_listallpids(buf, ctypes.sizeof(buf))
+    if n <= 0 or n >= len(buf):
+        raise OSError(ctypes.get_errno(), "proc_listallpids failed or truncated")
+    return [p for p in buf[:n] if p > 0]
+
+
+def mem_kb(pid):
+    """Resident size and physical footprint in KiB, or None."""
+    buf = ctypes.create_string_buffer(256)
+    if _libproc.proc_pid_rusage(pid, 0, buf) != 0:  # RUSAGE_INFO_V0
+        return None
+    resident = int.from_bytes(buf.raw[64:72], "little")
+    footprint = int.from_bytes(buf.raw[72:80], "little")
+    return resident // 1024, footprint // 1024
+
+
+def fd_count(pid):
+    size = 8 * 8192
+    buf = ctypes.create_string_buffer(size)
+    n = _libproc.proc_pidinfo(pid, 1, 0, buf, size)  # PROC_PIDLISTFDS
+    return n // 8 if n > 0 else None
+
+
+def args_of(pid):
+    out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
+                         capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+# ------------------------------------------------------------- the soak
+
+
+class Soak:
+    def __init__(self, work, channel, opts):
+        self.work = work
+        self.bin = work / "bin"
+        self.channel = channel
+        self.opts = opts
+        self.rng = random.Random(opts.seed)
+        self.lock = threading.RLock()
+        self.journal_f = open(work / "journal.jsonl", "a", buffering=1)
+        self.anomaly_f = open(work / "anomalies.jsonl", "a", buffering=1)
+        self.metrics_f = open(work / "metrics.csv", "a", buffering=1)
+        if self.metrics_f.tell() == 0:
+            self.metrics_f.write("t,window,role,pid,key,rss_kb,footprint_kb,fds\n")
+        self.env = dict(os.environ)
+        self.sessions = {}  # id -> Session
+        self.terminals = {}  # id -> dict
+        self.window = "setup"
+        self.start = now()
+        self.drive = threading.Event()
+        self.stop = threading.Event()
+        self.busy = 0
+        self.busy_cv = threading.Condition(self.lock)
+        self.app = None
+        self.app_launches = 0
+        self.counts = {}
+        self.data_dir = None
+        self.runtime_dir = None
+        # Set once the channel's directories were found unused, so only a
+        # channel this soak started is ever stopped or removed.
+        self.owns_channel = False
+        self.app_lock = threading.RLock()
+        self.app_log_seen = {}  # app log name -> lines already checked
+        self.threads = []
+        self.real = opts.real
+        # Shims never killed on purpose: the long-lived cohort for memory.
+        self.killed_runs = set()
+
+    # -- records
+
+    def journal(self, kind, **fields):
+        fields.update(t=round(now(), 3), kind=kind, window=self.window)
+        with self.lock:
+            self.journal_f.write(json.dumps(fields) + "\n")
+
+    def count(self, key, n=1):
+        with self.lock:
+            self.counts[key] = self.counts.get(key, 0) + n
+
+    def anomaly(self, kind, **fields):
+        fields.update(t=round(now(), 3), kind=kind, window=self.window,
+                      elapsed_min=round((now() - self.start) / 60, 1))
+        if self.stop.is_set():
+            # Cleanup stops chasmd under whatever is still in flight.
+            self.journal("after_stop", what=kind, fields=fields)
+            return
+        with self.lock:
+            self.anomaly_f.write(json.dumps(fields) + "\n")
+        print(f"soak: ANOMALY {kind}: {json.dumps(fields)[:400]}", file=sys.stderr)
+
+    def log(self, msg):
+        elapsed = (now() - self.start) / 60
+        print(f"[{elapsed:7.1f}m {self.window}] {msg}", flush=True)
+
+    # -- running chasm
+
+    def chasm(self, *args, timeout=60):
+        try:
+            out = subprocess.run([str(self.bin / "chasm"), *args], env=self.env,
+                                 capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return None, "timeout"
+        return out, out.stderr
+
+    def ctl(self, *args, timeout=60):
+        out, _ = self.chasm("ctl", *args, timeout=timeout)
+        if out is None or out.returncode != 0:
+            return None
+        return out.stdout
+
+    def fields(self, text):
+        return dict(line.split("=", 1) for line in (text or "").splitlines() if "=" in line)
+
+    def act(self, *args, deadline=240):
+        """Sends an action with an ID of the soak's, retrying the same ID
+        until chasmd decides it. Returns (action_id, result) or (id, None)."""
+        action_id = ulid()
+        self.journal("act", id=action_id, args=list(args))
+        self.count("act")
+        end = now() + deadline
+        attempts = 0
+        failed_attempts = 0
+        while True:
+            attempts += 1
+            out, err = self.chasm("ctl", "act", "--action-id", action_id, *args, timeout=60)
+            result = None
+            if out is not None:
+                for line in out.stdout.splitlines():
+                    if line.startswith("{"):
+                        try:
+                            result = json.loads(line)["result"]
+                        except (ValueError, KeyError):
+                            pass
+            if result is not None:
+                reason = rejection(result)
+                if reason not in RETRYABLE:
+                    self.journal("result", id=action_id, result=result,
+                                 attempts=attempts, failed_attempts=failed_attempts)
+                    if failed_attempts:
+                        self.count("act_retried_after_failure")
+                    if reason:
+                        self.count(f"rejected:{reason}")
+                    return action_id, result
+                if reason == "Internal":
+                    self.anomaly("internal_rejection", id=action_id, args=list(args),
+                                 result=result)
+            else:
+                failed_attempts += 1
+            if now() > end or self.stop.is_set():
+                self.journal("unresolved", id=action_id, attempts=attempts,
+                             last_err=(err or "")[-300:])
+                self.anomaly("action_unresolved", id=action_id, args=list(args),
+                             attempts=attempts, last_err=(err or "")[-300:])
+                return action_id, None
+            time.sleep(min(0.25 * attempts, 2))
+
+    def watch_snapshot(self, topic, timeout=20):
+        """The body of the first snapshot of `topic`, or None."""
+        proc = subprocess.Popen([str(self.bin / "chasm"), "ctl", "watch", topic],
+                                env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        end = now() + timeout
+        buf = b""
+        sel = selectors.DefaultSelector()
+        sel.register(proc.stdout, selectors.EVENT_READ)
+        try:
+            while now() < end:
+                if not sel.select(end - now()):
+                    return None
+                chunk = os.read(proc.stdout.fileno(), 1 << 16)
+                if not chunk:
+                    return None
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if not line.startswith(b'{"Snapshot"'):
+                        continue
+                    try:
+                        body = json.loads(line)["Snapshot"]["body"]
+                    except (ValueError, KeyError, TypeError):
+                        return None
+                    # A topic still building sends its progress first.
+                    if "Building" not in body:
+                        return body
+            return None
+        finally:
+            sel.close()
+            # Only this thread kills and reaps it.
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+    def status(self):
+        text = self.ctl("status", timeout=20)
+        if text is None:
+            return None
+        head = {}
+        runs = {}
+        for line in text.splitlines():
+            if line.startswith("run "):
+                f = dict(p.split("=", 1) for p in line.split()[1:] if "=" in p)
+                runs[(f["session"], f["run"])] = f
+            elif "=" in line:
+                k, v = line.split("=", 1)
+                head[k] = v
+        head["runs"] = runs
+        return head
+
+    def wait_ready(self, timeout=120):
+        end = now() + timeout
+        while now() < end:
+            st = self.status()
+            if st and st.get("phase") == "ready":
+                return st
+            time.sleep(0.5)
+        return None
+
+    def db(self):
+        con = sqlite3.connect(f"file:{self.data_dir}/chasm.sqlite?mode=ro", uri=True,
+                              timeout=30)
+        con.execute("PRAGMA busy_timeout = 30000")
+        return con
+
+    # -- process ownership
+
+    def ours(self, role):
+        """PIDs of this soak's processes in `role`: those whose executable
+        is the soak's own copy. Refuses (raises) above MAX_SELECTION."""
+        assert role in ROLES
+        target = str(self.bin / role)
+        me = {os.getpid(), os.getppid()}
+        pids = [p for p in all_pids() if p > 1 and p not in me and pidpath(p) == target]
+        if len(pids) > MAX_SELECTION:
+            raise RuntimeError(f"{len(pids)} {role} processes match; refusing to select")
+        return pids
+
+    def send_signal(self, pid, sig, role):
+        """Signals `pid` if it is still this soak's `role` process."""
+        if role not in ROLES or sig not in (signal.SIGTERM, signal.SIGKILL) or \
+                not WORK_RE.match(str(self.work)):
+            raise ValueError(f"refusing signal {sig} to role {role} in {self.work}")
+        if not isinstance(pid, int) or pid <= 1 or pid in (os.getpid(), os.getppid()):
+            self.anomaly("refused_signal", pid=pid, role=role, why="bad pid")
+            return False
+        if pidpath(pid) != str(self.bin / role):
+            self.journal("signal_skipped", pid=pid, role=role, path=pidpath(pid))
+            return False
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError) as e:
+            self.journal("signal_failed", pid=pid, role=role, error=repr(e))
+            return False
+        self.journal("signal", pid=pid, role=role, sig=int(sig))
+        return True
+
+    # -- setup
+
+    def setup(self):
+        opts = self.opts
+        self.bin.mkdir()
+        target = ROOT / "target" / "debug"
+        names = ["chasm", "chasmd", "chasm-shim", "fake-claude"]
+        if opts.app:
+            names.append("chasm-app")
+        for name in names:
+            shutil.copy2(target / name, self.bin / name)
+        subprocess.run(["cc", "-O2", "-o", str(self.bin / "soak-flood"),
+                        str(ROOT / "scripts" / "soak-flood.c")], check=True)
+        fake = self.work / "fake"
+        fake.mkdir()
+        (fake / "script-default").write_text("### respond\n")
+        self.env.update(CHASM_CHANNEL=self.channel, CHASM_SHELL_BIN="/bin/sh")
+        for var in ("CHASMD_BIN", "CHASM_SHIM_BIN", "CHASM_CLI_BIN", "CHASM_DEV_CONTROL"):
+            self.env.pop(var, None)
+        if not self.real:
+            claude = self.bin / "claude"
+            claude.write_text(
+                f"#!/bin/sh\nFAKE_CLAUDE_DIR='{fake}' exec '{self.bin}/fake-claude' \"$@\"\n")
+            claude.chmod(0o755)
+            self.env.update(CHASM_CLAUDE_BIN=str(claude), CLAUDE_CONFIG_DIR=str(fake))
+        else:
+            self.env.pop("CHASM_CLAUDE_BIN", None)
+            # Small tasks on a small model keep the cost down.
+            self.env.setdefault("ANTHROPIC_MODEL", "claude-haiku-5-5")
+        lines = self.fields(self.ctl("channel"))
+        data_dir, runtime_dir = lines.get("data_dir"), lines.get("runtime_dir")
+        if not data_dir or not runtime_dir:
+            die("cannot resolve the channel's directories")
+        if os.path.exists(data_dir) or os.path.exists(runtime_dir):
+            die(f"channel {self.channel} is in use")
+        self.data_dir, self.runtime_dir = data_dir, runtime_dir
+        if os.path.exists(self.data_dir) or os.path.exists(self.runtime_dir):
+            die(f"channel {self.channel} is in use")
+        self.owns_channel = True
+        (self.work / "channel.json").write_text(json.dumps(
+            {"channel": self.channel, "data_dir": self.data_dir,
+             "runtime_dir": self.runtime_dir, "seed": opts.seed,
+             "commit": subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                                      capture_output=True, text=True).stdout.strip(),
+             "opts": {k: v for k, v in vars(opts).items() if k != "func"}}))
+        st = self.fields(self.ctl("start", timeout=120))
+        if "pid" not in st:
+            die("chasmd did not start")
+        self.log(f"chasmd {st['pid']} on channel {self.channel}, work {self.work}")
+
+        # Repositories: worktrees spread over two projects.
+        worktrees = []
+        nrepos = 1 if self.real else 2
+        for r in range(nrepos):
+            repo = self.work / f"repo{r}"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            (repo / "README.md").write_text(f"# repo{r}\n")
+            if self.real:
+                (repo / "numbers.txt").write_text("".join(f"{i}\n" for i in range(1, 21)))
+            git = ["git", "-C", str(repo), "-c", "user.name=soak",
+                   "-c", "user.email=soak@example.invalid"]
+            subprocess.run(git + ["add", "."], check=True)
+            subprocess.run(git + ["commit", "-q", "-m", "init"], check=True)
+            if self.ctl("project", "add", str(repo)) is None:
+                die(f"cannot add project {repo}")
+            worktrees.append(str(repo))
+        n = max(opts.worktrees, 1) if not self.real else max(self.real, 1)
+        for w in range(n - nrepos if n > nrepos else 0):
+            repo = self.work / f"repo{w % nrepos}"
+            path = self.work / f"wt{w}"
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b",
+                            f"soak/wt{w}", str(path)], check=True)
+            worktrees.append(str(path))
+        self.worktrees = worktrees
+
+        count = self.real or opts.sessions
+        for i in range(count):
+            cwd = worktrees[i % len(worktrees)]
+            aid, res = self.act("new-session", "--cwd", cwd)
+            sid = created_session(res)
+            if not sid:
+                die(f"new-session in {cwd} failed: {res}")
+            self.sessions[sid] = Session(sid, cwd)
+        self.log(f"{len(self.sessions)} sessions across {len(worktrees)} worktrees")
+
+        for i in range(0 if self.real else opts.terminals):
+            cwd = worktrees[i % len(worktrees)]
+            beat = self.work / f"flood{i}.count"
+            # Two terminals flood steadily; others burst harder, less often.
+            burst, pause = (400, 100) if i % 2 == 0 else (4000, 1500)
+            cmd = f"exec '{self.bin}/soak-flood' t{i} '{beat}' {burst} {pause}"
+            out, err = self.chasm("terminal", "create", "--worktree", cwd, "--command", cmd)
+            f = self.fields(out.stdout if out else "")
+            if "terminal" not in f:
+                die(f"terminal create failed: {err}")
+            self.terminals[f["terminal"]] = {"cwd": cwd, "beat": beat, "run": f.get("run")}
+        if self.terminals:
+            self.log(f"{len(self.terminals)} flood terminals")
+
+    # -- the app
+
+    def app_start(self):
+        if not self.opts.app or self.stop.is_set():
+            return
+        with self.app_lock:
+            self.app_launches += 1
+            log = self.work / f"app-{self.app_launches}.log"
+            with open(log, "w") as f:
+                self.app = (subprocess.Popen([str(self.bin / "chasm-app")], env=self.env,
+                                             stdout=f, stderr=subprocess.STDOUT,
+                                             stdin=subprocess.DEVNULL), log)
+        self.journal("app_start", pid=self.app[0].pid, log=str(log))
+        if not self.wait_log(log, f"chasm-app: ready on channel {self.channel}", 0, 90):
+            self.anomaly("app_not_ready", log=str(log), tail=tail(log))
+        else:
+            self.log(f"app {self.app[0].pid} ready")
+
+    def app_stop(self, sig=signal.SIGTERM):
+        with self.app_lock:
+            self._app_stop(sig)
+
+    def _app_stop(self, sig):
+        if not self.app:
+            return
+        proc, log = self.app
+        if proc.poll() is None:
+            self.send_signal(proc.pid, sig, "chasm-app")
+            try:
+                proc.wait(15)
+            except subprocess.TimeoutExpired:
+                self.send_signal(proc.pid, signal.SIGKILL, "chasm-app")
+                proc.wait(5)
+        else:
+            self.anomaly("app_exited", code=proc.returncode, log=str(log), tail=tail(log))
+        self.app = None
+
+    def app_check_alive(self):
+        with self.app_lock:
+            self._app_check_alive()
+
+    def app_offset(self):
+        with self.app_lock:
+            return self.app[1].stat().st_size if self.app else 0
+
+    def _app_check_alive(self):
+        if self.app and self.app[0].poll() is not None:
+            self.anomaly("app_exited", code=self.app[0].returncode, log=str(self.app[1]),
+                         tail=tail(self.app[1]))
+            self.app = None
+            self.app_start()
+
+    def wait_log(self, log, text, offset, timeout):
+        end = now() + timeout
+        while now() < end:
+            try:
+                data = log.read_bytes()[offset:].decode(errors="replace")
+            except OSError:
+                data = ""
+            if text in data:
+                return True
+            time.sleep(0.5)
+        return False
+
+    # -- driving sessions
+
+    def live(self, sid):
+        text = self.ctl("live", sid, timeout=30)
+        try:
+            return json.loads(text) if text else None
+        except ValueError:
+            return None
+
+    def worker(self, wid):
+        rng = random.Random(f"{self.opts.seed}-{wid}")
+        while not self.stop.is_set():
+            if not self.drive.wait(1):
+                continue
+            with self.lock:
+                # Admission is decided under the lock pause() drains with.
+                if self.stop.is_set() or not self.drive.is_set():
+                    continue
+                free = [s for s in self.sessions.values() if not s.busy]
+                if not free:
+                    s = None
+                else:
+                    s = rng.choice(free)
+                    s.busy = True
+                    self.busy += 1
+            if s is None:
+                time.sleep(0.2)
+                continue
+            try:
+                self.step(s, rng)
+            except Exception as e:  # noqa: BLE001 - logged and the soak goes on
+                self.anomaly("driver_error", session=s.id, error=repr(e))
+            finally:
+                with self.lock:
+                    s.busy = False
+                    self.busy -= 1
+                    self.busy_cv.notify_all()
+            time.sleep(rng.uniform(0.3, 1.5) if not self.real else rng.uniform(5, 15))
+
+    def step(self, s, rng, quiesce=False):
+        live = self.live(s.id)
+        if live is None:
+            return
+        run, turn = live.get("run", {}), live.get("turn", {})
+        if live.get("last_turn"):
+            s.last_turn = (str(live["last_turn"]["run"]), str(live["last_turn"]["n"]))
+        reqs = live.get("open_requests") or []
+        if s.settled:
+            if quiesce or now() - s.settled_at > 30 and rng.random() < 0.5:
+                aid, res = self.act("restore", s.id)
+                if is_done(res):
+                    s.settled = False
+                    self.count("restored")
+            return
+        if reqs:
+            self.answer(s, reqs[0], rng)
+            return
+        if "Ended" in run and not quiesce and rng.random() < 0.3:
+            # Otherwise the next prompt resumes it.
+            self.count("resume")
+            out, err = self.chasm("ctl", "resume", s.id, timeout=60)
+            ok = out is not None and out.returncode == 0
+            self.journal("resume", session=s.id, ok=ok,
+                         out=(out.stdout if out else "")[-300:], err=(err or "")[-300:])
+            # The run moved on, or another resume or chasmd's recovery
+            # after a restart has it: refusals the caller retries.
+            benign = ("settled", "moved on", "has not ended", "being resumed already",
+                      "recovery is running")
+            if not ok and not any(b in (err or "") for b in benign):
+                self.anomaly("resume_failed", session=s.id, err=(err or "")[-300:],
+                             out=(out.stdout if out else "")[-300:])
+            return
+        running = "Running" in turn
+        if quiesce:
+            # A turn that went on this long is working until interrupted,
+            # whatever prompt started it.
+            since = turn.get("Running", {}).get("since_ms", 0) / 1000
+            if running and now() - since > (180 if self.real else 15):
+                t = turn["Running"]["turn"]
+                self.act("interrupt", s.id, str(t["run"]), str(t["n"]))
+            return
+        roll = rng.random()
+        if running:
+            if roll < 0.25:
+                self.send(s, rng, queue_only=True)
+            elif roll < 0.45 and s.queued:
+                self.queue_op(s, rng)
+            elif roll < 0.65 and s.last_verb in ("work", "tasks"):
+                t = turn["Running"]["turn"]
+                self.act("interrupt", s.id, str(t["run"]), str(t["n"]))
+            elif roll < 0.72:
+                self.send(s, rng, steer=True)
+            else:
+                self.set_draft(s, rng)
+            return
+        if roll < 0.45 and not self.real:
+            self.send(s, rng)
+        elif self.real and now() - s.sent_at > 240:
+            self.send(s, rng)
+        elif roll < 0.72:
+            self.set_draft(s, rng)
+        elif roll < 0.80:
+            if rng.random() < 0.5:
+                until = int((now() + rng.uniform(20, 120)) * 1000)
+                aid, res = self.act("snooze", s.id, "--until-ms", str(until))
+            else:
+                aid, res = self.act("snooze", s.id, "--until-needed")
+            if is_done(res):
+                self.count("snoozed")
+        elif roll < 0.86:
+            self.act("wake", s.id)
+        elif roll < 0.92 and not self.real:
+            aid, res = self.act("settle", s.id)
+            if is_done(res):
+                s.settled, s.settled_at = True, now()
+                self.count("settled")
+        elif s.last_turn:
+            self.act("mark-seen", s.id, *s.last_turn)
+
+    def answer(self, s, req, rng):
+        rid = req["id"]
+        run, provider = str(rid["run"]), rid["provider"]
+        body = req.get("req", {})
+        if "Question" in body:
+            q = body["Question"]
+            questions = q.get("questions") or []
+            answers = []
+            for item in questions:
+                opts = item.get("options") or [{}]
+                label = opts[rng.randrange(len(opts))].get("label", "ok")
+                answers += ["--answer", f"{item.get('question', '')}={label}"]
+            if answers:
+                aid, res = self.act("answer", s.id, run, provider, *answers)
+            else:
+                aid, res = self.act("deny", s.id, run, provider)
+            self.count("answered")
+            return
+        roll = 0 if self.real else rng.random()
+        if roll < 0.6:
+            self.act("approve", s.id, run, provider)
+            self.count("approved")
+        elif roll < 0.75:
+            self.act("approve-always", s.id, run, provider)
+            self.count("approved_always")
+        else:
+            self.act("deny", s.id, run, provider)
+            self.count("denied")
+
+    VERBS = [("done", 26), ("long", 8), ("stream 60 15", 8), ("approval", 16),
+             ("question", 10), ("work", 10), ("tasks 3 run", 4), ("tasks 5", 3),
+             ("fail", 3), ("rate-limit", 2), ("interrupt", 3), ("context 40", 2)]
+    REAL_TASKS = [
+        "In numbers.txt, how many of the numbers are prime? Answer with just the count.",
+        "Append a line 'checked {tok}' to notes.txt (create it if missing).",
+        "Read README.md and reply with its first line only.",
+        "Run `git status --short` and tell me in one line what changed.",
+        "Write a file sum-{tok}.txt containing the sum of the numbers in numbers.txt.",
+    ]
+
+    def send(self, s, rng, queue_only=False, steer=False):
+        s.seq += 1
+        tok = f"soak-{s.id[-6:]}-{s.seq}"
+        if self.real:
+            verb = "task"
+            text = rng.choice(self.REAL_TASKS).format(tok=tok) + f" ({tok})"
+        else:
+            verb = rng.choices([v for v, _ in self.VERBS], [w for _, w in self.VERBS])[0]
+            if steer:
+                verb = "done"
+            text = f"{verb} {tok}"
+        args = ["send", s.id, text]
+        consume = None
+        if steer:
+            args.append("--steer")
+        elif not queue_only and s.draft[1] and rng.random() < 0.4:
+            consume = s.draft[0]
+            args += ["--draft-rev", str(consume)]
+        aid, res = self.act(*args)
+        s.sent_at = now()
+        if res is None:
+            s.pending[aid] = text
+            if consume is not None:
+                s.draft_unknown = True
+        if is_done(res):
+            s.sent[aid] = text
+            s.queued.append(aid)
+            s.last_verb = verb.split()[0]
+            self.count("sent")
+            rev = (res["Done"] or {}).get("draft_rev")
+            if consume is not None and rev is not None:
+                s.draft = (rev, "")
+        elif rejection(res) == "DraftConflict":
+            self.anomaly("draft_conflict", session=s.id, model=s.draft,
+                         result=res, action=aid)
+            cur = res["Rejected"]["reason"]["DraftConflict"]["current"]
+            s.draft = (cur["rev"], cur["text"])
+
+    def set_draft(self, s, rng):
+        words = rng.randint(0, 30)
+        text = " ".join(rng.choice(["fix", "the", "tests", "äö", "🙂", "line\nbreak",
+                                    "cache", "`code`", "draft"]) for _ in range(words))
+        text = f"draft {s.id[-6:]} r{s.draft[0] + 1}: {text}" if words else ""
+        aid, res = self.act("set-draft", "--base-rev", str(s.draft[0]), s.id, text)
+        if res is None:
+            s.draft_unknown = True
+        if is_done(res):
+            rev = res["Done"].get("draft_rev")
+            if rev != s.draft[0] + 1:
+                self.anomaly("draft_rev_jump", session=s.id, model=s.draft, got=rev)
+            s.draft = (rev, text)
+            self.count("draft_set")
+        elif rejection(res) == "DraftConflict":
+            cur = res["Rejected"]["reason"]["DraftConflict"]["current"]
+            self.anomaly("draft_conflict", session=s.id, model=s.draft, current=cur,
+                         action=aid)
+            s.draft = (cur["rev"], cur["text"])
+
+    def queue_op(self, s, rng):
+        with self.db() as con:
+            rows = con.execute(
+                "SELECT action_id, text FROM prompts WHERE session_id = ? AND "
+                "status = 'queued' ORDER BY seq", (s.id,)).fetchall()
+        if not rows:
+            return
+        prompt, text = rng.choice(rows)
+        roll = rng.random()
+        if roll < 0.35:
+            aid, res = self.act("remove-queued", s.id, prompt)
+            if is_done(res):
+                s.removed.add(prompt)
+                self.count("queue_removed")
+        elif roll < 0.65:
+            aid, res = self.act("edit-queued", "--base-rev", str(s.draft[0]), s.id, prompt)
+            if is_done(res):
+                s.removed.add(prompt)
+                new = text if not s.draft[1] else f"{s.draft[1]}\n\n{text}"
+                s.draft = (res["Done"].get("draft_rev"), new)
+                self.count("queue_edited")
+            elif rejection(res) == "DraftConflict":
+                self.anomaly("draft_conflict", session=s.id, model=s.draft, result=res)
+                cur = res["Rejected"]["reason"]["DraftConflict"]["current"]
+                s.draft = (cur["rev"], cur["text"])
+            elif res is None:
+                s.draft_unknown = True
+        else:
+            aid, res = self.act("send-queued-now", s.id, prompt)
+            if is_done(res):
+                self.count("queue_sent_now")
+
+    # -- chaos
+
+    def kill_chasmd(self):
+        st = self.status()
+        if not st:
+            self.anomaly("status_unavailable_before_kill")
+            return
+        pid = int(st["pid"])
+        attached = {k: v for k, v in st["runs"].items() if v.get("state") == "attached"}
+        offset = self.app_offset()
+        self.log(f"kill -9 chasmd {pid} ({len(attached)} attached runs)")
+        # Actions in flight as chasmd dies: their results are lost with the
+        # connection, and the same IDs sent again must be decided once.
+        burst = self.burst(self.rng.randint(3, 8))
+        time.sleep(self.rng.uniform(0, 0.05))
+        if not self.send_signal(pid, signal.SIGKILL, "chasmd"):
+            self.anomaly("chasmd_not_signalled", pid=pid)
+            return
+        self.count("chasmd_kill9")
+        time.sleep(self.rng.uniform(0.2, 4))
+        self.restart_check(attached, offset, "kill9", st.get("epoch"))
+        for t in burst:
+            t.join(300)
+
+    def restart_chasmd(self):
+        st = self.status()
+        attached = {k: v for k, v in (st or {}).get("runs", {}).items()
+                    if v.get("state") == "attached"}
+        offset = self.app_offset()
+        self.log("chasmd stop/start")
+        if self.ctl("stop", timeout=60) is None:
+            self.anomaly("chasmd_stop_failed")
+        self.count("chasmd_restart")
+        self.restart_check(attached, offset, "stop", (st or {}).get("epoch"))
+
+    def restart_check(self, attached, app_offset, how, epoch=None):
+        t0 = now()
+        # The app may start chasmd itself; ctl start does if it hasn't.
+        out = self.ctl("start", timeout=120)
+        st = self.wait_ready(120)
+        if not st:
+            self.anomaly("chasmd_not_ready", how=how, start_out=out)
+            return
+        self.journal("chasmd_ready", how=how, pid=st["pid"], epoch=st.get("epoch"),
+                     secs=round(now() - t0, 2))
+        if epoch is not None and int(st.get("epoch", 0)) <= int(epoch):
+            self.anomaly("epoch_not_advanced", how=how, before=epoch, after=st.get("epoch"))
+        # Every run attached before is attached again, to the same child,
+        # unless the soak killed its shim meanwhile.
+        end = now() + 30
+        missing = {}
+        while now() < end:
+            st = self.status() or {"runs": {}}
+            missing = {}
+            for key, before in attached.items():
+                if key in self.killed_runs:
+                    continue
+                after = st["runs"].get(key)
+                if not after or after.get("state") != "attached" or \
+                        after.get("child_pid") != before.get("child_pid"):
+                    missing[key] = (before, after)
+            if not missing:
+                break
+            time.sleep(1)
+        # A run whose child exited by itself meanwhile isn't a loss.
+        for key, (before, after) in list(missing.items()):
+            if after is None or after.get("state") in ("ended", "exited"):
+                child = before.get("child_pid")
+                if child and not pid_alive(int(child)):
+                    self.journal("run_ended_during_outage", run=list(key))
+                    del missing[key]
+        if missing:
+            self.anomaly("runs_not_reattached", how=how,
+                         runs={f"{k[0]}/{k[1]}": v for k, v in missing.items()})
+        else:
+            self.journal("reattached", how=how, runs=len(attached))
+        if self.app:
+            if not self.wait_log(self.app[1], "chasm-app: ready on channel", app_offset, 60):
+                self.anomaly("app_not_ready_after_chasmd", how=how, tail=tail(self.app[1]))
+
+    def burst(self, n):
+        """Starts draft edits on up to `n` idle sessions in threads of
+        their own; returns the threads."""
+        with self.lock:
+            free = [s for s in self.sessions.values() if not s.busy and not s.settled]
+            picked = self.rng.sample(free, min(n, len(free)))
+            for s in picked:
+                s.busy = True
+                self.busy += 1
+
+        def one(s):
+            try:
+                self.set_draft(s, random.Random(s.id + str(now())))
+            finally:
+                with self.lock:
+                    s.busy = False
+                    self.busy -= 1
+                    self.busy_cv.notify_all()
+        threads = [threading.Thread(target=one, args=(s,), daemon=True) for s in picked]
+        for t in threads:
+            t.start()
+        return threads
+
+    def kill_shim(self):
+        st = self.status()
+        if not st:
+            return
+        try:
+            pids = self.ours("chasm-shim")
+        except (RuntimeError, OSError) as e:
+            self.anomaly("selection_refused", role="chasm-shim", error=str(e))
+            return
+        candidates = []
+        for pid in pids:
+            a = args_of(pid)
+            m = re.search(r"/sessions/([0-9A-Z]{26})/runs/(\d+)$", a)
+            if m and (m.group(1) in self.sessions or m.group(1) in self.terminals):
+                candidates.append((pid, (m.group(1), m.group(2))))
+        if not candidates:
+            return
+        # Keep a long-lived cohort: the first third of the sessions, and
+        # the first terminal, are never killed.
+        cohort = set(list(self.sessions)[: max(1, len(self.sessions) // 3)])
+        cohort |= set(list(self.terminals)[:1])
+        candidates = [c for c in candidates if c[1][0] not in cohort]
+        if not candidates:
+            return
+        pid, key = self.rng.choice(candidates)
+        self.log(f"kill -9 shim {pid} of {key[0][-6:]}/{key[1]}")
+        with self.lock:
+            self.killed_runs.add(key)
+        if not self.send_signal(pid, signal.SIGKILL, "chasm-shim"):
+            with self.lock:
+                self.killed_runs.discard(key)
+        else:
+            self.count("shim_kill9")
+            if key[0] in self.terminals:
+                self.terminals[key[0]]["killed"] = True
+
+    def reopen_terminals(self):
+        for tid, t in self.terminals.items():
+            if not t.get("killed"):
+                continue
+            st = self.status() or {"runs": {}}
+            runs = {int(r): f for (i, r), f in st["runs"].items() if i == tid}
+            if runs and runs[max(runs)].get("state") == "attached" and \
+                    max(runs) > int(t.get("run") or 1):
+                continue
+            run = str(max(runs)) if runs else (t.get("run") or "1")
+            aid, res = self.act("reopen-terminal", tid, run)
+            self.journal("terminal_reopen", terminal=tid, result=res)
+            if not is_done(res):
+                t["reopen_failures"] = t.get("reopen_failures", 0) + 1
+                if t["reopen_failures"] >= 2:
+                    self.anomaly("terminal_not_reopened", terminal=tid, result=res)
+            if is_done(res):
+                t["killed"] = False
+                t["reopened"] = True
+                st = self.status() or {"runs": {}}
+                runs = [int(r) for (i, r) in st["runs"] if i == tid]
+                t["run"] = str(max(runs)) if runs else run
+
+    def chaos(self, steady):
+        """One chaos event. In a steady window only shims die."""
+        roll = self.rng.random()
+        if self.real:
+            # Few events in a real run, so each kind comes round in turn.
+            if steady:
+                return
+            events = [self.kill_chasmd, self.restart_app, self.restart_chasmd]
+            events[self.counts.get("real_chaos", 0) % len(events)]()
+            self.count("real_chaos")
+            return
+        if steady:
+            if roll < 0.3:
+                self.kill_shim()
+            return
+        if roll < 0.35:
+            self.kill_chasmd()
+        elif roll < 0.5:
+            self.restart_chasmd()
+        elif roll < 0.8:
+            self.kill_shim()
+        else:
+            self.restart_app()
+
+    def restart_app(self):
+        if not self.opts.app:
+            return
+        sig = signal.SIGKILL if self.rng.random() < 0.5 else signal.SIGTERM
+        self.log(f"restart app ({signal.Signals(sig).name})")
+        with self.app_lock:
+            self.app_stop(sig)
+            self.count("app_restart")
+            time.sleep(self.rng.uniform(0.5, 5))
+            self.app_start()
+
+    # -- sampling
+
+    def sample(self):
+        t = round(now(), 1)
+        rows = []
+        for role in ("chasmd", "chasm-shim", "fake-claude", "chasm-app", "soak-flood"):
+            try:
+                pids = self.ours(role)
+            except RuntimeError as e:
+                self.anomaly("selection_refused", role=role, error=str(e))
+                continue
+            for pid in pids:
+                m = mem_kb(pid)
+                fds = fd_count(pid)
+                if m is None:
+                    continue
+                key = ""
+                if role == "chasm-shim":
+                    a = args_of(pid)
+                    mm = re.search(r"/sessions/([0-9A-Z]{26})/runs/(\d+)$", a)
+                    if mm:
+                        kind = "t" if mm.group(1) in self.terminals else "s"
+                        key = f"{kind}:{mm.group(1)}/{mm.group(2)}"
+                rows.append(f"{t},{self.window},{role},{pid},{key},{m[0]},{m[1]},{fds}")
+        for name in ("chasm.sqlite", "chasm.sqlite-wal", "history.sqlite-wal", "cache.sqlite-wal"):
+            try:
+                size = (Path(self.data_dir) / name).stat().st_size
+            except FileNotFoundError:
+                continue
+            rows.append(f"{t},{self.window},file,0,{name},{size // 1024},0,0")
+        size = 0
+        for f in Path(self.data_dir).rglob("*"):
+            try:
+                size += f.stat().st_size if f.is_file() else 0
+            except FileNotFoundError:
+                pass
+        rows.append(f"{t},{self.window},file,0,data_dir,{size // 1024},0,0")
+        with self.lock:
+            self.metrics_f.write("\n".join(rows) + "\n")
+
+    def sampler(self):
+        while not self.stop.wait(30):
+            try:
+                self.sample()
+                self.app_check_alive()
+            except Exception as e:  # noqa: BLE001
+                self.anomaly("sampler_error", error=repr(e))
+
+    # -- checkpoints
+
+    def pause(self):
+        with self.busy_cv:
+            self.drive.clear()
+            if not self.busy_cv.wait_for(lambda: self.busy == 0, timeout=300):
+                self.anomaly("pause_timeout", busy=self.busy)
+
+    def quiesce(self, timeout=240):
+        """Answers requests, interrupts working turns, resumes ended runs
+        and restores settled sessions until every agent is idle with
+        nothing queued."""
+        end = now() + timeout
+        rng = random.Random(self.opts.seed)
+        while now() < end:
+            pending = []
+            for s in self.sessions.values():
+                live = self.live(s.id)
+                if live is None:
+                    pending.append(s.id)
+                    continue
+                busy = ("Running" in live.get("turn", {}) or live.get("open_requests")
+                        or s.settled)
+                if busy:
+                    pending.append(s.id)
+                    self.step(s, rng, quiesce=True)
+                elif "Ended" in live.get("run", {}):
+                    with self.db() as con:
+                        waiting = con.execute(
+                            "SELECT count(*) FROM prompts WHERE session_id = ? AND "
+                            "status = 'queued'", (s.id,)).fetchone()[0]
+                    if waiting:
+                        # Its resume was blocked or failed: try it by hand.
+                        pending.append(s.id)
+                        out, err = self.chasm("ctl", "resume", s.id, timeout=60)
+                        self.journal("quiesce_resume", session=s.id,
+                                     ok=bool(out and out.returncode == 0),
+                                     err=(err or "")[-300:])
+            if not pending:
+                with self.db() as con:
+                    queued = con.execute(
+                        "SELECT count(*) FROM prompts WHERE status = 'queued'").fetchone()[0]
+                if queued == 0:
+                    return True
+            time.sleep(2)
+        self.anomaly("quiesce_timeout", pending=pending[:10])
+        return False
+
+    def checkpoint(self, label):
+        self.log(f"checkpoint {label}")
+        self.pause()
+        settled = self.quiesce()
+        t0 = now()
+        problems = 0
+        problems += self.check_receipts()
+        problems += self.check_replays()
+        problems += self.check_drafts()
+        problems += self.check_transcripts(settled)
+        problems += self.check_index()
+        problems += self.check_runs()
+        problems += self.check_terminals()
+        problems += self.check_db()
+        problems += self.check_app_logs()
+        self.journal("checkpoint", label=label, problems=problems, settled=settled,
+                     secs=round(now() - t0, 1))
+        self.log(f"checkpoint {label}: {problems} problems ({now() - t0:.0f}s)")
+        self.sample()
+        if not self.stop.is_set():
+            self.drive.set()
+
+    def check_receipts(self):
+        results = {}
+        unresolved = set()
+        started, answered, kills = {}, {}, []
+        with open(self.work / "journal.jsonl") as f:
+            for line in f:
+                e = json.loads(line)
+                if e["kind"] == "result":
+                    results[e["id"]] = e["result"]
+                    answered[e["id"]] = e["t"]
+                elif e["kind"] == "act":
+                    started[e["id"]] = e["t"]
+                elif e["kind"] == "unresolved":
+                    unresolved.add(e["id"])
+                elif e["kind"] == "signal" and e["role"] == "chasmd" and e["sig"] == 9:
+                    kills.append(e["t"])
+        problems = 0
+        with self.db() as con:
+            rows = con.execute("SELECT action_id, result, created_at FROM receipts").fetchall()
+        stored = {aid: result for aid, result, _ in rows}
+        created = {aid: at / 1000 for aid, _, at in rows}
+        # Actions in flight across a chasmd kill -9, and of those the ones
+        # committed before it: their answer was lost with the connection,
+        # and the client's resend got the stored receipt.
+        straddled = [aid for aid in answered
+                     if any(started.get(aid, k) < k < answered[aid] for k in kills)]
+        before = [aid for aid in straddled if created.get(aid, 1e18) < max(
+            k for k in kills if started[aid] < k < answered[aid])]
+        self.journal("straddled", n=len(straddled), committed_before_kill=len(before))
+        for aid, result in results.items():
+            got = stored.get(aid)
+            if got is None:
+                self.anomaly("receipt_missing", id=aid, result=result)
+                problems += 1
+            elif json.loads(got) != result:
+                self.anomaly("receipt_differs", id=aid, result=result, stored=json.loads(got))
+                problems += 1
+        # An unresolved action may still have been decided; its receipt
+        # then shows once, which a retry with its ID returns.
+        for aid in unresolved - set(results):
+            if aid in stored:
+                self.journal("unresolved_has_receipt", id=aid, stored=stored[aid])
+        self.journal("receipts_checked", n=len(results), stored=len(stored))
+        return problems
+
+    def check_replays(self, n=20):
+        """Sends a sample of decided actions again, same ID and payload:
+        each must answer with its first result and change nothing."""
+        decided = {}
+        args = {}
+        with open(self.work / "journal.jsonl") as f:
+            for line in f:
+                e = json.loads(line)
+                if e["kind"] == "act":
+                    args[e["id"]] = e["args"]
+                elif e["kind"] == "result" and e["id"] in args:
+                    decided[e["id"]] = e["result"]
+        problems = 0
+        sample = self.rng.sample(sorted(decided), min(n, len(decided)))
+        before = self.db_state()
+        for aid in sample:
+            out, err = self.chasm("ctl", "act", "--action-id", aid, *args[aid], timeout=60)
+            got = None
+            for line in (out.stdout if out else "").splitlines():
+                if line.startswith("{"):
+                    try:
+                        got = json.loads(line).get("result")
+                    except ValueError:
+                        pass
+            if got != decided[aid]:
+                self.anomaly("replay_differs", id=aid, args=args[aid], first=decided[aid],
+                             replay=got, err=(err or "")[-200:])
+                problems += 1
+        after = self.db_state()
+        if after != before:
+            self.anomaly("replay_changed_state", before=before, after=after, ids=sample)
+            problems += 1
+        self.count("replayed", len(sample))
+        return problems
+
+    def db_state(self):
+        """What a replayed action must not change: row counts and the
+        drafts' revisions."""
+        with self.db() as con:
+            counts = {t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+                      for t in ("sessions", "prompts", "receipts", "dispositions",
+                                "terminals")}
+            counts["draft_revs"] = con.execute(
+                "SELECT coalesce(sum(rev), 0) FROM drafts").fetchone()[0]
+        return counts
+
+    def check_drafts(self):
+        problems = 0
+        with self.db() as con:
+            rows = {sid: (rev, text) for sid, rev, text in
+                    con.execute("SELECT session_id, rev, text FROM drafts")}
+        for s in self.sessions.values():
+            got = rows.get(s.id, (0, ""))
+            if s.draft_unknown:
+                s.draft, s.draft_unknown = tuple(got), False
+                continue
+            if tuple(got) != tuple(s.draft):
+                self.anomaly("draft_lost", session=s.id, model=s.draft, stored=got)
+                problems += 1
+                s.draft = tuple(got)
+        # What chasmd publishes matches what it stores, for a sample.
+        for s in random.sample(list(self.sessions.values()), min(4, len(self.sessions))):
+            body = self.watch_snapshot(f"live:{s.id}")
+            if not body:
+                self.anomaly("live_snapshot_unavailable", session=s.id)
+                problems += 1
+                continue
+            d = body.get("Live", {}).get("live", {}).get("draft", {})
+            if (d.get("rev"), d.get("text")) != tuple(s.draft):
+                self.anomaly("draft_published_differs", session=s.id, model=s.draft,
+                             published=d)
+                problems += 1
+        return problems
+
+    def timeline_prompts(self, sid):
+        """{action id: [first line of each user item it shows as]} from the
+        session's timeline, or None."""
+        text = self.ctl("timeline", sid, timeout=120)
+        if text is None:
+            return None
+        seen = {}
+        for m in re.finditer(r"^  user \(([0-9A-Z]{26})\): (.*)$", text, re.M):
+            seen.setdefault(m.group(1), []).append(m.group(2))
+        return seen
+
+    def check_transcripts(self, settled):
+        """Each prompt the soak sent is in its session's transcript once,
+        with its text; one taken off the queue never is."""
+        problems = 0
+        with self.db() as con:
+            prompts = {aid: (sid, status, run, intent) for aid, sid, status, run, intent in
+                       con.execute("SELECT action_id, session_id, status, run, intent_id "
+                                   "FROM prompts")}
+            outbox = dict(con.execute("SELECT intent_id, status FROM outbox"))
+        for s in self.sessions.values():
+            self.adopt_pending(s, prompts)
+            seen = self.timeline_prompts(s.id)
+            missing = [aid for aid in s.sent if aid not in s.removed and aid not in s.undelivered
+                       and prompts.get(aid, (0, ""))[1] == "dispatched" and aid not in (seen or {})]
+            if seen is not None and missing and settled:
+                # The projection may trail the outbox by a moment.
+                time.sleep(3)
+                seen = self.timeline_prompts(s.id)
+            if seen is None:
+                self.anomaly("timeline_unavailable", session=s.id)
+                problems += 1
+                continue
+            for aid, shown in seen.items():
+                if len(shown) > 1:
+                    self.anomaly("prompt_duplicated", session=s.id, action=aid, times=len(shown))
+                    problems += 1
+                if aid in s.removed:
+                    self.anomaly("removed_prompt_ran", session=s.id, action=aid,
+                                 text=s.sent.get(aid))
+                    problems += 1
+                elif aid in s.sent and shown[0] != s.sent[aid].split("\n")[0][:len(shown[0])]:
+                    self.anomaly("prompt_text_differs", session=s.id, action=aid,
+                                 sent=s.sent[aid], shown=shown[0])
+                    problems += 1
+            for aid in list(s.sent):
+                if aid in s.removed or aid in s.undelivered:
+                    continue
+                row = prompts.get(aid)
+                if row is None:
+                    self.anomaly("prompt_row_missing", session=s.id, action=aid,
+                                 text=s.sent[aid])
+                    problems += 1
+                    continue
+                sid, status, run, intent = row
+                if sid != s.id:
+                    self.anomaly("prompt_wrong_session", session=s.id, action=aid, stored=sid)
+                    problems += 1
+                if status == "dispatched":
+                    if aid in seen:
+                        continue
+                    ostatus = outbox.get(intent)
+                    killed = (s.id, str(run)) in self.killed_runs
+                    if ostatus in ("uncertain", "unsent", "failed") or (
+                            killed and ostatus == "written"):
+                        # Its run died before or while it was written, or
+                        # before the agent echoed it; the UI offers Resend.
+                        self.count(f"prompt_{ostatus}")
+                        s.undelivered.add(aid)
+                        if not killed and ostatus != "unsent":
+                            self.anomaly("prompt_undelivered_on_live_run", session=s.id,
+                                         action=aid, run=run, outbox=ostatus)
+                            problems += 1
+                        continue
+                    if settled:
+                        self.anomaly("prompt_not_in_transcript", session=s.id, action=aid,
+                                     text=s.sent[aid], run=run, outbox=ostatus)
+                        problems += 1
+                elif settled:
+                    self.anomaly("prompt_still_queued", session=s.id, action=aid)
+                    problems += 1
+        return problems
+
+    def adopt_pending(self, s, prompts):
+        """A send whose result the soak never got counts as sent if chasmd
+        stored its prompt."""
+        for aid, text in list(s.pending.items()):
+            if aid in prompts:
+                s.sent[aid] = text
+            del s.pending[aid]
+
+    def check_index(self):
+        body = self.watch_snapshot("index")
+        if not body:
+            self.anomaly("index_unavailable")
+            return 1
+        rows = body.get("Index", {}).get("rows", [])
+        listed = {}
+        terms = set()
+        for row in rows:
+            if "Session" in row:
+                listed[row["Session"]["id"]] = row["Session"]
+            elif "Terminal" in row:
+                terms.add(row["Terminal"].get("id"))
+        problems = 0
+        for s in self.sessions.values():
+            row = listed.get(s.id)
+            if row is None:
+                self.anomaly("session_not_listed", session=s.id)
+                problems += 1
+            elif row.get("cwd") != s.cwd:
+                self.anomaly("session_cwd_changed", session=s.id, cwd=row.get("cwd"),
+                             expected=s.cwd)
+                problems += 1
+        for tid in self.terminals:
+            if tid not in terms:
+                self.anomaly("terminal_not_listed", terminal=tid)
+                problems += 1
+        return problems
+
+    def check_runs(self):
+        st = self.status()
+        if not st:
+            self.anomaly("status_unavailable")
+            return 1
+        problems = 0
+        for key, f in st["runs"].items():
+            state = f.get("state")
+            if state in ("blocked", "spawn_failed", "missing", "starting") or (
+                    state == "interrupted" and key not in self.killed_runs):
+                self.anomaly("run_bad_state", run="/".join(key), state=state, line=f)
+                problems += 1
+        # Each session's latest run is attached.
+        for s in self.sessions.values():
+            runs = sorted(int(r) for (sid, r) in st["runs"] if sid == s.id)
+            if not runs and s.max_run:
+                self.anomaly("runs_unlisted", session=s.id, max=s.max_run)
+                problems += 1
+            if runs and runs[-1] < s.max_run:
+                self.anomaly("run_went_back", session=s.id, runs=runs, max=s.max_run)
+                problems += 1
+            if runs:
+                s.max_run = max(s.max_run, runs[-1])
+        return problems
+
+    def check_terminals(self):
+        problems = 0
+        for tid, t in self.terminals.items():
+            beat = t["beat"]
+            try:
+                n = int(beat.read_text().strip())
+            except (OSError, ValueError):
+                n = 0
+            last = t.get("count", 0)
+            # A reopened terminal runs an interactive shell, not the flood:
+            # its latest run is attached instead.
+            if t.get("reopened") and not t.get("killed"):
+                st = self.status() or {"runs": {}}
+                runs = {int(r): f for (i, r), f in st["runs"].items() if i == tid}
+                if not runs or runs[max(runs)].get("state") != "attached":
+                    self.anomaly("terminal_reopened_not_attached", terminal=tid,
+                                 runs={k: v.get("state") for k, v in runs.items()})
+                    problems += 1
+            elif not t.get("killed") and n <= last:
+                self.anomaly("terminal_stalled", terminal=tid, count=n)
+                problems += 1
+            t["count"] = n
+        self.reopen_terminals()
+        return problems
+
+    def check_app_logs(self):
+        """An app that keeps losing sync with a topic says so on stderr;
+        more than a few times between checkpoints is a loop."""
+        problems = 0
+        for log in sorted(self.work.glob("app-*.log")):
+            try:
+                lines = log.read_text(errors="replace").splitlines()
+            except OSError:
+                continue
+            seen = self.app_log_seen.get(log.name, 0)
+            new = [l for l in lines[seen:] if " desynced: " in l]
+            self.app_log_seen[log.name] = len(lines)
+            if len(new) > 20:
+                self.anomaly("app_desync_loop", log=str(log), count=len(new), first=new[0])
+                problems += 1
+        return problems
+
+    def check_db(self):
+        problems = 0
+        for name in ("chasm.sqlite", "history.sqlite", "cache.sqlite"):
+            path = Path(self.data_dir) / name
+            if not path.exists():
+                continue
+            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+            try:
+                result = [r[0] for r in con.execute("PRAGMA quick_check").fetchall()]
+            finally:
+                con.close()
+            if result != ["ok"]:
+                self.anomaly("db_check_failed", db=name, result=result[:20])
+                problems += 1
+        return problems
+
+    # -- the run
+
+    def schedule(self, duration):
+        """Windows as (name, seconds): warm-up, chaos, a long steady one
+        for memory, and chaos again."""
+        warm = min(600, duration * 0.08)
+        rest = duration - warm
+        return [("warmup", warm), ("chaos1", rest * 0.25), ("steady", rest * 0.5),
+                ("chaos2", rest * 0.25)]
+
+    def run(self):
+        self.setup()
+        self.app_start()
+        workers = 3 if self.real else max(4, min(10, len(self.sessions) // 4))
+        self.threads = [threading.Thread(target=self.worker, args=(i,), daemon=True)
+                        for i in range(workers)]
+        self.threads.append(threading.Thread(target=self.sampler, daemon=True))
+        for t in self.threads:
+            t.start()
+        self.sample()
+        self.drive.set()
+        every = min(600, max(120, self.opts.duration / 12))
+        for name, secs in self.schedule(self.opts.duration):
+            self.window = name
+            self.log(f"window {name} for {secs / 60:.1f} min")
+            end = now() + secs
+            next_check = now() + every
+            while now() < end and not self.stop.is_set():
+                if name.startswith("chaos"):
+                    gap = self.rng.uniform(20, 60) if not self.real else self.rng.uniform(120, 240)
+                elif name == "steady":
+                    gap = self.rng.uniform(60, 180)
+                else:
+                    gap = 30
+                wake = min(now() + gap, end, next_check)
+                time.sleep(max(0, wake - now()))
+                if now() >= next_check:
+                    self.checkpoint(f"{name}@{(now() - self.start) / 60:.0f}m")
+                    next_check = now() + every
+                elif now() < end and name != "warmup":
+                    self.chaos(steady=(name == "steady"))
+            self.checkpoint(f"end-{name}")
+        self.window = "final"
+        self.checkpoint("final")
+        self.stop.set()
+
+    def cleanup(self):
+        """Stops chasmd, the app and every process of the soak's."""
+        self.stop.set()
+        self.drive.clear()
+        # Nothing acts on the channel while it is taken down.
+        for t in self.threads:
+            t.join(120)
+        if any(t.is_alive() for t in self.threads):
+            print("soak: a worker is still running; cleaning up anyway", file=sys.stderr)
+        self.app_stop(signal.SIGTERM)
+        if not self.owns_channel:
+            return True
+        self.ctl("stop", timeout=60)
+        clean = True
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for role in ROLES:
+                try:
+                    pids = self.ours(role)
+                except (RuntimeError, OSError) as e:
+                    print(f"soak: {e}; leaving {role} processes", file=sys.stderr)
+                    clean = False
+                    continue
+                for pid in pids:
+                    self.send_signal(pid, sig, role)
+            time.sleep(1)
+        for role in ROLES:
+            try:
+                clean = clean and not self.ours(role)
+            except (RuntimeError, OSError):
+                clean = False
+        return clean
+
+
+class Session:
+    def __init__(self, sid, cwd):
+        self.id = sid
+        self.cwd = cwd
+        self.busy = False
+        self.draft = (0, "")
+        self.seq = 0
+        self.sent = {}  # action id -> text of each Send that was Done
+        self.queued = []
+        self.removed = set()  # sends taken off the queue or moved to the draft
+        # Sends whose run died before the agent got them.
+        self.undelivered = set()
+        # Sends with no result (chasmd never answered): text by action id.
+        self.pending = {}
+        # The draft after an action with no result is whatever chasmd has.
+        self.draft_unknown = False
+        self.settled = False
+        self.settled_at = 0
+        self.last_verb = None
+        self.last_turn = None
+        self.max_run = 0
+        self.sent_at = 0
+
+
+def rejection(result):
+    if not result or "Rejected" not in result:
+        return None
+    reason = result["Rejected"].get("reason")
+    return next(iter(reason)) if isinstance(reason, dict) and reason else str(reason)
+
+
+def is_done(result):
+    return bool(result) and "Done" in result
+
+
+def created_session(result):
+    try:
+        return result["Done"]["created"]["Session"]["session"]
+    except (KeyError, TypeError):
+        return None
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def tail(path, n=20):
+    try:
+        return path.read_text(errors="replace").splitlines()[-n:]
+    except OSError:
+        return []
+
+
+# ----------------------------------------------------------------- report
+
+
+def report(work):
+    work = Path(work)
+    meta = json.loads((work / "channel.json").read_text())
+    events = [json.loads(line) for line in open(work / "journal.jsonl")]
+    anomalies = [json.loads(line) for line in open(work / "anomalies.jsonl")]
+    start = events[0]["t"] if events else 0
+    print(f"# Soak {meta['channel']} ({meta['commit'][:9]})\n")
+    end = events[-1]["t"] if events else 0
+    print(f"Ran {(end - start) / 60:.0f} min, seed {meta['seed']}, options {meta['opts']}\n")
+    kinds = {}
+    for e in events:
+        kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+    acts = [e for e in events if e["kind"] == "act"]
+    verbs = {}
+    for e in acts:
+        verbs[e["args"][0]] = verbs.get(e["args"][0], 0) + 1
+    results = [e for e in events if e["kind"] == "result"]
+    retried = sum(1 for e in results if e.get("failed_attempts"))
+    print("## Activity\n")
+    print(f"- actions: {len(acts)} ({', '.join(f'{k} {v}' for k, v in sorted(verbs.items()))})")
+    print(f"- decided after a failed attempt (retried with the same id): {retried}")
+    sig = {}
+    for e in events:
+        if e["kind"] == "signal":
+            sig[(e["role"], e["sig"])] = sig.get((e["role"], e["sig"]), 0) + 1
+    print(f"- signals: {', '.join(f'{r} sig{s} x{n}' for (r, s), n in sorted(sig.items()))}")
+    print(f"- chasmd restarts ready: {kinds.get('chasmd_ready', 0)}, reattach checks passed: "
+          f"{kinds.get('reattached', 0)}, app launches: {kinds.get('app_start', 0)}")
+    straddled = [e for e in events if e["kind"] == "straddled"]
+    if straddled:
+        e = straddled[-1]
+        print(f"- actions in flight across a chasmd kill -9: {e['n']}, committed before "
+              f"the kill (answered by the client's resend from the receipt): "
+              f"{e['committed_before_kill']}")
+    cps = [e for e in events if e["kind"] == "checkpoint"]
+    print(f"- checkpoints: {len(cps)}, with problems: "
+          f"{sum(1 for e in cps if e['problems'])}")
+    print("\n## Timeline\n")
+    print("| min | event |")
+    print("|---|---|")
+    for e in events:
+        if e["kind"] in ("checkpoint", "chasmd_ready", "app_start"):
+            what = {
+                "checkpoint": lambda e: f"checkpoint {e['label']}: {e['problems']} problems",
+                "chasmd_ready": lambda e: f"chasmd ready after {e['how']} in {e['secs']}s "
+                                         f"(epoch {e['epoch']})",
+                "app_start": lambda e: f"app start {e['pid']}",
+            }[e["kind"]](e)
+            print(f"| {(e['t'] - start) / 60:.1f} | {what} |")
+    print("\n## Anomalies\n")
+    if not anomalies:
+        print("None.")
+    by = {}
+    for a in anomalies:
+        by.setdefault(a["kind"], []).append(a)
+    for k, items in sorted(by.items()):
+        print(f"- **{k}** x{len(items)}: first at {items[0]['elapsed_min']} min: "
+              f"`{json.dumps(items[0])[:300]}`")
+    print("\n## Memory and file descriptors\n")
+    metrics(work / "metrics.csv", start)
+
+
+def metrics(path, start):
+    rows = []
+    with open(path) as f:
+        next(f)
+        for line in f:
+            t, window, role, pid, key, rss, foot, fds = line.rstrip("\n").split(",")
+            rows.append((float(t), window, role, int(pid), key, int(rss), int(foot),
+                         int(fds) if fds not in ("", "None") else 0))
+    if not rows:
+        return
+    # Per role, per 10-minute bucket: process count, total and max RSS,
+    # max footprint, total and max fds.
+    print("Per 10 minutes, as of each period's last sample (RSS and footprint "
+          "in MiB):\n")
+    print("| min | window | chasmd rss/foot/fds | app rss/foot/fds | shims n, rss sum/max, "
+          "fds max | fake-claude n, rss sum | db / wal KiB |")
+    print("|---|---|---|---|---|---|---|")
+    buckets = {}
+    for r in rows:
+        b = int((r[0] - start) // 600)
+        buckets.setdefault(b, []).append(r)
+    for b in sorted(buckets):
+        rs = buckets[b]
+        last_t = max(r[0] for r in rs)
+        snap = [r for r in rs if r[0] == last_t]  # the bucket's last sample
+
+        def one(role):
+            p = [r for r in snap if r[2] == role]
+            if not p:
+                return "-"
+            return "/".join([f"{sum(r[5] for r in p) / 1024:.0f}",
+                             f"{sum(r[6] for r in p) / 1024:.0f}",
+                             str(sum(r[7] for r in p))])
+        shims = [r for r in snap if r[2] == "chasm-shim"]
+        fakes = [r for r in snap if r[2] == "fake-claude"]
+        files = {r[4]: r[5] for r in snap if r[2] == "file"}
+        print(f"| {b * 10} | {snap[0][1]} | {one('chasmd')} | {one('chasm-app')} | "
+              f"{len(shims)}, {sum(r[5] for r in shims) / 1024:.0f}/"
+              f"{max((r[5] for r in shims), default=0) / 1024:.1f}, "
+              f"{max((r[7] for r in shims), default=0)} | "
+              f"{len(fakes)}, {sum(r[5] for r in fakes) / 1024:.0f} | "
+              f"{files.get('chasm.sqlite', 0)} / {files.get('chasm.sqlite-wal', 0)} |")
+    # Long-lived processes: first and last 15 minutes of their life.
+    print("\nLong-lived processes (alive 60+ min), median of first and last 15 min:\n")
+    print("| role | key | pid | minutes | rss MiB first → last | footprint MiB "
+          "first → last | fds first → last |")
+    print("|---|---|---|---|---|---|---|")
+    life = {}
+    for r in rows:
+        if r[2] == "file":
+            continue
+        life.setdefault((r[2], r[3]), []).append(r)
+    for (role, pid), rs in sorted(life.items()):
+        span = rs[-1][0] - rs[0][0]
+        if span < 3600:
+            continue
+        first = [r for r in rs if r[0] - rs[0][0] <= 900]
+        last = [r for r in rs if rs[-1][0] - r[0] <= 900]
+
+        def med(rs, i):
+            return statistics.median(r[i] for r in rs)
+        if role == "chasm-shim" and len(life) > 12 and not rs[0][4].startswith("t:") \
+                and pid % 4:
+            continue  # a sample of the agent shims; every terminal shim
+        print(f"| {role} | {rs[0][4][-12:]} | {pid} | {span / 60:.0f} | "
+              f"{med(first, 5) / 1024:.1f} → {med(last, 5) / 1024:.1f} | "
+              f"{med(first, 6) / 1024:.1f} → {med(last, 6) / 1024:.1f} | "
+              f"{med(first, 7):.0f} → {med(last, 7):.0f} |")
+
+
+# ----------------------------------------------------------------- main
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(USAGE)
+        return 0 if len(sys.argv) >= 2 else 2
+    cmd = sys.argv[1]
+    if cmd in ("report", "dry-run-cleanup") and len(sys.argv) != 3:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if cmd == "report":
+        report(sys.argv[2])
+        return 0
+    if cmd == "dry-run-cleanup":
+        work = Path(sys.argv[2]).resolve()
+        if not WORK_RE.match(str(work)):
+            die(f"not a /private/tmp/chasm-soak.XXXXXX directory: {work}")
+        for role in ROLES:
+            target = str(work / "bin" / role)
+            pids = [p for p in all_pids() if p > 1 and pidpath(p) == target]
+            refuse = " (more than the limit: cleanup would refuse)" \
+                if len(pids) > MAX_SELECTION else ""
+            print(f"{role}: {len(pids)}{refuse}")
+            for pid in pids:
+                print(f"  would signal {pid}: {args_of(pid)[:160]}")
+        return 0
+    if cmd != "run":
+        print(USAGE, file=sys.stderr)
+        return 2
+    p = argparse.ArgumentParser(prog="scripts/soak run")
+    p.add_argument("--duration", type=parse_duration, default=parse_duration("2h"))
+    p.add_argument("--sessions", type=int, default=32)
+    p.add_argument("--worktrees", type=int, default=4)
+    p.add_argument("--terminals", type=int, default=3)
+    p.add_argument("--no-app", dest="app", action="store_false")
+    p.add_argument("--real", type=int, default=0)
+    p.add_argument("--seed", type=int, default=random.randrange(1 << 30))
+    p.add_argument("--keep", action="store_true")
+    p.add_argument("--no-build", dest="build", action="store_false")
+    opts = p.parse_args(sys.argv[2:])
+    if opts.real:
+        opts.sessions = opts.real
+    if min(opts.sessions, opts.worktrees, opts.terminals + 1, opts.real + 1) < 1:
+        die("--sessions and --worktrees must be positive, --terminals and --real not negative")
+    # One shim per session and terminal; a role's selection must stay
+    # under the limit with room for resumed runs' brief overlap.
+    if opts.sessions + opts.terminals > MAX_SELECTION - 5:
+        die(f"--sessions plus --terminals must be at most {MAX_SELECTION - 5}")
+    if opts.build:
+        pkgs = ["-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc"]
+        subprocess.run(["cargo", "build", "-j", "2", "--manifest-path",
+                        str(ROOT / "Cargo.toml"), *pkgs], check=True)
+        if opts.app:
+            subprocess.run(["cargo", "build", "-j", "2", "--manifest-path",
+                            str(ROOT / "Cargo.toml"), "-p", "chasm-app"], check=True)
+    os.umask(0o077)
+    work = Path(subprocess.run(["mktemp", "-d", "/tmp/chasm-soak.XXXXXX"], check=True,
+                               capture_output=True, text=True).stdout.strip()).resolve()
+    if not WORK_RE.match(str(work)):
+        die(f"unexpected work directory {work}")
+    channel = "soak-" + work.name.split(".")[1].lower()
+    soak = Soak(work, channel, opts)
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+    status = 0
+    try:
+        soak.run()
+    except KeyboardInterrupt:
+        print("soak: interrupted", file=sys.stderr)
+        status = 130
+    except SystemExit as e:
+        status = e.code if isinstance(e.code, int) else 1
+    finally:
+        # A second signal must not cut the cleanup short.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        clean = soak.cleanup()
+    return finish(soak, work, opts, status, clean)
+
+
+def finish(soak, work, opts, status, clean):
+    """Writes and prints the report, removes the channel's directories if
+    the soak owned them and stopped everything, and returns the status."""
+    if not (work / "channel.json").exists():
+        print(f"soak: setup did not finish; kept {work}", file=sys.stderr)
+        return status or 1
+    report_path = work / "report.md"
+    with open(report_path, "w") as f:
+        old = sys.stdout
+        sys.stdout = f
+        try:
+            report(work)
+        finally:
+            sys.stdout = old
+    print(report_path.read_text())
+    if (work / "anomalies.jsonl").read_text().strip():
+        status = status or 1
+    if clean and soak.owns_channel and not opts.keep:
+        for d in (soak.data_dir, soak.runtime_dir):
+            if d and os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
+        print(f"soak: kept {work} for the report; data dirs removed")
+    elif not clean:
+        print(f"soak: processes may remain; kept {work} and the channel's dirs",
+              file=sys.stderr)
+        status = status or 1
+    else:
+        print(f"soak: kept {work} and the channel's dirs")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
