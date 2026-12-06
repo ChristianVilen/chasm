@@ -294,7 +294,12 @@ pub(crate) fn build(
         git_dir: project.git_dir.clone(),
         branch: branch.to_owned(),
         handle,
-        working_dir: path.join(&config.rel_dir),
+        // Joining an empty `rel_dir` would add a trailing `/`.
+        working_dir: if config.rel_dir.as_os_str().is_empty() {
+            path.clone()
+        } else {
+            path.join(&config.rel_dir)
+        },
         path,
         source,
         config_dir: config.config_dir.clone(),
@@ -371,10 +376,17 @@ pub fn main_branch(tools: &Tools, dir: &Path, config: &Config) -> Result<String,
 }
 
 impl CreatePlan {
-    /// Where hooks run and an agent starts: the config's directory in the
-    /// new worktree, else its root when it has no such directory.
+    /// Where files go, hooks run and an agent starts: the config's
+    /// directory in the new worktree, else its root when it has no such
+    /// directory or the branch's symlinks lead it outside the worktree.
     pub fn working_dir(&self) -> &Path {
-        if self.working_dir.is_dir() {
+        let inside = |dir: &Path| {
+            matches!(
+                (fs::canonicalize(dir), fs::canonicalize(&self.path)),
+                (Ok(dir), Ok(root)) if dir.starts_with(&root)
+            )
+        };
+        if self.working_dir.is_dir() && inside(&self.working_dir) {
             &self.working_dir
         } else {
             &self.path
@@ -394,7 +406,7 @@ impl CreatePlan {
                     ("WORKMUX_HANDLE", OsString::from(&self.handle)),
                     ("WM_WORKTREE_PATH", self.path.clone().into_os_string()),
                     ("WM_PROJECT_ROOT", self.main_root.clone().into_os_string()),
-                    ("WM_CONFIG_DIR", self.working_dir.clone().into_os_string()),
+                    ("WM_CONFIG_DIR", self.working_dir().as_os_str().to_owned()),
                 ];
                 hooks::run(&self.hook_shell, command, self.working_dir(), &vars, ctx)
             }
@@ -742,7 +754,7 @@ impl CreatePlan {
 
     /// Copies and links the config's files into the new worktree, as
     /// workmux does: each glob's matches, from the config's directory to
-    /// the same place under the worktree's config directory.
+    /// the same place under the worktree's [`CreatePlan::working_dir`].
     /// A restore fills in only missing paths git ignores, which the
     /// snapshot couldn't have: the rest are as the snapshot left them,
     /// deleted ones included.
@@ -763,13 +775,7 @@ impl CreatePlan {
             Ok(ignored.is_none())
         };
         let src_root = &self.config_dir;
-        let dest_root = self.path.join(&self.rel_dir);
-        if !dest_root.is_dir() {
-            return Err(format!(
-                "{} isn't in the new worktree",
-                self.rel_dir.display()
-            ));
-        }
+        let dest_root = self.working_dir();
         let fence = fs::canonicalize(&self.path).map_err(|e| e.to_string())?;
         for pattern in &self.files.copy {
             for source in matches(src_root, pattern)? {
@@ -780,7 +786,15 @@ impl CreatePlan {
                     (ctx.on_line)(&format!("kept {} as restored", rel.display()));
                     continue;
                 }
-                copy(&source, &dest)
+                // A directory followed to one holding the worktree would
+                // copy into itself without end.
+                if let (Ok(real), Some(parent)) = (fs::canonicalize(&source), dest.parent())
+                    && real.is_dir()
+                    && fs::canonicalize(parent).is_ok_and(|p| p.starts_with(&real))
+                {
+                    return Err(format!("{} holds the new worktree", rel.display()));
+                }
+                copy(&source, &dest, true)
                     .map_err(|e| format!("cannot copy {}: {e}", source.display()))?;
                 (ctx.on_line)(&format!("copied {}", rel.display()));
             }
@@ -811,6 +825,7 @@ impl CreatePlan {
             )?
             .is_some()
         {
+            prepare(&dest, &fence)?;
             link(&claude, &dest)?;
             (ctx.on_line)("linked CLAUDE.local.md");
         }
@@ -837,7 +852,9 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
     out
 }
 
-/// The paths `pattern` matches under `root`, none of them outside it.
+/// The paths `pattern` matches under `root`, none of them outside it,
+/// leaving out the repository's `.git`, which would replace the new
+/// worktree's.
 fn matches(root: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
     let full = format!(
         "{}/{}",
@@ -852,6 +869,9 @@ fn matches(root: &Path, pattern: &str) -> Result<Vec<PathBuf>, String> {
             .map_err(|_| format!("{pattern:?} matches {} outside the project", path.display()))?;
         if rel.components().any(|c| matches!(c, Component::ParentDir)) {
             return Err(format!("{pattern:?} reaches outside the project"));
+        }
+        if rel.components().next() == Some(Component::Normal(".git".as_ref())) {
+            continue;
         }
         found.push(path);
     }
@@ -875,32 +895,40 @@ fn prepare(dest: &Path, fence: &Path) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))
 }
 
-/// Copies a file, or a directory's contents into `dest`, keeping symlinks
-/// as symlinks. A symlink at `dest` or under it is replaced, never
-/// followed.
-fn copy(source: &Path, dest: &Path) -> io::Result<()> {
-    let meta = source.symlink_metadata()?;
-    let dest_is_link = dest
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink());
-    if meta.file_type().is_symlink() {
+/// Copies a file, or a directory's contents into `dest`, as workmux does:
+/// the source itself is followed if it is a symlink when `follow`, and a
+/// symlink inside a directory stays a symlink. A file or link copied
+/// replaces whatever is at `dest`, never writing through it; a directory
+/// merges into a directory there and replaces anything else. Sockets,
+/// FIFOs and devices are skipped.
+fn copy(source: &Path, dest: &Path, follow: bool) -> io::Result<()> {
+    let meta = if follow {
+        source.metadata()?
+    } else {
+        source.symlink_metadata()?
+    };
+    let existing = dest.symlink_metadata().ok();
+    let kind = meta.file_type();
+    if kind.is_symlink() {
         remove_any(dest)?;
         std::os::unix::fs::symlink(fs::read_link(source)?, dest)
-    } else if meta.is_dir() {
-        if dest_is_link {
-            fs::remove_file(dest)?;
+    } else if kind.is_dir() {
+        if existing.is_some_and(|m| !m.is_dir()) {
+            remove_any(dest)?;
         }
         fs::create_dir_all(dest)?;
         for entry in fs::read_dir(source)? {
             let entry = entry?;
-            copy(&entry.path(), &dest.join(entry.file_name()))?;
+            copy(&entry.path(), &dest.join(entry.file_name()), false)?;
         }
         Ok(())
-    } else {
-        if dest_is_link {
-            fs::remove_file(dest)?;
+    } else if kind.is_file() {
+        if existing.is_some() {
+            remove_any(dest)?;
         }
-        fs::copy(source, dest).map(|_| ())
+        fs::copy(source, dest).map(drop)
+    } else {
+        Ok(())
     }
 }
 
@@ -952,6 +980,35 @@ mod tests {
         assert_eq!(
             relative(Path::new("/a/repo/sub/f"), Path::new("/a/wt/x/sub")),
             Path::new("../../../repo/sub/f")
+        );
+    }
+
+    #[test]
+    fn copying_follows_the_source_and_replaces_what_is_in_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dest) = (dir.path().join("src"), dir.path().join("dest"));
+        fs::create_dir_all(src.join("tree/sub")).unwrap();
+        fs::write(src.join("tree/file"), "f").unwrap();
+        fs::write(src.join("tree/sub/x"), "x").unwrap();
+        std::os::unix::fs::symlink("file", src.join("tree/link")).unwrap();
+        let fifo =
+            std::ffi::CString::new(src.join("tree/fifo").into_os_string().into_encoded_bytes())
+                .unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        std::os::unix::fs::symlink("tree", src.join("alias")).unwrap();
+        // What the destination has where the source has another kind.
+        fs::create_dir_all(dest.join("alias/file")).unwrap();
+        fs::write(dest.join("alias/sub"), "in the way").unwrap();
+
+        copy(&src.join("alias"), &dest.join("alias"), true).unwrap();
+        let out = dest.join("alias");
+        assert!(!out.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(out.join("file")).unwrap(), "f");
+        assert_eq!(fs::read_to_string(out.join("sub/x")).unwrap(), "x");
+        assert_eq!(fs::read_link(out.join("link")).unwrap(), Path::new("file"));
+        assert!(
+            out.join("fifo").symlink_metadata().is_err(),
+            "a FIFO is skipped"
         );
     }
 

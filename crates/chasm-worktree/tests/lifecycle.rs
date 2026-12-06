@@ -1001,3 +1001,42 @@ fn a_typed_branch_has_no_naming_step() {
     assert!(!plan.steps.contains(&chasm_worktree::Step::Name));
     assert_eq!(plan.branch, "typed");
 }
+
+#[test]
+fn copying_spares_the_worktrees_git_and_never_copies_into_itself() {
+    let sb = Sandbox::new("files:\n  copy: ['*']\n");
+    let plan = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: Some("everything"),
+            base: None,
+            start: None,
+        },
+    )
+    .unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    assert!(
+        plan.path.join(".git").is_file(),
+        "the worktree's .git is a gitfile"
+    );
+    let head = sb.git(&plan.path, &["symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(head.trim(), "everything");
+
+    // A link to the directory that holds the worktrees.
+    fs::write(sb.root.join(".workmux.yaml"), "files:\n  copy: [up]\n").unwrap();
+    std::os::unix::fs::symlink("..", sb.root.join("up")).unwrap();
+    let plan = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: Some("looping"),
+            base: None,
+            start: None,
+        },
+    )
+    .unwrap();
+    let (_, err) = sb.create(&plan, 0).1.unwrap_err();
+    assert!(err.message.contains("holds the new worktree"), "{err:?}");
+    assert!(plan.path.join("up").symlink_metadata().is_err());
+}

@@ -440,23 +440,10 @@ impl Config {
     }
 }
 
-/// Lowercases and joins runs of anything but ASCII letters and digits
-/// with `-`, as the `slug` crate workmux uses does for ASCII names.
+/// A name as workmux slugs it: transliterated to ASCII, lowercased, and
+/// runs of anything but letters and digits joined with `-`.
 pub fn slugify(name: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            if dash && !out.is_empty() {
-                out.push('-');
-            }
-            dash = false;
-            out.push(c.to_ascii_lowercase());
-        } else {
-            dash = true;
-        }
-    }
-    out
+    slug::slugify(name)
 }
 
 /// `path` with `.` and `..` resolved lexically.

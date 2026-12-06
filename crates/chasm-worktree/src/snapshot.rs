@@ -93,9 +93,14 @@ pub fn take(
     parents.push(&index);
     let oid = commit(&token.work_tree, &parents, &message)?;
     let stamp = utc_stamp(now_ms);
+    // A transliterated handle can be longer than the directory's name;
+    // the ref's file name, with the stamp and `.lock`, must fit in 255.
     let name = match crate::config::slugify(&inspection.handle) {
         slug if slug.is_empty() => "worktree".to_owned(),
-        slug => slug,
+        mut slug => {
+            slug.truncate(200);
+            slug
+        }
     };
     let mut last_error = String::from("every name is taken");
     for n in 1..=20 {

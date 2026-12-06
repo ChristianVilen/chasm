@@ -117,7 +117,9 @@ pub enum RemoveError {
 }
 
 /// Plans removing `path`, a worktree of `project`, with the `pre_remove`
-/// hooks the config seen from the worktree names.
+/// hooks of the main worktree's config, as creating one reads it. The
+/// worktree's own config isn't read: on a pull request's branch it is the
+/// contributor's.
 pub fn plan(
     tools: &Tools,
     project: &Project,
@@ -128,7 +130,7 @@ pub fn plan(
     if path == project.root {
         return Err("the main worktree can't be removed".into());
     }
-    let config: Config = create::config(tools, project, &path)?;
+    let config: Config = create::config(tools, project, &project.root)?;
     let mut steps = vec![RemoveStep::Check, RemoveStep::Snapshot];
     steps.extend(
         config
