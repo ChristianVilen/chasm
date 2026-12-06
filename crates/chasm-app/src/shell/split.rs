@@ -310,7 +310,9 @@ impl Shell {
     fn ended(&self, id: TerminalId) -> Option<String> {
         let row = self.model.shell(id)?;
         Some(match &row.lifecycle {
-            TerminalLifecycle::Starting {} | TerminalLifecycle::Running {} => return None,
+            TerminalLifecycle::Starting {}
+            | TerminalLifecycle::Running {}
+            | TerminalLifecycle::Blocked { .. } => return None,
             TerminalLifecycle::Exited { status, signal } => match (status, signal) {
                 (_, Some(signal)) => format!("The shell was killed by signal {signal}."),
                 (Some(0) | None, None) => "The shell exited.".to_owned(),
@@ -933,10 +935,13 @@ impl Shell {
                 .pt(px(8.))
                 .child(ended_line(reason, next)),
             (None, None) => {
-                let text = match row {
-                    _ if !self.loaded => "Loading…",
-                    None => "Waiting for this shell…",
-                    Some(_) => "Starting shell…",
+                let text = match row.map(|r| &r.lifecycle) {
+                    _ if !self.loaded => "Loading…".into(),
+                    None => "Waiting for this shell…".into(),
+                    Some(TerminalLifecycle::Blocked { message }) => {
+                        format!("chasmd can't reach this shell: {message}")
+                    }
+                    Some(_) => "Starting shell…".to_owned(),
                 };
                 div()
                     .flex_1()

@@ -31,6 +31,10 @@
 //! A worktree has at most one open popup. `EnsurePopup` names it while its
 //! current run hasn't ended, and starts its next run once it has; actions
 //! are decided one at a time, so concurrent ones get the same terminal.
+//! A run whose shim recorded its exit has ended, though chasmd may not have
+//! heard yet: a viewer can see the exit first, and asks for the next run
+//! because of it ([`prepare_popup`]). A popup whose run chasmd can't attach
+//! to is closed, and a new popup takes its place.
 //! `CloseTerminal`, and closing the pane or tab that shows a terminal,
 //! close it for good ([`mark_closed`]) and hang up its current run through
 //! chasmd's controller connection, killing it if it is still running after
@@ -48,7 +52,7 @@ use chasm_model::{RunSeq, TerminalId};
 use chasm_protocol::layout::Binding;
 use chasm_protocol::{ActResult, Action, Created, Rejection, TerminalCommand, WorktreeRef};
 use chasm_run::run_dir;
-use chasm_run::session_dir::{self, INTENT, Intent};
+use chasm_run::session_dir::{self, EXIT, ExitInfo, INTENT, Intent};
 use chasm_shim_protocol::ShimKind;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -87,6 +91,83 @@ pub(crate) enum Effect {
     },
     /// End the run of a closed terminal.
     Close { terminal: String, run: String },
+}
+
+/// What `EnsurePopup` found, before its transaction, about the current
+/// run of the worktree's open popup that the database doesn't say yet.
+pub(crate) enum PopupRun {
+    /// Its shim recorded how the child exited.
+    Exited {
+        terminal: String,
+        run: String,
+        end: seal::End,
+        spool_broken_at: Option<u64>,
+    },
+    /// chasmd can't attach to its shim.
+    Blocked { terminal: String, run: String },
+}
+
+/// Looks at the current run of the open popup of `path` in `project`, if
+/// it hasn't ended as far as the database says, in its run directory and
+/// in chasmd's state.
+pub(crate) fn prepare_popup(
+    shared: &Shared,
+    project: &str,
+    path: &str,
+) -> Result<Option<PopupRun>, String> {
+    let open = shared
+        .with_db(|db| {
+            let open = open_popup(db, project, path)?;
+            match open {
+                Some((terminal, run)) if seal::ended(db, &terminal, &run)?.is_none() => {
+                    Ok(Some((terminal, run)))
+                }
+                _ => Ok::<_, rusqlite::Error>(None),
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    let Some((terminal, run)) = open else {
+        return Ok(None);
+    };
+    let dir = run_dir(&shared.paths, &terminal, &run);
+    // An unreadable record is left to recovery, which reports it.
+    if let Ok(Some(exit)) = session_dir::read_json::<ExitInfo>(&dir, EXIT) {
+        let spool_broken_at = exit
+            .spool_broken_at
+            .or_else(|| recovery::read_spool_broken(&dir).ok().flatten());
+        return Ok(Some(PopupRun::Exited {
+            terminal,
+            run,
+            end: seal::End::Exited {
+                status: exit.status,
+                signal: exit.signal,
+            },
+            spool_broken_at,
+        }));
+    }
+    let key = (terminal, run);
+    let blocked = matches!(
+        shared.state().runs.get(&key).map(|s| &s.state),
+        Some(RunState::Blocked)
+    );
+    let (terminal, run) = key;
+    Ok(blocked.then_some(PopupRun::Blocked { terminal, run }))
+}
+
+/// The open popup of `path` in `project` and its current run.
+fn open_popup(
+    db: &Connection,
+    project: &str,
+    path: &str,
+) -> rusqlite::Result<Option<(String, String)>> {
+    db.query_row(
+        "SELECT terminal_id, current_run FROM terminals \
+         WHERE project_id = ?1 AND worktree = ?2 AND kind = 'popup' \
+         AND closed_at IS NULL",
+        [project, path],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 /// The worktree an action names, looked up before its transaction, since
@@ -137,13 +218,7 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
 }
 
 fn created(terminal: &str) -> rusqlite::Result<ActResult> {
-    let terminal: TerminalId = terminal.parse().map_err(|e| {
-        rusqlite::Error::InvalidColumnType(
-            0,
-            format!("terminal_id {terminal:?}: {e}"),
-            rusqlite::types::Type::Text,
-        )
-    })?;
+    let terminal = parse_terminal(terminal)?;
     Ok(ActResult::Done {
         created: Some(Created::Terminal { terminal }),
         draft_rev: None,
@@ -156,6 +231,7 @@ pub(crate) fn decide(
     action: &Action,
     target: Option<&Target>,
     reopen: Option<Reopen>,
+    popup: Option<PopupRun>,
     effects: &mut Vec<Effect>,
 ) -> rusqlite::Result<ActResult> {
     let now = now_ms();
@@ -187,22 +263,35 @@ pub(crate) fn decide(
             let Some((project, path)) = worktree(w) else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
-            let open: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT terminal_id, current_run FROM terminals \
-                     WHERE project_id = ?1 AND worktree = ?2 AND kind = 'popup' \
-                     AND closed_at IS NULL",
-                    [&project, &path],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((terminal, run)) = open else {
+            let new = |effects: &mut Vec<Effect>| {
                 let (terminal, _, effect) = create(tx, &project, &path, "popup", &path, None, now)?;
                 effects.push(effect);
-                return created(&terminal.to_string());
+                created(&terminal.to_string())
+            };
+            let Some((terminal, run)) = open_popup(tx, &project, &path)? else {
+                return new(effects);
             };
             if seal::ended(tx, &terminal, &run)?.is_none() {
-                return created(&terminal);
+                // What was found before the transaction, if it is still
+                // about the popup's current run.
+                match popup {
+                    Some(PopupRun::Exited {
+                        terminal: t,
+                        run: r,
+                        end,
+                        spool_broken_at,
+                    }) if (&t, &r) == (&terminal, &run) => {
+                        seal::record_end(tx, &terminal, &run, end, spool_broken_at, now)?;
+                    }
+                    Some(PopupRun::Blocked {
+                        terminal: t,
+                        run: r,
+                    }) if (&t, &r) == (&terminal, &run) => {
+                        mark_closed(tx, parse_terminal(&terminal)?, now, effects)?;
+                        return new(effects);
+                    }
+                    _ => return created(&terminal),
+                }
             }
             advance(tx, &terminal, parse_run(&run)?, &path, effects)?;
             created(&terminal)
@@ -318,6 +407,17 @@ pub(crate) fn create(
         program: command.map_or(Program::Shell, |c| Program::Command(c.command.clone())),
     };
     Ok((terminal, run, effect))
+}
+
+/// A terminal ID as stored.
+fn parse_terminal(terminal: &str) -> rusqlite::Result<TerminalId> {
+    terminal.parse().map_err(|e| {
+        rusqlite::Error::InvalidColumnType(
+            0,
+            format!("terminal_id {terminal:?}: {e}"),
+            rusqlite::types::Type::Text,
+        )
+    })
 }
 
 /// A run ID as stored.

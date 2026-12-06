@@ -200,12 +200,12 @@ pub struct WindowLine<'a> {
 
 impl WindowLine<'_> {
     /// How its terminals run, the liveliest first: running, starting,
-    /// failed, then exited. `None` before the `Index` names one.
+    /// blocked or failed, then exited. `None` before the `Index` names one.
     pub fn lifecycle(&self) -> Option<&TerminalLifecycle> {
         let rank = |l: &TerminalLifecycle| match l {
             TerminalLifecycle::Running {} => 0,
             TerminalLifecycle::Starting {} => 1,
-            TerminalLifecycle::Failed { .. } => 2,
+            TerminalLifecycle::Blocked { .. } | TerminalLifecycle::Failed { .. } => 2,
             TerminalLifecycle::Exited { .. } => 3,
         };
         self.shells

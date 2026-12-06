@@ -411,6 +411,8 @@ struct Prepared {
     fresh: Option<Result<crate::layout::Fresh, Rejection>>,
     /// Where a `ReopenTerminal` starts its run.
     reopen: Option<terminal::Reopen>,
+    /// What an `EnsurePopup` found about the popup's current run.
+    popup: Option<terminal::PopupRun>,
     /// A `Settle`'s session is being resumed, as seen under the database
     /// lock: a resume that starts later sees it settled.
     resuming: bool,
@@ -508,6 +510,11 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
                 *expected_run,
                 *fallback_to_worktree,
             )?);
+        }
+        Action::EnsurePopup { worktree: w } => {
+            if let Some(terminal::Target::Worktree(path)) = &worktree {
+                prepared.popup = terminal::prepare_popup(shared, &w.project.0, path)?;
+            }
         }
         _ => {}
     }
@@ -849,6 +856,7 @@ fn decide(
         fork,
         fresh,
         reopen,
+        popup,
         resuming,
         content,
     } = prepared;
@@ -932,7 +940,7 @@ fn decide(
         | Action::EnsurePopup { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. } => {
-            terminal::decide(tx, action, target, reopen, &mut fx.terminals)?
+            terminal::decide(tx, action, target, reopen, popup, &mut fx.terminals)?
         }
         Action::SetUiState { ui_state } => {
             if !crate::layout::ui_state_fits(tx, ui_state)? {
@@ -1785,7 +1793,13 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if let Some(terminal) = terminal_changed(action, &result) {
         shared.publish(GlobalMsg::Terminal(terminal));
     }
-    if closes_panes(action, &result) {
+    // A pane closed, or a popup replaced, closes terminals.
+    let replaced = matches!(action, Action::EnsurePopup { .. })
+        && fx
+            .terminals
+            .iter()
+            .any(|e| matches!(e, terminal::Effect::Close { .. }));
+    if closes_panes(action, &result) || replaced {
         shared.publish(GlobalMsg::ClosedTerminals);
     }
     for effect in fx.terminals {

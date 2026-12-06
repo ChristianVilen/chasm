@@ -1762,7 +1762,14 @@ fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecycle> {
         RunState::Interrupted {
             reason: InterruptReason::HostRestart,
         } => failed("the host restarted"),
-        RunState::Blocked | RunState::Missing => return None,
+        RunState::Blocked => TerminalLifecycle::Blocked {
+            message: if detail.is_empty() {
+                "chasmd can't reach the shell".to_owned()
+            } else {
+                detail.to_owned()
+            },
+        },
+        RunState::Missing => return None,
     })
 }
 

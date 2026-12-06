@@ -2031,12 +2031,19 @@ impl Shell {
     }
 
     /// Whether `row`'s run is live, as far as the app knows: its view may
-    /// have seen it exit before the `Index` says so.
+    /// have seen it exit before the `Index` says so, and may still reach a
+    /// shell chasmd can't.
     fn popup_live(&self, row: &ShellRow, cx: &App) -> bool {
-        row.is_live()
-            && !self.terminals.get(&row.id).is_some_and(|m| {
-                m.run == row.run && matches!(m.pane.read(cx).status(), Status::Exited { .. })
-            })
+        let status = (self.terminals.get(&row.id))
+            .filter(|m| m.run == row.run)
+            .map(|m| m.pane.read(cx).status());
+        match row.lifecycle {
+            TerminalLifecycle::Starting {} | TerminalLifecycle::Running {} => {
+                !matches!(status, Some(Status::Exited { .. }))
+            }
+            TerminalLifecycle::Blocked { .. } => matches!(status, Some(Status::Ready(_))),
+            TerminalLifecycle::Exited { .. } | TerminalLifecycle::Failed { .. } => false,
+        }
     }
 
     /// Shows the popup's shell once it runs, and ends the popup when it
@@ -2056,7 +2063,7 @@ impl Shell {
                 let exited = mounted
                     .is_none_or(|m| matches!(m.pane.read(cx).status(), Status::Exited { .. }));
                 let ended = self.index_current(cx)
-                    && !row.is_some_and(|r| r.id == id && r.run == run && r.is_live());
+                    && !row.is_some_and(|r| r.id == id && r.run == run && self.popup_live(r, cx));
                 // An exited view stays mounted until the Index catches up,
                 // so a stale row isn't shown again.
                 if exited || ended {
@@ -2072,6 +2079,20 @@ impl Shell {
                     if let Some(popup) = &mut self.popup {
                         popup.shown = Some((id, run));
                     }
+                }
+                Some((id, run, TerminalLifecycle::Blocked { .. }))
+                    if row.is_some_and(|r| self.popup_live(r, cx)) =>
+                {
+                    if let Some(popup) = &mut self.popup {
+                        popup.shown = Some((id, run));
+                    }
+                }
+                // Toggled again, it is replaced.
+                Some((_, _, TerminalLifecycle::Blocked { message })) => {
+                    let notice = format!("chasmd can't reach the popup shell: {message}");
+                    self.hide_popup(cx);
+                    self.notice = Some(notice);
+                    return;
                 }
                 Some((
                     _,

@@ -821,7 +821,7 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
 }
 
 /// Where the run's spool broke, from its [`SPOOL_BROKEN`] marker.
-fn read_spool_broken(dir: &Path) -> Result<Option<u64>, String> {
+pub(crate) fn read_spool_broken(dir: &Path) -> Result<Option<u64>, String> {
     session_dir::read_json::<SpoolBroken>(dir, SPOOL_BROKEN)
         .map(|b| b.map(|b| b.out_offset))
         .map_err(|e| format!("cannot read {SPOOL_BROKEN}: {e}"))

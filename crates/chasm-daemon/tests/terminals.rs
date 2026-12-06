@@ -21,7 +21,7 @@ use chasm_protocol::{
     ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, Key, Op, ProjectId, Rejection,
     Row, ServerMsg, TerminalKind, TerminalLifecycle, TerminalRow, Topic, WorktreeRef, wire,
 };
-use chasm_run::session_dir::{self, ABANDONED, INTENT, Intent};
+use chasm_run::session_dir::{self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, INTENT, Intent};
 use chasm_shim_protocol::{
     Event, Features, InputEvent, PROTOCOL, Request, Role, Screen, ShimKind, read_msg, write_msg,
 };
@@ -478,6 +478,76 @@ fn replays_and_popup_races_converge() {
 /// A config file naming `shell` as the terminals' shell.
 fn shell_config(shell: &Path) -> String {
     format!("terminal:\n  shell: '{}'\n", shell.display())
+}
+
+/// A popup whose shim recorded its exit before chasmd heard of it starts
+/// its next run, as a viewer that saw the exit asks; one chasmd can't
+/// attach to is shown blocked, and replaced by a new popup.
+#[test]
+fn a_popup_follows_an_unheard_exit_and_replaces_a_blocked_one() {
+    let mut fx = Fixture::new();
+    let popup = Action::EnsurePopup {
+        worktree: fx.worktree_ref(),
+    };
+    let mut app = fx.app();
+    let first = terminal(&app.act(popup.clone()));
+    fx.child_pid(first, "1");
+    let paths = fx.live.env.paths.clone();
+    let dir = |run: &str| chasm_run::run_dir(&paths, &first.to_string(), run);
+    let pgid = |run: &str| {
+        session_dir::read_json::<ChildInfo>(&dir(run), CHILD)
+            .unwrap()
+            .unwrap()
+            .pgid
+    };
+    let kill = |pgid: i32| {
+        // SAFETY: no preconditions.
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    };
+
+    // The shim's record of the exit, which chasmd hasn't heard.
+    let first_pgid = pgid("1");
+    let exit = ExitInfo {
+        status: Some(3),
+        signal: None,
+        final_offset: 0,
+        spool_broken_at: None,
+    };
+    session_dir::write_json_atomic(&dir("1"), EXIT, &exit).unwrap();
+    assert_eq!(terminal(&app.act(popup.clone())), first);
+    fx.child_pid(first, "2");
+    let end: (String, Option<i32>) = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT end_reason, exit_status FROM runs WHERE session_id = ?1 AND run_id = '1'",
+            [first.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(end, ("exited".to_owned(), Some(3)));
+    kill(first_pgid);
+
+    // chasmd restarts and can't attach to the second run.
+    let second_pgid = pgid("2");
+    fx.live.kill9();
+    fs::write(dir("2").join(CHILD), "{").unwrap();
+    fx.live.start();
+    let mut app = fx.app();
+    let handle = app.subscribe(Topic::Index {});
+    let row = wait_row(&mut app, handle, first, "the blocked popup", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Blocked { .. })
+    });
+    assert_eq!(row.run, RunSeq(2));
+    let next = terminal(&app.act(popup.clone()));
+    assert_ne!(next, first);
+    fx.child_pid(next, "1");
+    app.wait("the blocked popup to leave the Index", |app| {
+        terminal_row(app, handle, first).is_none()
+    });
+    assert_eq!(terminal(&app.act(popup)), next);
+    kill(second_pgid);
 }
 
 #[test]

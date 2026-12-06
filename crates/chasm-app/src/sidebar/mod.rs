@@ -1937,7 +1937,9 @@ fn terminal_line(
     let live = lifecycle.as_ref().is_none_or(|l| {
         matches!(
             l,
-            TerminalLifecycle::Starting {} | TerminalLifecycle::Running {}
+            TerminalLifecycle::Starting {}
+                | TerminalLifecycle::Running {}
+                | TerminalLifecycle::Blocked { .. }
         )
     });
     let tag = lifecycle.as_ref().and_then(shell_tag);
@@ -2072,6 +2074,7 @@ pub fn shell_tag(lifecycle: &TerminalLifecycle) -> Option<(String, Rgba)> {
             ..
         } => Some((format!("exited {status}"), style::wait())),
         TerminalLifecycle::Failed { .. } => Some(("failed".into(), style::fail())),
+        TerminalLifecycle::Blocked { .. } => Some(("unreachable".into(), style::wait())),
     }
 }
 

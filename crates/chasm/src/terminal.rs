@@ -264,6 +264,7 @@ fn line(t: &TerminalRow) -> String {
         } => format!("killed by signal {signal}"),
         L::Exited { .. } => "exited".to_owned(),
         L::Failed { message } => format!("failed: {message}"),
+        L::Blocked { message } => format!("unreachable: {message}"),
     };
     let what = match &t.command {
         Some(c) => match &c.name {

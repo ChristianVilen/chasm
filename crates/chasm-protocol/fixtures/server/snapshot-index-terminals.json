@@ -118,6 +118,25 @@
               "last_activity_ms": 1,
               "bell_seq": 0
             }
+          },
+          {
+            "Terminal": {
+              "id": "01JEB6T0000000000000000006",
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm"
+              },
+              "kind": "Popup",
+              "run": 2,
+              "lifecycle": {
+                "Blocked": {
+                  "message": "cannot read child.json: unexpected end of file"
+                }
+              },
+              "created_ms": 1,
+              "last_activity_ms": 1,
+              "bell_seq": 0
+            }
           }
         ]
       }

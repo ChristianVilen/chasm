@@ -290,6 +290,11 @@ pub enum TerminalLifecycle {
     Failed {
         message: String,
     },
+    /// chasmd can't reach the run's shim, for the reason in `message`. The
+    /// shell may still be running; the run can go on to any other state.
+    Blocked {
+        message: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
