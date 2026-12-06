@@ -216,6 +216,36 @@ mod tests {
     }
 
     #[test]
+    fn prompt_history_starts_as_remembering_each_prompt_would_leave_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut conn = Connection::open(tmp.path().join(DB_FILE)).unwrap();
+        for (i, sql) in MIGRATIONS[..29].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i + 1).unwrap();
+        }
+        let session = "01HZY3J9Q4K8M2N5P7R9T1V3W5";
+        let mut texts: Vec<String> = (0..crate::prompts::KEEP + 5)
+            .map(|n| format!("p{n}"))
+            .collect();
+        texts.push("p10".into());
+        texts.push("\t\n\u{a0}".into());
+        texts.push("x".repeat((1 << 20) + 1));
+        for (n, text) in texts.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
+                 VALUES (?1, ?2, ?3, 'queue', 'queued', ?4)",
+                rusqlite::params![format!("a{n}"), session, text, n as i64],
+            )
+            .unwrap();
+        }
+        migrate(&mut conn).unwrap();
+        let all = crate::prompts::recall(&conn, &[session.parse().unwrap()], u32::MAX).unwrap();
+        assert_eq!(all.len(), crate::prompts::KEEP);
+        assert_eq!(all[..3], ["p10", "p204", "p203"]);
+        assert_eq!(all.last().unwrap(), "p5");
+    }
+
+    #[test]
     fn newer_schema_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(DB_FILE);
