@@ -15,7 +15,7 @@
 mod activation;
 pub mod attachments;
 mod blank;
-mod completion;
+pub(crate) mod completion;
 pub mod composer;
 mod dock;
 mod facts;

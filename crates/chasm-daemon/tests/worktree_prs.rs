@@ -1,0 +1,403 @@
+//! Worktrees of pull requests end to end: a real chasmd, a stub `gh`, and
+//! a project whose GitHub remotes are bare repositories on disk. git runs
+//! through a wrapper that sends github.com fetches and pushes there, so the
+//! remotes still name github.com as chasm reads them.
+
+mod support;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_daemon::publish::pr::GH_BIN_ENV;
+use chasm_protocol::{
+    ActResult, Action, Checks, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,
+    WorktreeStage,
+};
+use support::app::App;
+use support::live::Live;
+
+/// Answers `gh api graphql`: the list query with `list.json`, pull
+/// request N with `pr-N.json`, else as GitHub does a missing one. Signed
+/// out while `signed-out` is beside it.
+const GH: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+[ -e "$dir/signed-out" ] && { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
+query="$*"
+case "$query" in
+  *"search("*) cat "$dir/list.json"; exit 0 ;;
+esac
+n="$(printf '%s' "$query" | sed -n 's/.*pullRequest(number:\([0-9]*\)).*/\1/p')"
+if [ -e "$dir/pr-$n.json" ]; then cat "$dir/pr-$n.json"; exit 0; fi
+echo '{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"]}]}'
+exit 1
+"#;
+
+struct Fixture {
+    live: Live,
+    dir: PathBuf,
+    root: PathBuf,
+    project: ProjectId,
+    _tmp: tempfile::TempDir,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn executable(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn pull(number: u64, head_owner: &str, head_ref: &str) -> String {
+    format!(
+        r#"{{"data":{{"repository":{{"pullRequest":{{"number":{number},"title":"PR {number}","state":"OPEN","baseRefName":"main","headRefName":"{head_ref}","headRepository":{{"name":"widget","owner":{{"login":"{head_owner}"}}}}}}}}}}}}"#
+    )
+}
+
+impl Fixture {
+    /// acme/widget with `feature` (#1), a `fix` of its own (#4) and
+    /// `stale` (#5); its fork bob/widget with `fix` (#2) and a `main` of
+    /// its own (#3); the project a clone of acme's, with a local `stale`
+    /// that has commits acme's doesn't.
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(tmp.path()).unwrap();
+        let forge = dir.join("forge");
+        let seed = dir.join("seed");
+        fs::create_dir_all(&seed).unwrap();
+        git(&seed, &["init", "-q", "-b", "main"]);
+        fs::write(seed.join("README"), "hello\n").unwrap();
+        git(&seed, &["add", "-A"]);
+        git(&seed, &["commit", "-q", "-m", "init"]);
+        git(&seed, &["checkout", "-q", "-b", "feature"]);
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "feature"]);
+        let acme = forge.join("acme/widget.git");
+        let bob = forge.join("bob/widget.git");
+        for bare in [&acme, &bob] {
+            fs::create_dir_all(bare).unwrap();
+            git(bare, &["init", "-q", "--bare", "-b", "main"]);
+        }
+        git(
+            &seed,
+            &["push", "-q", acme.to_str().unwrap(), "main", "feature"],
+        );
+        git(&seed, &["checkout", "-q", "-b", "fix", "main"]);
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", "fix"]);
+        git(&seed, &["push", "-q", bob.to_str().unwrap(), "fix"]);
+        git(&seed, &["checkout", "-q", "main"]);
+        git(
+            &seed,
+            &["commit", "-q", "--allow-empty", "-m", "bob's main"],
+        );
+        git(&seed, &["push", "-q", bob.to_str().unwrap(), "main"]);
+        git(&seed, &["checkout", "-q", "-b", "acme-fix", "main~1"]);
+        git(
+            &seed,
+            &["commit", "-q", "--allow-empty", "-m", "acme's fix"],
+        );
+        git(
+            &seed,
+            &[
+                "push",
+                "-q",
+                acme.to_str().unwrap(),
+                "acme-fix:fix",
+                "acme-fix:stale",
+            ],
+        );
+
+        // git as chasmd runs it, github.com being the forge.
+        let bin = dir.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let real = String::from_utf8(Command::new("which").arg("git").output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned();
+        let rewrite = format!(
+            "-c url.{0}/.insteadOf=git@github.com: -c url.{0}/.insteadOf=https://github.com/",
+            forge.display()
+        );
+        executable(
+            &bin.join("git"),
+            &format!(
+                "#!/bin/sh\ncase \" $* \" in *\" fetch \"*|*\" push \"*) exec '{real}' {rewrite} \"$@\";; esac\nexec '{real}' \"$@\"\n"
+            ),
+        );
+        executable(&dir.join("gh"), GH);
+        fs::write(
+            dir.join("list.json"),
+            r#"{"data":{
+                "repository":{"pullRequests":{"nodes":[
+                    {"number":3,"title":"Bob's main","isDraft":false,"author":{"login":"bob"},"statusCheckRollup":{"state":"FAILURE"}},
+                    {"number":2,"title":"Fix","isDraft":false,"author":{"login":"bob"},"statusCheckRollup":null},
+                    {"number":1,"title":"Feature","isDraft":true,"author":{"login":"ann"},"statusCheckRollup":{"state":"SUCCESS"}}
+                ]}},
+                "search":{"nodes":[
+                    {"number":2,"title":"Fix","isDraft":false,"author":{"login":"bob"},"statusCheckRollup":null}
+                ]}}}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("pr-1.json"), pull(1, "acme", "feature")).unwrap();
+        fs::write(dir.join("pr-2.json"), pull(2, "bob", "fix")).unwrap();
+        fs::write(dir.join("pr-3.json"), pull(3, "bob", "main")).unwrap();
+        fs::write(dir.join("pr-4.json"), pull(4, "acme", "fix")).unwrap();
+        fs::write(dir.join("pr-5.json"), pull(5, "acme", "stale")).unwrap();
+
+        let root = dir.join("widget");
+        git(&dir, &["clone", "-q", acme.to_str().unwrap(), "widget"]);
+        git(
+            &root,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "git@github.com:acme/widget.git",
+            ],
+        );
+        git(&root, &["branch", "--no-track", "stale", "origin/main"]);
+        git(
+            &root,
+            &["commit", "-q", "--allow-empty", "-m", "local stale"],
+        );
+        git(&root, &["branch", "-f", "stale", "HEAD"]);
+        git(&root, &["reset", "-q", "--hard", "origin/main"]);
+
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let live = Live::with_vars(
+            &[],
+            &[
+                ("PATH", leak(path)),
+                (
+                    GH_BIN_ENV,
+                    leak(dir.join("gh").to_string_lossy().into_owned()),
+                ),
+            ],
+        );
+        let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+            Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
+            other => panic!("{other:?}"),
+        };
+        Self {
+            live,
+            dir,
+            root,
+            project,
+            _tmp: tmp,
+        }
+    }
+
+    fn create(&self, pr: &str, prompt: Option<&str>) -> Action {
+        Action::CreateWorktree {
+            project: self.project.clone(),
+            name: String::new(),
+            base: None,
+            pr: Some(pr.to_owned()),
+            prompt: prompt.map(str::to_owned),
+            agent: true,
+        }
+    }
+
+    fn path(&self, handle: &str) -> PathBuf {
+        self.dir.join("widget__worktrees").join(handle)
+    }
+
+    fn config(&self, key: &str) -> String {
+        git(&self.root, &["config", "--get", key])
+    }
+}
+
+fn created(result: &ActResult) -> (PathBuf, Option<chasm_model::SessionId>, bool) {
+    match result {
+        ActResult::Done {
+            created:
+                Some(Created::Worktree {
+                    path,
+                    session,
+                    existing,
+                }),
+            ..
+        } => (PathBuf::from(path), *session, *existing),
+        other => panic!("not a worktree: {other:?}"),
+    }
+}
+
+/// The message of a create that failed before anything was made.
+fn refused(result: ActResult) -> String {
+    match result {
+        ActResult::Rejected {
+            reason: Rejection::WorktreeFailed(f),
+        } if f.stage == WorktreeStage::Plan => f.message,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn pull_requests_are_listed_checked_out_and_reopened() {
+    let fx = Fixture::new();
+    let mut app = App::new(&fx.live);
+    // A fetch needs the connection up.
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    app.wait("the index", |a| {
+        matches!(a.store.get(index).map(|t| &t.view), Some(chasm_client::View::Index(rows)) if !rows.is_empty())
+    });
+
+    match app.fetch(FetchReq::PullRequests {
+        project: fx.project.clone(),
+    }) {
+        Ok(FetchBody::PullRequests { repo, pulls }) => {
+            assert_eq!(repo, "acme/widget");
+            let rows: Vec<_> = pulls
+                .iter()
+                .map(|p| (p.number, p.review_requested, p.checks, p.draft))
+                .collect();
+            assert_eq!(
+                rows,
+                [
+                    (2, true, None, false),
+                    (3, false, Some(Checks::Failing), false),
+                    (1, false, Some(Checks::Passing), true),
+                ]
+            );
+        }
+        other => panic!("{other:?}\n{}", fx.live.log()),
+    }
+
+    // A branch of the repository: tracked on origin, based on its base.
+    let (path, session, existing) = created(&app.act(fx.create("1", Some("review it"))));
+    assert_eq!(path, fx.path("feature"));
+    assert!(session.is_some() && !existing);
+    assert_eq!(git(&path, &["branch", "--show-current"]), "feature");
+    assert_eq!(
+        git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "origin/feature"
+    );
+    assert_eq!(fx.config("branch.feature.workmux-base"), "origin/main");
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "feature");
+
+    // A fork's branch, from its URL: a remote for the fork is added, and
+    // a push goes to the fork's branch.
+    let url = "https://github.com/acme/widget/pull/2";
+    let (path, _, existing) = created(&app.act(fx.create(url, None)));
+    assert_eq!((path.clone(), existing), (fx.path("fix"), false));
+    assert_eq!(
+        fx.config("remote.fork-bob.url"),
+        "git@github.com:bob/widget.git"
+    );
+    assert_eq!(
+        git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "fork-bob/fix"
+    );
+    assert_eq!(fx.config("branch.fix.pushRemote"), "fork-bob");
+    assert_eq!(fx.config("branch.fix.workmux-base"), "origin/main");
+    git(
+        &path,
+        &["commit", "-q", "--allow-empty", "-m", "review fix"],
+    );
+    let forge = fx.dir.join("forge").to_string_lossy().into_owned();
+    let push = Command::new(fx.dir.join("bin/git"))
+        .current_dir(&path)
+        .args(["push", "-q"])
+        .output()
+        .unwrap();
+    assert!(
+        push.status.success(),
+        "{}",
+        String::from_utf8_lossy(&push.stderr)
+    );
+    assert_eq!(
+        git(
+            Path::new(&forge).join("bob/widget.git").as_path(),
+            &["log", "-1", "--format=%s", "fix"]
+        ),
+        "review fix"
+    );
+
+    // A fork's main can't take the name of the project's.
+    let (path, _, _) = created(&app.act(fx.create("#3", None)));
+    assert_eq!(path, fx.path("bob-main"));
+    assert_eq!(
+        git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "fork-bob/main"
+    );
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "bob's main");
+
+    // A branch of the repository named as a fork's checked out already
+    // isn't that checkout.
+    let (path, _, existing) = created(&app.act(fx.create("4", None)));
+    assert_eq!((path.clone(), existing), (fx.path("acme-fix"), false));
+    assert_eq!(
+        git(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]),
+        "origin/fix"
+    );
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "acme's fix");
+
+    // Asked again, a pull request opens the worktree that has it: with a
+    // prompt, in a new session there.
+    let (path, session, existing) = created(&app.act(fx.create("2", None)));
+    assert_eq!((path, session, existing), (fx.path("fix"), None, true));
+    let (path, session, existing) = created(&app.act(fx.create("3", Some("again"))));
+    assert_eq!(path, fx.path("bob-main"));
+    assert!(existing && session.is_some());
+
+    // A local branch of the name that has diverged from the pull
+    // request's is kept, and the checkout refused.
+    match app.act(fx.create("5", None)) {
+        ActResult::Rejected {
+            reason: Rejection::WorktreeFailed(f),
+        } => assert!(f.message.contains("have diverged"), "{f:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        git(&fx.root, &["log", "-1", "--format=%s", "stale"]),
+        "local stale"
+    );
+
+    // What can't be checked out says why.
+    assert_eq!(
+        refused(app.act(fx.create("99", None))),
+        "acme/widget has no pull request #99"
+    );
+    assert!(refused(app.act(fx.create("abc", None))).contains("not a pull request number"));
+    assert_eq!(
+        refused(app.act(fx.create("https://github.com/other/thing/pull/1", None))),
+        "no remote of the project fetches from other/thing"
+    );
+
+    // gh signed out, then missing.
+    fs::write(fx.dir.join("signed-out"), "").unwrap();
+    assert_eq!(
+        refused(app.act(fx.create("1", None))),
+        "gh is not signed in to github.com"
+    );
+    match app.fetch(FetchReq::PullRequests {
+        project: fx.project.clone(),
+    }) {
+        Err(FetchError::Internal { message }) => {
+            assert_eq!(message, "gh is not signed in to github.com")
+        }
+        other => panic!("{other:?}"),
+    }
+    fs::remove_file(fx.dir.join("gh")).unwrap();
+    assert_eq!(
+        refused(app.act(fx.create("1", None))),
+        "gh is not installed"
+    );
+}

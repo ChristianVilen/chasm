@@ -48,12 +48,13 @@ use std::time::{Duration, Instant};
 use chasm_catalog::{Catalog, Project, Tools};
 use chasm_model::{ActionId, Harness, SessionId, TerminalId};
 use chasm_protocol::{
-    ActResult, Action, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,
-    RemovedBranch, RemovedWorktree, SendMode, ServerMsg, WorktreeFailure, WorktreeInspection,
-    WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeStage,
+    ActResult, Action, Created, FetchBody, FetchError, FetchReq, OpenPullRequest, ProjectId,
+    Rejection, RemovedBranch, RemovedWorktree, SendMode, ServerMsg, WorktreeFailure,
+    WorktreeInspection, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeStage,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use chasm_worktree::inspect;
+use chasm_worktree::pr::PrPlan;
 use chasm_worktree::remove::{self, BranchOutcome, RemoveError, RemovePlan, RemoveStep};
 use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, StepError, create};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -313,8 +314,29 @@ pub fn handles(action: &Action) -> bool {
 
 /// Handles a worktree action from `conn`: answers it now when it is
 /// decided or rejected, or starts a run, or joins it to the same run
-/// already going. Returns without waiting for the run.
+/// already going. Returns without waiting for the run, or for GitHub: a
+/// pull request is looked up on a thread of its own.
 pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
+    if let Action::CreateWorktree { pr: Some(_), .. } = action {
+        let (thread_shared, thread_conn, thread_action) =
+            (shared.clone(), conn.clone(), action.clone());
+        let spawned = thread::Builder::new()
+            .name("chasmd-worktree-pr".into())
+            .spawn(move || act_now(&thread_shared, &thread_conn, action_id, &thread_action));
+        if let Err(e) = spawned {
+            ack(
+                shared,
+                conn,
+                action_id,
+                internal(format!("cannot start looking up the pull request: {e}")),
+            );
+        }
+        return;
+    }
+    act_now(shared, conn, action_id, action)
+}
+
+fn act_now(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
     let hash = command::hash(action);
     let mut running = shared.worktree_ops.0.lock().unwrap();
     match join(&mut running, conn, action_id, &hash) {
@@ -362,7 +384,23 @@ pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
                 }
                 Joined::No => {}
             }
-            planned.and_then(|op| admit(shared, &running, op))
+            match planned {
+                Ok(Planned::Op(op)) => admit(shared, &running, *op),
+                Ok(Planned::Reopen {
+                    path,
+                    working_dir,
+                    prompt,
+                }) => Err(reopen_admitted(
+                    shared,
+                    &running,
+                    action_id,
+                    &hash,
+                    &path,
+                    &working_dir,
+                    prompt.as_deref(),
+                )),
+                Err(result) => Err(result),
+            }
         }
     };
     let op = match started {
@@ -512,13 +550,25 @@ fn plan_failure(message: impl Into<String>) -> ActResult {
     }))
 }
 
+/// What an action that starts comes to.
+enum Planned {
+    Op(Box<Op>),
+    /// A pull request's worktree is there already; an agent for `prompt`
+    /// starts in `working_dir`.
+    Reopen {
+        path: PathBuf,
+        working_dir: PathBuf,
+        prompt: Option<String>,
+    },
+}
+
 /// Plans a new operation, or returns the action's result.
 fn plan(
     shared: &Shared,
     action_id: ActionId,
     hash: &[u8],
     action: &Action,
-) -> Result<Op, ActResult> {
+) -> Result<Planned, ActResult> {
     let (project_id, kind) = match action {
         Action::CreateWorktree { project, .. } => (project, WorktreeOpKind::Create),
         Action::RestoreWorktree { project, .. } => (project, WorktreeOpKind::Restore),
@@ -544,6 +594,7 @@ fn plan(
         Action::CreateWorktree {
             name,
             base,
+            pr,
             prompt,
             agent,
             ..
@@ -561,22 +612,47 @@ fn plan(
                 )));
             }
             let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
-            let name = name.trim();
-            if name.is_empty() && prompt.is_none() {
-                return Err(fail(
-                    "name the branch, or give a first prompt to name it from".into(),
-                ));
+            if let Some(selector) = pr {
+                if !name.trim().is_empty() || base.is_some() {
+                    return Err(fail(
+                        "a pull request's worktree takes no branch name or base".into(),
+                    ));
+                }
+                request.agent = *agent || prompt.is_some();
+                request.prompt = prompt;
+                let pull = pull_request(&tools, &project, selector).map_err(fail)?;
+                match chasm_worktree::pr::plan(&tools, &project, &pull).map_err(fail)? {
+                    PrPlan::Create(plan) => Plan::Create(plan),
+                    PrPlan::Existing {
+                        path, working_dir, ..
+                    } => {
+                        // The Index lists it, so an agent there gets a tab.
+                        refresh(shared, &project.root);
+                        return Ok(Planned::Reopen {
+                            path,
+                            working_dir,
+                            prompt: request.prompt,
+                        });
+                    }
+                }
+            } else {
+                let name = name.trim();
+                if name.is_empty() && prompt.is_none() {
+                    return Err(fail(
+                        "name the branch, or give a first prompt to name it from".into(),
+                    ));
+                }
+                request.agent = *agent || prompt.is_some();
+                request.prompt = prompt;
+                let req = CreateRequest {
+                    branch: (!name.is_empty()).then_some(name),
+                    base: base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
+                    start: None,
+                };
+                Plan::Create(Box::new(
+                    create::plan(&tools, &project, &req).map_err(fail)?,
+                ))
             }
-            request.agent = *agent || prompt.is_some();
-            request.prompt = prompt;
-            let req = CreateRequest {
-                branch: (!name.is_empty()).then_some(name),
-                base: base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
-                start: None,
-            };
-            Plan::Create(Box::new(
-                create::plan(&tools, &project, &req).map_err(fail)?,
-            ))
         }
         Action::RestoreWorktree { snapshot, .. } => {
             let found =
@@ -607,7 +683,7 @@ fn plan(
         }
         _ => unreachable!(),
     };
-    Ok(Op {
+    Ok(Planned::Op(Box::new(Op {
         id: action_id,
         kind,
         project: project_id.clone(),
@@ -618,7 +694,24 @@ fn plan(
         from: 0,
         started_ms: now_ms(),
         session: None,
-    })
+    })))
+}
+
+/// Whether a setup that holds a session, unfinished, keeps the worktree
+/// at `path` until it ends.
+fn held(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
+    let mut stmt = db.prepare("SELECT op_id FROM worktree_ops WHERE session_id IS NOT NULL")?;
+    let ids: Vec<String> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in ids.iter().filter_map(|id| id.parse::<ActionId>().ok()) {
+        if let Some(Ok(stored)) = read_op(db, id)?
+            && stored.op.path() == path
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Records a planned operation as running, unless another run holds its
@@ -626,22 +719,8 @@ fn plan(
 fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Result<Op, ActResult> {
     let (action_id, hash, kind) = (op.id, op.hash.clone(), op.kind);
     let hash = hash.as_slice();
-    // A setup that holds a session keeps its worktree until it ends.
-    let held = |db: &Connection| -> rusqlite::Result<bool> {
-        let mut stmt = db.prepare("SELECT op_id FROM worktree_ops WHERE session_id IS NOT NULL")?;
-        let ids: Vec<String> = stmt
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for id in ids.iter().filter_map(|id| id.parse::<ActionId>().ok()) {
-            if let Some(Ok(stored)) = read_op(db, id)?
-                && stored.op.path() == op.path()
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    };
-    let held = op.kind == WorktreeOpKind::Remove && held(&shared.db()).map_err(internal)?;
+    let held =
+        op.kind == WorktreeOpKind::Remove && held(&shared.db(), op.path()).map_err(internal)?;
     if held || busy(running, op.path()) {
         return Err(store_rejection(
             shared,
@@ -1186,6 +1265,7 @@ fn steps(
                 };
                 if let Err(e) = ran {
                     let stage = match step {
+                        chasm_worktree::Step::Fetch { .. } => WorktreeStage::Fetch,
                         chasm_worktree::Step::Worktree
                         | chasm_worktree::Step::Restore
                         | chasm_worktree::Step::Name => WorktreeStage::Create,
@@ -1347,6 +1427,7 @@ fn conclude(
                 created: Some(Created::Worktree {
                     path: path.to_string_lossy().into_owned(),
                     session,
+                    existing: false,
                 }),
                 draft_rev: None,
             };
@@ -1484,6 +1565,126 @@ pub(crate) fn holds(db: &Connection, session: &str) -> rusqlite::Result<bool> {
         [session],
         |r| r.get(0),
     )
+}
+
+/// How long one `gh` request may take.
+const GH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The pull request `selector` names, in the project's GitHub repository
+/// or, for a URL, the repository of one of its remotes.
+fn pull_request(
+    tools: &Tools,
+    project: &Project,
+    selector: &str,
+) -> Result<chasm_catalog::pulls::PullHead, String> {
+    let selector = chasm_catalog::pulls::Selector::parse(selector)?;
+    let repo = chasm_worktree::pr::repo(tools, project, selector.repo.as_ref())?;
+    let gh = crate::publish::pr::gh_bin();
+    chasm_catalog::pulls::head(tools, &gh, &repo, selector.number, GH_TIMEOUT)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("{repo} has no pull request #{}", selector.number))
+}
+
+/// [`reopen`], with `running` locked: an agent can't start in a worktree
+/// another run holds, or whose setup hasn't ended.
+fn reopen_admitted(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    action_id: ActionId,
+    hash: &[u8],
+    path: &Path,
+    working_dir: &Path,
+    prompt: Option<&str>,
+) -> ActResult {
+    if prompt.is_some() {
+        let held = match held(&shared.db(), path) {
+            Ok(held) => held,
+            Err(e) => return internal(e),
+        };
+        if held || busy(running, path) {
+            return store_rejection(
+                shared,
+                action_id,
+                hash,
+                rejected(Rejection::WorktreeBusy {}),
+            );
+        }
+    }
+    reopen(shared, action_id, hash, path, working_dir, prompt)
+}
+
+/// The result of a create that found its pull request's worktree at
+/// `path`: an agent in `working_dir` with `prompt`, if one was given,
+/// stored with the receipt.
+fn reopen(
+    shared: &Shared,
+    action_id: ActionId,
+    hash: &[u8],
+    path: &Path,
+    working_dir: &Path,
+    prompt: Option<&str>,
+) -> ActResult {
+    let path_text = path.to_string_lossy().into_owned();
+    let made = match prompt {
+        Some(_) => match allocate(shared, &working_dir.to_string_lossy()) {
+            Ok(made) => Some(made),
+            Err(reason) => return store_rejection(shared, action_id, hash, rejected(reason)),
+        },
+        None => None,
+    };
+    let owner = made.as_ref().and_then(|(_, cwd)| {
+        crate::layout::owner_of_dir(shared, Path::new(cwd)).unwrap_or_else(|e| {
+            eprintln!("chasmd: no tab for the session in {cwd}: {e}");
+            None
+        })
+    });
+    let stored = (|| -> Result<ActResult, ActResult> {
+        let mut db = shared.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(internal)?;
+        decided(&tx, shared, action_id, hash)?;
+        let now = now_ms();
+        if let (Some((session, cwd)), Some(text)) = (&made, prompt) {
+            command::insert_session(&tx, *session, cwd, Harness::Claude, false, now)
+                .map_err(internal)?;
+            if let Some(owner) = &owner {
+                crate::layout::place_new_session(&tx, owner, *session).map_err(internal)?;
+            }
+            command::queue(
+                &tx,
+                action_id,
+                &session.to_string(),
+                text,
+                &[],
+                SendMode::Queue,
+                now,
+            )
+            .map_err(internal)?;
+        }
+        let result = ActResult::Done {
+            created: Some(Created::Worktree {
+                path: path_text.clone(),
+                session: made.as_ref().map(|(s, _)| *s),
+                existing: true,
+            }),
+            draft_rev: None,
+        };
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        Ok(result)
+    })();
+    match stored {
+        Ok(result) => {
+            if let Some((session, _)) = made {
+                shared.publish(GlobalMsg::Session(session));
+                shared.publish(GlobalMsg::Workspace);
+                shared.poke(&session.to_string());
+            }
+            result
+        }
+        Err(result) => result,
+    }
 }
 
 /// Makes `op`'s session in the worktree `plan` just made: in one
@@ -1796,13 +1997,13 @@ fn stop_orphan(pid: i32, start_us: u64) {
     }
 }
 
-/// Answers `InspectWorktree` and `RemovedWorktrees`. Runs git, so on a
-/// thread of the caller's.
+/// Answers `InspectWorktree`, `RemovedWorktrees` and `PullRequests`. Runs
+/// git and `gh`, so on a thread of the caller's.
 pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
     let project_id = match what {
         FetchReq::InspectWorktree { worktree } => &worktree.project,
-        FetchReq::RemovedWorktrees { project } => project,
+        FetchReq::RemovedWorktrees { project } | FetchReq::PullRequests { project } => project,
         _ => unreachable!("only worktree fetches come here"),
     };
     let project = project_of(shared, project_id)
@@ -1829,6 +2030,26 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
                         path: s.path.to_string_lossy().into_owned(),
                         branch: s.branch,
                         removed_ms: s.removed_ms,
+                    })
+                    .collect(),
+            })
+        }
+        FetchReq::PullRequests { .. } => {
+            let repo = chasm_worktree::pr::repo(&tools, &project, None).map_err(internal)?;
+            let gh = crate::publish::pr::gh_bin();
+            let pulls = chasm_catalog::pulls::list_open(&tools, &gh, &repo, GH_TIMEOUT)
+                .map_err(|e| internal(e.to_string()))?;
+            Ok(FetchBody::PullRequests {
+                repo: repo.to_string(),
+                pulls: pulls
+                    .into_iter()
+                    .map(|p| OpenPullRequest {
+                        number: p.number,
+                        title: p.title,
+                        author: p.author,
+                        draft: p.draft,
+                        checks: p.checks.map(crate::publish::pr::checks),
+                        review_requested: p.review_requested,
                     })
                     .collect(),
             })

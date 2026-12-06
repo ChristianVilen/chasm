@@ -692,7 +692,8 @@ impl SessionPub {
             FetchReq::SearchHistory { .. }
             | FetchReq::PromptHistory { .. }
             | FetchReq::InspectWorktree { .. }
-            | FetchReq::RemovedWorktrees { .. } => Err(FetchError::NotFound {}),
+            | FetchReq::RemovedWorktrees { .. }
+            | FetchReq::PullRequests { .. } => Err(FetchError::NotFound {}),
         };
         conn.push_global(ServerMsg::FetchResult { req, body });
     }

@@ -1361,6 +1361,7 @@ impl Shell {
         let subscription = cx.subscribe_in(&sheet, window, |this, _, event, _, cx| {
             match event {
                 SheetEvent::Created(session) => this.show(Selection::Agent(*session), cx),
+                SheetEvent::OpenWorktree(worktree) => this.select_worktree(worktree.clone(), cx),
                 SheetEvent::DismissedCreating(id) => this.creating = Some(*id),
                 SheetEvent::Dismissed => {}
             }
@@ -1528,7 +1529,10 @@ impl Shell {
                     reason: Rejection::WorktreeFailed(failure),
                 } if !matches!(
                     failure.stage,
-                    WorktreeStage::Plan | WorktreeStage::Create | WorktreeStage::Session
+                    WorktreeStage::Plan
+                        | WorktreeStage::Fetch
+                        | WorktreeStage::Create
+                        | WorktreeStage::Session
                 ) =>
                 {
                     self.notice = Some(format!(

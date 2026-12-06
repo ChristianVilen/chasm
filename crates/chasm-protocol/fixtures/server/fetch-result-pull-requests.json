@@ -1,0 +1,27 @@
+{
+  "FetchResult": {
+    "req": 12,
+    "body": {
+      "Ok": {
+        "PullRequests": {
+          "repo": "acme/chasm",
+          "pulls": [
+            {
+              "number": 42,
+              "title": "Fix the sidebar",
+              "author": "ann",
+              "checks": "Failing",
+              "review_requested": true
+            },
+            {
+              "number": 41,
+              "title": "Bump dependencies",
+              "author": "dependabot",
+              "draft": true
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -148,11 +148,23 @@ pub enum Action {
     /// the `Ack`s of actions sent after it. A step that fails keeps the
     /// worktree and the operation, with the prompt, for
     /// [`Self::RetryWorktreeOp`] and [`Self::ContinueWorktreeOp`].
+    ///
+    /// With `pr` (a number, `#` and a number, or a github.com URL), and no
+    /// `name` or `base`, the worktree is for that pull request of the
+    /// project's GitHub repository ([`FetchReq::PullRequests`]): its head
+    /// branch, from a fork too, fetched and tracked, based on its base. If
+    /// a worktree has that branch already, nothing is made and it is
+    /// [`Created::Worktree`] with `existing`; with a `prompt`, a session
+    /// in it gets that.
+    ///
+    /// [`FetchReq::PullRequests`]: crate::FetchReq::PullRequests
     CreateWorktree {
         project: ProjectId,
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pr: Option<String>,
         /// Queued as the new session's first prompt; implies `agent`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
@@ -351,6 +363,10 @@ pub enum Created {
         /// The session started in it, if one was asked for.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<SessionId>,
+        /// The worktree was there already: a pull request's that had its
+        /// branch.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        existing: bool,
     },
     /// What a `RemoveWorktree` kept and did with the branch.
     Removed {
@@ -523,6 +539,8 @@ pub enum WorktreeStage {
     /// The request couldn't be planned: a bad or taken branch name, a
     /// path in use, a configuration that doesn't parse.
     Plan,
+    /// Fetching a pull request's branches, or adding its remote, failed.
+    Fetch,
     /// Creating the branch or worktree failed.
     Create,
     /// Copying or linking the configured files failed.

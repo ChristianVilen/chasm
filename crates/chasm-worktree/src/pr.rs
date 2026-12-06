@@ -1,0 +1,196 @@
+//! A worktree for a pull request: its head branch checked out as
+//! `gh pr checkout` does, from a remote for the head repository, added as
+//! `fork-<owner>` for a fork that has none, the local branch tracking and
+//! pushing to the head branch. Its base is the pull request's base on the
+//! remote of the base repository.
+//!
+//! A worktree that has the head branch already, tracked or, for a branch of
+//! the base repository, by name and tracking nothing, is the pull
+//! request's: it is opened rather than another made.
+//!
+//! The local branch is named as the head branch, so a plain `git push`
+//! goes to it. A fork's branch named as the base repository's default
+//! branch, or one whose name a local branch of something else has, is
+//! named `<owner>-<branch>` instead; pushing that takes the head branch
+//! named (`git push <remote> HEAD:<branch>`).
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use chasm_catalog::github::{FORK_REMOTE, Refs, Repo};
+use chasm_catalog::pulls::PullHead;
+use chasm_catalog::{Project, Tools};
+
+use crate::create::{self, CreatePlan, Source, Step};
+use crate::git;
+
+/// How long reading the repository's refs may take.
+const REFS_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What checking out a pull request comes to.
+#[derive(Debug)]
+pub enum PrPlan {
+    /// A worktree has its branch already; an agent for it starts in
+    /// `working_dir`.
+    Existing {
+        path: PathBuf,
+        working_dir: PathBuf,
+        branch: String,
+    },
+    Create(Box<CreatePlan>),
+}
+
+/// The GitHub repository of the project's pull requests: `wanted` if a
+/// remote fetches from it, else the one [`Refs::base`] names.
+pub fn repo(tools: &Tools, project: &Project, wanted: Option<&Repo>) -> Result<Repo, String> {
+    let refs = Refs::read(tools, &project.root, REFS_TIMEOUT)?;
+    match wanted {
+        Some(repo) if refs.remote_for(repo).is_some() => Ok(repo.clone()),
+        Some(repo) => Err(format!("no remote of the project fetches from {repo}")),
+        None => refs
+            .base()
+            .map(|(_, repo)| repo.clone())
+            .ok_or_else(|| "the project has no GitHub remote".to_owned()),
+    }
+}
+
+/// Resolves checking out `pull` in `project` without changing anything.
+pub fn plan(tools: &Tools, project: &Project, pull: &PullHead) -> Result<PrPlan, String> {
+    let root = &project.root;
+    let refs = Refs::read(tools, root, REFS_TIMEOUT)?;
+    let number = pull.number;
+    let base_remote = refs
+        .remote_for(&pull.base)
+        .ok_or_else(|| format!("no remote of the project fetches from {}", pull.base))?;
+    let Some(head) = &pull.head else {
+        return Err(format!(
+            "#{number}'s branch is gone: its repository was deleted"
+        ));
+    };
+    let fork = *head != pull.base;
+    let head_ref = pull.head_ref.as_str();
+    // A branch is the pull request's if it tracks its head branch or, in
+    // the base repository, has its name and tracks nothing.
+    let ours = |branch: &str| {
+        refs.tracks(branch, head, head_ref)
+            || (!fork && branch == head_ref && !refs.has_upstream(branch))
+    };
+    let config = create::config(tools, project, root)?;
+    let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
+    // A worktree whose directory is gone isn't there to open.
+    if let Some(w) = worktrees
+        .iter()
+        .find(|w| w.path.is_dir() && w.branch_name().is_some_and(&ours))
+    {
+        return Ok(PrPlan::Existing {
+            path: w.path.clone(),
+            working_dir: Some(w.path.join(&config.rel_dir))
+                .filter(|d| d.is_dir())
+                .unwrap_or_else(|| w.path.clone()),
+            branch: w.branch_name().unwrap_or_default().to_owned(),
+        });
+    }
+    if !pull.open {
+        return Err(format!("#{number} isn't open"));
+    }
+    for (what, name) in [("branch", head_ref), ("base", pull.base_ref.as_str())] {
+        let valid = !name.starts_with('-')
+            && git::run(tools, root, ["check-ref-format", "--branch", name]).is_ok();
+        if !valid {
+            return Err(format!(
+                "#{number}'s {what} {name:?} isn't a valid branch name"
+            ));
+        }
+    }
+    let (remote, url) = if fork {
+        match refs.remote_for(head) {
+            Some(remote) => (remote.to_owned(), None),
+            None => {
+                let name = [
+                    format!("{FORK_REMOTE}{}", head.owner),
+                    format!("{FORK_REMOTE}{}-{}", head.owner, head.name),
+                ]
+                .into_iter()
+                .find(|n| refs.url(n).is_none())
+                .ok_or_else(|| {
+                    format!(
+                        "remotes {FORK_REMOTE}{0} and {FORK_REMOTE}{0}-{1} name other repositories",
+                        head.owner, head.name
+                    )
+                })?;
+                let https = refs
+                    .url(base_remote)
+                    .is_some_and(|u| u.starts_with("https://") || u.starts_with("http://"));
+                let url = if https {
+                    format!("https://github.com/{head}.git")
+                } else {
+                    format!("git@github.com:{head}.git")
+                };
+                (name, Some(url))
+            }
+        }
+    } else {
+        (base_remote.to_owned(), None)
+    };
+    // Pushing goes to the head branch only through a remote that pushes
+    // to its repository.
+    let push_remote = (url.is_some() || refs.pushes_to(&remote, head)).then(|| remote.clone());
+    // The first name that is free, or the pull request's branch already,
+    // whose worktree directory is free too.
+    let mut names = Vec::new();
+    if !(fork && refs.is_default(base_remote, head_ref)) {
+        names.push(head_ref.to_owned());
+    }
+    let aliased = format!("{}-{head_ref}", head.owner);
+    names.push(aliased.clone());
+    names.extend((2..10).map(|n| format!("{aliased}-{n}")));
+    let worktree_base = create::resolved(
+        &config
+            .worktree_base(root, &tools.env)
+            .map_err(|e| e.to_string())?,
+    );
+    let mut refused = None;
+    let mut chosen = None;
+    for name in &names {
+        let existing = if !refs.branch_conflicts(name) {
+            false
+        } else if refs.has_branch(name) && ours(name) {
+            true
+        } else {
+            continue;
+        };
+        let handle = config.handle(name);
+        if handle.is_empty() {
+            refused.get_or_insert(format!("{name:?} gives an empty worktree name"));
+            continue;
+        }
+        let path = worktree_base.join(&handle);
+        match create::check_free(&path, &worktrees) {
+            Ok(()) => {
+                chosen = Some((name.clone(), existing, handle, path));
+                break;
+            }
+            Err(e) => {
+                refused.get_or_insert(e);
+            }
+        }
+    }
+    let Some((branch, existing, handle, path)) = chosen else {
+        return Err(
+            refused.unwrap_or_else(|| format!("branches {aliased} and its variants are taken"))
+        );
+    };
+    let source = Source::PullRequest {
+        number,
+        remote,
+        url,
+        push_remote,
+        head_ref: head_ref.to_owned(),
+        base_remote: base_remote.to_owned(),
+        base_ref: pull.base_ref.clone(),
+        existing,
+    };
+    let mut plan = create::build(project, &branch, handle, path, source, &config, true);
+    plan.steps.insert(0, Step::Fetch { number });
+    Ok(PrPlan::Create(Box::new(plan)))
+}

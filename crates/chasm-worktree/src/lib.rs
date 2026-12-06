@@ -7,6 +7,8 @@
 //! - [`naming`]: a branch name for a worktree created without one, from
 //!   the prompt that starts work in it.
 //! - [`panes`]: the config's `panes` as a tab of split panes.
+//! - [`pr`]: a pull request's head branch, from a fork too, as a new
+//!   worktree, or the worktree that has it already.
 //! - [`inspect`]: what removing a worktree would lose, and the token a
 //!   removal is checked against.
 //! - [`snapshot`]: what a removal kept, under `refs/chasm/removed/`, and
@@ -26,6 +28,7 @@ pub mod hooks;
 pub mod inspect;
 pub mod naming;
 pub mod panes;
+pub mod pr;
 pub mod procs;
 pub mod remove;
 pub mod snapshot;

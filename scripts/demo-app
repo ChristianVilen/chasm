@@ -29,6 +29,9 @@ agents, then runs chasm-app. Reaps leftover channels first (see reap).
           with failing checks (feature/login), a draft with pending checks
           (fix/sidebar), merged (chore/jobs), open and passing (fix/flaky),
           closed (quiet/docs) and a draft with no checks (quiet/deps).
+          A new worktree's From PR tab lists four of them; picking one
+          opens its worktree. gh asked about another repository is the
+          real gh.
   beacon  one worktree per cause below, beacon-<cause>, each with an
           idle agent that answers prompts.
   atlas   Antigravity (agy) agents, played by fake claude: idle after a
@@ -630,11 +633,56 @@ export PATH="$fixture/bin:$PATH"
 unset CHASM_GH_BIN
 
 # Writes the fake gh, which answers chasmd's pull request query with the
-# pull requests of the acme branches the usage lists.
+# pull requests of the acme branches the usage lists, and acme's open pull
+# requests for a new worktree's From PR tab. Questions about another
+# repository go to the real gh, if there is one.
 write_fake_gh() {
+  local real
+  real="$(PATH="${PATH#"$fixture/bin:"}" command -v gh || true)"
   mkdir -p "$fixture/bin"
-  cat >"$fixture/bin/gh" <<'GH'
-#!/usr/bin/env bash
+  {
+    printf '#!/usr/bin/env bash\nreal_gh=%q\n' "$real"
+    cat <<'GH'
+# The From PR tab's questions name their repository as o= and n=.
+owner='' name='' query=''
+for arg; do
+  case "$arg" in
+    o=*) owner="${arg#o=}" ;;
+    n=*) name="${arg#n=}" ;;
+    query=*) query="$arg" ;;
+  esac
+done
+repo="$owner/$name"
+[[ $repo == / ]] && repo=''
+if [[ -n $repo && $repo != acme/acme ]]; then
+  [[ -n $real_gh ]] || { echo "fake gh: no real gh for $repo" >&2; exit 1; }
+  exec "$real_gh" "$@"
+fi
+if [[ -n $repo ]]; then
+  node() {
+    printf '{"number":%s,"title":"%s","isDraft":%s,"author":{"login":"%s"},"statusCheckRollup":%s}' "$@"
+  }
+  pull_head() {
+    printf '{"data":{"repository":{"pullRequest":{"number":%s,"title":"%s","state":"OPEN","baseRefName":"main","headRefName":"%s","headRepository":{"name":"acme","owner":{"login":"acme"}}}}}}\n' "$@"
+  }
+  case "$query" in
+    *'search('*)
+      printf '{"data":{"repository":{"pullRequests":{"nodes":[%s,%s,%s,%s]}},"search":{"nodes":[%s]}}}\n' \
+        "$(node 488 'Bump dependencies' true dependabot null)" \
+        "$(node 485 'Retry flaky upload test' false mira '{"state":"SUCCESS"}')" \
+        "$(node 482 'Sign in with passkeys' false jun '{"state":"FAILURE"}')" \
+        "$(node 479 'Sidebar keeps its width' true mira '{"state":"PENDING"}')" \
+        "$(node 485 'Retry flaky upload test' false mira '{"state":"SUCCESS"}')" ;;
+    *'(number:482)'*) pull_head 482 'Sign in with passkeys' feature/login ;;
+    *'(number:479)'*) pull_head 479 'Sidebar keeps its width' fix/sidebar ;;
+    *'(number:485)'*) pull_head 485 'Retry flaky upload test' fix/flaky ;;
+    *'(number:488)'*) pull_head 488 'Bump dependencies' quiet/deps ;;
+    *)
+      echo '{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND","path":["repository","pullRequest"]}]}'
+      exit 1 ;;
+  esac
+  exit 0
+fi
 # Reads `-f bN=BRANCH` variables; every lookup is into acme/acme.
 pr() {
   local n s d c
@@ -659,6 +707,7 @@ for arg; do
 done
 printf '{"data":{"r0":{%s}}}\n' "$out"
 GH
+  } >"$fixture/bin/gh"
   chmod +x "$fixture/bin/gh"
 }
 

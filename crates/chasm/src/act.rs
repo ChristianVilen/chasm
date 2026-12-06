@@ -145,10 +145,15 @@ enum Command {
         /// Any path in the project's repository
         #[arg(long)]
         project: std::path::PathBuf,
+        #[arg(default_value = "")]
         name: String,
         /// Base for a new branch
         #[arg(long)]
         base: Option<String>,
+        /// Check out this pull request (number or URL) instead, or open the
+        /// worktree that has it
+        #[arg(long, conflicts_with_all = ["name", "base"])]
+        pr: Option<String>,
         /// Start a session in the new worktree
         #[arg(long)]
         agent: bool,
@@ -486,6 +491,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             project,
             name,
             base,
+            pr,
             agent,
             prompt,
         } => {
@@ -494,6 +500,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 project,
                 name,
                 base,
+                pr,
                 prompt,
                 agent,
             }

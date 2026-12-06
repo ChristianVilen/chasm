@@ -608,6 +608,7 @@ fn skew_ui_lock_and_actions() {
             project: chasm_protocol::ProjectId("p".into()),
             name: "w".into(),
             base: None,
+            pr: None,
             prompt: None,
             agent: false,
         },

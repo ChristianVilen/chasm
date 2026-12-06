@@ -46,6 +46,12 @@ pub enum FetchReq {
         sessions: Vec<SessionId>,
         limit: u32,
     },
+    /// The open pull requests of the project's GitHub repository (that of
+    /// its `upstream` remote, else `origin`, else its only GitHub remote),
+    /// read with `gh`: those awaiting the user's review first, then the
+    /// most recently updated. `Internal` with why when `gh` is missing, not
+    /// signed in, or the project has no GitHub remote.
+    PullRequests { project: ProjectId },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +84,27 @@ pub enum FetchBody {
     PromptHistory {
         prompts: Vec<String>,
     },
+    PullRequests {
+        /// `owner/name`.
+        repo: String,
+        pulls: Vec<OpenPullRequest>,
+    },
+}
+
+/// A pull request to pick for a new worktree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenPullRequest {
+    pub number: u64,
+    pub title: String,
+    /// The author's login; empty for a deleted account.
+    pub author: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<crate::Checks>,
+    /// The user's review is requested.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub review_requested: bool,
 }
 
 /// A worktree as removing it would find it.

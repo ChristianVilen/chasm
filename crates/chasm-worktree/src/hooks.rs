@@ -75,33 +75,43 @@ pub fn run(
     for (key, value) in vars {
         cmd.env(key, value);
     }
-    let first_line = command.lines().next().unwrap_or_default();
-    let mut run = Run::spawn_lines(&mut cmd)
-        .map_err(|e| StepError::failed(format!("cannot start {program}: {e}")))?;
+    watch(cmd, command.lines().next().unwrap_or_default(), ctx)
+}
+
+/// Runs `cmd`, its output read line by line, stopped as a hook is; `label`
+/// names it in a failure.
+pub fn watch(
+    mut cmd: std::process::Command,
+    label: &str,
+    ctx: &mut StepCtx<'_>,
+) -> Result<(), StepError> {
+    let mut run = Run::spawn_lines(&mut cmd).map_err(|e| {
+        StepError::failed(format!(
+            "cannot start {}: {e}",
+            cmd.get_program().to_string_lossy()
+        ))
+    })?;
     (ctx.on_spawn)(Some(run.pid()));
     let ended = run.wait_lines(ctx.timeout, ctx.stop, ctx.on_line);
     drop(run);
     (ctx.on_spawn)(None);
     let ended =
-        ended.map_err(|e| StepError::failed(format!("reading the hook's output failed: {e}")))?;
+        ended.map_err(|e| StepError::failed(format!("reading `{label}`'s output failed: {e}")))?;
     match ended {
         Ended::Exited(status) if status.success() => Ok(()),
         Ended::Exited(status) => Err(StepError {
             kind: FailKind::Failed,
-            message: format!("`{first_line}` failed ({status})"),
+            message: format!("`{label}` failed ({status})"),
             exit_code: status.code(),
         }),
         Ended::TimedOut => Err(StepError {
             kind: FailKind::TimedOut,
-            message: format!(
-                "`{first_line}` was stopped after {}s",
-                ctx.timeout.as_secs()
-            ),
+            message: format!("`{label}` was stopped after {}s", ctx.timeout.as_secs()),
             exit_code: None,
         }),
         Ended::Stopped => Err(StepError {
             kind: FailKind::Stopped,
-            message: format!("`{first_line}` was stopped"),
+            message: format!("`{label}` was stopped"),
             exit_code: None,
         }),
     }

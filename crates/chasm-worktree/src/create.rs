@@ -2,8 +2,9 @@
 //! the config before anything changes, then its steps run one at a time,
 //! so a caller can record each and run a failed one again.
 //!
-//! The steps are: the git worktree (on a new branch from a base, on an
-//! existing branch, or restored from a snapshot), the config's files, each
+//! The steps are: for a pull request, fetching it; the git worktree (on a
+//! new branch from a base, on an existing branch, on a pull request's
+//! head, or restored from a snapshot), the config's files, each
 //! `post_create` hook, then, for a worktree created without a branch name,
 //! naming its branch. A failed step leaves what the earlier ones made.
 //! Running the worktree step again finds the worktree it made.
@@ -57,11 +58,34 @@ pub enum Source {
         index_tree: String,
         work_tree: String,
     },
+    /// Pull request `number`'s head branch, fetched from `remote` (added
+    /// with `url` if it has one), the local branch tracking it and pushing
+    /// to it through `push_remote`; based on `base_ref` of `base_remote`
+    /// ([`crate::pr`]).
+    PullRequest {
+        number: u64,
+        remote: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        push_remote: Option<String>,
+        head_ref: String,
+        base_remote: String,
+        base_ref: String,
+        /// The local branch is the pull request's already; it is
+        /// fast-forwarded to the head, and refused if the two diverged.
+        existing: bool,
+    },
 }
 
 /// One step of a plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Step {
+    /// A pull request's head and base branches, fetched, its remote
+    /// added first if it has none.
+    Fetch {
+        number: u64,
+    },
     Worktree,
     /// A snapshot's working files and index, written into the new
     /// worktree; run again on a retry, so a restore cut short completes.
@@ -80,6 +104,7 @@ impl Step {
     /// A short label for showing the step.
     pub fn label(&self) -> String {
         match self {
+            Step::Fetch { number } => format!("Fetch #{number}"),
             Step::Worktree => "Create worktree".into(),
             Step::Restore => "Restore files".into(),
             Step::Files => "Copy and link files".into(),
@@ -359,6 +384,7 @@ impl CreatePlan {
     /// Runs step `index`.
     pub fn run(&self, index: usize, ctx: &mut StepCtx<'_>) -> Result<(), StepError> {
         match &self.steps[index] {
+            Step::Fetch { .. } => self.fetch(ctx),
             Step::Worktree => self.worktree(ctx).map_err(StepError::failed),
             Step::Restore => self.restore(ctx).map_err(StepError::failed),
             Step::Files => self.files(ctx).map_err(StepError::failed),
@@ -468,10 +494,7 @@ impl CreatePlan {
         if let Some(w) = worktrees.iter().find(|w| w.path == self.path) {
             if w.branch_name() == Some(self.branch.as_str()) {
                 (ctx.on_line)("the worktree exists already");
-                if let Source::NewBranch { base, .. } = &self.source {
-                    self.record_base(tools, base)?;
-                }
-                return Ok(());
+                return self.configure(tools);
             }
             return Err(format!("{} is another worktree", self.path.display()));
         }
@@ -498,7 +521,6 @@ impl CreatePlan {
                         commit.as_ref(),
                     ],
                 )?;
-                self.record_base(tools, base)?;
             }
             Source::Existing => {
                 (ctx.on_line)(&format!("git worktree add {}", self.branch));
@@ -531,6 +553,162 @@ impl CreatePlan {
                     ],
                 )?;
             }
+            Source::PullRequest {
+                remote,
+                head_ref,
+                existing,
+                ..
+            } => {
+                let tracking = format!("refs/remotes/{remote}/{head_ref}");
+                if *existing {
+                    let local = format!("refs/heads/{}", self.branch);
+                    let ancestor = |a: &str, b: &str| {
+                        git::maybe(tools, root, ["merge-base", "--is-ancestor", a, b])
+                            .map(|found| found.is_some())
+                    };
+                    // As gh does: up to date where that loses nothing.
+                    let behind = ancestor(&local, &tracking)?;
+                    if !behind && !ancestor(&tracking, &local)? {
+                        return Err(format!(
+                            "{} and {remote}/{head_ref} have diverged: bring {0} up to date, \
+                             or remove it, and try again",
+                            self.branch
+                        ));
+                    }
+                    (ctx.on_line)(&format!("git worktree add {}", self.branch));
+                    git::run(
+                        tools,
+                        root,
+                        [
+                            "worktree".as_ref(),
+                            "add".as_ref(),
+                            path,
+                            self.branch.as_ref(),
+                        ],
+                    )?;
+                    if behind {
+                        git::run(tools, &self.path, ["merge", "--ff-only", &tracking])?;
+                        (ctx.on_line)(&format!("up to date with {remote}/{head_ref}"));
+                    } else {
+                        (ctx.on_line)(&format!(
+                            "kept {}: it is ahead of {remote}/{head_ref}",
+                            self.branch
+                        ));
+                    }
+                } else {
+                    (ctx.on_line)(&format!(
+                        "git worktree add -b {} from {remote}/{head_ref}",
+                        self.branch
+                    ));
+                    git::run(
+                        tools,
+                        root,
+                        [
+                            "worktree".as_ref(),
+                            "add".as_ref(),
+                            "--no-track".as_ref(),
+                            "-b".as_ref(),
+                            self.branch.as_ref(),
+                            path,
+                            tracking.as_ref(),
+                        ],
+                    )?;
+                }
+            }
+        }
+        self.configure(tools)
+    }
+
+    /// The branch's config once it is checked out: a new branch's base,
+    /// and a pull request's upstream and push remote.
+    fn configure(&self, tools: &Tools) -> Result<(), String> {
+        match &self.source {
+            Source::NewBranch { base, .. } => self.record_base(tools, base),
+            Source::PullRequest {
+                remote,
+                push_remote,
+                head_ref,
+                base_remote,
+                base_ref,
+                ..
+            } => {
+                let b = &self.branch;
+                let mut config = vec![
+                    (format!("branch.{b}.remote"), remote.clone()),
+                    (
+                        format!("branch.{b}.merge"),
+                        format!("refs/heads/{head_ref}"),
+                    ),
+                ];
+                // Over any remote.pushDefault.
+                if let Some(push_remote) = push_remote {
+                    config.push((format!("branch.{b}.pushRemote"), push_remote.clone()));
+                }
+                for (key, value) in config {
+                    git::run(tools, &self.main_root, ["config", "--local", &key, &value])?;
+                }
+                self.record_base(tools, &format!("{base_remote}/{base_ref}"))
+            }
+            Source::Existing | Source::Snapshot { .. } => Ok(()),
+        }
+    }
+
+    /// Adds a pull request's remote if it has none, then fetches its head
+    /// and base branches into their remote-tracking refs.
+    fn fetch(&self, ctx: &mut StepCtx<'_>) -> Result<(), StepError> {
+        let Source::PullRequest {
+            remote,
+            url,
+            head_ref,
+            base_remote,
+            base_ref,
+            ..
+        } = &self.source
+        else {
+            return Err(StepError::failed("only a pull request is fetched"));
+        };
+        let tools = ctx.tools;
+        let root = &self.main_root;
+        if let Some(url) = url {
+            let key = format!("remote.{remote}.url");
+            let have = || git::maybe(tools, root, ["config", "--local", "--get", &key]);
+            let mismatch = || StepError::failed(format!("remote {remote} isn't {url}"));
+            match have().map_err(StepError::failed)? {
+                None => {
+                    (ctx.on_line)(&format!("git remote add {remote} {url}"));
+                    if let Err(e) = git::run(tools, root, ["remote", "add", remote, url]) {
+                        // Another checkout of the same fork may have added it.
+                        if have().ok().flatten().as_deref() != Some(url.as_str()) {
+                            return Err(StepError::failed(e));
+                        }
+                    }
+                }
+                Some(have) if have == *url => {}
+                Some(_) => return Err(mismatch()),
+            }
+        }
+        let mut fetches = vec![(remote, vec![head_ref])];
+        if base_remote == remote {
+            if base_ref != head_ref {
+                fetches[0].1.push(base_ref);
+            }
+        } else {
+            fetches.push((base_remote, vec![base_ref]));
+        }
+        for (remote, branches) in fetches {
+            let refspecs = branches
+                .iter()
+                .map(|b| format!("+refs/heads/{b}:refs/remotes/{remote}/{b}"));
+            let names: Vec<&str> = branches.iter().map(|b| b.as_str()).collect();
+            let label = format!("git fetch {remote} {}", names.join(" "));
+            (ctx.on_line)(&label);
+            let mut cmd = git::command(tools, root);
+            // A remote asking for credentials fails rather than waits.
+            cmd.env("GIT_TERMINAL_PROMPT", "0")
+                .args(["fetch", "--no-tags", remote])
+                .args(refspecs)
+                .stdin(std::process::Stdio::null());
+            crate::hooks::watch(cmd, &label, ctx)?;
         }
         Ok(())
     }

@@ -35,6 +35,11 @@ use super::global::GlobalMsg;
 
 /// Overrides the `gh` chasmd runs; by default it is the first on `PATH`.
 pub const GH_BIN_ENV: &str = "CHASM_GH_BIN";
+
+/// The `gh` chasmd runs.
+pub(crate) fn gh_bin() -> PathBuf {
+    std::env::var_os(GH_BIN_ENV).map_or_else(|| "gh".into(), PathBuf::from)
+}
 /// How often a project's refs are read to notice pushes.
 const PROBE: Duration = Duration::from_secs(20);
 const REFS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -280,7 +285,7 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<PrMsg> {
         }
         let mut worker = Worker {
             tools: Tools::inherit(),
-            gh: std::env::var_os(GH_BIN_ENV).map_or_else(|| "gh".into(), PathBuf::from),
+            gh: gh_bin(),
             db,
             global,
             schedule: Schedule::default(),
@@ -577,6 +582,14 @@ impl Worker {
     }
 }
 
+pub(crate) fn checks(c: github::Checks) -> Checks {
+    match c {
+        github::Checks::Passing => Checks::Passing,
+        github::Checks::Failing => Checks::Failing,
+        github::Checks::Pending => Checks::Pending,
+    }
+}
+
 fn convert(pr: github::PullRequest) -> PullRequest {
     PullRequest {
         number: pr.number,
@@ -587,11 +600,7 @@ fn convert(pr: github::PullRequest) -> PullRequest {
             github::PrState::Merged => PrState::Merged,
             github::PrState::Closed => PrState::Closed,
         },
-        checks: pr.checks.map(|c| match c {
-            github::Checks::Passing => Checks::Passing,
-            github::Checks::Failing => Checks::Failing,
-            github::Checks::Pending => Checks::Pending,
-        }),
+        checks: pr.checks.map(checks),
         review: pr.review.map(|r| match r {
             github::Review::Approved => Review::Approved,
             github::Review::ChangesRequested => Review::ChangesRequested,

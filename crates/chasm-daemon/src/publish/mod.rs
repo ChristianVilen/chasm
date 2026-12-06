@@ -607,7 +607,10 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
-            what: what @ (FetchReq::InspectWorktree { .. } | FetchReq::RemovedWorktrees { .. }),
+            what:
+                what @ (FetchReq::InspectWorktree { .. }
+                | FetchReq::RemovedWorktrees { .. }
+                | FetchReq::PullRequests { .. }),
         } => {
             let (shared, conn) = (shared.clone(), conn.clone());
             let spawned = std::thread::Builder::new()
@@ -628,7 +631,8 @@ fn handle(
                 FetchReq::SearchHistory { .. }
                 | FetchReq::PromptHistory { .. }
                 | FetchReq::InspectWorktree { .. }
-                | FetchReq::RemovedWorktrees { .. } => unreachable!("answered above"),
+                | FetchReq::RemovedWorktrees { .. }
+                | FetchReq::PullRequests { .. } => unreachable!("answered above"),
             };
             if !shared.engine().fetch(&session, conn.clone(), req, what) {
                 conn.push_global(ServerMsg::FetchResult {

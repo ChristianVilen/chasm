@@ -140,6 +140,7 @@ impl Fixture {
             project: self.project.clone(),
             name: name.into(),
             base: None,
+            pr: None,
             prompt: agent.then(|| "go".to_owned()),
             agent,
         }
@@ -237,7 +238,7 @@ fn failure(result: ActResult) -> WorktreeFailure {
 fn created(result: &ActResult) -> (String, Option<SessionId>) {
     match result {
         ActResult::Done {
-            created: Some(Created::Worktree { path, session }),
+            created: Some(Created::Worktree { path, session, .. }),
             ..
         } => (path.clone(), *session),
         other => panic!("not a created worktree: {other:?}"),
@@ -736,6 +737,7 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
         project: fx.project.clone(),
         name: String::new(),
         base: None,
+        pr: None,
         prompt: prompt.map(str::to_owned),
         agent: true,
     }
@@ -929,6 +931,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         project: fx.project.clone(),
         name: "hold-agent".into(),
         base: None,
+        pr: None,
         prompt: Some("one".into()),
         agent: true,
     });

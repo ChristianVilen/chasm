@@ -115,6 +115,8 @@ pub struct Refs {
     oids: HashMap<String, String>,
     /// Each remote's default branch, from `refs/remotes/<remote>/HEAD`.
     defaults: HashMap<String, String>,
+    /// Every remote's fetch URL, GitHub's or not, by name.
+    urls: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -124,6 +126,9 @@ struct BranchRefs {
     upstream_remote: String,
     upstream: String,
 }
+
+/// The prefix of the remotes added for pull requests' forks.
+pub const FORK_REMOTE: &str = "fork-";
 
 /// `git for-each-ref`'s format for [`Refs::parse`].
 const REFS_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(push:remotename)%00%(push)%00%(upstream:remotename)%00%(upstream)%00%(symref)";
@@ -156,6 +161,7 @@ impl Refs {
             match (fields.next(), fields.next(), fields.next()) {
                 (Some(name), Some(url), Some("(fetch)")) => {
                     fetches.insert(name, url);
+                    out.urls.insert(name.to_owned(), url.to_owned());
                     if let Some(repo) = Repo::from_url(url) {
                         out.remotes.insert(name.to_owned(), repo);
                     }
@@ -218,12 +224,111 @@ impl Refs {
         self.oids.get(tracking).map(String::as_str)
     }
 
+    /// The remote of the repository whose pull requests the project
+    /// works on: `upstream`, else `origin`, else its only GitHub remote.
+    pub fn base(&self) -> Option<(&str, &Repo)> {
+        for name in ["upstream", "origin"] {
+            if let Some((name, repo)) = self.remotes.get_key_value(name) {
+                return Some((name, repo));
+            }
+        }
+        // Remotes added for pull requests' forks don't count.
+        let mut all = self
+            .remotes
+            .iter()
+            .filter(|(name, _)| !name.starts_with(FORK_REMOTE));
+        match (all.next(), all.next()) {
+            (Some((name, repo)), None) => Some((name, repo)),
+            _ => None,
+        }
+    }
+
+    /// A remote that fetches from `repo`: one that pushes there too
+    /// first, then `upstream` or `origin`, then by name.
+    pub fn remote_for(&self, repo: &Repo) -> Option<&str> {
+        let pushes = |name: &str| {
+            self.pushes
+                .get(name)
+                .is_none_or(|p| p.as_ref() == Some(repo))
+        };
+        let mut found: Vec<&str> = ["upstream", "origin"]
+            .into_iter()
+            .chain(self.remotes.keys().map(String::as_str))
+            .filter(|name| self.remotes.get(*name) == Some(repo))
+            .collect();
+        found.sort_by_key(|name| !pushes(name));
+        let name = found.first()?;
+        self.remotes.get_key_value(*name).map(|(n, _)| n.as_str())
+    }
+
+    /// Whether remote `name` fetches from `repo` and pushes there too.
+    pub fn pushes_to(&self, name: &str, repo: &Repo) -> bool {
+        self.remotes.get(name) == Some(repo)
+            && self
+                .pushes
+                .get(name)
+                .is_none_or(|p| p.as_ref() == Some(repo))
+    }
+
+    /// Whether `branch`, or any branch it would be a directory of in
+    /// `refs/heads`, or one in it, exists.
+    pub fn branch_conflicts(&self, branch: &str) -> bool {
+        self.branches.keys().any(|b| {
+            b == branch
+                || b.strip_prefix(branch).is_some_and(|r| r.starts_with('/'))
+                || branch
+                    .strip_prefix(b.as_str())
+                    .is_some_and(|r| r.starts_with('/'))
+        })
+    }
+
+    /// Whether local `branch` has an upstream.
+    pub fn has_upstream(&self, branch: &str) -> bool {
+        self.branches
+            .get(branch)
+            .is_some_and(|b| !b.upstream.is_empty())
+    }
+
+    /// The GitHub repository remote `name` fetches from.
+    pub fn repo(&self, name: &str) -> Option<&Repo> {
+        self.remotes.get(name)
+    }
+
+    /// The fetch URL of remote `name`, on GitHub or not.
+    pub fn url(&self, name: &str) -> Option<&str> {
+        self.urls.get(name).map(String::as_str)
+    }
+
+    /// Whether local branch `name` exists.
+    pub fn has_branch(&self, name: &str) -> bool {
+        self.branches.contains_key(name)
+    }
+
+    /// Whether local `branch`'s upstream is `repo`'s branch `name`.
+    pub fn tracks(&self, branch: &str, repo: &Repo, name: &str) -> bool {
+        self.branches.get(branch).is_some_and(|b| {
+            self.remotes.get(&b.upstream_remote) == Some(repo)
+                && b.upstream == format!("refs/remotes/{}/{name}", b.upstream_remote)
+        })
+    }
+
     /// Whether `branch` is `remote`'s default branch.
-    fn is_default(&self, remote: &str, branch: &str) -> bool {
+    pub fn is_default(&self, remote: &str, branch: &str) -> bool {
         match self.defaults.get(remote) {
             Some(default) => default == branch,
             None => matches!(branch, "main" | "master"),
         }
+    }
+
+    /// Whether `remote`'s branch `name`, tracked by local `branch`, is the
+    /// default branch `branch` was made from. A branch named otherwise
+    /// that tracks a fork's default branch, as a pull request's checkout
+    /// does, isn't.
+    fn made_from(&self, branch: &str, remote: &str, name: &str) -> bool {
+        self.is_default(remote, name)
+            && (branch == name
+                || !remote.starts_with(FORK_REMOTE)
+                || self.defaults.contains_key(remote))
     }
 
     /// What local `branch` pushes to on GitHub, if anywhere but a remote's
@@ -240,7 +345,7 @@ impl Refs {
         .find_map(|(remote, tracking)| {
             self.remotes.get(remote.as_str())?;
             let name = tracking.strip_prefix(&format!("refs/remotes/{remote}/"))?;
-            (!self.is_default(remote, name)).then(|| (remote.clone(), name.to_owned()))
+            (!self.made_from(branch, remote, name)).then(|| (remote.clone(), name.to_owned()))
         });
         let (remote, name) = match tracked {
             Some(tracked) => tracked,
@@ -259,7 +364,7 @@ impl Refs {
                 (remote, branch.to_owned())
             }
         };
-        if self.is_default(&remote, &name) {
+        if self.made_from(branch, &remote, &name) {
             return None;
         }
         let fetched = &self.remotes[&remote];
@@ -359,10 +464,53 @@ pub fn pull_requests(
         return Ok(Vec::new());
     }
     let (query, vars) = query(lookups);
+    let out = graphql(tools, gh, &query, &vars, timeout)?;
+    // A partial answer exits 1 too: what came back still counts.
+    let parsed = parse(&out.stdout, lookups);
+    if out.status.success() {
+        return parsed;
+    }
+    match parsed {
+        Ok(answers) if answers.iter().any(Option::is_some) => Ok(answers),
+        _ => Err(out.error()),
+    }
+}
+
+/// What a `gh` run printed, and how it exited.
+pub(crate) struct GhOutput {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+impl GhOutput {
+    /// Why the run failed, for a run that exited unsuccessfully.
+    pub fn error(&self) -> GhError {
+        if self.status.code() == Some(GH_NO_AUTH) || self.stderr.contains("HTTP 401") {
+            GhError::Unauthenticated
+        } else {
+            GhError::Failed(format!(
+                "gh failed ({}): {}",
+                self.status,
+                self.stderr.trim()
+            ))
+        }
+    }
+}
+
+/// Runs `gh api graphql` with `query` and its string variables `vars`;
+/// the run gets SIGTERM after `timeout`.
+pub(crate) fn graphql(
+    tools: &Tools,
+    gh: &Path,
+    query: &str,
+    vars: &[(String, String)],
+    timeout: Duration,
+) -> Result<GhOutput, GhError> {
     let mut cmd = tools.command(gh);
     cmd.args(["api", "graphql", "--hostname", "github.com", "-f"])
         .arg(format!("query={query}"));
-    for (key, value) in &vars {
+    for (key, value) in vars {
         cmd.arg("-f").arg(format!("{key}={value}"));
     }
     cmd.env("GH_PROMPT_DISABLED", "1")
@@ -385,21 +533,11 @@ pub fn pull_requests(
     if run.stdout_truncated || !run.stdout_eof {
         return Err(GhError::Failed("gh's output is incomplete".into()));
     }
-    // A partial answer exits 1 too: what came back still counts.
-    let parsed = parse(&run.stdout, lookups);
-    if status.success() {
-        return parsed;
-    }
-    match parsed {
-        Ok(answers) if answers.iter().any(Option::is_some) => Ok(answers),
-        _ if status.code() == Some(GH_NO_AUTH) || stderr.contains("HTTP 401") => {
-            Err(GhError::Unauthenticated)
-        }
-        _ => Err(GhError::Failed(format!(
-            "gh failed ({status}): {}",
-            stderr.trim()
-        ))),
-    }
+    Ok(GhOutput {
+        status,
+        stdout: std::mem::take(&mut run.stdout),
+        stderr,
+    })
 }
 
 /// The GraphQL document and its variables: per base repository `rI`, one
@@ -758,6 +896,45 @@ local\t/srv/git/widget.git (fetch)
         assert_eq!(refs.target("main"), None);
         assert_eq!(refs.target("master"), None);
         assert_eq!(refs.target("fix-b").unwrap().lookup.branch, "fix-b");
+    }
+
+    #[test]
+    fn a_pull_request_checkout_of_a_forks_main_is_looked_up() {
+        let refs = Refs::parse(
+            "origin\tgit@github.com:acme/widget (fetch)\n\
+             fork-bob\tgit@github.com:bob/widget (fetch)\n",
+            &[
+                refs_line(["refs/heads/main", "m1", "", "", "", "", ""]),
+                refs_line([
+                    "refs/heads/bob-main",
+                    "b1",
+                    "fork-bob",
+                    "",
+                    "fork-bob",
+                    "refs/remotes/fork-bob/main",
+                    "",
+                ]),
+                refs_line(["refs/heads/feat/a", "a1", "", "", "", "", ""]),
+            ]
+            .join("\n"),
+        );
+        let target = refs.target("bob-main").unwrap();
+        assert_eq!(
+            (target.lookup.head, target.lookup.branch.as_str()),
+            (repo("bob/widget"), "main")
+        );
+        // A remote added for a fork isn't the project's sole remote.
+        let base = Refs::parse(
+            "acme\tgit@github.com:acme/widget (fetch)\n\
+             fork-bob\tgit@github.com:bob/widget (fetch)\n",
+            "",
+        );
+        assert_eq!(base.base().map(|(n, _)| n), Some("acme"));
+        assert!(refs.pushes_to("fork-bob", &repo("bob/widget")));
+        // A branch can't be a directory of another, nor have one.
+        assert!(refs.branch_conflicts("feat"));
+        assert!(refs.branch_conflicts("feat/a/b"));
+        assert!(!refs.branch_conflicts("feat-a"));
     }
 
     #[test]

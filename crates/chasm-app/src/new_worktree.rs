@@ -3,27 +3,50 @@
 //! agent's chat opens, where the setup goes on in a checklist and the
 //! prompt waits for it; until then the sheet shows the steps and why one
 //! failed. An empty branch is named from the prompt.
+//!
+//! Its From PR tab lists the open pull requests of the project's GitHub
+//! repository, those awaiting the user's review first, filtered fuzzily as
+//! the user types; a pull request's number or URL can be pasted instead.
+//! chasmd checks out its branch, or opens the worktree that has it already.
 
 use chasm_client::View;
-use chasm_editor::{Editor, EditorStyle};
+use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    ActResult, Action, Created, Key, ProjectId, Rejection, Row, Topic, WorktreeFailure,
-    WorktreeOpRow, WorktreeStage,
+    ActResult, Action, Checks, Created, FetchBody, FetchError, FetchId, FetchReq, Key,
+    OpenPullRequest, ProjectId, Rejection, Row, Topic, WorktreeFailure, WorktreeOpRow, WorktreeRef,
+    WorktreeStage,
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    SharedString, Window, actions, div, font, prelude::*, px,
+    MouseButton, ScrollHandle, SharedString, Window, actions, div, font, prelude::*, px,
 };
 
 use crate::actions::draft::describe;
+use crate::icons::{Icon, icon};
 use crate::style;
-use crate::sync::{Acked, Lease, SyncHub};
+use crate::sync::{Acked, Fetched, Lease, SyncHub};
 
 /// Lines of a running operation's output the sheet shows.
 const LOG_LINES: usize = 12;
 
-actions!(new_worktree, [Submit, Dismiss, NextField, PreviousField]);
+actions!(
+    new_worktree,
+    [
+        Submit,
+        Dismiss,
+        NextField,
+        PreviousField,
+        NextPull,
+        PreviousPull
+    ]
+);
+
+/// The key context of the pull request filter.
+const PR_FILTER: &str = "PrFilter";
+/// Rows of pull requests shown before the list scrolls.
+const PR_ROWS: f32 = 7.;
+const PR_ROW_HEIGHT: f32 = 28.;
 
 pub fn init(cx: &mut App) {
     let ctx = Some("Sheet > Editor");
@@ -34,6 +57,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, ctx),
         KeyBinding::new("escape", Dismiss, Some("Sheet")),
     ]);
+    let filter = format!("{PR_FILTER} > Editor");
+    let filter = Some(filter.as_str());
+    cx.bind_keys([
+        KeyBinding::new("down", NextPull, filter),
+        KeyBinding::new("ctrl-n", NextPull, filter),
+        KeyBinding::new("up", PreviousPull, filter),
+        KeyBinding::new("ctrl-p", PreviousPull, filter),
+    ]);
 }
 
 /// What the sheet asks of the shell.
@@ -43,6 +74,30 @@ pub enum SheetEvent {
     DismissedCreating(ActionId),
     /// The worktree's agent exists; its chat shows the rest of setup.
     Created(SessionId),
+    /// A pull request's worktree was there already.
+    OpenWorktree(WorktreeRef),
+}
+
+/// What the new worktree checks out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Branch,
+    Pull,
+}
+
+/// The open pull requests, once asked for.
+#[derive(Default)]
+struct Pulls {
+    /// The request on its way.
+    req: Option<FetchId>,
+    /// The repository and its pull requests, or why there are none.
+    answer: Option<Result<(String, Vec<OpenPullRequest>), String>>,
+    /// The selected one among those the filter shows.
+    selected: usize,
+    /// The user picked it, by arrow or click, since the filter last
+    /// changed: a number typed counts until then.
+    picked: bool,
+    scroll: ScrollHandle,
 }
 
 enum Stage {
@@ -55,7 +110,7 @@ enum Stage {
         op: ActionId,
         ack: ActionId,
     },
-    /// The agent's chat took over.
+    /// The agent's chat, or the worktree that was there, took over.
     Opened,
     /// The operation's ID, and how it failed before the agent existed.
     Failed(ActionId, WorktreeFailure),
@@ -71,6 +126,13 @@ pub struct NewWorktree {
     name: Entity<Editor>,
     base: Entity<Editor>,
     prompt: Entity<Editor>,
+    source: Source,
+    /// The From PR tab's filter, which takes a number or URL too.
+    filter: Entity<Editor>,
+    pulls: Pulls,
+    /// The form came back from creating, and its first field takes the
+    /// keyboard when it next draws.
+    refocus: bool,
     stage: Stage,
     focus: FocusHandle,
 }
@@ -96,6 +158,10 @@ impl NewWorktree {
         })
         .detach();
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
+            this.fetched(fetched, cx)
+        })
+        .detach();
         let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
         cx.observe(index.cell(), |this, _, cx| {
             this.index_changed(cx);
@@ -113,10 +179,21 @@ impl NewWorktree {
         let name = field((1, 1), cx);
         let base = field((1, 1), cx);
         let prompt = field((3, 10), cx);
+        let filter = field((1, 1), cx);
         // Each field's placeholder shows while it is empty.
-        for editor in [&name, &base, &prompt] {
+        for editor in [&name, &base, &prompt, &filter] {
             cx.observe(editor, |_, _, cx| cx.notify()).detach();
         }
+        cx.subscribe(&filter, |this: &mut Self, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                this.pulls.selected = 0;
+                this.pulls.picked = false;
+                this.clear_error();
+                this.pulls.scroll.scroll_to_item(0);
+                cx.notify();
+            }
+        })
+        .detach();
         let handle = name.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         Self {
@@ -127,6 +204,10 @@ impl NewWorktree {
             name,
             base,
             prompt,
+            source: Source::Branch,
+            filter,
+            pulls: Pulls::default(),
+            refocus: false,
             stage: Stage::Editing { error: None },
             focus: cx.focus_handle(),
         }
@@ -139,17 +220,25 @@ impl NewWorktree {
         let name = self.name.read(cx).text().trim().to_owned();
         let base = self.base.read(cx).text().trim().to_owned();
         let prompt = self.prompt.read(cx).text().trim().to_owned();
-        let error = if name.is_empty() && prompt.is_empty() {
+        let pr = match self.source {
+            Source::Pull => self.chosen_pull(cx),
+            Source::Branch => None,
+        };
+        let error = if self.source == Source::Pull && pr.is_none() {
+            Some("Pick a pull request, or paste its number or URL.")
+        } else if self.source == Source::Pull {
+            None
+        } else if name.is_empty() && prompt.is_empty() {
             Some("Name the branch, or write a first prompt to name it from.")
         } else if name.chars().any(char::is_whitespace) {
             Some("A branch name has no spaces.")
         } else if base.chars().any(char::is_whitespace) {
             Some("A base branch has no spaces.")
-        } else if !self.hub.read(cx).state().can_act() {
-            Some("chasmd isn't connected.")
         } else {
             None
         };
+        let error = error
+            .or_else(|| (!self.hub.read(cx).state().can_act()).then_some("chasmd isn't connected."));
         if let Some(error) = error {
             self.stage = Stage::Editing {
                 error: Some(error.into()),
@@ -157,10 +246,15 @@ impl NewWorktree {
             cx.notify();
             return;
         }
+        let (name, base) = match pr {
+            Some(_) => (String::new(), None),
+            None => (name, (!base.is_empty()).then_some(base)),
+        };
         let action = Action::CreateWorktree {
             project: self.project.clone(),
             name,
-            base: (!base.is_empty()).then_some(base),
+            base,
+            pr,
             prompt: (!prompt.is_empty()).then_some(prompt),
             agent: true,
         };
@@ -186,7 +280,7 @@ impl NewWorktree {
     }
 
     fn move_focus(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let fields = [&self.name, &self.base, &self.prompt];
+        let fields = self.fields();
         let at = fields
             .iter()
             .position(|f| f.read(cx).focus_handle(cx).is_focused(window))
@@ -218,7 +312,31 @@ impl NewWorktree {
                     }),
                 ..
             } => self.open(*session, cx),
+            ActResult::Done {
+                created:
+                    Some(Created::Worktree {
+                        path,
+                        existing: true,
+                        ..
+                    }),
+                ..
+            } => {
+                self.stage = Stage::Opened;
+                cx.emit(SheetEvent::OpenWorktree(WorktreeRef {
+                    project: self.project.clone(),
+                    path: path.clone(),
+                }));
+            }
             ActResult::Done { .. } => cx.emit(SheetEvent::Dismissed),
+            // Nothing was made: the form, to change what it asked.
+            ActResult::Rejected {
+                reason: Rejection::WorktreeFailed(failure),
+            } if failure.stage == WorktreeStage::Plan => {
+                self.stage = Stage::Editing {
+                    error: Some(failure.message.clone()),
+                };
+                self.refocus = true;
+            }
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(failure),
             } => self.stage = Stage::Failed(op, failure.clone()),
@@ -263,20 +381,33 @@ impl NewWorktree {
         }
     }
 
-    fn body(&self, window: &Window, cx: &App) -> gpui::AnyElement {
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         match &self.stage {
             Stage::Editing { error } => div()
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .child(self.field(
-                    "Branch",
-                    &self.name,
-                    "Leave empty to name it from the prompt",
-                    window,
-                    cx,
-                ))
-                .child(self.field("Base", &self.base, "The default branch", window, cx))
+                .child(self.tabs(cx))
+                .map(|d| match self.source {
+                    Source::Branch => d
+                        .child(self.field(
+                            "Branch",
+                            &self.name,
+                            "Leave empty to name it from the prompt",
+                            window,
+                            cx,
+                        ))
+                        .child(self.field("Base", &self.base, "The default branch", window, cx)),
+                    Source::Pull => d
+                        .child(div().key_context(PR_FILTER).child(self.field(
+                            "Pull request",
+                            &self.filter,
+                            "Filter, or paste a number or URL",
+                            window,
+                            cx,
+                        )))
+                        .child(self.pull_list(cx)),
+                })
                 .child(self.field(
                     "First prompt",
                     &self.prompt,
@@ -293,8 +424,17 @@ impl NewWorktree {
                             style::faint()
                         })
                         .child(SharedString::from(error.clone().unwrap_or_else(|| {
-                            "A worktree on a new branch, with an agent in it. ⇧↵ adds a line."
-                                .to_owned()
+                            match self.source {
+                                Source::Branch => {
+                                    "A worktree on a new branch, with an agent in \
+                                                   it. ⇧↵ adds a line."
+                                }
+                                Source::Pull => {
+                                    "A worktree on the pull request's branch, from a \
+                                                 fork too. One that has it opens instead."
+                                }
+                            }
+                            .to_owned()
                         }))),
                 )
                 .into_any_element(),
@@ -332,10 +472,11 @@ impl NewWorktree {
             Stage::Failed(_, failure) => {
                 let stage = match failure.stage {
                     WorktreeStage::Plan => "The worktree can't be created",
+                    WorktreeStage::Fetch => "Fetching the pull request failed",
                     WorktreeStage::Create => "Creating the worktree failed",
                     WorktreeStage::Files => "Copying or linking its files failed",
                     WorktreeStage::Hook => "A post-create hook failed",
-                    WorktreeStage::Timeout => "A post-create hook timed out",
+                    WorktreeStage::Timeout => "Setup timed out",
                     WorktreeStage::Stopped => "Setup was stopped",
                     WorktreeStage::Interrupted => "chasmd stopped during setup",
                     WorktreeStage::Session => "The agent didn't start",
@@ -379,6 +520,314 @@ impl NewWorktree {
 }
 
 impl NewWorktree {
+    /// The fields of the tab shown, in tab order.
+    fn fields(&self) -> Vec<&Entity<Editor>> {
+        match self.source {
+            Source::Branch => vec![&self.name, &self.base, &self.prompt],
+            Source::Pull => vec![&self.filter, &self.prompt],
+        }
+    }
+
+    /// An error shown about what was typed goes once it changes.
+    fn clear_error(&mut self) {
+        if let Stage::Editing { error } = &mut self.stage {
+            *error = None;
+        }
+    }
+
+    fn switch(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source == source || !matches!(self.stage, Stage::Editing { .. }) {
+            return;
+        }
+        self.source = source;
+        self.stage = Stage::Editing { error: None };
+        // Asked once, and again after a failure.
+        let listed = matches!(self.pulls.answer, Some(Ok(_)));
+        if source == Source::Pull && self.pulls.req.is_none() && !listed {
+            self.pulls.answer = None;
+            self.ask_pulls(cx);
+        }
+        let handle = self.fields()[0].read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn ask_pulls(&mut self, cx: &mut Context<Self>) {
+        let what = FetchReq::PullRequests {
+            project: self.project.clone(),
+        };
+        self.pulls.req = Some(self.hub.update(cx, |hub, _| hub.fetch(what)));
+    }
+
+    fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        if Some(fetched.req) != self.pulls.req {
+            return;
+        }
+        self.pulls.req = None;
+        self.pulls.answer = Some(match &fetched.body {
+            Ok(FetchBody::PullRequests { repo, pulls }) => Ok((repo.clone(), pulls.clone())),
+            Ok(other) => Err(format!("unexpected answer {other:?}")),
+            Err(FetchError::Internal { message }) => Err(message.clone()),
+            Err(e) => Err(format!("{e:?}")),
+        });
+        self.pulls.selected = 0;
+        cx.notify();
+    }
+
+    /// The pull requests the filter shows: those awaiting the user's
+    /// review first, then by how well they match, then as listed.
+    fn filtered(&self, cx: &App) -> Vec<&OpenPullRequest> {
+        let Some(Ok((_, pulls))) = &self.pulls.answer else {
+            return Vec::new();
+        };
+        let query = self.filter.read(cx).text().trim().to_owned();
+        let query = query.strip_prefix('#').unwrap_or(&query);
+        let mut shown: Vec<_> = pulls
+            .iter()
+            .enumerate()
+            .filter_map(|(at, p)| {
+                let text = format!("{} {} {}", p.number, p.title, p.author);
+                crate::chat::completion::score(query, &text).map(|score| (p, score, at))
+            })
+            .collect();
+        let number = query.parse::<u64>().ok();
+        shown.sort_by_key(|(p, score, at)| {
+            (Some(p.number) != number, !p.review_requested, -score, *at)
+        });
+        shown.into_iter().map(|(p, ..)| p).collect()
+    }
+
+    /// The filter as typed: a number, `#` and a number, or a URL.
+    fn typed_pull(&self, cx: &App) -> Option<String> {
+        let text = self.filter.read(cx).text().trim().to_owned();
+        let number = text.strip_prefix('#').unwrap_or(&text);
+        let url = text.to_ascii_lowercase();
+        let url = url.contains("github.com/") && url.contains("/pull/");
+        (number.parse::<u64>().is_ok() || url).then_some(text)
+    }
+
+    /// The listed pull request the tab would check out: the one picked,
+    /// else unless a number or URL is typed, the first shown, or the one
+    /// of the number typed.
+    fn chosen_row(&self, cx: &App) -> Option<usize> {
+        let shown = self.filtered(cx);
+        let at = self.pulls.selected.min(shown.len().checked_sub(1)?);
+        if self.pulls.picked {
+            return Some(at);
+        }
+        match self.typed_pull(cx) {
+            Some(text) => {
+                let number = text.trim_start_matches('#').parse::<u64>().ok();
+                (number.is_some() && shown.first().map(|p| p.number) == number).then_some(0)
+            }
+            None => Some(at),
+        }
+    }
+
+    /// What the From PR tab would check out: the chosen row, named with
+    /// its repository, else a number or URL typed.
+    fn chosen_pull(&self, cx: &App) -> Option<String> {
+        let Some(Ok((repo, _))) = &self.pulls.answer else {
+            return self.typed_pull(cx);
+        };
+        match self.chosen_row(cx) {
+            Some(at) => self
+                .filtered(cx)
+                .get(at)
+                .map(|p| format!("https://github.com/{repo}/pull/{}", p.number)),
+            None => self.typed_pull(cx),
+        }
+    }
+
+    fn move_pull(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.filtered(cx).len();
+        if n == 0 {
+            return;
+        }
+        self.pulls.selected = match self.chosen_row(cx) {
+            Some(at) => (at as isize + by).rem_euclid(n as isize) as usize,
+            None if by > 0 => 0,
+            None => n - 1,
+        };
+        self.pulls.picked = true;
+        self.pulls.scroll.scroll_to_item(self.pulls.selected);
+        cx.notify();
+    }
+
+    /// The Branch and From PR switch.
+    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tab = |id: &'static str, label: &'static str, source: Source| {
+            let on = self.source == source;
+            div()
+                .id(id)
+                .h(px(24.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(style::radius::R6)
+                .text_size(style::size::S12_5)
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .when(on, |d| d.bg(style::panel2()).text_color(style::strong()))
+                .when(!on, |d| {
+                    d.text_color(style::muted())
+                        .hover(|s| s.text_color(style::text()))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.switch(source, window, cx)))
+                .child(label)
+        };
+        div()
+            .flex()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(style::radius::R7)
+            .border_1()
+            .border_color(style::border())
+            .bg(style::bg())
+            .self_start()
+            .child(tab("source-branch", "Branch", Source::Branch))
+            .child(tab("source-pr", "From PR", Source::Pull))
+    }
+
+    /// The pull requests to pick from, or why there are none.
+    fn pull_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let note = |text: String, fail: bool| {
+            div()
+                .h(px(PR_ROW_HEIGHT))
+                .flex()
+                .items_center()
+                .px(px(10.))
+                .text_size(style::size::S12)
+                .text_color(if fail { style::fail() } else { style::faint() })
+                .child(SharedString::from(text))
+                .into_any_element()
+        };
+        let pulls = match &self.pulls.answer {
+            None => return note("Loading pull requests…".into(), false),
+            Some(Err(e)) => return note(e.clone(), true),
+            Some(Ok((repo, pulls))) if pulls.is_empty() => {
+                return note(format!("{repo} has no open pull requests."), false);
+            }
+            Some(Ok(_)) => self.filtered(cx),
+        };
+        if pulls.is_empty() {
+            return match self.typed_pull(cx) {
+                Some(text) => note(format!("Create checks out {text}."), false),
+                None => note("No pull request matches.".into(), false),
+            };
+        }
+        let chosen = self.chosen_row(cx);
+        let rows: Vec<_> = pulls
+            .iter()
+            .enumerate()
+            .map(|(at, p)| self.pull_row(at, p, chosen == Some(at), cx))
+            .collect();
+        div()
+            .id("pull-list")
+            .flex()
+            .flex_col()
+            .max_h(px(PR_ROWS * PR_ROW_HEIGHT + 6.))
+            .overflow_y_scroll()
+            .track_scroll(&self.pulls.scroll)
+            .p(px(3.))
+            .rounded(style::radius::R6)
+            .border_1()
+            .border_color(style::border())
+            .bg(style::bg())
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn pull_row(
+        &self,
+        at: usize,
+        pull: &OpenPullRequest,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mark = pull.checks.map(|checks| {
+            let (glyph, color) = match checks {
+                Checks::Passing => (Icon::ChecksPassing, style::run()),
+                Checks::Failing => (Icon::ChecksFailing, style::fail()),
+                Checks::Pending => (Icon::ChecksPending, style::wait()),
+            };
+            icon(glyph, style::icon::I9).text_color(color)
+        });
+        let number = pull.number;
+        div()
+            .id(("pull-row", at))
+            .flex_none()
+            .h(px(PR_ROW_HEIGHT))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(style::radius::R4)
+            .cursor_pointer()
+            .text_size(style::size::S12_5)
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.pulls.selected = at;
+                    this.pulls.picked = true;
+                    this.clear_error();
+                    let handle = this.filter.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(10.))
+                    .flex()
+                    .justify_center()
+                    .when_some(mark, |d, m| d.child(m)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_features(style::tabular())
+                    .text_color(style::muted())
+                    .child(SharedString::from(format!("#{number}"))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(if pull.draft {
+                        style::muted()
+                    } else {
+                        style::text()
+                    })
+                    .child(SharedString::from(pull.title.clone())),
+            )
+            .when(pull.review_requested, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .rounded(style::radius::R4)
+                        .bg(style::alpha(style::accent(), 0.16))
+                        .text_size(style::size::S11_5)
+                        .text_color(style::accent())
+                        .child("Review"),
+                )
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(style::size::S12)
+                    .text_color(style::faint())
+                    .child(SharedString::from(pull.author.clone())),
+            )
+    }
+
     /// A labelled field, with `placeholder` while it is empty.
     fn field(
         &self,
@@ -527,6 +976,10 @@ fn sheet_button(id: &'static str, label: &'static str, primary: bool) -> gpui::S
 
 impl Render for NewWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            let handle = self.fields()[0].read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
         let editing = matches!(self.stage, Stage::Editing { .. });
         let can_act = self.hub.read(cx).state().can_act();
         let failed = matches!(self.stage, Stage::Failed(..));
@@ -562,7 +1015,7 @@ impl Render for NewWorktree {
                         |this, _, window, cx| {
                             this.forget_failed(cx);
                             this.stage = Stage::Editing { error: None };
-                            let handle = this.name.read(cx).focus_handle(cx);
+                            let handle = this.fields()[0].read(cx).focus_handle(cx);
                             window.focus(&handle, cx);
                             cx.notify();
                         },
@@ -595,6 +1048,8 @@ impl Render for NewWorktree {
             .on_action(
                 cx.listener(|this, _: &PreviousField, window, cx| this.move_focus(-1, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &NextPull, _, cx| this.move_pull(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousPull, _, cx| this.move_pull(-1, cx)))
             .occlude()
             .absolute()
             .inset_0()

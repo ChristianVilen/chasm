@@ -10,6 +10,7 @@ mod diff;
 mod git;
 pub mod github;
 pub mod proc;
+pub mod pulls;
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;

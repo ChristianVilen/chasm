@@ -93,5 +93,6 @@ pub use topic::*;
 /// `Focused`, version 11 plan usage, version 12 prompt attachments,
 /// version 13 worktree operations, version 14 a new worktree's session
 /// made before its setup and branches named in the background, version 15
-/// settling and fencing a worktree being removed.
-pub const PROTOCOL: u16 = 15;
+/// settling and fencing a worktree being removed, version 16 worktrees
+/// of pull requests.
+pub const PROTOCOL: u16 = 16;
