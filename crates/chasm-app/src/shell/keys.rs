@@ -5,17 +5,18 @@
 use std::time::Duration;
 
 use chasm_client::View;
-use chasm_protocol::WorktreeRef;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
+use chasm_protocol::{Action, HistoryHit, WorktreeRef};
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Modifiers, SharedString, Subscription, Task, Window,
+    AnyView, AppContext, Context, FocusHandle, Modifiers, SharedString, Subscription, Task, Window,
 };
 
 use super::Shell;
 use crate::chooser::{self, Chooser, ChooserEvent, Target};
 use crate::prefix::{Cmd, Held};
+use crate::search::{self, Continue, SearchEvent, SearchPalette};
 use crate::sidebar::SidebarEvent;
 use crate::sidebar::focus::{FocusModel, Presentation};
 use crate::sidebar::traversal::{self, Step};
@@ -25,9 +26,9 @@ use crate::workspace::{self, Selection};
 /// How long a hint shows in the bar's place.
 const HINT: Duration = Duration::from_millis(1800);
 
-/// The open chooser.
+/// The open chooser or search palette.
 pub(super) struct Open {
-    pub chooser: Entity<Chooser>,
+    pub view: AnyView,
     /// What had focus when it opened, given back when it is dismissed.
     restore: Option<FocusHandle>,
     /// The selection it opened over.
@@ -66,6 +67,7 @@ impl Shell {
             Cmd::NewAgentTab => self.new_agent(cx),
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::NewShell, window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
+            Cmd::Search => self.open_search(window, cx),
             Cmd::StepLine { forward } => self.step_line(forward, cx),
             Cmd::NextAttention => self.next_attention(cx),
             Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => {
@@ -330,12 +332,102 @@ impl Shell {
             cx.notify();
         });
         self.chooser = Some(Open {
-            chooser: entity,
+            view: entity.into(),
             restore,
             over: self.selected(),
             _events: events,
         });
         cx.notify();
+    }
+
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restore = window.focused(cx);
+        let hub = self.hub.clone();
+        let model = self.model.clone();
+        let entity = cx.new(|cx| SearchPalette::new(hub, model, window, cx));
+        let events = cx.subscribe(&entity, |this, _, event: &SearchEvent, cx| {
+            let Some(open) = this.chooser.take() else {
+                return;
+            };
+            let (SearchEvent::Chose(_, key) | SearchEvent::Dismissed(key)) = event;
+            if let Some(key) = key {
+                this.prefix.held = Some(Held::new(key, Modifiers::default()));
+            }
+            match event {
+                SearchEvent::Chose(hit, _) => this.continue_hit(hit, cx),
+                SearchEvent::Dismissed(_) => {
+                    match open.restore.filter(|_| open.over == this.selected()) {
+                        Some(handle) => this.refocus = Some(handle),
+                        None => this.focus_selected = true,
+                    }
+                }
+            }
+            this.mark_seen();
+            cx.notify();
+        });
+        self.chooser = Some(Open {
+            view: entity.into(),
+            restore,
+            over: self.selected(),
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Continues a past session the search found: shows the Chasm session
+    /// that runs it, or starts one resuming it, or opens a terminal running
+    /// its harness's resume command.
+    fn continue_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
+        self.focus_selected = true;
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; nothing can start now.", cx);
+        }
+        let fallback = self.selected_worktree().or_else(|| {
+            let target = self.model.new_agent_target(None)?;
+            self.model.worktree_at(&target.cwd)
+        });
+        match search::continuation(&self.model, hit, fallback) {
+            Err(why) => self.hint(why, cx),
+            Ok(Continue::Show(session)) => self.show(Selection::Agent(session), cx),
+            Ok(Continue::Claude {
+                native_id,
+                cwd,
+                project,
+            }) => {
+                if self.new_agent.is_some() {
+                    return;
+                }
+                let action = Action::NewSession {
+                    cwd,
+                    project,
+                    resume: Some(native_id),
+                };
+                self.notice = None;
+                self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+                cx.notify();
+            }
+            Ok(Continue::Command { worktree: None, .. }) => {
+                self.hint("No worktree to open a terminal in.", cx)
+            }
+            Ok(Continue::Command {
+                worktree: Some(worktree),
+                command,
+                cwd,
+            }) => {
+                self.layout(
+                    LayoutAction::Place {
+                        target: workspace::target(&worktree),
+                        resource: PlaceResource::Command { command, cwd },
+                        at: Placement::NewTab {
+                            name: Some(search::harness_name(hit.harness).to_lowercase()),
+                            activate: true,
+                        },
+                    },
+                    cx,
+                );
+                self.select_worktree(worktree, cx);
+            }
+        }
     }
 
     fn chose(&mut self, target: Target, cx: &mut Context<Self>) {

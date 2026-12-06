@@ -399,7 +399,7 @@ impl Chooser {
 }
 
 /// A pill naming where the window is now.
-fn tag(text: &'static str) -> impl IntoElement {
+pub(crate) fn tag(text: &'static str) -> impl IntoElement {
     div()
         .flex_none()
         .h(px(17.))
@@ -414,7 +414,7 @@ fn tag(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
-fn query_style() -> EditorStyle {
+pub(crate) fn query_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
@@ -431,7 +431,7 @@ fn query_style() -> EditorStyle {
     }
 }
 
-fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoElement {
+pub(crate) fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoElement {
     div()
         .flex()
         .items_center()

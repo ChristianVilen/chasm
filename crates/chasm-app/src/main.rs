@@ -7,6 +7,7 @@ mod markdown_demo;
 mod new_worktree;
 mod notifications;
 mod prefix;
+mod search;
 mod shell;
 mod sidebar;
 mod style;

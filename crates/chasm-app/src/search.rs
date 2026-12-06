@@ -1,0 +1,749 @@
+//! The ⌘K palette: every harness's past sessions, searched as you type.
+//!
+//! Each keystroke asks chasmd ([`FetchReq::SearchHistory`]); only the
+//! latest request's answer is shown. A row names the session's title, its
+//! harness, where it ran (the project and branch of the worktree that
+//! holds it, else its path), when it was last active and the message that
+//! matched. Choosing one ends the palette; the shell continues the session
+//! ([`Continue`]).
+
+use std::rc::Rc;
+
+use chasm_editor::{Editor, EditorEvent};
+use chasm_protocol::{
+    FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryHit, HistoryResume, WorktreeRef,
+};
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    MouseButton, ScrollHandle, SharedString, StyledText, Subscription, Window, div, prelude::*, px,
+};
+
+use crate::chooser::{self, Confirm, Dismiss, Next, Previous, key_hint, query_style};
+use crate::icons::{Icon, icon};
+use crate::sidebar::{self, SidebarModel};
+use crate::style;
+use crate::sync::{Fetched, SyncHub};
+
+/// Hits asked for per search.
+const LIMIT: u32 = 50;
+
+/// How a chosen session continues.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Continue {
+    /// Chasm runs it: show that session.
+    Show(chasm_model::SessionId),
+    /// A new chasm session resuming Claude session `native_id` in `cwd`.
+    Claude {
+        native_id: String,
+        cwd: String,
+        project: Option<chasm_protocol::ProjectId>,
+    },
+    /// A new tab of `worktree` running `command` in `cwd`, which is in it
+    /// unless `None`; then `command` changes to the session's directory
+    /// first.
+    Command {
+        worktree: Option<WorktreeRef>,
+        command: String,
+        cwd: Option<String>,
+    },
+}
+
+/// The listed worktree holding `path`: the deepest whose directory is it
+/// or contains it.
+pub fn worktree_holding(model: &SidebarModel, path: &str) -> Option<(WorktreeRef, String, String)> {
+    model
+        .projects
+        .iter()
+        .flat_map(|p| p.worktrees.iter().map(move |w| (p, w)))
+        .filter(|(_, w)| {
+            path == w.path
+                || path
+                    .strip_prefix(w.path.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|(_, w)| w.path.len())
+        .map(|(p, w)| {
+            (
+                WorktreeRef {
+                    project: p.id.clone(),
+                    path: w.path.clone(),
+                },
+                p.name.clone(),
+                w.label.clone(),
+            )
+        })
+}
+
+/// How `hit` continues. `fallback` is the worktree a terminal opens in
+/// when no listed worktree holds the session's directory.
+pub fn continuation(
+    model: &SidebarModel,
+    hit: &HistoryHit,
+    fallback: Option<WorktreeRef>,
+) -> Result<Continue, &'static str> {
+    if let Some(session) = hit.session {
+        return Ok(Continue::Show(session));
+    }
+    let holder = hit.cwd.as_deref().and_then(|c| worktree_holding(model, c));
+    match &hit.resume {
+        HistoryResume::Claude { native_id } => {
+            let cwd = hit
+                .cwd
+                .clone()
+                .ok_or("Claude didn't record where this session ran.")?;
+            Ok(Continue::Claude {
+                native_id: native_id.clone(),
+                cwd,
+                project: holder.map(|(w, ..)| w.project),
+            })
+        }
+        HistoryResume::Command { command } => Ok(match holder {
+            Some((worktree, ..)) => Continue::Command {
+                worktree: Some(worktree),
+                command: command.clone(),
+                cwd: hit.cwd.clone(),
+            },
+            None => Continue::Command {
+                worktree: fallback,
+                command: match &hit.cwd {
+                    Some(cwd) => format!("cd {} && {command}", shell_quote(cwd)),
+                    None => command.clone(),
+                },
+                cwd: None,
+            },
+        }),
+    }
+}
+
+/// `s` as one word to `sh`.
+fn shell_quote(s: &str) -> String {
+    let plain = !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./:@%+=,".contains(&b));
+    if plain {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+pub fn harness_name(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "Claude",
+        Harness::Pi => "Pi",
+        Harness::Agy => "Antigravity",
+        Harness::Codex => "Codex",
+    }
+}
+
+/// Where a hit ran, as a row says it: `project › branch`, with the
+/// directory inside the worktree when it isn't its root, else the path.
+pub fn place(model: &SidebarModel, cwd: Option<&str>) -> String {
+    let Some(cwd) = cwd else {
+        return String::new();
+    };
+    match worktree_holding(model, cwd) {
+        Some((worktree, project, branch)) => {
+            match cwd
+                .strip_prefix(worktree.path.as_str())
+                .filter(|r| !r.is_empty())
+            {
+                Some(rest) => format!("{project} › {branch} · {}", rest.trim_start_matches('/')),
+                None => format!("{project} › {branch}"),
+            }
+        }
+        None => sidebar::tilde(cwd),
+    }
+}
+
+/// `ranges` of `text` that are valid to highlight, in order.
+fn valid(text: &str, ranges: &[(u32, u32)], shift: usize) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = ranges
+        .iter()
+        .map(|&(s, e)| (s as usize + shift)..(e as usize + shift))
+        .filter(|r| {
+            r.start < r.end
+                && r.end <= text.len()
+                && text.is_char_boundary(r.start)
+                && text.is_char_boundary(r.end)
+        })
+        .collect();
+    out.sort_by_key(|r| r.start);
+    out.dedup_by(|b, a| b.start < a.end);
+    out
+}
+
+fn matched() -> HighlightStyle {
+    HighlightStyle {
+        color: Some(style::strong().into()),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        background_color: Some(style::alpha(style::accent(), 0.22).into()),
+        ..Default::default()
+    }
+}
+
+pub enum SearchEvent {
+    Chose(Box<HistoryHit>, Option<&'static str>),
+    Dismissed(Option<&'static str>),
+}
+
+/// Sends a fetch and returns its ID.
+type FetchFn = Box<dyn Fn(FetchReq, &mut App) -> FetchId>;
+
+pub struct SearchPalette {
+    fetch: FetchFn,
+    /// Where each hit ran, worked out from the sidebar when it opened.
+    model: Rc<SidebarModel>,
+    query: Entity<Editor>,
+    /// The search whose answer shows next.
+    req: Option<FetchId>,
+    hits: Vec<HistoryHit>,
+    /// The index is still reading the history.
+    indexing: bool,
+    /// Why the last search failed.
+    error: Option<String>,
+    /// A search has been answered.
+    answered: bool,
+    selected: usize,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+    now_ms: i64,
+    _edits: Subscription,
+    _fetched: Subscription,
+}
+
+impl EventEmitter<SearchEvent> for SearchPalette {}
+
+impl Focusable for SearchPalette {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl SearchPalette {
+    pub fn new(
+        hub: Entity<SyncHub>,
+        model: Rc<SidebarModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let query = cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            editor.set_markdown(false, cx);
+            editor.set_style(query_style(), cx);
+            editor
+        });
+        let edits = cx.subscribe(&query, |this, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                this.search(cx);
+            }
+        });
+        let fetched = cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
+            this.fetched(fetched, cx)
+        });
+        window.focus(&query.read(cx).focus_handle(cx), cx);
+        let mut this = Self {
+            fetch: Box::new(move |what, cx| hub.update(cx, |hub, _| hub.fetch(what))),
+            model,
+            query,
+            req: None,
+            hits: Vec::new(),
+            indexing: false,
+            error: None,
+            answered: false,
+            selected: 0,
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            now_ms: sidebar::now_ms(),
+            _edits: edits,
+            _fetched: fetched,
+        };
+        // Opens on the latest sessions.
+        this.search(cx);
+        this
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text().to_owned();
+        self.req = Some((self.fetch)(
+            FetchReq::SearchHistory {
+                query,
+                limit: LIMIT,
+            },
+            cx,
+        ));
+    }
+
+    fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        if Some(fetched.req) != self.req {
+            return;
+        }
+        match &fetched.body {
+            Ok(FetchBody::SearchHistory { hits, indexing }) => {
+                self.hits = hits.clone();
+                self.indexing = *indexing;
+                self.error = None;
+            }
+            // A later search is on its way.
+            Err(FetchError::Superseded {}) => return,
+            Ok(other) => self.error = Some(format!("unexpected answer {other:?}")),
+            Err(FetchError::NotFound {}) => self.error = Some("chasmd can't search".into()),
+            Err(FetchError::Internal { message }) => self.error = Some(message.clone()),
+        }
+        self.answered = true;
+        self.now_ms = sidebar::now_ms();
+        self.selected = 0;
+        self.scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.hits.len();
+        if n == 0 {
+            return;
+        }
+        self.selected = (self.selected as isize + by).rem_euclid(n as isize) as usize;
+        self.scroll.scroll_to_item(self.selected);
+        cx.notify();
+    }
+
+    fn choose(&mut self, at: usize, key: Option<&'static str>, cx: &mut Context<Self>) {
+        if let Some(hit) = self.hits.get(at) {
+            cx.emit(SearchEvent::Chose(Box::new(hit.clone()), key));
+        }
+    }
+
+    fn row(&self, at: usize, hit: &HistoryHit, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = at == self.selected;
+        let title = if hit.title.is_empty() {
+            StyledText::new("Untitled session")
+        } else {
+            let ranges = valid(&hit.title, &hit.title_matches, 0);
+            StyledText::new(hit.title.clone())
+                .with_highlights(ranges.into_iter().map(|r| (r, matched())))
+        };
+        let place = place(&self.model, hit.cwd.as_deref());
+        let snippet = hit.snippet.as_ref().map(|s| {
+            let who = if s.user {
+                "You: "
+            } else {
+                match hit.harness {
+                    Harness::Claude => "Claude: ",
+                    Harness::Pi => "Pi: ",
+                    Harness::Agy => "Antigravity: ",
+                    Harness::Codex => "Codex: ",
+                }
+            };
+            let text = format!("{who}{}", s.text);
+            let who_style = HighlightStyle {
+                color: Some(
+                    if s.user {
+                        style::accent()
+                    } else {
+                        style::run()
+                    }
+                    .into(),
+                ),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..Default::default()
+            };
+            let mut ranges = vec![(0..who.len(), who_style)];
+            ranges.extend(
+                valid(&text, &s.matches, who.len())
+                    .into_iter()
+                    .map(|r| (r, matched())),
+            );
+            StyledText::new(text).with_highlights(ranges)
+        });
+        let line = |d: gpui::Div| {
+            d.min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+        };
+        div()
+            .id(("search-row", at))
+            .flex_none()
+            .px(px(12.))
+            .py(px(7.))
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.choose(at, None, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(2.))
+                    .w(px(16.))
+                    .flex()
+                    .justify_center()
+                    .child(match hit.harness {
+                        Harness::Claude => {
+                            icon(Icon::Claude, style::icon::I13).text_color(style::claude())
+                        }
+                        _ => icon(Icon::Terminal, style::icon::I13).text_color(style::faint()),
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        line(div())
+                            .text_size(style::size::S13)
+                            .text_color(if hit.title.is_empty() {
+                                style::faint()
+                            } else {
+                                style::text()
+                            })
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(style::size::S11_5)
+                            .text_color(style::faint())
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(style::muted())
+                                    .child(harness_name(hit.harness)),
+                            )
+                            .when(!place.is_empty(), |d| {
+                                d.child("·").child(
+                                    line(div())
+                                        .font_family(style::mono())
+                                        .text_size(style::size::S11)
+                                        .child(SharedString::from(place)),
+                                )
+                            })
+                            .when(hit.session.is_some(), |d| {
+                                d.child("·").child(div().flex_none().child("in Chasm"))
+                            }),
+                    )
+                    .children(snippet.map(|s| {
+                        line(div())
+                            .text_size(style::size::S12)
+                            .text_color(style::muted())
+                            .child(s)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(2.))
+                    .text_size(style::size::S11_5)
+                    .font_features(style::tabular())
+                    .text_color(style::faint())
+                    .child(SharedString::from(sidebar::ago(hit.last_ms, self.now_ms))),
+            )
+    }
+}
+
+impl Render for SearchPalette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let typed = !self.query.read(cx).text().trim().is_empty();
+        let rows: Vec<_> = self
+            .hits
+            .iter()
+            .enumerate()
+            .map(|(at, hit)| self.row(at, hit, cx))
+            .collect();
+        let status = match (&self.error, self.answered, rows.is_empty()) {
+            (Some(e), ..) => Some(format!("Search failed: {e}")),
+            (None, false, _) => Some("Searching…".to_owned()),
+            (None, true, true) if self.indexing => {
+                Some("Reading the history for the first time…".to_owned())
+            }
+            (None, true, true) if typed => Some("No session matches.".to_owned()),
+            (None, true, true) => Some("No past sessions found.".to_owned()),
+            _ => None,
+        };
+        let heading = match (typed, self.indexing) {
+            (_, true) => "Still reading the history; older sessions may be missing",
+            (true, false) => "Most recently active first",
+            (false, false) => "Recent sessions",
+        };
+        let max_h = window.viewport_size().height * 0.6;
+        div()
+            .id("search-backdrop")
+            .key_context(chooser::KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(
+                cx.listener(|this, _: &Confirm, _, cx| {
+                    this.choose(this.selected, Some("enter"), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|_, _: &Dismiss, _, cx| {
+                    cx.emit(SearchEvent::Dismissed(Some("escape")))
+                }),
+            )
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(window.viewport_size().height * 0.11)
+            .bg(style::modal_scrim())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(SearchEvent::Dismissed(None))),
+            )
+            .child(
+                div()
+                    .id("search")
+                    .w(px(820.))
+                    .max_w(window.viewport_size().width - px(48.))
+                    .flex()
+                    .flex_col()
+                    .rounded(style::radius::R12)
+                    .border_1()
+                    .border_color(style::edge())
+                    .bg(style::panel())
+                    .shadow(crate::new_worktree::modal_shadow())
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(48.))
+                            .px(px(16.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(icon(Icon::Search, style::icon::I14).text_color(style::faint()))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.query.clone())
+                                    .when(self.query.read(cx).text().is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .left_0()
+                                                .text_size(style::size::S14_5)
+                                                .text_color(style::faint())
+                                                .child("Search every agent's past sessions"),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(16.))
+                            .pt(px(8.))
+                            .pb(px(4.))
+                            .border_t_1()
+                            .border_color(style::border())
+                            .text_size(style::size::S10_5)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(style::faint())
+                            .child(heading.to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .id("search-list")
+                            .track_scroll(&self.scroll)
+                            .max_h(max_h)
+                            .overflow_y_scroll()
+                            .px(px(6.))
+                            .pb(px(6.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .children(status.map(|s| {
+                                div()
+                                    .px(px(14.))
+                                    .py(px(18.))
+                                    .text_size(style::size::S12_5)
+                                    .text_color(style::faint())
+                                    .child(SharedString::from(s))
+                            }))
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(32.))
+                            .px(px(14.))
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .border_t_1()
+                            .border_color(style::border())
+                            .bg(style::panel_low())
+                            .text_size(style::size::S11_5)
+                            .text_color(style::faint())
+                            .child(key_hint(&["↑", "↓"], "choose"))
+                            .child(key_hint(&["↵"], "continue"))
+                            .child(div().flex_1())
+                            .child(key_hint(&["esc"], "close")),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use chasm_protocol::{HistorySnippet, ProjectId, ProjectRow, Row as IndexRow, WorktreeRow};
+
+    use super::*;
+
+    fn model() -> SidebarModel {
+        let worktree = |path: &str, branch: &str, main: bool| {
+            IndexRow::Worktree(WorktreeRow {
+                project: ProjectId("p".into()),
+                path: path.into(),
+                branch: Some(branch.into()),
+                head: None,
+                main,
+                locked: false,
+                prunable: false,
+                diff: None,
+            })
+        };
+        let rows = [
+            IndexRow::Project(ProjectRow {
+                id: ProjectId("p".into()),
+                name: "acme".into(),
+                root: "/code/acme".into(),
+                common_git_dir: "/code/acme/.git".into(),
+            }),
+            worktree("/code/acme", "main", true),
+            worktree("/code/acme/.worktrees/login", "feat-login", false),
+        ];
+        SidebarModel::build(&rows, |c: &str| PathBuf::from(c))
+    }
+
+    fn wt(path: &str) -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: path.into(),
+        }
+    }
+
+    fn hit(cwd: Option<&str>, resume: HistoryResume) -> HistoryHit {
+        HistoryHit {
+            harness: Harness::Pi,
+            native_id: "n".into(),
+            title: "t".into(),
+            title_matches: Vec::new(),
+            cwd: cwd.map(Into::into),
+            last_ms: 0,
+            snippet: Some(HistorySnippet {
+                user: true,
+                text: "x".into(),
+                matches: Vec::new(),
+            }),
+            session: None,
+            resume,
+        }
+    }
+
+    #[test]
+    fn the_deepest_listed_worktree_holds_a_directory() {
+        let m = model();
+        let holder = |p: &str| worktree_holding(&m, p).map(|(w, _, b)| (w.path, b));
+        assert_eq!(
+            holder("/code/acme"),
+            Some(("/code/acme".into(), "main".into()))
+        );
+        assert_eq!(
+            holder("/code/acme/.worktrees/login/src"),
+            Some(("/code/acme/.worktrees/login".into(), "feat-login".into()))
+        );
+        assert_eq!(holder("/code/acmex"), None);
+        assert_eq!(place(&m, Some("/code/acme/src")), "acme › main · src");
+        assert_eq!(
+            place(&m, Some("/code/acme/.worktrees/login")),
+            "acme › feat-login"
+        );
+        assert_eq!(place(&m, Some("/elsewhere")), "/elsewhere");
+        assert_eq!(place(&m, None), "");
+    }
+
+    #[test]
+    fn a_hit_continues_in_its_chasm_session_its_worktree_or_after_a_cd() {
+        let m = model();
+        let command = || HistoryResume::Command {
+            command: "pi --session /s.jsonl".into(),
+        };
+        let mut shown = hit(Some("/code/acme"), command());
+        let session: chasm_model::SessionId = "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap();
+        shown.session = Some(session);
+        assert_eq!(continuation(&m, &shown, None), Ok(Continue::Show(session)));
+
+        assert_eq!(
+            continuation(&m, &hit(Some("/code/acme/src"), command()), None),
+            Ok(Continue::Command {
+                worktree: Some(wt("/code/acme")),
+                command: "pi --session /s.jsonl".into(),
+                cwd: Some("/code/acme/src".into()),
+            })
+        );
+        assert_eq!(
+            continuation(
+                &m,
+                &hit(Some("/tmp/it's"), command()),
+                Some(wt("/code/acme"))
+            ),
+            Ok(Continue::Command {
+                worktree: Some(wt("/code/acme")),
+                command: r"cd '/tmp/it'\''s' && pi --session /s.jsonl".into(),
+                cwd: None,
+            })
+        );
+
+        let claude = HistoryResume::Claude {
+            native_id: "c".into(),
+        };
+        assert_eq!(
+            continuation(&m, &hit(Some("/tmp/x"), claude.clone()), None),
+            Ok(Continue::Claude {
+                native_id: "c".into(),
+                cwd: "/tmp/x".into(),
+                project: None,
+            })
+        );
+        assert!(continuation(&m, &hit(None, claude), None).is_err());
+    }
+
+    #[test]
+    fn only_valid_ranges_are_highlighted() {
+        let text = "You: héllo";
+        // "hé", shifted past "You: ".
+        assert_eq!(valid(text, &[(0, 3)], 5), vec![5..8]);
+        // Inside the é, past the end, empty.
+        assert!(valid(text, &[(1, 2)], 5).is_empty());
+        assert!(valid(text, &[(0, 40)], 5).is_empty());
+        assert!(valid(text, &[(3, 3)], 5).is_empty());
+        // Of overlapping ranges, the first stays.
+        assert_eq!(valid(text, &[(3, 6), (0, 3), (1, 5)], 5), vec![5..8, 8..11]);
+    }
+}

@@ -75,6 +75,8 @@ pub enum Cmd {
     SendPrefix,
     /// The next agent that needs the user, in the whole channel, wrapping.
     NextAttention,
+    /// Searches every harness's past sessions, to continue one.
+    Search,
     /// A key kept for a later feature: it only says so.
     Reserved(&'static str),
 }
@@ -224,6 +226,7 @@ pub const SHORTCUTS: &[(&str, Cmd)] = {
         ("shift-ctrl-cmd-up", Resize(Up)),
         ("shift-ctrl-cmd-right", Resize(Right)),
         ("cmd-w", CloseTerminal),
+        ("cmd-k", Search),
     ]
 };
 

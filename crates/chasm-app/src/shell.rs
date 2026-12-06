@@ -2402,7 +2402,7 @@ impl Shell {
             .children(menu)
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.popup_overlay(window, cx))
-            .children(self.chooser.as_ref().map(|open| open.chooser.clone()))
+            .children(self.chooser.as_ref().map(|open| open.view.clone()))
             .children(
                 self.hint
                     .as_ref()
