@@ -616,17 +616,23 @@ fn inproc(scenario: &str) -> serde_json::Value {
             );
             frame_time += t.elapsed();
             if let Some(frame) = frame {
-                rows_sent += frame.rows.len() as u64;
                 let t = Instant::now();
                 let event = Event::Frame(frame);
-                bytes += encode_msg(&event).unwrap().len() as u64;
+                let encoded = encode_msg(&event).unwrap();
+                bytes += encoded.len() as u64;
                 encode_time += t.elapsed();
                 let Event::Frame(frame) = event else {
                     unreachable!()
                 };
+                // Applied as the viewer gets it: decoding unpacks a packed
+                // frame's rows.
+                let Some(Event::Frame(sent)) = read_msg(&mut encoded.as_slice()).unwrap() else {
+                    unreachable!()
+                };
+                rows_sent += sent.rows.len() as u64;
                 match screen {
-                    Some(s) => s.apply(&frame).unwrap(),
-                    None => *screen = Screen::from_full(&frame),
+                    Some(s) => s.apply(&sent).unwrap(),
+                    None => *screen = Screen::from_full(&sent),
                 }
                 spare = Some(frame);
             }

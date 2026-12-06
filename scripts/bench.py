@@ -1853,13 +1853,14 @@ def cmd_daemon(args) -> None:
     os.umask(0o077)
     env = Env(state, args.profile, Path(args.bin).resolve() if args.bin else None)
     results: dict = {"format": FORMAT, "profile": args.profile, "seed": args.seed,
-                     "machine": machine(), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                     "quick": args.quick, "sample": args.sample, "machine": machine(), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                      "loadavg_start": [round(x, 2) for x in os.getloadavg()],
                      "other_chasm_start": others(env.channel)}
     try:
         log(f"fixture in {state}, channel {env.channel}")
         manifest = make_fixture(env, args.seed)
-        results["fixture"] = {k: manifest[k] for k in ("setup_s", "session_new_locked_retries")}
+        results["fixture"] = {k: manifest[k] for k in
+                              ("setup_s", "session_new_locked_retries", "content_sha256")}
         bench = DaemonBench(env, manifest, out, args.sample)
         n = 1 if args.quick else 3
         steps = {
@@ -1926,6 +1927,10 @@ TOLERANCES = {
     "p50_ms": (0.15, 0.5), "p95_ms": (0.25, 1.0), "per_s": (0.25, 2.0),
     "cpu_pct": (0.25, 1.0), "rss_mib": (0.10, 8.0),
     "median": (0.20, 50.0),
+    # `scripts/bench daemon`.
+    "calls": (0.05, 2.0), "catalog_git.calls": (0.0, 0.0), "failures": (0.0, 0.0),
+    "ms.median": (0.20, 10.0), "cpu_us_per_line": (0.20, 5.0),
+    "syscalls_per_line": (0.10, 0.5), "wall_ms": (0.25, 100.0), "median_ms": (0.20, 1.0),
 }
 
 
@@ -1943,44 +1948,71 @@ def flat(results: dict) -> dict[str, float]:
                     out[f"{name}.{group}.{k}"] = u[k]
     for name, s in results.get("lifecycle", {}).items():
         out[f"{name}.median"] = s["median"]
+    d = results.get("daemon", {})
+    for step, key in (("rebuild", "caught_up_ms"), ("startup", "ready_ms"),
+                      ("startup", "catalog_done_ms"), ("startup", "git_done_ms"),
+                      ("launch", "ms")):
+        if step in d:
+            out[f"{step}.{key}.median"] = d[step][key]["median"]
+    if "startup" in d:
+        out["startup.git.calls"] = d["startup"]["git"]["total"]
+    if "launch" in d:
+        out["launch.catalog_git.calls"] = d["launch"]["catalog_git_calls"]["median"]
+    if "idle" in d:
+        out["idle.chasmd.cpu_pct"] = d["idle"]["cpu_pct"]
+    for step in ("stream", "stream_watched"):
+        # None when the stream printed nothing or `top` gave no count: then
+        # the metric is missing, which fails the comparison.
+        for k, name in (("cpu_us_per_line", "cpu_us_per_line"),
+                        ("bsd_syscalls_per_line", "syscalls_per_line")):
+            if d.get(step, {}).get(k) is not None:
+                out[f"{step}.{name}"] = d[step][k]
+    if c := d.get("concurrent_launch"):
+        out["concurrent_launch.wall_ms"] = c["wall_ms"]
+        for k in ("launches", "failed", "locked", "stop_failed", "stop_locked"):
+            out[f"concurrent_launch.{k}.failures"] = c[k]
+    for name, c in d.get("cli", {}).items():
+        out[f"cli.{name}.median_ms"] = c["median_ms"]
     return out
 
 
 def cmd_compare(args) -> None:
     a, b = (json.loads(Path(p).read_text()) for p in (args.a, args.b))
-    for what in ("format", "window_size", "quick", "sample"):
+    if ("daemon" in a) != ("daemon" in b):
+        die("only one of the runs is of `scripts/bench daemon`")
+    for what in ("format", "window_size", "quick", "sample", "seed"):
         if a.get(what) != b.get(what):
             die(f"the runs differ in {what}: {a.get(what)} and {b.get(what)}")
-    if a["fixture"]["content_sha256"] != b["fixture"]["content_sha256"]:
+    if a["fixture"].get("content_sha256") != b["fixture"].get("content_sha256"):
         die("the runs used different fixtures")
     fa, fb = flat(a), flat(b)
     skipped = set()
     for run, path in ((a, args.a), (b, args.b)):
-        for name, sc in run["scenarios"].items():
+        for name, sc in run.get("scenarios", {}).items():
             if sc.get("contaminated"):
                 print(f"skip {name}: contaminated by the user's pointer in {path}")
                 skipped.add(name)
-    bad = 0
+    missing = 0
     rows = []
     for key in sorted((fa.keys() | fb.keys())):
         if key.split(".", 1)[0] in skipped:
             continue
         if key not in fa or key not in fb:
             print(f"MISS {key:42} only in {args.a if key in fa else args.b}")
-            bad += 1
+            missing += 1
             continue
         rel, floor = TOLERANCES.get(".".join(key.rsplit(".", 2)[1:])) or TOLERANCES[
             key.rsplit(".", 1)[1]]
         x, y = fa[key], fb[key]
         limit = max(floor, rel * (x + y) / 2)
         ok = abs(x - y) <= limit
-        bad += not ok
         rows.append((key, x, y, limit, ok))
     for key, x, y, limit, ok in rows:
         print(f"{'ok  ' if ok else 'MISS'} {key:42} {x:10.2f} {y:10.2f}  ±{limit:.2f}")
-    print(f"{len(rows) - bad}/{len(rows)} within tolerance"
+    passed = sum(ok for *_, ok in rows)
+    print(f"{passed}/{len(rows) + missing} within tolerance"
           + (f"; skipped, so not shown to agree: {', '.join(sorted(skipped))}" if skipped else ""))
-    sys.exit(1 if bad or skipped else 0)
+    sys.exit(1 if passed < len(rows) + missing or skipped else 0)
 
 
 def cmd_report(args) -> None:
