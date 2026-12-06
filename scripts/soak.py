@@ -212,8 +212,8 @@ class Soak:
         self.real = opts.real
         # Shims never killed on purpose: the long-lived cohort for memory.
         self.killed_runs = set()
-        # Serializes chasmd kills and restarts between the chaos loop and
-        # the integration lane.
+        # Serializes chasmd kills and restarts and app restarts between the
+        # chaos loop and the integration lane.
         self.chaos_lock = threading.Lock()
         # Bumped as each chasmd kill or restart begins.
         self.chaos_gen = 0
@@ -1075,7 +1075,8 @@ class Soak:
             return
         sig = signal.SIGKILL if self.rng.random() < 0.5 else signal.SIGTERM
         self.log(f"restart app ({signal.Signals(sig).name})")
-        with self.app_lock:
+        # Not under a chasmd restart's check of the app's log.
+        with self.chaos_lock, self.app_lock:
             self.app_stop(sig)
             self.count("app_restart")
             time.sleep(self.rng.uniform(0.5, 5))
