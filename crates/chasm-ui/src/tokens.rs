@@ -326,6 +326,7 @@ pub mod space {
     pub const S12: Pixels = px(12.);
     pub const S14: Pixels = px(14.);
     pub const S16: Pixels = px(16.);
+    pub const S20: Pixels = px(20.);
 }
 
 /// The chat's centered column.
@@ -351,6 +352,7 @@ pub mod border {
 pub mod height {
     use gpui::{Pixels, px};
 
+    pub const H18: Pixels = px(18.);
     pub const H20: Pixels = px(20.);
     pub const H22: Pixels = px(22.);
     pub const H24: Pixels = px(24.);

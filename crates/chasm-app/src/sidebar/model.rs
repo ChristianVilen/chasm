@@ -374,6 +374,24 @@ impl SidebarModel {
         self.agents().chain(&self.ended).find(|a| a.id == id)
     }
 
+    /// Where an agent works, as its pane's header names it: its project's
+    /// name, and its worktree's branch, or the directory name of its cwd
+    /// outside every listed worktree. `None` outside every project.
+    pub fn place(&self, agent: &AgentRow) -> Option<(&str, String)> {
+        let project = self
+            .projects
+            .iter()
+            .find(|p| Some(&p.id) == agent.project.as_ref())?;
+        let at = agent.worktree.as_ref().and_then(|w| {
+            project
+                .worktrees
+                .iter()
+                .find(|g| g.path == w.path)
+                .map(|g| g.label.clone())
+        });
+        Some((&project.name, at.unwrap_or_else(|| basename(&agent.cwd))))
+    }
+
     /// Every shell row, in display order.
     pub fn shells(&self) -> impl Iterator<Item = &ShellRow> {
         self.projects

@@ -11,7 +11,7 @@ use chasm_protocol::QuestionAnswer;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::{HarnessDriver, Launch, Reply};
+use super::{HarnessDriver, Launch, Observer, Reply};
 use crate::Shared;
 use crate::claude_jsonl;
 use crate::outbox;
@@ -24,6 +24,8 @@ pub const CLAUDE_BIN_ENV: &str = "CHASM_CLAUDE_BIN";
 /// A stdout line with this is a `result` frame, which ends a turn. A
 /// nested match only costs an extra sync.
 const RESULT_KEY: &str = r#""type":"result""#;
+
+mod title;
 
 pub(crate) struct Claude;
 
@@ -168,6 +170,10 @@ impl HarnessDriver for Claude {
 
     fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
         claude_jsonl::is_recorded(db, session, run)
+    }
+
+    fn observer(&self) -> Option<Box<dyn Observer>> {
+        Some(Box::new(title::Transcript::new()))
     }
 }
 

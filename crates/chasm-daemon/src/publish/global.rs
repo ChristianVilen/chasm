@@ -59,6 +59,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use chasm_history::index::INDEX_FILE;
 use chasm_model::{ApprovalMode, Harness, InstanceId, LiveState, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
@@ -572,6 +573,9 @@ impl Actor {
         })?;
         // agy's titles, read once for every agy session.
         let mut agy_titles: Option<HashMap<String, String>> = None;
+        // Claude's, as the history index last read them from its
+        // transcripts, once for every Claude session.
+        let mut claude_titles: Option<HashMap<String, String>> = None;
         for row in rows {
             let (id, cwd, run, created_ms, harness, approvals, model) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
@@ -600,6 +604,17 @@ impl Actor {
                         .into_iter()
                         .filter_map(|m| Some((m.native_id, m.title?)))
                         .collect()
+                });
+                live.title = titles.get(provider).cloned();
+            }
+            if harness == Harness::Claude
+                && let Some(provider) = &live.provider_session
+            {
+                let titles = claude_titles.get_or_insert_with(|| {
+                    let index = self.setup.cache_path.with_file_name(INDEX_FILE);
+                    chasm_history::index::Searcher::open(&index)
+                        .and_then(|s| s.named_titles(Harness::Claude))
+                        .unwrap_or_default()
                 });
                 live.title = titles.get(provider).cloned();
             }
@@ -1265,7 +1280,7 @@ impl Actor {
             model: entry.model.clone(),
             cwd: entry.cwd.clone(),
             project,
-            title: entry.facts.title.clone(),
+            title: entry.facts.display_title(),
             status: entry.facts.status.clone(),
             attention: entry.facts.attention.clone().filter(|_| !set_aside),
             effective_attention: entry

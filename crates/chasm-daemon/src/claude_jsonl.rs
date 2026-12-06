@@ -136,7 +136,7 @@ fn is_file_name(sid: &str) -> bool {
 }
 
 /// Claude's configuration directory: `CLAUDE_CONFIG_DIR`, or `~/.claude`.
-fn config_dir(config: Option<&String>, home: Option<&String>) -> Option<PathBuf> {
+pub(crate) fn config_dir(config: Option<&String>, home: Option<&String>) -> Option<PathBuf> {
     match config {
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
         _ => home.map(|home| Path::new(home).join(".claude")),
@@ -145,7 +145,10 @@ fn config_dir(config: Option<&String>, home: Option<&String>) -> Option<PathBuf>
 
 /// The transcript of `sid` under `config`. Found by its name, a UUID,
 /// rather than by rebuilding the project directory's name from the cwd.
-fn find(config: &Path, sid: &str) -> Option<PathBuf> {
+pub(crate) fn find(config: &Path, sid: &str) -> Option<PathBuf> {
+    if !is_file_name(sid) {
+        return None;
+    }
     let name = format!("{sid}.jsonl");
     fs::read_dir(config.join("projects"))
         .ok()?

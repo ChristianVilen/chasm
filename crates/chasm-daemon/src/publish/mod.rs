@@ -83,6 +83,8 @@ pub struct SessionFacts {
     pub queued: u32,
     /// The session's name as its agent keeps it ([`LiveState::title`]).
     pub title: Option<String>,
+    /// Its first prompt, shortened ([`LiveState::first_prompt`]).
+    pub first_prompt: Option<String>,
 }
 
 /// A cause of attention, in force until `until_ms` if that is known.
@@ -129,6 +131,7 @@ impl SessionFacts {
             draft_preview: None,
             queued: 0,
             title: live.title.clone(),
+            first_prompt: live.first_prompt.clone(),
         }
     }
 
@@ -197,6 +200,13 @@ impl SessionFacts {
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
             && self.title == other.title
+            && self.first_prompt == other.first_prompt
+    }
+
+    /// The session's title: its agent's name for it, else its first
+    /// prompt.
+    pub fn display_title(&self) -> Option<String> {
+        self.title.clone().or_else(|| self.first_prompt.clone())
     }
 }
 
@@ -775,6 +785,25 @@ mod tests {
             .with_control(live, &control(seen))
             .effective_at(now_ms)
             .cloned()
+    }
+
+    #[test]
+    fn the_agents_title_stands_over_the_first_prompt() {
+        let title = |title: Option<&str>, first: Option<&str>| {
+            let live = LiveState {
+                title: title.map(Into::into),
+                first_prompt: first.map(Into::into),
+                ..LiveState::default()
+            };
+            SessionFacts::from_live(&session(), &live, 0).display_title()
+        };
+        // agy's title, say, over the prompt chasm saw first.
+        assert_eq!(
+            title(Some("Fix invoices"), Some("fix it")).as_deref(),
+            Some("Fix invoices")
+        );
+        assert_eq!(title(None, Some("fix it")).as_deref(), Some("fix it"));
+        assert_eq!(title(None, None), None);
     }
 
     #[test]

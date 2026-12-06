@@ -12,9 +12,7 @@ use chasm_protocol::layout::{
     Axis, Binding, LayoutAction, LayoutRev, Node, PlaceResource, Placement, Ratio, Side,
     Window as LayoutWindow,
 };
-use chasm_protocol::{
-    Action, AttentionReason, Disposition, Rejection, TerminalLifecycle, WorktreeRef,
-};
+use chasm_protocol::{Action, Rejection, TerminalLifecycle, WorktreeRef};
 use gpui::{
     AnimationExt, AnyElement, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, EmptyView,
     Entity, EntityId, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -26,7 +24,6 @@ use super::{Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar;
-use crate::sidebar::model::AgentRow;
 use crate::style;
 use crate::tabs::tip;
 use crate::workspace::{self, Selection};
@@ -719,98 +716,7 @@ impl Shell {
         at: Option<At>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let can_act = self.hub.read(cx).state().can_act();
-        let agent = self.model.agent(id);
-        let (tag, color) = match agent {
-            // Set aside, it asks nothing of the user.
-            Some(a) if matches!(a.disposition, Some(Disposition::Snoozed { .. })) => {
-                ("snoozed", style::faint())
-            }
-            Some(a) => sidebar::status_tag(&a.status),
-            None if !self.loaded => ("loading", style::faint()),
-            None => ("pending", style::faint()),
-        };
-        let (glyph, glyph_color) = sidebar::agent_glyph(agent);
-        // What it needs from the user takes the lifecycle's place.
-        let badge = agent.and_then(attention_badge);
-        let title = agent.map_or_else(
-            || format!("Session {}", sidebar::model::short_id(id)),
-            |a| a.title.clone(),
-        );
-        let lead = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap_2()
-            .overflow_hidden()
-            .child(status_icon(glyph, style::icon::I13, glyph_color))
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(style::size::S12_5)
-                    .text_color(style::text())
-                    .child(title),
-            )
-            .child(match badge {
-                Some((label, tone)) => div()
-                    .flex_none()
-                    .px(px(6.))
-                    .h(px(18.))
-                    .flex()
-                    .items_center()
-                    .rounded(style::radius::R9)
-                    .border_1()
-                    .border_color(style::alpha(tone, 0.45))
-                    .bg(style::alpha(tone, 0.12))
-                    .text_size(style::size::S11)
-                    .text_color(tone)
-                    .child(label)
-                    .into_any_element(),
-                None => div()
-                    .flex_none()
-                    .text_size(style::size::S11_5)
-                    .text_color(color)
-                    .child(tag)
-                    .into_any_element(),
-            })
-            // A harness other than Claude is named after the status, with
-            // its model.
-            .children(
-                agent
-                    .map(|a| a.harness)
-                    .filter(|h| *h != chasm_model::Harness::Claude)
-                    .map(|h| {
-                        let model = chat.as_ref().and_then(|c| c.read(cx).model_name(cx));
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(style::space::S5)
-                            .ml(style::space::S4)
-                            .text_size(style::size::S11_5)
-                            .text_color(style::muted())
-                            .child(crate::harness::mark(
-                                h,
-                                style::icon::I13,
-                                style::muted(),
-                                1.,
-                            ))
-                            .child(h.display_name())
-                            .children(model.map(|m| {
-                                div()
-                                    .ml(style::space::S2)
-                                    .text_color(style::faint())
-                                    .child(m)
-                            }))
-                    }),
-            )
-            .child(div().flex_1())
-            .children((!can_act).then(read_only));
-        let header = self.header(at.as_ref(), lead.into_any_element(), None, cx);
+        let header = self.agent_header(id, chat.as_ref(), at.as_ref(), cx);
         let body = match chat {
             // A cached view: typing in another chat, or output in another
             // pane, doesn't draw this one again.
@@ -990,8 +896,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// A pane's header: `lead` says what it shows; its buttons split,
-    /// zoom and close it. A shell outside every worktree only closes.
+    /// A terminal pane's header: `lead` says what it shows, and the
+    /// pane's controls follow it.
     fn header(
         &self,
         at: Option<&At>,
@@ -999,16 +905,15 @@ impl Shell {
         terminal: Option<TerminalId>,
         cx: &Context<Self>,
     ) -> Div {
-        let can_act = self.hub.read(cx).state().can_act();
         let lifted = at.is_some_and(|a| a.multi && a.selected);
-        let header = div()
+        div()
             .flex_none()
-            .h(px(32.))
-            .pl(px(12.))
-            .pr(px(6.))
+            .h(style::height::H32)
+            .pl(style::space::S12)
+            .pr(style::space::S6)
             .flex()
             .items_center()
-            .gap_2()
+            .gap(style::space::S8)
             .overflow_hidden()
             .border_b_1()
             .border_color(style::border())
@@ -1018,14 +923,150 @@ impl Shell {
                 style::panel()
             })
             .whitespace_nowrap()
-            .child(lead);
+            .child(lead)
+            .child(self.controls(at, terminal, cx))
+    }
+
+    /// An agent pane's header: its session's title, with the pane's
+    /// controls, over what it is doing, which agent and model run it, and
+    /// where. A PR badge belongs after the place.
+    fn agent_header(
+        &self,
+        id: chasm_model::SessionId,
+        chat: Option<&Entity<ChatView>>,
+        at: Option<&At>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let can_act = self.hub.read(cx).state().can_act();
+        let agent = self.model.agent(id);
+        let title = agent.map_or_else(
+            || format!("Session {}", sidebar::model::short_id(id)),
+            |a| a.title.clone(),
+        );
+        let (glyph, glyph_color, label, label_color) = sidebar::status_label(agent, self.loaded);
+        let sep = || {
+            div()
+                .flex_none()
+                .w(style::border::HAIRLINE)
+                .h(style::space::S10)
+                .bg(style::edge())
+        };
+        let status = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S7)
+            .text_color(label_color)
+            .child(status_icon(glyph, style::icon::I14, glyph_color))
+            .child(SharedString::from(label));
+        let harness = agent.map(|a| {
+            let model = chat.and_then(|c| c.read(cx).model_name(cx));
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::space::S6)
+                .child(crate::harness::mark(
+                    a.harness,
+                    style::icon::I14,
+                    style::muted(),
+                    1.,
+                ))
+                .child(div().flex_none().child(a.harness.display_name()))
+                .children(model.map(|m| div().text_color(style::faint()).child(m)))
+        });
+        // The place gives way first in a narrow pane.
+        let place = agent
+            .and_then(|a| self.model.place(a))
+            .map(|(project, at)| {
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S6)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(SharedString::from(project.to_owned())),
+                    )
+                    .child(div().flex_none().mx(-style::space::S2).child(
+                        icon(Icon::ChevronRight, style::icon::I10).text_color(style::faint()),
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .font_family(style::mono())
+                            .text_size(style::size::S11_5)
+                            .text_color(style::soft())
+                            .child(SharedString::from(at)),
+                    )
+            });
+        let meta = div()
+            .h(style::height::H18)
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(style::space::S10)
+            .overflow_hidden()
+            .text_size(style::size::S12)
+            .text_color(style::muted())
+            .child(status)
+            .when_some(harness, |m, h| m.child(sep()).child(h))
+            .when_some(place, |m, p| m.child(sep()).child(p));
+        let top = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(style::size::S15)
+                    .line_height(style::height::H26)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(style::strong())
+                    .child(SharedString::from(title)),
+            )
+            .children((!can_act).then(read_only))
+            .child(self.controls(at, None, cx));
+        div()
+            .flex_none()
+            .pt(style::space::S9)
+            .pb(style::space::S10)
+            .pl(style::space::S20)
+            .pr(style::space::S16)
+            .flex()
+            .flex_col()
+            .gap(style::space::S4)
+            .border_b_1()
+            .border_color(style::border())
+            .whitespace_nowrap()
+            .child(top)
+            .child(meta)
+    }
+
+    /// A pane's buttons: split, zoom and close it. A shell outside every
+    /// worktree only closes.
+    fn controls(&self, at: Option<&At>, terminal: Option<TerminalId>, cx: &Context<Self>) -> Div {
+        let can_act = self.hub.read(cx).state().can_act();
+        let controls = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S2);
         let Some(at) = at else {
             let Some(id) = terminal else {
-                return header;
+                return controls;
             };
             let closing = self.closing.values().any(|t| *t == id);
             let enabled = can_act && !closing;
-            return header.child(
+            return controls.child(
                 pane_button("close-pane".into(), Icon::X, "Close this terminal", enabled).when(
                     enabled,
                     |b| {
@@ -1078,7 +1119,7 @@ impl Shell {
             };
         // An agent's only pane closes with its tab.
         let closes = terminal.is_some() || leaves > 1;
-        header
+        controls
             .when(hidden > 0, |h| {
                 h.child(
                     div()
@@ -1199,25 +1240,6 @@ pub(super) fn pane_button(
         .child(glyph.when(enabled, |g| {
             g.group_hover(id, |s| s.text_color(style::text()))
         }))
-}
-
-/// The label and tone of what an agent needs from the user, if anything.
-fn attention_badge(agent: &AgentRow) -> Option<(&'static str, gpui::Rgba)> {
-    let cause = agent
-        .effective
-        .as_ref()
-        .filter(|_| agent.needs_attention())?;
-    Some(match cause.reason {
-        AttentionReason::Approval { .. } => ("needs approval", style::wait()),
-        AttentionReason::Question {} => ("asks a question", style::ask()),
-        AttentionReason::UnsupportedRequest { .. } => ("waits on input", style::ask()),
-        AttentionReason::RateLimited { .. } => ("rate limited", style::wait()),
-        AttentionReason::TurnFailed { .. }
-        | AttentionReason::SpawnFailed { .. }
-        | AttentionReason::RunLost { .. } => ("failed", style::fail()),
-        AttentionReason::SignedOut {} => ("agy is signed out", style::fail()),
-        AttentionReason::TurnCompleted {} => ("finished", style::text()),
-    })
 }
 
 /// A leaf's place in the tab on screen.

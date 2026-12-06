@@ -1229,3 +1229,53 @@ fn a_switch_notes_the_model_once_the_session_has_had_a_turn() {
     );
     assert_eq!(f.live().model.as_deref(), Some("claude-sonnet-5-5"));
 }
+
+fn user(text: &str) -> ItemBody {
+    ItemBody::UserMessage {
+        text: text.into(),
+        action: None,
+    }
+}
+
+#[test]
+fn the_first_main_prompt_titles_the_session_for_good() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    // A blank prompt, or one a subagent was given, names nothing.
+    let agent = ScopeId::Agent {
+        task: TaskId("a1".into()),
+    };
+    f.ev(completed(
+        &ItemId::user("u0"),
+        agent,
+        None,
+        user("sub task"),
+    ));
+    f.ev(completed(&ItemId::user("u1"), main(), None, user("  \n ")));
+    assert_eq!(f.state.live().first_prompt, None);
+    f.ev(completed(
+        &ItemId::user("u2"),
+        main(),
+        None,
+        user("\n  Fix the split invoice rounding  \nin billing"),
+    ));
+    f.ev(completed(&ItemId::user("u3"), main(), None, user("again")));
+    assert_eq!(
+        f.state.live().first_prompt.as_deref(),
+        Some("Fix the split invoice rounding")
+    );
+}
+
+#[test]
+fn a_prompt_title_is_its_first_line_cut_short() {
+    assert_eq!(crate::prompt_title(" \n\t"), None);
+    let long = "x".repeat(130);
+    let title = crate::prompt_title(&format!("{long}\nmore")).unwrap();
+    assert_eq!(title.chars().count(), 121);
+    assert!(title.ends_with('…'));
+    assert_eq!(
+        crate::prompt_title(&"y".repeat(120)).unwrap(),
+        "y".repeat(120)
+    );
+}

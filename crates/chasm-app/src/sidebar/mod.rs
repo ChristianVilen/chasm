@@ -13,7 +13,7 @@ use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
 use chasm_model::{Harness, SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionRank, AttentionReason, Disposition, ProjectId, SessionStatus, SnoozeUntil,
+    AttentionRank, AttentionReason, Disposition, ProjectId, SessionStatus, SnoozeUntil, StopState,
     TerminalLifecycle, WorktreeRef,
 };
 use gpui::{
@@ -98,18 +98,6 @@ struct Ctx<'a> {
     props: &'a Props<'a>,
     on_event: OnEvent,
     now_ms: i64,
-}
-
-/// The label and color of a session's status.
-pub fn status_tag(status: &SessionStatus) -> (&'static str, Rgba) {
-    match status {
-        SessionStatus::New {} => ("new", style::faint()),
-        SessionStatus::Idle {} => ("idle", style::muted()),
-        SessionStatus::Working {} => ("working", style::run()),
-        SessionStatus::Blocked {} => ("needs input", style::wait()),
-        SessionStatus::Ended {} => ("ended", style::faint()),
-        SessionStatus::Failed { .. } => ("failed", style::fail()),
-    }
 }
 
 /// A row of the sidebar's scrolling list, which draws only the rows in
@@ -1133,6 +1121,69 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
         SessionStatus::New {} => (Icon::StatusIdle, style::faint()),
         SessionStatus::Idle {} | SessionStatus::Blocked {} => (Icon::StatusIdle, style::muted()),
     }
+}
+
+/// What an agent's state says in its pane's header: its glyph and the
+/// glyph's color, then its label and the label's color. What it waits on
+/// comes first, else what it does. `loaded` is false until the sidebar
+/// first loads, while a missing row is still to come.
+pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String, Rgba) {
+    let (glyph, tone) = agent_glyph(row);
+    let Some(row) = row else {
+        let label = if loaded { "Starting…" } else { "Loading…" };
+        return (glyph, tone, label.into(), style::faint());
+    };
+    if let Some(stop) = &row.stop {
+        return match stop.state {
+            StopState::Stopping {} => (
+                Icon::StatusRunning,
+                style::soft(),
+                "Stopping…".into(),
+                style::soft(),
+            ),
+            StopState::Failed { .. } => (
+                Icon::StatusFailed,
+                style::fail(),
+                "Couldn't stop the agent".into(),
+                style::fail(),
+            ),
+        };
+    }
+    let lifecycle = || match row.status {
+        SessionStatus::New {} => ("New session", style::soft()),
+        SessionStatus::Idle {} => ("Idle", style::soft()),
+        SessionStatus::Working {} => ("Running", style::run()),
+        SessionStatus::Blocked {} => ("Waiting", style::soft()),
+        SessionStatus::Ended {} => ("Closed", style::soft()),
+        SessionStatus::Failed { .. } => ("Couldn't start the agent", style::fail()),
+    };
+    if row.snoozed() {
+        return (glyph, tone, "Snoozed".into(), style::faint());
+    }
+    let (label, color) = match row.effective.as_ref().filter(|_| row.needs_attention()) {
+        None => lifecycle(),
+        Some(cause) => match &cause.reason {
+            AttentionReason::Approval { .. } => ("Waiting for approval", style::wait()),
+            AttentionReason::Question {} => ("Waiting for your answer", style::ask()),
+            AttentionReason::UnsupportedRequest { .. } => ("Waiting for input", style::ask()),
+            AttentionReason::RateLimited { resets_at_ms } => {
+                let at =
+                    resets_at_ms.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
+                let label = match at {
+                    Some(at) => format!("Usage limit · resets at {}", at.format("%-H:%M")),
+                    None => "Usage limit".into(),
+                };
+                return (glyph, tone, label, style::wait());
+            }
+            AttentionReason::TurnFailed { .. } => ("Last turn failed", style::fail()),
+            AttentionReason::SpawnFailed { .. } => ("Couldn't start the agent", style::fail()),
+            AttentionReason::RunLost { .. } => ("Stopped unexpectedly", style::fail()),
+            AttentionReason::SignedOut {} => ("agy is signed out", style::fail()),
+            // Finished: the glyph says so; the label says what it does now.
+            AttentionReason::TurnCompleted {} => lifecycle(),
+        },
+    };
+    (glyph, tone, label.into(), color)
 }
 
 /// What an agent that needs the user waits on, in one line.

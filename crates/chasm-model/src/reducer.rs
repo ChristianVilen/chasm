@@ -156,6 +156,19 @@ impl State {
     /// Folds one event and returns the item changes it causes, in order.
     pub fn apply(&mut self, ev: &Evidence, event: CanonicalEvent) -> Vec<ItemChange> {
         let out = self.fold(ev, event);
+        if self.live.first_prompt.is_none() {
+            self.live.first_prompt = out.iter().find_map(|change| match change {
+                ItemChange::Upsert { item, .. }
+                    if item.scope == (ScopeId::Main {}) && item.status != ItemStatus::Streaming =>
+                {
+                    match &item.body {
+                        ItemBody::UserMessage { text, .. } => crate::prompt_title(text),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            });
+        }
         let running = matches!(self.live.turn, TurnState::Running { .. });
         todos::clock(&mut self.live.todos, running, ev.at_ms);
         out

@@ -69,9 +69,30 @@ pub struct LiveState {
     /// a harness whose live protocol doesn't report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_call: Option<ModelCall>,
-    /// The session's name as the agent's own store keeps it.
+    /// The session's name as the agent's own store keeps it, or, when the
+    /// agent named it nothing, the first prompt its store records,
+    /// shortened by [`prompt_title`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The session's first prompt in the main scope, shortened by
+    /// [`prompt_title`]: its title when the agent's store gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
+}
+
+/// The longest title [`prompt_title`] makes, in characters before its
+/// ellipsis.
+const PROMPT_TITLE: usize = 120;
+
+/// A prompt as a title: its first non-blank line, trimmed, cut to 120
+/// characters with an ellipsis. `None` for a blank prompt.
+pub fn prompt_title(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut out: String = line.chars().take(PROMPT_TITLE).collect();
+    if line.chars().count() > PROMPT_TITLE {
+        out.push('…');
+    }
+    Some(out)
 }
 
 /// One model call of the agent, as its transcript records it: the model

@@ -494,20 +494,6 @@ fn remove_file(tx: &Transaction, file_id: i64, session_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// The first line of a prompt, shortened, as a title.
-fn derived_title(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
-    let mut out: String = line.chars().take(120).collect();
-    if line.chars().count() > 120 {
-        out.push('…');
-    }
-    out
-}
-
 fn apply(
     tx: &Transaction,
     source: &Source,
@@ -656,7 +642,10 @@ fn retitle(tx: &Transaction, session_id: i64) -> Result<()> {
             |r| r.get(0),
         )
         .optional()?;
-    let title = prompt.as_deref().map(derived_title).unwrap_or_default();
+    let title = prompt
+        .as_deref()
+        .and_then(chasm_model::prompt_title)
+        .unwrap_or_default();
     tx.execute(
         "UPDATE sessions SET title = ?2 WHERE id = ?1 AND named = 0 AND title IS NOT ?2",
         params![session_id, title],
@@ -710,6 +699,16 @@ impl Searcher {
         )?;
         conn.busy_timeout(Duration::from_secs(1))?;
         Ok(Self { conn })
+    }
+
+    /// The names `harness` gave its sessions, by native session ID:
+    /// titles the harness wrote, not ones made from a first prompt.
+    pub fn named_titles(&self, harness: Harness) -> Result<HashMap<String, String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT native_id, title FROM sessions WHERE harness = ?1 AND named = 1")?;
+        let rows = stmt.query_map([harness.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
     }
 
     /// Up to `limit` sessions matching `query`, most recently active
