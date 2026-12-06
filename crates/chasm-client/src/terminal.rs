@@ -599,14 +599,17 @@ impl Shared {
                         error
                     }
                 },
-                Err(e) => e.to_string(),
+                Err(e) => {
+                    // A shim that recorded its child's exit and takes no
+                    // viewer is gone, or about to be: nothing more comes
+                    // from it. One still draining is served its last frame.
+                    if let Some((status, signal)) = connector.exited(target) {
+                        self.update(|s| s.exited(status, signal));
+                        return;
+                    }
+                    e.to_string()
+                }
             };
-            // A shim that recorded its child's exit is done, or about to
-            // be: nothing more comes from it.
-            if let Some((status, signal)) = connector.exited(target) {
-                self.update(|s| s.exited(status, signal));
-                return;
-            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 self.update(|s| s.fail(Failure::Unreachable(error)));
