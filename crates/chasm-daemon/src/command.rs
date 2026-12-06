@@ -1146,16 +1146,17 @@ fn decide(
         Action::Resend { session, intent_id } | Action::Discard { session, intent_id } => {
             let session = session.to_string();
             // Only prompts are sent again or discarded.
-            let row: Option<(String, Option<String>, String, String)> = tx
+            type Row = (String, Option<String>, String, String, Option<String>);
+            let row: Option<Row> = tx
                 .query_row(
-                    "SELECT o.status, o.retired_by, p.text, p.attachments FROM outbox o \
-                     JOIN prompts p ON p.intent_id = o.intent_id \
+                    "SELECT o.status, o.retired_by, p.text, p.attachments, p.from_session \
+                     FROM outbox o JOIN prompts p ON p.intent_id = o.intent_id \
                      WHERE o.intent_id = ?1 AND o.session_id = ?2",
                     [intent_id, &session],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            let Some((status, retired, text, attachments)) = row else {
+            let Some((status, retired, text, attachments, from)) = row else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
             if retired.is_some() || !matches!(status.as_str(), "uncertain" | "failed" | "unsent") {
@@ -1179,7 +1180,8 @@ fn decide(
                     &text,
                     &attachments,
                     SendMode::Queue,
-                    None,
+                    // Sent again for the agent that sent it.
+                    from.and_then(|f| f.parse().ok()),
                     now,
                 )?;
                 fx.poke = true;
@@ -1991,4 +1993,71 @@ fn closes_panes(action: &Action, result: &ActResult) -> bool {
 /// An actor that stopped first drops it.
 fn wait(queued: &Receiver<()>) {
     let _ = queued.recv();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resent_prompt_keeps_the_agent_that_sent_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let (session, sender) = (
+            SessionId(ulid::Ulid::generate()),
+            SessionId(ulid::Ulid::generate()),
+        );
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+             VALUES (?1, 'p', '/', '1', 0)",
+            [session.to_string()],
+        )
+        .unwrap();
+        let first = ActionId(ulid::Ulid::generate());
+        queue(
+            &db,
+            first,
+            &session.to_string(),
+            "hi",
+            &[],
+            SendMode::Queue,
+            Some(sender),
+            0,
+        )
+        .unwrap();
+        let intent = format!("dispatch:{session}:1:{first}");
+        crate::outbox::enqueue(&db, &intent, &session.to_string(), "1", "user", b"x", 0).unwrap();
+        db.execute_batch(&format!(
+            "UPDATE outbox SET status = 'uncertain'; \
+             UPDATE prompts SET status = 'dispatched', run = '1', intent_id = '{intent}';"
+        ))
+        .unwrap();
+        let resend = ActionId(ulid::Ulid::generate());
+        let result = decide(
+            &db,
+            &State::default(),
+            resend,
+            &Action::Resend {
+                session,
+                intent_id: intent,
+            },
+            None,
+            Prepared::default(),
+            &mut Effects::default(),
+        )
+        .unwrap();
+        assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+        let from: Option<String> = db
+            .query_row(
+                "SELECT from_session FROM prompts WHERE action_id = ?1",
+                [resend.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(from, Some(sender.to_string()));
+        let remembered: i64 = db
+            .query_row("SELECT count(*) FROM prompt_history", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remembered, 0, "not the user's own prompt");
+    }
 }
