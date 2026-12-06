@@ -45,6 +45,12 @@ const MAX_OSC_PARAMS: usize = 16;
 pub const HISTORY: usize = 10_000;
 /// Most scrollback lines a terminal may keep.
 pub const MAX_HISTORY: usize = 1_000_000;
+/// Most cells primary scrollback may hold: a terminal keeps fewer lines
+/// than its limit, [`MAX_HISTORY`] included, while it is so wide that they
+/// wouldn't fit. Every line of history is as wide as the terminal, so
+/// without this a wide resize alone would grow memory by its width times
+/// the history. [`HISTORY`] lines fit up to 400 columns.
+pub const MAX_HISTORY_CELLS: usize = 4_000_000;
 
 /// The colors a client paints with, used to answer color queries the
 /// program hasn't overridden.
@@ -157,6 +163,12 @@ impl ansi::Timeout for SyncTimer {
     }
 }
 
+/// The scrollback lines a terminal `cols` wide keeps, for a limit of
+/// `history`.
+fn history_lines(history: usize, cols: usize) -> usize {
+    history.min(MAX_HISTORY_CELLS / cols.max(1))
+}
+
 impl Core {
     pub fn new(cols: u16, rows: u16) -> Self {
         Self::with_history(cols, rows, HISTORY)
@@ -170,7 +182,7 @@ impl Core {
         };
         let events = Events::default();
         let config = Config {
-            scrolling_history: history,
+            scrolling_history: history_lines(history, size.cols),
             kitty_keyboard: true,
             osc52: Osc52::OnlyCopy,
             ..Config::default()
@@ -220,7 +232,8 @@ impl Core {
         self.rev
     }
 
-    /// Scrollback lines kept for the primary screen.
+    /// Scrollback lines kept for the primary screen, at most: fewer at a
+    /// width where they would be over [`MAX_HISTORY_CELLS`].
     pub fn history_limit(&self) -> usize {
         self.history
     }
@@ -319,6 +332,10 @@ impl Core {
         let primary = self.term.primary_grid();
         self.history_start += (primary.history_size() + primary.screen_lines()) as u64;
         self.history_gen += 1;
+        // Before the resize, so a wider one drops the lines it has no room
+        // for instead of widening them first.
+        let lines = history_lines(self.history, size.cols);
+        self.term.primary_grid_mut().update_history(lines);
         self.term.resize(size);
         let primary = self.term.primary_grid();
         (self.dropped, self.clears) = (primary.history_dropped(), primary.history_clears());
@@ -567,6 +584,8 @@ fn host_name() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use chasm_shim_protocol::MAX_COLS;
+
     use super::*;
     use crate::frames::Snapshot;
 
@@ -871,6 +890,180 @@ mod tests {
         let start = core.history_start();
         core.resize(10, 3, &mut out);
         assert_eq!((core.history_start(), core.rev()), (start, rev + 1));
+    }
+
+    /// Cells the primary grid's rows have room for, history included.
+    fn row_capacity(core: &Core) -> usize {
+        let grid = core.term().primary_grid();
+        let top = -(grid.history_size() as i32);
+        (top..grid.screen_lines() as i32)
+            .map(|line| grid[alacritty_terminal::index::Line(line)].capacity())
+            .sum()
+    }
+
+    /// A terminal with a full history, sized to the widest screen and back.
+    fn wide_and_back(core: &mut Core) -> [usize; 3] {
+        let line = |n: usize| format!("line {n}\r\n");
+        let text: String = (0..HISTORY + 100).map(line).collect();
+        feed(core, text.as_bytes());
+        let before = row_capacity(core);
+        let mut out = Vec::new();
+        core.resize(MAX_COLS, 100, &mut out);
+        let wide = row_capacity(core);
+        core.resize(80, 24, &mut out);
+        [before, wide, row_capacity(core)]
+    }
+
+    #[test]
+    fn history_memory_is_bounded_when_wide_and_given_back_when_narrowed() {
+        let mut core = Core::new(80, 24);
+        let [before, wide, after] = wide_and_back(&mut core);
+        assert!(before >= 80 * (HISTORY + 24));
+        let grid = core.term().primary_grid();
+        // The widest screen keeps fewer lines of history, not wider ones.
+        assert!(
+            wide <= MAX_HISTORY_CELLS + usize::from(MAX_COLS) * 100,
+            "{wide}"
+        );
+        assert_eq!(
+            grid.history_size(),
+            HISTORY.min(MAX_HISTORY_CELLS / usize::from(MAX_COLS))
+        );
+        // Narrowed, every row is about its width again.
+        assert!(after <= 2 * 80 * (grid.history_size() + 24), "{after}");
+        // And new output fills the history up to its limit again.
+        let text: String = (0..HISTORY).map(|n| format!("{n}\r\n")).collect();
+        feed(&mut core, text.as_bytes());
+        assert_eq!(core.term().primary_grid().history_size(), HISTORY);
+        assert_eq!(core.history_limit(), HISTORY);
+    }
+
+    /// Bytes the allocator has handed out and not had back, in KiB.
+    #[cfg(target_os = "macos")]
+    fn heap_kib() -> usize {
+        #[repr(C)]
+        #[derive(Default)]
+        struct MallocStatistics {
+            blocks_in_use: u32,
+            size_in_use: usize,
+            max_size_in_use: usize,
+            size_allocated: usize,
+        }
+        unsafe extern "C" {
+            fn malloc_zone_statistics(zone: *mut libc::c_void, stats: *mut MallocStatistics);
+            fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: usize) -> usize;
+        }
+        let mut stats = MallocStatistics::default();
+        // SAFETY: a null zone means every zone; `stats` is the struct the
+        // call fills. Relief returns free pages to the system, so the
+        // resident size after it shows what is still allocated.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+            malloc_zone_statistics(std::ptr::null_mut(), &mut stats);
+        }
+        stats.size_in_use / 1024
+    }
+
+    /// The process's resident memory, physical footprint and the most
+    /// footprint it ever had, in KiB. Pages the allocator freed stay
+    /// resident until the system takes them back, but leave the footprint
+    /// at once.
+    #[cfg(target_os = "macos")]
+    fn rss_and_footprint_kib() -> (usize, usize, usize) {
+        // SAFETY: the buffer is the `rusage_info_v4` the flavor asks for.
+        let info = unsafe {
+            let mut info: libc::rusage_info_v4 = std::mem::zeroed();
+            let buf = (&raw mut info).cast::<libc::rusage_info_t>();
+            assert_eq!(
+                libc::proc_pid_rusage(std::process::id() as i32, libc::RUSAGE_INFO_V4, buf),
+                0
+            );
+            info
+        };
+        (
+            (info.ri_resident_size / 1024) as usize,
+            (info.ri_phys_footprint / 1024) as usize,
+            (info.ri_lifetime_max_phys_footprint / 1024) as usize,
+        )
+    }
+
+    /// `cargo test -p chasm-shim --lib resize_memory -- --ignored --nocapture`
+    /// prints the memory of a terminal with a full history through resizes
+    /// to the widest screen and back. The system allocator keeps what it
+    /// freed for reuse, so the resident size stays near its peak while the
+    /// heap in use falls back.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn resize_memory() {
+        let sample = || {
+            let heap = heap_kib();
+            let (rss, footprint, _) = rss_and_footprint_kib();
+            (heap, rss, footprint)
+        };
+        let base = sample();
+        let mut core = Core::new(80, 24);
+        let line = |n: usize| format!("line {n}\r\n");
+        let text: String = (0..HISTORY + 100).map(line).collect();
+        feed(&mut core, text.as_bytes());
+        let full = sample();
+        let mut out = Vec::new();
+        core.resize(MAX_COLS, 100, &mut out);
+        let wide = sample();
+        core.resize(80, 24, &mut out);
+        let back = sample();
+        // Again, with the history refilled: the memory freed the first
+        // time serves the second.
+        for _ in 0..3 {
+            feed(&mut core, text.as_bytes());
+            core.resize(MAX_COLS, 100, &mut out);
+            core.resize(80, 24, &mut out);
+        }
+        let again = sample();
+        let mib = |kib: usize| kib as f64 / 1024.;
+        for (what, (heap, rss, footprint)) in [
+            ("empty process", base),
+            (&*format!("80x24, {HISTORY} lines of history"), full),
+            (&*format!("{MAX_COLS}x100"), wide),
+            ("back at 80x24", back),
+            ("after three more cycles", again),
+        ] {
+            println!(
+                "{what}: heap {:.1} MiB, rss {:.1} MiB, footprint {:.1} MiB",
+                mib(heap),
+                mib(rss),
+                mib(footprint)
+            );
+        }
+        drop(core);
+    }
+
+    /// `cargo test -p chasm-shim --lib narrow_dense_memory -- --ignored
+    /// --nocapture`, alone, as the peak is the process's: prints the memory
+    /// a terminal at the widest screen, its history full of lines as wide,
+    /// takes to narrow to 20 columns, and the most on the way.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn narrow_dense_memory() {
+        let mut core = Core::new(MAX_COLS, 100);
+        let line = "x".repeat(usize::from(MAX_COLS)) + "\r\n";
+        feed(&mut core, line.repeat(HISTORY).as_bytes());
+        let lines = core.term().primary_grid().history_size();
+        let (heap, (_, footprint, before)) = (heap_kib(), rss_and_footprint_kib());
+        core.resize(20, 24, &mut Vec::new());
+        let (narrow, (_, _, peak)) = (heap_kib(), rss_and_footprint_kib());
+        let mib = |kib: usize| kib as f64 / 1024.;
+        println!(
+            "{lines} lines of history at {MAX_COLS} columns: heap {:.1} MiB, \
+             footprint {:.1} MiB (most so far {:.1} MiB); at 20 columns: heap \
+             {:.1} MiB, most footprint on the way {:.1} MiB",
+            mib(heap),
+            mib(footprint),
+            mib(before),
+            mib(narrow),
+            mib(peak)
+        );
     }
 
     #[test]
