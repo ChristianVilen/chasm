@@ -358,6 +358,7 @@ fn fixtures_cover_every_variant() {
         ("Resolution", variants::<model::Resolution>()),
         ("RunOutcome", variants::<model::RunOutcome>()),
         ("TurnOutcome", variants::<model::TurnOutcome>()),
+        ("Handshake", variants::<model::Handshake>()),
         ("TodoOp", variants::<model::TodoOp>()),
         ("Notice", variants::<model::Notice>()),
         ("ToolKind", variants::<model::ToolKind>()),

@@ -22,6 +22,7 @@ use std::mem::{MaybeUninit, size_of};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcInfo {
     pub pid: i32,
+    pub ppid: i32,
     pub uid: u32,
     pub pgid: i32,
     /// Start time in microseconds since the Unix epoch.
@@ -93,11 +94,62 @@ pub fn proc_info(pid: i32) -> Option<ProcInfo> {
     let info = unsafe { info.assume_init() };
     Some(ProcInfo {
         pid,
+        ppid: info.pbi_ppid as i32,
         uid: info.pbi_uid,
         pgid: info.pbi_pgid as i32,
         start_us: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
         zombie: info.pbi_status == libc::SZOMB,
     })
+}
+
+/// The live descendants of `root`, children before their own: what an
+/// agent started, wherever it put them, before they outlive it and are
+/// handed to `launchd`.
+pub fn descendants(root: i32) -> io::Result<Vec<ProcInfo>> {
+    // Zombies stay in the walk: a live process may hang below one its
+    // parent hasn't reaped.
+    let procs: Vec<ProcInfo> = all_pids()?
+        .into_iter()
+        .filter(|&pid| pid > 1)
+        .filter_map(proc_info)
+        .collect();
+    let mut seen = vec![root];
+    let mut found = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for p in procs.iter().filter(|p| p.ppid == parent) {
+            if !seen.contains(&p.pid) {
+                seen.push(p.pid);
+                parents.push(p.pid);
+                if !p.zombie {
+                    found.push(*p);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Signals `stray`, found by [`descendants`], with `sig` if it is still
+/// the same process: its whole group if it leads one. Signal 0 signals
+/// nothing. Whether it was still there.
+///
+/// The process is checked by its start time just before the signal, as
+/// [`signal_leftovers`] checks its own: a pid reused in between is the
+/// one race left.
+pub fn signal_stray(stray: &ProcInfo, sig: i32) -> bool {
+    let Some(now) = proc_info(stray.pid)
+        .filter(|p| p.start_us == stray.start_us && p.uid == stray.uid && !p.zombie)
+    else {
+        return false;
+    };
+    let target = if now.pgid == now.pid {
+        -now.pid
+    } else {
+        now.pid
+    };
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(target, sig) == 0 }
 }
 
 /// Every pid on the system.

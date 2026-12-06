@@ -446,7 +446,8 @@ fn each_scenario_shows_what_it_is_for() {
         )
     );
     assert_eq!(p.live.todos.len(), 2);
-    assert_eq!(p.live.model.as_deref(), Some("gemini-4-neon-high"));
+    // By the name agy lists for the model's ID.
+    assert_eq!(p.live.model.as_deref(), Some("Gemini 4 Neon (High)"));
     assert_eq!(p.turn_ends(), [completed()]);
 
     let p = play("tool-run");

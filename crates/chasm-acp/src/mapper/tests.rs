@@ -119,6 +119,14 @@ fn items(events: &[CanonicalEvent]) -> Vec<&Item> {
         .collect()
 }
 
+fn handshake_ready(session: &str) -> CanonicalEvent {
+    CanonicalEvent::Handshake {
+        stage: Handshake::Ready {
+            session: session.into(),
+        },
+    }
+}
+
 fn completed() -> TurnOutcome {
     TurnOutcome::Completed {}
 }
@@ -144,6 +152,7 @@ fn session_new_reply_names_the_session_and_its_model() {
                 provider_session: Some(S.into()),
                 resumed_from: None,
             },
+            handshake_ready(S),
             CanonicalEvent::Context {
                 model: Some("m-high".into()),
                 tokens: None,
@@ -169,7 +178,8 @@ fn a_resume_names_the_session_it_resumed() {
     f.written(wire::resume_session(1.into(), "old", "/w"));
     let ev = f.out(json!({"id": 1, "result": {}}));
     assert!(
-        matches!(&ev[..], [CanonicalEvent::RunStarted { provider_session: Some(s), .. }] if s == "old")
+        matches!(&ev[..], [CanonicalEvent::RunStarted { provider_session: Some(s), .. }, ready]
+            if s == "old" && *ready == handshake_ready("old"))
     );
 }
 
@@ -185,9 +195,16 @@ fn failed_handshake_requests_end_a_turn_with_their_error() {
         let ev = f.out(
             json!({"id": 1, "error": {"code": -32603, "message": "Failed to read session old"}}),
         );
+        assert_eq!(
+            ev[0],
+            CanonicalEvent::Handshake {
+                stage: Handshake::Failed {}
+            },
+            "{method}"
+        );
         assert!(
             matches!(
-                &ev[0],
+                &ev[1],
                 CanonicalEvent::TurnStarted {
                     cause: TurnCause::Resume {},
                     ..
@@ -590,6 +607,10 @@ fn permission_requests_are_approvals_resolved_by_the_written_answer() {
                         label: "Always".into(),
                         warning: None,
                     }),
+                    options: Some(ApprovalOptions {
+                        allow: Some("yes".into()),
+                        reject: Some("no".into()),
+                    }),
                 },
             }
         );
@@ -949,6 +970,36 @@ fn a_new_model_reports_its_context_even_if_unchanged() {
     assert_eq!(f.update(usage).len(), 1);
 }
 
+/// The model is reported by the name the agent lists for its ID, from the
+/// session's model list or the model option, and by its ID otherwise.
+#[test]
+fn the_model_is_reported_by_its_listed_name() {
+    let mut f = Feed::new();
+    f.written(wire::initialize(0.into(), "chasm", "1"));
+    f.out(json!({"id": 0, "result": {"protocolVersion": 1}}));
+    f.written(wire::new_session(1.into(), "/w"));
+    let models = |ev: &[CanonicalEvent]| -> Vec<String> {
+        ev.iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::Context { model: Some(m), .. } => Some(m.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let ev = f.out(json!({"id": 1, "result": {"sessionId": S, "models": {
+        "currentModelId": "m-high",
+        "availableModels": [{"modelId": "m-high", "name": "Model (High)"}]},
+        "configOptions": [{"id": "model", "currentValue": "m",
+            "options": [{"value": "n", "name": "Other Model"}]}]}}));
+    assert_eq!(models(&ev), ["Model (High)"]);
+    let named = json!({"sessionUpdate": "config_option_update", "configOptions": [
+        {"id": "model", "currentValue": "n"}]});
+    assert_eq!(models(&f.update(named)), ["Other Model"]);
+    let unnamed = json!({"sessionUpdate": "config_option_update", "configOptions": [
+        {"id": "model", "currentValue": "x"}]});
+    assert_eq!(models(&f.update(unnamed)), ["x"]);
+}
+
 #[test]
 fn only_json_rpc_2_answers_a_call() {
     let mut f = Feed::new();
@@ -985,4 +1036,25 @@ fn an_empty_chunk_is_no_item() {
     f.session();
     f.prompt(2, "go");
     assert_eq!(f.update(chunk("")), []);
+}
+
+#[test]
+fn a_new_session_without_an_id_fails_the_handshake() {
+    let mut f = Feed::new();
+    f.written(wire::initialize(1.into(), "chasm", "0"));
+    let ev = f.out(json!({"id": 1, "result": {}}));
+    assert_eq!(
+        ev,
+        [CanonicalEvent::Handshake {
+            stage: Handshake::Initialized {}
+        }]
+    );
+    f.written(wire::new_session(2.into(), "/w"));
+    let ev = f.out(json!({"id": 2, "result": {}}));
+    assert_eq!(
+        ev[0],
+        CanonicalEvent::Handshake {
+            stage: Handshake::Failed {}
+        }
+    );
 }

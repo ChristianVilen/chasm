@@ -8,13 +8,17 @@
 //! [`driver`] refuses a harness chasmd has no driver for, so no session of
 //! one is ever created.
 
+pub(crate) mod agy;
 pub(crate) mod claude;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use chasm_model::{ActionId, AlwaysOffer, Harness, Question, RunMapper, RunSeq, TaskId, TurnCause};
+use chasm_model::{
+    ActionId, AlwaysOffer, Harness, LiveState, Question, Request, RunMapper, RunSeq, TaskId,
+    TurnCause,
+};
 use chasm_protocol::{QuestionAnswer, Rejection};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
@@ -27,13 +31,25 @@ use crate::source::RunSource;
 /// state lives in the [`RunMapper`] and the database.
 pub(crate) trait HarnessDriver: Sync {
     /// The agent's command line for a run whose environment is `env`,
-    /// continuing the harness's session `resume` if given.
+    /// started as `launch` says.
     fn argv(
         &self,
         env: &BTreeMap<String, String>,
         data_dir: &Path,
-        resume: Option<&str>,
+        launch: Launch<'_>,
     ) -> Result<Vec<String>, String>;
+
+    /// Variables every run of the agent gets, over chasmd's own.
+    fn env(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// Why a new session of the harness can't run on this machine, if it
+    /// can't: its agent isn't installed, say. `env` is chasmd's
+    /// environment as a run gets it.
+    fn unavailable(&self, _env: &BTreeMap<String, String>) -> Option<String> {
+        None
+    }
 
     /// Whether the agent takes `key` from chasmd's environment, besides the
     /// variables every child takes (see [`child_env`](crate::launch::child_env)):
@@ -50,13 +66,40 @@ pub(crate) trait HarnessDriver: Sync {
     /// Whether `id` can name one of the harness's sessions, to resume.
     fn valid_native_id(&self, id: &str) -> bool;
 
-    /// The write of a prompt, carrying `action`'s message UUID.
-    fn prompt(&self, action: ActionId, text: &str) -> Vec<u8>;
+    /// What run `run` has to write before it takes prompts, given what
+    /// its evidence shows so far (`live`).
+    fn handshake(&self, _run: &RunCtx<'_>, _live: &LiveState) -> Next {
+        Next::Ready
+    }
 
-    /// The write interrupting the running turn, started by `cause`.
-    /// `intent` is the outbox intent that carries it, so writing it again
-    /// is the same request.
-    fn interrupt(&self, intent: &str, cause: &TurnCause) -> Vec<u8>;
+    /// Whether a run opens the agent's session itself, so a session whose
+    /// agent never named one can go on in a run that opens a new one.
+    fn opens_sessions(&self) -> bool {
+        false
+    }
+
+    /// Whether chasmd refuses the agent's requests it doesn't support by
+    /// itself, rather than leaving them to the user to deny.
+    fn refuses_unsupported(&self) -> bool {
+        false
+    }
+
+    /// The write of a prompt as outbox intent `intent`, carrying `action`;
+    /// `session` is the agent's session the run opened, if its handshake
+    /// names one. `None` if the run can't take one yet.
+    fn prompt(
+        &self,
+        intent: &str,
+        action: ActionId,
+        text: &str,
+        session: Option<&str>,
+    ) -> Option<Vec<u8>>;
+
+    /// The write interrupting the running turn, started by `cause`, in the
+    /// agent's session `session` as for [`HarnessDriver::prompt`]. `intent`
+    /// is the outbox intent that carries it, so writing it again is the
+    /// same request. `None` if the run can't take one.
+    fn interrupt(&self, intent: &str, cause: &TurnCause, session: Option<&str>) -> Option<Vec<u8>>;
 
     /// The write stopping background task `task`; `None` if the harness
     /// can't stop one.
@@ -66,10 +109,10 @@ pub(crate) trait HarnessDriver: Sync {
     /// the harness can't tell.
     fn probe_context(&self, intent: &str) -> Option<Vec<u8>>;
 
-    /// The write answering the agent's request `provider` (its own ID)
-    /// with `reply`; `None` if `reply` isn't one the request takes, such as
-    /// another harness's always-allow offer.
-    fn reply(&self, provider: &str, reply: Reply<'_>) -> Option<Vec<u8>>;
+    /// The write answering the agent's request `req`, `provider` by its
+    /// own ID, with `reply`; `None` if `reply` isn't one the request
+    /// takes, such as another harness's always-allow offer.
+    fn reply(&self, provider: &str, req: &Request, reply: Reply<'_>) -> Option<Vec<u8>>;
 
     /// Checks that the harness can still resume its session `native`, last
     /// run by `session`, restoring what it needs if it can: the check, a
@@ -94,6 +137,38 @@ pub(crate) trait HarnessDriver: Sync {
 
     /// Whether [`HarnessDriver::capture`] is done for `run`.
     fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool>;
+}
+
+/// How a run starts.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Launch<'a> {
+    /// The harness's session it continues.
+    pub resume: Option<&'a str>,
+    /// The session asks the user before the agent runs a tool, for a
+    /// harness that can run tools without asking.
+    pub ask_approvals: bool,
+}
+
+/// A run of a session, as the scheduler looks at it.
+pub(crate) struct RunCtx<'a> {
+    pub session: &'a str,
+    pub run: RunSeq,
+    pub cwd: &'a str,
+    /// The harness's session the run continues, if any.
+    pub resume: Option<&'a str>,
+}
+
+/// What a run's handshake needs next.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Nothing: the run takes prompts.
+    Ready,
+    /// Write `payload` as outbox intent `intent`, unless it is written
+    /// already, and wait for the agent's answer. A step that couldn't be
+    /// written stops the run as `Failed` does.
+    Write { intent: String, payload: Vec<u8> },
+    /// The handshake failed: the run can't take prompts and is stopped.
+    Failed,
 }
 
 /// An answer to an agent's blocking request.
@@ -143,10 +218,28 @@ impl From<Unavailable> for Rejection {
 pub(crate) fn driver(harness: Harness) -> Result<&'static dyn HarnessDriver, Unavailable> {
     match harness {
         Harness::Claude => Ok(&claude::Claude),
-        Harness::Pi | Harness::Agy | Harness::Codex => Err(Unavailable {
+        Harness::Agy => Ok(&agy::Agy),
+        Harness::Pi | Harness::Codex => Err(Unavailable {
             harness,
             reason: format!("{harness} driver not built"),
         }),
+    }
+}
+
+/// The driver of `harness`, if a new session of it can run on this
+/// machine: its agent is installed, say.
+pub(crate) fn startable(harness: Harness) -> Result<&'static dyn HarnessDriver, Unavailable> {
+    let driver = driver(harness)?;
+    let env = crate::launch::child_env(
+        crate::launch::DEFAULT_PROFILE,
+        None,
+        std::env::vars_os(),
+        |k| driver.inherits(k),
+    )
+    .map_err(|reason| Unavailable { harness, reason })?;
+    match driver.unavailable(&env) {
+        None => Ok(driver),
+        Some(reason) => Err(Unavailable { harness, reason }),
     }
 }
 
@@ -181,4 +274,56 @@ pub(crate) fn session_driver(
 ) -> Result<&'static dyn HarnessDriver, String> {
     let harness = session_harness(db, session).map_err(|e| e.to_string())?;
     driver(harness).map_err(|e| format!("session {session}: {e}"))
+}
+
+/// Whether `driver`'s write of prompt `text` takes at most `max` bytes,
+/// in an agent session with the longest ID chasm takes.
+pub(crate) fn prompt_fits(
+    driver: &dyn HarnessDriver,
+    action: ActionId,
+    text: &str,
+    max: usize,
+) -> bool {
+    let longest = "0".repeat(agy::MAX_SESSION_ID);
+    driver
+        .prompt("", action, text, Some(&longest))
+        .is_some_and(|w| w.len() <= max)
+}
+
+/// The JSON-RPC ID of a request chasm writes as outbox intent `intent`: the
+/// intent's `req_id`, so writing the intent again is the same request.
+pub(crate) fn rpc_id(intent: &str) -> String {
+    format!("chasm-{:032x}", crate::outbox::req_id(intent))
+}
+
+/// The first absolute-path `name` on `env`'s `PATH`, or `override_bin`
+/// resolved against chasmd's directory if given; executable, as UTF-8.
+pub(crate) fn find_bin(
+    name: &str,
+    override_bin: Option<&std::ffi::OsStr>,
+    env: &BTreeMap<String, String>,
+) -> Result<String, String> {
+    use crate::launch::is_executable;
+    let program = match override_bin {
+        Some(bin) => {
+            let bin = std::path::absolute(bin)
+                .map_err(|e| format!("{}: {e}", Path::new(bin).display()))?;
+            if !is_executable(&bin) {
+                return Err(format!("{} is not an executable", bin.display()));
+            }
+            bin
+        }
+        None => {
+            let path = env.get("PATH").map_or("", String::as_str);
+            std::env::split_paths(path)
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(name))
+                .find(|bin| is_executable(bin))
+                .ok_or_else(|| format!("no {name} on PATH {path:?}"))?
+        }
+    };
+    program
+        .into_os_string()
+        .into_string()
+        .map_err(|p| format!("{p:?} is not UTF-8"))
 }

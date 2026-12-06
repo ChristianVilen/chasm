@@ -25,6 +25,15 @@ pub struct Live {
     pub chasmd: Option<Child>,
     /// Set in chasmd's environment besides the harness's own.
     pub vars: Vec<(&'static str, &'static str)>,
+    /// The wrapper chasmd starts as agy, running fake-agy on the scripts in
+    /// `fake/agy`, if [`Live::agy`] made one.
+    pub agy: Option<PathBuf>,
+}
+
+/// Path of an up-to-date `fake-agy`.
+pub fn fake_agy() -> &'static std::path::Path {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| scenario::cargo_bin("chasm-agy", "fake-agy", "CHASM_FAKE_AGY"))
 }
 
 /// Set in chasmd's environment, so a test can tell the child didn't get it.
@@ -38,6 +47,12 @@ impl Live {
     }
 
     pub fn with_vars(scripts: &[&str], vars: &[(&'static str, &'static str)]) -> Self {
+        let mut live = Self::unstarted(scripts, vars);
+        live.start();
+        live
+    }
+
+    fn unstarted(scripts: &[&str], vars: &[(&'static str, &'static str)]) -> Self {
         let env = Env::new();
         let fake = tempfile::tempdir().unwrap();
         for (n, script) in scripts.iter().enumerate() {
@@ -55,15 +70,51 @@ impl Live {
         )
         .unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut live = Self {
+        Self {
             env,
             fake,
             claude,
             chasmd: None,
             vars: vars.to_vec(),
-        };
+            agy: None,
+        }
+    }
+
+    /// A chasmd whose agy runs are fake-agy playing `scripts`, one per
+    /// process started, in order (see `chasm_agy::scenario`).
+    pub fn agy(scripts: &[String]) -> Self {
+        let mut live = Self::unstarted(&[], &[]);
+        let dir = live.agy_dir();
+        fs::create_dir(&dir).unwrap();
+        for (n, script) in scripts.iter().enumerate() {
+            fs::write(dir.join(format!("script-{n}")), script).unwrap();
+        }
+        // child_env passes no FAKE_AGY_DIR, so a wrapper sets it.
+        let agy = live.env.home.path().join("agy");
+        fs::write(
+            &agy,
+            format!(
+                "#!/bin/sh\nFAKE_AGY_DIR='{}' exec '{}' \"$@\"\n",
+                dir.display(),
+                fake_agy().display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+        live.agy = Some(agy);
         live.start();
         live
+    }
+
+    /// Where fake-agy finds its scripts and leaves its records.
+    pub fn agy_dir(&self) -> PathBuf {
+        self.fake.path().join("agy")
+    }
+
+    /// What the `n`th agy process started with: its `args`, `env`, `pid`.
+    pub fn agy_record(&self, n: usize) -> serde_json::Value {
+        let record = fs::read(self.agy_dir().join(format!("record-{n}"))).unwrap();
+        serde_json::from_slice(&record).unwrap()
     }
 
     pub fn start(&mut self) {
@@ -76,6 +127,9 @@ impl Live {
             ("CLAUDE_CONFIG_DIR", self.fake.path().as_os_str()),
         ];
         vars.extend(self.vars.iter().map(|(k, v)| (*k, OsStr::new(v))));
+        if let Some(agy) = &self.agy {
+            vars.push((chasm_agy::launch::BIN_ENV, agy.as_os_str()));
+        }
         let chasmd = self.env.chasmd_with(&vars);
         let pid = chasmd.id();
         self.chasmd = Some(chasmd);
@@ -121,6 +175,7 @@ impl Live {
         match self.ctl(Ctl::SessionNew {
             cwd,
             harness: chasm_model::Harness::Claude,
+            ask_approvals: false,
         }) {
             Response::SessionStarted {
                 session_id,

@@ -748,6 +748,7 @@ mod tests {
                 input: serde_json::Value::Null,
                 item: None,
                 always: None,
+                options: None,
             },
             opened_ms,
         }

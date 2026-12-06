@@ -1,6 +1,8 @@
 {"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
 {"at":"out:1157","event":{"RunStarted":{"provider_session":"b2733ce6-d61a-4fec-abe1-8a823641cd0b","run":1}}}
-{"at":"out:1157","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"out:1157","event":{"Handshake":{"stage":{"Ready":{"session":"b2733ce6-d61a-4fec-abe1-8a823641cd0b"}}}}}
+{"at":"out:1157","event":{"Context":{"model":"Gemini 4 Neon (High)"}}}
 {"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1157,"body":{"UserMessage":{"text":"Run the shell command `sleep 20 && echo a-done` and wait for it, then reply with only its output."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:11497","event":{"Context":{"tokens":0,"window":1048576}}}

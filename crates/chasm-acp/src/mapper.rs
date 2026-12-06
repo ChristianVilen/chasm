@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use chasm_model::{
-    AlwaysOffer, AtKind, CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus,
-    RawJson, Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId,
-    SpoolFile, SpoolPos, Todo, TodoOp, TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId,
-    TurnOutcome, UsageSnapshot,
+    AlwaysOffer, ApprovalOptions, AtKind, CanonicalEvent, Delta, Handshake, Item, ItemBody, ItemId,
+    ItemKind, ItemStatus, RawJson, Request, RequestId, Resolution, RunEvidence, RunMapper,
+    RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, Todo, TodoOp, TodoStatus, ToolOutcome,
+    ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -36,10 +36,13 @@ pub struct AcpMapper<D> {
     started: bool,
     /// The agent session last reported in `RunStarted`.
     session: Option<String>,
+    /// The ID of the model last reported, by its display name.
     model: Option<String>,
     /// The `model` config option's value, which may name the model
     /// differently from the session's model list.
     model_option: Option<String>,
+    /// The display names the agent listed for its model IDs.
+    model_names: HashMap<String, String>,
     /// The context window, from the latest `usage_update`.
     window: Option<u64>,
     /// The context's size last reported.
@@ -158,6 +161,7 @@ impl<D: Dialect> AcpMapper<D> {
             session: None,
             model: None,
             model_option: None,
+            model_names: HashMap::new(),
             window: None,
             tokens: None,
             turns: 0,
@@ -345,11 +349,12 @@ impl<D: Dialect> AcpMapper<D> {
         out: &mut Vec<CanonicalEvent>,
     ) {
         match (call, result) {
-            (Call::Initialize, Ok(r)) => {
-                if let Err(message) = self.dialect.check_initialize(&r) {
-                    self.fail(message, out);
-                }
-            }
+            (Call::Initialize, Ok(r)) => match self.dialect.check_initialize(&r) {
+                Ok(()) => out.push(CanonicalEvent::Handshake {
+                    stage: Handshake::Initialized {},
+                }),
+                Err(message) => self.fail(message, out),
+            },
             (Call::Initialize, Err(e)) => {
                 let message = self.dialect.error_message("initialize", &e);
                 self.fail(message, out);
@@ -399,8 +404,23 @@ impl<D: Dialect> AcpMapper<D> {
 
     /// `session/new` or `session/resume` succeeded.
     fn session_started(&mut self, r: &Value, resumed: Option<&str>, out: &mut Vec<CanonicalEvent>) {
-        let session = r["sessionId"].as_str().or(resumed);
-        self.ensure_run(session, out);
+        let Some(session) = r["sessionId"]
+            .as_str()
+            .or(resumed)
+            .filter(|s| !s.is_empty())
+        else {
+            return self.fail(
+                "the agent opened a session without naming it".to_owned(),
+                out,
+            );
+        };
+        self.ensure_run(Some(session), out);
+        out.push(CanonicalEvent::Handshake {
+            stage: Handshake::Ready {
+                session: session.to_owned(),
+            },
+        });
+        self.learn_model_names(&r["configOptions"], &r["models"]["availableModels"]);
         let option = model_option(&r["configOptions"]);
         self.model_option = option.map(str::to_owned);
         let model = r["models"]["currentModelId"].as_str().or(option);
@@ -412,6 +432,9 @@ impl<D: Dialect> AcpMapper<D> {
     /// The handshake failed: the error ends a turn of its own, so it shows
     /// and stays with the live state.
     fn fail(&mut self, message: String, out: &mut Vec<CanonicalEvent>) {
+        out.push(CanonicalEvent::Handshake {
+            stage: Handshake::Failed {},
+        });
         let turn = match self.turn {
             Some(turn) => turn,
             None => self.start_turn(TurnCause::Resume {}, out),
@@ -465,6 +488,19 @@ impl<D: Dialect> AcpMapper<D> {
                             warning: self.dialect.always_warning(o),
                         })
                     });
+                let once = |kind: &str| {
+                    options
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|o| o["kind"] == kind)
+                        .and_then(|o| o["optionId"].as_str())
+                        .map(str::to_owned)
+                };
+                let choices = ApprovalOptions {
+                    allow: once("allow_once"),
+                    reject: once("reject_once"),
+                };
                 (
                     Ask::Permission { options },
                     Request::Approval {
@@ -472,6 +508,7 @@ impl<D: Dialect> AcpMapper<D> {
                         input,
                         item,
                         always,
+                        options: Some(choices),
                     },
                 )
             }
@@ -565,6 +602,7 @@ impl<D: Dialect> AcpMapper<D> {
                 });
             }
             "config_option_update" => {
+                self.learn_model_names(&u["configOptions"], &Value::Null);
                 let option = model_option(&u["configOptions"]);
                 if let Some(model) = option.filter(|o| self.model_option.as_deref() != Some(*o)) {
                     self.model_option = Some(model.to_owned());
@@ -735,11 +773,40 @@ impl<D: Dialect> AcpMapper<D> {
         });
     }
 
-    fn set_model(&mut self, model: &str, out: &mut Vec<CanonicalEvent>) {
-        if self.model.as_deref() == Some(model) {
+    /// Remembers the display names of the models a session's model list
+    /// (`available`) and its `model` config option (in `options`) name.
+    fn learn_model_names(&mut self, options: &Value, available: &Value) {
+        let listed = available
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| (&m["modelId"], &m["name"]));
+        let option = options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["id"] == "model" || o["category"] == "model")
+            .flat_map(|o| o["options"].as_array().into_iter().flatten())
+            .map(|o| (&o["value"], &o["name"]));
+        for (id, name) in listed.chain(option) {
+            if let (Some(id), Some(name)) = (id.as_str(), name.as_str())
+                && !name.trim().is_empty()
+            {
+                self.model_names
+                    .entry(id.to_owned())
+                    .or_insert_with(|| name.to_owned());
+            }
+        }
+    }
+
+    /// Reports model `id` by the name the agent listed for it, else by
+    /// its ID.
+    fn set_model(&mut self, id: &str, out: &mut Vec<CanonicalEvent>) {
+        if self.model.as_deref() == Some(id) {
             return;
         }
-        self.model = Some(model.to_owned());
+        self.model = Some(id.to_owned());
+        let model = self.model_names.get(id).map_or(id, String::as_str);
         // The reducer forgets the context of the model before.
         self.window = None;
         self.tokens = None;
@@ -829,10 +896,7 @@ impl<D: Dialect> AcpMapper<D> {
     fn request_id(&self, id: &Id) -> RequestId {
         RequestId {
             run: self.run,
-            provider: match id {
-                Id::Str(s) => s.clone(),
-                Id::Num(n) => format!("#{n}"),
-            },
+            provider: id.provider(),
         }
     }
 

@@ -64,7 +64,11 @@
                       "command": "cargo test -p chasm-protocol",
                       "description": "Run tests"
                     },
-                    "item": "tool:toolu_01"
+                    "item": "tool:toolu_01",
+                    "options": {
+                      "allow": "allow",
+                      "reject": "deny"
+                    }
                   }
                 },
                 "opened_ms": 1764850090000

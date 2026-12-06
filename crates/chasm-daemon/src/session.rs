@@ -50,6 +50,8 @@
 //! row, whose `action_id` is the action. The shim logs `Accepted` before
 //! writing to the child, so the record of anything Claude echoes is on
 //! disk before the echo. The turn a prompt starts is left unattributed.
+//! An event a mapper decodes from chasm's own write, as an ACP agent's
+//! mapper does, is joined to that write's `req_id` directly.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
@@ -573,11 +575,21 @@ impl RunIo {
     }
 }
 
+/// What the scheduler goes by: the run, its turn, the latest turn, its
+/// handshake and the requests chasm doesn't serve that are open.
+type Sched = (
+    RunState,
+    TurnState,
+    Option<TurnId>,
+    Option<chasm_model::RunHandshake>,
+    Vec<chasm_model::RequestId>,
+);
+
 /// Decodes the writes `writes` to the current run's agent.
 fn inputs(
     projector: &mut Projector,
     writes: &[Write],
-    attribute: &mut dyn FnMut(&mut CanonicalEvent),
+    attribute: &mut dyn FnMut(&mut CanonicalEvent, Option<u128>),
 ) -> Vec<ItemChange> {
     let mut changes = Vec::new();
     for w in writes {
@@ -612,7 +624,7 @@ struct Actor {
     cache: Option<Connection>,
     publish: SessionPub,
     /// What the scheduler goes by, as last published.
-    sched: Option<(RunState, TurnState, Option<TurnId>, bool)>,
+    sched: Option<Sched>,
     /// Answered once a [`Msg::CatchUp`]'s facts are reported.
     caught_up: Option<Sender<()>>,
     /// The provider session last recorded as this session's.
@@ -743,12 +755,16 @@ impl Actor {
             live.run.clone(),
             live.turn.clone(),
             live.last_turn,
+            live.handshake.clone(),
             live.open_requests
                 .iter()
-                .any(|r| matches!(r.req, chasm_model::Request::Unsupported { .. })),
+                .filter(|r| matches!(r.req, chasm_model::Request::Unsupported { .. }))
+                .map(|r| r.id.clone())
+                .collect(),
         );
         if self.sched.as_ref() != Some(&sched) {
-            // A turn's end may let the next prompt go.
+            // A turn's end may let the next prompt go, a handshake's step
+            // the next step.
             self.sched = Some(sched);
             self.engine.poke(&self.session);
         }
@@ -1225,8 +1241,9 @@ impl Actor {
         };
         let db = self.db.as_ref().unwrap();
         let projector = self.projector.as_mut().expect("loaded");
-        let mut attribute =
-            |event: &mut CanonicalEvent| attribute(event, &mut io, &*source, &session, db);
+        let mut attribute = |event: &mut CanonicalEvent, via: Option<u128>| {
+            attribute(event, &mut io, &*source, &session, db, via)
+        };
         let mut changes = inputs(projector, &writes, &mut attribute);
         changes.extend(projector.line(offset, line, at_ms, obs_seq, &mut attribute));
         changes.extend(inputs(projector, &after, &mut attribute));
@@ -1261,8 +1278,8 @@ impl Actor {
         let writes = io.merge.after(u64::MAX, mode);
         let db = self.db.as_ref().unwrap();
         let projector = self.projector.as_mut().expect("loaded");
-        let changes = inputs(projector, &writes, &mut |event| {
-            attribute(event, &mut io, &*source, &session, db)
+        let changes = inputs(projector, &writes, &mut |event, via| {
+            attribute(event, &mut io, &*source, &session, db, via)
         });
         self.io = Some(io);
         if !writes.is_empty() {
@@ -1462,32 +1479,39 @@ pub(crate) fn outcome(end: End) -> RunOutcome {
 }
 
 /// Fills in the chasm action that wrote a user message or answered a
-/// request (see the module docs).
+/// request (see the module docs): the one behind write `via` if the event
+/// was decoded from it.
 fn attribute(
     event: &mut CanonicalEvent,
     io: &mut RunIo,
     source: &dyn RunSource,
     session: &str,
     db: &Connection,
+    via: Option<u128>,
 ) {
     enum Key<'a> {
         User(&'a str),
         Answer(&'a str),
+        Via(u128),
     }
     let (key, slot) = match event {
         CanonicalEvent::ItemCompleted { item } => match &mut item.body {
             ItemBody::UserMessage { action, .. } if action.is_none() => {
-                let Some(uuid) = item.id.as_str().strip_prefix("user:") else {
-                    return;
-                };
-                (Key::User(uuid), action)
+                match (via, item.id.as_str().strip_prefix("user:")) {
+                    (Some(via), _) => (Key::Via(via), action),
+                    (None, Some(uuid)) => (Key::User(uuid), action),
+                    (None, None) => return,
+                }
             }
             _ => return,
         },
         CanonicalEvent::RequestResolved { id, how } => match how {
             Resolution::Approved { action }
             | Resolution::Denied { action, .. }
-            | Resolution::Answered { action } => (Key::Answer(&id.provider), action),
+            | Resolution::Answered { action } => match via {
+                Some(via) => (Key::Via(via), action),
+                None => (Key::Answer(&id.provider), action),
+            },
             Resolution::Cancelled {} | Resolution::Expired {} => return,
         },
         _ => return,
@@ -1495,6 +1519,7 @@ fn attribute(
     let lookup = |io: &RunIo| match key {
         Key::User(uuid) => io.users.get(uuid).copied(),
         Key::Answer(request) => io.answers.get(request).copied(),
+        Key::Via(req_id) => Some(req_id),
     };
     let req_id = match lookup(io) {
         Some(req_id) => Some(req_id),

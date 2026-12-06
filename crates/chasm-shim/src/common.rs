@@ -418,10 +418,10 @@ pub(crate) fn terminate_leftovers(info: &ChildInfo, session: i32) {
     }
 }
 
-/// [`terminate_leftovers`], then SIGKILLs what is still left after
-/// [`LEFTOVER_GRACE`]: an agent's background tasks end with it, even ones
-/// that ignore SIGTERM.
-pub(crate) fn end_leftovers(info: &ChildInfo, session: i32) {
+/// [`terminate_leftovers`], and the `strays` the child left outside its
+/// session, then SIGKILLs what is still left after [`LEFTOVER_GRACE`]: an
+/// agent's background tasks end with it, even ones that ignore SIGTERM.
+pub(crate) fn end_leftovers(info: &ChildInfo, session: i32, strays: &[procs::ProcInfo]) {
     let left = |sig| {
         procs::signal_leftovers(
             &info.run_token,
@@ -430,6 +430,15 @@ pub(crate) fn end_leftovers(info: &ChildInfo, session: i32) {
             &info.boot_uuid,
             sig,
         )
+        .map(|mut pids| {
+            pids.extend(
+                strays
+                    .iter()
+                    .filter(|s| procs::signal_stray(s, sig))
+                    .map(|s| s.pid),
+            );
+            pids
+        })
     };
     match left(libc::SIGTERM) {
         Ok(pids) if pids.is_empty() => return,

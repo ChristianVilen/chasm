@@ -1,13 +1,15 @@
 {"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
 {"at":"out:1092","event":{"RunStarted":{"provider_session":"9c3e8457-7744-423e-ae33-6216560bec65","run":1}}}
-{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"out:1092","event":{"Handshake":{"stage":{"Ready":{"session":"9c3e8457-7744-423e-ae33-6216560bec65"}}}}}
+{"at":"out:1092","event":{"Context":{"model":"Gemini 4 Neon (High)"}}}
 {"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1092,"body":{"UserMessage":{"text":"Run the shell command `echo denied-chasm`. If it is not allowed, reply with only the word DENIED and do not retry."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
 {"at":"out:11800","event":{"Context":{"tokens":9800,"window":1048576}}}
 {"at":"out:11975","event":{"ItemStarted":{"id":"tool:call_48039859052589937","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:11975","event":{"ItemCompleted":{"item":{"at_ms":11975,"body":{"ToolCall":{"input":{"WaitMsBeforeAsync":5000,"command":"echo denied-chasm","toolSummary":"Echo test string"},"name":"run_command","tool":"Bash"}},"id":"tool:call_48039859052589937","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:12928","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Approval":{"input":{"WaitMsBeforeAsync":5000,"command":"echo denied-chasm","toolSummary":"Echo test string"},"item":"tool:call_48039859052589937","tool":"run_command"}}}}}
+{"at":"out:12928","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Approval":{"input":{"WaitMsBeforeAsync":5000,"command":"echo denied-chasm","toolSummary":"Echo test string"},"item":"tool:call_48039859052589937","options":{"allow":"allow","reject":"deny"},"tool":"run_command"}}}}}
 {"at":"in:4","event":{"RequestResolved":{"how":{"Denied":{}},"id":{"provider":"1","run":1}}}}
 {"at":"out:14027","event":{"ItemResult":{"id":"tool:call_48039859052589937","result":{"outcome":"Error","preview":"permission check failed for unsandboxed \"echo denied-chasm\": user denied permission to run command:\necho denied-chasm\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."}}}}
 {"at":"out:15232","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":1048576,"input_tokens":9706,"output_tokens":94}}}}

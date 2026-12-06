@@ -350,6 +350,9 @@ impl State {
                 };
                 self.notice(ev, notice, self.current_turn(), &mut out);
             }
+            CanonicalEvent::Handshake { stage } => {
+                self.live.handshake = Some(crate::RunHandshake { run, stage });
+            }
             CanonicalEvent::RunEnded { outcome } => {
                 let cut_turn = self.current_turn();
                 self.close_run(&mut out);

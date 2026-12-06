@@ -37,6 +37,10 @@ pub enum Request {
     SessionNew {
         cwd: PathBuf,
         harness: chasm_model::Harness,
+        /// The agent asks before it runs a tool, for a harness that
+        /// otherwise runs them without asking.
+        #[serde(default)]
+        ask_approvals: bool,
     },
     /// Write `json`, one JSON value on one line, to the stdin of the
     /// session's current run. `nonce` makes the intent: the same request

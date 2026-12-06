@@ -172,7 +172,7 @@ impl Projector {
         line: &[u8],
         at_ms: i64,
         obs_seq: Option<u64>,
-        attribute: &mut dyn FnMut(&mut CanonicalEvent),
+        attribute: &mut dyn FnMut(&mut CanonicalEvent, Option<u128>),
     ) -> Vec<ItemChange> {
         assert_eq!(offset, self.saved.offset, "lines are decoded in order");
         if let Some(obs_seq) = obs_seq {
@@ -198,7 +198,7 @@ impl Projector {
             },
             at_ms,
         };
-        self.apply(run, &ev, events, attribute)
+        self.apply(run, &ev, events, None, attribute)
     }
 
     /// Decodes chasmd's write `req_id` of `bytes` to the current run's agent,
@@ -210,7 +210,7 @@ impl Projector {
         bytes: &[u8],
         at_ms: i64,
         obs_seq: u64,
-        attribute: &mut dyn FnMut(&mut CanonicalEvent),
+        attribute: &mut dyn FnMut(&mut CanonicalEvent, Option<u128>),
     ) -> Vec<ItemChange> {
         assert!(obs_seq > self.saved.obs_seq, "writes are decoded in order");
         let run = self.saved.run.expect("a run");
@@ -233,7 +233,7 @@ impl Projector {
             },
             at_ms,
         };
-        self.apply(run, &ev, events, attribute)
+        self.apply(run, &ev, events, Some(req_id), attribute)
     }
 
     /// Ends the current run as `outcome`, after its last line; `at_ms` is
@@ -254,7 +254,7 @@ impl Projector {
             },
             at_ms,
         };
-        let changes = self.apply(run, &ev, events, &mut |_| {});
+        let changes = self.apply(run, &ev, events, None, &mut |_, _| {});
         self.saved.ended = true;
         self.mapper = None;
         changes
@@ -265,14 +265,15 @@ impl Projector {
         run: RunSeq,
         ev: &Evidence,
         events: Vec<CanonicalEvent>,
-        attribute: &mut dyn FnMut(&mut CanonicalEvent),
+        via: Option<u128>,
+        attribute: &mut dyn FnMut(&mut CanonicalEvent, Option<u128>),
     ) -> Vec<ItemChange> {
         let mut changes = Vec::new();
         for mut event in events {
             if self.is_echo(run, &event) {
                 continue;
             }
-            attribute(&mut event);
+            attribute(&mut event, via);
             changes.extend(self.saved.reducer.apply(ev, event));
         }
         changes
@@ -349,7 +350,7 @@ mod tests {
             .take_while(|start| *start < offset)
             .count();
         for (n, line) in lines.iter().enumerate().skip(skip) {
-            collect(items, p.line(offset, line, n as i64, None, &mut |_| {}));
+            collect(items, p.line(offset, line, n as i64, None, &mut |_, _| {}));
             offset += line.len() as u64;
         }
         if end {
@@ -612,7 +613,7 @@ mod tests {
                 &self,
                 _: &BTreeMap<String, String>,
                 _: &Path,
-                _: Option<&str>,
+                _: crate::harness::Launch<'_>,
             ) -> Result<Vec<String>, String> {
                 unimplemented!()
             }
@@ -631,10 +632,10 @@ mod tests {
             fn valid_native_id(&self, _: &str) -> bool {
                 unimplemented!()
             }
-            fn prompt(&self, _: ActionId, _: &str) -> Vec<u8> {
+            fn prompt(&self, _: &str, _: ActionId, _: &str, _: Option<&str>) -> Option<Vec<u8>> {
                 unimplemented!()
             }
-            fn interrupt(&self, _: &str, _: &TurnCause) -> Vec<u8> {
+            fn interrupt(&self, _: &str, _: &TurnCause, _: Option<&str>) -> Option<Vec<u8>> {
                 unimplemented!()
             }
             fn stop_task(&self, _: &str, _: &TaskId) -> Option<Vec<u8>> {
@@ -643,7 +644,7 @@ mod tests {
             fn probe_context(&self, _: &str) -> Option<Vec<u8>> {
                 unimplemented!()
             }
-            fn reply(&self, _: &str, _: Reply<'_>) -> Option<Vec<u8>> {
+            fn reply(&self, _: &str, _: &chasm_model::Request, _: Reply<'_>) -> Option<Vec<u8>> {
                 unimplemented!()
             }
             fn resume_check(
@@ -717,15 +718,19 @@ mod tests {
             let cursor = p.cursor();
             for (obs_seq, ev) in numbered(evs).into_iter().take(upto) {
                 match ev {
-                    Ok(req_id) if obs_seq > cursor.obs_seq => {
-                        changes.extend(p.input(req_id, b"w", obs_seq as i64, obs_seq, &mut |_| {}))
-                    }
+                    Ok(req_id) if obs_seq > cursor.obs_seq => changes.extend(p.input(
+                        req_id,
+                        b"w",
+                        obs_seq as i64,
+                        obs_seq,
+                        &mut |_, _| {},
+                    )),
                     Err((offset, line)) if offset >= cursor.offset => changes.extend(p.line(
                         offset,
                         &line,
                         obs_seq as i64,
                         Some(obs_seq),
-                        &mut |_| {},
+                        &mut |_, _| {},
                     )),
                     _ => {}
                 }
@@ -845,7 +850,7 @@ mod tests {
         let mut items = Items::new();
         let mut offset = 0;
         for line in &lines {
-            let changes = p.line(offset, line, 0, None, &mut |event| {
+            let changes = p.line(offset, line, 0, None, &mut |event, _| {
                 if let CanonicalEvent::ItemCompleted { item } = event
                     && let ItemBody::UserMessage { action: slot, .. } = &mut item.body
                 {

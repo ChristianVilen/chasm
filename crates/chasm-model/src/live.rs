@@ -34,6 +34,10 @@ pub struct LiveState {
     /// The provider session the latest run reported; a resume continues it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_session: Option<String>,
+    /// The handshake of the run that reported it last, for a harness with
+    /// one: a run whose number it doesn't carry hasn't got past sending it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handshake: Option<RunHandshake>,
     /// Requests of the latest run still awaiting an answer, oldest first.
     #[serde(default)]
     pub open_requests: Vec<OpenRequest>,
@@ -59,6 +63,34 @@ pub struct LiveState {
     /// passed is for the reader to judge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_rejection: Option<RateLimitEpisode>,
+}
+
+/// A run's handshake stage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunHandshake {
+    pub run: RunSeq,
+    pub stage: crate::Handshake,
+}
+
+impl LiveState {
+    /// The agent session run `run` opened, once its handshake is done.
+    pub fn ready_session(&self, run: RunSeq) -> Option<&str> {
+        match &self.handshake {
+            Some(RunHandshake {
+                run: r,
+                stage: crate::Handshake::Ready { session },
+            }) if *r == run => Some(session),
+            _ => None,
+        }
+    }
+
+    /// Whether run `run`'s handshake failed.
+    pub fn handshake_failed(&self, run: RunSeq) -> bool {
+        matches!(
+            &self.handshake,
+            Some(RunHandshake { run: r, stage: crate::Handshake::Failed {} }) if *r == run
+        )
+    }
 }
 
 /// How a turn ended.

@@ -8,6 +8,8 @@ license.workspace = true
 # chasmd is synchronous like the shim: a thread per shim connection and one
 # SQLite connection behind a mutex. Sessions number in the tens.
 [dependencies]
+chasm-acp = { path = "../chasm-acp" }
+chasm-agy = { path = "../chasm-agy" }
 chasm-build = { path = "../chasm-build" }
 chasm-catalog = { path = "../chasm-catalog" }
 chasm-claude = { path = "../chasm-claude" }

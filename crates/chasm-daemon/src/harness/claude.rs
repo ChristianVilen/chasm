@@ -6,15 +6,14 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use chasm_model::AlwaysOffer;
-use chasm_model::{ActionId, RunMapper, RunSeq, TaskId, TurnCause};
+use chasm_model::{ActionId, Request, RunMapper, RunSeq, TaskId, TurnCause};
 use chasm_protocol::QuestionAnswer;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::{HarnessDriver, Reply};
+use super::{HarnessDriver, Launch, Reply};
 use crate::Shared;
 use crate::claude_jsonl;
-use crate::launch::is_executable;
 use crate::outbox;
 use crate::resume::Check;
 use crate::source::RunSource;
@@ -39,11 +38,11 @@ impl HarnessDriver for Claude {
         &self,
         env: &BTreeMap<String, String>,
         data_dir: &Path,
-        resume: Option<&str>,
+        launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
         let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), env)?;
         argv.extend(plugin_args(data_dir));
-        if let Some(id) = resume {
+        if let Some(id) = launch.resume {
             argv.extend(["--resume".to_owned(), id.to_owned()]);
         }
         Ok(argv)
@@ -65,12 +64,23 @@ impl HarnessDriver for Claude {
         provider_session_id(id)
     }
 
-    fn prompt(&self, action: ActionId, text: &str) -> Vec<u8> {
-        user_line(action, text)
+    fn prompt(
+        &self,
+        _intent: &str,
+        action: ActionId,
+        text: &str,
+        _session: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        Some(user_line(action, text))
     }
 
-    fn interrupt(&self, intent: &str, cause: &TurnCause) -> Vec<u8> {
-        control_request(intent, interrupt_request(cause))
+    fn interrupt(
+        &self,
+        intent: &str,
+        cause: &TurnCause,
+        _session: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        Some(control_request(intent, interrupt_request(cause)))
     }
 
     fn stop_task(&self, intent: &str, task: &TaskId) -> Option<Vec<u8>> {
@@ -87,7 +97,7 @@ impl HarnessDriver for Claude {
         ))
     }
 
-    fn reply(&self, provider: &str, reply: Reply<'_>) -> Option<Vec<u8>> {
+    fn reply(&self, provider: &str, _req: &Request, reply: Reply<'_>) -> Option<Vec<u8>> {
         Some(match reply {
             Reply::Refuse => line(json!({
                 "type": "control_response",
@@ -162,28 +172,7 @@ pub(crate) fn claude_argv(
     override_bin: Option<&OsStr>,
     env: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, String> {
-    let program = match override_bin {
-        Some(bin) => {
-            let bin = std::path::absolute(bin)
-                .map_err(|e| format!("{}: {e}", Path::new(bin).display()))?;
-            if !is_executable(&bin) {
-                return Err(format!("{} is not an executable", bin.display()));
-            }
-            bin
-        }
-        None => {
-            let path = env.get("PATH").map_or("", String::as_str);
-            std::env::split_paths(path)
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join("claude"))
-                .find(|bin| is_executable(bin))
-                .ok_or_else(|| format!("no claude on PATH {path:?}"))?
-        }
-    };
-    let program = program
-        .into_os_string()
-        .into_string()
-        .map_err(|p| format!("{p:?} is not UTF-8"))?;
+    let program = super::find_bin("claude", override_bin, env)?;
     Ok([
         program.as_str(),
         "-p",

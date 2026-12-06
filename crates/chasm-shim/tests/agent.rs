@@ -699,6 +699,43 @@ exec /bin/sleep 600"#;
     assert!(s.stderr().contains("leftover"), "{}", s.stderr());
 }
 
+/// A descendant the child put in a session of its own with an empty
+/// environment, as agy starts its tool commands, carries neither the
+/// shim's session nor the run token, and outlives the child; a stop ends
+/// it too.
+#[test]
+fn a_stop_ends_descendants_in_sessions_of_their_own() {
+    let fake = tempfile::tempdir().unwrap();
+    let pids = tempfile::tempdir().unwrap();
+    let script = r#"/usr/bin/env -i /usr/bin/perl -MPOSIX -e 'POSIX::setsid() or die; exec "/bin/sleep", "600"' &
+echo $! > "$0/stray"
+exec /bin/sleep 600"#;
+    let mut s = Session::fake(
+        fake.path(),
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            script.into(),
+            pids.path().to_str().unwrap().into(),
+        ],
+    );
+    let path = pids.path().join("stray");
+    wait_until("the stray", || {
+        fs::read_to_string(&path).is_ok_and(|s| s.ends_with('\n'))
+    });
+    let stray: i32 = fs::read_to_string(&path).unwrap().trim().parse().unwrap();
+    // SAFETY: no preconditions.
+    wait_until("the stray's own session", || unsafe {
+        libc::getsid(stray) == stray
+    });
+
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    c.send(&Request::Signal { sig: libc::SIGTERM });
+    let exit = s.wait_exit();
+    assert_eq!(exit.signal, Some(libc::SIGTERM));
+    wait_until("the stray to end", || !alive(stray));
+}
+
 // Once out.bin stops taking stdout, writes are refused, since the sender
 // couldn't see their effect, and the gap is recorded durably.
 #[test]

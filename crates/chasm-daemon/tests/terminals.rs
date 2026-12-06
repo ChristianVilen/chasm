@@ -1239,7 +1239,11 @@ fn panes_create_and_close_their_resources() {
     // and session.
     let agent = L::Place {
         target: target(Some(1)),
-        resource: PlaceResource::Agent { cwd: None },
+        resource: PlaceResource::Agent {
+            cwd: None,
+            harness: chasm_model::Harness::Claude,
+            ask_approvals: false,
+        },
         at: split(window, p1, Axis::LeftRight),
     };
     let lost = chasm_client::new_action_id();
@@ -1295,7 +1299,14 @@ fn panes_create_and_close_their_resources() {
     // directory outside the worktree.
     let rows = (count(&fx, "terminals"), count(&fx, "sessions"));
     let gone = chasm_model::PaneId(ulid::Ulid::generate());
-    for resource in [shell(), PlaceResource::Agent { cwd: None }] {
+    for resource in [
+        shell(),
+        PlaceResource::Agent {
+            cwd: None,
+            harness: chasm_model::Harness::Claude,
+            ask_approvals: false,
+        },
+    ] {
         assert_eq!(
             layout_action(
                 &mut app,
@@ -1315,7 +1326,9 @@ fn panes_create_and_close_their_resources() {
             L::Place {
                 target: target(Some(3)),
                 resource: PlaceResource::Agent {
-                    cwd: Some(elsewhere)
+                    cwd: Some(elsewhere),
+                    harness: chasm_model::Harness::Claude,
+                    ask_approvals: false,
                 },
                 at: split(window, p1, Axis::LeftRight),
             },
@@ -1757,6 +1770,7 @@ fn new_session(app: &mut App, cwd: &Path) -> chasm_model::SessionId {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        ask_approvals: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -1799,6 +1813,7 @@ fn an_earlier_channels_resources_are_adopted_once() {
     let Response::SessionStarted { session_id, .. } = fx.live.ctl(Ctl::SessionNew {
         cwd: fx.worktree.clone(),
         harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
     }) else {
         panic!()
     };
@@ -2095,6 +2110,7 @@ fn command_targets_resolve_and_agents_learn_theirs() {
     let (session, run) = match fx.live.ctl(Ctl::SessionNew {
         cwd: sub.clone(),
         harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
     }) {
         Response::SessionStarted {
             session_id, run_id, ..

@@ -31,6 +31,70 @@ impl Harness {
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|h| h.as_str() == s)
     }
+
+    /// What chasm can do with a session of this harness, for the controls a
+    /// client offers. Whether one request offers always-allow is the
+    /// request's own [`AlwaysOffer`](crate::AlwaysOffer).
+    pub fn caps(self) -> HarnessCaps {
+        match self {
+            Self::Claude => HarnessCaps {
+                deny_message: true,
+                question_free_text: true,
+                question_multi_select: true,
+                interrupt_turn_scoped: true,
+                steer: true,
+                stop_task: true,
+                subagent_items: true,
+                context_split: true,
+                rate_limits: true,
+                resume: true,
+                terminal_skill: true,
+            },
+            Self::Agy => HarnessCaps {
+                deny_message: false,
+                question_free_text: true,
+                question_multi_select: true,
+                interrupt_turn_scoped: false,
+                steer: true,
+                stop_task: false,
+                subagent_items: false,
+                context_split: false,
+                rate_limits: false,
+                resume: true,
+                terminal_skill: false,
+            },
+            Self::Pi | Self::Codex => HarnessCaps::default(),
+        }
+    }
+}
+
+/// What a harness supports beyond sending prompts, answering approvals and
+/// interrupting ([`Harness::caps`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessCaps {
+    /// A denial carries the user's reason to the agent.
+    pub deny_message: bool,
+    /// A question takes free text besides its options.
+    pub question_free_text: bool,
+    /// A question can take several of its options.
+    pub question_multi_select: bool,
+    /// An interrupt stops only the turn it names; without, it stops
+    /// whatever turn runs when it arrives.
+    pub interrupt_turn_scoped: bool,
+    /// A prompt sent while a turn runs joins it.
+    pub steer: bool,
+    /// A background task can be stopped on its own.
+    pub stop_task: bool,
+    /// A subagent's own items show under it.
+    pub subagent_items: bool,
+    /// The context's split into system and conversation is reported.
+    pub context_split: bool,
+    /// The provider's rate limits are reported.
+    pub rate_limits: bool,
+    /// An ended session continues in a new run.
+    pub resume: bool,
+    /// The agent can open chasm terminals (chasm's Claude plugin).
+    pub terminal_skill: bool,
 }
 
 impl std::fmt::Display for Harness {

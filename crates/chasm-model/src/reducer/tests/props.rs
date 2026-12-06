@@ -318,6 +318,7 @@ impl Interp {
                         input: serde_json::json!({}),
                         item: None,
                         always: None,
+                        options: None,
                     },
                 });
             }

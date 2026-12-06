@@ -207,6 +207,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
     let (session, run) = match live.ctl(Ctl::SessionNew {
         cwd: root.clone(),
         harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
     }) {
         Response::SessionStarted {
             session_id, run_id, ..

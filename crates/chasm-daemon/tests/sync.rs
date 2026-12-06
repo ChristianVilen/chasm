@@ -844,6 +844,7 @@ fn the_index_follows_sessions_and_projects() {
     let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
         cwd,
         harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
     }) else {
         panic!("not started");
     };
@@ -928,6 +929,7 @@ fn an_app_connects_and_syncs_its_shell_topics() {
     let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
         cwd,
         harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
     }) else {
         panic!("not started");
     };

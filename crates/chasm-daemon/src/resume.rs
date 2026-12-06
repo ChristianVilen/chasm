@@ -166,6 +166,11 @@ fn resume_from(
     };
 
     let (check, detail, live_len) = match &provider {
+        None if driver.opens_sessions() => (
+            Check::Match,
+            "the agent never opened a session; the new run opens one".to_owned(),
+            None,
+        ),
         None => (
             Check::Unavailable,
             "no provider session is known".to_owned(),
@@ -191,13 +196,10 @@ fn resume_from(
         .map(drop)
         .map_err(|e| format!("cannot record the resume: {e}"))
     };
-    let Some(sid) = provider
-        .clone()
-        .filter(|_| matches!(check, Check::Match | Check::Restored))
-    else {
+    if !matches!(check, Check::Match | Check::Restored) {
         attempt(&shared.db(), None)?;
         return Ok(Resumed::Blocked { check, detail });
-    };
+    }
 
     let last = shared
         .engine()
@@ -238,9 +240,11 @@ fn resume_from(
     let cwd = PathBuf::from(cwd);
     let owner = launch::worktree_of(shared, &cwd);
     let owner = owner.as_ref();
+    let ask_approvals = launch::asks_approvals(&shared.db(), session)?;
     let agent = launch::Agent {
         driver,
-        resume: Some(&sid),
+        resume: provider.as_deref(),
+        ask_approvals,
     };
     let state = match expected {
         None => launch::start_run(shared, session, run, cwd, owner, agent, record)?,

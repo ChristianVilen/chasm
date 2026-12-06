@@ -1194,7 +1194,11 @@ impl Shell {
             self.layout(
                 LayoutAction::Place {
                     target: workspace::target(&worktree),
-                    resource: PlaceResource::Agent { cwd: None },
+                    resource: PlaceResource::Agent {
+                        cwd: None,
+                        harness: chasm_model::Harness::Claude,
+                        ask_approvals: false,
+                    },
                     at: Placement::NewTab {
                         name: None,
                         activate: true,
@@ -1217,6 +1221,7 @@ impl Shell {
             harness: Harness::Claude,
             project: target.project,
             resume: None,
+            ask_approvals: false,
         };
         self.notice = None;
         self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));

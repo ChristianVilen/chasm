@@ -34,6 +34,7 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        ask_approvals: false,
     }) {
         ActResult::Done {
             created: Some(Created::Session { session }),
@@ -512,6 +513,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: Some(native_id),
+        ask_approvals: false,
     })
     else {
         panic!("no session\n{}", live.log());
@@ -524,6 +526,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: Some(SID.to_owned()),
+        ask_approvals: false,
     });
     assert_eq!(
         again,
@@ -544,6 +547,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: Some("--help".into()),
+        ask_approvals: false,
     });
     assert!(matches!(refused, ActResult::Rejected { .. }), "{refused:?}");
 }
@@ -816,6 +820,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
         cwd: cwd.clone(),
         project: None,
         resume: None,
+        ask_approvals: false,
     };
     let id = chasm_client::new_action_id();
     let first = app.act_as(id, action.clone());
@@ -834,6 +839,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
         cwd: format!("{cwd}/."),
         project: Some(chasm_protocol::ProjectId("p".into())),
         resume: None,
+        ask_approvals: false,
     };
     assert_eq!(
         app.act_as(id, other),
@@ -853,27 +859,29 @@ fn a_harness_without_a_driver_gets_no_session() {
     let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
     let cwd = project(&live);
     let refused = app.act(Action::NewSession {
-        harness: chasm_model::Harness::Agy,
+        harness: chasm_model::Harness::Pi,
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        ask_approvals: false,
     });
     assert_eq!(
         refused,
         ActResult::Rejected {
             reason: Rejection::HarnessUnavailable {
-                harness: chasm_model::Harness::Agy,
-                reason: "agy driver not built".into(),
+                harness: chasm_model::Harness::Pi,
+                reason: "pi driver not built".into(),
             }
         }
     );
     let started = live.ctl(chasm_daemon::ctl::Request::SessionNew {
         cwd,
-        harness: chasm_model::Harness::Agy,
+        harness: chasm_model::Harness::Pi,
+        ask_approvals: false,
     });
     assert_eq!(
         started,
-        chasm_daemon::ctl::Response::Error("agy driver not built".into())
+        chasm_daemon::ctl::Response::Error("pi driver not built".into())
     );
     assert!(
         fs::read_dir(&sessions).map_or(true, |mut d| d.next().is_none()),

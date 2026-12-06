@@ -1,0 +1,531 @@
+//! Antigravity's CLI over its ACP server, `agy acp`: JSON-RPC on the
+//! shim's pipes. Nothing chasm writes is echoed, so the mapper reads chasm's
+//! writes as evidence too ([`chasm_acp::AcpMapper`]).
+//!
+//! A run opens its agy session itself: once attached, the scheduler writes
+//! `initialize`, then, once agy accepted chasm, `session/new` or
+//! `session/resume` ([`HarnessDriver::handshake`]). Each step is an outbox
+//! intent of the run, so a chasmd that restarts in between writes it once.
+//! Prompts and cancels name the session the run opened, so none goes out
+//! before it is open. A run whose handshake fails is stopped.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use chasm_acp::wire::{self, Id};
+use chasm_agy::form;
+use chasm_model::{
+    ActionId, AlwaysOffer, ApprovalOptions, Handshake, LiveState, Request, RunHandshake, RunMapper,
+    RunSeq, TaskId, TurnCause,
+};
+use rusqlite::Connection;
+
+use super::{HarnessDriver, Launch, Next, Reply, RunCtx, find_bin, rpc_id};
+use crate::Shared;
+use crate::resume::Check;
+use crate::source::RunSource;
+
+pub(crate) struct Agy;
+
+/// Whether agy takes `key` from chasmd's environment: its Gemini and
+/// Google Cloud login and API settings. agy signs in through the keychain
+/// otherwise.
+pub(crate) fn inherits(key: &str) -> bool {
+    key.starts_with("GEMINI_")
+        || key.starts_with("GOOGLE_")
+        || key.starts_with("AGY_")
+        || key.starts_with("ANTIGRAVITY_")
+}
+
+/// The `stopReason` of a `session/prompt` reply, which ends a turn.
+const STOP_REASON: &str = r#""stopReason""#;
+
+impl HarnessDriver for Agy {
+    fn argv(
+        &self,
+        env: &BTreeMap<String, String>,
+        _data_dir: &Path,
+        launch: Launch<'_>,
+    ) -> Result<Vec<String>, String> {
+        let program = bin(env)?;
+        let mut argv = vec![program];
+        argv.extend(chasm_agy::launch::args(!launch.ask_approvals));
+        Ok(argv)
+    }
+
+    fn env(&self) -> &'static [(&'static str, &'static str)] {
+        chasm_agy::launch::ENV
+    }
+
+    fn unavailable(&self, env: &BTreeMap<String, String>) -> Option<String> {
+        bin(env)
+            .err()
+            .map(|e| format!("agy is not installed ({e})"))
+    }
+
+    fn inherits(&self, key: &str) -> bool {
+        inherits(key)
+    }
+
+    fn sync_markers(&self) -> Vec<String> {
+        vec![STOP_REASON.to_owned()]
+    }
+
+    fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper> {
+        Box::new(chasm_agy::mapper(run))
+    }
+
+    /// agy's sessions are UUIDs.
+    fn valid_native_id(&self, id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= MAX_SESSION_ID
+            && !id.starts_with('-')
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }
+
+    fn handshake(&self, run: &RunCtx<'_>, live: &LiveState) -> Next {
+        let stage = match &live.handshake {
+            Some(RunHandshake { run: r, stage }) if *r == run.run => Some(stage),
+            _ => None,
+        };
+        let (step, message) = match stage {
+            // A session ID chasm can't write back fails the run, rather than
+            // every prompt sent to it.
+            Some(Handshake::Ready { session }) if !self.valid_native_id(session) => {
+                return Next::Failed;
+            }
+            Some(Handshake::Ready { .. }) => return Next::Ready,
+            Some(Handshake::Failed {}) => return Next::Failed,
+            None => {
+                let intent = intent("initialize", run);
+                let id = Id::Str(rpc_id(&intent));
+                let msg = wire::initialize(id, "chasm", env!("CARGO_PKG_VERSION"));
+                (intent, msg)
+            }
+            Some(Handshake::Initialized {}) => {
+                let intent = intent("open", run);
+                let id = Id::Str(rpc_id(&intent));
+                let msg = match run.resume {
+                    Some(session) => wire::resume_session(id, session, run.cwd),
+                    None => wire::new_session(id, run.cwd),
+                };
+                (intent, msg)
+            }
+        };
+        Next::Write {
+            intent: step,
+            payload: message.to_line(),
+        }
+    }
+
+    fn refuses_unsupported(&self) -> bool {
+        true
+    }
+
+    fn opens_sessions(&self) -> bool {
+        true
+    }
+
+    fn prompt(
+        &self,
+        intent: &str,
+        action: ActionId,
+        text: &str,
+        session: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        let id = Id::Str(rpc_id(intent));
+        Some(wire::prompt(id, session?, text, Some(action)).to_line())
+    }
+
+    /// `session/cancel` stops whatever turn runs when agy reads it: ACP
+    /// can't name a turn.
+    fn interrupt(
+        &self,
+        _intent: &str,
+        _cause: &TurnCause,
+        session: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        Some(wire::cancel(session?).to_line())
+    }
+
+    fn stop_task(&self, _intent: &str, _task: &TaskId) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn probe_context(&self, _intent: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn reply(&self, provider: &str, req: &Request, reply: Reply<'_>) -> Option<Vec<u8>> {
+        let id = Id::from_provider(provider);
+        let msg = match (req, reply) {
+            (_, Reply::Refuse) => {
+                let method = match req {
+                    Request::Unsupported { subtype, .. } => subtype.as_str(),
+                    _ => "this request",
+                };
+                wire::error(
+                    id,
+                    wire::METHOD_NOT_FOUND,
+                    &format!("chasm doesn't serve {method}"),
+                )
+            }
+            (Request::Approval { options, .. }, Reply::Approve { .. }) => {
+                wire::permission_selected(id, options.as_ref()?.allow.as_deref()?)
+            }
+            (
+                Request::Approval { .. },
+                Reply::ApproveAlways {
+                    offer: AlwaysOffer::Option { option_id, .. },
+                    ..
+                },
+            ) => wire::permission_selected(id, option_id),
+            // ACP's rejection takes no reason.
+            (Request::Approval { options, .. }, Reply::Deny { .. }) => {
+                match options
+                    .as_ref()
+                    .and_then(|o: &ApprovalOptions| o.reject.as_deref())
+                {
+                    Some(reject) => wire::permission_selected(id, reject),
+                    None => wire::permission_cancelled(id),
+                }
+            }
+            (Request::Question { .. }, Reply::Deny { .. }) => wire::elicitation_decline(id),
+            (Request::Question { .. }, Reply::Answer { questions, answers }) => {
+                let answers: Vec<form::Answer> = questions
+                    .iter()
+                    .map(|q| {
+                        answers
+                            .iter()
+                            .find(|a| a.question == q.question)
+                            .map(|a| form::Answer {
+                                labels: a.labels.clone(),
+                                text: a.text.clone(),
+                            })
+                            .unwrap_or_default()
+                    })
+                    .collect();
+                wire::elicitation_accept(id, form::content(questions, &answers))
+            }
+            _ => return None,
+        };
+        Some(msg.to_line())
+    }
+
+    /// agy keeps its sessions in its own store and says on
+    /// `session/resume` whether it still has one.
+    fn resume_check(
+        &self,
+        _shared: &Shared,
+        _session: &str,
+        native: &str,
+    ) -> Result<(Check, String, Option<u64>), String> {
+        Ok((
+            Check::Match,
+            format!("agy checks session {native} when the run resumes it"),
+            None,
+        ))
+    }
+
+    fn capture(
+        &self,
+        _db: &Connection,
+        _source: &dyn RunSource,
+        _session: &str,
+        _run: RunSeq,
+        _provider: Option<&str>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn captured(&self, _db: &Connection, _session: &str, _run: &str) -> rusqlite::Result<bool> {
+        Ok(true)
+    }
+}
+
+/// The longest agy session ID chasm takes; agy's are UUIDs.
+pub(crate) const MAX_SESSION_ID: usize = 64;
+
+/// The handshake step `step` of `run`.
+fn intent(step: &str, run: &RunCtx<'_>) -> String {
+    format!("{step}:{}:{}", run.session, run.run)
+}
+
+/// `agy`: [`chasm_agy::launch::BIN_ENV`], else the first on `env`'s `PATH`.
+fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
+    find_bin(
+        chasm_agy::launch::DEFAULT_BIN,
+        std::env::var_os(chasm_agy::launch::BIN_ENV).as_deref(),
+        env,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{Question, QuestionOption, RawJson};
+    use chasm_protocol::QuestionAnswer;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn parse(line: &[u8]) -> Value {
+        assert!(line.ends_with(b"\n"));
+        serde_json::from_slice(line).unwrap()
+    }
+
+    fn approval(options: Option<ApprovalOptions>) -> Request {
+        Request::Approval {
+            tool: "run_command".into(),
+            input: json!({}),
+            item: None,
+            always: None,
+            options,
+        }
+    }
+
+    #[test]
+    fn the_handshake_initializes_then_opens_the_session_once_per_run() {
+        let ctx = |resume| RunCtx {
+            session: "S",
+            run: RunSeq(2),
+            cwd: "/w",
+            resume,
+        };
+        let mut live = LiveState::default();
+        let Next::Write { intent, payload } = Agy.handshake(&ctx(None), &live) else {
+            panic!("initialize first");
+        };
+        assert_eq!(intent, "initialize:S:2");
+        let init = parse(&payload);
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(init["id"], rpc_id("initialize:S:2"));
+        assert_eq!(
+            init["params"]["clientCapabilities"]["elicitation"],
+            json!({"form": {}})
+        );
+        // A stage of an earlier run doesn't count.
+        live.handshake = Some(RunHandshake {
+            run: RunSeq(1),
+            stage: Handshake::Ready {
+                session: "old".into(),
+            },
+        });
+        assert!(
+            matches!(Agy.handshake(&ctx(None), &live), Next::Write { intent, .. } if intent == "initialize:S:2")
+        );
+        live.handshake = Some(RunHandshake {
+            run: RunSeq(2),
+            stage: Handshake::Initialized {},
+        });
+        let Next::Write { intent, payload } = Agy.handshake(&ctx(Some("old")), &live) else {
+            panic!("then open");
+        };
+        assert_eq!(intent, "open:S:2");
+        let open = parse(&payload);
+        assert_eq!(open["method"], "session/resume");
+        assert_eq!(
+            open["params"],
+            json!({"sessionId": "old", "cwd": "/w", "mcpServers": []})
+        );
+        let Next::Write { payload, .. } = Agy.handshake(&ctx(None), &live) else {
+            panic!();
+        };
+        assert_eq!(parse(&payload)["method"], "session/new");
+        live.handshake.as_mut().unwrap().stage = Handshake::Ready {
+            session: "new".into(),
+        };
+        assert_eq!(Agy.handshake(&ctx(None), &live), Next::Ready);
+        assert_eq!(live.ready_session(RunSeq(2)), Some("new"));
+        live.handshake.as_mut().unwrap().stage = Handshake::Failed {};
+        assert_eq!(Agy.handshake(&ctx(None), &live), Next::Failed);
+    }
+
+    #[test]
+    fn prompts_and_cancels_wait_for_the_session() {
+        let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
+        assert_eq!(Agy.prompt("dispatch:a", action, "hi", None), None);
+        let prompt = parse(&Agy.prompt("dispatch:a", action, "hi", Some("S")).unwrap());
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["id"], rpc_id("dispatch:a"));
+        assert_eq!(prompt["params"]["sessionId"], "S");
+        assert_eq!(
+            prompt["params"]["_meta"]["chasm"]["action"],
+            action.to_string()
+        );
+        assert_eq!(Agy.interrupt("i", &TurnCause::Resume {}, None), None);
+        let cancel = parse(
+            &Agy.interrupt("i", &TurnCause::Resume {}, Some("S"))
+                .unwrap(),
+        );
+        assert_eq!(
+            cancel,
+            json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "S"}})
+        );
+    }
+
+    #[test]
+    fn replies_answer_the_request_by_its_wire_id_and_kind() {
+        let input = json!({});
+        let options = Some(ApprovalOptions {
+            allow: Some("allow".into()),
+            reject: Some("deny".into()),
+        });
+        let reply =
+            |provider: &str, req: &Request, reply| parse(&Agy.reply(provider, req, reply).unwrap());
+        let ok = reply(
+            "1",
+            &approval(options.clone()),
+            Reply::Approve { input: &input },
+        );
+        assert_eq!(ok["id"], "1");
+        assert_eq!(
+            ok["result"],
+            json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+        );
+        let no = reply(
+            "#7",
+            &approval(options.clone()),
+            Reply::Deny {
+                message: Some("why"),
+            },
+        );
+        assert_eq!(no["id"], 7);
+        assert_eq!(no["result"]["outcome"]["optionId"], "deny");
+        // A string ID that starts with `#` stays a string.
+        assert_eq!(
+            reply("##7", &approval(options), Reply::Deny { message: None })["id"],
+            "#7"
+        );
+        // Without the provider's option there is no approval to send.
+        assert_eq!(
+            Agy.reply("1", &approval(None), Reply::Approve { input: &input }),
+            None
+        );
+        assert_eq!(
+            reply("1", &approval(None), Reply::Deny { message: None })["result"],
+            json!({"outcome": {"outcome": "cancelled"}})
+        );
+        let offer = AlwaysOffer::Option {
+            option_id: "always".into(),
+            label: "Always".into(),
+            warning: None,
+        };
+        let always = reply(
+            "1",
+            &approval(None),
+            Reply::ApproveAlways {
+                input: &input,
+                offer: &offer,
+            },
+        );
+        assert_eq!(always["result"]["outcome"]["optionId"], "always");
+        let rules = AlwaysOffer::Rules { rules: vec![] };
+        assert_eq!(
+            Agy.reply(
+                "1",
+                &approval(None),
+                Reply::ApproveAlways {
+                    input: &input,
+                    offer: &rules
+                }
+            ),
+            None
+        );
+
+        let option = |label: &str| QuestionOption {
+            label: label.into(),
+            description: None,
+        };
+        let questions = vec![
+            Question {
+                question: "Red or blue?".into(),
+                header: None,
+                options: vec![option("Red"), option("Blue")],
+                multi_select: false,
+            },
+            Question {
+                question: "Pets?".into(),
+                header: None,
+                options: vec![option("Cats"), option("Dogs")],
+                multi_select: true,
+            },
+        ];
+        let question = Request::Question {
+            questions: questions.clone(),
+        };
+        // Answers match their questions by text, in any order.
+        let answers = [
+            QuestionAnswer {
+                question: "Pets?".into(),
+                labels: vec!["Dogs".into()],
+                text: None,
+            },
+            QuestionAnswer {
+                question: "Red or blue?".into(),
+                labels: vec!["Blue".into()],
+                text: Some("teal".into()),
+            },
+        ];
+        let answered = reply(
+            "2",
+            &question,
+            Reply::Answer {
+                questions: &questions,
+                answers: &answers,
+            },
+        );
+        assert_eq!(
+            answered["result"],
+            json!({"action": "accept", "content": {"q1": "2", "q1_other": "teal", "q2": ["2"]}})
+        );
+        assert_eq!(
+            reply("2", &question, Reply::Deny { message: None })["result"],
+            json!({"action": "decline"})
+        );
+
+        let unsupported = Request::Unsupported {
+            subtype: "fs/read_text_file".into(),
+            raw: RawJson(serde_json::value::to_raw_value(&json!({})).unwrap()),
+        };
+        let refused = reply("3", &unsupported, Reply::Refuse);
+        assert_eq!(
+            refused["error"],
+            json!({"code": -32601, "message": "chasm doesn't serve fs/read_text_file"})
+        );
+    }
+
+    #[test]
+    fn argv_runs_agy_acp_skipping_permissions_unless_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let env = BTreeMap::from([("PATH".to_owned(), tmp.path().display().to_string())]);
+        assert!(
+            Agy.unavailable(&env)
+                .is_some_and(|e| e.contains("no agy on PATH"))
+        );
+        let bin = tmp.path().join("agy");
+        std::fs::write(&bin, "").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(Agy.unavailable(&env), None);
+        let argv = |ask_approvals| {
+            Agy.argv(
+                &env,
+                tmp.path(),
+                Launch {
+                    resume: Some("x"),
+                    ask_approvals,
+                },
+            )
+            .unwrap()
+            .join(" ")
+        };
+        let bin = bin.display();
+        assert_eq!(
+            argv(false),
+            format!("{bin} acp --disable-telemetry --dangerously-skip-permissions")
+        );
+        assert_eq!(argv(true), format!("{bin} acp --disable-telemetry"));
+        assert!(inherits("GEMINI_API_KEY") && inherits("GOOGLE_CLOUD_PROJECT"));
+        assert!(!inherits("ANTHROPIC_API_KEY") && !inherits("CLAUDE_CONFIG_DIR"));
+    }
+}

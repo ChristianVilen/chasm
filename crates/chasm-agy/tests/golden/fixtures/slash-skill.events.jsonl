@@ -1,6 +1,8 @@
 {"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
 {"at":"out:1092","event":{"RunStarted":{"provider_session":"f0f2563d-736d-4740-8027-19ad449ea761","run":1}}}
-{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"out:1092","event":{"Handshake":{"stage":{"Ready":{"session":"f0f2563d-736d-4740-8027-19ad449ea761"}}}}}
+{"at":"out:1092","event":{"Context":{"model":"Gemini 4 Neon (High)"}}}
 {"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1092,"body":{"UserMessage":{"text":"/plan Reply with only the word PONG. Do not run tools."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}

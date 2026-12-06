@@ -89,7 +89,11 @@ impl Resource {
                 binding: Binding::Agent { session },
             },
             (None, None) if k.new_shell => PlaceResource::Shell { cwd },
-            (None, None) => PlaceResource::Agent { cwd },
+            (None, None) => PlaceResource::Agent {
+                cwd,
+                harness: chasm_model::Harness::Claude,
+                ask_approvals: false,
+            },
         })
     }
 }

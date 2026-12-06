@@ -816,14 +816,17 @@ fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
 /// without bound.
 fn outbox_rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<OutboxRow>> {
     let mut stmt = db.prepare_cached(
-        "SELECT intent_id, kind, status, created_at, payload, action_id FROM outbox \
-         WHERE session_id = ?1 AND retired_by IS NULL AND status <> 'written' ORDER BY seq",
+        "SELECT o.intent_id, o.kind, o.status, o.created_at, o.payload, o.action_id, \
+         (SELECT p.text FROM prompts p WHERE p.intent_id = o.intent_id) FROM outbox o \
+         WHERE o.session_id = ?1 AND o.retired_by IS NULL AND o.status <> 'written' \
+         ORDER BY o.seq",
     )?;
     stmt.query_map([session], |r| {
         let status: String = r.get(2)?;
         let kind: String = r.get(1)?;
         let payload: Vec<u8> = r.get(4)?;
         let action: Option<String> = r.get(5)?;
+        let prompt: Option<String> = r.get(6)?;
         Ok(OutboxRow {
             intent_id: r.get(0)?,
             status: match status.as_str() {
@@ -834,7 +837,7 @@ fn outbox_rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<OutboxRow
                 _ => OutboxStatus::Unsent,
             },
             created_ms: r.get(3)?,
-            text: prompt_text(&kind, &payload),
+            text: prompt.or_else(|| prompt_text(&kind, &payload)),
             action: action.and_then(|a| a.parse().ok()),
             kind,
         })
@@ -842,7 +845,8 @@ fn outbox_rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<OutboxRow
     .collect()
 }
 
-/// A user message's text, from the stream-json line written for it.
+/// A user message's text, from the stream-json line written for it, for
+/// a row no prompt names.
 fn prompt_text(kind: &str, payload: &[u8]) -> Option<String> {
     if kind == "approve" {
         return None;

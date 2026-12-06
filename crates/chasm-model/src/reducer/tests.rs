@@ -251,6 +251,7 @@ fn approval() -> Request {
         input: json!({ "command": "rm -rf build" }),
         item: None,
         always: None,
+        options: None,
     }
 }
 

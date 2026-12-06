@@ -152,7 +152,11 @@ impl Shell {
             }
             Cmd::Split { agent, axis } => {
                 let resource = if agent {
-                    PlaceResource::Agent { cwd: None }
+                    PlaceResource::Agent {
+                        cwd: None,
+                        harness: chasm_model::Harness::Claude,
+                        ask_approvals: false,
+                    }
                 } else {
                     PlaceResource::Shell { cwd: None }
                 };
@@ -407,6 +411,7 @@ impl Shell {
                     harness: Harness::Claude,
                     project,
                     resume: Some(native_id),
+                    ask_approvals: false,
                 };
                 self.notice = None;
                 self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));

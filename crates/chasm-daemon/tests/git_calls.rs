@@ -123,6 +123,7 @@ impl Fixture {
         match self.live.ctl(Ctl::SessionNew {
             cwd: cwd.into(),
             harness: chasm_model::Harness::Claude,
+            ask_approvals: false,
         }) {
             Response::SessionStarted { .. } => {}
             other => panic!("{other:?}\n{}", self.live.log()),

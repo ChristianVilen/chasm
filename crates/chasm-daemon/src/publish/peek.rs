@@ -372,6 +372,7 @@ mod tests {
                 input: serde_json::json!({ "content": input }),
                 item: None,
                 always: None,
+                options: None,
             },
             resolution: None,
         };
@@ -569,6 +570,7 @@ mod tests {
                 input: serde_json::json!({}),
                 item: None,
                 always: None,
+                options: None,
             },
             opened_ms: 0,
         };

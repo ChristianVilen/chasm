@@ -40,7 +40,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chasm_model::{DividerId, PaneId, SessionId, TerminalId, WindowId};
+use chasm_model::{DividerId, Harness, PaneId, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{
     Binding, LayoutAction, LayoutError, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement,
     Window, WorkspaceSelection, WorktreeLayout, clean_name,
@@ -439,8 +439,9 @@ pub(crate) fn resolve_target(
 /// A resource a `Place` creates, as [`prepare`] made it ready.
 pub(crate) enum Fresh {
     /// A session [`allocate`](crate::command::allocate)d, with its
-    /// canonical working directory.
-    Agent(SessionId, String),
+    /// canonical working directory, the harness it runs and whether its
+    /// agent asks before it runs a tool.
+    Agent(SessionId, String, Harness, bool),
     /// A terminal, with the directory it starts in and the command it
     /// runs in place of an interactive shell, if it has one.
     Terminal(String, Option<TerminalCommand>),
@@ -451,7 +452,7 @@ impl Fresh {
     /// committed.
     pub(crate) fn session(&self) -> Option<SessionId> {
         match self {
-            Fresh::Agent(session, _) => Some(*session),
+            Fresh::Agent(session, ..) => Some(*session),
             Fresh::Terminal(..) => None,
         }
     }
@@ -478,9 +479,13 @@ pub(crate) fn prepare(
         return Ok(None);
     };
     let (cwd, agent, command) = match resource {
-        PlaceResource::Agent { cwd } => (cwd, true, None),
-        PlaceResource::Shell { cwd } => (cwd, false, None),
-        PlaceResource::Command { command, cwd } => (cwd, false, Some(command)),
+        PlaceResource::Agent {
+            cwd,
+            harness,
+            ask_approvals,
+        } => (cwd, Some((*harness, *ask_approvals)), None),
+        PlaceResource::Shell { cwd } => (cwd, None, None),
+        PlaceResource::Command { command, cwd } => (cwd, None, Some(command)),
         PlaceResource::Existing { .. } => return Ok(None),
     };
     let Some(Target::Worktree(root)) = resolved else {
@@ -524,8 +529,12 @@ pub(crate) fn prepare(
         }),
         None => None,
     };
-    Ok(Some(if agent {
-        crate::command::allocate(shared, &dir).map(|(session, cwd)| Fresh::Agent(session, cwd))
+    Ok(Some(if let Some((harness, ask)) = agent {
+        if let Err(unavailable) = crate::harness::startable(harness) {
+            return Ok(Some(Err(unavailable.into())));
+        }
+        crate::command::allocate(shared, &dir)
+            .map(|(session, cwd)| Fresh::Agent(session, cwd, harness, ask))
     } else {
         Ok(Fresh::Terminal(dir, command))
     }))
@@ -744,14 +753,8 @@ fn create(
     Ok(Ok(
         match fresh.expect("a resolved worktree's resource is prepared") {
             Err(reason) => return Ok(Err(reason)),
-            Ok(Fresh::Agent(session, cwd)) => {
-                crate::command::insert_session(
-                    tx,
-                    session,
-                    &cwd,
-                    chasm_model::Harness::Claude,
-                    now,
-                )?;
+            Ok(Fresh::Agent(session, cwd, harness, ask_approvals)) => {
+                crate::command::insert_session(tx, session, &cwd, harness, ask_approvals, now)?;
                 (Binding::Agent { session }, Placed::Agent { session })
             }
             Ok(Fresh::Terminal(cwd, command)) => {
@@ -1403,7 +1406,7 @@ mod tests {
         );
         crate::seal::record_failed(&conn, &exited.to_string(), "1", "gone", 0).unwrap();
         let session = SessionId(ulid::Ulid::generate());
-        crate::command::insert_session(&conn, session, "/w", chasm_model::Harness::Claude, 0)
+        crate::command::insert_session(&conn, session, "/w", chasm_model::Harness::Claude, false, 0)
             .unwrap();
         let mut effects = Vec::new();
         let act = |action: LayoutAction, effects: &mut Vec<terminal::Effect>| {

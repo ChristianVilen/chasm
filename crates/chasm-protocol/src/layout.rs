@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use chasm_model::{DividerId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
+use chasm_model::{DividerId, Harness, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use serde::{Deserialize, Serialize};
 
 use crate::index::WorktreeRef;
@@ -1018,6 +1018,13 @@ pub enum PlaceResource {
         /// Where it runs; the worktree's root without one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// The agent it runs.
+        #[serde(default = "claude", skip_serializing_if = "is_claude")]
+        harness: Harness,
+        /// Its agent asks before it runs a tool, as for
+        /// [`Action::NewSession`](crate::Action::NewSession).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ask_approvals: bool,
     },
     /// A new interactive shell.
     Shell {
@@ -1054,6 +1061,14 @@ pub enum Placement {
         axis: Axis,
         side: Side,
     },
+}
+
+fn claude() -> Harness {
+    Harness::Claude
+}
+
+fn is_claude(harness: &Harness) -> bool {
+    *harness == Harness::Claude
 }
 
 /// What a `Place` or `OpenAgent` shows in the pane it names.

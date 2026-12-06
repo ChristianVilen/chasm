@@ -193,11 +193,12 @@ fn admit(shared: &Shared, mut op: Op) -> Result<Op, ActResult> {
         return Err(result);
     };
     if let Some(text) = &op.prompt
-        && crate::harness::driver(Harness::Claude)
-            .map_err(internal)?
-            .prompt(op.action_id, text)
-            .len()
-            > MAX_WRITE
+        && !crate::harness::prompt_fits(
+            crate::harness::driver(Harness::Claude).map_err(internal)?,
+            op.action_id,
+            text,
+            MAX_WRITE,
+        )
     {
         return Err(internal(format!(
             "the prompt is over the {MAX_WRITE}-byte limit"
@@ -435,7 +436,7 @@ fn store(
         .map_err(|e| e.to_string())?;
     let now = now_ms();
     if let Some((session, cwd)) = session {
-        command::insert_session(&tx, *session, cwd, Harness::Claude, now)
+        command::insert_session(&tx, *session, cwd, Harness::Claude, false, now)
             .map_err(|e| e.to_string())?;
         if let Some(owner) = owner {
             crate::layout::place_new_session(&tx, owner, *session).map_err(|e| e.to_string())?;

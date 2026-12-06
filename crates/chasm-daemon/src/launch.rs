@@ -82,11 +82,25 @@ const INHERITED: &[&str] = &[
 ];
 
 /// The agent a run runs: `driver`'s, continuing its session `resume` if
-/// given.
+/// given, asking before it runs a tool if `ask_approvals`.
 #[derive(Clone, Copy)]
 pub(crate) struct Agent<'a> {
     pub driver: &'a dyn HarnessDriver,
     pub resume: Option<&'a str>,
+    pub ask_approvals: bool,
+}
+
+/// Whether `session` asks the user before its agent runs a tool.
+pub(crate) fn asks_approvals(db: &rusqlite::Connection, session: &str) -> Result<bool, String> {
+    use rusqlite::OptionalExtension;
+    db.query_row(
+        "SELECT ask_approvals FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(|ask| ask.unwrap_or(false))
+    .map_err(|e| format!("cannot read the session: {e}"))
 }
 
 /// What one try to attach to a launched shim came to.
@@ -107,7 +121,7 @@ const MAX_RETRY: Duration = Duration::from_millis(500);
 /// environment besides [`INHERITED`]: an agent's login settings, so one
 /// started by hand in it signs in as chasmd's own do.
 pub(crate) fn shell_inherits(key: &str) -> bool {
-    crate::harness::claude::inherits(key)
+    crate::harness::claude::inherits(key) || crate::harness::agy::inherits(key)
 }
 
 /// The environment of a child of `profile_id`, built from `parent`, chasmd's
@@ -250,8 +264,9 @@ pub(crate) fn new_session(
     shared: &Arc<Shared>,
     cwd: &Path,
     harness: Harness,
+    ask_approvals: bool,
 ) -> Result<(String, String, RunState), String> {
-    let driver = crate::harness::driver(harness).map_err(|e| e.to_string())?;
+    let driver = crate::harness::startable(harness).map_err(|e| e.to_string())?;
     if !cwd.is_absolute() {
         return Err(format!("{} is not an absolute path", cwd.display()));
     }
@@ -270,18 +285,20 @@ pub(crate) fn new_session(
     let agent = Agent {
         driver,
         resume: None,
+        ask_approvals,
     };
     let state = start_run(shared, &session, run, cwd, owner.as_ref(), agent, |db| {
         db.execute(
-            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, harness) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, harness, \
+             ask_approvals) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             rusqlite::params![
                 session,
                 DEFAULT_PROFILE,
                 cwd_str,
                 run.to_string(),
                 now_ms(),
-                harness.as_str()
+                harness.as_str(),
+                ask_approvals
             ],
         )
         .map_err(|e| format!("cannot record the session: {e}"))?;
@@ -340,7 +357,11 @@ pub(crate) fn launch_run(
     agent: Agent<'_>,
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
 ) -> Result<String, String> {
-    let Agent { driver, resume } = agent;
+    let Agent {
+        driver,
+        resume,
+        ask_approvals,
+    } = agent;
     let gate = || {
         let blockers = shared.state().global_blockers();
         match blockers.is_empty() {
@@ -357,7 +378,17 @@ pub(crate) fn launch_run(
         std::env::vars_os(),
         |key| driver.inherits(key),
     )?;
-    let argv = driver.argv(&env, &shared.paths.data_dir, resume)?;
+    env.extend(
+        driver
+            .env()
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+    );
+    let launch = crate::harness::Launch {
+        resume,
+        ask_approvals,
+    };
+    let argv = driver.argv(&env, &shared.paths.data_dir, launch)?;
     // A session in no registered worktree runs without one.
     managed_env(shared, &mut env, owner.map(|w| w.path.as_str()));
     let run = run.to_string();

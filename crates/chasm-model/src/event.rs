@@ -111,6 +111,12 @@ pub enum CanonicalEvent {
     RunEnded {
         outcome: RunOutcome,
     },
+    /// How far the run's opening exchange with an agent that has one
+    /// (such as ACP's `initialize` and `session/new`) has got. Prompts
+    /// can only go to a run whose handshake is [`Handshake::Ready`].
+    Handshake {
+        stage: Handshake,
+    },
     /// A frame the mapper doesn't know, kept verbatim.
     Raw {
         at: SpoolPos,
@@ -205,6 +211,10 @@ pub enum Request {
         /// one, if anything.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         always: Option<AlwaysOffer>,
+        /// The provider's own options that allow or reject this call
+        /// once, for a provider whose answer picks one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<ApprovalOptions>,
     },
     Question {
         questions: Vec<Question>,
@@ -215,6 +225,27 @@ pub enum Request {
         subtype: String,
         raw: RawJson,
     },
+}
+
+/// The options of a permission request that allow or reject the call
+/// once, by the provider's IDs; one it didn't offer is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reject: Option<String>,
+}
+
+/// A stage of a run's handshake (see [`CanonicalEvent::Handshake`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Handshake {
+    /// The agent accepted the client: the session can be opened.
+    Initialized {},
+    /// The agent's session `session` is open in this run.
+    Ready { session: String },
+    /// The handshake failed; the run can take no prompt.
+    Failed {},
 }
 
 /// How an approval can also allow calls like it from now on, without

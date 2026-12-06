@@ -378,7 +378,7 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
             resume,
             ..
         } => {
-            let driver = match crate::harness::driver(*harness) {
+            let driver = match crate::harness::startable(*harness) {
                 Ok(driver) => driver,
                 Err(unavailable) => {
                     prepared.allocated = Some(Err(unavailable.into()));
@@ -572,17 +572,20 @@ pub(crate) fn insert_session(
     session: SessionId,
     cwd: &str,
     harness: Harness,
+    ask_approvals: bool,
     now: i64,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, harness) \
-         VALUES (?1, ?2, ?3, NULL, ?4, ?5)",
+        "INSERT INTO sessions \
+         (session_id, profile_id, cwd, current_run, created_at, harness, ask_approvals) \
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6)",
         params![
             session.to_string(),
             DEFAULT_PROFILE,
             cwd,
             now,
-            harness.as_str()
+            harness.as_str(),
+            ask_approvals
         ],
     )
     .map(drop)
@@ -704,7 +707,10 @@ fn decide(
     let now = now_ms();
     Ok(match action {
         Action::NewSession {
-            harness, resume, ..
+            harness,
+            resume,
+            ask_approvals,
+            ..
         } => match allocated.expect("allocated before deciding") {
             // A chasm session runs it already: that one is the answer, and
             // no second session resumes the same conversation.
@@ -721,7 +727,7 @@ fn decide(
                 }
             }
             Ok((session, cwd)) => {
-                insert_session(tx, session, &cwd, *harness, now)?;
+                insert_session(tx, session, &cwd, *harness, *ask_approvals, now)?;
                 if let Some(native) = resume {
                     tx.execute(
                         "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
@@ -800,7 +806,7 @@ fn decide(
                 Ok(driver) => driver,
                 Err(reason) => return Ok(rejected(reason)),
             };
-            if driver.prompt(action_id, text).len() > MAX_WRITE {
+            if !crate::harness::prompt_fits(driver, action_id, text, MAX_WRITE) {
                 return Ok(internal(format!(
                     "the prompt is over the {MAX_WRITE}-byte limit"
                 )));
@@ -875,7 +881,10 @@ fn decide(
                 Err(reason) => return Ok(rejected(reason)),
             };
             let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
-            let payload = driver.interrupt(&intent, cause);
+            let ready = live.ready_session(turn.run);
+            let Some(payload) = driver.interrupt(&intent, cause, ready) else {
+                return Ok(rejected(Rejection::RunUnavailable {}));
+            };
             write(tx, &intent, &session, &run, &payload, action_id, fx)?
         }
         Action::StopTask { session, run, task } => {
@@ -1255,7 +1264,7 @@ fn answer(
         }
         _ => return Ok(rejected(Rejection::NotFound {})),
     };
-    let Some(payload) = driver.reply(&request.provider, reply) else {
+    let Some(payload) = driver.reply(&request.provider, &open.req, reply) else {
         return Ok(rejected(Rejection::NotFound {}));
     };
     let run = match writable(tx, st, session, request.run)? {

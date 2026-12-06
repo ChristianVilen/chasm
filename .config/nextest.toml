@@ -7,6 +7,9 @@ experimental = ["setup-scripts"]
 [script.fake-claude]
 command = "scripts/build-test-fixture chasm-claude-rpc fake-claude CHASM_FAKE_CLAUDE"
 
+[script.fake-agy]
+command = "scripts/build-test-fixture chasm-agy fake-agy CHASM_FAKE_AGY"
+
 [script.chasm-shim]
 command = "scripts/build-test-fixture chasm-shim chasm-shim CHASM_TEST_SHIM_BIN"
 
@@ -15,7 +18,7 @@ command = "scripts/build-test-fixture chasm-daemon chasmd CHASM_TEST_CHASMD_BIN"
 
 [[profile.default.scripts]]
 filter = "package(chasm-daemon) & kind(test)"
-setup = ["fake-claude", "chasm-shim"]
+setup = ["fake-claude", "fake-agy", "chasm-shim"]
 
 [[profile.default.scripts]]
 filter = "package(chasm-shim) & binary(agent)"

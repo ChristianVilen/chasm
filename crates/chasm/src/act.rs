@@ -43,6 +43,10 @@ enum Command {
         /// A session ID of the harness its agent continues
         #[arg(long)]
         resume: Option<String>,
+        /// Have the agent ask before it runs a tool (agy runs them without
+        /// asking otherwise)
+        #[arg(long)]
+        ask_approvals: bool,
     },
     /// Queue a prompt to run after the current turn, or steer the turn
     Send {
@@ -245,6 +249,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             cwd,
             harness,
             resume,
+            ask_approvals,
         } => Action::NewSession {
             cwd: std::path::absolute(&cwd)?
                 .to_str()
@@ -253,6 +258,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             harness,
             project: None,
             resume,
+            ask_approvals,
         },
         Command::Send {
             session,

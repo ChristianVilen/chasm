@@ -51,6 +51,7 @@ use crate::common::{
     self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT,
     Service, Startup, now_us, refused, wait_exited,
 };
+use chasm_run::procs;
 use chasm_run::session_dir::{
     self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
     OUT_IDX, RUN_TOKEN_ENV, SPOOL_BROKEN, SpoolBroken,
@@ -90,6 +91,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         changed: Condvar::new(),
         stdin_tx: Mutex::new(Some(stdin_tx)),
         stdin_queued: AtomicUsize::new(0),
+        strays: Mutex::new(Vec::new()),
     });
 
     let (done_tx, done_rx) = mpsc::channel();
@@ -238,6 +240,11 @@ struct Shim {
     /// ([`stdin_cost`]), within [`STDIN_BUDGET`]. Raised under the `in.log`
     /// lock.
     stdin_queued: AtomicUsize,
+    /// The child's descendants outside its process group when it was last
+    /// signaled, such as the tool commands agy starts in sessions of
+    /// their own: they outlive the child and lose their ancestry with it,
+    /// so `finish` ends them by this list.
+    strays: Mutex<Vec<procs::ProcInfo>>,
 }
 
 /// What a queued write counts against [`STDIN_BUDGET`]: its bytes, and
@@ -624,6 +631,7 @@ impl Shim {
                 } else if st.child_exited {
                     Some(Refusal::ChildExited)
                 } else {
+                    self.signal_strays(sig);
                     // SAFETY: no preconditions. `child_exited` is set before
                     // the child is reaped, so its group still exists.
                     unsafe { libc::kill(-self.info.pgid, sig) };
@@ -830,6 +838,27 @@ impl Shim {
         let _ = stream.shutdown(Shutdown::Both);
     }
 
+    /// Signals the child's descendants outside its process group with
+    /// `sig`, remembering them for `finish`.
+    fn signal_strays(&self, sig: i32) {
+        let found = match procs::descendants(self.info.pid) {
+            Ok(found) => found,
+            Err(e) => return log!("cannot list the child's descendants: {e}"),
+        };
+        let mut strays = self.strays.lock().unwrap();
+        let mut signaled = Vec::new();
+        for p in found.into_iter().filter(|p| p.pgid != self.info.pgid) {
+            if procs::signal_stray(&p, sig) {
+                signaled.push(p.pid);
+                strays.retain(|s| s.pid != p.pid);
+                strays.push(p);
+            }
+        }
+        if !signaled.is_empty() {
+            log!("sent signal {sig} to leftovers outside the child's group {signaled:?}");
+        }
+    }
+
     /// Stops new writes and signals once the child has exited. Taking the
     /// `in.log` lock waits out a write in progress, so every accepted write
     /// is queued before the stdin writer is told to finish.
@@ -850,7 +879,8 @@ impl Shim {
         // Leftovers may hold the output pipes open, so end them before
         // waiting for the drains.
         // SAFETY: no preconditions. The shim leads its session.
-        common::end_leftovers(&self.info, unsafe { libc::getsid(0) });
+        let strays = std::mem::take(&mut *self.strays.lock().unwrap());
+        common::end_leftovers(&self.info, unsafe { libc::getsid(0) }, &strays);
         let deadline = Instant::now() + DRAIN_GRACE;
         for _ in 0..3 {
             let left = deadline.saturating_duration_since(Instant::now());

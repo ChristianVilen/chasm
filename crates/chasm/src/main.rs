@@ -133,6 +133,10 @@ enum Session {
         /// The agent it runs: claude, agy, pi or codex
         #[arg(long, default_value = "claude")]
         harness: chasm_model::Harness,
+        /// Have the agent ask before it runs a tool (agy runs them without
+        /// asking otherwise)
+        #[arg(long)]
+        ask_approvals: bool,
     },
 }
 
@@ -167,9 +171,20 @@ fn main() -> Result<ExitCode> {
         },
         Ctl::Stop => stop(&paths)?,
         Ctl::LaunchAgent(command) => launch_agent::run(&paths, command)?,
-        Ctl::Session(Session::New { cwd, harness }) => {
+        Ctl::Session(Session::New {
+            cwd,
+            harness,
+            ask_approvals,
+        }) => {
             let cwd = std::path::absolute(&cwd)?;
-            match request(&paths, ctl::Request::SessionNew { cwd, harness })? {
+            match request(
+                &paths,
+                ctl::Request::SessionNew {
+                    cwd,
+                    harness,
+                    ask_approvals,
+                },
+            )? {
                 Response::SessionStarted {
                     session_id,
                     run_id,

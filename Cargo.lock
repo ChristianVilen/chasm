@@ -2008,6 +2008,8 @@ dependencies = [
 name = "chasm-daemon"
 version = "0.1.0"
 dependencies = [
+ "chasm-acp",
+ "chasm-agy",
  "chasm-build",
  "chasm-catalog",
  "chasm-claude",

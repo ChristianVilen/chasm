@@ -676,6 +676,7 @@ impl Mapper {
                     always: Some(allow_rules(&request["permission_suggestions"]))
                         .filter(|rules| !rules.is_empty())
                         .map(|rules| AlwaysOffer::Rules { rules }),
+                    options: None,
                 },
             ),
             _ => (

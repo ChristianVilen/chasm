@@ -39,6 +39,26 @@ impl Id {
         }
     }
 
+    /// The ID as a [`RequestId`](chasm_model::RequestId)'s `provider`: a
+    /// number as `#` and its digits, a string as is, or with one more `#`
+    /// if it starts with one, so [`Id::from_provider`] reads it back.
+    pub fn provider(&self) -> String {
+        match self {
+            Self::Num(n) => format!("#{n}"),
+            Self::Str(s) if s.starts_with('#') => format!("#{s}"),
+            Self::Str(s) => s.clone(),
+        }
+    }
+
+    /// The ID [`Id::provider`] gave `provider`.
+    pub fn from_provider(provider: &str) -> Self {
+        match provider.strip_prefix('#') {
+            Some(rest) if rest.starts_with('#') => Self::Str(rest.to_owned()),
+            Some(rest) if let Ok(n) = rest.parse() => Self::Num(n),
+            _ => Self::Str(provider.to_owned()),
+        }
+    }
+
     /// The ID as text: a string as is, a number in decimal.
     pub fn text(&self) -> String {
         match self {
@@ -298,6 +318,17 @@ mod tests {
         assert_eq!(prompt_action(&params), Some(action));
         assert_eq!(prompt_text(&params), "hi");
         assert_ne!(Id::from("1"), Id::from(1));
+        for id in [
+            Id::from(7),
+            Id::from(-7),
+            Id::from("7"),
+            Id::from("#7"),
+            Id::from("##x"),
+            Id::from(""),
+        ] {
+            assert_eq!(Id::from_provider(&id.provider()), id, "{id:?}");
+        }
+        assert_ne!(Id::from(7).provider(), Id::from("#7").provider());
     }
 
     #[test]

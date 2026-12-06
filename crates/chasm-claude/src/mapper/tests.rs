@@ -135,6 +135,7 @@ fn requests_open_and_resolve() {
                     input: json!({"command": "ls"}),
                     item: Some(ItemId::tool("toolu_1")),
                     always: None,
+                    options: None,
                 },
             },
             CanonicalEvent::RequestOpened {
@@ -144,6 +145,7 @@ fn requests_open_and_resolve() {
                     input: json!({}),
                     item: None,
                     always: None,
+                    options: None,
                 },
             },
             CanonicalEvent::RequestResolved {

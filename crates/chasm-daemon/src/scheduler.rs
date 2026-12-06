@@ -21,6 +21,13 @@
 //! the run still ran carry no mark: they wait for a run to be resumed.
 //! One blocked on a request chasm doesn't understand sends nothing.
 //!
+//! Before a run takes prompts it may have a handshake to write, such as
+//! agy's `initialize` and `session/new`: the scheduler writes each step
+//! once the run's evidence shows the one before it answered, each as an
+//! outbox intent of the run, and stops a run whose handshake failed. It
+//! also refuses, for a harness that wants it, the agent's requests chasm
+//! doesn't serve, so they don't hold the run up.
+//!
 //! Once a turn ends, the scheduler also asks the run for its context
 //! breakdown (`get_context_usage`), once per turn, before the next prompt
 //! goes out; the answer comes back on the run's stdout like any other.
@@ -46,7 +53,8 @@ use crate::{launch, resume};
 
 pub enum Poke {
     Session(String),
-    /// Every session with queued prompts.
+    /// Every session with queued prompts, and every session whose current
+    /// run's harness may have a handshake or a request to refuse.
     All,
 }
 
@@ -75,7 +83,7 @@ fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
             }
         }
         if all {
-            match queued_sessions(&shared.db()) {
+            match swept_sessions(&shared.db()) {
                 Ok(s) => sessions.extend(s),
                 Err(e) => eprintln!("chasmd: cannot list queued prompts: {e}"),
             }
@@ -88,8 +96,13 @@ fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
     }
 }
 
-fn queued_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = db.prepare("SELECT DISTINCT session_id FROM prompts WHERE status = 'queued'")?;
+fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = db.prepare(
+        "SELECT session_id FROM prompts WHERE status = 'queued' \
+         UNION SELECT s.session_id FROM sessions s WHERE s.current_run IS NOT NULL \
+         AND s.harness != 'claude' AND NOT EXISTS (SELECT 1 FROM runs r \
+         WHERE r.session_id = s.session_id AND r.run_id = s.current_run)",
+    )?;
     stmt.query_map([], |r| r.get(0))?.collect()
 }
 
@@ -154,6 +167,7 @@ pub(crate) fn in_flight(
 /// Sends what the session's prompts are waiting for: run 1, a resumed run,
 /// or the next prompts.
 fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
+    prepare_run(shared, session)?;
     probe_context(shared, session)?;
     loop {
         if !shared.state().session_blockers(session).is_empty() {
@@ -211,7 +225,8 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
                 (false, Some(turn_key(live.last_turn)))
             }
         };
-        if !dispatch(shared, session, &run, steer_only, wait_turn)? {
+        let ready = live.ready_session(current);
+        if !dispatch(shared, session, &run, steer_only, wait_turn, ready)? {
             return Ok(());
         }
         shared.engine().control_changed(session);
@@ -280,6 +295,153 @@ fn probe_context(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     drop(db);
     shared.engine().control_changed(session);
     crate::live::kick(shared, &(session.to_owned(), run_id));
+    Ok(())
+}
+
+/// Moves the session's current run on towards taking prompts: refuses
+/// the agent's requests chasm doesn't serve if its driver wants that,
+/// writes the next step of its handshake, or stops it if its handshake
+/// failed.
+fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
+    if !shared.state().session_blockers(session).is_empty() {
+        return Ok(());
+    }
+    let (driver, cwd, run) = {
+        let db = shared.db();
+        let row: Option<(String, Option<String>)> = db
+            .query_row(
+                "SELECT cwd, current_run FROM sessions WHERE session_id = ?1",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((cwd, Some(run))) = row else {
+            return Ok(());
+        };
+        (crate::harness::session_driver(&db, session)?, cwd, run)
+    };
+    let seq = crate::source::parse_run(&run).ok_or_else(|| format!("bad run {run}"))?;
+    let live = shared.engine().live(session)?;
+    if matches!(live.run, RunState::Ended { run: ended, .. } if ended >= seq) {
+        return Ok(());
+    }
+    let mut writes = Vec::new();
+    if driver.refuses_unsupported() {
+        for open in &live.open_requests {
+            if open.id.run == seq && matches!(open.req, Request::Unsupported { .. }) {
+                let refusal =
+                    driver.reply(&open.id.provider, &open.req, crate::harness::Reply::Refuse);
+                if let Some(payload) = refusal {
+                    let intent = IntentId::approve(session, &run, &open.id.provider);
+                    writes.push((intent, payload));
+                }
+            }
+        }
+    }
+    let resume = resume_target(&shared.db(), session, &run).map_err(|e| e.to_string())?;
+    let ctx = crate::harness::RunCtx {
+        session,
+        run: seq,
+        cwd: &cwd,
+        resume: resume.as_deref(),
+    };
+    match driver.handshake(&ctx, &live) {
+        crate::harness::Next::Ready => {}
+        crate::harness::Next::Write { intent, payload } => {
+            // A step that couldn't reach the agent gets no answer.
+            let status = outbox::get(&shared.db(), &intent)
+                .map_err(|e| e.to_string())?
+                .map(|row| row.status);
+            if matches!(
+                status,
+                Some(outbox::Status::Failed | outbox::Status::Unsent)
+            ) {
+                return stop_failed(shared, session, &run, seq);
+            }
+            writes.push((intent, payload));
+        }
+        crate::harness::Next::Failed => return stop_failed(shared, session, &run, seq),
+    }
+    let mut db = shared.db();
+    let mut fresh = Vec::new();
+    for write in writes {
+        if outbox::get(&db, &write.0)
+            .map_err(|e| e.to_string())?
+            .is_none()
+        {
+            fresh.push(write);
+        }
+    }
+    if fresh.is_empty() {
+        return Ok(());
+    }
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let st = shared.state();
+    if !matches!(
+        writable(&tx, &st, session, seq).map_err(|e| e.to_string())?,
+        Writable::Yes(_)
+    ) {
+        return Ok(());
+    }
+    for (intent, payload) in &fresh {
+        match outbox::enqueue(&tx, intent, session, &run, "control", payload, now_ms()) {
+            Ok(_) | Err(EnqueueError::Conflict(_)) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    drop(st);
+    drop(db);
+    shared.engine().control_changed(session);
+    crate::live::kick(shared, &(session.to_owned(), run));
+    Ok(())
+}
+
+/// The harness's session run `run` of `session` continues: the one its
+/// resume named, or the one the session was made to continue.
+fn resume_target(db: &Connection, session: &str, run: &str) -> rusqlite::Result<Option<String>> {
+    let resumed: Option<Option<String>> = db
+        .query_row(
+            "SELECT provider_session_id FROM resume_attempts \
+             WHERE session_id = ?1 AND new_run = ?2 ORDER BY attempt_id DESC LIMIT 1",
+            [session, run],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match resumed {
+        Some(target) => Ok(target),
+        None => db
+            .query_row(
+                "SELECT resume_from FROM sessions WHERE session_id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten),
+    }
+}
+
+/// Stops run `run` of `session`, whose handshake failed, unless it ended
+/// or is being stopped already.
+fn stop_failed(shared: &Arc<Shared>, session: &str, run: &str, seq: RunSeq) -> Result<(), String> {
+    let live = shared.engine().live(session)?;
+    if matches!(live.run, RunState::Ended { run: ended, .. } if ended >= seq) {
+        return Ok(());
+    }
+    let requested = {
+        let mut db = shared.db();
+        if crate::stop::is_stopped(&db, session, seq).map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+        crate::stop::commit_request(&mut db, session, run, now_ms())?
+    };
+    if matches!(requested, crate::stop::Requested::Accepted) {
+        eprintln!("chasmd: session {session}: run {run}'s handshake failed; stopping it");
+        crate::stop::requested(shared, session, run);
+    }
     Ok(())
 }
 
@@ -398,6 +560,7 @@ fn dispatch(
     run: &str,
     steer_only: bool,
     wait_turn: Option<String>,
+    ready: Option<&str>,
 ) -> Result<bool, String> {
     let mut db = shared.db();
     let tx = db
@@ -424,7 +587,9 @@ fn dispatch(
     };
     let driver = crate::harness::session_driver(&tx, session)?;
     let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
-    let payload = driver.prompt(prompt.action, &prompt.text);
+    let Some(payload) = driver.prompt(&intent, prompt.action, &prompt.text, ready) else {
+        return Ok(false);
+    };
     match outbox::enqueue_action(
         &tx,
         &intent,
@@ -480,9 +645,11 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
     };
     let cwd = PathBuf::from(cwd);
     let owner = launch::worktree_of(shared, &cwd);
+    let ask_approvals = launch::asks_approvals(&shared.db(), session)?;
     let agent = launch::Agent {
         driver,
         resume: resume.as_deref(),
+        ask_approvals,
     };
     launch::launch_run(shared, session, run, cwd, owner.as_ref(), agent, |tx| {
         // A prompt edited or removed since the queue was read leaves
@@ -511,4 +678,63 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         }
     })
     .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use chasm_model::{Harness, SessionId};
+
+    use super::*;
+
+    /// After recovery the scheduler visits each session with queued
+    /// prompts, and each whose run may have a handshake step or a request
+    /// to refuse with none queued: an ACP run that hasn't ended.
+    #[test]
+    fn the_sweep_visits_swept_sessions_and_unended_acp_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let mut sessions = HashMap::new();
+        for (name, harness) in [
+            ("claude", Harness::Claude),
+            ("agy-running", Harness::Agy),
+            ("agy-ended", Harness::Agy),
+            ("agy-unstarted", Harness::Agy),
+        ] {
+            let id = SessionId(ulid::Ulid::generate());
+            crate::command::insert_session(&db, id, "/", harness, false, 0).unwrap();
+            sessions.insert(name, id.to_string());
+        }
+        for name in ["claude", "agy-running", "agy-ended"] {
+            db.execute(
+                "UPDATE sessions SET current_run = '1' WHERE session_id = ?1",
+                [&sessions[name]],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES (?1, '1', 'exited', 0)",
+            [&sessions["agy-ended"]],
+        )
+        .unwrap();
+        let swept = |db: &Connection| {
+            let mut swept: Vec<&str> = swept_sessions(db)
+                .unwrap()
+                .iter()
+                .map(|s| *sessions.iter().find(|(_, id)| *id == s).unwrap().0)
+                .collect();
+            swept.sort();
+            swept
+        };
+        assert_eq!(swept(&db), ["agy-running"]);
+        db.execute(
+            "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
+             VALUES ('a', ?1, 'hi', 'queue', 'queued', 0)",
+            [&sessions["claude"]],
+        )
+        .unwrap();
+        assert_eq!(swept(&db), ["agy-running", "claude"]);
+    }
 }
