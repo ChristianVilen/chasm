@@ -401,7 +401,12 @@ fn act_now(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
                     prompt.as_deref(),
                     harness,
                 )),
-                Err(result) => Err(result),
+                // An operation the same action started may have ended
+                // since, its receipt stored before it left the map.
+                Err(result) => Err(command::receipt(&shared.db(), action_id, &hash)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(result)),
             }
         }
     };
@@ -532,14 +537,30 @@ fn store_rejection(
     let stored = (|| {
         let mut db = shared.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(earlier) = command::receipt(&tx, action_id, hash)? {
-            return Ok(earlier);
-        }
-        command::store_receipt(&tx, action_id, hash, &result)?;
+        let stored = store_unless_decided(&tx, action_id, hash, result)?;
         tx.commit()?;
-        Ok(result)
+        Ok(stored)
     })();
     stored.unwrap_or_else(|e: rusqlite::Error| internal(e))
+}
+
+/// Stores `result` as `action_id`'s receipt in `tx` and returns it, unless
+/// the action has one, or started an operation that runs or waits to store
+/// its own: a client sending the action again plans it while that runs,
+/// and may fail to because of what it did.
+fn store_unless_decided(
+    tx: &Connection,
+    action_id: ActionId,
+    hash: &[u8],
+    result: ActResult,
+) -> rusqlite::Result<ActResult> {
+    if let Some(earlier) = command::receipt(tx, action_id, hash)? {
+        return Ok(earlier);
+    }
+    if pending(tx, action_id)?.is_none() {
+        command::store_receipt(tx, action_id, hash, &result)?;
+    }
+    Ok(result)
 }
 
 fn plan_failure(message: impl Into<String>) -> ActResult {
@@ -2075,5 +2096,39 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
             })
         }
         _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_plan_stores_no_receipt_for_an_action_whose_operation_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let (running, other) = (
+            ActionId(ulid::Ulid::generate()),
+            ActionId(ulid::Ulid::generate()),
+        );
+        let hash = [7u8; 32];
+        db.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+             pending_action, pending_hash, started_at, updated_at) \
+             VALUES (?1, 'create', 'p', 'running', '{}', '{}', 0, ?1, ?2, 0, 0)",
+            params![running.to_string(), &hash[..]],
+        )
+        .unwrap();
+        let failed = plan_failure("the branch exists");
+        assert_eq!(
+            store_unless_decided(&db, running, &hash, failed.clone()).unwrap(),
+            failed
+        );
+        assert!(!command::has_receipt(&db, running).unwrap());
+        // The operation's own result can still be stored.
+        command::store_receipt(&db, running, &hash, &internal("done")).unwrap();
+
+        store_unless_decided(&db, other, &hash, failed.clone()).unwrap();
+        assert!(command::has_receipt(&db, other).unwrap());
     }
 }
