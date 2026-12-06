@@ -349,6 +349,16 @@ pub struct Hooks {
     pub shown: Option<Shown>,
 }
 
+/// `el`, whose own tooltips the card would cover: the pointer on it
+/// closes the card and starts no rest.
+pub fn quiets<E: InteractiveElement>(el: E, hooks: &Hooks) -> E {
+    let peek = hooks.peek.clone();
+    el.on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
+        cx.stop_propagation();
+        let _ = peek.update(cx, |peek, cx| peek.dismiss(false, cx));
+    })
+}
+
 /// The card that shows.
 pub struct Shown {
     pub session: SessionId,
