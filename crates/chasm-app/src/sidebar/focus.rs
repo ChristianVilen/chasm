@@ -7,6 +7,10 @@
 //! decides its card, whatever its cwd. Order never follows attention, so
 //! lines and their numbers stay put while agents work.
 //!
+//! A project is listed while it has live work, a line: an agent neither
+//! snoozed nor settled, a shell or a tab of terminals. Projects come in
+//! the order their live work began, so one that becomes live goes last.
+//!
 //! A snoozed agent leaves its card for the channel's Snoozed group, and a
 //! settled one leaves the list, kept apart to be restored. A
 //! project's quiet worktrees, with no tab and no line, come after the
@@ -103,6 +107,30 @@ impl<'a> FocusProject<'a> {
             .flat_map(|c| &c.lines)
             .chain(&self.elsewhere)
             .filter(|l| !matches!(l.kind, LineKind::Agent(_)))
+    }
+
+    /// Whether it has live work, which is what shows it: an agent that is
+    /// neither snoozed nor settled, a shell, or a tab of terminals. Each
+    /// of those has a line; a tab of snoozed agents alone has none.
+    fn live(&self) -> bool {
+        self.cards.iter().any(|c| !c.lines.is_empty()) || !self.elsewhere.is_empty()
+    }
+
+    /// When its live work began: the earliest creation of the agents and
+    /// terminals its lines show. Projects are listed in this order, so one
+    /// that becomes live goes last and moves none of the others.
+    fn active_since(&self) -> i64 {
+        self.cards
+            .iter()
+            .flat_map(|c| &c.lines)
+            .chain(&self.elsewhere)
+            .filter_map(|l| match &l.kind {
+                LineKind::Agent(a) => a.row.map(|r| r.created_ms),
+                LineKind::Window(w) => w.shells.iter().map(|s| s.created_ms).min(),
+                LineKind::Shell(s) => Some(s.created_ms),
+            })
+            .min()
+            .unwrap_or(i64::MAX)
     }
 
     /// How many terminals its lines of terminals hold.
@@ -426,7 +454,7 @@ impl<'a> FocusModel<'a> {
                 })));
         }
 
-        let projects = model
+        let mut projects: Vec<FocusProject> = model
             .projects
             .iter()
             .map(|group| {
@@ -481,7 +509,15 @@ impl<'a> FocusModel<'a> {
                     attention,
                 }
             })
+            .filter(FocusProject::live)
             .collect();
+        projects.sort_by_cached_key(|p| {
+            (
+                p.active_since(),
+                p.group.name.to_lowercase(),
+                p.group.id.clone(),
+            )
+        });
         let mut snoozed: Vec<&AgentRow> = join
             .agents
             .values()
@@ -1064,6 +1100,127 @@ mod tests {
         assert_eq!((hidden, open), (0, true));
     }
 
+    /// A second project, "zeta" at /z, with its main worktree.
+    fn zeta() -> Vec<Row> {
+        vec![
+            Row::Project(ProjectRow {
+                id: ProjectId("q".into()),
+                name: "zeta".into(),
+                root: "/z".into(),
+                common_git_dir: "/z/.git".into(),
+                last_harness: None,
+            }),
+            Row::Worktree(WorktreeRow {
+                project: ProjectId("q".into()),
+                path: "/z".into(),
+                branch: Some("main".into()),
+                head: None,
+                main: true,
+                locked: false,
+                prunable: false,
+                diff: None,
+                pr: None,
+            }),
+        ]
+    }
+
+    fn in_zeta(row: Row) -> Row {
+        match row {
+            Row::Session(s) => Row::Session(SessionSummary {
+                project: Some(ProjectId("q".into())),
+                ..s
+            }),
+            Row::Terminal(t) => Row::Terminal(TerminalRow {
+                worktree: WorktreeRef {
+                    project: ProjectId("q".into()),
+                    path: t.worktree.path,
+                },
+                ..t
+            }),
+            r => r,
+        }
+    }
+
+    fn names<'a>(f: &'a FocusModel) -> Vec<&'a str> {
+        f.projects.iter().map(|p| p.group.name.as_str()).collect()
+    }
+
+    #[test]
+    fn lists_only_projects_with_live_work() {
+        let base: Vec<Row> = project().into_iter().chain(zeta()).collect();
+        let build = |extra: &[Row], v: Option<&WorkspaceView>| -> Vec<String> {
+            let rows: Vec<Row> = base.iter().cloned().chain(extra.iter().cloned()).collect();
+            let m = model(&rows);
+            let f = FocusModel::build(&m, v, Presentation::default());
+            names(&f).into_iter().map(str::to_owned).collect()
+        };
+        // Registered but with nothing live: neither is listed.
+        assert!(build(&[], None).is_empty());
+        // An agent, working or idle, shows its project.
+        assert_eq!(
+            build(&[session(1, "/a", SessionStatus::Working {})], None),
+            ["acme"]
+        );
+        // So does a shell, and a tab of terminals.
+        assert_eq!(build(&[in_zeta(terminal(1, "/z"))], None), ["zeta"]);
+        let tabbed = view(vec![("/b", vec![window(1, &[term(1)])])]);
+        assert_eq!(build(&[], Some(&tabbed)), ["acme"]);
+        // A finished agent the user hasn't settled keeps it, even ended.
+        let ended = Row::Session(SessionSummary {
+            effective_attention: done(5),
+            ..summary(2, "/a", SessionStatus::Ended {})
+        });
+        assert_eq!(build(&[ended], None), ["acme"]);
+        // Settled and snoozed agents don't, even in a tab.
+        let set_aside = [settle(3, SessionStatus::Idle {}, 10), snooze(4, "/b", 20)];
+        let tabs = view(vec![
+            ("/a", vec![window(1, &[agent(3)])]),
+            ("/b", vec![window(2, &[agent(4)])]),
+        ]);
+        assert!(build(&set_aside, Some(&tabs)).is_empty());
+        assert!(build(&set_aside, None).is_empty());
+        // An ended agent with nothing to keep it doesn't either.
+        assert!(build(&[session(5, "/a", SessionStatus::Ended {})], None).is_empty());
+    }
+
+    #[test]
+    fn lists_projects_in_the_order_they_became_live() {
+        let base: Vec<Row> = project().into_iter().chain(zeta()).collect();
+        let at = |row: Row, ms: i64| match row {
+            Row::Session(s) => Row::Session(SessionSummary {
+                created_ms: ms,
+                ..s
+            }),
+            Row::Terminal(t) => Row::Terminal(TerminalRow {
+                created_ms: ms,
+                ..t
+            }),
+            r => r,
+        };
+        let build = |extra: Vec<Row>| -> Vec<String> {
+            let rows: Vec<Row> = base.iter().cloned().chain(extra).collect();
+            let m = model(&rows);
+            let f = FocusModel::build(&m, None, Presentation::default());
+            names(&f).into_iter().map(str::to_owned).collect()
+        };
+        // zeta's shell is older than acme's agent: zeta first, whatever
+        // the names.
+        let zeta_shell = at(in_zeta(terminal(1, "/z")), 10);
+        let acme_agent = at(session(1, "/a", SessionStatus::Idle {}), 20);
+        assert_eq!(
+            build(vec![zeta_shell.clone(), acme_agent.clone()]),
+            ["zeta", "acme"]
+        );
+        // Newer work in zeta doesn't move it.
+        let zeta_agent = at(in_zeta(session(2, "/z", SessionStatus::Working {})), 30);
+        assert_eq!(
+            build(vec![zeta_shell, acme_agent.clone(), zeta_agent.clone()]),
+            ["zeta", "acme"]
+        );
+        // Once its shell closes, zeta is live since its agent: after acme.
+        assert_eq!(build(vec![acme_agent, zeta_agent]), ["acme", "zeta"]);
+    }
+
     #[test]
     fn groups_snoozed_sessions_apart() {
         let mut rows = project();
@@ -1172,8 +1329,10 @@ mod tests {
             }),
             session(1, "/a", SessionStatus::Idle {}),
             session(2, "/b", SessionStatus::Blocked {}),
+            // Became live after acme, so listed after it.
             Row::Session(SessionSummary {
                 project: Some(ProjectId("q".into())),
+                created_ms: 200,
                 ..summary(3, "/z", SessionStatus::Idle {})
             }),
         ]);

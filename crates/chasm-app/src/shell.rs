@@ -228,6 +228,8 @@ pub struct Shell {
     closing: HashMap<ActionId, TerminalId>,
     /// A worktree still being created after its sheet was dismissed.
     creating: Option<ActionId>,
+    /// A repository being registered, to open a shell in once it is.
+    opening: Option<ActionId>,
     /// Why the last new agent wasn't created.
     notice: Option<String>,
     sheet: Option<(gpui::AnyView, Subscription)>,
@@ -406,6 +408,7 @@ impl Shell {
             forking: None,
             closing: HashMap::new(),
             creating: None,
+            opening: None,
             notice: None,
             sheet: None,
             pending_sheet: None,
@@ -1045,6 +1048,8 @@ impl Shell {
                 cx.notify();
             }
             SidebarEvent::NewAgent => self.new_agent(cx),
+            // It needs the window, so it is taken where it arrives.
+            SidebarEvent::OpenProject => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             SidebarEvent::OpenMenu(target, at) => {
                 self.menus_opened += 1;
@@ -1264,6 +1269,16 @@ impl Shell {
             cx,
         );
         self.select_worktree(worktree, cx);
+    }
+
+    /// Opens a shell in the main worktree of the repository holding
+    /// `path`, once chasmd has it as a project.
+    fn open_repo(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        let action = Action::OpenProject { path };
+        self.opening = Some(self.hub.update(cx, |hub, _| hub.act(action)));
     }
 
     fn close_shell(&mut self, terminal: TerminalId, cx: &mut Context<Self>) {
@@ -1534,6 +1549,27 @@ impl Shell {
             ActResult::Done { .. } => None,
         };
         if self.reopened(acked.id, rejection, cx) {
+            return;
+        }
+        if self.opening == Some(acked.id) {
+            self.opening = None;
+            match &acked.result {
+                ActResult::Done {
+                    created: Some(Created::Project { project, root }),
+                    ..
+                } => {
+                    let worktree = WorktreeRef {
+                        project: project.clone(),
+                        path: root.clone(),
+                    };
+                    self.new_shell(worktree, cx);
+                }
+                ActResult::Done { .. } => {}
+                ActResult::Rejected { reason } => {
+                    self.notice = Some(format!("Couldn't open the project: {}", describe(reason)));
+                }
+            }
+            cx.notify();
             return;
         }
         if self.creating == Some(acked.id) {

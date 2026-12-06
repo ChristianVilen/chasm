@@ -49,6 +49,8 @@ pub enum SidebarEvent {
     ToggleSnoozed,
     /// A new agent in a new tab, as ⌃F t.
     NewAgent,
+    /// The picker of a project to open a shell in, as ⌃F ⌃O.
+    OpenProject,
     /// Snoozes, wakes, settles or restores the session.
     Act(SessionId, FocusOp),
     /// Opens a session menu at a point in the window.
@@ -121,7 +123,8 @@ pub enum Item {
         n: usize,
         edge: Edge,
     },
-    /// What the list says while it has nothing to list.
+    /// What the list says while no project has live work: that nothing
+    /// is open, and a way to open a project.
     Empty,
 }
 
@@ -196,6 +199,10 @@ pub fn items(focus: &FocusModel) -> Vec<(ItemKey, Item)> {
         items.push((ItemKey::OtherHeading, Item::OtherHeading));
         items.push((ItemKey::Other, Item::Other));
     }
+    // Snoozed sessions alone leave it empty: they are set aside.
+    if items.is_empty() {
+        items.push((ItemKey::Empty, Item::Empty));
+    }
     if !focus.snoozed.is_empty() {
         items.push((ItemKey::SnoozedHeading, Item::SnoozedHeading));
         if focus.snoozed_open {
@@ -204,9 +211,6 @@ pub fn items(focus: &FocusModel) -> Vec<(ItemKey, Item)> {
                 items.push((ItemKey::Snoozed(row.id), Item::Snoozed { n: k, edge }));
             }
         }
-    }
-    if items.is_empty() {
-        items.push((ItemKey::Empty, Item::Empty));
     }
     items
 }
@@ -291,22 +295,16 @@ pub fn item(
         Item::Snoozed { n, edge } => {
             row.child(body_part(edge).child(snoozed_row(focus, focus.snoozed[n], cx)))
         }
-        Item::Empty => {
-            let text = if props.loaded {
-                "No projects yet. Add one with `chasm ctl project add <path>`."
-            } else {
-                "Loading…"
-            };
-            row.child(
-                div()
-                    .px(px(14.))
-                    .py(px(26.))
-                    .text_center()
-                    .text_size(style::size::S13)
-                    .text_color(style::faint())
-                    .child(text),
-            )
-        }
+        Item::Empty if !props.loaded => row.child(
+            div()
+                .px(px(14.))
+                .py(px(26.))
+                .text_center()
+                .text_size(style::size::S13)
+                .text_color(style::faint())
+                .child("Loading…"),
+        ),
+        Item::Empty => row.child(empty_state(props.can_act, &cx.on_event)),
     }
     .into_any_element()
 }
@@ -371,6 +369,73 @@ fn new_agent_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
                 .when(can_act, |i| {
                     i.group_hover("new-agent", |s| s.text_color(style::text()))
                 }),
+        )
+}
+
+/// What the list shows with no project open: a way to open one.
+fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
+    let on_open = on_event.clone();
+    let key = |label: &'static str| {
+        div()
+            .min_w(px(16.))
+            .h(px(16.))
+            .px(px(4.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(style::radius::R4)
+            .bg(style::wash())
+            .text_color(style::text2())
+            .font_family(style::mono())
+            .text_size(style::size::S10_5)
+            .child(label)
+    };
+    div()
+        .mx(px(18.))
+        .pt(px(40.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(10.))
+        .text_center()
+        .child(
+            div()
+                .text_size(style::size::S13)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(style::text2())
+                .child("Nothing open"),
+        )
+        .child(
+            div()
+                .text_size(style::size::S12)
+                .line_height(relative(1.5))
+                .text_color(style::faint())
+                .child("Projects show here while they have agents or terminals."),
+        )
+        .child(
+            div()
+                .id("open-project")
+                .mt(px(4.))
+                .px(px(9.))
+                .py(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(style::radius::R6)
+                .border_1()
+                .border_color(style::border())
+                .text_size(style::size::S12_5)
+                .text_color(style::text())
+                .when(can_act, |d| {
+                    d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
+                        move |_: &ClickEvent, window, cx| {
+                            on_open(SidebarEvent::OpenProject, window, cx)
+                        },
+                    )
+                })
+                .child(icon(Icon::Repo, style::icon::I13).text_color(style::muted()))
+                .child("Open project…")
+                .child(div().flex().gap(px(3.)).child(key("⌃F")).child(key("⌃O"))),
         )
 }
 

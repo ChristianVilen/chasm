@@ -306,20 +306,32 @@ impl Shell {
         self.traversal = cursor;
     }
 
+    /// Opens the picker of a project to open a shell in, as ⌃F ⌃O does.
+    pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chooser.is_some() {
+            return;
+        }
+        self.open_chooser(chooser::Mode::NewShell, window, cx);
+    }
+
     fn open_chooser(&mut self, mode: chooser::Mode, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.selected_worktree();
-        let rows = match mode {
+        let restore = window.focused(cx);
+        let entity = match mode {
             chooser::Mode::Windows => {
                 let view = match self.hub.read(cx).view(&self.workspace) {
                     Some((View::Workspace(view), _)) => Some(view),
                     _ => None,
                 };
-                chooser::window_rows(&self.model, view, current.as_ref())
+                let rows = chooser::window_rows(&self.model, view, current.as_ref());
+                cx.new(|cx| Chooser::new(mode, rows, window, cx))
             }
-            chooser::Mode::NewShell => chooser::shell_rows(&self.model, current.as_ref()),
+            chooser::Mode::NewShell => {
+                let hub = self.hub.clone();
+                let model = self.model.clone();
+                cx.new(|cx| Chooser::projects(hub, model, window, cx))
+            }
         };
-        let restore = window.focused(cx);
-        let entity = cx.new(|cx| Chooser::new(mode, rows, window, cx));
         let events = cx.subscribe(&entity, |this, _, event: &ChooserEvent, cx| {
             let Some(open) = this.chooser.take() else {
                 return;
@@ -457,6 +469,7 @@ impl Shell {
         }
         match target {
             Target::NewShell(worktree) => self.new_shell(worktree, cx),
+            Target::OpenRepo(path) => self.open_repo(path, cx),
             Target::Worktree(worktree) => self.select_worktree(worktree, cx),
             Target::Tab(worktree, window) => self.select_tab_of(worktree, window, cx),
         }

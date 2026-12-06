@@ -428,8 +428,11 @@ impl Render for SidebarView {
             }),
         };
         let this = self.shell.clone();
-        let on_event: sidebar::OnEvent = Rc::new(move |event, _, cx| {
-            let _ = this.update(cx, |this, cx| this.sidebar_event(event, cx));
+        let on_event: sidebar::OnEvent = Rc::new(move |event, window, cx| {
+            let _ = this.update(cx, |this, cx| match event {
+                sidebar::SidebarEvent::OpenProject => this.open_project(window, cx),
+                event => this.sidebar_event(event, cx),
+            });
         });
         let rows = Rows {
             listing: listed.listing.clone(),

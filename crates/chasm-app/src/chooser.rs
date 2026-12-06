@@ -1,14 +1,24 @@
 //! A list to pick from, with a search field over it: the window chooser
-//! (every worktree and its tabs, as tmux's choose-tree) and the picker of
-//! a worktree to open a shell in.
+//! (every worktree and its tabs, as tmux's choose-tree) and the project
+//! picker, which opens a shell in a project, registering a repository
+//! that isn't one yet.
+//!
+//! The picker lists the registered projects and the repositories chasmd
+//! finds under its project roots, the recently used first: by Chasm's own
+//! use, else by the latest harness session in them. A registered
+//! project's other worktrees are listed once something is typed. A typed
+//! path to a directory is offered too, and ⇥ completes one.
 //!
 //! The rows and their filtering don't need GPUI; the shell acts on what
 //! is chosen.
 
+use std::path::PathBuf;
+use std::rc::Rc;
+
 use chasm_client::WorkspaceView;
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::WindowId;
-use chasm_protocol::WorktreeRef;
+use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq, ProjectId, Repo, WorktreeRef};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     MouseButton, Rgba, ScrollHandle, SharedString, Subscription, Window, actions, div, font,
@@ -18,9 +28,10 @@ use gpui::{
 use crate::icons::{Icon, icon};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
+use crate::sync::{Fetched, SyncHub};
 use crate::workspace;
 
-actions!(chooser, [Next, Previous, Confirm, Dismiss]);
+actions!(chooser, [Next, Previous, Confirm, Dismiss, Complete]);
 
 /// The chooser's key context.
 pub const KEY_CONTEXT: &str = "Chooser";
@@ -36,6 +47,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("ctrl-p", Previous, ctx),
             KeyBinding::new("enter", Confirm, ctx),
             KeyBinding::new("escape", Dismiss, ctx),
+            KeyBinding::new("tab", Complete, ctx),
         ]);
     }
 }
@@ -49,12 +61,16 @@ pub enum Target {
     Tab(WorktreeRef, WindowId),
     /// Opens a shell in a new tab of the worktree.
     NewShell(WorktreeRef),
+    /// Opens a shell in the main worktree of the repository holding the
+    /// path, registering it as a project first if it isn't one.
+    OpenRepo(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub target: Target,
-    /// The project's name, which heads its rows.
+    /// What heads its rows: the project's name, or in the picker its
+    /// section. Empty for none.
     pub project: String,
     /// A tab's mark: its most pressing agent's status, or none for a
     /// shell's.
@@ -72,6 +88,19 @@ pub struct Row {
     pub current: bool,
     /// A worktree's tab count, in the window chooser.
     pub tabs: Option<usize>,
+    /// Said at its end in the picker: its live work, or when it was last
+    /// used.
+    pub tag: Option<String>,
+    /// It has live work, which its tag says.
+    pub live: bool,
+    /// Listed only once something is typed.
+    pub typed_only: bool,
+}
+
+impl Default for Target {
+    fn default() -> Self {
+        Self::OpenRepo(String::new())
+    }
 }
 
 /// Every listed worktree, each followed by its tabs in strip order. A
@@ -105,6 +134,7 @@ pub fn window_rows(
                 path: sidebar::tilde(&group.path),
                 current: here && tabs.is_empty(),
                 tabs: Some(tabs.len()),
+                ..Row::default()
             });
             for tab in tabs {
                 rows.push(Row {
@@ -118,6 +148,7 @@ pub fn window_rows(
                     path: sidebar::tilde(&group.path),
                     current: here && tab.active,
                     tabs: None,
+                    ..Row::default()
                 });
             }
         }
@@ -125,32 +156,261 @@ pub fn window_rows(
     rows
 }
 
-/// Every listed worktree, to open a shell in.
-pub fn shell_rows(model: &SidebarModel, current: Option<&WorktreeRef>) -> Vec<Row> {
-    model
-        .projects
+/// A project or repository the picker lists.
+struct Entry<'a> {
+    name: String,
+    path: String,
+    group: Option<&'a sidebar::model::ProjectGroup>,
+    /// The project root it is under.
+    root: Option<String>,
+    /// When Chasm last used it: its latest agent or shell.
+    used_ms: Option<i64>,
+    history: Option<chasm_protocol::RepoUse>,
+    /// Its agents neither snoozed nor settled, and its live shells.
+    live: usize,
+}
+
+impl Entry<'_> {
+    fn recency(&self) -> Option<i64> {
+        self.used_ms.max(self.history.as_ref().map(|h| h.at_ms))
+    }
+
+    fn tag(&self, now_ms: i64) -> Option<String> {
+        if self.live > 0 {
+            return Some(format!("{} live", self.live));
+        }
+        let when = |ms| match sidebar::ago(ms, now_ms) {
+            now if now == "now" => now,
+            ago => format!("{ago} ago"),
+        };
+        match (&self.history, self.used_ms) {
+            (Some(h), used) if used.is_none_or(|u| h.at_ms > u) => Some(format!(
+                "{} · {}",
+                crate::search::harness_name(h.harness),
+                when(h.at_ms)
+            )),
+            (_, used) => used.map(when),
+        }
+    }
+}
+
+fn project_use(model: &SidebarModel, id: &ProjectId) -> (Option<i64>, usize) {
+    let agents: Vec<_> = model
+        .agents()
+        .chain(&model.ended)
+        .filter(|a| a.project.as_ref() == Some(id))
+        .collect();
+    let shells: Vec<_> = model
+        .shells()
+        .filter(|s| s.worktree.project == *id)
+        .collect();
+    let used = agents
         .iter()
-        .flat_map(|project| {
-            project.worktrees.iter().map(move |group| {
-                let worktree = WorktreeRef {
-                    project: project.id.clone(),
-                    path: group.path.clone(),
-                };
-                Row {
-                    current: current == Some(&worktree),
-                    target: Target::NewShell(worktree),
-                    project: project.name.clone(),
-                    glyph: None,
-                    panes: 0,
-                    number: None,
-                    title: group.label.clone(),
-                    detail: project.name.clone(),
-                    path: sidebar::tilde(&group.path),
-                    tabs: None,
-                }
+        .map(|a| a.last_activity_ms.max(a.created_ms))
+        .chain(shells.iter().map(|s| s.created_ms))
+        .max();
+    let live = agents
+        .iter()
+        .filter(|a| sidebar::model::is_live(&a.status) && a.disposition.is_none())
+        .count()
+        + shells.iter().filter(|s| s.is_live()).count();
+    (used, live)
+}
+
+/// The picker's rows for `query`: the recently used projects and
+/// repositories, most recent first, then the rest under the root they
+/// are in, by name. `repos` are chasmd's, once it answered: a registered
+/// project it doesn't list, its root gone, is left out unless live.
+pub fn project_rows(
+    model: &SidebarModel,
+    repos: Option<&[Repo]>,
+    query: &str,
+    now_ms: i64,
+) -> Vec<Row> {
+    let mut entries: Vec<Entry> = Vec::new();
+    for group in &model.projects {
+        let path = group
+            .worktrees
+            .iter()
+            .find(|w| w.main)
+            .map_or_else(|| group.root.clone(), |w| w.path.clone());
+        let (used_ms, live) = project_use(model, &group.id);
+        let listed = repos.is_none_or(|repos| {
+            repos
+                .iter()
+                .any(|r| r.project.as_ref() == Some(&group.id) || r.path == path)
+        });
+        if !listed && live == 0 {
+            continue;
+        }
+        entries.push(Entry {
+            name: group.name.clone(),
+            path,
+            group: Some(group),
+            root: None,
+            used_ms,
+            history: None,
+            live,
+        });
+    }
+    for repo in repos.into_iter().flatten() {
+        let known = entries.iter_mut().find(|e| {
+            e.path == repo.path
+                || e.group
+                    .is_some_and(|g| repo.project.as_ref() == Some(&g.id))
+        });
+        if let Some(entry) = known {
+            entry.root = repo.root.clone();
+            entry.history = repo.last.clone();
+            continue;
+        }
+        entries.push(Entry {
+            name: repo.name.clone(),
+            path: repo.path.clone(),
+            group: None,
+            root: repo.root.clone(),
+            used_ms: None,
+            history: repo.last.clone(),
+            live: 0,
+        });
+    }
+    let (mut recent, mut rest): (Vec<Entry>, Vec<Entry>) = entries
+        .into_iter()
+        .partition(|e| e.live > 0 || e.recency().is_some());
+    recent.sort_by_key(|e| (e.live == 0, std::cmp::Reverse(e.recency())));
+    rest.sort_by(|a, b| {
+        (&a.root, a.name.to_lowercase(), &a.path).cmp(&(&b.root, b.name.to_lowercase(), &b.path))
+    });
+    let mut rows = Vec::new();
+    let sections =
+        recent
+            .into_iter()
+            .map(|e| ("Recent".to_owned(), e))
+            .chain(rest.into_iter().map(|e| {
+                let section = e.root.as_deref().map_or_else(
+                    || "Projects".to_owned(),
+                    |r| format!("In {}", sidebar::tilde(r)),
+                );
+                (section, e)
+            }));
+    for (section, entry) in sections {
+        let main = entry.group.and_then(|g| {
+            let w = g.worktrees.iter().find(|w| w.main)?;
+            Some(WorktreeRef {
+                project: g.id.clone(),
+                path: w.path.clone(),
             })
-        })
-        .collect()
+        });
+        rows.push(Row {
+            target: main.map_or_else(|| Target::OpenRepo(entry.path.clone()), Target::NewShell),
+            project: section.clone(),
+            glyph: Some((Icon::Repo, style::faint())),
+            title: entry.name.clone(),
+            detail: entry.name.clone(),
+            path: sidebar::tilde(&entry.path),
+            tag: entry.tag(now_ms),
+            live: entry.live > 0,
+            ..Row::default()
+        });
+        for w in entry.group.iter().flat_map(|g| &g.worktrees) {
+            if w.main {
+                continue;
+            }
+            let group = entry.group.expect("a project's worktree");
+            rows.push(Row {
+                target: Target::NewShell(WorktreeRef {
+                    project: group.id.clone(),
+                    path: w.path.clone(),
+                }),
+                project: section.clone(),
+                glyph: Some((Icon::Branch, style::faint())),
+                title: w.label.clone(),
+                detail: entry.name.clone(),
+                path: sidebar::tilde(&w.path),
+                typed_only: true,
+                ..Row::default()
+            });
+        }
+    }
+    if let Some(dir) = typed_dir(query)
+        && !rows
+            .iter()
+            .any(|r| r.target == Target::OpenRepo(dir.clone()))
+    {
+        rows.push(Row {
+            target: Target::OpenRepo(dir.clone()),
+            glyph: Some((Icon::Folder, style::faint())),
+            title: sidebar::tilde(&dir),
+            // Matches what was typed, however it was written.
+            detail: query.trim().to_owned(),
+            tag: Some("use this path".into()),
+            ..Row::default()
+        });
+    }
+    rows
+}
+
+/// `path` with a leading `~` for the home directory.
+fn expand(path: &str) -> PathBuf {
+    match (path.strip_prefix('~'), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            PathBuf::from(home).join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The directory a query names, if it is a path to one.
+fn typed_dir(query: &str) -> Option<String> {
+    let query = query.trim();
+    if !(query.starts_with('/') || query.starts_with('~')) {
+        return None;
+    }
+    let dir = expand(query);
+    if !dir.is_dir() {
+        return None;
+    }
+    let dir = dir.to_string_lossy();
+    let dir = dir.trim_end_matches('/');
+    Some(if dir.is_empty() { "/" } else { dir }.to_owned())
+}
+
+/// A typed path completed: its last component extended to what every
+/// directory in its parent starting with it shares, and a `/` after one
+/// that only one does. `None` when nothing completes it further.
+pub fn complete_path(query: &str) -> Option<String> {
+    let query = query.trim_start();
+    if !(query.starts_with('/') || query.starts_with('~')) {
+        return None;
+    }
+    let (parent, prefix) = match query.rfind('/') {
+        Some(at) => query.split_at(at + 1),
+        // `~` alone.
+        None => return Some(format!("{query}/")),
+    };
+    let mut names: Vec<String> = std::fs::read_dir(expand(parent))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix) && (prefix.starts_with('.') || !n.starts_with('.')))
+        .collect();
+    names.sort();
+    let first = names.first()?;
+    let shared = names.iter().fold(first.len(), |n, name| {
+        first
+            .char_indices()
+            .zip(name.chars())
+            .take_while(|((_, a), b)| a == b)
+            .last()
+            .map_or(0, |((i, a), _)| i + a.len_utf8())
+            .min(n)
+    });
+    let mut done = format!("{parent}{}", &first[..shared]);
+    if names.len() == 1 {
+        done.push('/');
+    }
+    (done != query).then_some(done)
 }
 
 /// The rows that match `query`, by index, in order: each of its words is
@@ -159,6 +419,7 @@ pub fn filter(rows: &[Row], query: &str) -> Vec<usize> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     rows.iter()
         .enumerate()
+        .filter(|(_, row)| !(row.typed_only && words.is_empty()))
         .filter(|(_, row)| {
             let text = format!("{} {} {}", row.detail, row.title, row.path).to_lowercase();
             words.iter().all(|w| text.contains(w.as_str()))
@@ -180,9 +441,23 @@ pub enum Mode {
     NewShell,
 }
 
+/// What the project picker lists besides the registered projects.
+struct Picker {
+    model: Rc<SidebarModel>,
+    /// chasmd's repositories, once it answered.
+    repos: Option<Vec<Repo>>,
+    req: FetchId,
+    /// Why chasmd couldn't list them.
+    error: Option<String>,
+    now_ms: i64,
+    _fetched: Subscription,
+}
+
 pub struct Chooser {
     mode: Mode,
     rows: Vec<Row>,
+    /// The project picker's sources, in [`Mode::NewShell`].
+    picker: Option<Picker>,
     query: Entity<Editor>,
     /// The rows that match, by index.
     shown: Vec<usize>,
@@ -223,6 +498,7 @@ impl Chooser {
         Self {
             mode,
             rows,
+            picker: None,
             query,
             shown,
             selected,
@@ -232,11 +508,93 @@ impl Chooser {
         }
     }
 
+    /// The project picker: the registered projects at once, the
+    /// repositories under the project roots once chasmd lists them.
+    pub fn projects(
+        hub: Entity<SyncHub>,
+        model: Rc<SidebarModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let now_ms = sidebar::now_ms();
+        let rows = project_rows(&model, None, "", now_ms);
+        let mut this = Self::new(Mode::NewShell, rows, window, cx);
+        this.selected = 0;
+        this.scroll.scroll_to_item(0);
+        this.shown = filter(&this.rows, "");
+        let fetched = cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
+            this.fetched(fetched, cx)
+        });
+        let req = hub.update(cx, |hub, _| hub.fetch(FetchReq::Repos {}));
+        this.picker = Some(Picker {
+            model,
+            repos: None,
+            req,
+            error: None,
+            now_ms,
+            _fetched: fetched,
+        });
+        this
+    }
+
+    fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_mut().filter(|p| p.req == fetched.req) else {
+            return;
+        };
+        match &fetched.body {
+            Ok(FetchBody::Repos { repos }) => picker.repos = Some(repos.clone()),
+            Ok(other) => picker.error = Some(format!("unexpected answer {other:?}")),
+            Err(FetchError::Internal { message }) => picker.error = Some(message.clone()),
+            Err(e) => picker.error = Some(format!("{e:?}")),
+        }
+        // The highlighted row stays highlighted.
+        let kept = self
+            .shown
+            .get(self.selected)
+            .and_then(|ix| self.rows.get(*ix))
+            .map(|r| r.target.clone());
+        self.rebuild(cx);
+        self.selected = kept
+            .and_then(|t| self.shown.iter().position(|ix| self.rows[*ix].target == t))
+            .unwrap_or(0);
+        self.scroll.scroll_to_item(self.selected);
+        cx.notify();
+    }
+
+    /// The rows for the query as it is, and those of them shown.
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text().to_owned();
+        if let Some(picker) = &self.picker {
+            self.rows = project_rows(
+                &picker.model,
+                picker.repos.as_deref(),
+                &query,
+                picker.now_ms,
+            );
+        }
+        self.shown = filter(&self.rows, &query);
+    }
+
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.shown = filter(&self.rows, self.query.read(cx).text());
+        self.rebuild(cx);
         self.selected = 0;
         self.scroll.scroll_to_item(0);
         cx.notify();
+    }
+
+    /// Completes a typed path, as a shell's ⇥ does.
+    fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_none() {
+            return;
+        }
+        let Some(done) = complete_path(self.query.read(cx).text()) else {
+            return;
+        };
+        self.query.update(cx, |editor, cx| {
+            editor.replace_all(&done, cx);
+            editor.select_range(done.len()..done.len(), cx);
+        });
+        window.focus(&self.query.read(cx).focus_handle(cx), cx);
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -260,7 +618,11 @@ impl Chooser {
     fn row(&self, at: usize, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = at == self.selected;
         let tab = matches!(row.target, Target::Tab(..));
+        let picker = self.picker.is_some();
+        // A project's name in the picker, not a branch.
+        let project = picker && row.glyph.is_some_and(|(g, _)| g == Icon::Repo);
         let heading = match at.checked_sub(1) {
+            _ if row.project.is_empty() => None,
             None => Some(true),
             Some(prev) => self
                 .shown
@@ -299,7 +661,11 @@ impl Chooser {
             .id(("chooser-row", at))
             .flex_none()
             .h(px(34.))
-            .pl(px(if tab { 52. } else { 30. }))
+            .pl(px(match (tab, row.typed_only) {
+                (true, _) => 52.,
+                (false, true) => 44.,
+                (false, false) => 30.,
+            }))
             .pr(px(10.))
             .flex()
             .items_center()
@@ -348,7 +714,10 @@ impl Chooser {
                     .map(|d| {
                         // A worktree is named by its branch, a shell's tab
                         // by what it runs.
-                        if !tab || row.glyph.is_none() {
+                        if project {
+                            d.text_size(style::size::S13)
+                                .font_weight(FontWeight::SEMIBOLD)
+                        } else if !tab || row.glyph.is_none() || picker {
                             d.font_family(style::mono()).text_size(style::size::S12)
                         } else {
                             d.text_size(style::size::S13)
@@ -378,6 +747,17 @@ impl Chooser {
                     .text_size(style::size::S11_5)
                     .text_color(style::faint())
                     .child(SharedString::from(c))
+            }))
+            .children(row.tag.clone().map(|t| {
+                div()
+                    .flex_none()
+                    .text_size(style::size::S11_5)
+                    .text_color(if row.live {
+                        style::run()
+                    } else {
+                        style::faint()
+                    })
+                    .child(SharedString::from(t))
             }));
         div()
             .flex_none()
@@ -392,7 +772,11 @@ impl Chooser {
                     .text_size(style::size::S10_5)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::faint())
-                    .child(SharedString::from(row.project.to_uppercase()))
+                    .child(SharedString::from(if picker {
+                        row.project.clone()
+                    } else {
+                        row.project.to_uppercase()
+                    }))
             }))
             .child(line)
     }
@@ -465,11 +849,12 @@ impl Render for Chooser {
                 "No window or worktree matches.",
             ),
             Mode::NewShell => (
-                "New shell in…  project, branch or path",
+                "Open project…  name, branch or ~/path",
                 "open shell",
-                "No worktree matches.",
+                "No project matches.",
             ),
         };
+        let error = self.picker.as_ref().and_then(|p| p.error.clone());
         let typed = !self.query.read(cx).text().is_empty();
         let rows: Vec<_> = self
             .shown
@@ -495,6 +880,7 @@ impl Render for Chooser {
                     cx.emit(ChooserEvent::Dismissed(Some("escape")))
                 }),
             )
+            .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
             .occlude()
             .absolute()
             .inset_0()
@@ -534,7 +920,7 @@ impl Render for Chooser {
                                     if self.mode == Mode::Windows {
                                         Icon::Search
                                     } else {
-                                        Icon::Terminal
+                                        Icon::Repo
                                     },
                                     style::icon::I14,
                                 )
@@ -581,7 +967,17 @@ impl Render for Chooser {
                                         .child(empty),
                                 )
                             })
-                            .children(rows),
+                            .children(rows)
+                            .children(error.map(|e| {
+                                div()
+                                    .px(px(10.))
+                                    .py(px(8.))
+                                    .text_size(style::size::S11_5)
+                                    .text_color(style::faint())
+                                    .child(SharedString::from(format!(
+                                        "Repositories under the project roots aren't listed: {e}"
+                                    )))
+                            })),
                     )
                     .child(
                         div()
@@ -598,6 +994,9 @@ impl Render for Chooser {
                             .text_color(style::faint())
                             .child(key_hint(&["↑", "↓"], "choose"))
                             .child(key_hint(&["↵"], enter))
+                            .when(self.picker.is_some(), |d| {
+                                d.child(key_hint(&["⇥"], "complete path"))
+                            })
                             .child(div().flex_1())
                             .child(key_hint(&["esc"], "close")),
                     ),
@@ -629,7 +1028,7 @@ mod tests {
         }
     }
 
-    fn model() -> SidebarModel {
+    fn base_rows() -> Vec<IndexRow> {
         let worktree = |path: &str, branch: &str, main: bool| {
             IndexRow::Worktree(WorktreeRow {
                 project: ProjectId("p".into()),
@@ -643,7 +1042,7 @@ mod tests {
                 pr: None,
             })
         };
-        let rows = [
+        vec![
             IndexRow::Project(ProjectRow {
                 id: ProjectId("p".into()),
                 name: "acme".into(),
@@ -654,8 +1053,11 @@ mod tests {
             worktree("/a", "main", true),
             worktree("/b", "feat-login", false),
             worktree("/c", "fix-crash", false),
-        ];
-        SidebarModel::build(&rows, |c: &str| PathBuf::from(c))
+        ]
+    }
+
+    fn model() -> SidebarModel {
+        SidebarModel::build(&base_rows(), |c: &str| PathBuf::from(c))
     }
 
     fn window(n: u16, name: &str) -> LayoutWindow {
@@ -734,18 +1136,168 @@ mod tests {
         assert!(filter(&rows, "nothing").is_empty());
     }
 
+    fn repo(path: &str, project: Option<&str>, last: Option<i64>) -> Repo {
+        Repo {
+            path: path.into(),
+            name: path.rsplit('/').next().unwrap().into(),
+            project: project.map(|p| ProjectId(p.into())),
+            root: Some("/code".into()),
+            last: last.map(|at_ms| chasm_protocol::RepoUse {
+                harness: chasm_protocol::Harness::Claude,
+                at_ms,
+            }),
+        }
+    }
+
+    fn row_texts(rows: &[Row], shown: &[usize]) -> Vec<(String, String, Option<String>)> {
+        shown
+            .iter()
+            .map(|ix| {
+                let r = &rows[*ix];
+                (r.project.clone(), r.title.clone(), r.tag.clone())
+            })
+            .collect()
+    }
+
+    const DAY: i64 = 86_400_000;
+
     #[test]
-    fn new_shell_lists_worktrees_only() {
-        let rows = shell_rows(&model(), Some(&wt("/b")));
+    fn picker_lists_recent_projects_then_repositories_by_name() {
+        let mut rows: Vec<IndexRow> = Vec::new();
+        let model = model();
+        // Before chasmd answers: the registered projects, used or not.
+        let before = project_rows(&model, None, "", 10 * DAY);
+        let all = filter(&before, "");
         assert_eq!(
-            rows.iter().map(|r| r.target.clone()).collect::<Vec<_>>(),
+            row_texts(&before, &all),
+            [("Projects".into(), "acme".into(), None)]
+        );
+        // acme's main worktree is where its row opens a shell.
+        assert_eq!(before[0].target, Target::NewShell(wt("/a")));
+
+        let repos = [
+            repo("/a", Some("p"), Some(9 * DAY)),
+            repo("/code/zeta", None, None),
+            repo("/code/beta", None, None),
+            repo("/code/consult", None, Some(5 * DAY)),
+        ];
+        let after = project_rows(&model, Some(&repos), "", 10 * DAY);
+        let shown = filter(&after, "");
+        assert_eq!(
+            row_texts(&after, &shown),
             [
-                Target::NewShell(wt("/a")),
-                Target::NewShell(wt("/b")),
-                Target::NewShell(wt("/c")),
+                (
+                    "Recent".into(),
+                    "acme".into(),
+                    Some("Claude · 1d ago".into())
+                ),
+                (
+                    "Recent".into(),
+                    "consult".into(),
+                    Some("Claude · 5d ago".into())
+                ),
+                ("In /code".into(), "beta".into(), None),
+                ("In /code".into(), "zeta".into(), None),
             ]
         );
-        assert!(rows[1].current);
-        assert_eq!(titles(&rows, &filter(&rows, "login")), ["feat-login"]);
+        assert_eq!(
+            after[shown[1]].target,
+            Target::OpenRepo("/code/consult".into())
+        );
+        // A project's other worktrees are listed once something is typed.
+        let typed = filter(&after, "acme");
+        assert_eq!(
+            typed
+                .iter()
+                .map(|ix| after[*ix].title.as_str())
+                .collect::<Vec<_>>(),
+            ["acme", "feat-login", "fix-crash"]
+        );
+        assert_eq!(after[typed[1]].target, Target::NewShell(wt("/b")));
+
+        // A registered project chasmd doesn't list, its root gone, isn't
+        // offered.
+        let gone = project_rows(&model, Some(&repos[1..]), "", 10 * DAY);
+        assert!(gone.iter().all(|r| r.title != "acme"));
+
+        // Chasm's own use counts, and live work leads.
+        rows.extend(base_rows());
+        rows.push(IndexRow::Session(chasm_protocol::SessionSummary {
+            harness: chasm_protocol::Harness::Claude,
+            approvals: Default::default(),
+            model: None,
+            mode: None,
+            effort: None,
+            run_approvals: None,
+            id: ulid(900),
+            cwd: "/a".into(),
+            project: Some(ProjectId("p".into())),
+            title: None,
+            status: chasm_protocol::SessionStatus::Idle {},
+            attention: None,
+            effective_attention: None,
+            disposition: None,
+            stop: None,
+            unseen: false,
+            draft_preview: None,
+            queued: 0,
+            open_request: None,
+            created_ms: DAY,
+            last_activity_ms: DAY,
+        }));
+        let busy = SidebarModel::build(&rows, |c: &str| PathBuf::from(c));
+        let live = project_rows(&busy, Some(&repos), "", 10 * DAY);
+        assert_eq!(live[0].title, "acme");
+        assert_eq!(live[0].tag.as_deref(), Some("1 live"));
+        assert!(live[0].live);
+    }
+
+    #[test]
+    fn picker_offers_a_typed_directory_and_completes_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_str().unwrap().to_owned();
+        for dir in ["checkle", "checklist", "claude-history", ".hidden"] {
+            std::fs::create_dir(tmp.path().join(dir)).unwrap();
+        }
+        std::fs::write(tmp.path().join("check.txt"), "").unwrap();
+        let model = model();
+        let path = format!("{root}/checkle");
+        let rows = project_rows(&model, Some(&[]), &path, 0);
+        let shown = filter(&rows, &path);
+        let last = &rows[*shown.last().unwrap()];
+        assert_eq!(last.target, Target::OpenRepo(path.clone()));
+        assert_eq!(last.tag.as_deref(), Some("use this path"));
+        // A trailing slash names the same directory.
+        let rows = project_rows(&model, Some(&[]), &format!("{path}/"), 0);
+        assert!(
+            rows.iter()
+                .any(|r| r.target == Target::OpenRepo(path.clone()))
+        );
+        // Not a directory, or not a path: nothing offered.
+        assert!(project_rows(&model, Some(&[]), &format!("{root}/nope"), 0).is_empty());
+        assert!(project_rows(&model, Some(&[]), "checkle", 0).is_empty());
+
+        // The shared part of what starts with it, then the one match.
+        assert_eq!(
+            complete_path(&format!("{root}/ch")),
+            Some(format!("{root}/checkl"))
+        );
+        // Nothing more is shared: nothing to complete.
+        assert_eq!(complete_path(&format!("{root}/checkl")), None);
+        assert_eq!(
+            complete_path(&format!("{root}/checkle")),
+            Some(format!("{root}/checkle/"))
+        );
+        assert_eq!(
+            complete_path(&format!("{root}/cl")),
+            Some(format!("{root}/claude-history/"))
+        );
+        // Hidden directories only when asked for; files never.
+        assert_eq!(
+            complete_path(&format!("{root}/.h")),
+            Some(format!("{root}/.hidden/"))
+        );
+        assert_eq!(complete_path(&format!("{root}/x")), None);
+        assert_eq!(complete_path("checkle"), None);
     }
 }
