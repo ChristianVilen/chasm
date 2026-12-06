@@ -181,6 +181,16 @@ pub fn list(tools: &Tools, root: &Path) -> Result<Vec<Snapshot>, String> {
     Ok(found)
 }
 
+/// Deletes `snapshot`'s ref if it still names it.
+pub fn delete(tools: &Tools, root: &Path, snapshot: &Snapshot) -> Result<(), String> {
+    git::run(
+        tools,
+        root,
+        ["update-ref", "-d", &snapshot.reference, &snapshot.oid],
+    )
+    .map(drop)
+}
+
 /// Deletes the snapshots older than [`EXPIRY_MS`] at `now_ms`, each only
 /// if its ref still names the snapshot read. Returns the refs deleted.
 pub fn expire(tools: &Tools, root: &Path, now_ms: i64) -> Result<Vec<String>, String> {

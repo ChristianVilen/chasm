@@ -665,6 +665,44 @@ fn pre_remove_runs_and_new_work_it_leaves_stops_the_removal() {
     assert!(wt.join("hook-made.txt").exists());
 }
 
+/// A `pre_remove` hook that fails leaves the worktree, and with it no
+/// snapshot to list as removed; one that changed files first keeps the
+/// snapshot of what it changed.
+#[test]
+fn a_failing_pre_remove_hook_keeps_a_snapshot_only_of_what_it_changed() {
+    let sb =
+        Sandbox::new("pre_remove:\n  - test ! -e edit-me || echo edited > README\n  - exit 3\n");
+    let wt = sb.created("failing");
+    fs::write(wt.join("README"), "dirty\n").unwrap();
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    match sb.remove(&wt, &shown.token, false) {
+        Err(RemoveError::Failed { snapshot, .. }) => assert!(snapshot.is_none()),
+        other => panic!("{other:?}"),
+    }
+    assert!(wt.exists());
+    assert!(snapshot::list(&sb.tools, &sb.root).unwrap().is_empty());
+
+    fs::write(wt.join("edit-me"), "").unwrap();
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    match sb.remove(&wt, &shown.token, false) {
+        Err(RemoveError::Failed { snapshot, .. }) => assert!(snapshot.is_some()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fs::read_to_string(wt.join("README")).unwrap(), "edited\n");
+    assert_eq!(snapshot::list(&sb.tools, &sb.root).unwrap().len(), 1);
+
+    // A hook that moved to another branch keeps it too: its snapshot
+    // names the branch it was on.
+    let sb = Sandbox::new("pre_remove:\n  - git switch -q -c renamed\n  - exit 3\n");
+    let wt = sb.created("switching");
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    match sb.remove(&wt, &shown.token, false) {
+        Err(RemoveError::Failed { snapshot, .. }) => assert!(snapshot.is_some()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(snapshot::list(&sb.tools, &sb.root).unwrap().len(), 1);
+}
+
 #[test]
 fn a_locked_worktree_is_refused_before_its_hooks_run() {
     let sb = Sandbox::new("pre_remove:\n  - echo ran\n");

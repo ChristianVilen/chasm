@@ -108,7 +108,9 @@ pub enum RemoveError {
         inspection: Box<Inspection>,
         snapshot: Option<Box<Snapshot>>,
     },
-    /// Step `step` failed; the worktree stays.
+    /// Step `step` failed; the worktree stays. The snapshot stays only
+    /// if the worktree no longer matches it, as after a hook that changed
+    /// files before it failed.
     Failed {
         step: usize,
         error: StepError,
@@ -173,6 +175,49 @@ impl RemovePlan {
     /// Runs the removal if the worktree still matches `token`, calling
     /// `on_step` as each step starts.
     pub fn run(
+        &self,
+        token: &Token,
+        now_ms: i64,
+        ctx: &mut StepCtx<'_>,
+        on_step: &mut dyn FnMut(usize),
+    ) -> Result<Removed, RemoveError> {
+        let tools = ctx.tools;
+        match self.steps_run(token, now_ms, ctx, on_step) {
+            Err(RemoveError::Failed {
+                step,
+                error,
+                snapshot: Some(kept),
+            }) if self.matches(tools, &kept) => {
+                // Nothing is lost that the worktree, still there, doesn't
+                // hold; kept, the snapshot would show as removed.
+                let snapshot = match snapshot::delete(tools, &self.main_root, &kept) {
+                    Ok(()) => None,
+                    Err(e) => {
+                        (ctx.on_line)(&format!("deleting the snapshot failed: {e}"));
+                        Some(kept)
+                    }
+                };
+                Err(RemoveError::Failed {
+                    step,
+                    error,
+                    snapshot,
+                })
+            }
+            other => other,
+        }
+    }
+
+    /// Whether the worktree is as `kept` holds it, on the same branch.
+    fn matches(&self, tools: &Tools, kept: &Snapshot) -> bool {
+        inspect::inspect(tools, &self.project(), &self.path).is_ok_and(|now| {
+            now.token.head == kept.head
+                && now.token.branch == kept.branch
+                && now.token.work_tree == kept.work_tree
+                && now.token.index_tree == kept.index_tree
+        })
+    }
+
+    fn steps_run(
         &self,
         token: &Token,
         now_ms: i64,
