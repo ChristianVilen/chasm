@@ -38,6 +38,8 @@ pub const MAX_NOTIFY: usize = 4096;
 /// Longest OSC 7 directory, in bytes once decoded; a longer one is
 /// dropped, as a cut path names another directory.
 pub const MAX_CWD: usize = 4096;
+/// Most parameters vte passes for one OSC; it drops what follows the last.
+const MAX_OSC_PARAMS: usize = 16;
 /// Scrollback lines kept for the primary screen unless the terminal's
 /// launch says otherwise.
 pub const HISTORY: usize = 10_000;
@@ -413,7 +415,8 @@ fn osc(params: &[&[u8]], out: &mut Vec<Output>) {
     let text = |p: &[u8]| cut(String::from_utf8_lossy(p).into_owned(), MAX_NOTIFY);
     let rest = |from: usize| text(&params[from.min(params.len())..].join(&b';'));
     match params {
-        [b"7", url @ ..] => {
+        // A path with so many `;` that vte cut it names another directory.
+        [b"7", url @ ..] if params.len() < MAX_OSC_PARAMS => {
             if let Some(path) = file_url_path(&url.join(&b';')) {
                 out.push(Output::Meta(Meta::Cwd(path)));
             }
@@ -724,6 +727,19 @@ mod tests {
             format!("{}\x1b]7;file:///b\x07", osc7(MAX_CWD + 1)).as_bytes(),
         );
         assert_eq!(out, [Output::Meta(Meta::Cwd("/b".into()))]);
+        // `;` in a path splits it into OSC parameters, of which vte keeps
+        // 16: one with that many may be cut.
+        let semis = |n: usize| format!("/{}", "a;".repeat(n));
+        let out = feed(
+            &mut core,
+            format!("\x1b]7;file://{}\x07", semis(MAX_OSC_PARAMS - 3)).as_bytes(),
+        );
+        assert_eq!(out, [Output::Meta(Meta::Cwd(semis(MAX_OSC_PARAMS - 3)))]);
+        let out = feed(
+            &mut core,
+            format!("\x1b]7;file://{}\x07", semis(MAX_OSC_PARAMS + 4)).as_bytes(),
+        );
+        assert_eq!(out, []);
 
         // The limit falls inside an `é`, and a field separator follows it.
         let title = format!("{}é", "a".repeat(MAX_NOTIFY - 1));
