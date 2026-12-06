@@ -17,7 +17,7 @@ use crate::element::{TerminalElement, font_metrics};
 use crate::geometry::CellGeometry;
 use crate::grid::{Grid, ShapeKey};
 use crate::pointer::Pointer;
-use crate::selection::Selection;
+use crate::selection::{CopyText, Selection};
 use crate::theme::TerminalTheme;
 use crate::viewport::{LineId, Links, Position, Scrollback};
 
@@ -117,8 +117,8 @@ pub struct TerminalView {
     pub(crate) scroll: Scrollback,
     pub(crate) selection: Option<Selection>,
     pub(crate) pointer: Pointer,
-    /// A copy waits for history rows of the selection.
-    copy_pending: bool,
+    /// A copy waiting for history rows of the selection.
+    copy: Option<CopyText>,
     /// Whether the grid was last prepared from the live screen.
     prepared_live: bool,
     /// Graphemes the last prepare shaped that no view had shaped.
@@ -166,7 +166,7 @@ impl TerminalView {
             scroll: Scrollback::default(),
             selection: None,
             pointer: Pointer::default(),
-            copy_pending: false,
+            copy: None,
             prepared_live: true,
             shaped: 0,
             takes_input: true,
@@ -280,12 +280,9 @@ impl TerminalView {
         let Some(screen) = &self.screen else {
             return;
         };
-        // A copy holds the selection's rows until it has them all; a
-        // selection alone holds none, its rows being fetched again to copy.
-        let pin = self
-            .copy_pending
-            .then(|| self.selection.as_ref().and_then(Selection::primary_lines))
-            .flatten();
+        // A copy holds the rows it has yet to take; a selection alone
+        // holds none, its rows being fetched again to copy.
+        let pin = self.copy.as_ref().and_then(CopyText::lines_left);
         let synced = self.scroll.sync(screen, pages, changed, pin);
         // A selection starting on a row the shim no longer has can't be
         // copied.
@@ -302,12 +299,13 @@ impl TerminalView {
         if synced.rows_arrived || synced.renumbered || gone {
             cx.notify();
         }
-        // The rows the copy held go once it is done.
-        if self.copy_pending
-            && self.finish_copy(cx)
-            && let Some(screen) = &self.screen
-        {
-            self.scroll.evict(screen);
+        // The rows the copy has taken go.
+        if self.copy.is_some() {
+            self.finish_copy(cx);
+            if let Some(screen) = &self.screen {
+                let pin = self.copy.as_ref().and_then(CopyText::lines_left);
+                self.scroll.evict(screen, pin);
+            }
         }
     }
 
@@ -316,10 +314,7 @@ impl TerminalView {
         let Some(screen) = &self.screen else {
             return;
         };
-        let must = self
-            .copy_pending
-            .then(|| self.selection.as_ref().and_then(Selection::primary_lines))
-            .flatten();
+        let must = self.copy.as_ref().and_then(CopyText::lines_left);
         self.scroll
             .request(screen, must, |from, count| viewer.get_rows(from, count));
     }
@@ -331,7 +326,7 @@ impl TerminalView {
     pub fn park(&mut self) {
         self.grid.clear();
         self.shaped_with = None;
-        if !self.copy_pending {
+        if self.copy.is_none() {
             self.scroll.trim();
         }
     }
@@ -351,28 +346,30 @@ impl TerminalView {
 
     /// Copies the selection to the clipboard, once its rows are fetched.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        if self.selection.as_ref().is_none_or(Selection::is_empty) {
+        let Some(selection) = self.selection.clone().filter(|s| !s.is_empty()) else {
             return;
-        }
-        self.copy_pending = true;
+        };
+        self.copy = Some(CopyText::new(selection));
         if !self.finish_copy(cx) {
             cx.emit(ViewRequest::History);
         }
     }
 
-    /// Writes a pending copy if every row is here. Returns whether done.
+    /// Takes the rows a pending copy can, and writes it once it has them
+    /// all. Returns whether done.
     fn finish_copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let (Some(screen), Some(selection)) = (&self.screen, &self.selection) else {
-            self.copy_pending = false;
+        let (Some(screen), Some(copy)) = (&self.screen, &mut self.copy) else {
+            self.copy = None;
             return true;
         };
         let cols = usize::from(screen.size.0);
-        let rows = |line| self.scroll.row(screen, line).map(|(row, _)| row);
-        let Some(text) = selection.text(cols, rows) else {
+        let scroll = &self.scroll;
+        if !copy.advance(cols, |line| scroll.row(screen, line).map(|(row, _)| row)) {
             return false;
-        };
-        self.copy_pending = false;
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        if let Some(copy) = self.copy.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(copy.into_text()));
+        }
         true
     }
 
@@ -452,7 +449,7 @@ impl TerminalView {
 
     pub(crate) fn clear_selection(&mut self) {
         self.selection = None;
-        self.copy_pending = false;
+        self.copy = None;
     }
 
     /// A displayed row: its name, cells and link table.

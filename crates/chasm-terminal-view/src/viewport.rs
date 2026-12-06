@@ -151,9 +151,9 @@ impl Scrollback {
         }
     }
 
-    /// Drops rows over the cache budget, none held.
-    pub fn evict(&mut self, screen: &Screen) {
-        self.evict_over_budget(screen, None);
+    /// Drops rows over the cache budget, keeping those inside `pin`.
+    pub fn evict(&mut self, screen: &Screen, pin: Option<Range<u64>>) {
+        self.evict_over_budget(screen, pin);
     }
 
     /// Brings the view up to date with `screen` and takes `pages`.
@@ -787,5 +787,48 @@ mod tests {
             };
             assert!((top..top + 100).all(|l| sb.rows.contains_key(&l)));
         }
+    }
+
+    /// The copy loop of the view: ask for the rows the copy still needs,
+    /// sync holding them, take what arrived, drop what is over budget.
+    #[test]
+    fn copying_deep_history_stays_within_the_cache_budget() {
+        use crate::selection::{CopyText, Mode, Point, Selection};
+        let (cols, history) = (100, 20_000);
+        let mut sb = Scrollback::default();
+        let s = wide(cols, 10, history);
+        sb.sync(&s, Vec::new(), true, None);
+        let at = |line, col| Point {
+            line: LineId::Primary(line),
+            col,
+        };
+        let mut sel = Selection::new(Mode::Cells, at(0, 0), 0, 100, |_| None);
+        sel.extend(at(history - 1, 100), 99, 100, |_| None);
+        let mut copy = CopyText::new(sel);
+        let mut peak = 0;
+        for _ in 0..1000 {
+            let mut asked = None;
+            sb.request(&s, copy.lines_left(), |from, count| {
+                asked = Some((from, count));
+                Ok(())
+            });
+            let Some((from, count)) = asked else {
+                break;
+            };
+            let page = HistoryPage {
+                from_abs_line: from,
+                evicted_before: 0,
+                rows: (0..count).map(|_| row(&"h".repeat(100))).collect(),
+                history_gen: Some(1),
+                links: Vec::new(),
+            };
+            sb.sync(&s, vec![page], false, copy.lines_left());
+            peak = peak.max(sb.cells);
+            copy.advance(100, |l| sb.row(&s, l).map(|(row, _)| row));
+            sb.evict(&s, copy.lines_left());
+        }
+        assert_eq!(copy.lines_left(), None, "copy unfinished");
+        assert_eq!(copy.into_text().len(), 101 * history as usize - 1);
+        assert!(peak <= MAX_CACHED_CELLS + MAX_CELLS, "peak {peak} cells");
     }
 }

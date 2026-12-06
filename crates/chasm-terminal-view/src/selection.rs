@@ -79,14 +79,6 @@ impl Selection {
         self.start >= self.end
     }
 
-    /// The primary lines the selection covers.
-    pub fn primary_lines(&self) -> Option<Range<u64>> {
-        match (self.start.line, self.end.line) {
-            (LineId::Primary(a), LineId::Primary(b)) => Some(a..b + 1),
-            _ => None,
-        }
-    }
-
     /// The cells selected on `line`, whole graphemes, as `col..end`.
     pub fn cells_on(&self, line: LineId, row: &Row, cols: usize) -> Option<Range<usize>> {
         if self.is_empty() || line < self.start.line || line > self.end.line {
@@ -113,45 +105,90 @@ impl Selection {
     }
 
     /// The selected text, or `None` when a row isn't available.
+    #[cfg(test)]
     pub fn text<'a>(
         &self,
         cols: usize,
         rows: impl Fn(LineId) -> Option<&'a Row>,
     ) -> Option<String> {
-        let mut out = String::new();
-        if self.is_empty() {
-            return Some(out);
-        }
-        let mut line = self.start.line;
-        loop {
-            let row = rows(line)?;
-            let last = line == self.end.line;
-            if let Some(cells) = self.cells_on(line, row, cols) {
-                let mut text = String::new();
-                for c in cells.clone() {
-                    match row.cells.get(c) {
-                        Some(cell)
-                            if cell.width == Width::Spacer
-                                || cell.flags & Cell::FLAG_WRAP_PADDING != 0 => {}
-                        Some(cell) if !cell.text.is_empty() => text.push_str(&cell.text),
-                        _ => text.push(' '),
-                    }
+        let mut copy = CopyText::new(self.clone());
+        copy.advance(cols, rows).then(|| copy.into_text())
+    }
+
+    /// Appends the text of `line` to `out`, with the newline that ends it
+    /// when it isn't the last.
+    fn line_text(&self, line: LineId, row: &Row, cols: usize, out: &mut String) {
+        let last = line == self.end.line;
+        if let Some(cells) = self.cells_on(line, row, cols) {
+            let mut text = String::new();
+            for c in cells.clone() {
+                match row.cells.get(c) {
+                    Some(cell)
+                        if cell.width == Width::Spacer
+                            || cell.flags & Cell::FLAG_WRAP_PADDING != 0 => {}
+                    Some(cell) if !cell.text.is_empty() => text.push_str(&cell.text),
+                    _ => text.push(' '),
                 }
-                let soft_wrap = row.wrapped && !last;
-                let rest_blank = row.cells.iter().skip(cells.end).all(is_blank);
-                if !soft_wrap && rest_blank {
-                    text.truncate(text.trim_end_matches(' ').len());
-                }
-                out.push_str(&text);
             }
-            if last {
-                return Some(out);
+            let soft_wrap = row.wrapped && !last;
+            let rest_blank = row.cells.iter().skip(cells.end).all(is_blank);
+            if !soft_wrap && rest_blank {
+                text.truncate(text.trim_end_matches(' ').len());
             }
-            if !row.wrapped {
-                out.push('\n');
-            }
-            line = line.next()?;
+            out.push_str(&text);
         }
+        if !last && !row.wrapped {
+            out.push('\n');
+        }
+    }
+}
+
+/// The text of a selection, built a line at a time as its rows become
+/// available, so the rows already copied needn't stay around.
+#[derive(Debug)]
+pub struct CopyText {
+    selection: Selection,
+    /// The first line not yet copied; `None` once all are.
+    next: Option<LineId>,
+    text: String,
+}
+
+impl CopyText {
+    pub fn new(selection: Selection) -> Self {
+        let next = (!selection.is_empty()).then_some(selection.start.line);
+        Self {
+            selection,
+            next,
+            text: String::new(),
+        }
+    }
+
+    /// The primary lines still to copy.
+    pub fn lines_left(&self) -> Option<Range<u64>> {
+        match (self.next?, self.selection.end.line) {
+            (LineId::Primary(a), LineId::Primary(b)) => Some(a..b + 1),
+            _ => None,
+        }
+    }
+
+    /// Copies lines while `rows` has them. Returns whether every line is
+    /// copied.
+    pub fn advance<'a>(&mut self, cols: usize, rows: impl Fn(LineId) -> Option<&'a Row>) -> bool {
+        while let Some(line) = self.next {
+            let Some(row) = rows(line) else {
+                return false;
+            };
+            self.selection.line_text(line, row, cols, &mut self.text);
+            self.next = (line != self.selection.end.line)
+                .then(|| line.next())
+                .flatten();
+        }
+        true
+    }
+
+    /// The text, once [`CopyText::advance`] returned true.
+    pub fn into_text(self) -> String {
+        self.text
     }
 }
 
@@ -381,6 +418,32 @@ mod tests {
         let mut sel = Selection::new(Mode::Cells, p(100, 5), 5, 8, get);
         sel.extend(p(101, 3), 3, 8, get);
         assert_eq!(sel.text(8, get).unwrap(), "fg中x");
+    }
+
+    #[test]
+    fn copy_takes_rows_as_they_come_and_lets_earlier_ones_go() {
+        let mut rows = lines(&[
+            ("one", false),
+            ("twotwotw", true),
+            ("three", false),
+            ("four", false),
+        ]);
+        let all = rows.clone();
+        let get = |l| all.get(&l);
+        let mut sel = Selection::new(Mode::Cells, p(100, 1), 1, 8, get);
+        sel.extend(p(103, 2), 2, 8, get);
+        let mut copy = CopyText::new(sel);
+        assert_eq!(copy.lines_left(), Some(100..104));
+        // Only the first two rows are here.
+        rows.retain(|l, _| *l < LineId::Primary(102));
+        assert!(!copy.advance(8, |l| rows.get(&l)));
+        assert_eq!(copy.lines_left(), Some(102..104));
+        // They are let go; the rest arrives.
+        rows = all.clone();
+        rows.retain(|l, _| *l >= LineId::Primary(102));
+        assert!(copy.advance(8, |l| rows.get(&l)));
+        assert_eq!(copy.lines_left(), None);
+        assert_eq!(copy.into_text(), "ne\ntwotwotwthree\nfo");
     }
 
     #[test]
