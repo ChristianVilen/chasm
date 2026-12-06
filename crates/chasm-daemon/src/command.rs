@@ -652,6 +652,15 @@ fn execute_with(
     (result, fx)
 }
 
+/// Whether `action_id` has a receipt stored.
+pub(crate) fn has_receipt(db: &Connection, action_id: ActionId) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM receipts WHERE action_id = ?1)",
+        [action_id.to_string()],
+        |r| r.get(0),
+    )
+}
+
 /// Stores `result` as the receipt of `action_id`.
 pub(crate) fn store_receipt(
     tx: &Connection,
@@ -1280,7 +1289,7 @@ fn decide(
             done()
         }
         Action::UndoSnooze { session, snooze } => {
-            if receipt_exists(tx, *snooze)?.is_none() {
+            if !has_receipt(tx, *snooze)? {
                 return Ok(rejected(Rejection::NotFound {}));
             }
             if !disposition::undo(tx, &session.to_string(), *snooze, now)? {
@@ -1291,7 +1300,7 @@ fn decide(
         Action::Settle { session } => settle(tx, st, action_id, *session, live, resuming, now, fx)?,
         Action::UndoSettle { session, settle } => {
             let session = session.to_string();
-            if receipt_exists(tx, *settle)?.is_none() {
+            if !has_receipt(tx, *settle)? {
                 return Ok(rejected(Rejection::NotFound {}));
             }
             // A later settle's stop doesn't make a stale undo wait.
@@ -1576,15 +1585,6 @@ fn restore(tx: &Connection, session: &str) -> rusqlite::Result<ActResult> {
     }
     disposition::restore(tx, session)?;
     Ok(done())
-}
-
-fn receipt_exists(tx: &Connection, action_id: ActionId) -> rusqlite::Result<Option<()>> {
-    tx.query_row(
-        "SELECT 1 FROM receipts WHERE action_id = ?1",
-        [action_id.to_string()],
-        |_| Ok(()),
-    )
-    .optional()
 }
 
 /// Approve, Deny or Answer `request`.

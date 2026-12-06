@@ -590,6 +590,34 @@ fn a_restart_mid_hook_stops_the_hook_and_interrupts_the_operation() {
 }
 
 #[test]
+fn an_interrupted_operation_keeps_its_result_past_the_receipt_window() {
+    let mut fx = Fixture::new(30_000);
+    let action = fx.create("gate-x", true);
+    // Made an hour ago: by the restart, past the receipts retention kept.
+    let made = chasm_client::new_action_id().0.timestamp_ms() - 3_600_000;
+    let id = ActionId(ulid::Ulid::from_parts(made, 1));
+    {
+        let app = App::new(&fx.live);
+        app.client.act_with_id(id, action.clone());
+        wait_for_pid("the hook to start", &fx.dir.join("hook.pid"));
+    }
+    fx.live.kill9();
+    fx.live
+        .env
+        .db()
+        .execute(
+            "UPDATE daemon SET receipts_pruned_before = ?1",
+            [made as i64 + 1],
+        )
+        .unwrap();
+    fx.live.start();
+
+    let mut app = App::new(&fx.live);
+    let interrupted = failure(app.act_as(id, action));
+    assert_eq!(interrupted.stage, WorktreeStage::Interrupted);
+}
+
+#[test]
 fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
     let mut fx = Fixture::new(30_000);
     let worktree = fx.worktree("hold-r");

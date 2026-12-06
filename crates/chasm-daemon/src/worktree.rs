@@ -1955,8 +1955,10 @@ pub fn reconcile(shared: &Shared) -> Vec<String> {
         let stored = (|| {
             let mut db = shared.db();
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Stored even for an ID retention calls expired: the action
+            // is known to have run, and its sender gets this result.
             if let (Some(action), Some(hash)) = (action.and_then(|a| a.parse().ok()), &hash)
-                && command::receipt(&tx, action, hash)?.is_none()
+                && !command::has_receipt(&tx, action)?
             {
                 command::store_receipt(&tx, action, hash, &result)?;
             }
