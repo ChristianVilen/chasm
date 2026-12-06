@@ -232,38 +232,70 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         {
             return resume_ended(shared, session, &run, marked);
         }
-        let live = shared.engine().live(session)?;
-        let current = crate::source::parse_run(&run).ok_or_else(|| format!("bad run {run}"))?;
-        // A run shows in the evidence from its first line on.
-        let running = match live.run {
-            RunState::Running { run } => run == current,
-            RunState::NotStarted {} => true,
-            RunState::Ended { run, .. } => run < current,
-        };
-        if !running
-            || live
-                .open_requests
-                .iter()
-                .any(|r| matches!(r.req, Request::Unsupported { .. }))
-        {
+        let Some(turn) = next_turn(shared, session, &run)? else {
             return Ok(());
+        };
+        let Some(prepared) = prepare(shared, session, &run, &turn)? else {
+            return Ok(());
+        };
+        // The write was made with no lock held; the run may have moved on
+        // meanwhile.
+        if next_turn(shared, session, &run)?.as_ref() != Some(&turn) {
+            continue;
         }
-        let (steer_only, wait_turn) = match live.turn {
-            TurnState::Running { .. } => (true, None),
-            TurnState::Idle {} => {
-                if in_flight(&shared.db(), session, &run, &live).map_err(|e| e.to_string())? {
-                    return Ok(());
-                }
-                (false, Some(turn_key(live.last_turn)))
-            }
-        };
-        let ready = live.ready_session(current);
-        if !dispatch(shared, session, &run, steer_only, wait_turn, ready)? {
-            return Ok(());
+        match commit(shared, session, &run, &turn, prepared)? {
+            Committed::Yes => {}
+            Committed::No => return Ok(()),
+            Committed::Again => continue,
         }
         shared.engine().control_changed(session);
         crate::live::kick(shared, &(session.to_owned(), run));
     }
+}
+
+/// How the next prompt goes into a run, decided from its live state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Turn {
+    /// A turn runs: only a steer prompt goes, into it.
+    steer_only: bool,
+    /// The turn a prompt written while none runs waits behind.
+    wait_turn: Option<String>,
+    /// The provider session of the run's finished handshake.
+    ready: Option<String>,
+}
+
+/// How the next prompt goes into `run`, or `None` while none can.
+fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, String> {
+    let live = shared.engine().live(session)?;
+    let current = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
+    // A run shows in the evidence from its first line on.
+    let running = match live.run {
+        RunState::Running { run } => run == current,
+        RunState::NotStarted {} => true,
+        RunState::Ended { run, .. } => run < current,
+    };
+    if !running
+        || live
+            .open_requests
+            .iter()
+            .any(|r| matches!(r.req, Request::Unsupported { .. }))
+    {
+        return Ok(None);
+    }
+    let (steer_only, wait_turn) = match live.turn {
+        TurnState::Running { .. } => (true, None),
+        TurnState::Idle {} => {
+            if in_flight(&shared.db(), session, run, &live).map_err(|e| e.to_string())? {
+                return Ok(None);
+            }
+            (false, Some(turn_key(live.last_turn)))
+        }
+    };
+    Ok(Some(Turn {
+        steer_only,
+        wait_turn,
+        ready: live.ready_session(current).map(str::to_owned),
+    }))
 }
 
 /// Whether a run launched with `ran` must restart for the session's
@@ -868,58 +900,117 @@ fn marked_since(
     Ok(now.iter().any(|a| !marked.contains(a)))
 }
 
-/// Moves the next prompt to the outbox for `run`: the oldest steer prompt
-/// if `steer_only`, else the oldest prompt. `false` if there is none or
-/// the run can't be written to.
-fn dispatch(
+/// The next prompt for a run and its write.
+struct Prepared {
+    prompt: Queued,
+    intent: String,
+    payload: Vec<u8>,
+}
+
+/// Whether [`commit`] moved the prompt.
+enum Committed {
+    Yes,
+    /// Nothing to move, or the run can't be written to.
+    No,
+    /// Another prompt went ahead of it, or it is gone.
+    Again,
+}
+
+/// The next prompt for `run`, the oldest steer prompt if only steers go,
+/// else the oldest, with its write: its attachments are read from the store
+/// and encoded with no lock held, so a large image doesn't stall other
+/// actions. `None` if there is none, or the harness can't write it.
+fn prepare(
     shared: &Shared,
     session: &str,
     run: &str,
-    steer_only: bool,
-    wait_turn: Option<String>,
-    ready: Option<&str>,
-) -> Result<bool, String> {
+    turn: &Turn,
+) -> Result<Option<Prepared>, String> {
+    let seq = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
+    let (prompt, driver) = {
+        let db = shared.db();
+        // As [`commit`] will find it, so nothing is read for a run that
+        // can't take it.
+        let writable = writable(&db, &shared.state(), session, seq).map_err(|e| e.to_string())?;
+        if !matches!(writable, Writable::Yes(_))
+            || !turn.steer_only && stale_approvals(&db, session).map_err(|e| e.to_string())?
+        {
+            return Ok(None);
+        }
+        let Some(prompt) = next_prompt(&db, session, turn.steer_only)? else {
+            return Ok(None);
+        };
+        (prompt, crate::harness::session_driver(&db, session)?)
+    };
+    let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
+    let attachments = crate::attach::from_json(&prompt.attachments);
+    let content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
+    let ready = turn.ready.as_deref();
+    let Some(payload) = driver.prompt(&intent, prompt.action, &content, ready) else {
+        return Ok(None);
+    };
+    Ok(Some(Prepared {
+        prompt,
+        intent,
+        payload,
+    }))
+}
+
+fn next_prompt(db: &Connection, session: &str, steer_only: bool) -> Result<Option<Queued>, String> {
+    let queue = queued(db, session).map_err(|e| e.to_string())?;
+    Ok(match steer_only {
+        true => queue.into_iter().find(|p| p.steer),
+        false => queue.into_iter().next(),
+    })
+}
+
+/// Moves the prepared prompt to the outbox for `run`, if it is still the
+/// next one and the run can be written to.
+fn commit(
+    shared: &Shared,
+    session: &str,
+    run: &str,
+    turn: &Turn,
+    prepared: Prepared,
+) -> Result<Committed, String> {
+    let seq = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
+    let Prepared {
+        prompt,
+        intent,
+        payload,
+    } = prepared;
     let mut db = shared.db();
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     let st = shared.state();
-    let seq = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
-    // Gone, it keeps its prompts until a run is resumed; not attached now,
-    // its attach looks again.
+    // Gone, it keeps its prompts until a run is resumed; not attached
+    // now, its attach looks again.
     if !matches!(
         writable(&tx, &st, session, seq).map_err(|e| e.to_string())?,
         Writable::Yes(_)
     ) {
-        return Ok(false);
+        return Ok(Committed::No);
     }
-    let queue = queued(&tx, session).map_err(|e| e.to_string())?;
-    let next = if steer_only {
-        queue.iter().find(|p| p.steer)
-    } else {
-        queue.first()
+    let Some(next) = next_prompt(&tx, session, turn.steer_only)? else {
+        return Ok(Committed::No);
     };
-    let Some(prompt) = next else {
-        return Ok(false);
-    };
+    // A prompt's text and attachments never change, but another may have
+    // gone ahead of it, or it may be gone.
+    if (next.action, &next.text, &next.attachments)
+        != (prompt.action, &prompt.text, &prompt.attachments)
+    {
+        return Ok(Committed::Again);
+    }
     // A run about to restart for its approvals mode takes only steers into
     // the turn it runs.
-    if !steer_only && stale_approvals(&tx, session).map_err(|e| e.to_string())? {
-        return Ok(false);
+    if !turn.steer_only && stale_approvals(&tx, session).map_err(|e| e.to_string())? {
+        return Ok(Committed::No);
     }
     // A turn starts on the latest model choice, however recently made.
-    if !steer_only {
+    if !turn.steer_only {
         enqueue_model(&tx, session, run)?;
     }
-    let driver = crate::harness::session_driver(&tx, session)?;
-    let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
-    // The attachments were checked when the prompt was sent, and the store
-    // keeps every file: reading them is quick.
-    let attachments = crate::attach::from_json(&prompt.attachments);
-    let content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
-    let Some(payload) = driver.prompt(&intent, prompt.action, &content, ready) else {
-        return Ok(false);
-    };
     match outbox::enqueue_action(
         &tx,
         &intent,
@@ -927,7 +1018,7 @@ fn dispatch(
         run,
         "user",
         &payload,
-        Some(prompt.action),
+        Some(next.action),
         now_ms(),
     ) {
         Ok(_) | Err(EnqueueError::Conflict(_)) => {}
@@ -935,18 +1026,18 @@ fn dispatch(
     }
     let moved = tx
         .execute(
-            "UPDATE prompts SET status = 'dispatched', run = ?1, intent_id = ?2, wait_turn = ?3 \
-             WHERE seq = ?4 AND status = 'queued'",
-            params![run, intent, wait_turn, prompt.seq],
+            "UPDATE prompts SET status = 'dispatched', run = ?1, intent_id = ?2, \
+             wait_turn = ?3 WHERE seq = ?4 AND status = 'queued'",
+            params![run, intent, turn.wait_turn, next.seq],
         )
         .map_err(|e| e.to_string())?;
     if moved != 1 {
-        return Ok(false);
+        return Ok(Committed::No);
     }
-    // Committed with the state lock held, so the run checked writable
-    // still is.
+    // Committed with the state lock held, so the run checked writable still
+    // is.
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(true)
+    Ok(Committed::Yes)
 }
 
 /// Starts the first run of a session allocated with no run: run 1, or
