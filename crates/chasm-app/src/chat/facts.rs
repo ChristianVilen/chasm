@@ -1,11 +1,14 @@
 //! What the `Index` says of the chat's session that changes how it draws:
-//! its harness and what that harness can do, and where it runs.
+//! its harness and what that harness can do, where it runs, and the setup
+//! of the new worktree it waits on.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use chasm_model::{AgentMode, ApprovalMode, Harness, HarnessCaps, SessionId};
-use chasm_protocol::{Availability, HarnessRow, Key, ProjectId, Row, SessionStatus, WorktreeRef};
+use chasm_protocol::{
+    Availability, HarnessRow, Key, ProjectId, Row, SessionStatus, WorktreeOpRow, WorktreeRef,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Facts {
@@ -34,6 +37,9 @@ pub(super) struct Facts {
     /// The worktree its cwd is in, the innermost, and its branch.
     pub worktree: Option<(WorktreeRef, Option<String>)>,
     pub cwd: String,
+    /// The setup of the new worktree it was made in, while its prompts
+    /// wait on it.
+    pub setup: Option<Box<WorktreeOpRow>>,
 }
 
 impl Facts {
@@ -45,8 +51,10 @@ impl Facts {
         let mut daemon = Vec::new();
         let mut project = None;
         let mut worktree: Option<(WorktreeRef, Option<String>)> = None;
+        let mut setup = None;
         for row in rows.values() {
             match row {
+                Row::WorktreeOp(op) if op.session == Some(session) => setup = Some(op.clone()),
                 Row::Daemon(d) => daemon = d.harnesses.clone(),
                 Row::Project(p) if Some(&p.id) == s.project.as_ref() => project = Some(p),
                 Row::Worktree(w)
@@ -97,6 +105,7 @@ impl Facts {
             project_name: project.map(|p| p.name.clone()),
             worktree,
             cwd: s.cwd.clone(),
+            setup,
         })
     }
 

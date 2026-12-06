@@ -1124,6 +1124,7 @@ impl ChatView {
             .collect();
         let queued = (!live.queued.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
+            let held = self.setup_row().is_some();
             let n = live.queued.len();
             strip()
                 .child(
@@ -1135,7 +1136,9 @@ impl ChatView {
                         .text_color(style::muted())
                         .child(SharedString::from(format!(
                             "{n} queued{}",
-                            if running {
+                            if held {
+                                " · runs after setup"
+                            } else if running {
                                 " · runs after this turn"
                             } else {
                                 ""

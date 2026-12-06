@@ -347,6 +347,14 @@ pub struct WorktreeOpRow {
     /// every step is done.
     pub step: u32,
     pub state: WorktreeOpState,
+    /// The session a create made in the worktree once it existed; its
+    /// prompts wait while this row is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionId>,
+    /// The step it stopped at may be skipped with
+    /// [`crate::Action::ContinueWorktreeOp`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_continue: bool,
     /// The latest output lines, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub log: Vec<String>,

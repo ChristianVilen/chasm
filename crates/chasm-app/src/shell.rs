@@ -25,7 +25,7 @@ use chasm_model::{ActionId, Harness, PaneId, RunSeq, SessionId, TerminalId, Wind
 use chasm_protocol::layout::{LayoutAction, PlaceResource, Placement};
 use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, Key, ProjectId, Refusal, Rejection, Row,
-    TerminalLifecycle, Topic, WorktreeRef,
+    TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
 };
 use chasm_shim_protocol::{InputEvent, Key as TermKey, KeyKind, Mods, Rgb};
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
@@ -1418,9 +1418,26 @@ impl Shell {
         }
         if self.creating == Some(acked.id) {
             self.creating = None;
-            if let ActResult::Rejected { reason } = &acked.result {
-                self.notice = Some(format!("No new worktree: {}", describe(reason)));
-                cx.notify();
+            match &acked.result {
+                // Its checkout's setup failed; the agent's chat shows it.
+                ActResult::Rejected {
+                    reason: Rejection::WorktreeFailed(failure),
+                } if !matches!(
+                    failure.stage,
+                    WorktreeStage::Plan | WorktreeStage::Create | WorktreeStage::Session
+                ) =>
+                {
+                    self.notice = Some(format!(
+                        "The new worktree's setup failed: {}",
+                        failure.message
+                    ));
+                    cx.notify();
+                }
+                ActResult::Rejected { reason } => {
+                    self.notice = Some(format!("No new worktree: {}", describe(reason)));
+                    cx.notify();
+                }
+                ActResult::Done { .. } => {}
             }
             return;
         }

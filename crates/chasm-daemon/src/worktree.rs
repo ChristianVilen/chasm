@@ -16,12 +16,21 @@
 //! [`WorktreeOpRow`]: at once when a step starts or ends, and with new
 //! output lines at most every [`PUBLISH_INTERVAL`].
 //!
+//! A create with an agent makes its session as soon as the checkout
+//! exists, before files and hooks: one transaction writes the session, its
+//! tab, its first prompt and the row's `session_id`. While the row is
+//! there the session [`holds`]: the scheduler starts no run for its
+//! prompts. A create without a branch name has its branch named by
+//! `claude` from the prompt while the other steps run, and renamed in its
+//! last step, before the agent can start.
+//!
 //! When the run ends, the project's worktrees are read again and queued
 //! for the global actor, then one transaction stores the receipt and
 //! either deletes the row (success, or a removal stopped by a change) or
 //! keeps it as failed, at the step that failed, with what a create was
-//! asked to start in the worktree once it is made. A created worktree's
-//! session is allocated in the same transaction.
+//! asked to start in the worktree once it is made. A create that succeeds
+//! lays out its session's tab as the config's `panes` say, in the same
+//! transaction, and its session's prompts go.
 //!
 //! A running row found when chasmd starts belongs to an operation it
 //! stopped during: its hook, if it still runs, is stopped, and the row is
@@ -37,12 +46,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::{Catalog, Project, Tools};
-use chasm_model::{ActionId, Harness, SessionId};
+use chasm_model::{ActionId, Harness, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,
     RemovedBranch, RemovedWorktree, SendMode, ServerMsg, UnpushedCommit, WorktreeFailure,
     WorktreeInspection, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeProcess,
-    WorktreeRef, WorktreeStage, WorktreeUpstream,
+    WorktreeStage, WorktreeUpstream,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use chasm_worktree::inspect::{self, Inspection, Upstream};
@@ -71,6 +80,11 @@ const LOG_LINES: usize = 200;
 const LOG_BYTES: usize = 32 * 1024;
 /// How long a hook left by a previous chasmd has to stop after `TERM`.
 const ORPHAN_GRACE: Duration = Duration::from_secs(3);
+/// Runs in place of `claude` to name a branch, with `claude`'s arguments.
+/// Without it, the `claude` agents run as names branches.
+pub const NAMING_BIN_ENV: &str = "CHASM_NAMING_BIN";
+/// How long naming a branch may take.
+const NAMING_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Operations running now, by operation ID.
 #[derive(Default)]
@@ -118,6 +132,8 @@ struct Op {
     /// The step to start at.
     from: usize,
     started_ms: i64,
+    /// The session a create made in its worktree.
+    session: Option<SessionId>,
 }
 
 impl Op {
@@ -149,6 +165,10 @@ impl Op {
                 p.steps.iter().map(RemoveStep::label).collect(),
             ),
         };
+        let can_continue = matches!(
+            state,
+            WorktreeOpState::Failed { .. } | WorktreeOpState::Interrupted {}
+        ) && skippable(&self.plan, step);
         WorktreeOpRow {
             id: self.id,
             kind: self.kind,
@@ -158,6 +178,8 @@ impl Op {
             steps,
             step: step as u32,
             state,
+            session: self.session,
+            can_continue,
             log: Vec::new(),
             log_truncated: false,
             started_ms: self.started_ms,
@@ -353,16 +375,25 @@ pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
     );
     drop(running);
     publish(shared, op.id, Some(progress.row()));
+    let namer = namer(shared, &op);
     let op = Arc::new(op);
     let (thread_shared, thread_op, thread_stop, thread_progress) =
         (shared.clone(), op.clone(), stop.clone(), progress.clone());
     let spawned = thread::Builder::new()
         .name("chasmd-worktree".into())
-        .spawn(move || run(&thread_shared, &thread_op, &thread_stop, &thread_progress));
+        .spawn(move || {
+            run(
+                &thread_shared,
+                &thread_op,
+                &thread_stop,
+                &thread_progress,
+                namer,
+            )
+        });
     if let Err(e) = spawned {
         // Run here rather than leave it admitted with nothing running it.
         eprintln!("chasmd: cannot start a worktree operation's thread: {e}");
-        return run(shared, &op, &stop, &progress);
+        return run(shared, &op, &stop, &progress, None);
     }
     let thread_shared = shared.clone();
     let _ = thread::Builder::new()
@@ -518,11 +549,18 @@ fn plan(
                     "the prompt is over the {MAX_WRITE}-byte limit"
                 )));
             }
-            request.prompt = prompt.clone();
+            let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
+            let name = name.trim();
+            if name.is_empty() && prompt.is_none() {
+                return Err(fail(
+                    "name the branch, or give a first prompt to name it from".into(),
+                ));
+            }
             request.agent = *agent || prompt.is_some();
+            request.prompt = prompt;
             let req = CreateRequest {
-                branch: name,
-                base: base.as_deref(),
+                branch: (!name.is_empty()).then_some(name),
+                base: base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
                 start: None,
             };
             Plan::Create(Box::new(
@@ -566,6 +604,7 @@ fn plan(
         hash: hash.to_vec(),
         from: 0,
         started_ms: now_ms(),
+        session: None,
     })
 }
 
@@ -574,7 +613,23 @@ fn plan(
 fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Result<Op, ActResult> {
     let (action_id, hash, kind) = (op.id, op.hash.clone(), op.kind);
     let hash = hash.as_slice();
-    if busy(running, op.path()) {
+    // A setup that holds a session keeps its worktree until it ends.
+    let held = |db: &Connection| -> rusqlite::Result<bool> {
+        let mut stmt = db.prepare("SELECT op_id FROM worktree_ops WHERE session_id IS NOT NULL")?;
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in ids.iter().filter_map(|id| id.parse::<ActionId>().ok()) {
+            if let Some(Ok(stored)) = read_op(db, id)?
+                && stored.op.path() == op.path()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let held = op.kind == WorktreeOpKind::Remove && held(&shared.db()).map_err(internal)?;
+    if held || busy(running, op.path()) {
         return Err(store_rejection(
             shared,
             action_id,
@@ -661,7 +716,8 @@ struct Stored {
 fn read_op(db: &Connection, id: ActionId) -> rusqlite::Result<Option<Result<Stored, String>>> {
     db.query_row(
         "SELECT kind, project_id, state, plan, request, step, log, log_truncated, failure, \
-         started_at, pending_action, pending_hash FROM worktree_ops WHERE op_id = ?1",
+         started_at, pending_action, pending_hash, session_id FROM worktree_ops \
+         WHERE op_id = ?1",
         [id.to_string()],
         |r| {
             let kind: String = r.get(0)?;
@@ -671,6 +727,7 @@ fn read_op(db: &Connection, id: ActionId) -> rusqlite::Result<Option<Result<Stor
             let failure: Option<String> = r.get(8)?;
             let pending: Option<String> = r.get(10)?;
             let hash: Option<Vec<u8>> = r.get(11)?;
+            let session: Option<String> = r.get(12)?;
             let parsed = (|| -> Result<Stored, String> {
                 Ok(Stored {
                     op: Op {
@@ -683,6 +740,9 @@ fn read_op(db: &Connection, id: ActionId) -> rusqlite::Result<Option<Result<Stor
                         hash: hash.unwrap_or_default(),
                         from: 0,
                         started_ms: r.get(9).map_err(|e| e.to_string())?,
+                        session: session
+                            .map(|s| s.parse().map_err(|_| format!("bad session {s}")))
+                            .transpose()?,
                     },
                     state: r.get(2).map_err(|e| e.to_string())?,
                     step: r.get::<_, i64>(5).map_err(|e| e.to_string())? as usize,
@@ -737,7 +797,11 @@ fn skippable(plan: &Plan, step: usize) -> bool {
     match plan {
         Plan::Create(p) => matches!(
             p.steps.get(step),
-            Some(chasm_worktree::Step::Files | chasm_worktree::Step::Hook { .. })
+            Some(
+                chasm_worktree::Step::Files
+                    | chasm_worktree::Step::Hook { .. }
+                    | chasm_worktree::Step::Name
+            )
         ),
         Plan::Remove(_) => false,
     }
@@ -863,17 +927,20 @@ fn dismiss(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(internal)?;
         decided(&tx, shared, action_id, hash)?;
-        let state: Option<String> = tx
+        let state: Option<(String, bool)> = tx
             .query_row(
-                "SELECT state FROM worktree_ops WHERE op_id = ?1",
+                "SELECT state, session_id IS NOT NULL FROM worktree_ops WHERE op_id = ?1",
                 [id.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(internal)?;
-        let result = match state.as_deref() {
+        let result = match state.as_ref().map(|(s, held)| (s.as_str(), *held)) {
             None => rejected(Rejection::NotFound {}),
-            Some("running") => rejected(Rejection::WorktreeBusy {}),
+            Some(("running", _)) => rejected(Rejection::WorktreeBusy {}),
+            // Its session's prompts wait on it: continuing past the failed
+            // step lets them go, deliberately.
+            Some((_, true)) => rejected(Rejection::Unsupported {}),
             Some(_) => {
                 tx.execute(
                     "DELETE FROM worktree_ops WHERE op_id = ?1",
@@ -935,7 +1002,8 @@ fn timeout() -> Duration {
 enum Outcome {
     Created {
         path: PathBuf,
-        working_dir: PathBuf,
+        /// The session made in it once it existed.
+        session: Option<SessionId>,
     },
     Removed(remove::Removed),
     /// A removal found the worktree changed: nothing was deleted.
@@ -949,10 +1017,17 @@ enum Outcome {
     },
 }
 
-/// Runs `op`'s steps from `op.from`, then concludes it.
-fn run(shared: &Shared, op: &Op, stop: &AtomicBool, progress: &Arc<Progress>) {
+/// Runs `op`'s steps from `op.from`, then concludes it. `namer` is naming
+/// its branch, if it has that step still to run.
+fn run(
+    shared: &Arc<Shared>,
+    op: &Op,
+    stop: &AtomicBool,
+    progress: &Arc<Progress>,
+    namer: Option<Namer>,
+) {
     let outcome = match tools() {
-        Ok(tools) => steps(shared, op, &tools, stop, progress),
+        Ok(tools) => steps(shared, op, &tools, stop, progress, namer),
         Err(e) => Outcome::Failed {
             step: op.from,
             failure: failure(WorktreeStage::Plan, e, None),
@@ -962,12 +1037,22 @@ fn run(shared: &Shared, op: &Op, stop: &AtomicBool, progress: &Arc<Progress>) {
     refresh(shared, op.root());
     let concluded = conclude(shared, op, outcome, progress);
     progress.finish();
-    let (result, session, row) = match concluded {
+    let Concluded {
+        result,
+        released: session,
+        row,
+        terminals,
+    } = match concluded {
         Ok(concluded) => concluded,
         Err(e) => {
             // The row stays running, so a restart concludes it.
             eprintln!("chasmd: cannot store worktree operation {}: {e}", op.id);
-            (internal(e), None, Some(progress.row()))
+            Concluded {
+                result: internal(e),
+                released: None,
+                row: Some(progress.row()),
+                terminals: Vec::new(),
+            }
         }
     };
     let mut running = shared.worktree_ops.0.lock().unwrap();
@@ -975,12 +1060,14 @@ fn run(shared: &Shared, op: &Op, stop: &AtomicBool, progress: &Arc<Progress>) {
     // Queued with the map locked: a retry that finds no entry reads the
     // receipt and queues its Ack after these.
     publish(shared, op.id, row);
+    for (terminal, effect) in terminals {
+        shared.publish(GlobalMsg::Terminal(terminal));
+        crate::terminal::apply(shared, effect);
+    }
     if let Some(session) = session {
-        shared.publish(GlobalMsg::Session(session));
+        // Its prompts, held during setup, may go now.
         shared.publish(GlobalMsg::Workspace);
-        if op.request.prompt.is_some() {
-            shared.poke(&session.to_string());
-        }
+        shared.poke(&session.to_string());
     }
     for conn in waiters.map(|w| w.conns).unwrap_or_default() {
         let (done, _) = mpsc::channel();
@@ -1026,6 +1113,7 @@ fn steps(
     tools: &Tools,
     stop: &AtomicBool,
     progress: &Arc<Progress>,
+    mut namer: Option<Namer>,
 ) -> Outcome {
     let id = op.id.to_string();
     let on_step = |index: usize| {
@@ -1065,13 +1153,27 @@ fn steps(
     };
     match &op.plan {
         Plan::Create(plan) => {
+            let mut session = op.session;
             for index in op.from..plan.steps.len() {
                 on_step(index);
-                if let Err(e) = plan.run(index, &mut ctx) {
-                    let stage = match plan.steps[index] {
-                        chasm_worktree::Step::Worktree | chasm_worktree::Step::Restore => {
-                            WorktreeStage::Create
-                        }
+                let step = &plan.steps[index];
+                let ran = match step {
+                    // A stop between steps ends setup there.
+                    _ if stop.load(Ordering::Relaxed) => Err(StepError {
+                        kind: FailKind::Stopped,
+                        message: format!("stopped before {}", step.label()),
+                        exit_code: None,
+                    }),
+                    chasm_worktree::Step::Name => {
+                        name_branch(shared, op, plan, tools, namer.take(), stop, progress)
+                    }
+                    _ => plan.run(index, &mut ctx),
+                };
+                if let Err(e) = ran {
+                    let stage = match step {
+                        chasm_worktree::Step::Worktree
+                        | chasm_worktree::Step::Restore
+                        | chasm_worktree::Step::Name => WorktreeStage::Create,
                         chasm_worktree::Step::Files => WorktreeStage::Files,
                         chasm_worktree::Step::Hook { .. } => WorktreeStage::Hook,
                     };
@@ -1080,11 +1182,29 @@ fn steps(
                         failure: step_failure(stage, e),
                     };
                 }
+                if *step == chasm_worktree::Step::Worktree && op.request.agent && session.is_none() {
+                    match attach(shared, op, plan, progress) {
+                        Ok(made) => session = Some(made),
+                        Err(message) => {
+                            return Outcome::Failed {
+                                step: index,
+                                failure: failure(
+                                    WorktreeStage::Session,
+                                    format!(
+                                        "created {} but cannot start a session in it: {message}",
+                                        plan.path.display()
+                                    ),
+                                    None,
+                                ),
+                            };
+                        }
+                    }
+                }
             }
             on_step(plan.steps.len());
             Outcome::Created {
                 path: plan.path.clone(),
-                working_dir: plan.working_dir().to_path_buf(),
+                session,
             }
         }
         Plan::Remove(plan) => {
@@ -1127,15 +1247,24 @@ pub(crate) fn refresh(shared: &Shared, root: &Path) -> Option<Loaded> {
     loaded.recv_timeout(REFRESH_TIMEOUT).ok()
 }
 
+/// What concluding a run stored, for publishing.
+struct Concluded {
+    result: ActResult,
+    /// The session whose setup ended, whose prompts may go now.
+    released: Option<SessionId>,
+    /// The row to publish; `None` once it is deleted.
+    row: Option<WorktreeOpRow>,
+    /// Terminals its panes made, to start.
+    terminals: Vec<(TerminalId, crate::terminal::Effect)>,
+}
+
 /// Stores the run's result: the receipt, and the row deleted or failed.
-/// Returns the result, the session allocated, and the row to publish,
-/// `None` once it is deleted.
 fn conclude(
     shared: &Shared,
     op: &Op,
     outcome: Outcome,
     progress: &Progress,
-) -> Result<(ActResult, Option<SessionId>, Option<WorktreeOpRow>), String> {
+) -> Result<Concluded, String> {
     let (output, truncated) = progress.log_text();
     let log = progress.row().log;
     let fail = |step: usize, mut failure: WorktreeFailure| {
@@ -1144,40 +1273,11 @@ fn conclude(
         (step, failure)
     };
     let (result, session) = match outcome {
-        Outcome::Created { path, working_dir } => {
-            let session = if op.request.agent {
-                match allocate(shared, &working_dir.to_string_lossy()) {
-                    Ok(session) => Some(session),
-                    Err(reason) => {
-                        let message = match reason {
-                            Rejection::Internal { message } => message,
-                            other => format!("{other:?}"),
-                        };
-                        let steps = match &op.plan {
-                            Plan::Create(p) => p.steps.len(),
-                            Plan::Remove(p) => p.steps.len(),
-                        };
-                        let failed = fail(
-                            steps,
-                            failure(
-                                WorktreeStage::Session,
-                                format!(
-                                    "created {} but cannot start a session in it: {message}",
-                                    path.display()
-                                ),
-                                None,
-                            ),
-                        );
-                        return store(shared, op, &log, Err(failed), None);
-                    }
-                }
-            } else {
-                None
-            };
+        Outcome::Created { path, session } => {
             let result = ActResult::Done {
                 created: Some(Created::Worktree {
                     path: path.to_string_lossy().into_owned(),
-                    session: session.as_ref().map(|(s, _)| *s),
+                    session,
                 }),
                 draft_rev: None,
             };
@@ -1212,23 +1312,32 @@ fn conclude(
     store(shared, op, &log, Ok(result), session)
 }
 
-/// In one transaction: the session's rows, if any, with its tab in the
-/// worktree that holds its directory; the receipt; the row deleted on
-/// `Ok`, or failed at the step of an `Err`, with `log`.
+/// In one transaction: the receipt; the row deleted on `Ok`, with
+/// `session`'s tab laid out as the config's panes say, or failed at the
+/// step of an `Err`, with `log`.
 fn store(
     shared: &Shared,
     op: &Op,
     log: &[String],
     result: Result<ActResult, (usize, WorktreeFailure)>,
-    session: Option<(SessionId, String)>,
-) -> Result<(ActResult, Option<SessionId>, Option<WorktreeOpRow>), String> {
-    // The session gets a tab in the worktree that holds its directory, the
-    // new one, as git lists it.
-    let owner: Option<WorktreeRef> = match &session {
-        Some((_, cwd)) => crate::layout::owner_of_dir(shared, Path::new(cwd)).unwrap_or_else(|e| {
-            eprintln!("chasmd: no tab for the session in {cwd}: {e}");
-            None
-        }),
+    session: Option<SessionId>,
+) -> Result<Concluded, String> {
+    let panes = match (&op.plan, session, &result) {
+        (Plan::Create(plan), Some(session), Ok(_)) => plan
+            .panes
+            .as_ref()
+            .filter(|p| !p.is_agent_alone())
+            .map(|panes| (plan, session, panes)),
+        _ => None,
+    };
+    // The worktree's key, as the Index lists it, for its layout.
+    let owner = match panes {
+        Some((plan, ..)) => {
+            crate::layout::owner_of_dir(shared, plan.working_dir()).unwrap_or_else(|e| {
+                eprintln!("chasmd: no layout for {}: {e}", plan.path.display());
+                None
+            })
+        }
         None => None,
     };
     let mut db = shared.db();
@@ -1236,26 +1345,8 @@ fn store(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     let now = now_ms();
-    if let Some((session, cwd)) = &session {
-        command::insert_session(&tx, *session, cwd, Harness::Claude, false, now)
-            .map_err(|e| e.to_string())?;
-        if let Some(owner) = &owner {
-            crate::layout::place_new_session(&tx, owner, *session).map_err(|e| e.to_string())?;
-        }
-        if let Some(text) = &op.request.prompt {
-            command::queue(
-                &tx,
-                op.id,
-                &session.to_string(),
-                text,
-                &[],
-                SendMode::Queue,
-                now,
-            )
-            .map_err(|e| e.to_string())?;
-        }
-    }
-    let (result, row) = match result {
+    let mut terminals = Vec::new();
+    let (result, row, released) = match result {
         Err((step, failure)) => {
             let log = serde_json::to_string(log).expect("lines encode");
             tx.execute(
@@ -1276,20 +1367,233 @@ fn store(
                 .map_err(|e| e.to_string())?
                 .and_then(Result::ok)
                 .map(|s| s.row());
-            (rejected(Rejection::WorktreeFailed(failure)), row)
+            (rejected(Rejection::WorktreeFailed(failure)), row, None)
         }
         Ok(result) => {
+            if let (Some((plan, session, panes)), Some(owner)) = (panes, &owner) {
+                terminals = crate::layout::lay_out_panes(
+                    &tx,
+                    owner,
+                    session,
+                    panes,
+                    &plan.working_dir().to_string_lossy(),
+                    now,
+                )
+                .map_err(|e| e.to_string())?;
+            }
             tx.execute(
                 "DELETE FROM worktree_ops WHERE op_id = ?1",
                 [op.id.to_string()],
             )
             .map_err(|e| e.to_string())?;
-            (result, None)
+            (result, None, session)
         }
     };
     command::store_receipt(&tx, op.action, &op.hash, &result).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok((result, session.map(|(s, _)| s), row))
+    Ok(Concluded {
+        result,
+        released,
+        row,
+        terminals,
+    })
+}
+
+/// Whether `session`'s worktree is being set up, or its setup failed and
+/// waits: its prompts wait too.
+pub(crate) fn holds(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM worktree_ops WHERE session_id = ?1)",
+        [session],
+        |r| r.get(0),
+    )
+}
+
+/// Makes `op`'s session in the worktree `plan` just made: in one
+/// transaction, its row, its tab, its first prompt and the operation's
+/// `session_id`, which holds its prompts until setup ends.
+fn attach(
+    shared: &Shared,
+    op: &Op,
+    plan: &CreatePlan,
+    progress: &Progress,
+) -> Result<SessionId, String> {
+    // The Index lists the new worktree, so the session gets a tab in it.
+    refresh(shared, &plan.main_root);
+    let (session, cwd) =
+        allocate(shared, &plan.working_dir().to_string_lossy()).map_err(|reason| match reason {
+            Rejection::Internal { message } => message,
+            other => format!("{other:?}"),
+        })?;
+    let owner = crate::layout::owner_of_dir(shared, Path::new(&cwd)).unwrap_or_else(|e| {
+        eprintln!("chasmd: no tab for the session in {cwd}: {e}");
+        None
+    });
+    let stored = (|| {
+        let mut db = shared.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = now_ms();
+        command::insert_session(&tx, session, &cwd, Harness::Claude, false, now)?;
+        if let Some(owner) = &owner {
+            crate::layout::place_new_session(&tx, owner, session)?;
+        }
+        if let Some(text) = &op.request.prompt {
+            command::queue(
+                &tx,
+                op.id,
+                &session.to_string(),
+                text,
+                &[],
+                SendMode::Queue,
+                now,
+            )?;
+        }
+        tx.execute(
+            "UPDATE worktree_ops SET session_id = ?2, updated_at = ?3 WHERE op_id = ?1",
+            params![op.id.to_string(), session.to_string(), now],
+        )?;
+        tx.commit()
+    })();
+    stored.map_err(|e: rusqlite::Error| e.to_string())?;
+    shared.publish(GlobalMsg::Session(session));
+    shared.publish(GlobalMsg::Workspace);
+    progress.update(shared, |row| row.session = Some(session));
+    Ok(session)
+}
+
+/// A branch name being asked for.
+type Namer = thread::JoinHandle<Result<String, String>>;
+
+/// Starts naming `op`'s branch from its prompt, if it is a create with
+/// its naming step still to run.
+fn namer(shared: &Shared, op: &Op) -> Option<Namer> {
+    let Plan::Create(plan) = &op.plan else {
+        return None;
+    };
+    if !plan.steps[op.from.min(plan.steps.len())..].contains(&chasm_worktree::Step::Name) {
+        return None;
+    }
+    let prompt = op.request.prompt.clone()?;
+    let dir = shared.paths.data_dir.join("naming");
+    thread::Builder::new()
+        .name("chasmd-naming".into())
+        .spawn(move || ask_name(&prompt, &dir))
+        .ok()
+}
+
+/// Asks `claude`, or what [`NAMING_BIN_ENV`] names, for a branch name for
+/// `prompt`, in the empty directory `dir`.
+fn ask_name(prompt: &str, dir: &Path) -> Result<String, String> {
+    let tools = tools()?;
+    let env: std::collections::BTreeMap<String, String> = tools
+        .env
+        .iter()
+        .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
+        .collect();
+    let program = crate::harness::find_bin(
+        "claude",
+        std::env::var_os(NAMING_BIN_ENV)
+            .or_else(|| std::env::var_os(crate::harness::claude::CLAUDE_BIN_ENV))
+            .as_deref(),
+        &env,
+    )?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    chasm_worktree::naming::ask(Path::new(&program), dir, &tools.env, prompt, NAMING_TIMEOUT)
+}
+
+/// The naming step: renames the temporary branch to what `namer` found,
+/// else to a name from the prompt's first words. Keeps it, saying why,
+/// when it can't be renamed safely; fails only if git does.
+fn name_branch(
+    shared: &Shared,
+    op: &Op,
+    plan: &CreatePlan,
+    tools: &Tools,
+    namer: Option<Namer>,
+    stop: &AtomicBool,
+    progress: &Progress,
+) -> Result<(), StepError> {
+    // Named already, by a run chasmd stopped during before it moved on.
+    if !plan
+        .branch
+        .starts_with(chasm_worktree::create::TEMPORARY_PREFIX)
+    {
+        return Ok(());
+    }
+    let Some(prompt) = &op.request.prompt else {
+        progress.line(&format!(
+            "kept {}: there is no prompt to name it from",
+            plan.branch
+        ));
+        return Ok(());
+    };
+    let namer = match namer {
+        Some(namer) => namer,
+        None => {
+            let (prompt, dir) = (prompt.clone(), shared.paths.data_dir.join("naming"));
+            thread::spawn(move || ask_name(&prompt, &dir))
+        }
+    };
+    // The answer is waited for until a stop; the model's run then ends at
+    // its own timeout.
+    while !namer.is_finished() {
+        if stop.load(Ordering::Relaxed) {
+            return Err(StepError {
+                kind: FailKind::Stopped,
+                message: "naming the branch was stopped".into(),
+                exit_code: None,
+            });
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let asked = namer
+        .join()
+        .unwrap_or_else(|_| Err("naming panicked".into()));
+    let wanted = match asked {
+        Ok(name) => Some(name),
+        Err(e) => {
+            progress.line(&format!(
+                "naming with {}: {e}",
+                chasm_worktree::naming::MODEL
+            ));
+            chasm_worktree::naming::fallback(prompt)
+        }
+    };
+    let Some(wanted) = wanted else {
+        progress.line(&format!("kept {}: no name found", plan.branch));
+        return Ok(());
+    };
+    let name = match plan
+        .rename_branch(tools, &wanted)
+        .map_err(StepError::failed)?
+    {
+        Ok(name) => name,
+        Err(why) => {
+            progress.line(&why);
+            return Ok(());
+        }
+    };
+    progress.line(&format!("renamed branch {} to {name}", plan.branch));
+    let mut renamed = plan.clone();
+    renamed.branch = name.clone();
+    let saved = shared.with_db(|db| {
+        db.execute(
+            "UPDATE worktree_ops SET plan = ?2 WHERE op_id = ?1",
+            params![
+                op.id.to_string(),
+                serde_json::to_string(&Plan::Create(Box::new(renamed))).expect("a plan encodes")
+            ],
+        )
+    });
+    if let Err(e) = saved {
+        eprintln!(
+            "chasmd: cannot record worktree operation {}'s branch: {e}",
+            op.id
+        );
+    }
+    progress.update(shared, |row| row.branch = Some(name));
+    refresh(shared, &plan.main_root);
+    Ok(())
 }
 
 /// Interrupts every operation a previous chasmd stopped during, before any

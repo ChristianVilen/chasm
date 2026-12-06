@@ -3,9 +3,16 @@
 //! so a caller can record each and run a failed one again.
 //!
 //! The steps are: the git worktree (on a new branch from a base, on an
-//! existing branch, or restored from a snapshot), the config's files, then
-//! each `post_create` hook. A failed step leaves what the earlier ones
-//! made. Running the worktree step again finds the worktree it made.
+//! existing branch, or restored from a snapshot), the config's files, each
+//! `post_create` hook, then, for a worktree created without a branch name,
+//! naming its branch. A failed step leaves what the earlier ones made.
+//! Running the worktree step again finds the worktree it made.
+//!
+//! A worktree created without a branch name gets a temporary one,
+//! `wt-xxxx`, which is also its directory's name for good. The caller
+//! names the branch ([`crate::naming`]) and renames it in the last step
+//! ([`CreatePlan::rename_branch`]), before anything it starts there can
+//! push it.
 
 use std::ffi::OsString;
 use std::fs;
@@ -18,12 +25,14 @@ use serde::{Deserialize, Serialize};
 use crate::config::{self, Config, Files, Lookup};
 use crate::git;
 use crate::hooks::{self, StepCtx, StepError};
+use crate::panes::PaneLayout;
 
 /// What to create.
 #[derive(Clone, Debug)]
 pub struct CreateRequest<'a> {
     /// The branch: checked out if it exists, else created from `base`.
-    pub branch: &'a str,
+    /// `None` makes a new temporary branch, named later.
+    pub branch: Option<&'a str>,
     /// The base of a new branch, a local branch or any revision such as
     /// `origin/main`; the config's `base_branch`, else the current branch
     /// of `start`, by default.
@@ -62,6 +71,9 @@ pub enum Step {
         index: usize,
         command: String,
     },
+    /// Renames a temporary branch to the name the caller found for it;
+    /// run by the caller with [`CreatePlan::rename_branch`].
+    Name,
 }
 
 impl Step {
@@ -71,6 +83,7 @@ impl Step {
             Step::Worktree => "Create worktree".into(),
             Step::Restore => "Restore files".into(),
             Step::Files => "Copy and link files".into(),
+            Step::Name => "Name the branch".into(),
             Step::Hook { command, .. } => {
                 let first = command.lines().find(|l| !l.trim().is_empty());
                 let first = first.unwrap_or_default().trim();
@@ -102,6 +115,9 @@ pub struct CreatePlan {
     pub files: Files,
     pub hook_shell: Vec<String>,
     pub steps: Vec<Step>,
+    /// The tab a new session in it opens with, from the config's `panes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panes: Option<PaneLayout>,
 }
 
 /// The config `start` sees in `project`.
@@ -127,14 +143,18 @@ pub fn plan(
     let root = &project.root;
     let start = request.start.unwrap_or(root);
     let config = config(tools, project, start)?;
-    let branch = request.branch.trim();
-    if branch.is_empty() {
-        return Err("name the branch".into());
-    }
+    let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
+    let temporary = request.branch.is_none_or(|b| b.trim().is_empty());
+    let owned;
+    let branch = if temporary {
+        owned = temporary_branch(tools, root, &config, &worktrees)?;
+        owned.as_str()
+    } else {
+        request.branch.unwrap_or_default().trim()
+    };
     git::run(tools, root, ["check-ref-format", "--branch", branch])
         .map_err(|_| format!("{branch:?} isn't a valid branch name"))?;
-    let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
-    let source = if git::branch_exists(tools, root, branch)? {
+    let source = if !temporary && git::branch_exists(tools, root, branch)? {
         if let Some(w) = worktrees.iter().find(|w| w.branch_name() == Some(branch)) {
             return Err(format!(
                 "branch {branch} is already checked out at {}",
@@ -167,7 +187,51 @@ pub fn plan(
     )
     .join(&handle);
     check_free(&path, &worktrees)?;
-    Ok(build(project, branch, handle, path, source, &config, true))
+    let mut plan = build(project, branch, handle, path, source, &config, true);
+    if temporary {
+        plan.steps.push(Step::Name);
+    }
+    Ok(plan)
+}
+
+/// The prefix of a temporary branch's name.
+pub const TEMPORARY_PREFIX: &str = "wt-";
+
+/// A new `wt-xxxx` branch name no branch, worktree or directory has.
+fn temporary_branch(
+    tools: &Tools,
+    root: &Path,
+    config: &Config,
+    worktrees: &[chasm_catalog::Worktree],
+) -> Result<String, String> {
+    use std::hash::{BuildHasher, Hasher};
+    let base = resolved(
+        &config
+            .worktree_base(root, &tools.env)
+            .map_err(|e| e.to_string())?,
+    );
+    for _ in 0..32 {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        let n = hasher.finish();
+        let suffix: String = (0..4)
+            .map(|i| {
+                let d = (n >> (i * 8)) % 36;
+                char::from_digit(d as u32, 36).expect("below 36")
+            })
+            .collect();
+        let name = format!("{TEMPORARY_PREFIX}{suffix}");
+        if !git::branch_exists(tools, root, &name)?
+            && check_free(&base.join(config.handle(&name)), worktrees).is_ok()
+        {
+            return Ok(name);
+        }
+    }
+    Err("no free temporary branch name".into())
 }
 
 /// A plan for `source` at `path`, with the config's files, and its
@@ -213,6 +277,10 @@ pub(crate) fn build(
         files: config.files.clone(),
         hook_shell: config.hook_shell.clone(),
         steps,
+        panes: config
+            .panes
+            .as_deref()
+            .and_then(|p| crate::panes::layout(p, config.agent.as_deref())),
     }
 }
 
@@ -304,7 +372,88 @@ impl CreatePlan {
                 ];
                 hooks::run(&self.hook_shell, command, self.working_dir(), &vars, ctx)
             }
+            Step::Name => Err(StepError::failed(
+                "naming the branch takes a name; use rename_branch",
+            )),
         }
+    }
+
+    /// The last step of a worktree made on a temporary branch: renames
+    /// the branch to `wanted`, or `wanted-2` and so on if that is taken,
+    /// and returns the new name. Leaves it, returning `None` with why, if
+    /// the worktree no longer has the branch checked out or it was pushed
+    /// (it has an upstream or a remote branch of its name).
+    pub fn rename_branch(
+        &self,
+        tools: &Tools,
+        wanted: &str,
+    ) -> Result<Result<String, String>, String> {
+        let old = &self.branch;
+        let head = git::maybe(
+            tools,
+            &self.path,
+            ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        )?;
+        if head.as_deref() != Some(old.as_str()) {
+            return Ok(Err(format!(
+                "kept {}: the worktree has {} checked out",
+                old,
+                head.as_deref().unwrap_or("a detached HEAD")
+            )));
+        }
+        let upstream = git::maybe(
+            tools,
+            &self.main_root,
+            ["config", "--get", &format!("branch.{old}.remote")],
+        )?;
+        let remote = git::text(
+            tools,
+            &self.main_root,
+            [
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("refs/remotes/*/{old}"),
+            ],
+        )?;
+        if upstream.is_some() || !remote.is_empty() {
+            return Ok(Err(format!("kept {old}: it was pushed")));
+        }
+        let wanted = crate::config::slugify(wanted);
+        if wanted.is_empty() {
+            return Ok(Err(format!("kept {old}: no name")));
+        }
+        let mut refused = String::new();
+        for n in 1..=50 {
+            let name = match n {
+                1 => wanted.clone(),
+                n => format!("{wanted}-{n}"),
+            };
+            if git::branch_exists(tools, &self.main_root, &name)?
+                || git::run(
+                    tools,
+                    &self.main_root,
+                    ["check-ref-format", "--branch", &name],
+                )
+                .is_err()
+            {
+                continue;
+            }
+            // Moves the branch's config, its recorded base included, with
+            // it. A name git refuses, as one a branch's path is under or
+            // one taken meanwhile, gives way to the next.
+            match git::run(tools, &self.main_root, ["branch", "-m", old, &name]) {
+                Ok(_) => return Ok(Ok(name)),
+                Err(e) => refused = e,
+            }
+        }
+        Ok(Err(format!(
+            "kept {old}: {wanted} and its variants are taken{}",
+            if refused.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", refused.trim())
+            }
+        )))
     }
 
     /// Adds the worktree, or finds the one an earlier run of this step

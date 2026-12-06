@@ -200,12 +200,17 @@ impl Shell {
             this.layout(
                 LayoutAction::Place {
                     target: workspace::target(&open.worktree),
-                    resource: PlaceResource::Command {
-                        command: open.command.clone(),
-                        cwd: Some(open.cwd.clone()),
+                    resource: match &open.command {
+                        Some(command) => PlaceResource::Command {
+                            command: command.clone(),
+                            cwd: Some(open.cwd.clone()),
+                        },
+                        None => PlaceResource::Shell {
+                            cwd: Some(open.cwd.clone()),
+                        },
                     },
                     at: Placement::NewTab {
-                        name: Some(open.command.clone()),
+                        name: open.command.clone(),
                         activate: true,
                     },
                 },

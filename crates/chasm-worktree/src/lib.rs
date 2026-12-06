@@ -4,6 +4,9 @@
 //! - [`config`]: a project's `.workmux.yaml` over the global config.
 //! - [`create`]: a new worktree, its files and `post_create` hooks, as a
 //!   plan of steps run one at a time.
+//! - [`naming`]: a branch name for a worktree created without one, from
+//!   the prompt that starts work in it.
+//! - [`panes`]: the config's `panes` as a tab of split panes.
 //! - [`inspect`]: what removing a worktree would lose, and the token a
 //!   removal is checked against.
 //! - [`snapshot`]: what a removal kept, under `refs/chasm/removed/`, and
@@ -21,6 +24,8 @@ pub mod create;
 mod git;
 pub mod hooks;
 pub mod inspect;
+pub mod naming;
+pub mod panes;
 pub mod procs;
 pub mod remove;
 pub mod snapshot;

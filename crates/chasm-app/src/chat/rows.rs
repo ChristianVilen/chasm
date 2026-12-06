@@ -374,7 +374,7 @@ impl ChatView {
                 cx.emit(super::OpenCommand {
                     worktree: worktree.clone(),
                     cwd: cwd.clone(),
-                    command: harness.as_str().to_owned(),
+                    command: Some(harness.as_str().to_owned()),
                 })
             }))
         });

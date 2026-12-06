@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use chasm_client::{TopicHandle, View};
 use chasm_daemon::ctl::{Request as Ctl, Response};
-use chasm_daemon::worktree::TIMEOUT_ENV;
+use chasm_daemon::worktree::{NAMING_BIN_ENV, TIMEOUT_ENV};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, Action, ClientKind, Created, FetchBody, FetchReq, ProjectId, Rejection,
@@ -63,26 +63,54 @@ struct Fixture {
     _tmp: tempfile::TempDir,
 }
 
+/// Stands in for `claude` naming a branch: logs its last argument, the
+/// task, waits for `name-release` beside it if `name-gate` is there, and
+/// answers what `name` beside it holds.
+const NAMER: &str = r#"#!/bin/sh
+dir="$(dirname "$0")"
+for last; do :; done
+printf '%s\n' "$last" >> "$dir/named"
+if [ -e "$dir/name-gate" ]; then
+  while [ ! -e "$dir/name-release" ]; do sleep 0.05; done
+fi
+cat "$dir/name"
+"#;
+
 impl Fixture {
     fn new(timeout_ms: u64) -> Self {
+        Self::with_config(timeout_ms, "")
+    }
+
+    /// With `extra` added to the project's `.workmux.yaml`.
+    fn with_config(timeout_ms: u64, extra: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
         let recorder = dir.join("recorder");
         fs::write(&recorder, RECORDER).unwrap();
         fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+        let namer = dir.join("namer");
+        fs::write(&namer, NAMER).unwrap();
+        fs::set_permissions(&namer, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(dir.join("name"), "Fix Login Page\n").unwrap();
         let root = dir.join("repo");
         fs::create_dir(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         fs::write(
             root.join(".workmux.yaml"),
-            format!("hook_shell: ['{}', -c]\n{HOOKS}", recorder.display()),
+            format!("hook_shell: ['{}', -c]\n{HOOKS}{extra}", recorder.display()),
         )
         .unwrap();
         fs::write(root.join("README"), "hello\n").unwrap();
         git(&root, &["add", "-A"]);
         git(&root, &["commit", "-q", "-m", "init"]);
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-        let live = Live::with_vars(&[], &[(TIMEOUT_ENV, leak(timeout_ms.to_string()))]);
+        let live = Live::with_vars(
+            &[],
+            &[
+                (TIMEOUT_ENV, leak(timeout_ms.to_string())),
+                (NAMING_BIN_ENV, leak(namer.to_string_lossy().into_owned())),
+            ],
+        );
         let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
             Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
             other => panic!("{other:?}"),
@@ -124,6 +152,39 @@ impl Fixture {
             .lines()
             .map(|l| l.split('|').map(str::to_owned).collect())
             .collect()
+    }
+
+    /// The session's current run, if one started.
+    fn run_of(&self, session: SessionId) -> Option<String> {
+        self.live
+            .env
+            .db()
+            .query_row(
+                "SELECT current_run FROM sessions WHERE session_id = ?1",
+                [session.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// The texts of the session's queued prompts, in order.
+    fn queued(&self, session: SessionId) -> Vec<String> {
+        let db = self.live.env.db();
+        let mut stmt = db
+            .prepare(
+                "SELECT text FROM prompts WHERE session_id = ?1 AND status = 'queued' \
+                 ORDER BY seq",
+            )
+            .unwrap();
+        stmt.query_map([session.to_string()], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// The prompts the stand-in namer was asked about.
+    fn named(&self) -> String {
+        fs::read_to_string(self.dir.join("named")).unwrap_or_default()
     }
 
     fn sessions(&self) -> i64 {
@@ -256,7 +317,7 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
         fx.path("fail-a").join("README").exists(),
         "the worktree stays"
     );
-    assert_eq!(fx.sessions(), 0, "the session waits for the worktree");
+    assert_eq!(fx.sessions(), 1, "the session is made with the checkout");
     let row = op_row(&app, index, id).expect("the failed operation stays");
     assert_eq!(row.kind, WorktreeOpKind::Create);
     assert_eq!(row.step, 2);
@@ -265,16 +326,59 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
         matches!(row.state, WorktreeOpState::Failed { .. }),
         "{row:?}"
     );
+    assert!(row.can_continue, "a hook may be skipped");
+    let held = row.session.expect("the row names its session");
+    assert_eq!(fx.queued(held), ["go"], "the first prompt waits");
+    // A prompt added meanwhile waits behind it.
+    done(&app.act(Action::Send {
+        session: held,
+        text: "and then this".into(),
+        attachments: Vec::new(),
+        mode: chasm_protocol::SendMode::Queue,
+        consumes_draft_rev: None,
+    }));
+    assert_eq!(
+        app.act(Action::DismissWorktreeOp { op: id }),
+        ActResult::Rejected {
+            reason: Rejection::Unsupported {}
+        },
+        "a held session isn't released by forgetting its setup"
+    );
+    assert_eq!(
+        app.act(Action::Settle { session: held }),
+        ActResult::Rejected {
+            reason: Rejection::WorktreeBusy {}
+        },
+        "nor by settling it"
+    );
+    let shown = inspect(&mut app, fx.worktree("fail-a"));
+    assert_eq!(
+        app.act(Action::RemoveWorktree {
+            worktree: fx.worktree("fail-a"),
+            token: shown.token,
+            delete_branch: false,
+        }),
+        ActResult::Rejected {
+            reason: Rejection::WorktreeBusy {}
+        },
+        "its worktree stays while setup holds the session"
+    );
 
     // Retry runs the failed hook alone; it fails again, then passes.
     let again = failure(app.act(Action::RetryWorktreeOp { op: id }));
     assert_eq!(again.stage, WorktreeStage::Hook);
+    assert_eq!(fx.run_of(held), None, "no run starts while setup failed");
+    assert_eq!(fx.queued(held), ["go", "and then this"]);
     fs::write(fx.root.join("ok"), "").unwrap();
     let retried = app.act(Action::RetryWorktreeOp { op: id });
     let (path, session) = created(&retried);
     assert_eq!(Path::new(&path), fx.path("fail-a"));
-    assert!(session.is_some(), "the session is started with its prompt");
+    assert_eq!(session, Some(held), "the same session, made once");
+    assert_eq!(fx.sessions(), 1);
     assert_eq!(op_row(&app, index, id), None);
+    wait_until("the held prompt to start the agent", || {
+        fx.run_of(held).is_some()
+    });
     let hellos = fx
         .calls()
         .iter()
@@ -285,14 +389,19 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
     assert_eq!(failure(app.act_as(id, fx.create("fail-a", true))), failed);
     fs::remove_file(fx.root.join("ok")).unwrap();
 
-    // Continue skips the failed hook.
+    // Continue skips the failed hook, and lets the prompt go.
     let id = chasm_client::new_action_id();
-    failure(app.act_as(id, fx.create("fail-b", false)));
+    failure(app.act_as(id, fx.create("fail-b", true)));
+    let held = op_row(&app, index, id).unwrap().session.unwrap();
+    assert_eq!(fx.run_of(held), None);
     let continued = app.act(Action::ContinueWorktreeOp { op: id });
     assert_eq!(
         created(&continued),
-        (fx.path("fail-b").to_string_lossy().into(), None)
+        (fx.path("fail-b").to_string_lossy().into(), Some(held))
     );
+    wait_until("the prompt to start the agent", || {
+        fx.run_of(held).is_some()
+    });
 
     // Dismiss forgets it and keeps the worktree.
     let id = chasm_client::new_action_id();
@@ -428,13 +537,21 @@ fn a_restart_mid_hook_stops_the_hook_and_interrupts_the_operation() {
     app.wait("the interrupted row", |app| {
         op_row(app, index, id).is_some_and(|r| r.state == WorktreeOpState::Interrupted {})
     });
-    assert_eq!(fx.sessions(), 0);
+    assert_eq!(fx.sessions(), 1, "made before the hook");
+    let held = op_row(&app, index, id).unwrap().session.unwrap();
+    // The restart's sweep of queued prompts leaves the held one.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fx.run_of(held), None);
+    assert_eq!(fx.queued(held), ["go"]);
 
-    // Retry runs the interrupted hook again and starts the session.
+    // Retry runs the interrupted hook again and lets the prompt go.
     fs::write(fx.dir.join("release"), "").unwrap();
     let retried = app.act(Action::RetryWorktreeOp { op: id });
-    assert!(created(&retried).1.is_some());
+    assert_eq!(created(&retried).1, Some(held));
     assert_eq!(fx.sessions(), 1);
+    wait_until("the prompt to start the agent", || {
+        fx.run_of(held).is_some()
+    });
     assert_eq!(failure(app.act_as(id, action)), interrupted);
 }
 
@@ -590,4 +707,136 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
     assert_eq!(fs::read_to_string(back.join("README")).unwrap(), "edited\n");
     assert_eq!(fs::read_to_string(back.join("late.txt")).unwrap(), "late\n");
     assert_eq!(git(back, &["log", "-1", "--format=%s"]), "unpushed");
+}
+
+fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
+    Action::CreateWorktree {
+        project: fx.project.clone(),
+        name: String::new(),
+        base: None,
+        prompt: prompt.map(str::to_owned),
+        agent: true,
+    }
+}
+
+#[test]
+fn an_unnamed_worktree_is_named_from_its_prompt_before_the_agent_starts() {
+    let fx = Fixture::new(30_000);
+    fs::write(fx.dir.join("name-gate"), "").unwrap();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let id = chasm_client::new_action_id();
+    app.client
+        .act_with_id(id, create_unnamed(&fx, Some("Fix the login page")));
+    // Setup is done but naming isn't: the agent waits on the temporary
+    // branch.
+    app.wait("the naming step", |app| {
+        op_row(app, index, id).is_some_and(|r| {
+            r.steps.get(r.step as usize).map(String::as_str) == Some("Name the branch")
+        })
+    });
+    let row = op_row(&app, index, id).unwrap();
+    let temporary = row.branch.clone().unwrap();
+    assert!(temporary.starts_with("wt-"), "{temporary}");
+    let session = row.session.expect("the session exists during setup");
+    assert_eq!(fx.run_of(session), None);
+    let wt = Path::new(&row.path).to_path_buf();
+    assert!(wt.ends_with(&temporary));
+    assert_eq!(git(&wt, &["branch", "--show-current"]), temporary);
+
+    // Stop while naming ends setup there and keeps the prompt waiting.
+    let mut ctl = App::with_kind(&fx.live, ClientKind::Ctl);
+    done(&ctl.act(Action::StopWorktreeOp { op: id }));
+    assert_eq!(failure(app.ack(id)).stage, WorktreeStage::Stopped);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(fx.run_of(session), None);
+    assert_eq!(git(&wt, &["branch", "--show-current"]), temporary);
+
+    fs::write(fx.dir.join("name-release"), "").unwrap();
+    let (path, made) = created(&app.act(Action::RetryWorktreeOp { op: id }));
+    assert_eq!(made, Some(session));
+    assert_eq!(Path::new(&path), wt, "the directory keeps its name");
+    assert_eq!(git(&wt, &["branch", "--show-current"]), "fix-login-page");
+    assert!(fx.named().contains("Fix the login page"), "{}", fx.named());
+    wait_until("the agent to start", || fx.run_of(session).is_some());
+
+    // A typed name isn't asked about.
+    let before = fx.named();
+    created(&app.act(fx.create("typed", true)));
+    assert_eq!(fx.named(), before);
+    assert_eq!(
+        git(&fx.path("typed"), &["branch", "--show-current"]),
+        "typed"
+    );
+}
+
+#[test]
+fn naming_falls_back_to_the_prompt_and_needs_one() {
+    let fx = Fixture::new(30_000);
+    fs::write(fx.dir.join("name"), "").unwrap();
+    let mut app = App::new(&fx.live);
+    let (path, _) = created(&app.act(create_unnamed(&fx, Some("Add dark mode, please"))));
+    assert_eq!(
+        git(Path::new(&path), &["branch", "--show-current"]),
+        "add-dark-mode-please"
+    );
+    let refused = failure(app.act(create_unnamed(&fx, None)));
+    assert_eq!(refused.stage, WorktreeStage::Plan);
+}
+
+#[test]
+fn the_configs_panes_lay_out_the_new_worktrees_tab_once_setup_ends() {
+    let fx = Fixture::with_config(
+        30_000,
+        "panes:\n  - command: echo editor\n  - command: echo server\n    split: horizontal\n    \
+         percentage: 60\n  - command: <agent>\n    split: vertical\n    focus: true\n    \
+         percentage: 70\n",
+    );
+    let mut app = App::new(&fx.live);
+    let workspace = app.subscribe(Topic::Workspace {});
+    let (_, session) = created(&app.act(fx.create("panes", true)));
+    let session = session.unwrap();
+    let worktree = fx.worktree("panes");
+    app.wait("the laid out tab", |app| {
+        matches!(&app.store.get(workspace).map(|t| &t.view),
+            Some(View::Workspace(w)) if w.layouts.get(&worktree)
+                .is_some_and(|l| l.windows.iter().any(|w| w.root.leaves().len() == 3)))
+    });
+    let layout = match &app.store.get(workspace).unwrap().view {
+        View::Workspace(w) => w.layouts[&worktree].clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(layout.windows.len(), 1, "the session's own tab is replaced");
+    let window = &layout.windows[0];
+    let leaves = window.root.leaves();
+    use chasm_protocol::layout::{Axis, Binding, Node};
+    assert!(matches!(leaves[0].1, Binding::Terminal { .. }));
+    assert!(matches!(leaves[1].1, Binding::Terminal { .. }));
+    assert_eq!(leaves[2].1, &Binding::Agent { session });
+    assert_eq!(window.selected, leaves[2].0, "focus is on the agent");
+    // nvim | (server / agent): the editor keeps 40%, the agent gets 70%
+    // below the server.
+    let Node::Split {
+        axis,
+        ratio,
+        second,
+        ..
+    } = &window.root
+    else {
+        panic!("{:?}", window.root)
+    };
+    assert_eq!(*axis, Axis::LeftRight);
+    assert_eq!(ratio.get(), 400);
+    let Node::Split { axis, ratio, .. } = second.as_ref() else {
+        panic!("{second:?}")
+    };
+    assert_eq!(*axis, Axis::TopBottom);
+    assert_eq!(ratio.get(), 300);
+    let terminals: i64 = fx
+        .live
+        .env
+        .db()
+        .query_row("SELECT count(*) FROM terminals", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(terminals, 2);
 }

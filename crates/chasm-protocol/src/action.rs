@@ -137,7 +137,14 @@ pub enum Action {
     /// `.workmux.yaml` configures, optionally starting an agent in it. It
     /// runs as a worktree operation keyed by this action's ID, whose
     /// [`Row::WorktreeOp`](crate::Row::WorktreeOp) shows its steps and
-    /// output. Its `Ack` comes once the operation ends, which may be after
+    /// output. An empty `name` creates a temporary `wt-xxxx` branch, named
+    /// from `prompt`, which it then needs, in the operation's last step;
+    /// the worktree's directory keeps the temporary name.
+    ///
+    /// With an agent, the session is made as soon as the checkout exists,
+    /// before files and hooks, and the operation's row names it; its
+    /// prompts, `prompt` first, wait until setup ends. Its `Ack` comes once
+    /// the operation ends, which may be after
     /// the `Ack`s of actions sent after it. A step that fails keeps the
     /// worktree and the operation, with the prompt, for
     /// [`Self::RetryWorktreeOp`] and [`Self::ContinueWorktreeOp`].
@@ -185,7 +192,8 @@ pub enum Action {
     /// as stopped. Rejected as `AlreadyResolved` for one not running.
     StopWorktreeOp { op: ActionId },
     /// Forgets the failed or interrupted worktree operation `op`, and the
-    /// prompt it held. The worktree stays as it is.
+    /// prompt it held. The worktree stays as it is. `Unsupported` for one
+    /// whose session waits on it: `ContinueWorktreeOp` releases that.
     DismissWorktreeOp { op: ActionId },
     /// Replaces the app's stored UI state, the [`Topic::Workspace`] blob.
     ///

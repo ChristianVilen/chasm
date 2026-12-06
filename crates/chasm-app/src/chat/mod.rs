@@ -25,6 +25,7 @@ pub mod model;
 mod recall;
 mod rows;
 mod settings;
+mod setup;
 mod tasks;
 mod ui;
 
@@ -122,11 +123,11 @@ pub struct FocusRequested;
 impl EventEmitter<FocusRequested> for ChatView {}
 
 /// The chat asks its host to open a terminal in `worktree` running
-/// `command` in `cwd`.
+/// `command` in `cwd`, or a shell without one.
 pub struct OpenCommand {
     pub worktree: chasm_protocol::WorktreeRef,
     pub cwd: String,
-    pub command: String,
+    pub command: Option<String>,
 }
 
 impl EventEmitter<OpenCommand> for ChatView {}
@@ -656,7 +657,8 @@ impl Render for ChatView {
             .flex()
             .flex_col()
             .children(self.unavailable_banner(cx))
-            .child(div().flex_1().min_h_0().child(body));
+            .child(div().flex_1().min_h_0().child(body))
+            .children(self.setup_card(cx));
         let pane = match self.mode {
             Mode::Active => pane
                 .capture_key_down(cx.listener(Self::pick_key))
@@ -775,6 +777,7 @@ pub(crate) mod tests {
                     project_name: None,
                     worktree: None,
                     cwd: String::new(),
+                    setup: None,
                 });
                 chat.tell_model(cx);
             })

@@ -97,6 +97,8 @@
             "state": {
               "Interrupted": {}
             },
+            "session": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+            "can_continue": true,
             "started_ms": 1764850000000
           }
         }

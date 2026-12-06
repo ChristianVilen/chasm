@@ -19,6 +19,9 @@
 //! tab it gets, if that has a name. The shell or command starts once the
 //! transaction commits.
 //!
+//! A new worktree's session, once its setup ends, gets the tab its
+//! config's `panes` describe ([`lay_out_panes`]).
+//!
 //! A session or shell made by an action that doesn't place it,
 //! `NewSession`, `chasm ctl session new`, `CreateWorktree` with an agent and
 //! `CreateShell`, gets a tab of its own in the same transaction
@@ -954,6 +957,142 @@ pub(crate) fn place_new_session(
             worktree.path
         ))),
     }
+}
+
+/// Lays out a new worktree's tab as its config's `panes` say, once its
+/// setup ended: the agent pane is `session`, whose own lone tab it
+/// replaces, the others new terminals in `cwd`, made in `tx`. Without an
+/// agent pane, or once the session's tab was split or closed, the panes
+/// open in a tab of their own beside it. A layout that can't take them
+/// is left as it was. Returns the terminals made, to start once `tx`
+/// commits.
+pub(crate) fn lay_out_panes(
+    tx: &Connection,
+    worktree: &WorktreeRef,
+    session: SessionId,
+    panes: &chasm_worktree::panes::PaneLayout,
+    cwd: &str,
+    now: i64,
+) -> rusqlite::Result<Vec<(TerminalId, terminal::Effect)>> {
+    use chasm_protocol::layout::{Node, Ratio, Side};
+    use chasm_worktree::panes::PaneKind;
+    let target = LayoutTarget {
+        worktree: worktree.clone(),
+        base_rev: stored(tx, worktree)?.layout.map(|l| l.rev),
+    };
+    let mut made = Vec::new();
+    tx.execute_batch("SAVEPOINT panes")?;
+    let result = edit(tx, &target, |layout| {
+        let agent = Binding::Agent { session };
+        let alone = layout
+            .find(&agent)
+            .map(|(w, _)| w)
+            .filter(|w| matches!(layout.window(*w).map(|w| &w.root), Some(Node::Leaf { .. })));
+        let mut activate = false;
+        if let Some(window) = alone
+            && panes.agent().is_some()
+        {
+            activate = layout.active == Some(window);
+            if let Err(e) = layout.close_window(window) {
+                return Ok(Err(layout_rejection(e)));
+            }
+        }
+        let with_agent = alone.is_some() && panes.agent().is_some();
+        let window = WindowId(ulid::Ulid::generate());
+        let ids: Vec<PaneId> = panes
+            .panes
+            .iter()
+            .map(|_| PaneId(ulid::Ulid::generate()))
+            .collect();
+        for (i, pane) in panes.panes.iter().enumerate() {
+            let command = match &pane.kind {
+                PaneKind::Agent if with_agent => None,
+                PaneKind::Agent | PaneKind::Shell => Some(None),
+                PaneKind::Command(command) => {
+                    let command = chasm_worktree::panes::interactive(command);
+                    // One the Index can't carry opens as a shell.
+                    Some(valid_command(&command).then(|| TerminalCommand {
+                        command,
+                        name: clean_name(pane.name.clone()).ok().flatten(),
+                    }))
+                }
+            };
+            let binding = match command {
+                None => agent.clone(),
+                Some(command) => {
+                    let (terminal, _, effect) = terminal::create(
+                        tx,
+                        &worktree.project.0,
+                        &worktree.path,
+                        "shell",
+                        cwd,
+                        command.as_ref(),
+                        now,
+                    )?;
+                    made.push((terminal, effect));
+                    Binding::Terminal { terminal }
+                }
+            };
+            let placed = match pane.split {
+                None => layout.open_window(window, ids[i], binding, None, activate),
+                Some(split) => {
+                    let divider = DividerId(ulid::Ulid::generate());
+                    let axis = if split.left_right {
+                        chasm_protocol::layout::Axis::LeftRight
+                    } else {
+                        chasm_protocol::layout::Axis::TopBottom
+                    };
+                    layout
+                        .split(
+                            window,
+                            ids[split.target],
+                            ids[i],
+                            divider,
+                            binding,
+                            axis,
+                            Side::After,
+                        )
+                        .and_then(|()| {
+                            layout.set_ratio(
+                                window,
+                                divider,
+                                Ratio::clamped(i32::from(split.first_permille)),
+                            )
+                        })
+                }
+            };
+            if let Err(e) = placed {
+                return Ok(Err(layout_rejection(e)));
+            }
+        }
+        // Selecting the pane activates its tab, which only the tab it
+        // replaces being active should.
+        let (active, previous) = (layout.active, layout.previous);
+        let focused = layout
+            .select_pane(window, ids[panes.focus])
+            .and_then(|()| layout.set_zoom(window, panes.zoom));
+        if !activate && active.is_some() {
+            (layout.active, layout.previous) = (active, previous);
+        }
+        Ok(focused.map(|()| None).map_err(layout_rejection))
+    });
+    let result = match result {
+        Ok(result) => result,
+        Err(e) => {
+            tx.execute_batch("ROLLBACK TO panes; RELEASE panes")?;
+            return Err(e);
+        }
+    };
+    if let ActResult::Rejected { reason } = result {
+        eprintln!(
+            "chasmd: the panes of {} don't fit its layout: {reason:?}",
+            worktree.path
+        );
+        tx.execute_batch("ROLLBACK TO panes; RELEASE panes")?;
+        return Ok(Vec::new());
+    }
+    tx.execute_batch("RELEASE panes")?;
+    Ok(made)
 }
 
 /// The deepest worktree that holds `cwd`, a new session's directory, once

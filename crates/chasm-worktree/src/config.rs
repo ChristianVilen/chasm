@@ -52,6 +52,7 @@ pub struct RawConfig {
     #[serde(default)]
     pub files: RawFiles,
     pub panes: Option<Vec<Pane>>,
+    pub agent: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -124,8 +125,10 @@ pub struct Config {
     pub post_create: Vec<String>,
     pub pre_remove: Vec<String>,
     pub files: Files,
-    /// Parsed, not acted on.
+    /// The window layout a new worktree opens with; see [`crate::panes`].
     pub panes: Option<Vec<Pane>>,
+    /// The agent `<agent>` names.
+    pub agent: Option<String>,
     /// The directory holding the project config, or the main worktree's
     /// root when there is none: where `files` are taken from.
     pub config_dir: PathBuf,
@@ -260,6 +263,7 @@ pub fn merge(
             symlink: splice(global.files.symlink, project.files.symlink).unwrap_or_default(),
         },
         panes: project.panes.or(global.panes),
+        agent: project.agent.or(global.agent),
         config_dir,
         rel_dir,
         project_file: None,

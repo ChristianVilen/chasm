@@ -53,6 +53,11 @@
 //! `<setting>:<session>:<run>:<action>` (`model:…`, `effort:…`, `mode:…`),
 //! so a run is asked once per choice.
 //!
+//! A session whose new worktree is still being set up, or whose setup
+//! failed and waits for a retry ([`crate::worktree::holds`]), takes no
+//! prompt: no run starts for it, so its first prompt and any added meanwhile
+//! wait in the queue until setup ends.
+//!
 //! The scheduler is told to look at a session (`poke`) when a prompt is
 //! queued, a run is attached, a write is settled, a session actor sees its
 //! run, turn or open requests change, and a resume of it finishes. It is
@@ -216,6 +221,10 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     give_choices(shared, session)?;
     loop {
         if !shared.state().session_blockers(session).is_empty() {
+            return Ok(());
+        }
+        // Its worktree is still being set up: its prompts wait.
+        if crate::worktree::holds(&shared.db(), session).map_err(|e| e.to_string())? {
             return Ok(());
         }
         let (queue, row) = {
@@ -1161,6 +1170,9 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
             .map_err(|e| e.to_string())?;
         if !queued {
             return Err(format!("session {session} has no prompt to start for"));
+        }
+        if crate::worktree::holds(tx, session).map_err(|e| e.to_string())? {
+            return Err(format!("session {session}'s worktree is being set up"));
         }
         let moved = tx
             .execute(

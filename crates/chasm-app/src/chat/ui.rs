@@ -61,7 +61,7 @@ pub enum Tone {
 }
 
 /// A 26 px button in a card. It takes the pointer only when `enabled`;
-/// callers attach the click.
+/// callers attach the click. Without a label, callers add its content.
 pub fn button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -79,8 +79,9 @@ pub fn button(
         .rounded(style::radius::R6)
         .border_1()
         .text_size(style::size::S12_5)
-        .whitespace_nowrap()
-        .child(label.into());
+        .whitespace_nowrap();
+    let label: SharedString = label.into();
+    let b = if label.is_empty() { b } else { b.child(label) };
     let b = match tone {
         Tone::Primary => b
             .border_color(style::accent())

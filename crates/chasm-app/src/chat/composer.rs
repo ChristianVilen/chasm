@@ -829,6 +829,7 @@ impl ChatView {
                 })
                 .into_any_element()
         };
+        let held = self.setup_row().is_some();
         let hint: Option<AnyElement> = if turn.unsupported {
             Some(hint_text(
                 "Deny the request or interrupt to go on",
@@ -839,6 +840,8 @@ impl ChatView {
                 "Offline: the draft is saved once chasmd is back",
                 style::wait(),
             ))
+        } else if held {
+            Some(hint_text("Sends when the worktree is ready", style::wait()))
         } else if turn.running.is_some() && !empty {
             Some(
                 div()
@@ -861,6 +864,14 @@ impl ChatView {
                 .text_size(style::size::S13_5)
                 .text_color(style::faint())
                 .child(match (turn.running, self.own_answer_to(cx)) {
+                    _ if held => {
+                        let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
+                        SharedString::from(if waiting {
+                            "Add more while you wait"
+                        } else {
+                            "Write the first prompt while the worktree is set up"
+                        })
+                    }
                     (_, Some(n)) => {
                         SharedString::from(format!("Type your own answer to question {n}"))
                     }

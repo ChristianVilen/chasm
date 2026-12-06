@@ -123,7 +123,7 @@ impl Sandbox {
             &self.tools,
             &self.project(),
             &CreateRequest {
-                branch,
+                branch: Some(branch),
                 base: None,
                 start: None,
             },
@@ -316,7 +316,7 @@ fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
         &sb.tools,
         &sb.project(),
         &CreateRequest {
-            branch: "from-remote",
+            branch: Some("from-remote"),
             base: Some("origin/main"),
             start: None,
         },
@@ -340,7 +340,7 @@ fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
         &sb.tools,
         &sb.project(),
         &CreateRequest {
-            branch: "main",
+            branch: Some("main"),
             base: None,
             start: None,
         },
@@ -353,7 +353,7 @@ fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
         &sb.tools,
         &sb.project(),
         &CreateRequest {
-            branch: "busy",
+            branch: Some("busy"),
             base: None,
             start: None,
         },
@@ -740,7 +740,7 @@ fn copying_never_writes_through_a_symlink_the_branch_has() {
         &sb.tools,
         &sb.project(),
         &CreateRequest {
-            branch: "from-linked",
+            branch: Some("from-linked"),
             base: Some("linked"),
             start: None,
         },
@@ -876,4 +876,128 @@ fn real_config_shapes_parse_and_merge() {
     let c = merged("nested-copy.workmux.yaml");
     assert_eq!(c.files.copy, ["App/provider.json"]);
     assert_eq!(c.files.symlink, ["history/"]);
+}
+
+#[test]
+fn an_unnamed_worktree_gets_a_temporary_branch_renamed_by_its_last_step() {
+    let sb = Sandbox::new("post_create:\n  - echo set up\n");
+    let plan = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: None,
+            base: None,
+            start: None,
+        },
+    )
+    .unwrap();
+    assert!(plan.branch.starts_with("wt-"), "{}", plan.branch);
+    assert_eq!(plan.handle, plan.branch);
+    assert_eq!(plan.steps.last(), Some(&chasm_worktree::Step::Name));
+    let (_, result) = sb.create(&plan, 0);
+    let (at, _) = result.unwrap_err();
+    assert_eq!(at, plan.steps.len() - 1, "the caller runs the naming step");
+
+    let named = plan.rename_branch(&sb.tools, "Fix Login").unwrap();
+    assert_eq!(named.as_deref(), Ok("fix-login"));
+    assert_eq!(
+        sb.git(&plan.path, &["symbolic-ref", "--short", "HEAD"]),
+        "fix-login"
+    );
+    assert!(
+        plan.path.ends_with(&plan.handle),
+        "the directory keeps its name"
+    );
+    assert_eq!(
+        sb.git(&sb.root, &["config", "branch.fix-login.workmux-base"]),
+        "main",
+        "the recorded base follows the branch"
+    );
+
+    // A second one asking for the same name gets the next free one.
+    let other = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: Some(""),
+            base: None,
+            start: None,
+        },
+    )
+    .unwrap();
+    assert_ne!(other.branch, plan.branch);
+    let _ = sb.create(&other, 0);
+    assert_eq!(
+        other
+            .rename_branch(&sb.tools, "fix-login")
+            .unwrap()
+            .as_deref(),
+        Ok("fix-login-2")
+    );
+
+    // A name a branch's path is under gives way too.
+    sb.git(&sb.root, &["branch", "docs/intro"]);
+    let third = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: Some(""),
+            base: None,
+            start: None,
+        },
+    )
+    .unwrap();
+    let _ = sb.create(&third, 0);
+    assert_eq!(
+        third.rename_branch(&sb.tools, "docs").unwrap().as_deref(),
+        Ok("docs-2")
+    );
+}
+
+#[test]
+fn a_pushed_or_switched_temporary_branch_keeps_its_name() {
+    let sb = Sandbox::new("");
+    let unnamed = || {
+        let plan = create::plan(
+            &sb.tools,
+            &sb.project(),
+            &CreateRequest {
+                branch: None,
+                base: None,
+                start: None,
+            },
+        )
+        .unwrap();
+        let _ = sb.create(&plan, 0);
+        plan
+    };
+    let pushed = unnamed();
+    sb.git(
+        &sb.root,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{}", pushed.branch),
+            "HEAD",
+        ],
+    );
+    let kept = pushed.rename_branch(&sb.tools, "late-name").unwrap();
+    assert!(kept.unwrap_err().contains("pushed"));
+
+    let switched = unnamed();
+    sb.git(&switched.path, &["switch", "-q", "-c", "elsewhere"]);
+    let kept = switched.rename_branch(&sb.tools, "late-name").unwrap();
+    assert!(kept.unwrap_err().contains("elsewhere"));
+    assert_eq!(
+        sb.git(&sb.root, &["branch", "--list", "late-name"]),
+        "",
+        "nothing was renamed"
+    );
+}
+
+#[test]
+fn a_typed_branch_has_no_naming_step() {
+    let sb = Sandbox::new("");
+    let plan = sb.plan("typed");
+    assert!(!plan.steps.contains(&chasm_worktree::Step::Name));
+    assert_eq!(plan.branch, "typed");
 }

@@ -1373,6 +1373,10 @@ fn settle(
         // Its next run is being started.
         return Ok(rejected(Rejection::RunUnavailable {}));
     }
+    // Its worktree's setup holds it; the setup's checklist ends that.
+    if crate::worktree::holds(tx, &session)? {
+        return Ok(rejected(Rejection::WorktreeBusy {}));
+    }
     let queued: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
         [&session],

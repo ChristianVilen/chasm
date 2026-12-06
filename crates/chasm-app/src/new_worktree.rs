@@ -1,6 +1,8 @@
-//! The sheet that asks for a new worktree's name and creates it with an
-//! agent, showing each setup step and the hooks' output as they run, and
-//! the log if a step fails.
+//! The sheet that asks for a new worktree's branch, base and first
+//! prompt and creates it with an agent. Once its checkout exists the
+//! agent's chat opens, where the setup goes on in a checklist and the
+//! prompt waits for it; until then the sheet shows the steps and why one
+//! failed. An empty branch is named from the prompt.
 
 use chasm_client::View;
 use chasm_editor::{Editor, EditorStyle};
@@ -21,12 +23,14 @@ use crate::sync::{Acked, Lease, SyncHub};
 /// Lines of a running operation's output the sheet shows.
 const LOG_LINES: usize = 12;
 
-actions!(new_worktree, [Submit, Dismiss]);
+actions!(new_worktree, [Submit, Dismiss, NextField, PreviousField]);
 
 pub fn init(cx: &mut App) {
     let ctx = Some("Sheet > Editor");
     cx.bind_keys([
         KeyBinding::new("enter", Submit, ctx),
+        KeyBinding::new("tab", NextField, ctx),
+        KeyBinding::new("shift-tab", PreviousField, ctx),
         KeyBinding::new("escape", Dismiss, ctx),
         KeyBinding::new("escape", Dismiss, Some("Sheet")),
     ]);
@@ -37,7 +41,7 @@ pub enum SheetEvent {
     Dismissed,
     /// Dismissed while creating: the shell reports how it ends.
     DismissedCreating(ActionId),
-    /// The worktree and its agent were created.
+    /// The worktree's agent exists; its chat shows the rest of setup.
     Created(SessionId),
 }
 
@@ -45,8 +49,15 @@ enum Stage {
     Editing {
         error: Option<String>,
     },
-    Creating(ActionId),
-    /// The operation's ID, and how it failed.
+    /// The operation, and the action whose result ends this stage: the
+    /// create, or a retry of it.
+    Creating {
+        op: ActionId,
+        ack: ActionId,
+    },
+    /// The agent's chat took over.
+    Opened,
+    /// The operation's ID, and how it failed before the agent existed.
     Failed(ActionId, WorktreeFailure),
 }
 
@@ -56,7 +67,10 @@ pub struct NewWorktree {
     index: Lease,
     project: ProjectId,
     project_name: String,
+    /// The branch, base and first prompt, in tab order.
     name: Entity<Editor>,
+    base: Entity<Editor>,
+    prompt: Entity<Editor>,
     stage: Stage,
     focus: FocusHandle,
 }
@@ -83,13 +97,26 @@ impl NewWorktree {
         .detach();
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
-        cx.observe(index.cell(), |_, _, cx| cx.notify()).detach();
-        let name = cx.new(|cx| {
-            let mut editor = Editor::new("", cx);
-            editor.set_markdown(false, cx);
-            editor.set_style(name_style(), cx);
-            editor
-        });
+        cx.observe(index.cell(), |this, _, cx| {
+            this.index_changed(cx);
+            cx.notify()
+        })
+        .detach();
+        let field = |rows: (usize, usize), cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let mut editor = Editor::new("", cx);
+                editor.set_markdown(false, cx);
+                editor.set_style(field_style(rows), cx);
+                editor
+            })
+        };
+        let name = field((1, 1), cx);
+        let base = field((1, 1), cx);
+        let prompt = field((3, 10), cx);
+        // Each field's placeholder shows while it is empty.
+        for editor in [&name, &base, &prompt] {
+            cx.observe(editor, |_, _, cx| cx.notify()).detach();
+        }
         let handle = name.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         Self {
@@ -98,6 +125,8 @@ impl NewWorktree {
             project,
             project_name,
             name,
+            base,
+            prompt,
             stage: Stage::Editing { error: None },
             focus: cx.focus_handle(),
         }
@@ -108,10 +137,14 @@ impl NewWorktree {
             return;
         };
         let name = self.name.read(cx).text().trim().to_owned();
-        let error = if name.is_empty() {
-            Some("Name the worktree.")
+        let base = self.base.read(cx).text().trim().to_owned();
+        let prompt = self.prompt.read(cx).text().trim().to_owned();
+        let error = if name.is_empty() && prompt.is_empty() {
+            Some("Name the branch, or write a first prompt to name it from.")
         } else if name.chars().any(char::is_whitespace) {
-            Some("A worktree name has no spaces.")
+            Some("A branch name has no spaces.")
+        } else if base.chars().any(char::is_whitespace) {
+            Some("A base branch has no spaces.")
         } else if !self.hub.read(cx).state().can_act() {
             Some("chasmd isn't connected.")
         } else {
@@ -127,22 +160,53 @@ impl NewWorktree {
         let action = Action::CreateWorktree {
             project: self.project.clone(),
             name,
-            base: None,
-            prompt: None,
+            base: (!base.is_empty()).then_some(base),
+            prompt: (!prompt.is_empty()).then_some(prompt),
             agent: true,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
-        self.stage = Stage::Creating(id);
-        // The name editor goes; Escape still dismisses.
+        self.stage = Stage::Creating { op: id, ack: id };
+        // The fields go; Escape still dismisses.
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
+    /// Hands over to the agent's chat once the operation made it.
+    fn index_changed(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Creating { op, .. } = self.stage
+            && let Some(session) = self.op_row(op, cx).and_then(|r| r.session)
+        {
+            self.open(session, cx);
+        }
+    }
+
+    fn open(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.stage = Stage::Opened;
+        cx.emit(SheetEvent::Created(session));
+    }
+
+    fn move_focus(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = [&self.name, &self.base, &self.prompt];
+        let at = fields
+            .iter()
+            .position(|f| f.read(cx).focus_handle(cx).is_focused(window))
+            .unwrap_or(0);
+        let next = (at as isize + by).rem_euclid(fields.len() as isize) as usize;
+        let handle = fields[next].read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
-        let Stage::Creating(id) = self.stage else {
+        let Stage::Creating { op, ack } = self.stage else {
             return;
         };
-        if acked.id != id {
+        if acked.id != ack {
+            return;
+        }
+        // A failure after the checkout shows in the agent's chat.
+        if let Some(session) = self.op_row(op, cx).and_then(|r| r.session) {
+            self.open(session, cx);
             return;
         }
         match &acked.result {
@@ -153,11 +217,11 @@ impl NewWorktree {
                         ..
                     }),
                 ..
-            } => cx.emit(SheetEvent::Created(*session)),
+            } => self.open(*session, cx),
             ActResult::Done { .. } => cx.emit(SheetEvent::Dismissed),
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(failure),
-            } => self.stage = Stage::Failed(id, failure.clone()),
+            } => self.stage = Stage::Failed(op, failure.clone()),
             ActResult::Rejected { reason } => {
                 self.stage = Stage::Editing {
                     error: Some(describe(reason)),
@@ -171,7 +235,7 @@ impl NewWorktree {
     /// retry it once the sheet goes. The worktree stays as it is.
     fn forget_failed(&mut self, cx: &mut Context<Self>) {
         if let Stage::Failed(id, _) = self.stage
-            && self.op_row(id, cx).is_some()
+            && self.op_row(id, cx).is_some_and(|row| row.session.is_none())
         {
             self.hub
                 .update(cx, |hub, _| hub.act(Action::DismissWorktreeOp { op: id }));
@@ -182,7 +246,8 @@ impl NewWorktree {
         self.forget_failed(cx);
         match self.stage {
             // Creating goes on; its agent shows in the sidebar.
-            Stage::Creating(id) => cx.emit(SheetEvent::DismissedCreating(id)),
+            Stage::Creating { ack, .. } => cx.emit(SheetEvent::DismissedCreating(ack)),
+            Stage::Opened => {}
             _ => cx.emit(SheetEvent::Dismissed),
         }
     }
@@ -203,31 +268,22 @@ impl NewWorktree {
             Stage::Editing { error } => div()
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .child({
-                    let focused = self.name.read(cx).focus_handle(cx).is_focused(window);
-                    div()
-                        .border_1()
-                        .rounded(style::radius::R6)
-                        .bg(style::bg())
-                        .map(|field| {
-                            if focused {
-                                field
-                                    .border_color(style::accent())
-                                    .shadow(vec![chasm_ui::shadow(
-                                        style::alpha(style::accent(), 0.22).into(),
-                                        0.,
-                                        0.,
-                                        3.,
-                                    )])
-                            } else {
-                                field
-                                    .border_color(style::border())
-                                    .hover(|s| s.border_color(style::edge()))
-                            }
-                        })
-                        .child(self.name.clone())
-                })
+                .gap(px(10.))
+                .child(self.field(
+                    "Branch",
+                    &self.name,
+                    "Leave empty to name it from the prompt",
+                    window,
+                    cx,
+                ))
+                .child(self.field("Base", &self.base, "The default branch", window, cx))
+                .child(self.field(
+                    "First prompt",
+                    &self.prompt,
+                    "What the agent starts on once setup is done",
+                    window,
+                    cx,
+                ))
                 .child(
                     div()
                         .text_size(style::size::S11_5)
@@ -237,12 +293,13 @@ impl NewWorktree {
                             style::faint()
                         })
                         .child(SharedString::from(error.clone().unwrap_or_else(|| {
-                            "A branch and worktree of this name, with a new agent in it.".to_owned()
+                            "A worktree on a new branch, with an agent in it. ⇧↵ adds a line."
+                                .to_owned()
                         }))),
                 )
                 .into_any_element(),
-            Stage::Creating(id) => {
-                let row = self.op_row(*id, cx);
+            Stage::Creating { op, .. } => {
+                let row = self.op_row(*op, cx);
                 let step = row.as_ref().map_or_else(
                     || "Creating the worktree…".to_owned(),
                     |row| match row.steps.get(row.step as usize) {
@@ -271,6 +328,7 @@ impl NewWorktree {
                     })
                     .into_any_element()
             }
+            Stage::Opened => div().into_any_element(),
             Stage::Failed(_, failure) => {
                 let stage = match failure.stage {
                     WorktreeStage::Plan => "The worktree can't be created",
@@ -319,6 +377,67 @@ impl NewWorktree {
     }
 }
 
+impl NewWorktree {
+    /// A labelled field, with `placeholder` while it is empty.
+    fn field(
+        &self,
+        label: &'static str,
+        editor: &Entity<Editor>,
+        placeholder: &'static str,
+        window: &Window,
+        cx: &App,
+    ) -> gpui::Div {
+        let focused = editor.read(cx).focus_handle(cx).is_focused(window);
+        let empty = editor.read(cx).text().is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(
+                div()
+                    .text_size(style::size::S12)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::text2())
+                    .child(label),
+            )
+            .child(
+                div()
+                    .relative()
+                    .border_1()
+                    .rounded(style::radius::R6)
+                    .bg(style::bg())
+                    .map(|field| {
+                        if focused {
+                            field
+                                .border_color(style::accent())
+                                .shadow(vec![chasm_ui::shadow(
+                                    style::alpha(style::accent(), 0.22).into(),
+                                    0.,
+                                    0.,
+                                    3.,
+                                )])
+                        } else {
+                            field
+                                .border_color(style::border())
+                                .hover(|s| s.border_color(style::edge()))
+                        }
+                    })
+                    .child(editor.clone())
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(6.))
+                                .left(px(10.))
+                                .text_size(style::size::S13)
+                                .text_color(style::faint())
+                                .child(placeholder),
+                        )
+                    }),
+            )
+    }
+}
+
 /// The newest lines of running output, the last one at the bottom of a
 /// monospace well and older ones cut off above it.
 fn tail_well(lines: Vec<String>) -> gpui::Div {
@@ -361,7 +480,7 @@ pub fn modal_shadow() -> Vec<gpui::BoxShadow> {
     ]
 }
 
-fn name_style() -> EditorStyle {
+fn field_style(rows: (usize, usize)) -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
         font: font(chasm_editor::platform::ui_font()),
@@ -373,7 +492,7 @@ fn name_style() -> EditorStyle {
         text: style::text().into(),
         heading: style::text().into(),
         caret: style::accent().into(),
-        grow_rows: Some((1, 1)),
+        grow_rows: Some(rows),
         ..palette.editor_style()
     }
 }
@@ -411,6 +530,11 @@ impl Render for NewWorktree {
         let editing = matches!(self.stage, Stage::Editing { .. });
         let can_act = self.hub.read(cx).state().can_act();
         let failed = matches!(self.stage, Stage::Failed(..));
+        // A failure that kept its operation can run again from its step.
+        let retry = match self.stage {
+            Stage::Failed(op, _) if self.op_row(op, cx).is_some() => Some(op),
+            _ => None,
+        };
         let buttons = div()
             .flex()
             .gap(px(8.))
@@ -434,12 +558,25 @@ impl Render for NewWorktree {
             })
             .when(failed, |d| {
                 d.child(
-                    sheet_button("sheet-again", "Edit name", true).on_click(cx.listener(
+                    sheet_button("sheet-again", "Edit", retry.is_none()).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.forget_failed(cx);
                             this.stage = Stage::Editing { error: None };
                             let handle = this.name.read(cx).focus_handle(cx);
                             window.focus(&handle, cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
+            .when_some(retry.filter(|_| can_act), |d, op| {
+                d.child(
+                    sheet_button("sheet-retry", "Retry", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let ack = this
+                                .hub
+                                .update(cx, |hub, _| hub.act(Action::RetryWorktreeOp { op }));
+                            this.stage = Stage::Creating { op, ack };
                             cx.notify();
                         },
                     )),
@@ -452,6 +589,12 @@ impl Render for NewWorktree {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .on_action(
+                cx.listener(|this, _: &NextField, window, cx| this.move_focus(1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PreviousField, window, cx| this.move_focus(-1, window, cx)),
+            )
             .occlude()
             .absolute()
             .inset_0()
