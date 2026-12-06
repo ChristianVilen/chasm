@@ -15,7 +15,8 @@ use chasm_protocol::{
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    MouseButton, ScrollHandle, SharedString, StyledText, Subscription, Window, div, prelude::*, px,
+    MouseButton, ScrollHandle, SharedString, StyledText, Subscription, Task, Window, div,
+    prelude::*, px,
 };
 
 use crate::chooser::{self, Confirm, Dismiss, Next, Previous, key_hint, query_style};
@@ -26,6 +27,8 @@ use crate::sync::{Fetched, SyncHub};
 
 /// Hits asked for per search.
 const LIMIT: u32 = 50;
+/// How often an open palette asks again while the index is being built.
+const REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How a chosen session continues.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,9 +108,13 @@ pub fn continuation(
             },
             None => Continue::Command {
                 worktree: fallback,
+                // Only an absolute directory: `cd` takes `-` and the like
+                // as something else.
                 command: match &hit.cwd {
-                    Some(cwd) => format!("cd {} && {command}", shell_quote(cwd)),
-                    None => command.clone(),
+                    Some(cwd) if cwd.starts_with('/') => {
+                        format!("cd {} && {command}", shell_quote(cwd))
+                    }
+                    _ => command.clone(),
                 },
                 cwd: None,
             },
@@ -198,6 +205,13 @@ pub struct SearchPalette {
     /// The search whose answer shows next.
     req: Option<FetchId>,
     hits: Vec<HistoryHit>,
+    /// `hits` answer the query as it is, not an earlier one.
+    current: bool,
+    /// Enter pressed before the query's answer came, with the key that
+    /// chose: the first hit of that answer is chosen when it does.
+    pending: Option<&'static str>,
+    /// Asks again while the index is still being built.
+    refresh: Option<Task<()>>,
     /// The index is still reading the history.
     indexing: bool,
     /// Why the last search failed.
@@ -248,6 +262,9 @@ impl SearchPalette {
             query,
             req: None,
             hits: Vec::new(),
+            current: false,
+            pending: None,
+            refresh: None,
             indexing: false,
             error: None,
             answered: false,
@@ -263,7 +280,17 @@ impl SearchPalette {
         this
     }
 
+    /// Searches for the query as it is now.
     fn search(&mut self, cx: &mut Context<Self>) {
+        self.ask(cx);
+        self.current = false;
+        self.pending = None;
+        self.refresh = None;
+    }
+
+    /// Asks for the query's hits; while `current`, the answer refreshes
+    /// those shown, keeping the selected hit.
+    fn ask(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text().to_owned();
         self.req = Some((self.fetch)(
             FetchReq::SearchHistory {
@@ -278,6 +305,13 @@ impl SearchPalette {
         if Some(fetched.req) != self.req {
             return;
         }
+        let kept = match self.current {
+            true => self
+                .hits
+                .get(self.selected)
+                .map(|h| (h.harness, h.native_id.clone())),
+            false => None,
+        };
         match &fetched.body {
             Ok(FetchBody::SearchHistory { hits, indexing }) => {
                 self.hits = hits.clone();
@@ -290,11 +324,37 @@ impl SearchPalette {
             Err(FetchError::NotFound {}) => self.error = Some("chasmd can't search".into()),
             Err(FetchError::Internal { message }) => self.error = Some(message.clone()),
         }
+        if self.error.is_some() {
+            self.hits.clear();
+        }
+        self.current = true;
         self.answered = true;
         self.now_ms = sidebar::now_ms();
-        self.selected = 0;
-        self.scroll.scroll_to_item(0);
+        let at = kept.and_then(|(harness, id)| {
+            (self.hits.iter()).position(|h| h.harness == harness && h.native_id == id)
+        });
+        self.selected = at.unwrap_or(0);
+        self.scroll.scroll_to_item(self.selected);
+        if let Some(key) = self.pending.take() {
+            self.choose(0, Some(key), cx);
+        }
+        // What the index has read since shows without another key.
+        if self.indexing && self.error.is_none() {
+            self.refresh = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REFRESH).await;
+                let _ = this.update(cx, |this, cx| this.ask(cx));
+            }));
+        }
         cx.notify();
+    }
+
+    /// Chooses the selected hit, or the first of the query's answer once
+    /// it comes: never one an earlier query found.
+    fn confirm(&mut self, key: &'static str, cx: &mut Context<Self>) {
+        match self.current {
+            true => self.choose(self.selected, Some(key), cx),
+            false => self.pending = Some(key),
+        }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -373,13 +433,14 @@ impl SearchPalette {
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
             .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+            // The hit as drawn, whatever answer has come since.
+            .on_mouse_down(MouseButton::Left, {
+                let hit = Box::new(hit.clone());
+                cx.listener(move |_, _, _, cx| {
                     cx.stop_propagation();
-                    this.choose(at, None, cx);
-                }),
-            )
+                    cx.emit(SearchEvent::Chose(hit.clone(), None));
+                })
+            })
             .child(
                 div()
                     .flex_none()
@@ -487,11 +548,7 @@ impl Render for SearchPalette {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(
-                cx.listener(|this, _: &Confirm, _, cx| {
-                    this.choose(this.selected, Some("enter"), cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm("enter", cx)))
             .on_action(
                 cx.listener(|_, _: &Dismiss, _, cx| {
                     cx.emit(SearchEvent::Dismissed(Some("escape")))

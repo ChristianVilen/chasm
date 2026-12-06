@@ -382,6 +382,11 @@ impl Shell {
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; nothing can start now.", cx);
         }
+        let gone = hit.session.is_none()
+            && (hit.cwd.as_deref()).is_some_and(|c| !std::path::Path::new(c).is_dir());
+        if gone {
+            return self.hint("The directory this session ran in is gone.", cx);
+        }
         let fallback = self.selected_worktree().or_else(|| {
             let target = self.model.new_agent_target(None)?;
             self.model.worktree_at(&target.cwd)
