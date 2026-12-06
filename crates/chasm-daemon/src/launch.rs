@@ -345,7 +345,7 @@ pub(crate) fn start_run(
     agent: Agent<'_>,
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
 ) -> Result<RunState, String> {
-    let run = launch_run(shared, session, run, cwd, owner, agent, record)?;
+    let run = launch_run(shared, session, run, cwd, owner, agent, record).map_err(String::from)?;
     let deadline = Instant::now() + START_WAIT;
     let key = (session.to_owned(), run);
     loop {
@@ -353,6 +353,28 @@ pub(crate) fn start_run(
         match state {
             Some(RunState::Starting) | None if Instant::now() < deadline => thread::sleep(RETRY),
             state => return Ok(state.unwrap_or(RunState::Starting)),
+        }
+    }
+}
+
+/// Why a run wasn't started.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NotStarted {
+    /// A removal holds its directory; it may start once the removal ends.
+    Fenced(String),
+    Failed(String),
+}
+
+impl From<String> for NotStarted {
+    fn from(e: String) -> Self {
+        Self::Failed(e)
+    }
+}
+
+impl From<NotStarted> for String {
+    fn from(e: NotStarted) -> Self {
+        match e {
+            NotStarted::Fenced(e) | NotStarted::Failed(e) => e,
         }
     }
 }
@@ -367,7 +389,7 @@ pub(crate) fn launch_run(
     owner: Option<&WorktreeRef>,
     agent: Agent<'_>,
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
-) -> Result<String, String> {
+) -> Result<String, NotStarted> {
     let Agent {
         driver,
         resume,
@@ -471,23 +493,26 @@ fn commit_run(
     run: &str,
     cwd: &Path,
     record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<(), NotStarted> {
     // Immediate: a deferred transaction that reads before it writes fails
     // at once, without waiting, when another connection commits meanwhile.
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| NotStarted::Failed(e.to_string()))?;
     // Settling it commits first, or sees the run starting and waits.
     if crate::disposition::is_settled(&tx, session).map_err(|e| e.to_string())? {
-        return Err(format!("session {session} is settled"));
+        return Err(format!("session {session} is settled").into());
     }
     // Nothing starts in a worktree being removed, whatever asked.
-    if crate::removal::fenced(&tx, cwd).map_err(|e| e.to_string())? {
-        return Err(format!("{} is being removed", cwd.display()));
+    if crate::removal::fenced(&tx, cwd).map_err(|e| NotStarted::Failed(e.to_string()))? {
+        return Err(NotStarted::Fenced(format!(
+            "{} is being removed",
+            cwd.display()
+        )));
     }
     record(&tx)?;
     tx.commit()
-        .map_err(|e| format!("cannot record run {run}: {e}"))
+        .map_err(|e| NotStarted::Failed(format!("cannot record run {run}: {e}")))
 }
 
 /// Spawns the `kind` shim for the run in `dir` and follows it in the
@@ -640,7 +665,10 @@ mod tests {
             .map_err(|e| e.to_string())
         };
         let refused = commit_run(&mut db, "s", "1", Path::new("/w/gone/src"), record);
-        assert_eq!(refused, Err("/w/gone/src is being removed".into()));
+        assert_eq!(
+            refused,
+            Err(NotStarted::Fenced("/w/gone/src is being removed".into()))
+        );
         // Nor is a worktree whose path merely starts the same way fenced.
         commit_run(&mut db, "s", "1", Path::new("/w/gone-too"), record).unwrap();
         // Or a terminal's.

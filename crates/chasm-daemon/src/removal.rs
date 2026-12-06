@@ -62,17 +62,35 @@ pub(crate) fn fenced(tx: &Connection, dir: &Path) -> rusqlite::Result<bool> {
     Ok(paths.iter().any(|p| dir.starts_with(p)))
 }
 
-/// The directory `action` would start or wake an agent or terminal in, if
-/// it would: `allocated` is a new or forked session's canonical directory,
-/// `target` the worktree a terminal or layout action names, `fresh`
-/// whether a layout action makes a new resource there.
+/// Whether a running removal holds the directory of `session`.
+pub(crate) fn holds_session(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
+    use rusqlite::OptionalExtension;
+    let cwd: Option<String> = tx
+        .query_row(
+            "SELECT cwd FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match cwd {
+        Some(cwd) => fenced(tx, Path::new(&cwd)),
+        None => Ok(false),
+    }
+}
+
+/// The directories `action` would start or wake an agent or terminal in,
+/// if it would: `allocated` is a new or forked session's canonical
+/// directory, `target` the worktree a terminal or layout action names,
+/// `fresh` whether a layout action makes a new resource there, `reopen`
+/// where a reopened terminal starts, which may be in another worktree.
 pub(crate) fn starts_in(
     tx: &Connection,
     action: &Action,
     allocated: Option<&str>,
     target: Option<&str>,
     fresh: bool,
-) -> rusqlite::Result<Option<PathBuf>> {
+    reopen: Option<&str>,
+) -> rusqlite::Result<Vec<PathBuf>> {
     let session_dir = |session: &SessionId| -> rusqlite::Result<Option<PathBuf>> {
         use rusqlite::OptionalExtension;
         tx.query_row(
@@ -84,7 +102,9 @@ pub(crate) fn starts_in(
         .map(|cwd| cwd.map(PathBuf::from))
     };
     Ok(match action {
-        Action::NewSession { .. } | Action::ForkSession { .. } => allocated.map(PathBuf::from),
+        Action::NewSession { .. } | Action::ForkSession { .. } => {
+            allocated.map(PathBuf::from).into_iter().collect()
+        }
         Action::Send { session, .. }
         | Action::Resend { session, .. }
         | Action::SendQueuedNow { session, .. }
@@ -93,20 +113,28 @@ pub(crate) fn starts_in(
         | Action::Approve { session, .. }
         | Action::ApproveAlways { session, .. }
         | Action::Deny { session, .. }
-        | Action::Answer { session, .. } => session_dir(session)?,
-        Action::CreateShell { .. } | Action::EnsurePopup { .. } => target.map(PathBuf::from),
-        Action::Layout(_) if fresh => target.map(PathBuf::from),
+        | Action::Answer { session, .. } => session_dir(session)?.into_iter().collect(),
+        Action::CreateShell { .. } | Action::EnsurePopup { .. } => {
+            target.map(PathBuf::from).into_iter().collect()
+        }
+        Action::Layout(_) if fresh => target.map(PathBuf::from).into_iter().collect(),
         Action::ReopenTerminal { terminal, .. } => {
             use rusqlite::OptionalExtension;
-            tx.query_row(
-                "SELECT worktree FROM terminals WHERE terminal_id = ?1",
-                [terminal.to_string()],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?
-            .map(PathBuf::from)
+            let worktree = tx
+                .query_row(
+                    "SELECT worktree FROM terminals WHERE terminal_id = ?1",
+                    [terminal.to_string()],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .map(PathBuf::from);
+            // As the run's start resolves it: a shell reports the path it
+            // was given, which may be a link into another worktree.
+            let reopen =
+                reopen.map(|cwd| std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.into()));
+            worktree.into_iter().chain(reopen).collect()
         }
-        _ => None,
+        _ => Vec::new(),
     })
 }
 
@@ -609,5 +637,45 @@ fn drain(
             });
         }
         thread::sleep(DRAIN_POLL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reopen_through_a_link_into_a_worktree_being_removed_starts_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (mine, other) = (root.join("mine"), root.join("other"));
+        std::fs::create_dir_all(other.join("src")).unwrap();
+        std::fs::create_dir(&mine).unwrap();
+        std::os::unix::fs::symlink(&other, mine.join("link")).unwrap();
+        let db = crate::db::open(&root.join(crate::db::DB_FILE)).unwrap();
+        db.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+             started_at, updated_at, path) \
+             VALUES ('r', 'remove', 'p', 'running', '{}', '{}', 0, 0, 0, ?1)",
+            [other.to_string_lossy()],
+        )
+        .unwrap();
+        let reopen = Action::ReopenTerminal {
+            terminal: TerminalId(ulid::Ulid::generate()),
+            expected_run: chasm_model::RunSeq(1),
+            fallback_to_worktree: false,
+        };
+        let through = mine.join("link/src");
+        let dirs = starts_in(
+            &db,
+            &reopen,
+            None,
+            None,
+            false,
+            Some(&through.to_string_lossy()),
+        )
+        .unwrap();
+        assert_eq!(dirs, [other.join("src")]);
+        assert!(fenced(&db, &dirs[0]).unwrap());
     }
 }

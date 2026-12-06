@@ -223,8 +223,11 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         if !shared.state().session_blockers(session).is_empty() {
             return Ok(());
         }
-        // Its worktree is still being set up: its prompts wait.
-        if crate::worktree::holds(&shared.db(), session).map_err(|e| e.to_string())? {
+        // Its worktree is still being set up, or being removed: its
+        // prompts wait. The removal's end pokes it.
+        if crate::worktree::holds(&shared.db(), session).map_err(|e| e.to_string())?
+            || crate::removal::holds_session(&shared.db(), session).map_err(|e| e.to_string())?
+        {
             return Ok(());
         }
         let (queue, row) = {
@@ -435,11 +438,16 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
 /// Resumes `session` from run `run`, which chasm stopped to restart it, on
 /// a thread of its own. The new run's attach pokes the scheduler again.
 /// One that can't resume gives the restart up, leaving the session ended;
-/// one that fails is tried again the next time the scheduler looks.
+/// one that fails is tried again the next time the scheduler looks. One
+/// in a worktree being removed waits for the removal: settling the
+/// session takes the restart, and a removal that ends without pokes it.
 fn resume_restarted(shared: &Arc<Shared>, session: &str, run: &str) -> Result<(), String> {
     // Settled once the stop completed: nothing restarts it.
     if crate::disposition::is_settled(&shared.db(), session).map_err(|e| e.to_string())? {
         crate::stop::take_restart(&shared.db(), session, run).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    if crate::removal::holds_session(&shared.db(), session).map_err(|e| e.to_string())? {
         return Ok(());
     }
     let Some(permit) = resume::Permit::try_begin(shared, session) else {
@@ -456,6 +464,17 @@ fn resume_restarted(shared: &Arc<Shared>, session: &str, run: &str) -> Result<()
                 }
                 Ok(resume::Resumed::Blocked { check, detail }) => {
                     format!("cannot restart ({check:?}): {detail}")
+                }
+                Ok(resume::Resumed::Fenced) => {
+                    eprintln!("chasmd: session {session}: restart waits for its worktree's removal");
+                    drop(permit);
+                    // A removal that ended meanwhile found the permit taken.
+                    match crate::removal::holds_session(&shared.db(), &session) {
+                        Ok(true) => {}
+                        Ok(false) => shared.poke(&session),
+                        Err(e) => eprintln!("chasmd: session {session}: {e}"),
+                    }
+                    return;
                 }
                 Err(e) => format!("restarting failed: {e}"),
             };
@@ -935,6 +954,13 @@ fn resume_ended(
                     );
                     true
                 }
+                Ok(resume::Resumed::Fenced) => {
+                    eprintln!(
+                        "chasmd: session {session}: resuming for a sent prompt waits for its \
+                         worktree's removal"
+                    );
+                    false
+                }
                 Err(e) => {
                     eprintln!("chasmd: session {session}: resuming for a sent prompt failed: {e}");
                     false
@@ -948,9 +974,18 @@ fn resume_ended(
                 shared.engine().control_changed(&session);
             }
             // A send's poke while the permit was held found it taken, so
-            // its mark is looked for only once the permit is free.
+            // its mark is looked for only once the permit is free, as is
+            // the end of a removal that fenced the resume.
             drop(permit);
-            match marked_since(&shared, &session, &run, &marked) {
+            let poke = match resumed {
+                Ok(resume::Resumed::Fenced) => {
+                    crate::removal::holds_session(&shared.db(), &session)
+                        .map(|held| !held)
+                        .map_err(|e| e.to_string())
+                }
+                _ => marked_since(&shared, &session, &run, &marked),
+            };
+            match poke {
                 Ok(true) => shared.poke(&session),
                 Ok(false) => {}
                 Err(e) => eprintln!("chasmd: session {session}: {e}"),
@@ -1076,6 +1111,11 @@ fn commit(
         writable(&tx, &st, session, seq).map_err(|e| e.to_string())?,
         Writable::Yes(_)
     ) {
+        return Ok(Committed::No);
+    }
+    // Nothing starts in a worktree being removed; its end pokes the
+    // session.
+    if crate::removal::holds_session(&tx, session).map_err(|e| e.to_string())? {
         return Ok(Committed::No);
     }
     let Some(next) = next_prompt(&tx, session, turn.steer_only)? else {
@@ -1205,6 +1245,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         }
     })
     .map(drop)
+    .map_err(String::from)
 }
 
 #[cfg(test)]

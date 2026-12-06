@@ -576,10 +576,18 @@ fn execute_with(
             _ => None,
         },
         matches!(prepared.fresh, Some(Ok(_))),
+        match &prepared.reopen {
+            Some(terminal::Reopen::In(cwd)) => Some(cwd.as_str()),
+            _ => None,
+        },
     )
-    .and_then(|dir| match dir {
-        Some(dir) => crate::removal::fenced(&tx, &dir),
-        None => Ok(false),
+    .and_then(|dirs| {
+        for dir in dirs {
+            if crate::removal::fenced(&tx, &dir)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     });
     match starts_in {
         Ok(true) => {
@@ -920,6 +928,13 @@ fn decide(
         Action::ForkSession {
             session: source, ..
         } => match (allocated.expect("allocated before deciding"), fork) {
+            // A removal that ended since it was prepared took its
+            // directory; one still running is fenced above.
+            (Ok((_, cwd)), Some(_)) if !Path::new(&cwd).is_dir() => {
+                rejected(Rejection::CannotFork {
+                    reason: format!("{cwd} is gone"),
+                })
+            }
             (Ok((session, cwd)), Some(fork)) => {
                 insert_session(tx, session, &cwd, fork.harness, fork.ask_approvals, now)?;
                 crate::fork::record(tx, session, *source, &fork, action_id)?;
@@ -2059,5 +2074,53 @@ mod tests {
             .query_row("SELECT count(*) FROM prompt_history", [], |r| r.get(0))
             .unwrap();
         assert_eq!(remembered, 0, "not the user's own prompt");
+    }
+
+    #[test]
+    fn a_fork_prepared_before_its_directory_was_removed_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let (source, fork) = (
+            SessionId(ulid::Ulid::generate()),
+            SessionId(ulid::Ulid::generate()),
+        );
+        // A removal that finished after the fork was prepared took its
+        // directory, and its row: no fence is up.
+        let gone = dir.path().join("worktree").to_string_lossy().into_owned();
+        let prepared = Prepared {
+            allocated: Some(Ok((fork, gone.clone()))),
+            fork: Some(crate::fork::Fork {
+                cwd: gone.clone(),
+                harness: Harness::Claude,
+                ask_approvals: false,
+                provider: "p".into(),
+                resume_at: "m".into(),
+                items: Vec::new(),
+            }),
+            ..Prepared::default()
+        };
+        let result = decide(
+            &db,
+            &State::default(),
+            ActionId(ulid::Ulid::generate()),
+            &Action::ForkSession {
+                session: source,
+                at: chasm_model::ItemId::message_block(chasm_model::RunSeq(1), "m", 0),
+            },
+            None,
+            prepared,
+            &mut Effects::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            result,
+            rejected(Rejection::CannotFork {
+                reason: format!("{gone} is gone")
+            })
+        );
+        let sessions: i64 = db
+            .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sessions, 0);
     }
 }

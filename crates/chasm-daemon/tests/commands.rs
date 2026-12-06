@@ -2008,3 +2008,79 @@ fn a_queued_prompt_keeps_its_attachments() {
         .collect::<Vec<_>>();
     assert_eq!(sent, [("what is it?".to_owned(), attachments)]);
 }
+
+/// A turn held open until `turn-end` exists, then one turn per queued
+/// prompt.
+fn held_turn_script() -> String {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let mut s = format!(
+        ">>> {INIT}\n{}\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#
+    );
+    s += &format!(">>> {}\n", user_line(&u(1), "first"));
+    s += &format!("{}\n{}\n", system_init(), replay(&u(1), "first"));
+    s += &format!(
+        "{}\n### await $FAKE_CLAUDE_DIR/turn-end\n{}\n",
+        assistant("msg_1", "working"),
+        result()
+    );
+    for (n, text) in [(2, "queued one"), (3, "queued two")] {
+        s += &format!(">>> {}\n", user_line(&u(n), text));
+        s += &format!("{}\n", replay(&u(n), text));
+        s += &format!("{}\n{}\n", assistant(&format!("msg_{n}"), "done"), result());
+    }
+    s += "### eof\n";
+    s
+}
+
+/// A prompt queued before its worktree's removal began waits while the
+/// removal runs, rather than starting a turn the removal would stop, and
+/// goes once the removal ends without settling the agent.
+#[test]
+fn a_queued_prompt_waits_out_a_removal_of_its_worktree() {
+    let live = Live::new(&[&held_turn_script()]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    assert_eq!(
+        app.act(send(session, "queued one", SendMode::Queue)),
+        done(None)
+    );
+    let fence = live.fence(&session_id);
+    fs::write(live.fake.path().join("turn-end"), "").unwrap();
+    wait_until("the first turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 1)
+    });
+    // Long enough for a dispatch to have happened.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let status: String = live
+        .env
+        .db()
+        .query_row(
+            "SELECT status FROM prompts WHERE session_id = ?1 AND text = 'queued one'",
+            [&session_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "queued");
+
+    live.unfence(&fence);
+    assert_eq!(
+        app.act(send(session, "queued two", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("every prompt to run", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 3)
+    });
+    assert_eq!(
+        user_texts(&live.timeline(&session_id)),
+        ["first", "queued one", "queued two"]
+    );
+}

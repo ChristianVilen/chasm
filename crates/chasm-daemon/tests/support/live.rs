@@ -250,6 +250,37 @@ impl Live {
         }
     }
 
+    /// Puts up a removal's fence around the session's directory, as a
+    /// running `RemoveWorktree` holds it; returns the removal's row ID.
+    pub fn fence(&self, session: &str) -> String {
+        let db = self.env.db();
+        let cwd: String = db
+            .query_row(
+                "SELECT cwd FROM sessions WHERE session_id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let id = format!("fence-{}", now_ns());
+        db.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+             started_at, updated_at, path) VALUES (?1, 'remove', 'p', 'running', '{}', '{}', 0, \
+             0, 0, ?2)",
+            [&id, &cwd],
+        )
+        .unwrap();
+        id
+    }
+
+    /// Takes the fence [`Live::fence`] put up down, as a removal that
+    /// ends; nothing is poked.
+    pub fn unfence(&self, id: &str) {
+        self.env
+            .db()
+            .execute("DELETE FROM worktree_ops WHERE op_id = ?1", [id])
+            .unwrap();
+    }
+
     pub fn live_state(&self, session: &str) -> LiveState {
         match self.ctl(Ctl::Live {
             session_id: session.into(),

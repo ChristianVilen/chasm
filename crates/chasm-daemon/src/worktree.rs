@@ -1189,6 +1189,11 @@ fn run(
         shared.publish(GlobalMsg::Workspace);
         shared.poke(&session.to_string());
     }
+    if matches!(op.plan, Plan::Remove(_)) {
+        // Its fence is down: what waited on it in the worktree, if the
+        // removal left it, may go now.
+        shared.engine().poke_all();
+    }
     for conn in waiters.map(|w| w.conns).unwrap_or_default() {
         let (done, _) = mpsc::channel();
         shared.publish(GlobalMsg::Ack(Ack {

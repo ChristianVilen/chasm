@@ -138,6 +138,9 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             Ok(resume::Resumed::Blocked { check, detail }) => {
                 Response::ResumeBlocked { check, detail }
             }
+            Ok(resume::Resumed::Fenced) => {
+                Response::Error(format!("session {session_id}'s worktree is being removed"))
+            }
             Err(e) => Response::Error(e),
         },
         Request::ProjectAdd { path } => {

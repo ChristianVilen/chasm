@@ -817,3 +817,54 @@ fn search_history(app: &mut App, query: &str) -> Vec<chasm_protocol::HistoryHit>
     });
     hits
 }
+
+/// An approvals restart in a worktree being removed waits for the removal
+/// rather than giving the restart up: once the removal ends without
+/// settling the agent, it restarts and the prompt queued before goes to
+/// the new run.
+#[test]
+fn an_approvals_restart_waits_out_a_removal_of_its_worktree() {
+    let mut runs = scripts("resume");
+    let end = runs[0].trim_end().rfind('\n').unwrap() + 1;
+    runs[0].insert_str(end, "{\"do\": \"sleep\", \"ms\": 1500}\n");
+    let live = Live::agy(&runs);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, true);
+    let session_id = session.to_string();
+    send(&mut app, session, "Remember the code word PELICAN.");
+    wait_until("the turn to start", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    set_approvals(&mut app, session, ApprovalMode::Skip);
+    send(&mut app, session, "What was the code word?");
+    let fence = live.fence(&session_id);
+    wait_until("run 1 to end for its restart", || {
+        matches!(
+            live.live_state(&session_id).run,
+            RunState::Ended { run: RunSeq(1), .. }
+        )
+    });
+    // Long enough for a restart to have been tried.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!live.dir(&session_id, "2").exists());
+    let restart: i64 = live
+        .env
+        .db()
+        .query_row(
+            "SELECT restart FROM stop_intents WHERE session_id = ?1 AND run_id = '1'",
+            [&session_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(restart, 1, "the restart is kept");
+
+    live.unfence(&fence);
+    // Unchanged, the mode only pokes the scheduler, as a removal's end does.
+    set_approvals(&mut app, session, ApprovalMode::Skip);
+    wait_turn(&live, &session_id, RunSeq(2), 1);
+    assert!(skipped_approvals(&live, 1), "run 2 skips");
+    assert_eq!(
+        methods(&written(&live, &session_id, "2")),
+        ["initialize", "session/resume", "session/prompt"]
+    );
+}

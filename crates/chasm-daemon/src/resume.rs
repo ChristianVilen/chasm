@@ -54,6 +54,9 @@ pub enum Resumed {
         check: Check,
         detail: String,
     },
+    /// A removal holds its directory: nothing was started or taken, so it
+    /// may resume once the removal ends.
+    Fenced,
 }
 
 /// A session's resume in progress. One per session, so two can't both
@@ -324,10 +327,11 @@ fn resume_from(
     };
     let state = match expected {
         None => launch::start_run(shared, session, run, cwd, owner, agent, record)?,
-        Some(_) => {
-            launch::launch_run(shared, session, run, cwd, owner, agent, record)?;
-            RunState::Starting
-        }
+        Some(_) => match launch::launch_run(shared, session, run, cwd, owner, agent, record) {
+            Ok(_) => RunState::Starting,
+            Err(launch::NotStarted::Fenced(_)) => return Ok(Resumed::Fenced),
+            Err(launch::NotStarted::Failed(e)) => return Err(e),
+        },
     };
     shared.engine().control_changed(session);
     Ok(Resumed::Started {
