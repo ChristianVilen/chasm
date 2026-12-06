@@ -32,8 +32,8 @@ use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EntityId, FocusHandle,
     Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, SharedString, StyleRefinement, Subscription, Task,
-    WeakEntity, Window, actions, div, prelude::*, px,
+    MouseDownEvent, Pixels, Point, PromptLevel, Render, SharedString, StyleRefinement,
+    Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
 };
 
 use crate::actions::Actions;
@@ -44,6 +44,7 @@ use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
 use crate::remove_worktree::{RecentlyRemoved, RemoveEvent, RemoveWorktree};
+use crate::sidebar::close::Closing;
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::{self, MenuTarget};
 use crate::sidebar::model::{AgentRow, ShellRow};
@@ -1163,6 +1164,11 @@ impl Shell {
                 let now = chrono::Local::now().timestamp_millis();
                 (!waiting.is_empty()).then(|| menu::needs_menu(&project.group.name, &waiting, now))
             }
+            MenuTarget::Project(id) => {
+                let group = self.model.projects.iter().find(|p| p.id == *id)?;
+                let closing = self.closing(id, cx);
+                Some(menu::project_menu(id, &group.name, &closing, can_act))
+            }
             MenuTarget::Settled => {
                 let focus = focus();
                 let now = chrono::Local::now().timestamp_millis();
@@ -1193,7 +1199,7 @@ impl Shell {
             menu.key,
             items,
             menu.at,
-            move |pick_, _, cx| {
+            move |pick_, window, cx| {
                 let _ = pick.update(cx, |this, cx| {
                     let target = this.menu.take().map(|m| m.target);
                     match pick_ {
@@ -1214,6 +1220,19 @@ impl Shell {
                                 this.pending_sheet =
                                     Some(PendingSheet::RecentlyRemoved(worktree.project));
                             }
+                        }
+                        menu::Pick::NewAgent(project) => {
+                            if let Some(worktree) = this.main_worktree(&project) {
+                                this.place_agent(worktree, cx);
+                            }
+                        }
+                        menu::Pick::NewShell(project) => {
+                            if let Some(worktree) = this.main_worktree(&project) {
+                                this.new_shell(worktree, cx);
+                            }
+                        }
+                        menu::Pick::CloseProject(project) => {
+                            this.close_project(project, window, cx)
                         }
                     }
                     cx.notify();
@@ -1271,6 +1290,89 @@ impl Shell {
         self.select_worktree(worktree, cx);
     }
 
+    /// The main worktree of `project`, where its menu starts things.
+    fn main_worktree(&self, project: &ProjectId) -> Option<WorktreeRef> {
+        let group = self.model.projects.iter().find(|p| p.id == *project)?;
+        let main = group.worktrees.iter().find(|w| w.main)?;
+        Some(WorktreeRef {
+            project: project.clone(),
+            path: main.path.clone(),
+        })
+    }
+
+    /// What closing `project` would do now.
+    fn closing(&self, project: &ProjectId, cx: &App) -> Closing {
+        let view = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), _)) => Some(view),
+            _ => None,
+        };
+        let focus = self.focus_model(cx);
+        let agents = (focus.projects.iter())
+            .find(|p| p.group.id == *project)
+            .map_or_else(Vec::new, |p| p.agents());
+        Closing::plan(&self.model, view, project, &agents)
+    }
+
+    /// Closes `project`, asking first when a shell it closes runs a
+    /// command.
+    fn close_project(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let closing = self.closing(&project, cx);
+        let name = (self.model.projects.iter())
+            .find(|p| p.id == project)
+            .map_or_else(|| "the project".to_owned(), |p| p.name.clone());
+        if closing.running.is_empty() {
+            self.close(&project, &name, cx);
+            return;
+        }
+        let running = match closing.running.as_slice() {
+            [one] => format!("{one} is still running."),
+            many => format!("{} are still running.", many.join(", ")),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = this.update_in(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    &format!("Close {name}?"),
+                    Some(&format!("{running} Closing the project ends it.")),
+                    &["Close", "Cancel"],
+                    cx,
+                )
+            });
+            if let Ok(answer) = answer
+                && answer.await == Ok(0)
+            {
+                this.update(cx, |this, cx| this.close(&project, &name, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Settles what of `project` can be, closes its tabs and shells, and
+    /// says which agents it kept.
+    fn close(&mut self, project: &ProjectId, name: &str, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        // As it is now: something may have started while it asked. Its
+        // tabs close before the settles, which take their agents' panes
+        // out of the tabs, and a close of a changed tab is refused.
+        let closing = self.closing(project, cx);
+        for (worktree, window, panes) in &closing.tabs {
+            self.ops
+                .push_close(workspace::target(worktree), *window, panes.clone());
+        }
+        self.send_layout(cx);
+        for terminal in &closing.shells {
+            self.close_shell(*terminal, cx);
+        }
+        for session in &closing.settle {
+            self.focus_act(*session, FocusOp::Settle, cx);
+        }
+        self.notice = closing.kept(name);
+        cx.notify();
+    }
+
     /// Opens a shell in the main worktree of the repository holding
     /// `path`, once chasmd has it as a project.
     fn open_repo(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1303,6 +1405,32 @@ impl Shell {
         cx.notify();
     }
 
+    /// Starts an agent in a new tab of `worktree`, and shows it.
+    fn place_agent(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        let select = self.worktree.as_ref() != Some(&worktree);
+        self.layout(
+            LayoutAction::Place {
+                target: workspace::target(&worktree),
+                resource: PlaceResource::Agent {
+                    cwd: None,
+                    harness: self.new_harness(Some(&worktree.project)),
+                    ask_approvals: false,
+                },
+                at: Placement::NewTab {
+                    name: None,
+                    activate: true,
+                },
+            },
+            cx,
+        );
+        if select {
+            self.select_worktree(worktree, cx);
+        }
+    }
+
     /// Starts an agent in a new tab of the selected worktree, or of the
     /// default one when none is. Outside every worktree, it starts where
     /// the shown agent works.
@@ -1324,25 +1452,7 @@ impl Shell {
             }),
         };
         if let Some(worktree) = worktree {
-            let select = self.worktree.as_ref() != Some(&worktree);
-            self.layout(
-                LayoutAction::Place {
-                    target: workspace::target(&worktree),
-                    resource: PlaceResource::Agent {
-                        cwd: None,
-                        harness: self.new_harness(Some(&worktree.project)),
-                        ask_approvals: false,
-                    },
-                    at: Placement::NewTab {
-                        name: None,
-                        activate: true,
-                    },
-                },
-                cx,
-            );
-            if select {
-                self.select_worktree(worktree, cx);
-            }
+            self.place_agent(worktree, cx);
             return;
         }
         let Some(target) = self.model.new_agent_target(self.selected()) else {
@@ -2581,7 +2691,7 @@ impl Shell {
         // closes rather than act on what it no longer shows.
         let still = match (&mut self.menu, &items) {
             (Some(open), Some(items)) => {
-                let picks: Vec<_> = items.iter().map(|i| i.action).collect();
+                let picks: Vec<_> = items.iter().map(|i| i.action.clone()).collect();
                 *open.picks.get_or_insert_with(|| picks.clone()) == picks
             }
             _ => false,

@@ -1,6 +1,7 @@
 //! The sidebar's menus: snooze, wake and settle on an agent's line,
 //! restore in the list of settled sessions, open in an editor or Finder on
-//! a worktree, and the toast that undoes the last snooze or settle.
+//! a worktree, a project's on its heading, and the toast that undoes the
+//! last snooze or settle.
 //!
 //! Items chasmd would refuse are disabled, with the reason where it fits;
 //! chasmd still decides, and its refusals show as a notice.
@@ -21,8 +22,8 @@ use crate::actions::focus::{FocusOp, UndoOffer};
 use crate::icons::{Icon, icon};
 use crate::style;
 
-/// What a menu item does, to which session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a menu item does, to which session or project.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Act(SessionId, FocusOp),
     /// Opens the session.
@@ -33,6 +34,13 @@ pub enum Pick {
     RemoveWorktree,
     /// Lists the removed worktrees of the menu's worktree's project.
     RecentlyRemoved,
+    /// Starts an agent in the project's main worktree.
+    NewAgent(ProjectId),
+    /// Opens a shell in the project's main worktree.
+    NewShell(ProjectId),
+    /// Settles and closes what the project has live; see
+    /// [`super::close`].
+    CloseProject(ProjectId),
 }
 
 /// Where a worktree opens outside Chasm.
@@ -53,6 +61,8 @@ pub enum MenuTarget {
     NeedsYou(ProjectId),
     /// A worktree's card or the header of an agent in it.
     Worktree(WorktreeRef),
+    /// A project, on its heading.
+    Project(ProjectId),
 }
 
 /// What besides its row decides a session's items.
@@ -309,6 +319,32 @@ pub fn worktree_menu(path: &str, main: bool) -> Vec<MenuItem<Pick>> {
             item("Remove worktree…", None, Some(Pick::RemoveWorktree))
         },
         item("Recently removed…", None, Some(Pick::RecentlyRemoved)),
+    ]
+}
+
+/// A project's menu: start an agent or a shell in its main worktree, and
+/// close it.
+pub fn project_menu(
+    id: &ProjectId,
+    name: &str,
+    closing: &super::close::Closing,
+    can_act: bool,
+) -> Vec<MenuItem<Pick>> {
+    let entry = |label: &'static str, detail: Option<String>, pick: Pick| match can_act {
+        true => item(label, detail, Some(pick)),
+        false => disabled(label, detail, pick),
+    };
+    let close = Pick::CloseProject(id.clone());
+    vec![
+        heading(name.to_owned()),
+        entry("New agent", None, Pick::NewAgent(id.clone())),
+        entry("New shell", None, Pick::NewShell(id.clone())),
+        separator(),
+        match (can_act, closing.summary()) {
+            (false, _) => disabled("Close project", Some("chasmd isn't available".into()), close),
+            (true, None) => disabled("Close project", Some("nothing to close".into()), close),
+            (true, Some(what)) => item("Close project", Some(what), Some(close)),
+        },
     ]
 }
 

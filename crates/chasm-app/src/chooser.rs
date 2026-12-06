@@ -18,7 +18,7 @@ use std::rc::Rc;
 use chasm_client::WorkspaceView;
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::WindowId;
-use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq, ProjectId, Repo, WorktreeRef};
+use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq, Repo, WorktreeRef};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     MouseButton, Rgba, ScrollHandle, SharedString, Subscription, Window, actions, div, font,
@@ -194,11 +194,17 @@ impl Entry<'_> {
     }
 }
 
-fn project_use(model: &SidebarModel, id: &ProjectId) -> (Option<i64>, usize) {
-    let agents: Vec<_> = model
-        .agents()
-        .chain(&model.ended)
-        .filter(|a| a.project.as_ref() == Some(id))
+fn project_use(model: &SidebarModel, group: &sidebar::model::ProjectGroup) -> (Option<i64>, usize) {
+    let id = &group.id;
+    let agents: Vec<_> = (group.worktrees.iter())
+        .flat_map(|w| &w.agents)
+        .chain(&group.loose)
+        .chain(
+            model
+                .ended
+                .iter()
+                .filter(|a| a.project.as_ref() == Some(id)),
+        )
         .collect();
     let shells: Vec<_> = model
         .shells()
@@ -234,7 +240,7 @@ pub fn project_rows(
             .iter()
             .find(|w| w.main)
             .map_or_else(|| group.root.clone(), |w| w.path.clone());
-        let (used_ms, live) = project_use(model, &group.id);
+        let (used_ms, live) = project_use(model, group);
         let listed = repos.is_none_or(|repos| {
             repos
                 .iter()

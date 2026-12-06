@@ -2,6 +2,7 @@
 //! per agent and per tab of terminals, in the order of its tab strip;
 //! folded projects in one line, and snoozed sessions apart.
 
+pub mod close;
 pub mod focus;
 pub mod folds;
 pub mod menu;
@@ -657,6 +658,18 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
         .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
+        })
+        .when(cx.props.can_act, |heading| {
+            let on_menu = cx.on_event.clone();
+            let id = project.group.id.clone();
+            heading.on_mouse_down(
+                MouseButton::Right,
+                move |event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let target = menu::MenuTarget::Project(id.clone());
+                    on_menu(SidebarEvent::OpenMenu(target, event.position), window, cx)
+                },
+            )
         })
         .child(tic(
             icon(chevron, style::icon::I10).text_color(style::faint())
