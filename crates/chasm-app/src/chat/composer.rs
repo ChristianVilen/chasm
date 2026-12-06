@@ -2120,18 +2120,17 @@ fn menu_heading(text: &str, code: bool, first: bool) -> Div {
         .px(style::space::S8)
         .pt(if first { style::r(3.) } else { style::r(7.) })
         .pb(style::space::S4)
-        .ty(style::ty::MICRO)
-        .text_color(style::faint());
+        .text_color(style::muted());
     if code {
         heading
-            .ty(style::ty::MICRO.mono())
-            .font_weight(FontWeight::MEDIUM)
+            .ty(style::ty::CAPTION.mono())
             .opacity(0.8)
             .child(text.to_owned())
     } else {
         heading
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(text.to_uppercase())
+            .ty(style::ty::CAPTION)
+            .font_weight(FontWeight::MEDIUM)
+            .child(text.to_owned())
     }
 }
 

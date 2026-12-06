@@ -89,7 +89,7 @@ pub const ROW_HEIGHT: f32 = 28.;
 const TALL_ROW_HEIGHT: f32 = 40.;
 /// A heading's height: its line and the padding above and below it.
 const HEADING_HEIGHT: f32 = HEADING_LINE + 5. + 4.;
-const HEADING_LINE: f32 = 15.;
+const HEADING_LINE: f32 = 16.;
 /// A separator's height: its rule and the space above and below it.
 const SEPARATOR_HEIGHT: f32 = 1. + 2. * 4.;
 /// The tallest a popup menu grows before it scrolls.
@@ -361,12 +361,12 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .px(r(8.))
                     .pt(r(5.))
                     .pb(r(4.))
-                    .ty(ty::MICRO)
+                    .ty(ty::CAPTION)
                     .line_height(r(HEADING_LINE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c.faint)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c.muted)
                     .truncate()
-                    .child(SharedString::from(item.label.to_uppercase()))
+                    .child(item.label.clone())
                     .into_any_element(),
                 None => div()
                     .id(("menu-separator", ix))

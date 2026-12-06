@@ -539,10 +539,10 @@ fn section(text: &str) -> gpui::Div {
         .px(style::r(10.))
         .pt(style::r(8.))
         .pb(style::r(4.))
-        .ty(style::ty::MICRO)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(style::faint())
-        .child(SharedString::from(text.to_uppercase()))
+        .ty(style::ty::CAPTION)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(style::muted())
+        .child(SharedString::from(text.to_owned()))
 }
 
 impl Render for SearchPalette {

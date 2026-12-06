@@ -782,14 +782,10 @@ impl Chooser {
                     .px(style::r(10.))
                     .pt(style::r(if first { 4. } else { 8. }))
                     .pb(style::r(4.))
-                    .ty(style::ty::MICRO)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(style::faint())
-                    .child(SharedString::from(if picker {
-                        row.project.clone()
-                    } else {
-                        row.project.to_uppercase()
-                    }))
+                    .ty(style::ty::CAPTION)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::muted())
+                    .child(SharedString::from(row.project.clone()))
             }))
             .child(line)
     }
