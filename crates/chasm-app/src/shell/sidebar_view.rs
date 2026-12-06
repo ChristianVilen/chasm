@@ -442,7 +442,9 @@ impl Render for SidebarView {
             now_ms: sidebar::now_ms(),
             inputs: inputs.clone(),
         };
-        let list = sidebar::list_style(list(self.list.clone(), move |ix, _, _| rows.row(ix)));
+        let list = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
+            rows.row(ix, window)
+        }));
         let top = sidebar::TopRow {
             fullscreen: inputs.fullscreen,
             channel: cfg!(debug_assertions).then_some(shell.paths.channel.as_str()),
@@ -466,7 +468,7 @@ struct Rows {
 }
 
 impl Rows {
-    fn row(&self, ix: usize) -> AnyElement {
+    fn row(&self, ix: usize, window: &Window) -> AnyElement {
         #[cfg(test)]
         tests::ROWS.with(|n| n.set(n.get() + 1));
         let Some(&item) = self.items.get(ix) else {
@@ -488,7 +490,14 @@ impl Rows {
             peek: &self.hooks,
         };
         let focus = self.listing.borrow_dependent();
-        sidebar::item(focus, item, &props, self.on_event.clone(), self.now_ms)
+        sidebar::item(
+            focus,
+            item,
+            &props,
+            self.on_event.clone(),
+            self.now_ms,
+            window,
+        )
     }
 }
 

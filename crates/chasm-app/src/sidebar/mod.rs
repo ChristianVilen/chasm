@@ -254,6 +254,7 @@ pub fn item(
     props: &Props,
     on_event: OnEvent,
     now_ms: i64,
+    window: &Window,
 ) -> AnyElement {
     let cx = Ctx {
         props,
@@ -265,7 +266,7 @@ pub fn item(
     // wide as the list: a row is laid out on its own, not in the list.
     let row = div().w_full().flex().flex_col();
     match item {
-        Item::Heading(p) => row.child(project_heading(&focus.projects[p], cx)),
+        Item::Heading(p) => row.child(project_heading(&focus.projects[p], cx, window)),
         Item::Body {
             project: p,
             part,
@@ -579,9 +580,86 @@ fn tic(child: impl IntoElement) -> Div {
         .child(child)
 }
 
+/// The width of the heading's content: the sidebar's, less its border,
+/// the list's sides and the heading's own.
+const HEADING_ROOM: f32 = WIDTH - 1. - 16. - 6. - 8.;
+/// A pip's side, and the gap between pips.
+const PIP: f32 = 20.;
+const PIP_GAP: f32 = 3.;
+/// The "+N" marker's sides.
+const MORE_PAD: f32 = 3.;
+
+/// What a folded project's heading sums up at its end.
+enum HeadingSummary {
+    /// The agents that need the user, a button.
+    NeedsYou(usize),
+    Text(String, Rgba),
+}
+
+/// Which of a folded heading's pips show in `room` px: as many as fit
+/// beside the "+N" for those left out, `marker(N)` px wide, the
+/// `required` ones first and then the others in order. The "+N" shows
+/// even when nothing else fits.
+pub fn fit_pips(required: &[bool], room: f32, marker: impl Fn(usize) -> f32) -> Vec<bool> {
+    let n = required.len();
+    let width = |k: usize| match k {
+        0 => 0.,
+        k => k as f32 * PIP + (k - 1) as f32 * PIP_GAP,
+    };
+    // The most pips the room holds with nothing beside them.
+    let most = (((room + PIP_GAP) / (PIP + PIP_GAP)).floor().max(0.) as usize).min(n);
+    let shown = if most == n {
+        n
+    } else {
+        (1..=most)
+            .rev()
+            .find(|&k| width(k) + PIP_GAP + marker(n - k) <= room)
+            .unwrap_or(0)
+    };
+    let must = required.iter().filter(|r| **r).count();
+    let (mut must, mut extra) = (shown.min(must), shown.saturating_sub(must));
+    let take = |slots: &mut usize| {
+        *slots > 0 && {
+            *slots -= 1;
+            true
+        }
+    };
+    required
+        .iter()
+        .map(|&r| if r { take(&mut must) } else { take(&mut extra) })
+        .collect()
+}
+
+/// The width `text` takes in the window's font at `size` and `weight`,
+/// or in `family`.
+fn text_width(
+    window: &Window,
+    text: &str,
+    size: Pixels,
+    weight: FontWeight,
+    family: Option<SharedString>,
+) -> f32 {
+    let mut font = window.text_style().font();
+    font.weight = weight;
+    if let Some(family) = family {
+        font.family = family;
+    }
+    let run = gpui::TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line =
+        (window.text_system()).shape_line(SharedString::from(text.to_owned()), size, &[run], None);
+    f32::from(line.width)
+}
+
 /// A project's line, which folds it: folded, a pip per agent and what
 /// they come to. Its path shows on hover.
-fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
+fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Stateful<Div> {
     let folded = project.folded;
     // Only a folded heading lists its agents and sums them up; unfolded,
     // the lines show their own state.
@@ -589,7 +667,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
     let n = project.attention.needs_you;
     let summary = folded.then(|| {
         if n > 0 {
-            return needs_pill(project, n, cx).into_any_element();
+            return HeadingSummary::NeedsYou(n);
         }
         let (text, color) = if project.attention.unread > 0 {
             (
@@ -609,24 +687,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
                 (working, _, _) => (format!("{working} working"), style::run()),
             }
         };
-        div()
-            .ml_auto()
-            .flex_none()
-            .text_size(style::size::S11_5)
-            .text_color(color)
-            .child(SharedString::from(text))
-            .into_any_element()
-    });
-    let pips = folded.then(|| {
-        div()
-            .flex_initial()
-            .min_w_0()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .gap(px(3.))
-            .children(agents.iter().map(|a| pip(a, cx)))
-            .children(project.terminal_lines().filter_map(|l| terminal_pip(l, cx)))
+        HeadingSummary::Text(text, color)
     });
     let current = cx
         .props
@@ -639,6 +700,81 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
         _ if current => (style::text(), FontWeight::SEMIBOLD),
         _ => (style::text2(), FontWeight::SEMIBOLD),
     };
+    let pips = folded.then(|| {
+        let terminals: Vec<_> = (project.terminal_lines())
+            .filter(|l| !matches!(l.kind, LineKind::Agent(_)))
+            .collect();
+        let required: Vec<bool> = (agents.iter().map(|a| a.needs_you))
+            .chain(terminals.iter().map(|_| false))
+            .collect();
+        // Shaped as one line, as the name shows.
+        let one_line = project.group.name.replace(['\n', '\r'], " ");
+        let name =
+            text_width(window, &one_line, style::size::S13, weight, None).min(HEADING_ROOM / 2.);
+        let summary = match &summary {
+            Some(HeadingSummary::NeedsYou(n)) => {
+                // The pill's sides, glyph and gap.
+                7. + 11.
+                    + 5.
+                    + 8.
+                    + text_width(
+                        window,
+                        &needs_text(*n),
+                        style::size::S11_5,
+                        FontWeight::SEMIBOLD,
+                        None,
+                    )
+            }
+            Some(HeadingSummary::Text(text, _)) => {
+                text_width(window, text, style::size::S11_5, FontWeight::NORMAL, None)
+            }
+            None => 0.,
+        };
+        // The chevron, and the gaps between it, the name, the pips and
+        // the summary; a pixel spare for rounding.
+        let room = HEADING_ROOM - 14. - name - summary - 3. * 8. - 1.;
+        let marker = |hidden: usize| {
+            2. * MORE_PAD
+                + text_width(
+                    window,
+                    &format!("+{hidden}"),
+                    style::size::S11,
+                    FontWeight::NORMAL,
+                    Some(style::mono()),
+                )
+        };
+        let shown = fit_pips(&required, room, marker);
+        let hidden = shown.iter().filter(|s| !**s).count();
+        let mut shown = shown.into_iter();
+        let agent_pips: Vec<_> = agents
+            .iter()
+            .filter(|_| shown.next() == Some(true))
+            .map(|a| pip(a, cx))
+            .collect();
+        let terminal_pips: Vec<_> = terminals
+            .into_iter()
+            .filter(|_| shown.next() == Some(true))
+            .filter_map(|l| terminal_pip(l, cx))
+            .collect();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(PIP_GAP))
+            .children(agent_pips)
+            .children(terminal_pips)
+            .children((hidden > 0).then(|| more_pips(project, hidden)))
+    });
+    let summary = summary.map(|summary| match summary {
+        HeadingSummary::NeedsYou(n) => needs_pill(project, n, cx).into_any_element(),
+        HeadingSummary::Text(text, color) => div()
+            .ml_auto()
+            .flex_none()
+            .text_size(style::size::S11_5)
+            .text_color(color)
+            .child(SharedString::from(text))
+            .into_any_element(),
+    });
     let on_toggle = cx.on_event.clone();
     let toggle = project.group.id.clone();
     let chevron = if folded {
@@ -674,9 +810,38 @@ fn project_heading(project: &FocusProject, cx: &Ctx) -> Stateful<Div> {
         .child(tic(
             icon(chevron, style::icon::I10).text_color(style::faint())
         ))
-        .child(heading_name(&project.group.name, color, weight))
+        // Gives way to pips that need the user, which always show.
+        .child(heading_name(&project.group.name, color, weight).flex_shrink_1())
         .children(pips)
         .children(summary)
+}
+
+/// What a folded heading's pips leave out: "+N", which unfolds the
+/// project as the heading does.
+fn more_pips(project: &FocusProject, hidden: usize) -> Stateful<Div> {
+    let tip = SharedString::from(format!(
+        "{hidden} more; unfold {} to see them",
+        project.group.name
+    ));
+    div()
+        .id(SharedString::from(format!(
+            "more-pips-{}",
+            project.group.id.0
+        )))
+        .flex_none()
+        .h(px(PIP))
+        .px(px(MORE_PAD))
+        .flex()
+        .items_center()
+        .text_size(style::size::S11)
+        .font_family(style::mono())
+        .text_color(style::muted())
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .child(SharedString::from(format!("+{hidden}")))
+}
+
+fn needs_text(n: usize) -> String {
+    format!("{n} need{} you", if n == 1 { "s" } else { "" })
 }
 
 /// An agent of a folded project, which opens it.
@@ -775,10 +940,7 @@ fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful<Div> {
             on_open(event, window, cx)
         })
         .child(icon(Icon::StatusApproval, style::icon::I11).text_color(style::wait()))
-        .child(SharedString::from(format!(
-            "{n} need{} you",
-            if n == 1 { "s" } else { "" }
-        )))
+        .child(SharedString::from(needs_text(n)))
 }
 
 /// The line under a project's cards that shows or hides its quiet
@@ -1881,6 +2043,54 @@ mod tests {
         assert_eq!(until(5 * 60_000), "in 5m");
         assert_eq!(until(3 * 3_600_000), "in 3h");
         assert_eq!(until(2 * 86_400_000), "in 2d");
+    }
+
+    #[test]
+    fn pips_that_dont_fit_leave_a_count_those_that_need_you_kept_first() {
+        use super::fit_pips;
+        // "+N" as wide as a pip.
+        let marker = |_| 20.;
+        let shown = |required: &[bool], room| {
+            let mask = fit_pips(required, room, marker);
+            let hidden = mask.iter().filter(|s| !**s).count();
+            (mask, hidden)
+        };
+        let none = [false; 5];
+        // Room for all five: 5 × 20 + 4 × 3.
+        assert_eq!(shown(&none, 112.), (vec![true; 5], 0));
+        // A pixel short: three and "+2", in order.
+        assert_eq!(
+            shown(&none, 111.),
+            (vec![true, true, true, false, false], 2)
+        );
+        // An agent that needs the user shows ahead of others in the way.
+        let mut late = none;
+        late[4] = true;
+        assert_eq!(
+            shown(&late, 111.),
+            (vec![true, true, false, false, true], 2)
+        );
+        // With room for one pip and the count, the one that needs the user.
+        assert_eq!(
+            shown(&late, 43.),
+            (vec![false, false, false, false, true], 4)
+        );
+        // More that need the user than fit: those that fit, and the count.
+        assert_eq!(
+            shown(&[true; 5], 43.),
+            (vec![true, false, false, false, false], 4)
+        );
+        assert_eq!(shown(&none, 42.), (vec![false; 5], 5));
+        assert_eq!(shown(&late, 0.), (vec![false; 5], 5));
+        assert_eq!(shown(&[], 0.), (vec![], 0));
+        // The count is measured for what it leaves out: three pips and
+        // "+9" take 89 px; one less, two pips and a wider "+10" fit.
+        let wide = |n: usize| if n >= 10 { 40. } else { 20. };
+        let twelve = [false; 12];
+        let count = |room| fit_pips(&twelve, room, wide).iter().filter(|s| **s).count();
+        assert_eq!(count(89.), 3);
+        assert_eq!(count(88.), 2);
+        assert_eq!(count(85.), 1);
     }
 
     #[test]
