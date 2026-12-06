@@ -81,6 +81,8 @@ pub struct SessionFacts {
     pub unseen: bool,
     pub draft_preview: Option<String>,
     pub queued: u32,
+    /// The session's name as its agent keeps it ([`LiveState::title`]).
+    pub title: Option<String>,
 }
 
 /// A cause of attention, in force until `until_ms` if that is known.
@@ -126,6 +128,7 @@ impl SessionFacts {
             unseen: false,
             draft_preview: None,
             queued: 0,
+            title: live.title.clone(),
         }
     }
 
@@ -193,6 +196,7 @@ impl SessionFacts {
             && self.unseen == other.unseen
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
+            && self.title == other.title
     }
 }
 

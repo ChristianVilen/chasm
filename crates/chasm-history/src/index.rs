@@ -153,6 +153,7 @@ pub struct SyncOptions<'a> {
 }
 
 struct Known {
+    harness: String,
     file_id: i64,
     session_id: i64,
     cursor: Cursor,
@@ -253,7 +254,11 @@ impl Index {
         }
         jobs.sort_by_key(|j| std::cmp::Reverse(j.stat.mtime_ns));
         for (path, k) in &known {
-            if !seen.contains(path) && !Path::new(path).exists() {
+            let gone = || match Harness::parse(&k.harness).and_then(|h| self.adapter(h)) {
+                Some(adapter) => adapter.gone(Path::new(path)),
+                None => !Path::new(path).exists(),
+            };
+            if !seen.contains(path) && gone() {
                 let tx = self.conn.transaction()?;
                 remove_file(&tx, k.file_id, k.session_id)?;
                 tx.commit()?;
@@ -376,23 +381,25 @@ impl Index {
     fn known(&self) -> Result<HashMap<String, Known>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT path, id, session_id, cursor FROM files")?;
+            .prepare("SELECT path, id, session_id, cursor, harness FROM files")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
             ))
         })?;
         let mut out = HashMap::new();
         for row in rows {
-            let (path, file_id, session_id, cursor) = row?;
+            let (path, file_id, session_id, cursor, harness) = row?;
             // A cursor that doesn't read leaves the file to be read again.
             if let Ok(cursor) = serde_json::from_str(&cursor) {
                 out.insert(
                     path,
                     Known {
+                        harness,
                         file_id,
                         session_id,
                         cursor,

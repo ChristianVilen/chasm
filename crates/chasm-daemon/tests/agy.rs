@@ -525,3 +525,117 @@ fn agy_not_installed_gets_no_session() {
         "{started:?}"
     );
 }
+
+/// What agy keeps of a session chasm runs shows beside it: the model call
+/// its transcript records last (the model that ran and the call's tokens,
+/// which ACP doesn't report) and the title in agy's summaries, even when
+/// written after agy's last output. Search finds the conversation once,
+/// as the chasm session, and the run's end records its brain directory.
+#[test]
+fn agys_own_record_shows_beside_the_session() {
+    const CONVERSATION: &str = "5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07";
+    let mut runs = scripts("simple-turn");
+    runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
+    let live = Live::agy(&runs);
+    let store = live.env.home.path().join(chasm_history::agy::STORE);
+    let brain = store.join("brain").join(CONVERSATION);
+    let logs = brain.join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(store.join("conversations")).unwrap();
+    fs::write(store.join(format!("conversations/{CONVERSATION}.db")), "").unwrap();
+    let transcript = include_str!("../../chasm-history/fixtures/agy/transcript_full.jsonl");
+    let lines: Vec<&str> = transcript.lines().collect();
+    fs::write(
+        logs.join("transcript_full.jsonl"),
+        format!("{}\n", lines[..2].join("\n")),
+    )
+    .unwrap();
+
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    let handle = app.subscribe(chasm_protocol::Topic::Live { session });
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    send(&mut app, session, "What is 2+2? Plan it first.");
+    wait_until("the run to end", || {
+        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
+    });
+    // agy titles the conversation after its last output.
+    let summaries = rusqlite::Connection::open(store.join("conversation_summaries.db")).unwrap();
+    summaries
+        .execute_batch(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, \
+               workspace_uris TEXT, nesting_depth INTEGER)",
+        )
+        .unwrap();
+    summaries
+        .execute(
+            "INSERT INTO conversation_summaries VALUES (?1, 'Adding two and two', '[]', 0)",
+            [CONVERSATION],
+        )
+        .unwrap();
+    let call = |app: &App| app.live(handle).and_then(|l| l.state.model_call);
+    app.wait("the first model call", |app| {
+        call(app).is_some_and(|c| c.step == Some(1))
+    });
+    // Written after agy's last output.
+    fs::write(logs.join("transcript_full.jsonl"), transcript).unwrap();
+    app.wait("the last model call", |app| {
+        call(app).is_some_and(|c| c.step == Some(5))
+    });
+    assert_eq!(
+        call(&app).unwrap(),
+        chasm_model::ModelCall {
+            step: Some(5),
+            model: Some("gemini-4-neon-high".into()),
+            input_tokens: Some(1210),
+            cache_read_tokens: Some(15970),
+            output_tokens: Some(88),
+        }
+    );
+    app.wait("the title in the index", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.title.as_deref() == Some("Adding two and two"))
+    });
+    let state = live.live_state(&session_id);
+    assert_eq!(state.model_call, call(&app));
+    assert_eq!(state.title.as_deref(), Some("Adding two and two"));
+
+    let hits = search_history(&mut app, "uncommitted");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].harness, Harness::Agy);
+    assert_eq!(hits[0].native_id, CONVERSATION);
+    assert_eq!(hits[0].session, Some(session));
+
+    let (state, path, copy): (String, Option<String>, Option<String>) = live
+        .env
+        .db()
+        .query_row(
+            "SELECT state, source_path, copy_path FROM run_jsonl \
+             WHERE session_id = ?1 AND run_id = '1'",
+            [&session_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(state, "linked");
+    assert_eq!(path.map(PathBuf::from), Some(brain));
+    assert_eq!(copy, None);
+}
+
+/// The hits of a history search once there are some.
+fn search_history(app: &mut App, query: &str) -> Vec<chasm_protocol::HistoryHit> {
+    use chasm_protocol::{FetchBody, FetchReq};
+    let mut hits = Vec::new();
+    wait_until(&format!("a hit for {query:?}"), || {
+        if let Ok(FetchBody::SearchHistory { hits: found, .. }) =
+            app.fetch(FetchReq::SearchHistory {
+                query: query.into(),
+                limit: 10,
+            })
+        {
+            hits = found;
+        }
+        !hits.is_empty()
+    });
+    hits
+}

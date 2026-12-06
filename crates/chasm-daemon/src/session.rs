@@ -53,6 +53,7 @@
 //! An event a mapper decodes from chasm's own write, as an ACP agent's
 //! mapper does, is joined to that write's `req_id` directly.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::PathBuf;
@@ -75,6 +76,7 @@ use chasm_shim_protocol::ShimKind;
 use rusqlite::Connection;
 
 use crate::cache::{self, Checkpoint};
+use crate::harness::Observer;
 use crate::merge::{Merge, Mode, Write};
 use crate::projector::Projector;
 use crate::publish::global::{Ack, GlobalMsg};
@@ -97,6 +99,12 @@ const IDX_LAG: Duration = Duration::from_millis(500);
 /// How often an actor whose line waits (see [`crate::merge`]) looks again,
 /// besides when a line or a write's outcome arrives.
 const WAIT_RETRY: Duration = Duration::from_millis(100);
+/// How often an actor with an [`Observer`] reads the agent's files again
+/// with nothing else to do, while a run is decoded and for [`SETTLE`]
+/// after it ends: the agent may write them after its last output.
+const OBSERVE_EVERY: Duration = Duration::from_secs(1);
+/// How long the agent's files are watched after its run ends.
+const SETTLE: Duration = Duration::from_secs(10);
 /// Bytes of items one timeline page carries, well under a ctl frame.
 const PAGE_BYTES: usize = 8 << 20;
 /// Bytes of lines queued for one actor.
@@ -631,6 +639,10 @@ struct Actor {
     provider: Option<String>,
     /// A line of the current run waits (see [`crate::merge`]).
     waiting: bool,
+    /// The harness's reader of the agent's own files, once loaded.
+    observer: Option<Box<dyn Observer>>,
+    /// Until when the agent's files are watched after its run ended.
+    settle_until: Option<Instant>,
 }
 
 impl Actor {
@@ -653,22 +665,37 @@ impl Actor {
             caught_up: None,
             provider: None,
             waiting: false,
+            observer: None,
+            settle_until: None,
         }
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
         let mut next = None;
         loop {
+            let observing = self.observing();
             let received = match next.take() {
                 Some(msg) => Ok(msg),
-                None => rx.recv_timeout(if self.waiting { WAIT_RETRY } else { IDLE }),
+                None => rx.recv_timeout(if self.waiting {
+                    WAIT_RETRY
+                } else if observing {
+                    OBSERVE_EVERY
+                } else {
+                    IDLE
+                }),
             };
             let msg = match received {
-                Ok(msg) => msg,
+                Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) if self.waiting => {
                     let run = self.projector().cursor().run.expect("a waiting run");
-                    Msg::Written { run }
+                    Some(Msg::Written { run })
+                }
+                Err(RecvTimeoutError::Timeout) if observing => {
+                    if !self.observe() {
+                        continue;
+                    }
+                    None
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if !self.idle() {
@@ -678,7 +705,7 @@ impl Actor {
                     // arrive between this look and the removal.
                     let mut actors = self.engine.actors.lock().unwrap();
                     match rx.try_recv() {
-                        Ok(msg) => msg,
+                        Ok(msg) => Some(msg),
                         Err(TryRecvError::Empty | TryRecvError::Disconnected) => {
                             actors.remove(&self.session);
                             return;
@@ -686,7 +713,9 @@ impl Actor {
                     }
                 }
             };
-            self.handle(msg);
+            if let Some(msg) = msg {
+                self.handle(msg);
+            }
             while let Ok(msg) = rx.try_recv() {
                 self.handle(msg);
             }
@@ -696,6 +725,7 @@ impl Actor {
                 eprintln!("chasmd: session {}: {e}", self.session);
             }
             self.commit();
+            self.observe();
             self.publish_state();
             if let Some(done) = self.caught_up.take() {
                 let _ = done.send(());
@@ -714,13 +744,25 @@ impl Actor {
         }
     }
 
-    /// Whether the session has no run being decoded and no subscription.
+    /// Whether the session has no run being decoded, no subscription and
+    /// no agent files to watch.
     fn idle(&mut self) -> bool {
-        !self.publish.subscribed()
-            && self
-                .projector
-                .as_ref()
-                .is_none_or(|p| p.cursor().run.is_none() || p.cursor().ended)
+        !self.publish.subscribed() && !self.decoding() && !self.settling()
+    }
+
+    fn decoding(&self) -> bool {
+        self.projector
+            .as_ref()
+            .is_some_and(|p| p.cursor().run.is_some() && !p.cursor().ended)
+    }
+
+    fn settling(&self) -> bool {
+        self.settle_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Whether the agent's files are read again on a timer.
+    fn observing(&self) -> bool {
+        self.observer.is_some() && (self.decoding() || self.settling())
     }
 
     /// The publisher, and the items it publishes from. Only once loaded.
@@ -748,7 +790,8 @@ impl Actor {
         if self.db().is_err() {
             return;
         }
-        let live = self.projector.as_ref().unwrap().live();
+        let live = Self::overlaid(self.projector.as_ref().unwrap(), &self.observer);
+        let live = &*live;
         let db = self.db.as_ref().unwrap();
         self.publish.live_changed(live, db);
         let sched = (
@@ -803,7 +846,10 @@ impl Actor {
                 let _ = reply.send(self.timeline(after, limit));
             }
             Msg::Live(reply) => {
-                let live = self.catch_up().map(|()| self.projector().live().clone());
+                let live = self.catch_up().map(|()| {
+                    self.observe();
+                    self.live().into_owned()
+                });
                 let _ = reply.send(live);
             }
             Msg::CatchUp(done) => {
@@ -826,7 +872,8 @@ impl Actor {
                     conn.close();
                     return;
                 }
-                let live = self.projector().live().clone();
+                self.observe();
+                let live = self.live().into_owned();
                 let db = self.db.take().expect("opened");
                 let (publish, items) = self.split();
                 publish.subscribe(conn, sub, topic, &items, &live, &db);
@@ -854,8 +901,10 @@ impl Actor {
                 }
                 let source = self.engine.source.clone();
                 // Only a preview reads the live state.
-                let live = matches!(what, FetchReq::Peek { preview: true, .. })
-                    .then(|| self.projector().live().clone());
+                let live = matches!(what, FetchReq::Peek { preview: true, .. }).then(|| {
+                    self.observe();
+                    self.live().into_owned()
+                });
                 let (publish, items) = self.split();
                 publish.fetch(&conn, req, what, &items, live.as_ref(), &*source);
             }
@@ -882,6 +931,38 @@ impl Actor {
 
     fn projector(&self) -> &Projector {
         self.projector.as_ref().expect("loaded")
+    }
+
+    /// The live state with what the observer read of the agent's files.
+    fn live(&self) -> Cow<'_, LiveState> {
+        Self::overlaid(self.projector(), &self.observer)
+    }
+
+    fn overlaid<'a>(
+        projector: &'a Projector,
+        observer: &Option<Box<dyn Observer>>,
+    ) -> Cow<'a, LiveState> {
+        match observer {
+            Some(observer) => {
+                let mut live = projector.live().clone();
+                observer.apply(&mut live);
+                Cow::Owned(live)
+            }
+            None => Cow::Borrowed(projector.live()),
+        }
+    }
+
+    /// Reads what changed in the agent's own files, once the session is
+    /// loaded and its agent has named its session, and says whether
+    /// anything did.
+    fn observe(&mut self) -> bool {
+        let Some(projector) = &self.projector else {
+            return false;
+        };
+        match (&mut self.observer, &projector.live().provider_session) {
+            (Some(observer), Some(provider)) => observer.refresh(provider),
+            _ => false,
+        }
     }
 
     /// Records the provider session the run reports as this session's,
@@ -976,6 +1057,7 @@ impl Actor {
             projector.warmed();
             self.io = Some(io);
         }
+        self.observer = projector.driver().observer();
         self.projector = Some(projector);
         Ok(())
     }
@@ -1098,6 +1180,8 @@ impl Actor {
             Err(e) => eprintln!("chasmd: session {session}: {e}"),
         }
         projector.begin_run(run);
+        self.observer = projector.driver().observer();
+        self.settle_until = None;
         self.io = Some(RunIo::new(run));
     }
 
@@ -1121,6 +1205,9 @@ impl Actor {
             End::SpawnFailed => None,
             _ => self.projector().live().provider_session.clone(),
         };
+        if self.observer.is_some() {
+            self.settle_until = Some(Instant::now() + SETTLE);
+        }
         let source = self.engine.source.clone();
         let session = self.session.clone();
         self.projector().driver().capture(

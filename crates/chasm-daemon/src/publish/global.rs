@@ -565,6 +565,8 @@ impl Actor {
                 approvals(r, 5)?,
             ))
         })?;
+        // agy's titles, read once for every agy session.
+        let mut agy_titles: Option<HashMap<String, String>> = None;
         for row in rows {
             let (id, cwd, run, created_ms, harness, approvals) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
@@ -572,7 +574,7 @@ impl Actor {
             };
             // Facts of a run that is over, read to its end, are whole.
             let mut whole = true;
-            let live = match run {
+            let mut live = match run {
                 Some(run) => {
                     let (live, stale) = cold_live(&self.setup.db, &cache, session, harness, &run);
                     if stale {
@@ -583,6 +585,19 @@ impl Actor {
                 }
                 None => LiveState::default(),
             };
+            if harness == Harness::Agy
+                && let Some(provider) = &live.provider_session
+            {
+                let titles = agy_titles.get_or_insert_with(|| {
+                    chasm_history::agy::root()
+                        .and_then(|root| chasm_history::agy::metadata(&root, None))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|m| Some((m.native_id, m.title?)))
+                        .collect()
+                });
+                live.title = titles.get(provider).cloned();
+            }
             let mut facts = SessionFacts::from_live(&session, &live, created_ms);
             if let chasm_model::RunState::Ended { at_ms, .. } = live.run {
                 facts.last_activity_ms = facts.last_activity_ms.max(at_ms);
@@ -694,6 +709,10 @@ impl Actor {
                         // no time; activity never goes back.
                         facts.last_activity_ms =
                             facts.last_activity_ms.max(entry.facts.last_activity_ms);
+                        // Nor does a title the actor couldn't read yet go.
+                        if facts.title.is_none() {
+                            facts.title.clone_from(&entry.facts.title);
+                        }
                         // Even unchanged, they are whole now, which may
                         // wake its snooze.
                         entry.fresh = true;
@@ -1228,7 +1247,7 @@ impl Actor {
             approvals: entry.approvals,
             cwd: entry.cwd.clone(),
             project,
-            title: None,
+            title: entry.facts.title.clone(),
             status: entry.facts.status.clone(),
             attention: entry.facts.attention.clone().filter(|_| !set_aside),
             effective_attention: entry

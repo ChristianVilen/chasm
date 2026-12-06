@@ -18,18 +18,23 @@ const RING_STROKE: f32 = 2.;
 
 /// The model pill: the harness's mark and the model's name, cut short to
 /// fit, and the model's ID in its tooltip unless `inert`. A harness whose
-/// model Chasm doesn't choose says so instead.
+/// model Chasm doesn't choose says so instead. The tooltip names the model
+/// the latest call ran on, when the agent's own record says.
 pub(super) fn model_pill(state: &LiveState, harness: Harness, inert: bool) -> Option<AnyElement> {
     let model = SharedString::from(state.model.clone()?);
-    let tip = if harness.caps().model_picker {
-        model.clone()
+    let mut tip = if harness.caps().model_picker {
+        model.to_string()
     } else {
-        SharedString::from(format!(
+        format!(
             "{}'s default model. Chasm doesn't choose {} models yet.",
             harness.as_str(),
             harness.as_str()
-        ))
+        )
     };
+    if let Some(ran) = state.model_call.as_ref().and_then(|c| c.model.as_deref()) {
+        tip.push_str(&format!("\nLast call ran on {ran}."));
+    }
+    let tip = SharedString::from(tip);
     Some(
         div()
             .id("model")

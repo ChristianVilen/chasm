@@ -138,6 +138,25 @@ pub(crate) trait HarnessDriver: Sync {
 
     /// Whether [`HarnessDriver::capture`] is done for `run`.
     fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool>;
+
+    /// What reads the agent's own files beside a session's evidence, for a
+    /// harness that keeps something there its runs' output doesn't say.
+    fn observer(&self) -> Option<Box<dyn Observer>> {
+        None
+    }
+}
+
+/// Reads what an agent keeps of its session in its own files: facts chasmd
+/// shows beside the live state the evidence gives, which the projection
+/// never holds. One per session actor.
+pub(crate) trait Observer: Send {
+    /// Reads what changed of the agent's session `provider`. Returns
+    /// whether what [`Observer::apply`] adds changed. Cheap when nothing
+    /// did, as it runs whenever the actor publishes.
+    fn refresh(&mut self, provider: &str) -> bool;
+
+    /// Adds what it read to `live`.
+    fn apply(&self, live: &mut LiveState);
 }
 
 /// How a run starts.

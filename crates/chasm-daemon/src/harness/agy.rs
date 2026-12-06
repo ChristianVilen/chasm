@@ -10,17 +10,19 @@
 //! before it is open. A run whose handshake fails is stopped.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use chasm_acp::wire::{self, Id};
 use chasm_agy::form;
+use chasm_history::agy::LatestCall;
 use chasm_model::{
-    ActionId, AlwaysOffer, ApprovalOptions, Handshake, LiveState, Request, RunHandshake, RunMapper,
-    RunSeq, TaskId, TurnCause,
+    ActionId, AlwaysOffer, ApprovalOptions, Handshake, LiveState, ModelCall, Request, RunHandshake,
+    RunMapper, RunSeq, TaskId, TurnCause,
 };
 use rusqlite::Connection;
 
-use super::{HarnessDriver, Launch, Next, Reply, RunCtx, find_bin, rpc_id};
+use super::{HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id};
 use crate::Shared;
 use crate::resume::Check;
 use crate::source::RunSource;
@@ -227,19 +229,119 @@ impl HarnessDriver for Agy {
         ))
     }
 
+    /// Records where agy keeps the conversation `provider` (its brain
+    /// directory, in the store under the run's `HOME`), without copying
+    /// it: agy's own store is what a resume reads.
     fn capture(
         &self,
-        _db: &Connection,
-        _source: &dyn RunSource,
-        _session: &str,
-        _run: RunSeq,
-        _provider: Option<&str>,
+        db: &Connection,
+        source: &dyn RunSource,
+        session: &str,
+        run: RunSeq,
+        provider: Option<&str>,
     ) -> Result<(), String> {
-        Ok(())
+        let run_id = run.to_string();
+        let home = || -> Result<Option<PathBuf>, String> {
+            let intent = source
+                .intent(session, run)
+                .map_err(|e| format!("cannot read the intent of run {run}: {e}"))?;
+            Ok(intent
+                .and_then(|i| i.env.get("HOME").map(PathBuf::from))
+                .or_else(chasm_history::home))
+        };
+        let brain = match provider.filter(|p| self.valid_native_id(p)) {
+            Some(p) => home()?
+                .map(|h| chasm_history::agy::brain(&h.join(chasm_history::agy::STORE), p))
+                .filter(|b| b.is_dir()),
+            None => None,
+        };
+        let state = match (provider, &brain) {
+            (None, _) => "none",
+            (Some(_), Some(_)) => "linked",
+            (Some(_), None) => "missing",
+        };
+        db.execute(
+            "INSERT OR IGNORE INTO run_jsonl \
+             (session_id, run_id, provider_session_id, state, source_path, recorded_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                session,
+                run_id,
+                provider,
+                state,
+                brain.map(|b| b.to_string_lossy().into_owned()),
+                crate::now_ms()
+            ],
+        )
+        .map(drop)
+        .map_err(|e| format!("cannot record the conversation of run {run}: {e}"))
     }
 
-    fn captured(&self, _db: &Connection, _session: &str, _run: &str) -> rusqlite::Result<bool> {
-        Ok(true)
+    fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
+        crate::claude_jsonl::is_recorded(db, session, run)
+    }
+
+    fn observer(&self) -> Option<Box<dyn Observer>> {
+        Some(Box::new(Transcript {
+            root: chasm_history::agy::root()?,
+            ..Transcript::default()
+        }))
+    }
+}
+
+/// How often a session's title is looked up again: agy rewrites its
+/// summaries database at every step, so a change to it says little.
+const TITLE_EVERY: Duration = Duration::from_secs(5);
+
+/// agy's own record of a conversation: the model call its transcript
+/// records last, which ACP doesn't report, and its title in
+/// `conversation_summaries.db`.
+#[derive(Default)]
+struct Transcript {
+    root: PathBuf,
+    provider: String,
+    latest: LatestCall,
+    call: Option<ModelCall>,
+    title: Option<String>,
+    title_read: Option<Instant>,
+}
+
+impl Observer for Transcript {
+    fn refresh(&mut self, provider: &str) -> bool {
+        if !Agy.valid_native_id(provider) {
+            return false;
+        }
+        let mut changed = false;
+        if self.provider != provider {
+            changed = self.call.is_some() || self.title.is_some();
+            *self = Self {
+                root: std::mem::take(&mut self.root),
+                provider: provider.to_owned(),
+                ..Self::default()
+            };
+        }
+        // A transcript that can't be read now keeps what was read before.
+        let brain = chasm_history::agy::brain(&self.root, provider);
+        if let Ok(call) = self.latest.read(&brain)
+            && self.call.as_ref() != call
+        {
+            self.call = call.cloned();
+            changed = true;
+        }
+        if self.title_read.is_none_or(|at| at.elapsed() >= TITLE_EVERY) {
+            self.title_read = Some(Instant::now());
+            if let Some(rows) = chasm_history::agy::metadata(&self.root, Some(provider)) {
+                let title = rows.into_iter().next().and_then(|m| m.title);
+                changed |= self.title != title;
+                self.title = title;
+            }
+        }
+        changed
+    }
+
+    fn apply(&self, live: &mut LiveState) {
+        live.model_call.clone_from(&self.call);
+        live.title.clone_from(&self.title);
     }
 }
 

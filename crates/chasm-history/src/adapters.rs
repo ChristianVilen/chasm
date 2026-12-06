@@ -62,6 +62,13 @@ pub trait Adapter: Send + Sync {
         false
     }
 
+    /// Whether the session of a transcript indexed before is gone, so its
+    /// entries are dropped. A transcript discovery didn't find (it may
+    /// have failed to list a directory) is gone once its file is.
+    fn gone(&self, path: &Path) -> bool {
+        !path.exists()
+    }
+
     fn resume(&self, session: &SessionRef<'_>) -> Resume;
 }
 
@@ -470,21 +477,18 @@ impl Adapter for Pi {
 
 /// Antigravity CLI: `brain/<conversation uuid>/.system_generated/logs/`
 /// `transcript_full.jsonl`, or `transcript.jsonl`, which shortens long
-/// messages. Titles and directories are in `conversation_summaries.db`.
+/// messages (see [`crate::agy`]). Titles and directories are in
+/// `conversation_summaries.db`. A conversation agy no longer lists is left
+/// out, though its brain directory stays.
 pub struct Agy {
     pub root: PathBuf,
 }
 
-/// Cuts a prompt out of the envelope agy wraps it in.
-fn agy_request(content: &str) -> &str {
-    const OPEN: &str = "<USER_REQUEST>";
-    const CLOSE: &str = "</USER_REQUEST>";
-    match content.find(OPEN) {
-        Some(start) => {
-            let rest = &content[start + OPEN.len()..];
-            rest.rfind(CLOSE).map_or(rest, |end| &rest[..end])
-        }
-        None => content,
+impl Agy {
+    /// The conversation a transcript under `brain/` belongs to.
+    fn conversation(path: &Path) -> Option<&str> {
+        // brain/<id>/.system_generated/logs/<file>
+        path.ancestors().nth(3)?.file_name()?.to_str()
     }
 }
 
@@ -494,21 +498,20 @@ impl Adapter for Agy {
     }
 
     fn discover(&self, out: &mut Vec<Source>) {
+        let listed = crate::agy::listed(&self.root);
         for dir in entries(&self.root.join("brain")) {
-            let logs = dir.join(".system_generated/logs");
-            let full = logs.join("transcript_full.jsonl");
-            let path = if full.is_file() {
-                full
-            } else {
-                let short = logs.join("transcript.jsonl");
-                if !short.is_file() {
-                    continue;
-                }
-                short
+            let Some(id) = dir.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if listed.as_ref().is_some_and(|l| !l.contains(id)) {
+                continue;
+            }
+            let Some(path) = crate::agy::transcript_in(&dir) else {
+                continue;
             };
             out.push(Source {
                 harness: Harness::Agy,
-                native_id: dir.file_name().and_then(|n| n.to_str()).map(str::to_owned),
+                native_id: Some(id.to_owned()),
                 path,
                 compressed: false,
             });
@@ -516,63 +519,37 @@ impl Adapter for Agy {
     }
 
     fn line(&self, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
-        #[derive(Deserialize)]
-        struct Line<'a> {
-            #[serde(borrow)]
-            source: Option<Cow<'a, str>>,
-            #[serde(rename = "type", borrow)]
-            kind: Option<Cow<'a, str>>,
-            #[serde(borrow)]
-            created_at: Option<Cow<'a, str>>,
-            content: Option<String>,
-        }
-        let Ok(l) = serde_json::from_slice::<Line>(line) else {
+        let Some(step) = crate::agy::Step::decode(line) else {
             return;
         };
-        let at = l.created_at.as_deref().and_then(parse_time);
-        match (l.source.as_deref(), l.kind.as_deref(), l.content) {
-            (Some("USER_EXPLICIT"), Some("USER_INPUT"), Some(c)) => {
-                out.push(Role::User, at, agy_request(&c));
-            }
-            (Some("MODEL"), Some("PLANNER_RESPONSE"), Some(c)) => {
-                out.push(Role::Assistant, at, &c);
-            }
-            _ => out.saw(at),
+        let at = step.at_ms();
+        let text = if step.is_user_input() {
+            step.user_request().map(|t| (Role::User, t))
+        } else if step.is_model_call() {
+            step.content.as_deref().map(|t| (Role::Assistant, t))
+        } else {
+            None
+        };
+        match text {
+            Some((role, text)) => out.push(role, at, text),
+            None => out.saw(at),
         }
     }
 
     fn metadata(&self) -> Vec<Metadata> {
-        let db = self.root.join("conversation_summaries.db");
-        if !db.is_file() {
-            return Vec::new();
-        }
-        let read = || -> rusqlite::Result<Vec<Metadata>> {
-            use rusqlite::OpenFlags;
-            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-            let uri = format!("file:{}?mode=ro", db.display());
-            let conn = rusqlite::Connection::open_with_flags(uri, flags)?;
-            conn.busy_timeout(std::time::Duration::from_millis(200))?;
-            let mut stmt = conn.prepare(
-                "SELECT conversation_id, title, workspace_uris FROM conversation_summaries \
-                 WHERE nesting_depth = 0",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                let id: String = r.get(0)?;
-                let title: String = r.get(1)?;
-                let uris: String = r.get(2)?;
-                let cwd = serde_json::from_str::<Vec<String>>(&uris)
-                    .ok()
-                    .and_then(|u| u.into_iter().next())
-                    .and_then(|u| u.strip_prefix("file://").map(percent_decode));
-                Ok(Metadata {
-                    native_id: id,
-                    title: Some(title).filter(|t| !t.trim().is_empty()),
-                    cwd,
-                })
-            })?;
-            rows.collect()
-        };
-        read().unwrap_or_default()
+        crate::agy::metadata(&self.root, None).unwrap_or_default()
+    }
+
+    /// A transcript is gone once agy no longer lists its conversation,
+    /// and a short one once the full one is there to read instead.
+    fn gone(&self, path: &Path) -> bool {
+        use crate::agy::Transcript;
+        !path.exists()
+            || (Transcript::of(path) == Transcript::Short
+                && path.with_file_name(Transcript::Full.file_name()).is_file())
+            || Self::conversation(path)
+                .and_then(|id| crate::agy::is_listed(&self.root, id))
+                .is_some_and(|listed| !listed)
     }
 
     fn resume(&self, session: &SessionRef<'_>) -> Resume {
@@ -584,26 +561,6 @@ impl Adapter for Agy {
             ],
         }
     }
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && let Some(v) = s
-                .get(i + 1..i + 3)
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---------------------------------------------------------------- Codex

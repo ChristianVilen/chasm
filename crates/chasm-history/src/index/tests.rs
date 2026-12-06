@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 
 use super::*;
-use crate::adapters::{Claude, Pi};
+use crate::adapters::{Agy, Claude, Pi};
 
 struct Fixture {
     tmp: tempfile::TempDir,
@@ -30,6 +30,9 @@ impl Fixture {
             }),
             Box::new(Pi {
                 root: root.join("pi"),
+            }),
+            Box::new(Agy {
+                root: root.join("agy"),
             }),
         ];
         let index = Index::open(&root.join(INDEX_FILE), adapters).unwrap();
@@ -236,4 +239,58 @@ fn a_session_whose_id_could_be_an_option_is_not_kept() {
     .unwrap();
     f.sync();
     assert!(f.search("alpha").is_empty());
+}
+
+#[test]
+fn a_conversation_agy_cleaned_is_dropped_though_its_brain_stays() {
+    let mut f = Fixture::new();
+    let transcript = include_str!("../../fixtures/agy/transcript_full.jsonl");
+    for id in ["kept", "cleaned"] {
+        fs::write(
+            f.path(&format!(
+                "agy/brain/{id}/.system_generated/logs/transcript_full.jsonl"
+            )),
+            transcript,
+        )
+        .unwrap();
+        fs::write(f.path(&format!("agy/conversations/{id}.db")), "").unwrap();
+    }
+    f.sync();
+    let mut found = ids(&f.search("uncommitted")).join(" ");
+    assert!(
+        found == "kept cleaned" || found == "cleaned kept",
+        "{found}"
+    );
+
+    // `agy conversations clean` deletes the database, not the brain.
+    fs::remove_file(f.path("agy/conversations/cleaned.db")).unwrap();
+    assert_eq!(f.sync().removed, 1);
+    assert_eq!(ids(&f.search("uncommitted")), ["kept"]);
+    // Not found again.
+    f.sync();
+    found = ids(&f.search("uncommitted")).join(" ");
+    assert_eq!(found, "kept");
+}
+
+#[test]
+fn a_full_agy_transcript_replaces_the_short_one() {
+    let mut f = Fixture::new();
+    let logs = "agy/brain/c1/.system_generated/logs";
+    fs::write(f.path("agy/conversations/c1.db"), "").unwrap();
+    let short = include_str!("../../fixtures/agy/transcript.jsonl").replace(
+        "Two findings; details sent.",
+        "Two findings; shortonly sent.",
+    );
+    fs::write(f.path(&format!("{logs}/transcript.jsonl")), short).unwrap();
+    f.sync();
+    assert_eq!(ids(&f.search("shortonly")), ["c1"]);
+
+    fs::write(
+        f.path(&format!("{logs}/transcript_full.jsonl")),
+        include_str!("../../fixtures/agy/transcript_full.jsonl"),
+    )
+    .unwrap();
+    assert_eq!(f.sync().removed, 1);
+    assert!(f.search("shortonly").is_empty());
+    assert_eq!(ids(&f.search("uncommitted")), ["c1"]);
 }

@@ -9,9 +9,11 @@ use crate::item::TodoStatus;
 /// What the reducer knows about a session apart from its items: what gates
 /// scheduling and what the session pane shows beside the transcript.
 ///
-/// Only evidence-derived state lives here. Drafts, queued prompts and outbox
-/// status are chasmd's database state, published next to this by the sync
-/// protocol.
+/// The reducer derives it from evidence alone. Drafts, queued prompts and
+/// outbox status are chasmd's database state, published next to this by the
+/// sync protocol. [`Self::model_call`] and [`Self::title`] are what chasmd
+/// reads of the agent's own files beside the evidence; the reducer never
+/// sets them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveState {
     /// The latest run.
@@ -63,6 +65,32 @@ pub struct LiveState {
     /// passed is for the reader to judge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_rejection: Option<RateLimitEpisode>,
+    /// The agent's latest model call as its own transcript records it, for
+    /// a harness whose live protocol doesn't report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_call: Option<ModelCall>,
+    /// The session's name as the agent's own store keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// One model call of the agent, as its transcript records it: the model
+/// that actually ran, which may differ from the one asked for, and the
+/// call's own tokens. A count the transcript leaves out is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCall {
+    /// The transcript's step number of the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Input tokens not read from the cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
 }
 
 /// A run's handshake stage.

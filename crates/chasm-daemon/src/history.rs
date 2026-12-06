@@ -5,8 +5,9 @@
 //! recovery has finished, then every [`INTERVAL`], reading only what
 //! changed, at utility priority. A search thread answers
 //! [`FetchReq::SearchHistory`]: when searches queue up, it answers only each
-//! connection's latest and fails the rest as superseded. A Claude session
-//! a chasm session runs (`provider_sessions`) is found as that chasm session.
+//! connection's latest and fails the rest as superseded. A harness's
+//! session a chasm session runs (`provider_sessions`) is found as that chasm
+//! session.
 //!
 //! [`FetchReq::SearchHistory`]: chasm_protocol::FetchReq::SearchHistory
 
@@ -243,10 +244,7 @@ impl SearchWorker {
 
     fn hit(&mut self, hit: index::Hit) -> HistoryHit {
         let cwd = Some(hit.cwd.clone()).filter(|c| !c.is_empty());
-        let session = match hit.harness {
-            Harness::Claude => self.chasm_session(&hit.native_id),
-            _ => None,
-        };
+        let session = self.chasm_session(hit.harness, &hit.native_id);
         let resume = self
             .adapters
             .iter()
@@ -287,9 +285,10 @@ impl SearchWorker {
         }
     }
 
-    /// The chasm session, not settled, that runs Claude session `native_id`.
-    /// A settled one can't be shown, so the hit resumes in a new one.
-    fn chasm_session(&mut self, native_id: &str) -> Option<chasm_model::SessionId> {
+    /// The chasm session, not settled, that runs `harness`'s session
+    /// `native_id`. A settled one can't be shown, so the hit resumes as
+    /// the harness's adapter says.
+    fn chasm_session(&mut self, harness: Harness, native_id: &str) -> Option<chasm_model::SessionId> {
         if self.chasm.is_none() {
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
             self.chasm = Connection::open_with_flags(&self.db, flags)
@@ -303,15 +302,17 @@ impl SearchWorker {
             .prepare_cached(
                 "SELECT p.session_id FROM provider_sessions p \
              JOIN sessions s ON s.session_id = p.session_id \
-             WHERE p.provider_session_id = ?1 AND NOT EXISTS ( \
+             WHERE p.provider_session_id = ?1 AND s.harness = ?2 AND NOT EXISTS ( \
                SELECT 1 FROM dispositions d \
                WHERE d.session_id = p.session_id AND d.kind = 'settled')",
             )
-            .and_then(|mut stmt| stmt.query_row([native_id], |r| r.get::<_, String>(0)));
+            .and_then(|mut stmt| {
+                stmt.query_row([native_id, harness.as_str()], |r| r.get::<_, String>(0))
+            });
         match found.optional() {
             Ok(id) => id?.parse().ok(),
             Err(e) => {
-                eprintln!("chasmd: cannot look up Claude session {native_id}: {e}");
+                eprintln!("chasmd: cannot look up {harness:?} session {native_id}: {e}");
                 None
             }
         }

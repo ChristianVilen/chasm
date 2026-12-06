@@ -16,6 +16,7 @@
 //! The harnesses' files are only ever read.
 
 pub mod adapters;
+pub mod agy;
 pub mod cursor;
 pub mod index;
 mod snippet;
