@@ -371,3 +371,66 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     let uid = current_uid();
     let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
 }
+
+#[test]
+fn act_open_project_registers_the_repository_once() {
+    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let channel = format!("test-ctl-open-{}", std::process::id());
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("repo");
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    let ctl = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
+            .arg("ctl")
+            .args(args)
+            .env("CHASM_CHANNEL", &channel)
+            .env("CHASMD_BIN", &chasmd)
+            .env("HOME", home.path())
+            .env("CHASM_CONFIG", home.path().join("config.yaml"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let text = text + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    let stop = || {
+        ctl(&["stop"]);
+        let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{}/{channel}", current_uid()));
+    };
+    let _stopped = Stopped {
+        stop: &stop,
+        child: None,
+    };
+    assert!(ctl(&["start"]).0);
+    let project = |path: &std::path::Path| {
+        let (ok, out) = ctl(&["act", "open-project", path.to_str().unwrap()]);
+        assert!(ok, "{out}");
+        let result: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+        let project = result["result"]["Done"]["created"]["Project"].clone();
+        assert!(project["project"].is_string(), "{out}");
+        project
+    };
+    // A path inside the repository opens it, at its main worktree.
+    let first = project(&repo.join("sub"));
+    let root = std::fs::canonicalize(&repo).unwrap();
+    assert_eq!(first["root"], root.to_str().unwrap(), "{first}");
+    // Opening it again finds the same project.
+    assert_eq!(project(&repo)["project"], first["project"]);
+    let outside = home.path().join("plain");
+    std::fs::create_dir_all(&outside).unwrap();
+    let (ok, out) = ctl(&["act", "open-project", outside.to_str().unwrap()]);
+    assert!(!ok && out.contains("NotARepository"), "{out}");
+}

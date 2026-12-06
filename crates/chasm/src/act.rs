@@ -154,6 +154,9 @@ enum Command {
     },
     /// Replace the app's stored UI state
     SetUiState { ui_state: String },
+    /// Register the repository holding a path, as the app's project
+    /// picker does, and print its project
+    OpenProject { path: std::path::PathBuf },
     /// Create a worktree on branch `name`, as the project's .workmux.yaml
     /// configures, registering the project if needed
     NewWorktree {
@@ -464,6 +467,12 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         Command::SendQueuedNow { session, prompt } => Action::SendQueuedNow { session, prompt },
         Command::RemoveQueued { session, prompt } => Action::RemoveQueued { session, prompt },
         Command::SetUiState { ui_state } => Action::SetUiState { ui_state },
+        Command::OpenProject { path } => Action::OpenProject {
+            path: std::path::absolute(&path)?
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?
+                .to_owned(),
+        },
         Command::CreateShell(args) => Action::CreateShell {
             worktree: worktree(paths, args)?,
         },
