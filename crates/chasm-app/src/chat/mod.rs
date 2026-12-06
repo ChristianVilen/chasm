@@ -66,6 +66,8 @@ pub struct ChatView {
     /// `Live` as the chat last showed it, without the draft, which reaches
     /// the chat through [`Actions`].
     live_shown: Option<LiveSnapshot>,
+    /// The model's name as [`ModelChanged`] last told it.
+    model_told: Option<String>,
     /// The composer's text.
     editor: Entity<Editor>,
     /// Options picked on open questions, until answered.
@@ -121,6 +123,12 @@ pub struct OpenCommand {
 }
 
 impl EventEmitter<OpenCommand> for ChatView {}
+
+/// The session's model as [`ChatView::model_name`] names it changed, for
+/// a host that shows it outside the chat.
+pub struct ModelChanged;
+
+impl EventEmitter<ModelChanged> for ChatView {}
 
 /// How tall the transcript's fade above the composer is.
 const FADE: gpui::Pixels = px(20.);
@@ -202,6 +210,7 @@ impl ChatView {
             actions_shown: actions.read(cx).chat_shown(session),
             actions,
             live_shown: None,
+            model_told: None,
             editor,
             picks: HashMap::new(),
             forms: HashMap::new(),
@@ -240,6 +249,17 @@ impl ChatView {
         if facts != self.facts {
             self.facts = facts;
             cx.notify();
+        }
+        self.tell_model(cx);
+    }
+
+    /// Emits [`ModelChanged`] if the model's name changed since it last
+    /// did.
+    fn tell_model(&mut self, cx: &mut Context<Self>) {
+        let now = self.model_name(cx);
+        if now != self.model_told {
+            self.model_told = now;
+            cx.emit(ModelChanged);
         }
     }
 
@@ -315,6 +335,7 @@ impl ChatView {
             self.live_shown = live;
             cx.notify();
         }
+        self.tell_model(cx);
     }
 
     /// Drops the pending prompts `Live` and the transcript have taken over,
@@ -705,6 +726,47 @@ pub(crate) mod tests {
             assert!(focus.is_focused(window), "a new chat took focus");
             Host { focus, left, right }
         })
+    }
+
+    #[gpui::test]
+    fn a_new_model_name_is_told_once(cx: &mut TestAppContext) {
+        let (host, cx) = mount(cx);
+        let chat = cx.update(|_, cx| host.read(cx).left.clone());
+        let told = Rc::new(std::cell::Cell::new(0));
+        let _sub = cx.update(|_, cx| {
+            let told = told.clone();
+            cx.subscribe(&chat, move |_, _: &ModelChanged, _| {
+                told.set(told.get() + 1)
+            })
+        });
+        let choose = |model: &str, cx: &mut VisualTestContext| {
+            chat.update(cx, |chat, cx| {
+                chat.facts = Some(Facts {
+                    harness: chasm_model::Harness::Claude,
+                    approvals: chasm_model::ApprovalMode::default(),
+                    model: Some(model.into()),
+                    blank: false,
+                    harnesses: Vec::new(),
+                    last_harness: None,
+                    project: None,
+                    project_name: None,
+                    worktree: None,
+                    cwd: String::new(),
+                });
+                chat.tell_model(cx);
+            })
+        };
+        choose("claude-opus-5-5", cx);
+        assert_eq!(told.get(), 1);
+        assert_eq!(
+            cx.update(|_, cx| chat.read(cx).model_name(cx)).as_deref(),
+            Some("Opus 5.5")
+        );
+        // The same name again tells nothing.
+        choose("claude-opus-5-5", cx);
+        assert_eq!(told.get(), 1);
+        choose("claude-haiku-5-5", cx);
+        assert_eq!(told.get(), 2);
     }
 
     #[gpui::test]

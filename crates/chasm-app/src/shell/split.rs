@@ -193,6 +193,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Entity<ChatView> {
         let chat = cx.new(|cx| ChatView::new(session, mode, window, cx));
+        // Its pane's header names the model.
+        cx.subscribe(&chat, |_, _, _: &chat::ModelChanged, cx| cx.notify())
+            .detach();
         cx.subscribe(&chat, |this, _, open: &chat::OpenCommand, cx| {
             this.layout(
                 LayoutAction::Place {
