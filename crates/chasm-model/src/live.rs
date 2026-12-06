@@ -54,9 +54,18 @@ pub struct LiveState {
     /// prompt can name, kept across runs; empty until it reports them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<AgentCommand>,
+    /// The models the agent last listed as ones a session can switch to,
+    /// kept across runs; empty for a harness whose models chasm knows
+    /// itself ([`Harness::models`](crate::Harness::models)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelOption>,
     /// The model the agent last reported starting a turn with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// How many of the models and efforts chasm gave the latest run it
+    /// answered, for a harness that answers them.
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    pub choices_answered: u32,
     /// The permission mode the latest run last reported, in the agent's
     /// own words ([`AgentMode::parse`](crate::AgentMode::parse)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +103,30 @@ pub struct LiveState {
     /// [`prompt_title`]: its title when the agent's store gives none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
+}
+
+/// A model the agent listed as one a session can switch to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOption {
+    /// What the agent takes to switch to it.
+    pub id: String,
+    /// Its name as the agent shows it, which it also reports the model
+    /// by once switched.
+    pub name: String,
+    /// Who serves it, when the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The reasoning efforts it takes, lowest first; empty if it takes
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+}
+
+impl LiveState {
+    /// The listed model whose ID is `model`.
+    pub fn model_option(&self, model: &str) -> Option<&ModelOption> {
+        self.models.iter().find(|m| m.id == model)
+    }
 }
 
 /// Something a prompt can name for the agent to run: a slash command or
@@ -329,6 +362,10 @@ impl LiveTodo {
 }
 
 fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+fn is_none_yet(n: &u32) -> bool {
     *n == 0
 }
 

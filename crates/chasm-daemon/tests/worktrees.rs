@@ -1367,24 +1367,24 @@ fn a_locked_worktree_fails_before_its_terminals_are_closed() {
 fn a_worktree_for_a_harness_that_cannot_start_is_refused() {
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);
-    let mut action = fx.create("pi-agent", true);
+    let mut action = fx.create("codex-agent", true);
     if let Action::CreateWorktree { harness, .. } = &mut action {
-        *harness = chasm_model::Harness::Pi;
+        *harness = chasm_model::Harness::Codex;
     }
     assert_eq!(
         app.act(action),
         ActResult::Rejected {
             reason: Rejection::HarnessUnavailable {
-                harness: chasm_model::Harness::Pi,
-                reason: "pi driver not built".into(),
+                harness: chasm_model::Harness::Codex,
+                reason: "codex driver not built".into(),
             }
         }
     );
-    assert!(!fx.path("pi-agent").exists());
+    assert!(!fx.path("codex-agent").exists());
     // A worktree without an agent doesn't need it.
     let mut action = fx.create("pi-plain", false);
     if let Action::CreateWorktree { harness, .. } = &mut action {
-        *harness = chasm_model::Harness::Pi;
+        *harness = chasm_model::Harness::Codex;
     }
     created(&app.act(action));
     assert!(fx.path("pi-plain").exists());

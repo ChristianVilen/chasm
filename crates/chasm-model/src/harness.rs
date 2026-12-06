@@ -60,6 +60,7 @@ impl Harness {
                 resume: true,
                 terminal_skill: true,
                 model_picker: true,
+                reported_models: false,
                 approvals_mode: false,
             },
             Self::Agy => HarnessCaps {
@@ -75,9 +76,26 @@ impl Harness {
                 resume: true,
                 terminal_skill: true,
                 model_picker: false,
+                reported_models: false,
                 approvals_mode: true,
             },
-            Self::Pi | Self::Codex => HarnessCaps::default(),
+            Self::Pi => HarnessCaps {
+                deny_message: false,
+                question_free_text: true,
+                question_multi_select: false,
+                interrupt_turn_scoped: false,
+                steer: true,
+                stop_task: false,
+                subagent_items: false,
+                context_split: false,
+                rate_limits: false,
+                resume: true,
+                terminal_skill: false,
+                model_picker: true,
+                reported_models: true,
+                approvals_mode: false,
+            },
+            Self::Codex => HarnessCaps::default(),
         }
     }
 }
@@ -111,6 +129,10 @@ pub struct HarnessCaps {
     pub terminal_skill: bool,
     /// The model can be chosen.
     pub model_picker: bool,
+    /// The agent lists the models a session can switch to and their
+    /// efforts ([`LiveState::models`](crate::LiveState::models)), which
+    /// chasm doesn't know beforehand: a choice is one of those it listed.
+    pub reported_models: bool,
     /// The session can switch between asking for approvals and skipping
     /// them ([`ApprovalMode`]).
     pub approvals_mode: bool,

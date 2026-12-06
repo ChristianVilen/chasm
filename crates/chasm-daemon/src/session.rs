@@ -586,13 +586,14 @@ impl RunIo {
 }
 
 /// What the scheduler goes by: the run, its turn, the latest turn, its
-/// handshake and the open requests.
+/// handshake, the open requests and the choices the run answered.
 type Sched = (
     RunState,
     TurnState,
     Option<TurnId>,
     Option<chasm_model::RunHandshake>,
     Vec<chasm_model::RequestId>,
+    u32,
 );
 
 /// Decodes the writes `writes` to the current run's agent.
@@ -802,6 +803,7 @@ impl Actor {
             live.last_turn,
             live.handshake.clone(),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
+            live.choices_answered,
         );
         if self.sched.as_ref() != Some(&sched) {
             // A turn's end may let the next prompt go, a handshake's step

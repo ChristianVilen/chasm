@@ -2050,6 +2050,7 @@ dependencies = [
  "chasm-core",
  "chasm-history",
  "chasm-model",
+ "chasm-pi",
  "chasm-protocol",
  "chasm-run",
  "chasm-shim-protocol",
@@ -2114,6 +2115,15 @@ dependencies = [
  "serde",
  "serde_json",
  "ulid",
+]
+
+[[package]]
+name = "chasm-pi"
+version = "0.1.0"
+dependencies = [
+ "chasm-model",
+ "libc",
+ "serde_json",
 ]
 
 [[package]]

@@ -374,6 +374,12 @@ impl State {
                 window,
             } => self.context(model, tokens, window),
             CanonicalEvent::Commands { commands } => self.live.commands = commands,
+            CanonicalEvent::Models { models } => self.live.models = models,
+            CanonicalEvent::ChoiceAnswered {} => self.live.choices_answered += 1,
+            CanonicalEvent::AgentError { message } => {
+                let turn = self.current_turn();
+                self.notice(ev, Notice::Error { message }, turn, &mut out);
+            }
             CanonicalEvent::Mode { mode } => self.live.mode = Some(mode),
             CanonicalEvent::Effort { effort } => self.live.effort = effort,
             CanonicalEvent::ModelSwitched { model } => {
@@ -381,8 +387,10 @@ impl State {
                 // model it had, changes nothing it said.
                 let changed = self.live.model.as_ref().is_some_and(|was| *was != model);
                 if changed && self.live.last_turn.is_some() {
+                    // Named as the agent lists it, if it lists its models.
+                    let named = self.live.model_option(&model).map(|m| m.name.clone());
                     let notice = Notice::ModelChanged {
-                        model: model.clone(),
+                        model: named.unwrap_or_else(|| model.clone()),
                     };
                     self.notice(ev, notice, self.current_turn(), &mut out);
                 }
@@ -533,6 +541,7 @@ impl State {
         // A new process starts in the agent's own mode and effort.
         self.live.mode = None;
         self.live.effort = None;
+        self.live.choices_answered = 0;
         self.closed.clear();
         if provider_session.is_some() {
             self.live.provider_session = provider_session;

@@ -1,0 +1,559 @@
+//! Pi sessions end to end: a real chasmd whose Pi runs are fake-pi playing
+//! `chasm_pi`'s scenarios and recordings, driven as the app drives them.
+
+mod support;
+
+use std::fs;
+use std::path::PathBuf;
+
+use chasm_daemon::ctl::{self, Request as Ctl, Response};
+use chasm_model::{
+    ActionId, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState, SessionId,
+    TurnOutcome, TurnState,
+};
+use chasm_pi::scenario;
+use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode};
+use chasm_run::session_dir::{self, IN_LOG, InRecord};
+use serde_json::Value;
+use support::app::App;
+use support::live::{Live, now_ns};
+use support::wait_until;
+
+/// The Pi session the scenarios' handshakes name.
+const PI_SESSION: &str = "01a24d60-0000-7000-8000-000000000001";
+
+fn scripts(name: &str) -> Vec<String> {
+    scenario::scripts(name).unwrap()
+}
+
+fn project(live: &Live) -> PathBuf {
+    let cwd = live.env.home.path().join(format!("proj-{}", now_ns()));
+    fs::create_dir(&cwd).unwrap();
+    cwd
+}
+
+fn new_session(live: &Live, app: &mut App) -> SessionId {
+    let cwd = project(live);
+    match app.act(Action::NewSession {
+        harness: Harness::Pi,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        ask_approvals: false,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    }
+}
+
+fn send(app: &mut App, session: SessionId, text: &str) -> ActionId {
+    let id = chasm_client::new_action_id();
+    let action = Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: text.into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    };
+    assert!(
+        matches!(app.act_as(id, action), ActResult::Done { .. }),
+        "the send is taken"
+    );
+    id
+}
+
+fn done(result: ActResult) {
+    assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+}
+
+fn wait_turn(live: &Live, session: &str, run: RunSeq, n: u32) {
+    wait_until(&format!("turn {n} of run {run} to end"), || {
+        let state = live.live_state(session);
+        state.turn == TurnState::Idle {}
+            && state.last_turn.is_some_and(|t| t.run == run && t.n >= n)
+    });
+}
+
+fn wait_request(live: &Live, session: &str) -> chasm_model::OpenRequest {
+    wait_until("a request", || {
+        !live.live_state(session).open_requests.is_empty()
+    });
+    live.live_state(session).open_requests[0].clone()
+}
+
+/// The JSON chasm wrote to the run, in order.
+fn written(live: &Live, session: &str, run: &str) -> Vec<Value> {
+    accepted(live, session, run)
+        .into_iter()
+        .map(|(_, w)| w)
+        .collect()
+}
+
+/// The JSON chasm wrote to the run, in order, each with how much of Pi's
+/// output there was as it was written.
+fn accepted(live: &Live, session: &str, run: &str) -> Vec<(u64, Value)> {
+    let log = live.dir(session, run).join(IN_LOG);
+    session_dir::scan_log::<InRecord>(&log)
+        .unwrap()
+        .records
+        .into_iter()
+        .filter_map(|r| match r {
+            InRecord::Accepted {
+                payload,
+                out_offset,
+                ..
+            } => Some((out_offset, payload)),
+            _ => None,
+        })
+        // A write may hold more than one command.
+        .flat_map(|(at, payload)| {
+            payload
+                .split(|b| *b == b'\n')
+                .filter(|l| !l.is_empty())
+                .map(|l| (at, serde_json::from_slice::<Value>(l).unwrap()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Where Pi's answer to command `id` ends in the run's output.
+fn answered_at(live: &Live, session: &str, run: &str, id: &str) -> u64 {
+    let out = fs::read(live.dir(session, run).join(session_dir::OUT)).unwrap();
+    let mut end = 0;
+    for line in out.split_inclusive(|b| *b == b'\n') {
+        end += line.len() as u64;
+        if let Ok(msg) = serde_json::from_slice::<Value>(line)
+            && msg["type"] == "response"
+            && msg["id"] == id
+        {
+            return end;
+        }
+    }
+    panic!("Pi never answered {id}")
+}
+
+fn types(writes: &[Value]) -> Vec<String> {
+    writes
+        .iter()
+        .map(|w| w["type"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn texts(items: &[(u64, Item)]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .filter_map(|(_, item)| match &item.body {
+            ItemBody::UserMessage { text, .. } => Some(("user".into(), text.clone())),
+            ItemBody::AssistantText { text, .. } => Some(("agent".into(), text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn args(live: &Live, n: usize) -> Vec<String> {
+    live.pi_record(n)["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A send runs a turn in the Pi session chasm opened, with chasm's skill
+/// and the user's own Pi settings; the models the user scoped Pi to are
+/// the session's choices, and a cache rebuilt from the run shows the same
+/// timeline.
+#[test]
+fn a_send_runs_a_turn_with_chasms_skill() {
+    let mut live = Live::pi(&scripts("simple-turn"));
+    fs::create_dir_all(live.pi_agent_dir()).unwrap();
+    fs::write(
+        live.pi_agent_dir().join("settings.json"),
+        r#"{"enabledModels": ["openai-codex/*"]}"#,
+    )
+    .unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let sent = send(&mut app, session, "Say hello.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+
+    let writes = written(&live, &session_id, "1");
+    assert_eq!(
+        types(&writes),
+        [
+            "get_available_models",
+            "get_commands",
+            "get_state",
+            "prompt"
+        ]
+    );
+    assert_eq!(writes[3]["chasm"]["action"], sent.to_string());
+    let state = live.live_state(&session_id);
+    assert_eq!(
+        state.handshake.map(|h| h.stage),
+        Some(Handshake::Ready {
+            session: PI_SESSION.into()
+        })
+    );
+    assert_eq!(state.provider_session.as_deref(), Some(PI_SESSION));
+    let models: Vec<_> = state.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(models, ["openai-codex/gpt-6.2-astra"], "scoped");
+    assert_eq!(state.model.as_deref(), Some("openai-codex/gpt-6.2-astra"));
+    let timeline = live.timeline(&session_id);
+    assert_eq!(
+        texts(&timeline),
+        [
+            ("user".into(), "Say hello.".into()),
+            ("agent".into(), "Hello!".into())
+        ]
+    );
+
+    // A new session is Pi's to name; chasm's skill comes along, and Pi
+    // doesn't update itself mid-session.
+    let guide = live.env.paths.data_dir.join(chasm_daemon::plugin::PI.dir);
+    assert_eq!(
+        args(&live, 0),
+        ["--mode", "rpc", "--skill", guide.to_str().unwrap()]
+    );
+    let skill = fs::read_to_string(guide.join("skills/chasm/SKILL.md")).unwrap();
+    assert_eq!(skill, chasm_daemon::skill::SKILL_MD);
+    let env = &live.pi_record(0)["env"];
+    assert_eq!(env["PI_SKIP_VERSION_CHECK"], "1");
+    assert!(env.get(support::live::SENTINEL).is_none());
+
+    drop(app);
+    live.kill9();
+    let dir = &live.env.paths.data_dir;
+    fs::remove_file(dir.join(chasm_daemon::cache::CACHE_FILE)).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(dir.join(format!("{}{suffix}", chasm_daemon::cache::CACHE_FILE)));
+    }
+    live.start();
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    assert_eq!(live.timeline(&session_id), timeline, "the rebuilt timeline");
+}
+
+/// A model and a thinking level chosen between turns are written before
+/// the next prompt, once Pi has listed its models, each once Pi answered
+/// the one before; a model it doesn't list, or a level the chosen model
+/// doesn't take, is refused.
+#[test]
+fn a_model_and_thinking_level_are_chosen_between_turns() {
+    let live = Live::pi(&scripts("choose"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let set_model = |model: &str| Action::SetModel {
+        session,
+        model: model.into(),
+    };
+    let set_effort = |effort: &str| Action::SetEffort {
+        session,
+        effort: effort.into(),
+    };
+    let unsupported = ActResult::Rejected {
+        reason: Rejection::Unsupported {},
+    };
+    // Before Pi runs, there is nothing to choose from.
+    assert_eq!(app.act(set_model("deepseek/deepseek-flash")), unsupported);
+    send(&mut app, session, "Say hello.");
+    // Chosen while a turn runs, with a prompt waiting behind it, all go
+    // once it ends.
+    wait_until("the first turn", || {
+        let state = live.live_state(&session_id);
+        matches!(state.turn, TurnState::Running { .. }) && !state.models.is_empty()
+    });
+    assert_eq!(app.act(set_model("nope/none")), unsupported);
+    assert_eq!(app.act(set_effort("extreme")), unsupported);
+    done(app.act(set_model("deepseek/deepseek-flash")));
+    // The chosen model doesn't think at medium, though Pi's own does.
+    assert_eq!(app.act(set_effort("medium")), unsupported);
+    done(app.act(set_effort("low")));
+    send(&mut app, session, "Say it again.");
+    assert!(matches!(
+        live.live_state(&session_id).turn,
+        TurnState::Running { .. }
+    ));
+    wait_turn(&live, &session_id, RunSeq(1), 2);
+    let writes = accepted(&live, &session_id, "1");
+    let (at, writes): (Vec<u64>, Vec<Value>) = writes.into_iter().unzip();
+    assert_eq!(
+        types(&writes)[3..],
+        ["prompt", "set_model", "set_thinking_level", "prompt"]
+    );
+    assert_eq!(writes[4]["provider"], "deepseek");
+    assert_eq!(writes[4]["modelId"], "deepseek-flash");
+    // Pi applies a model as it can; what follows waits for its answer.
+    for ix in [4, 5] {
+        let id = writes[ix]["id"].as_str().unwrap();
+        assert!(
+            at[ix + 1] >= answered_at(&live, &session_id, "1", id),
+            "{id}"
+        );
+    }
+    let state = live.live_state(&session_id);
+    assert_eq!(state.model.as_deref(), Some("deepseek/deepseek-flash"));
+    assert_eq!(state.effort.as_deref(), Some("low"));
+}
+
+/// An interrupt drops the prompts waiting to steer the run, then aborts
+/// it; the turn ends interrupted.
+#[test]
+fn an_interrupt_aborts_the_run() {
+    let live = Live::pi(&scripts("abort"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    send(
+        &mut app,
+        session,
+        "Count from 1 to 300, one number per line, no tools.",
+    );
+    wait_until("the turn to stream", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+            && texts(&live.timeline(&session_id)).len() > 1
+    });
+    let TurnState::Running { turn, .. } = live.live_state(&session_id).turn else {
+        unreachable!();
+    };
+    done(app.act(Action::Interrupt { session, turn }));
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let writes = written(&live, &session_id, "1");
+    assert_eq!(types(&writes)[3..], ["prompt", "clear_queue", "abort"]);
+    let ended: Vec<_> = live
+        .timeline(&session_id)
+        .into_iter()
+        .filter_map(|(_, item)| match item.body {
+            ItemBody::AssistantText { .. } => Some(item.status),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [chasm_model::ItemStatus::Interrupted]);
+    let end = live.live_state(&session_id).last_turn_end.unwrap();
+    assert_eq!(end.outcome, TurnOutcome::Interrupted {});
+}
+
+/// An interrupt refuses an extension's open dialog first: the tool
+/// awaiting it would keep the run from stopping.
+#[test]
+fn an_interrupt_refuses_an_open_dialog() {
+    let live = Live::pi(&scripts("interrupt-dialog"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    send(&mut app, session, "Say hello.");
+    wait_request(&live, &session_id);
+    let TurnState::Running { turn, .. } = live.live_state(&session_id).turn else {
+        panic!("the turn runs");
+    };
+    done(app.act(Action::Interrupt { session, turn }));
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let writes = written(&live, &session_id, "1");
+    assert_eq!(
+        types(&writes)[3..],
+        ["prompt", "extension_ui_response", "clear_queue", "abort"]
+    );
+    assert_eq!(writes[4]["cancelled"], true);
+    let state = live.live_state(&session_id);
+    assert!(state.open_requests.is_empty());
+    assert_eq!(
+        state.last_turn_end.unwrap().outcome,
+        TurnOutcome::Interrupted {}
+    );
+}
+
+/// Extensions' dialogs are questions: a pick is answered by its option,
+/// a text field by its text, a confirmation by Yes or No.
+#[test]
+fn extension_dialogs_are_answered() {
+    let live = Live::pi(&scripts("dialogs"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let answer = |app: &mut App, labels: &[&str], text: Option<&str>| {
+        let open = wait_request(&live, &session_id);
+        let Request::Question { questions } = &open.req else {
+            panic!("{open:?}");
+        };
+        done(app.act(Action::Answer {
+            session,
+            request: open.id.clone(),
+            answers: vec![QuestionAnswer {
+                question: questions[0].question.clone(),
+                labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+                text: text.map(str::to_owned),
+            }],
+        }));
+        wait_until("the answer to be written", || {
+            live.live_state(&session_id)
+                .open_requests
+                .iter()
+                .all(|r| r.id != open.id)
+        });
+        questions[0].clone()
+    };
+    send(&mut app, session, "/chasm-ask");
+    let pick = answer(&mut app, &["Blue"], None);
+    assert!(pick.options.iter().any(|o| o.label == "Blue"), "{pick:?}");
+    let field = answer(&mut app, &[], Some("Sky"));
+    assert!(field.options.is_empty(), "{field:?}");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    send(&mut app, session, "/chasm-ping");
+    wait_turn(&live, &session_id, RunSeq(1), 2);
+    send(
+        &mut app,
+        session,
+        "Use the bash tool to run `echo chasm-guarded` once. If it is refused, reply with only the word REFUSED.",
+    );
+    let confirm = answer(&mut app, &["No"], None);
+    let labels: Vec<_> = confirm.options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["Yes", "No"]);
+    wait_turn(&live, &session_id, RunSeq(1), 3);
+    let replies: Vec<_> = written(&live, &session_id, "1")
+        .into_iter()
+        .filter(|w| w["type"] == "extension_ui_response")
+        .map(|mut w| {
+            w.as_object_mut().unwrap().remove("id");
+            w
+        })
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            serde_json::json!({"type": "extension_ui_response", "value": "Blue"}),
+            serde_json::json!({"type": "extension_ui_response", "value": "Sky"}),
+            serde_json::json!({"type": "extension_ui_response", "confirmed": false}),
+        ]
+    );
+    assert_eq!(
+        texts(&live.timeline(&session_id)).last().unwrap().1,
+        "REFUSED"
+    );
+}
+
+/// A send to a session whose Pi exited, or died mid-turn, continues its
+/// Pi session in a new run, named on Pi's command line.
+#[test]
+fn a_send_after_pi_exits_resumes_its_session() {
+    for (name, first) in [
+        ("resume", "Remember the word teal."),
+        ("crash-mid-turn", "Count slowly."),
+    ] {
+        let mut runs = scripts(name);
+        if name == "resume" {
+            runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
+        }
+        let live = Live::pi(&runs);
+        let mut app = App::new(&live);
+        let session = new_session(&live, &mut app);
+        let session_id = session.to_string();
+        send(&mut app, session, first);
+        wait_until("the run to end", || {
+            matches!(live.live_state(&session_id).run, RunState::Ended { .. })
+        });
+        send(&mut app, session, "What was the word?");
+        wait_turn(&live, &session_id, RunSeq(2), 1);
+        let guide = live.env.paths.data_dir.join(chasm_daemon::plugin::PI.dir);
+        assert_eq!(
+            args(&live, 1),
+            [
+                "--mode",
+                "rpc",
+                "--session-id",
+                PI_SESSION,
+                "--skill",
+                guide.to_str().unwrap()
+            ],
+            "{name}"
+        );
+        assert_eq!(
+            types(&written(&live, &session_id, "2")),
+            [
+                "get_available_models",
+                "get_commands",
+                "get_state",
+                "prompt"
+            ],
+            "{name}"
+        );
+    }
+}
+
+/// A session Pi kept a file of continues from that file; once the file
+/// is gone, resuming would start Pi's session afresh, so it is refused.
+#[test]
+fn a_session_continues_from_pi_s_file_and_not_without_it() {
+    let mut runs = scripts("resume");
+    runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
+    let live = Live::pi(&runs);
+    let file = live
+        .pi_agent_dir()
+        .join("sessions/--w--")
+        .join(format!("2026-12-07T00-00-00-000Z_{PI_SESSION}.jsonl"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        format!("{{\"type\":\"session\",\"id\":\"{PI_SESSION}\"}}\n"),
+    )
+    .unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    send(&mut app, session, "Remember the word teal.");
+    wait_until("the run to end", || {
+        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
+    });
+    let resume = || {
+        live.ctl(Ctl::Resume {
+            session_id: session_id.clone(),
+        })
+    };
+    let kept = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    match resume() {
+        Response::ResumeBlocked {
+            check: ctl::Check::Unavailable,
+            ..
+        } => {}
+        other => panic!("{other:?}"),
+    }
+    fs::write(&file, kept).unwrap();
+    match resume() {
+        Response::Resumed {
+            check: ctl::Check::Match,
+            ..
+        } => {}
+        other => panic!("{other:?}"),
+    }
+    wait_until("the second pi", || live.pi_dir().join("record-1").exists());
+    assert_eq!(args(&live, 1)[2..4], ["--session", file.to_str().unwrap()]);
+}
+
+/// Without Pi installed a new Pi session is refused before anything is
+/// made for it.
+#[test]
+fn pi_not_installed_gets_no_session() {
+    let live = Live::with_vars(&[], &[(chasm_pi::launch::BIN_ENV, "/nonexistent/pi")]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let refused = app.act(Action::NewSession {
+        harness: Harness::Pi,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        ask_approvals: false,
+    });
+    let ActResult::Rejected {
+        reason: Rejection::HarnessUnavailable { harness, reason },
+    } = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(harness, Harness::Pi);
+    assert!(reason.starts_with("pi is not installed"), "{reason}");
+}

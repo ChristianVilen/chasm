@@ -1503,7 +1503,10 @@ impl ChatView {
             .and_then(|s| s.model_call.as_ref())
             .and_then(|c| c.model.clone());
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
-        let view = meta::ModelView::of(harness, reported.as_deref(), chosen.as_deref());
+        let listed = state.map_or(&[][..], |s| &s.models[..]);
+        let view = meta::ModelView::of(harness, listed, reported.as_deref(), chosen.as_deref());
+        // An agent that lists its own models has no choice until it does.
+        let choosable = choosable && (!harness.caps().reported_models || !listed.is_empty());
         if view.now.is_none() && !choosable {
             return None;
         }
@@ -1532,19 +1535,36 @@ impl ChatView {
                 icon_color: Some(style::claude().into()),
                 subtitle: None,
             };
-            let items: Vec<_> = std::iter::once(heading)
-                .chain(harness.models().iter().map(|m| MenuItem {
-                    label: m.name.into(),
-                    checked: view.checked == Some(m.id),
-                    enabled: true,
-                    action: Some(m.id),
-                    detail: None,
-                    heading: false,
-                    icon: None,
-                    icon_color: None,
-                    subtitle: Some(m.description.into()),
-                }))
-                .collect();
+            let choice = |id: String, name: String, subtitle: Option<String>| MenuItem {
+                label: name.into(),
+                checked: view.checked.as_ref() == Some(&id),
+                enabled: true,
+                action: Some(id),
+                detail: None,
+                heading: false,
+                icon: None,
+                icon_color: None,
+                subtitle: subtitle.map(Into::into),
+            };
+            let choices: Vec<_> = if harness.caps().reported_models {
+                listed
+                    .iter()
+                    .map(|m| choice(m.id.clone(), m.name.clone(), m.provider.clone()))
+                    .collect()
+            } else {
+                harness
+                    .models()
+                    .iter()
+                    .map(|m| {
+                        choice(
+                            m.id.to_owned(),
+                            m.name.to_owned(),
+                            Some(m.description.to_owned()),
+                        )
+                    })
+                    .collect()
+            };
+            let items: Vec<_> = std::iter::once(heading).chain(choices).collect();
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
             deferred(
@@ -1556,8 +1576,8 @@ impl ChatView {
                             menu_panel(
                                 &chasm_ui::theme::Palette::dark(),
                                 &items,
-                                move |model: &'static str, _, cx| {
-                                    this.update(cx, |this, cx| this.set_model(model, cx)).ok();
+                                move |model: String, _, cx| {
+                                    this.update(cx, |this, cx| this.set_model(&model, cx)).ok();
                                 },
                                 move |_, cx| {
                                     dismiss
@@ -1601,9 +1621,17 @@ impl ChatView {
 
     /// The session's model as the pill names it, for the pane's header.
     pub fn model_name(&self, cx: &App) -> Option<String> {
-        let reported = self.live_ref(cx).and_then(|l| l.state.model.clone());
+        let state = self.live_ref(cx).map(|l| &l.state);
+        let reported = state.and_then(|s| s.model.clone());
+        let listed = state.map_or(&[][..], |s| &s.models[..]);
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
-        meta::ModelView::of(self.harness(), reported.as_deref(), chosen.as_deref()).now
+        meta::ModelView::of(
+            self.harness(),
+            listed,
+            reported.as_deref(),
+            chosen.as_deref(),
+        )
+        .now
     }
 
     /// Asks chasmd to make the agent use `model` from its next turn on.

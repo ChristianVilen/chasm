@@ -8,6 +8,8 @@
 //!   `chasm:chasm` skill.
 //! - agy loads [`AGY`] with `--add-dir`, which makes it a workspace root
 //!   whose `.agents/skills` agy reads.
+//! - Pi loads [`PI`] with `--skill`, which loads each skill in the
+//!   directory besides the user's own.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -50,6 +52,14 @@ pub const AGY: Bundle = Bundle {
     what: "agy's chasm skill",
     skills: ".agents/skills",
     files: &[(".agents/skills/chasm/SKILL.md", crate::skill::SKILL_MD)],
+};
+
+/// Pi's directory of skills.
+pub const PI: Bundle = Bundle {
+    dir: "pi-guide",
+    what: "Pi's chasm skill",
+    skills: "skills",
+    files: &[("skills/chasm/SKILL.md", crate::skill::SKILL_MD)],
 };
 
 /// Why the last agent that asked for each bundle started without it, by
@@ -191,5 +201,24 @@ mod tests {
         assert!(!stale.exists());
         // The bundles don't share a directory.
         assert_ne!(ensure(&CLAUDE, tmp.path()).unwrap(), root);
+        assert_ne!(ensure(&PI, tmp.path()).unwrap(), root);
+    }
+
+    #[test]
+    fn pis_bundle_is_a_directory_of_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ensure(&PI, tmp.path()).unwrap();
+        assert_eq!(root, tmp.path().join(PI.dir));
+        assert_eq!(
+            fs::read_to_string(root.join("skills/chasm/SKILL.md")).unwrap(),
+            crate::skill::SKILL_MD
+        );
+        // Pi reads a directory's top-level markdown as skills too, so the
+        // bundle has only the skill's own directory there.
+        let top: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(top, ["skills"]);
     }
 }

@@ -11,6 +11,7 @@
 pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod demo_agy;
+pub(crate) mod pi;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -104,6 +105,13 @@ pub(crate) trait HarnessDriver: Sync {
     /// same request. `None` if the run can't take one.
     fn interrupt(&self, intent: &str, cause: &TurnCause, session: Option<&str>) -> Option<Vec<u8>>;
 
+    /// Whether an interrupt leaves the agent waiting on the requests it
+    /// has open, so chasm refuses them in the same write: an agent waiting
+    /// on one can't stop.
+    fn interrupt_refuses_requests(&self) -> bool {
+        false
+    }
+
     /// The write stopping background task `task`; `None` if the harness
     /// can't stop one.
     fn stop_task(&self, intent: &str, task: &TaskId) -> Option<Vec<u8>>;
@@ -117,6 +125,14 @@ pub(crate) trait HarnessDriver: Sync {
     /// when asked; `None` otherwise.
     fn list_commands(&self, _intent: &str) -> Option<Vec<u8>> {
         None
+    }
+
+    /// Whether the agent answers each [`choose`](Self::choose) write, and
+    /// may still be applying one as it takes later writes: chasm then gives
+    /// it one choice at a time and holds its prompts until it answered
+    /// ([`LiveState::choices_answered`](chasm_model::LiveState)).
+    fn answers_choices(&self) -> bool {
+        false
     }
 
     /// The write giving the agent `choice` for its next turn, in the
@@ -298,7 +314,8 @@ pub(crate) fn driver(harness: Harness) -> Result<&'static dyn HarnessDriver, Una
         Harness::Claude => Ok(&claude::Claude),
         Harness::Agy if demo_agy::availability().is_some() => Ok(&demo_agy::DemoAgy),
         Harness::Agy => Ok(&agy::Agy),
-        Harness::Pi | Harness::Codex => Err(Unavailable {
+        Harness::Pi => Ok(&pi::Pi),
+        Harness::Codex => Err(Unavailable {
             harness,
             reason: format!("{harness} driver not built"),
         }),

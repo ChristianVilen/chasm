@@ -1,0 +1,16 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Models":{"models":[{"efforts":["off","minimal","low","medium","high","xhigh","max"],"id":"openai-codex/gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai-codex"},{"efforts":["off","low","high","max"],"id":"deepseek/deepseek-flash","name":"DeepSeek V4.1 Flash","provider":"deepseek"}]}}}
+{"at":"out:469","event":{"Commands":{"commands":[{"description":"Review the diff","kind":"Command","name":"review","source":"User"}]}}}
+{"at":"out:667","event":{"RunStarted":{"provider_session":"01a24d60-0000-7000-8000-000000000001","run":1}}}
+{"at":"out:667","event":{"Handshake":{"stage":{"Ready":{"session":"01a24d60-0000-7000-8000-000000000001"}}}}}
+{"at":"out:667","event":{"Context":{"model":"openai-codex/gpt-6.2-astra","window":272000}}}
+{"at":"out:667","event":{"Effort":{"effort":"medium"}}}
+{"at":"in:4","event":{"TurnStarted":{"cause":{"Prompt":{"message":"p2"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:4","event":{"ItemCompleted":{"item":{"at_ms":667,"body":{"UserMessage":{"text":"What was the word?"}},"id":"user:1-p2","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1536","event":{"ItemStarted":{"id":"text:1:out:1536","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:1536","event":{"ItemDelta":{"delta":{"Text":{"text":"Teal."}},"id":"text:1:out:1536"}}}
+{"at":"out:1641","event":{"ItemCompleted":{"item":{"at_ms":1536,"body":{"AssistantText":{"text":"Teal."}},"id":"text:1:out:1536","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1746","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":272000,"cost_usd":0.001,"input_tokens":300,"output_tokens":5}}}}
+{"at":"out:1746","event":{"Context":{"tokens":305,"window":272000}}}
+{"at":"out:2071","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

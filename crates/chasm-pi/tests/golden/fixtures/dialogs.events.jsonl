@@ -1,0 +1,34 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Models":{"models":[{"efforts":["off","low","high","max"],"id":"deepseek/deepseek-flash","name":"DeepSeek V4.1 Flash","provider":"deepseek"},{"efforts":["off","minimal","low","medium","high"],"id":"google/gemini-2.5-flash","name":"Gemini 2.5 Flash","provider":"google"},{"efforts":["minimal","low","medium","high","xhigh","max"],"id":"openai-codex/gpt-6.1-sol","name":"GPT-6.1 Sol","provider":"openai-codex"},{"efforts":["minimal","low","medium","high","xhigh","max"],"id":"openai-codex/gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai-codex"}]}}}
+{"at":"out:2885","event":{"Commands":{"commands":[{"description":"Say pong without asking the model","kind":"Command","name":"chasm-ping"},{"description":"Ask a question","kind":"Command","name":"chasm-ask"},{"description":"Commit the staged changes. If there are no staged changes, stage all changes first.","kind":"Command","name":"skill:commit","source":"User"},{"description":"Audit and update every locally checked out Pi plugin","kind":"Command","name":"update-pi-plugins","source":"User"}]}}}
+{"at":"out:3990","event":{"RunStarted":{"provider_session":"01a24d53-ed71-7791-9daa-83ebab256bd0","run":1}}}
+{"at":"out:3990","event":{"Handshake":{"stage":{"Ready":{"session":"01a24d53-ed71-7791-9daa-83ebab256bd0"}}}}}
+{"at":"out:3990","event":{"Context":{"model":"openai-codex/gpt-6.2-astra","window":272000}}}
+{"at":"out:3990","event":{"Effort":{"effort":"medium"}}}
+{"at":"in:4","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-p1"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:4","event":{"ItemCompleted":{"item":{"at_ms":5256,"body":{"UserMessage":{"text":"/chasm-ask"}},"id":"user:1-chasm-p1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:5367","event":{"RequestOpened":{"id":{"provider":"select:ecf91dce-0b27-4fff-b102-2db8f7e49797","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Red"},{"label":"Blue"}],"question":"Pick a colour"}]}}}}}
+{"at":"in:5","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"select:ecf91dce-0b27-4fff-b102-2db8f7e49797","run":1}}}}
+{"at":"out:5510","event":{"RequestOpened":{"id":{"provider":"input:85b971a6-b4fa-4835-9f57-9bce0e14d7e5","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[],"question":"Name it"}]}}}}}
+{"at":"in:6","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"input:85b971a6-b4fa-4835-9f57-9bce0e14d7e5","run":1}}}}
+{"at":"out:5786","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-p2"}},"turn":{"n":2,"run":1}}}}
+{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5786,"body":{"UserMessage":{"text":"/chasm-ping"}},"id":"user:1-chasm-p2","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:6019","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
+{"at":"in:8","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-p3"}},"turn":{"n":3,"run":1}}}}
+{"at":"in:8","event":{"ItemCompleted":{"item":{"at_ms":6019,"body":{"UserMessage":{"text":"Use the bash tool to run `echo chasm-guarded` once. If it is refused, reply with only the word REFUSED."}},"id":"user:1-chasm-p3","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:12207","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":12288,"context_window":272000,"cost_usd":0.0246992,"input_tokens":2338,"output_tokens":27}}}}
+{"at":"out:12207","event":{"Context":{"tokens":14653,"window":272000}}}
+{"at":"out:13007","event":{"ItemStarted":{"id":"tool:1:call_30613ea097e14d29990c20711661807a|fc_031a406c97ec9e0a016b15d80e6a6887d2aef2e37941c61cec","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:13007","event":{"ItemCompleted":{"item":{"at_ms":13007,"body":{"ToolCall":{"input":{"command":"echo chasm-guarded","timeout":null},"name":"bash","tool":"Bash"}},"id":"tool:1:call_30613ea097e14d29990c20711661807a|fc_031a406c97ec9e0a016b15d80e6a6887d2aef2e37941c61cec","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:13218","event":{"RequestOpened":{"id":{"provider":"confirm:7ac1dc47-b460-4022-848d-f0aaf70a3613","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Yes"},{"label":"No"}],"question":"Run this command?\n\necho chasm-guarded"}]}}}}}
+{"at":"in:9","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"confirm:7ac1dc47-b460-4022-848d-f0aaf70a3613","run":1}}}}
+{"at":"out:13371","event":{"ItemResult":{"id":"tool:1:call_30613ea097e14d29990c20711661807a|fc_031a406c97ec9e0a016b15d80e6a6887d2aef2e37941c61cec","result":{"outcome":"Error","preview":"The user refused this command."}}}}
+{"at":"out:15998","event":{"ItemStarted":{"id":"text:1:out:15998","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:15998","event":{"ItemDelta":{"delta":{"Text":{"text":"REF"}},"id":"text:1:out:15998"}}}
+{"at":"out:16246","event":{"ItemDelta":{"delta":{"Text":{"text":"USED"}},"id":"text:1:out:15998"}}}
+{"at":"out:16495","event":{"ItemCompleted":{"item":{"at_ms":15998,"body":{"AssistantText":{"text":"REFUSED"}},"id":"text:1:out:15998","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:16747","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":26752,"context_window":272000,"cost_usd":0.0323728,"input_tokens":2544,"output_tokens":33}}}}
+{"at":"out:16747","event":{"Context":{"tokens":14676,"window":272000}}}
+{"at":"out:18284","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":3,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

@@ -1,0 +1,16 @@
+{
+  "Models": {
+    "models": [
+      {
+        "id": "openai-codex/gpt-6.2-astra",
+        "name": "GPT-6.2 Astra",
+        "provider": "openai-codex",
+        "efforts": ["minimal", "low", "medium", "high", "xhigh", "max"]
+      },
+      {
+        "id": "local/tiny",
+        "name": "tiny"
+      }
+    ]
+  }
+}

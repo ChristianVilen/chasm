@@ -1,0 +1,16 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Models":{"models":[{"efforts":["off","minimal","low","medium","high","xhigh","max"],"id":"openai-codex/gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai-codex"},{"efforts":["off","low","high","max"],"id":"deepseek/deepseek-flash","name":"DeepSeek V4.1 Flash","provider":"deepseek"}]}}}
+{"at":"out:469","event":{"Commands":{"commands":[{"description":"Review the diff","kind":"Command","name":"review","source":"User"}]}}}
+{"at":"out:667","event":{"RunStarted":{"provider_session":"01a24d60-0000-7000-8000-000000000001","run":1}}}
+{"at":"out:667","event":{"Handshake":{"stage":{"Ready":{"session":"01a24d60-0000-7000-8000-000000000001"}}}}}
+{"at":"out:667","event":{"Context":{"model":"openai-codex/gpt-6.2-astra","window":272000}}}
+{"at":"out:667","event":{"Effort":{"effort":"medium"}}}
+{"at":"in:4","event":{"TurnStarted":{"cause":{"Prompt":{"message":"p1"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:4","event":{"ItemCompleted":{"item":{"at_ms":667,"body":{"UserMessage":{"text":"Say hello."}},"id":"user:1-p1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1166","event":{"ItemStarted":{"id":"tool:1:call-1","kind":{"ToolCall":{"tool":"Other"}},"scope":{"Main":{}}}}}
+{"at":"out:1166","event":{"ItemCompleted":{"item":{"at_ms":1166,"body":{"ToolCall":{"input":{},"name":"deploy","tool":"Other"}},"id":"tool:1:call-1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1250","event":{"RequestOpened":{"id":{"provider":"confirm:d1","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Yes"},{"label":"No"}],"question":"Deploy?\n\nThis ships to production."}]}}}}}
+{"at":"in:5","event":{"RequestResolved":{"how":{"Denied":{}},"id":{"provider":"confirm:d1","run":1}}}}
+{"at":"out:1478","event":{"ItemResult":{"id":"tool:1:call-1","result":{"outcome":"Interrupted","preview":"Not deployed."}}}}
+{"at":"out:1662","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

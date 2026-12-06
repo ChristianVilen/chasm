@@ -1135,7 +1135,7 @@ fn a_harness_without_a_driver_gets_no_session() {
     let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
     let cwd = project(&live);
     let refused = app.act(Action::NewSession {
-        harness: chasm_model::Harness::Pi,
+        harness: chasm_model::Harness::Codex,
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
@@ -1145,19 +1145,19 @@ fn a_harness_without_a_driver_gets_no_session() {
         refused,
         ActResult::Rejected {
             reason: Rejection::HarnessUnavailable {
-                harness: chasm_model::Harness::Pi,
-                reason: "pi driver not built".into(),
+                harness: chasm_model::Harness::Codex,
+                reason: "codex driver not built".into(),
             }
         }
     );
     let started = live.ctl(chasm_daemon::ctl::Request::SessionNew {
         cwd,
-        harness: chasm_model::Harness::Pi,
+        harness: chasm_model::Harness::Codex,
         ask_approvals: false,
     });
     assert_eq!(
         started,
-        chasm_daemon::ctl::Response::Error("pi driver not built".into())
+        chasm_daemon::ctl::Response::Error("codex driver not built".into())
     );
     assert!(
         fs::read_dir(&sessions).map_or(true, |mut d| d.next().is_none()),

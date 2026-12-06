@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use chasm_model::{Harness, LiveState, model_short_name};
+use chasm_model::{Harness, LiveState, ModelOption, model_short_name};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Div, FontWeight, Path, PathBuilder, Pixels, Point, Rgba,
     SharedString, Stateful, Window, canvas, div, point, prelude::*, px, quad, transparent_black,
@@ -28,13 +28,36 @@ pub(super) struct ModelView {
     /// from the next turn.
     pub next: Option<String>,
     /// The menu's checked choice: the model the next turn takes.
-    pub checked: Option<&'static str>,
+    pub checked: Option<String>,
 }
 
 impl ModelView {
     /// From the model the agent `reported` and the one `chosen` for the
-    /// session's next turns, one of `harness`'s models.
-    pub fn of(harness: Harness, reported: Option<&str>, chosen: Option<&str>) -> Self {
+    /// session's next turns: one of `harness`'s models, or of those the
+    /// agent `listed` if it lists its own.
+    pub fn of(
+        harness: Harness,
+        listed: &[ModelOption],
+        reported: Option<&str>,
+        chosen: Option<&str>,
+    ) -> Self {
+        if harness.caps().reported_models {
+            let name = |m: &str| {
+                listed
+                    .iter()
+                    .find(|o| o.id == m)
+                    .map_or_else(|| m.to_owned(), |o| o.name.clone())
+            };
+            let next = chosen.filter(|c| reported.is_some_and(|r| r != *c));
+            return Self {
+                now: reported.or(chosen).map(name),
+                next: next.map(name),
+                checked: chosen
+                    .or(reported)
+                    .filter(|m| listed.iter().any(|o| o.id == *m))
+                    .map(str::to_owned),
+            };
+        }
         let reported_choice = reported.and_then(|m| harness.model_choice(m));
         let next =
             chosen.filter(|c| reported.is_some() && reported_choice.is_none_or(|r| r.id != *c));
@@ -44,7 +67,7 @@ impl ModelView {
             checked: chosen
                 .and_then(|c| harness.model_choice(c))
                 .or(reported_choice)
-                .map(|c| c.id),
+                .map(|c| c.id.to_owned()),
         }
     }
 }
@@ -420,33 +443,33 @@ pub(super) mod tests {
 
     #[test]
     fn the_pill_shows_the_model_now_and_the_next_turns() {
-        let view = |reported, chosen| ModelView::of(Harness::Claude, reported, chosen);
+        let view = |reported, chosen| ModelView::of(Harness::Claude, &[], reported, chosen);
         let names = |v: ModelView| (v.now, v.next, v.checked);
         let s = |s: &str| Some(s.to_owned());
         // Nothing known yet; then a choice before the first turn.
         assert_eq!(names(view(None, None)), (None, None, None));
         assert_eq!(
             names(view(None, Some("haiku"))),
-            (s("Haiku 5.5"), None, Some("haiku"))
+            (s("Haiku 5.5"), None, s("haiku"))
         );
         // The agent's own default, and a choice it has taken.
         assert_eq!(
             names(view(Some("claude-opus-5-5"), None)),
-            (s("Opus 5.5"), None, Some("opus"))
+            (s("Opus 5.5"), None, s("opus"))
         );
         assert_eq!(
             names(view(Some("claude-sonnet-5-5"), Some("sonnet"))),
-            (s("Sonnet 5.5"), None, Some("sonnet"))
+            (s("Sonnet 5.5"), None, s("sonnet"))
         );
         // A choice it hasn't taken yet applies from the next turn.
         assert_eq!(
             names(view(Some("claude-opus-5-5"), Some("haiku"))),
-            (s("Opus 5.5"), s("Haiku 5.5"), Some("haiku"))
+            (s("Opus 5.5"), s("Haiku 5.5"), s("haiku"))
         );
         // An alias names a family, whichever version it resolved to.
         assert_eq!(
             names(view(Some("claude-opus-5-5[1m]"), Some("opus"))),
-            (s("Opus 5.5 1M"), None, Some("opus"))
+            (s("Opus 5.5 1M"), None, s("opus"))
         );
         // A model that isn't a choice checks nothing.
         assert_eq!(
@@ -457,11 +480,75 @@ pub(super) mod tests {
         assert_eq!(
             names(ModelView::of(
                 Harness::Agy,
+                &[],
                 Some("Gemini 4 Neon (High)"),
                 None
             )),
             (s("Gemini 4 Neon (High)"), None, None)
         );
+    }
+
+    #[test]
+    fn an_agent_that_lists_its_models_names_them_its_way() {
+        let listed = [
+            ModelOption {
+                id: "openai-codex/gpt-6.2-astra".into(),
+                name: "GPT-6.2 Astra".into(),
+                provider: Some("openai-codex".into()),
+                efforts: Vec::new(),
+            },
+            ModelOption {
+                id: "openai/gpt-6.2-astra".into(),
+                name: "GPT-6.2 Astra".into(),
+                provider: Some("openai".into()),
+                efforts: Vec::new(),
+            },
+            ModelOption {
+                id: "deepseek/deepseek-flash".into(),
+                name: "DeepSeek Flash".into(),
+                provider: Some("deepseek".into()),
+                efforts: Vec::new(),
+            },
+        ];
+        let view = |reported, chosen| ModelView::of(Harness::Pi, &listed, reported, chosen);
+        let names = |v: ModelView| (v.now, v.next, v.checked);
+        let s = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            names(view(Some("openai/gpt-6.2-astra"), None)),
+            (s("GPT-6.2 Astra"), None, s("openai/gpt-6.2-astra"))
+        );
+        assert_eq!(
+            names(view(
+                Some("openai-codex/gpt-6.2-astra"),
+                Some("deepseek/deepseek-flash")
+            )),
+            (
+                s("GPT-6.2 Astra"),
+                s("DeepSeek Flash"),
+                s("deepseek/deepseek-flash")
+            )
+        );
+        // Another provider's model of the same name is another model.
+        assert_eq!(
+            names(view(
+                Some("openai-codex/gpt-6.2-astra"),
+                Some("openai/gpt-6.2-astra")
+            )),
+            (
+                s("GPT-6.2 Astra"),
+                s("GPT-6.2 Astra"),
+                s("openai/gpt-6.2-astra")
+            )
+        );
+        assert_eq!(
+            names(view(
+                Some("deepseek/deepseek-flash"),
+                Some("deepseek/deepseek-flash")
+            )),
+            (s("DeepSeek Flash"), None, s("deepseek/deepseek-flash"))
+        );
+        // A model the agent doesn't list goes by its ID.
+        assert_eq!(names(view(Some("x/old"), None)), (s("x/old"), None, None));
     }
 
     #[test]

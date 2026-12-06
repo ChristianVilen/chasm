@@ -127,7 +127,9 @@ const MAX_RETRY: Duration = Duration::from_millis(500);
 /// environment besides [`INHERITED`]: an agent's login settings, so one
 /// started by hand in it signs in as chasmd's own do.
 pub(crate) fn shell_inherits(key: &str) -> bool {
-    crate::harness::claude::inherits(key) || crate::harness::agy::inherits(key)
+    crate::harness::claude::inherits(key)
+        || crate::harness::agy::inherits(key)
+        || crate::harness::pi::inherits(key)
 }
 
 /// The environment of a child of `profile_id`, built from `parent`, chasmd's

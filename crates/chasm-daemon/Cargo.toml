@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 chasm-acp = { path = "../chasm-acp" }
 chasm-agy = { path = "../chasm-agy" }
+chasm-pi = { path = "../chasm-pi" }
 chasm-build = { path = "../chasm-build" }
 chasm-catalog = { path = "../chasm-catalog" }
 chasm-claude = { path = "../chasm-claude" }

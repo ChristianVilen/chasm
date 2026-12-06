@@ -148,7 +148,19 @@ impl ChatView {
     /// The effort pill, for a harness with efforts.
     pub(super) fn effort_pill(&self, enabled: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let facts = self.facts.as_ref()?;
-        let efforts = facts.harness.efforts();
+        let efforts: Vec<String> = if facts.harness.caps().reported_models {
+            // The efforts of the model the next turn takes.
+            let state = &self.live_ref(cx)?.state;
+            let model = facts.model.as_deref().or(state.model.as_deref())?;
+            state.model_option(model)?.efforts.clone()
+        } else {
+            facts
+                .harness
+                .efforts()
+                .iter()
+                .map(|e| (*e).to_owned())
+                .collect()
+        };
         if efforts.is_empty() {
             return None;
         }
@@ -159,10 +171,11 @@ impl ChatView {
         };
         let checked = view.next.as_ref().or(view.now.as_ref());
         let items = efforts
-            .iter()
+            .into_iter()
             .map(|e| {
-                let label = effort_label(e);
-                item(label, None, checked.is_some_and(|c| c == e), *e)
+                let label = effort_label(&e);
+                let checked = checked.is_some_and(|c| *c == e);
+                item(label, None, checked, e)
             })
             .collect();
         let pill = Pill {
@@ -330,14 +343,14 @@ impl ChatView {
     }
 
     /// Asks chasmd to give the agent `effort` from its next turn.
-    fn set_effort(&mut self, effort: &'static str, cx: &mut Context<Self>) {
+    fn set_effort(&mut self, effort: String, cx: &mut Context<Self>) {
         self.setting_menu = None;
         if let Some(facts) = &mut self.facts {
-            facts.effort = Some(effort.to_owned());
+            facts.effort = Some(effort.clone());
         }
         let action = Action::SetEffort {
             session: self.session,
-            effort: effort.to_owned(),
+            effort,
         };
         self.hub.update(cx, |hub, _| hub.act(action));
         cx.notify();

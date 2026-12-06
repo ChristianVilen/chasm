@@ -28,12 +28,21 @@ pub struct Live {
     /// The wrapper chasmd starts as agy, running fake-agy on the scripts in
     /// `fake/agy`, if [`Live::agy`] made one.
     pub agy: Option<PathBuf>,
+    /// The wrapper chasmd starts as pi, running fake-pi on the scripts in
+    /// `fake/pi`, if [`Live::pi`] made one.
+    pub pi: Option<PathBuf>,
 }
 
 /// Path of an up-to-date `fake-agy`.
 pub fn fake_agy() -> &'static std::path::Path {
     static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     PATH.get_or_init(|| scenario::cargo_bin("chasm-agy", "fake-agy", "CHASM_FAKE_AGY"))
+}
+
+/// Path of an up-to-date `fake-pi`.
+pub fn fake_pi() -> &'static std::path::Path {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| scenario::cargo_bin("chasm-pi", "fake-pi", "CHASM_FAKE_PI"))
 }
 
 /// Set in chasmd's environment, so a test can tell the child didn't get it.
@@ -87,6 +96,7 @@ impl Live {
             chasmd: None,
             vars: vars.to_vec(),
             agy: None,
+            pi: None,
         }
     }
 
@@ -95,25 +105,54 @@ impl Live {
     pub fn agy(scripts: &[String]) -> Self {
         let mut live = Self::unstarted(&[], &[]);
         let dir = live.agy_dir();
-        fs::create_dir(&dir).unwrap();
+        live.agy = Some(live.fake_harness("agy", &dir, "FAKE_AGY_DIR", fake_agy(), scripts));
+        live.start();
+        live
+    }
+
+    /// A chasmd whose Pi runs are fake-pi playing `scripts`, one per
+    /// process started, in order (see `chasm_pi::scenario`).
+    pub fn pi(scripts: &[String]) -> Self {
+        let mut live = Self::unstarted(&[], &[]);
+        let dir = live.pi_dir();
+        live.pi = Some(live.fake_harness("pi", &dir, "FAKE_PI_DIR", fake_pi(), scripts));
+        // chasmd reads Pi's settings and sessions where the test's own Pi
+        // would keep them, whatever the environment running the tests says.
+        let agent = live.pi_agent_dir().display().to_string();
+        live.vars
+            .push(("PI_CODING_AGENT_DIR", Box::leak(agent.into_boxed_str())));
+        live.vars.push(("PI_CODING_AGENT_SESSION_DIR", ""));
+        live.start();
+        live
+    }
+
+    /// Writes `scripts` to `dir` and a wrapper named `name` that runs
+    /// `fake` on them: child_env passes no `dir_var`, so the wrapper sets
+    /// it.
+    fn fake_harness(
+        &self,
+        name: &str,
+        dir: &std::path::Path,
+        dir_var: &str,
+        fake: &std::path::Path,
+        scripts: &[String],
+    ) -> PathBuf {
+        fs::create_dir(dir).unwrap();
         for (n, script) in scripts.iter().enumerate() {
             fs::write(dir.join(format!("script-{n}")), script).unwrap();
         }
-        // child_env passes no FAKE_AGY_DIR, so a wrapper sets it.
-        let agy = live.env.home.path().join("agy");
+        let wrapper = self.env.home.path().join(name);
         fs::write(
-            &agy,
+            &wrapper,
             format!(
-                "#!/bin/sh\nFAKE_AGY_DIR='{}' exec '{}' \"$@\"\n",
+                "#!/bin/sh\n{dir_var}='{}' exec '{}' \"$@\"\n",
                 dir.display(),
-                fake_agy().display()
+                fake.display()
             ),
         )
         .unwrap();
-        fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
-        live.agy = Some(agy);
-        live.start();
-        live
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        wrapper
     }
 
     /// Where fake-agy finds its scripts and leaves its records.
@@ -124,6 +163,22 @@ impl Live {
     /// What the `n`th agy process started with: its `args`, `env`, `pid`.
     pub fn agy_record(&self, n: usize) -> serde_json::Value {
         let record = fs::read(self.agy_dir().join(format!("record-{n}"))).unwrap();
+        serde_json::from_slice(&record).unwrap()
+    }
+
+    /// Where fake-pi finds its scripts and leaves its records.
+    pub fn pi_dir(&self) -> PathBuf {
+        self.fake.path().join("pi")
+    }
+
+    /// Pi's agent directory, as chasmd reads it.
+    pub fn pi_agent_dir(&self) -> PathBuf {
+        self.env.home.path().join(".pi/agent")
+    }
+
+    /// What the `n`th pi process started with: its `args`, `env`, `pid`.
+    pub fn pi_record(&self, n: usize) -> serde_json::Value {
+        let record = fs::read(self.pi_dir().join(format!("record-{n}"))).unwrap();
         serde_json::from_slice(&record).unwrap()
     }
 
@@ -139,6 +194,9 @@ impl Live {
         vars.extend(self.vars.iter().map(|(k, v)| (*k, OsStr::new(v))));
         if let Some(agy) = &self.agy {
             vars.push((chasm_agy::launch::BIN_ENV, agy.as_os_str()));
+        }
+        if let Some(pi) = &self.pi {
+            vars.push((chasm_pi::launch::BIN_ENV, pi.as_os_str()));
         }
         let chasmd = self.env.chasmd_with(&vars);
         let pid = chasmd.id();

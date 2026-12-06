@@ -307,6 +307,9 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
     {
         return Ok(None);
     }
+    if choice_unanswered(&shared.db(), session, run, &live)? {
+        return Ok(None);
+    }
     let (steer_only, wait_turn) = match live.turn {
         TurnState::Running { .. } => (true, None),
         TurnState::Idle {} => {
@@ -637,6 +640,7 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             .iter()
             .any(|r| matches!(r.req, Request::Unsupported { .. }))
         || in_flight(&db, session, &run_id, &live).map_err(|e| e.to_string())?
+        || choice_unanswered(&db, session, &run_id, &live)?
     {
         return Ok(());
     }
@@ -744,8 +748,38 @@ fn enqueue_choices(
             Ok(_) | Err(EnqueueError::Conflict(_)) => wrote = true,
             Err(e) => return Err(e.to_string()),
         }
+        if driver.answers_choices() {
+            break;
+        }
     }
     Ok(wrote)
+}
+
+/// Whether run `run` of `session` has yet to answer a choice chasm gave
+/// it, for a harness that answers them: one written, or to be, that
+/// can reach it, beyond those `live` shows it answered.
+fn choice_unanswered(
+    db: &Connection,
+    session: &str,
+    run: &str,
+    live: &LiveState,
+) -> Result<bool, String> {
+    if !crate::harness::session_driver(db, session)?.answers_choices() {
+        return Ok(false);
+    }
+    let mut given = 0;
+    for setting in CHOICES {
+        let n: u32 = db
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
+                 AND intent_id LIKE ?3 AND status IN ('pending', 'written')",
+                params![session, run, format!("{setting}:%")],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        given += n;
+    }
+    Ok(given > live.choices_answered)
 }
 
 /// Moves the session's current run on towards taking prompts: refuses
@@ -1135,6 +1169,14 @@ fn commit(
     }
     // A turn starts on the latest choices, however recently made.
     let gave = !turn.steer_only && enqueue_choices(&tx, session, run, turn.ready.as_deref())?;
+    // An agent that answers its choices takes the prompt once it has.
+    if gave && crate::harness::session_driver(&tx, session)?.answers_choices() {
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(st);
+        drop(db);
+        given(shared, session);
+        return Ok(Committed::No);
+    }
     match outbox::enqueue_action(
         &tx,
         &intent,

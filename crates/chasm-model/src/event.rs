@@ -85,6 +85,20 @@ pub enum CanonicalEvent {
     Commands {
         commands: Vec<crate::AgentCommand>,
     },
+    /// Something went wrong that doesn't end the turn, as the agent
+    /// reported it: a setting it refused, or a failure of its own
+    /// extensions. Shows as an error notice in the running turn.
+    AgentError {
+        message: String,
+    },
+    /// The agent answered a model or effort chasm gave it, taking it or
+    /// not.
+    ChoiceAnswered {},
+    /// The models the agent can switch to and their reasoning efforts, as
+    /// it now lists them, replacing what it listed before.
+    Models {
+        models: Vec<crate::ModelOption>,
+    },
     /// The agent switched to `model` because chasm asked it to: the
     /// model its next turns use.
     ModelSwitched {

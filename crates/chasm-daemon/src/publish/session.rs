@@ -808,9 +808,12 @@ fn chunk(text: &str, offset: u64, max: u32) -> FetchBody {
     }
 }
 
-/// The output of the `tool_result` block for `tool_use_id` in a provider
-/// line.
+/// The output of tool call `tool_use_id` in a provider line: Pi's event
+/// ending it, or Claude's `tool_result` block.
 fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
+    if let Some(output) = chasm_pi::tool_output(line, tool_use_id) {
+        return Some(output);
+    }
     let json: serde_json::Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
     let blocks = json["message"]["content"].as_array()?;
     let block = blocks

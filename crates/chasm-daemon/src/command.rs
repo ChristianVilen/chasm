@@ -263,9 +263,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::ForkSession { .. }
             | Action::SetHarness { .. }
             | Action::SetApprovals { .. }
-            | Action::SetModel { .. }
             | Action::SetMode { .. }
-            | Action::SetEffort { .. }
             | Action::CreateWorktree { .. }
             | Action::RestoreWorktree { .. }
             | Action::RemoveWorktree { .. }
@@ -1134,9 +1132,22 @@ fn decide(
             };
             let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
             let ready = live.ready_session(turn.run);
-            let Some(payload) = driver.interrupt(&intent, cause, ready) else {
+            let Some(stop) = driver.interrupt(&intent, cause, ready) else {
                 return Ok(rejected(Rejection::RunUnavailable {}));
             };
+            // An agent that would keep waiting on its requests is told no
+            // first.
+            let mut payload = Vec::new();
+            if driver.interrupt_refuses_requests() {
+                for open in live.open_requests.iter().filter(|r| r.id.run == turn.run) {
+                    payload.extend(
+                        driver
+                            .reply(&open.id.provider, &open.req, crate::harness::Reply::Refuse)
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            payload.extend(stop);
             write(tx, &intent, &session, &run, &payload, action_id, fx)?
         }
         Action::StopTask { session, run, task } => {
@@ -1408,7 +1419,13 @@ fn decide(
                 return Ok(rejected(Rejection::NotFound {}));
             }
             let harness = crate::harness::session_harness(tx, &id)?;
-            if !harness.caps().model_picker || !harness.models().iter().any(|m| m.id == model) {
+            let caps = harness.caps();
+            let offered = if caps.reported_models {
+                live.models.iter().any(|m| m.id == *model)
+            } else {
+                harness.models().iter().any(|m| m.id == model)
+            };
+            if !caps.model_picker || !offered {
                 return Ok(rejected(Rejection::Unsupported {}));
             }
             // The choice already made stands: its run was given it, or will be.
@@ -1445,7 +1462,23 @@ fn decide(
                 return Ok(rejected(Rejection::NotFound {}));
             }
             let harness = crate::harness::session_harness(tx, &id)?;
-            if !harness.efforts().contains(&effort.as_str()) {
+            // An agent that lists its models takes an effort the model its
+            // next turn runs on offers: the one chosen, else its own.
+            let offered = if harness.caps().reported_models {
+                let chosen: Option<String> = tx.query_row(
+                    "SELECT model FROM sessions WHERE session_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )?;
+                chosen
+                    .as_deref()
+                    .or(live.model.as_deref())
+                    .and_then(|m| live.model_option(m))
+                    .is_some_and(|m| m.efforts.contains(effort))
+            } else {
+                harness.efforts().contains(&effort.as_str())
+            };
+            if !offered {
                 return Ok(rejected(Rejection::Unsupported {}));
             }
             // Chosen again, it is given again, as a mode is.
