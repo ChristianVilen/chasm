@@ -8,6 +8,13 @@ data. Prefer the simpler design over keeping old behaviour working.
 Sessions surviving a chasmd restart (shims outliving chasmd) is a product
 feature, not compatibility; keep it working.
 
+# Reference repos
+
+Shallow clones of projects Chasm takes ideas from live in `~/code/refs/`:
+`orca` (stablyai/orca) and `t3code` (pingdotgg/t3code). Read them there
+instead of cloning to /tmp; `git -C ~/code/refs/<name> pull --depth 1`
+updates one. Don't edit them.
+
 # Validation
 
 CPU is shared between parallel agents and gpui builds are slow. Unless
