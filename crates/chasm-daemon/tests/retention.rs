@@ -179,3 +179,55 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
     // Nothing more to do.
     assert!(prune(&live).is_empty());
 }
+
+/// The prompts a pass deletes with their outbox rows are still recalled:
+/// the composer's history outlives the window.
+#[test]
+fn prompts_pruned_with_their_rows_are_still_recalled() {
+    let live = live(&["### respond\n### respond\n### respond\n"]);
+    let mut app = App::new(&live);
+    let cwd = live.env.home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let session = match app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        ask_approvals: false,
+    }) {
+        ActResult::Done {
+            created: Some(chasm_protocol::Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let id = session.to_string();
+    for (n, text) in [(1, "first"), (2, "second"), (3, "third")] {
+        let sent = app.act(Action::Send {
+            attachments: Vec::new(),
+            session,
+            text: text.into(),
+            mode: chasm_protocol::SendMode::Queue,
+            consumes_draft_rev: None,
+        });
+        assert!(done(&sent), "{sent:?}");
+        support::wait_until("the turn to end", || {
+            let state = live.live_state(&id);
+            state.turn == chasm_model::TurnState::Idle {}
+                && state.last_turn.is_some_and(|t| t.n == n)
+        });
+    }
+
+    past_the_window();
+    assert!(prune(&live).prompts > 0, "{}", live.log());
+    let recalled = app.fetch(chasm_protocol::FetchReq::PromptHistory {
+        sessions: vec![session],
+        limit: 10,
+    });
+    assert_eq!(
+        recalled,
+        Ok(chasm_protocol::FetchBody::PromptHistory {
+            prompts: ["third", "second", "first"].map(String::from).to_vec(),
+        })
+    );
+}

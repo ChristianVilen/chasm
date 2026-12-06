@@ -42,7 +42,9 @@
 //!
 //! Transcripts (the runs' files) and rows bounded by the number of
 //! sessions, terminals and projects are kept: sessions are never deleted,
-//! and a settled one can be restored.
+//! and a settled one can be restored. Among them is each session's
+//! prompt history ([`crate::prompts`]), which the composer recalls after
+//! the prompts' own rows are gone.
 
 use std::collections::HashSet;
 use std::fs;

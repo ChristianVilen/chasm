@@ -1640,8 +1640,8 @@ pub(crate) fn queue(
             now,
             resume_from
         ],
-    )
-    .map(drop)
+    )?;
+    crate::prompts::remember(tx, session, text)
 }
 
 /// Runs a connection's actions in order, each to its `Ack`.

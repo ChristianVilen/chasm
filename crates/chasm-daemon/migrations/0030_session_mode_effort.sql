@@ -9,5 +9,19 @@ ALTER TABLE sessions ADD COLUMN mode_action TEXT;
 ALTER TABLE sessions ADD COLUMN effort TEXT;
 ALTER TABLE sessions ADD COLUMN effort_action TEXT;
 
--- Recalling a session's prompts, the latest queued first.
-CREATE INDEX prompts_session_queued ON prompts (session_id, queued_at);
+-- The texts the user sent each session, for the composer to recall,
+-- in the order sent (`seq`). A session keeps its latest few hundred,
+-- each text once: retention leaves them, unlike `prompts`, which go
+-- with their outbox rows.
+CREATE TABLE prompt_history (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    text TEXT NOT NULL
+);
+CREATE INDEX prompt_history_session ON prompt_history (session_id, seq);
+INSERT INTO prompt_history (session_id, text)
+    SELECT session_id, text FROM prompts p
+    WHERE trim(text) <> '' AND NOT EXISTS (SELECT 1 FROM prompts q
+        WHERE q.session_id = p.session_id AND q.text = p.text
+        AND (q.queued_at, q.seq) > (p.queued_at, p.seq))
+    ORDER BY queued_at, seq;
