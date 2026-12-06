@@ -76,9 +76,13 @@ pub fn font_metrics(font: &TerminalFont, window: &Window) -> FontMetrics {
     let descent = text_system.descent(id, font.size).abs();
     let line_height = (font.size * font.line_height).max(ascent + descent);
     FontMetrics {
+        // A font that reports no width would make every pixel a column.
         advance: text_system
             .advance(id, font.size, 'm')
-            .map_or(font.size * 0.6, |a| a.width),
+            .ok()
+            .map(|a| a.width)
+            .filter(|w| f32::from(*w).is_finite() && *w > px(0.))
+            .unwrap_or(font.size * 0.6),
         line_height,
         // The font's ascent and descent centred in the line.
         baseline: (line_height - ascent - descent) / 2. + ascent,
@@ -127,9 +131,16 @@ impl Element for TerminalElement {
         let prepare_us = started.elapsed().as_micros() as u64;
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let cell = geometry.cell_size();
+        // A grid larger than the window isn't one the user sees, such as
+        // one laid out before its container has a size: sizing the program
+        // to it would only make the terminal keep wider history. The pixel
+        // spares a grid as large as the window rounded to device pixels.
+        let viewport = window.viewport_size();
         if let Some(f) = &self.on_layout
             && bounds.size.width >= cell.width
             && bounds.size.height >= cell.height
+            && bounds.size.width <= viewport.width + px(1.)
+            && bounds.size.height <= viewport.height + px(1.)
         {
             f(geometry, window, cx);
         }
