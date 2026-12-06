@@ -61,7 +61,8 @@ pub fn run(paths: &ChannelPaths, command: LaunchAgent) -> Result<()> {
             let dir = agent.plist.parent().expect("the plist has a directory");
             fs::create_dir_all(dir)?;
             let path = std::env::var("PATH").unwrap_or_default();
-            let plist = render(paths, &agent.label, &chasmd, &path);
+            let config_home = std::env::var("XDG_CONFIG_HOME").ok();
+            let plist = render(paths, &agent.label, &chasmd, &path, config_home.as_deref());
             let tmp = agent
                 .plist
                 .with_extension(format!("plist.{}.tmp", std::process::id()));
@@ -213,10 +214,22 @@ fn path_str(path: &Path) -> Result<String> {
 
 /// The job's plist: chasmd on the channel, with `path` as its `PATH` so it
 /// finds `claude` and the tools agents run where the installing shell
-/// does, logging where a chasmd the app starts does.
-fn render(paths: &ChannelPaths, label: &str, chasmd: &Path, path: &str) -> String {
+/// does, and `config_home` as its `XDG_CONFIG_HOME` so it reads the config
+/// file `chasm config` there edits, logging where a chasmd the app starts
+/// does.
+fn render(
+    paths: &ChannelPaths,
+    label: &str,
+    chasmd: &Path,
+    path: &str,
+    config_home: Option<&str>,
+) -> String {
     let log = paths.data_dir.join(daemon::LOG_FILE);
     let s = |value: &str| format!("<string>{}</string>", escape(value));
+    let config_home = config_home
+        .filter(|dir| Path::new(dir).is_absolute())
+        .map(|dir| format!("\n    <key>XDG_CONFIG_HOME</key>\n    {}", s(dir)))
+        .unwrap_or_default();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -235,7 +248,7 @@ fn render(paths: &ChannelPaths, label: &str, chasmd: &Path, path: &str) -> Strin
     <key>{agent_env}</key>
     <string>1</string>
     <key>PATH</key>
-    {path}
+    {path}{config_home}
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -291,12 +304,17 @@ mod tests {
             &agent.label,
             Path::new("/Apps/a&b <1>.app/Contents/MacOS/chasmd"),
             "/usr/bin:/bin",
+            Some("/Users/u/.xdg"),
         );
         assert!(
             plist.contains("<string>/Apps/a&amp;b &lt;1&gt;.app/Contents/MacOS/chasmd</string>")
         );
         assert!(plist.contains("<key>CHASM_CHANNEL</key>\n    <string>pkg-1</string>"));
         assert!(plist.contains("<key>CHASM_LAUNCH_AGENT</key>\n    <string>1</string>"));
+        assert!(plist.contains("<key>XDG_CONFIG_HOME</key>\n    <string>/Users/u/.xdg</string>"));
+        // A relative one is ignored, as the config file's lookup ignores it.
+        let plist = render(&paths, &agent.label, Path::new("/g"), "/bin", Some("rel"));
+        assert!(!plist.contains("XDG_CONFIG_HOME"));
         assert!(plist.contains(
             "<string>/Users/u/Library/Application Support/chasm/pkg-1/chasmd.log</string>"
         ));
