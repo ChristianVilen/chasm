@@ -39,8 +39,9 @@
 //! `get_context_usage` one is answered with a breakdown of the context;
 //! a `set_model` one switches the model later turns report, `opus` to
 //! `claude-opus-5-5` (`fable` to `claude-fable-5-2`), and answers with
-//! it; other control requests are acknowledged. A prompt during an open turn, a steer, is
-//! replayed into it.
+//! it; an `initialize` one lists a few commands, skills and agents;
+//! other control requests are acknowledged. A prompt during an open turn,
+//! a steer, is replayed into it.
 
 use std::io::{BufRead, Write};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -295,6 +296,8 @@ impl<W: Write> Agent<'_, W> {
         let request = &frame["request"];
         let answer = if request["subtype"] == "get_context_usage" {
             self.context_usage()
+        } else if request["subtype"] == "initialize" {
+            commands()
         } else if let Some(alias) = request["model"].as_str()
             && request["subtype"] == "set_model"
         {
@@ -599,4 +602,25 @@ fn list_reply(items: u64) -> String {
     }
     text.push_str("That covers every module.");
     text
+}
+
+/// An `initialize` answer, in claude's shape, cut to its commands and
+/// agents.
+fn commands() -> Value {
+    let command = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint});
+    json!({
+        "commands": [
+            command("compact", "Clear conversation history but keep a summary in context", "<optional custom summarization instructions>"),
+            command("review", "Review a pull request (bundled)", ""),
+            command("simplify", "Review changed code for reuse, quality and efficiency (bundled)", ""),
+            command("commit", "Stage and commit the current changes (user)", ""),
+            command("context", "Visualize current context usage as a colored grid", ""),
+            command("model", "Set the AI model for Claude Code", "[model]"),
+            command("init", "Initialize a new CLAUDE.md file with codebase documentation", ""),
+        ],
+        "agents": [
+            {"name": "Explore", "description": "Fast read-only search agent for locating code", "model": "inherit"},
+            {"name": "general-purpose", "description": "General-purpose agent for multi-step tasks"},
+        ],
+    })
 }

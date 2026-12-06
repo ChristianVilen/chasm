@@ -5,6 +5,7 @@
 {"at":"out:319","event":{"Context":{"model":"Gemini 4 Neon (High)"}}}
 {"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":319,"body":{"UserMessage":{"text":"What is 2+2? Plan it first."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:538","event":{"Commands":{"commands":[{"description":"Compact the conversation now","kind":"Command","name":"compact"},{"description":"Plan before acting","kind":"Command","name":"plan"}]}}}
 {"at":"out:836","event":{"Context":{"tokens":0,"window":1048576}}}
 {"at":"out:1189","event":{"ItemStarted":{"id":"reasoning:1:out:1189","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:1189","event":{"ItemDelta":{"delta":{"Text":{"text":"Adding two numbers."}},"id":"reasoning:1:out:1189"}}}

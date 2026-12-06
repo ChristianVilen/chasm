@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use chasm_model::{
-    AlwaysOffer, ApprovalOptions, AtKind, CanonicalEvent, Delta, Handshake, Item, ItemBody, ItemId,
-    ItemKind, ItemStatus, RawJson, Request, RequestId, Resolution, RunEvidence, RunMapper,
-    RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, Todo, TodoOp, TodoStatus, ToolOutcome,
-    ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    AgentCommand, AlwaysOffer, ApprovalOptions, AtKind, CanonicalEvent, CommandKind, Delta,
+    Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus, RawJson, Request, RequestId,
+    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, Todo,
+    TodoOp, TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -624,12 +624,27 @@ impl<D: Dialect> AcpMapper<D> {
                     self.set_model(model, out);
                 }
             }
+            "available_commands_update" => {
+                let Some(list) = u["availableCommands"].as_array() else {
+                    return false;
+                };
+                let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                let commands = list
+                    .iter()
+                    .filter_map(|c| {
+                        Some(AgentCommand {
+                            kind: CommandKind::Command,
+                            name: text(&c["name"])?,
+                            description: text(&c["description"]),
+                            argument_hint: text(&c["input"]["hint"]),
+                        })
+                    })
+                    .collect();
+                out.push(CanonicalEvent::Commands { commands });
+            }
             // chasm runs agents with its own prompts and title; the user's
-            // own echo, the agent's mode, commands and title aren't items.
-            "user_message_chunk"
-            | "current_mode_update"
-            | "available_commands_update"
-            | "session_info_update" => {}
+            // own echo, the agent's mode and title aren't items.
+            "user_message_chunk" | "current_mode_update" | "session_info_update" => {}
             _ => return false,
         }
         true

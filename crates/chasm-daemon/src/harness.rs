@@ -112,6 +112,13 @@ pub(crate) trait HarnessDriver: Sync {
     /// the harness can't tell.
     fn probe_context(&self, intent: &str) -> Option<Vec<u8>>;
 
+    /// The write asking a running agent for the slash commands, skills
+    /// and agents a prompt can name, for a harness that reports them only
+    /// when asked; `None` otherwise.
+    fn list_commands(&self, _intent: &str) -> Option<Vec<u8>> {
+        None
+    }
+
     /// The write switching the agent to `model`, one of the harness's
     /// [`models`](Harness::models), for its next turn; `None` if chasm
     /// can't switch its model.

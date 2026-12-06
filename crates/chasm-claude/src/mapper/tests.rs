@@ -306,6 +306,55 @@ fn context_usage_answers_split_the_context() {
 }
 
 #[test]
+fn an_initialize_answer_lists_commands_and_agents() {
+    // Claude 2.1.325's `initialize` answer, cut to what's read.
+    let events = decode(&[
+        init("claude-opus-5-5"),
+        json!({"type": "control_response", "response": {"subtype": "success",
+        "request_id": "chasm-00ab", "response": {
+            "commands": [
+                {"name": "compact", "description": "Clear history but keep a summary",
+                 "argumentHint": "<optional custom summarization instructions>"},
+                {"name": "aven", "description": "Use the aven CLI (user)", "argumentHint": ""},
+                {"description": "no name"},
+            ],
+            "agents": [{"name": "Explore", "description": "Search agent", "model": "inherit"}],
+            "models": [{"value": "default"}],
+            "output_style": "default",
+        }}}),
+        // Only chasm's requests are read so.
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "init", "response": {"commands": [], "agents": []}}}),
+    ]);
+    let command = |kind, name: &str, description: &str, hint: Option<&str>| AgentCommand {
+        kind,
+        name: name.into(),
+        description: Some(description.into()),
+        argument_hint: hint.map(Into::into),
+    };
+    assert_eq!(
+        &events[2..],
+        [CanonicalEvent::Commands {
+            commands: vec![
+                command(
+                    CommandKind::Command,
+                    "compact",
+                    "Clear history but keep a summary",
+                    Some("<optional custom summarization instructions>"),
+                ),
+                command(
+                    CommandKind::Command,
+                    "aven",
+                    "Use the aven CLI (user)",
+                    None
+                ),
+                command(CommandKind::Agent, "Explore", "Search agent", None),
+            ]
+        }]
+    );
+}
+
+#[test]
 fn a_model_switch_reports_the_model_claude_resolved() {
     // Claude 2.1.325's answers to `set_model`.
     let events = decode(&[

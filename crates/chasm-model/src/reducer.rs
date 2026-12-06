@@ -332,6 +332,7 @@ impl State {
                 tokens,
                 window,
             } => self.context(model, tokens, window),
+            CanonicalEvent::Commands { commands } => self.live.commands = commands,
             CanonicalEvent::ModelSwitched { model } => {
                 // A switch before the session's first turn, or to the
                 // model it had, changes nothing it said.

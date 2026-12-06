@@ -100,6 +100,12 @@ impl HarnessDriver for Claude {
         ))
     }
 
+    /// Claude's `initialize` answers with its commands and agents; it
+    /// takes one at any point of a run.
+    fn list_commands(&self, intent: &str) -> Option<Vec<u8>> {
+        Some(control_request(intent, json!({"subtype": "initialize"})))
+    }
+
     /// Claude answers with the model the alias resolved to, which its
     /// next turn uses.
     fn set_model(&self, intent: &str, model: &str) -> Option<Vec<u8>> {

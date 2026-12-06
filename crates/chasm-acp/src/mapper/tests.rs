@@ -700,12 +700,46 @@ fn a_model_option_update_changes_the_model() {
 }
 
 #[test]
-fn mode_commands_and_title_updates_are_not_items() {
+fn available_commands_replace_the_list() {
+    let mut f = Feed::new();
+    f.session();
+    let ev = f.update(
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "plan", "description": "Plan before acting"},
+            {"name": "web", "description": "Search the web", "input": {"hint": "query"}},
+            {"description": "no name"},
+        ]}),
+    );
+    assert_eq!(
+        ev,
+        [CanonicalEvent::Commands {
+            commands: vec![
+                AgentCommand {
+                    kind: CommandKind::Command,
+                    name: "plan".into(),
+                    description: Some("Plan before acting".into()),
+                    argument_hint: None,
+                },
+                AgentCommand {
+                    kind: CommandKind::Command,
+                    name: "web".into(),
+                    description: Some("Search the web".into()),
+                    argument_hint: Some("query".into()),
+                },
+            ]
+        }]
+    );
+    let ev =
+        f.update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []}));
+    assert_eq!(ev, [CanonicalEvent::Commands { commands: vec![] }]);
+}
+
+#[test]
+fn mode_and_title_updates_are_not_items() {
     let mut f = Feed::new();
     f.session();
     for update in [
         json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
-        json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
         json!({"sessionUpdate": "session_info_update", "title": "A title"}),
     ] {
         assert_eq!(f.update(update), []);

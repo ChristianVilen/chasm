@@ -80,6 +80,11 @@ pub enum CanonicalEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window: Option<u64>,
     },
+    /// The slash commands, skills and agents a prompt can name, as the
+    /// agent now reports them, replacing what it reported before.
+    Commands {
+        commands: Vec<crate::AgentCommand>,
+    },
     /// The agent switched to `model` because chasm asked it to: the
     /// model its next turns use.
     ModelSwitched {

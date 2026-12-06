@@ -362,6 +362,7 @@ fn fixtures_cover_every_variant() {
         ("Handshake", variants::<model::Handshake>()),
         ("TodoOp", variants::<model::TodoOp>()),
         ("Notice", variants::<model::Notice>()),
+        ("CommandKind", variants::<model::CommandKind>()),
         ("ToolKind", variants::<model::ToolKind>()),
         ("ToolOutcome", variants::<model::ToolOutcome>()),
         ("SpoolFile", variants::<model::SpoolFile>()),

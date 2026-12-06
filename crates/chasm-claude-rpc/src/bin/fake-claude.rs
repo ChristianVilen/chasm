@@ -8,8 +8,9 @@
 //! - `>>> {json}`: read one stdin line and require it to equal `json`,
 //!   ignoring a control request's `request_id` and a user message's `uuid`.
 //!   The script's ids are mapped to the received ones. A
-//!   `get_context_usage` request chasmd sends between turns is skipped,
-//!   here and wherever a step reads stdin, unless the step expects one.
+//!   `get_context_usage` or `initialize` request chasmd sends on its own is
+//!   skipped, here and wherever a step reads stdin, unless the step
+//!   expects one.
 //! - `{json}`: print it as written, with the script's uuids replaced by the
 //!   received ones and a control response's `request_id` rewritten through
 //!   the map.
@@ -58,9 +59,11 @@ use serde_json::{Value, json};
 #[path = "fake-claude/respond.rs"]
 mod respond;
 
-/// Whether a stdin line is chasmd's `get_context_usage` request.
+/// Whether a stdin line is a request chasmd sends on its own: a
+/// `get_context_usage` between turns, or the `initialize` asking a run
+/// for its commands.
 fn is_probe(line: &str) -> bool {
-    line.contains(r#""subtype":"get_context_usage""#)
+    line.contains(r#""subtype":"get_context_usage""#) || line.contains(r#""subtype":"initialize""#)
 }
 
 fn main() {

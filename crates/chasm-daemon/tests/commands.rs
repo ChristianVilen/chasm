@@ -76,7 +76,7 @@ fn rejected(reason: Rejection) -> ActResult {
 fn accepted(live: &Live, session: &str, run: &str) -> Vec<(u128, Vec<u8>)> {
     accepted_all(live, session, run)
         .into_iter()
-        .filter(|(_, payload)| !is_probe(payload))
+        .filter(|(_, payload)| !is_probe(payload) && !asks_commands(payload))
         .collect()
 }
 
@@ -95,6 +95,13 @@ fn accepted_all(live: &Live, session: &str, run: &str) -> Vec<(u128, Vec<u8>)> {
 
 fn is_probe(payload: &[u8]) -> bool {
     String::from_utf8_lossy(payload).contains("get_context_usage")
+}
+
+/// Whether `payload` is chasmd's own `initialize`, asking a run for its
+/// commands.
+fn asks_commands(payload: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(payload);
+    text.contains(r#""subtype":"initialize""#) && text.contains(r#""request_id":"chasm-"#)
 }
 
 fn user_texts(items: &[(u64, Item)]) -> Vec<String> {
@@ -370,6 +377,7 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
             .count()
     };
     wait_until("a probe per turn", || probes() == 3);
+
     // One write each, and each prompt's user message is its action's.
     let writes = accepted(&live, &session_id, &run);
     assert_eq!(writes.len(), 5, "{writes:?}");
@@ -1322,6 +1330,33 @@ fn notes(items: &[(u64, Item)]) -> Vec<String> {
 /// ahead of the next prompt, which runs with it; the transcript notes the
 /// change between the two turns. One chosen before the first prompt goes
 /// first, unnoted.
+#[test]
+fn a_run_is_asked_once_for_the_commands_live_lists() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    for (n, text) in [(1, "first"), (2, "second")] {
+        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+        wait_until("the turn to end", || {
+            let state = live.live_state(&session_id);
+            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+        });
+    }
+    wait_until("the run's commands", || {
+        let commands = live.live_state(&session_id).commands;
+        commands.iter().any(|c| c.name == "compact")
+            && commands
+                .iter()
+                .any(|c| c.name == "Explore" && c.kind == chasm_model::CommandKind::Agent)
+    });
+    let asked = accepted_all(&live, &session_id, "1")
+        .into_iter()
+        .filter(|(_, payload)| asks_commands(payload))
+        .count();
+    assert_eq!(asked, 1);
+}
+
 #[test]
 fn a_model_choice_applies_from_the_next_turn() {
     let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");

@@ -50,6 +50,10 @@ pub struct LiveState {
     /// empty until it writes one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<LiveTodo>,
+    /// The slash commands, skills and agents the agent last reported a
+    /// prompt can name, kept across runs; empty until it reports them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<AgentCommand>,
     /// The model the agent last reported starting a turn with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -82,6 +86,27 @@ pub struct LiveState {
     /// [`prompt_title`]: its title when the agent's store gives none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
+}
+
+/// Something a prompt can name for the agent to run: a slash command or
+/// skill, typed as `/name`, or a subagent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCommand {
+    pub kind: CommandKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What its arguments are, such as `<file>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandKind {
+    /// A slash command or skill.
+    Command,
+    /// A subagent the agent can delegate to.
+    Agent,
 }
 
 /// The longest title [`prompt_title`] makes, in characters before its

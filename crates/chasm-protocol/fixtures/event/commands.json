@@ -1,0 +1,16 @@
+{
+  "Commands": {
+    "commands": [
+      {
+        "kind": "Command",
+        "name": "review",
+        "description": "Review a pull request",
+        "argument_hint": "<pr>"
+      },
+      {
+        "kind": "Agent",
+        "name": "Explore"
+      }
+    ]
+  }
+}

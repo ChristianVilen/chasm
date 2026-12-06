@@ -88,6 +88,12 @@ impl IntentId {
         format!("context:{session_id}:{run_id}:{turn}")
     }
 
+    /// Asking run `run_id` of `session_id` for the commands its prompts
+    /// can name.
+    pub fn commands(session_id: &str, run_id: &str) -> String {
+        format!("commands:{session_id}:{run_id}")
+    }
+
     /// Switching run `run_id` of `session_id` to the model `action` chose.
     pub fn model(session_id: &str, run_id: &str, action: &str) -> String {
         format!("model:{session_id}:{run_id}:{action}")

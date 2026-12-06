@@ -199,6 +199,7 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         return Ok(());
     }
     probe_context(shared, session)?;
+    list_commands(shared, session)?;
     give_model(shared, session)?;
     loop {
         if !shared.state().session_blockers(session).is_empty() {
@@ -439,34 +440,64 @@ fn probe_context(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     }
     let run_id = run.to_string();
     let intent = IntentId::context(session, &run_id, turn.n);
-    let mut db = shared.db();
-    let driver = crate::harness::session_driver(&db, session)?;
+    let driver = crate::harness::session_driver(&shared.db(), session)?;
     let Some(payload) = driver.probe_context(&intent) else {
         return Ok(());
     };
-    if outbox::get(&db, &intent)
+    enqueue_control(shared, session, *run, &intent, &payload)
+}
+
+/// Asks the session's running run, once, for the commands its prompts can
+/// name, for a harness that reports them only when asked.
+fn list_commands(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
+    if !shared.state().session_blockers(session).is_empty() {
+        return Ok(());
+    }
+    let RunState::Running { run } = shared.engine().live(session)?.run else {
+        return Ok(());
+    };
+    let intent = IntentId::commands(session, &run.to_string());
+    let driver = crate::harness::session_driver(&shared.db(), session)?;
+    let Some(payload) = driver.list_commands(&intent) else {
+        return Ok(());
+    };
+    enqueue_control(shared, session, run, &intent, &payload)
+}
+
+/// Writes control request `payload` to `run` as `intent`, unless it was
+/// written already or the run can't take writes now.
+fn enqueue_control(
+    shared: &Arc<Shared>,
+    session: &str,
+    run: RunSeq,
+    intent: &str,
+    payload: &[u8],
+) -> Result<(), String> {
+    let mut db = shared.db();
+    if outbox::get(&db, intent)
         .map_err(|e| e.to_string())?
         .is_some()
     {
         return Ok(());
     }
+    let run_id = run.to_string();
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
     let st = shared.state();
     if !matches!(
-        writable(&tx, &st, session, *run).map_err(|e| e.to_string())?,
+        writable(&tx, &st, session, run).map_err(|e| e.to_string())?,
         Writable::Yes(_)
     ) {
         return Ok(());
     }
     match outbox::enqueue_action(
         &tx,
-        &intent,
+        intent,
         session,
         &run_id,
         "control",
-        &payload,
+        payload,
         None,
         now_ms(),
     ) {

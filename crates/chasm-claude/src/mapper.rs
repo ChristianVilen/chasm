@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
-    AlwaysOffer, CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus,
-    PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request, RequestId, Resolution,
-    RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, TaskId, TaskKind,
-    TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    AgentCommand, AlwaysOffer, CanonicalEvent, CommandKind, Delta, Item, ItemBody, ItemId,
+    ItemKind, ItemStatus, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request,
+    RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile,
+    SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
+    UsageSnapshot,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -703,12 +704,15 @@ impl Mapper {
     fn control_response(&mut self, response: &Value, out: &mut Vec<CanonicalEvent>) {
         let id = response["request_id"].as_str().unwrap_or_default();
         let Some(&asked) = self.requests.get(id) else {
-            // chasm's own requests are named `chasm-…`: a context probe, or
-            // a `set_model`, answered with the model it resolved to.
+            // chasm's own requests are named `chasm-…`: a context probe, an
+            // `initialize` asking for commands, or a `set_model`, answered
+            // with the model it resolved to.
             if id.starts_with("chasm-") && response["subtype"] == "success" {
                 let answer = &response["response"];
                 if let Some(split) = context_split(answer) {
                     out.push(split);
+                } else if let Some(commands) = commands(answer) {
+                    out.push(CanonicalEvent::Commands { commands });
                 } else if let Some(model) = answer["model"].as_str().filter(|m| !m.is_empty()) {
                     out.push(CanonicalEvent::ModelSwitched {
                         model: model.to_owned(),
@@ -1191,6 +1195,34 @@ fn plan_windows(info: &Value) -> Vec<PlanWindow> {
         .and_then(|(_, span)| window(*span, info))
         .into_iter()
         .collect()
+}
+
+/// The commands, skills and agents an `initialize` answer lists; `None`
+/// for an answer that lists neither.
+fn commands(answer: &Value) -> Option<Vec<AgentCommand>> {
+    if !answer["commands"].is_array() && !answer["agents"].is_array() {
+        return None;
+    }
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let list = |key: &str, kind: CommandKind| {
+        answer[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(move |c| {
+                Some(AgentCommand {
+                    kind,
+                    name: text(&c["name"])?,
+                    description: text(&c["description"]),
+                    argument_hint: text(&c["argumentHint"]),
+                })
+            })
+    };
+    Some(
+        list("commands", CommandKind::Command)
+            .chain(list("agents", CommandKind::Agent))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
