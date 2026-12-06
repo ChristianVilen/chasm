@@ -597,6 +597,7 @@ pub(super) mod tests {
                         }],
                     },
                 }],
+                plugin_problem: None,
             })
         };
         let (shell, cx) = mount(cx);

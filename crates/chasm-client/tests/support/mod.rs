@@ -132,6 +132,7 @@ impl Publisher {
             phase: DaemonPhase::Ready {},
             harnesses: Vec::new(),
             usage: Vec::new(),
+            plugin_problem: None,
         });
         index.insert(daemon.key(), daemon);
         Self {

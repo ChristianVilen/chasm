@@ -7,6 +7,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use chasm_run::session_dir::write_atomic;
 
@@ -24,6 +25,20 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../claude-plugin/skills/terminal/SKILL.md"),
     ),
 ];
+
+/// Why the last agent that asked for the plugin started without it.
+static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
+
+/// Why the last agent that asked for the plugin started without it, if it
+/// did.
+pub fn problem() -> Option<String> {
+    PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Records whether the plugin given to an agent just now was written.
+pub(crate) fn note(problem: Option<String>) {
+    *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = problem;
+}
 
 /// Makes [`DIR`] in `data_dir` hold this chasmd's plugin files, rewriting
 /// any that differ and removing skills it doesn't have, and returns its

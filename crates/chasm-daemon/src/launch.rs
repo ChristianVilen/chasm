@@ -398,6 +398,9 @@ pub(crate) fn launch_run(
         ask_approvals,
     };
     let argv = driver.argv(&env, &shared.paths.data_dir, launch)?;
+    // Building the arguments may have found chasm's plugin unwritable, or
+    // writable again.
+    shared.publish(crate::publish::global::GlobalMsg::Daemon);
     // A session in no registered worktree runs without one.
     managed_env(shared, &mut env, owner.map(|w| w.path.as_str()));
     let run = run.to_string();

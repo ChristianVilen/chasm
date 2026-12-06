@@ -748,6 +748,37 @@ fn a_new_session_starts_its_run_on_its_first_send() {
     assert_eq!(user_texts(&live.timeline(&session_id)), ["first", "steer"]);
 }
 
+/// A Claude agent chasmd can't give its plugin to starts without it, and
+/// the Index's daemon row says why until an agent gets it again.
+#[test]
+fn an_agent_started_without_the_plugin_shows_in_the_daemon_row() {
+    let live = Live::new(&[&steer_script(false), &steer_script(false)]);
+    let plugin = live.env.paths.data_dir.join(chasm_daemon::plugin::DIR);
+    let _ = fs::remove_dir_all(&plugin);
+    fs::write(&plugin, "not a directory").unwrap();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let problem = |app: &App| -> Option<String> {
+        let View::Index(rows) = &app.store.get(index)?.view else {
+            return None;
+        };
+        match rows.get(&chasm_protocol::Key::Daemon {}) {
+            Some(chasm_protocol::Row::Daemon(d)) => d.plugin_problem.clone(),
+            _ => None,
+        }
+    };
+    let session = new_session(&live, &mut app);
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    app.wait("the plugin's problem", |app| {
+        problem(app).is_some_and(|p| p.contains("cannot write the claude plugin"))
+    });
+
+    fs::remove_file(&plugin).unwrap();
+    let session = new_session(&live, &mut app);
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    app.wait("the problem to clear", |app| problem(app).is_none());
+}
+
 /// A prompt sent to a session whose run has ended resumes it in a new run,
 /// which then gets the prompt.
 #[test]

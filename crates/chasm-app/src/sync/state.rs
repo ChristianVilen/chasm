@@ -319,6 +319,7 @@ pub(crate) mod tests {
             phase,
             harnesses: Vec::new(),
             usage: Vec::new(),
+            plugin_problem: None,
         })
     }
 

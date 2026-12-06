@@ -262,22 +262,22 @@ pub(crate) fn claude_argv(
 }
 
 /// `--plugin-dir` and chasm's Claude [`plugin`](crate::plugin), written to
-/// `data_dir` first. A run whose plugin can't be written starts without it.
+/// `data_dir` first. A run whose plugin can't be written starts without
+/// it, and [`crate::plugin::problem`] says why.
 fn plugin_args(data_dir: &Path) -> Vec<String> {
-    let dir = match crate::plugin::ensure(data_dir) {
-        Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("chasmd: cannot write the claude plugin: {e}");
-            return Vec::new();
-        }
-    };
-    match dir.into_os_string().into_string() {
-        Ok(dir) => vec!["--plugin-dir".to_owned(), dir],
-        Err(dir) => {
-            eprintln!("chasmd: the claude plugin's path {dir:?} is not UTF-8");
-            Vec::new()
-        }
+    let args = crate::plugin::ensure(data_dir)
+        .map_err(|e| format!("cannot write the claude plugin: {e}"))
+        .and_then(|dir| {
+            dir.into_os_string()
+                .into_string()
+                .map_err(|dir| format!("the claude plugin's path {dir:?} is not UTF-8"))
+        })
+        .map(|dir| vec!["--plugin-dir".to_owned(), dir]);
+    if let Err(e) = &args {
+        eprintln!("chasmd: {e}");
     }
+    crate::plugin::note(args.as_ref().err().cloned());
+    args.unwrap_or_default()
 }
 
 /// The stream-json line of a prompt, carrying `action`'s message UUID.

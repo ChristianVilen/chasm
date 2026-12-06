@@ -445,6 +445,10 @@ pub struct DaemonRow {
     /// used, one entry per harness that reported any, in harness order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage: Vec<HarnessUsage>,
+    /// Why the last Claude agent chasmd started went without chasm's plugin,
+    /// the skill that teaches it `chasm terminal`: chasmd couldn't write it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_problem: Option<String>,
 }
 
 /// The latest plan usage a harness's sessions reported.

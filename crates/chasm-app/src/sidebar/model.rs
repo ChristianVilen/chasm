@@ -803,6 +803,7 @@ pub(crate) mod tests {
                 phase: DaemonPhase::Ready {},
                 harnesses: Vec::new(),
                 usage: Vec::new(),
+                plugin_problem: None,
             }),
         ];
         let model = SidebarModel::build(&rows, canonical);

@@ -25,6 +25,8 @@ pub struct BarState {
     pub live: Option<usize>,
     pub pr: Option<PullRequest>,
     pub meters: Vec<Meter>,
+    /// Why agents start without Chasm's Claude plugin.
+    pub plugin_problem: Option<String>,
 }
 
 /// The connection to chasmd, as the bar names it.
@@ -138,6 +140,8 @@ pub struct Inputs<'a> {
     /// The worktree the window shows.
     pub worktree: Option<&'a WorktreeRef>,
     pub usage: &'a [HarnessUsage],
+    /// Why agents start without Chasm's Claude plugin, as chasmd says.
+    pub plugin_problem: Option<&'a str>,
     pub now_ms: i64,
 }
 
@@ -149,6 +153,7 @@ pub fn derive(i: &Inputs) -> BarState {
         live: i.model.map(|m| m.agents().count()),
         pr,
         meters: meters(i.usage, i.now_ms),
+        plugin_problem: i.plugin_problem.map(str::to_owned),
     }
 }
 
@@ -266,6 +271,20 @@ impl Render for StatusBar {
                     .gap(style::space::S5)
                     .child("PR")
                     .child(sidebar::pr_badge("status-pr", pr, false)),
+            );
+        }
+        if let Some(problem) = &s.plugin_problem {
+            let tip = SharedString::from(format!(
+                "Claude agents start without Chasm's skill, so they can't open \
+                 terminals: {problem}"
+            ));
+            bar = bar.child(sep()).child(
+                div()
+                    .id("plugin-problem")
+                    .flex_none()
+                    .text_color(style::wait())
+                    .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                    .child("No chasm skill"),
             );
         }
         for meter in &s.meters {
@@ -567,6 +586,7 @@ pub(crate) mod tests {
                 model: None,
                 worktree: None,
                 usage: &[],
+                plugin_problem: None,
                 now_ms: 0,
             })
         };
@@ -610,6 +630,7 @@ pub(crate) mod tests {
                 model: Some(&model),
                 worktree: worktree.as_ref(),
                 usage: &[],
+                plugin_problem: None,
                 now_ms: 0,
             })
         };

@@ -119,6 +119,8 @@ pub enum GlobalMsg {
     Session(SessionId),
     /// A project's stored row changed: its last harness.
     Projects,
+    /// What the daemon row reports of chasmd itself may have changed.
+    Daemon,
     /// An `Index` or `Workspace` subscription.
     Subscribe {
         conn: Arc<Conn>,
@@ -350,6 +352,8 @@ struct Index {
     terminals: BTreeMap<TerminalId, TerminalRow>,
     worktree_ops: BTreeMap<ActionId, WorktreeOpRow>,
     usage: Vec<HarnessUsage>,
+    /// Why the last agent started without chasm's plugin, as published.
+    plugin_problem: Option<String>,
 }
 
 impl Index {
@@ -358,6 +362,7 @@ impl Index {
             phase: self.phase.clone()?,
             harnesses: harnesses(),
             usage: self.usage.clone(),
+            plugin_problem: self.plugin_problem.clone(),
         })
     }
 
@@ -838,6 +843,13 @@ impl Actor {
                 self.publish_session(session);
             }
             GlobalMsg::Project { row, worktrees } => self.project(row, worktrees),
+            GlobalMsg::Daemon => {
+                let problem = crate::plugin::problem();
+                if problem != self.index.plugin_problem {
+                    self.index.plugin_problem = problem;
+                    self.push_daemon();
+                }
+            }
             GlobalMsg::Projects => match projects(&self.setup.db) {
                 Ok(rows) => {
                     let mut ops = Vec::new();

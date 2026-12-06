@@ -564,13 +564,14 @@ impl Shell {
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
         let now_ms = sidebar::now_ms();
         let hub = self.hub.read(cx);
-        let usage = match hub.view(&self.index) {
+        let daemon = match hub.view(&self.index) {
             Some((View::Index(rows), _)) => match rows.get(&Key::Daemon {}) {
-                Some(Row::Daemon(daemon)) => daemon.usage.as_slice(),
-                _ => &[],
+                Some(Row::Daemon(daemon)) => Some(daemon),
+                _ => None,
             },
-            _ => &[],
+            _ => None,
         };
+        let usage = daemon.map_or(&[][..], |d| d.usage.as_slice());
         let worktree = self.selected_worktree();
         let state = status_bar::derive(&status_bar::Inputs {
             sync: hub.state(),
@@ -578,6 +579,7 @@ impl Shell {
             model: self.loaded.then_some(&*self.model),
             worktree: worktree.as_ref(),
             usage,
+            plugin_problem: daemon.and_then(|d| d.plugin_problem.as_deref()),
             now_ms,
         });
         let reset = status_bar::next_reset(usage, now_ms);
