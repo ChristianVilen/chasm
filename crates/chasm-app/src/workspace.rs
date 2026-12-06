@@ -267,6 +267,18 @@ fn record(action: &LayoutAction) -> Record {
     }
 }
 
+/// The pane `action` closes, if it closes one.
+fn closes(action: &LayoutAction) -> Option<(&WorktreeRef, WindowId, PaneId)> {
+    match action {
+        LayoutAction::ClosePane {
+            target,
+            window,
+            pane,
+        } => Some((&target.worktree, *window, *pane)),
+        _ => None,
+    }
+}
+
 fn set_base(action: &mut LayoutAction, rev: Option<LayoutRev>) {
     match action {
         LayoutAction::SelectWorktree { base_rev, .. } => *base_rev = rev,
@@ -423,6 +435,15 @@ impl LayoutOps {
     }
 
     fn enqueue(&mut self, queued: Queued) {
+        // A pane already being closed, as a held ⌘W asks again: the repeat
+        // would only reach chasmd after the pane is gone and be refused.
+        if let Some(pane) = closes(&queued.action) {
+            let same = |q: &Queued| closes(&q.action) == Some(pane);
+            let queued_already = (self.queued.values()).any(|queue| queue.iter().any(same));
+            if queued_already || self.sent.values().any(|(_, q)| same(q)) {
+                return;
+            }
+        }
         let queue = self.queued.entry(record(&queued.action)).or_default();
         let same = |q: &Queued| {
             std::mem::discriminant(&q.action) == std::mem::discriminant(&queued.action)
@@ -1031,6 +1052,41 @@ mod tests {
 
         ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(1), id::<_>(2)]);
         assert_eq!(ops.ready(&v).len(), 1);
+    }
+
+    #[test]
+    fn a_repeated_close_of_a_pane_goes_once() {
+        let mut ops = LayoutOps::default();
+        let v = view(
+            vec![layout("/a", 1, &[(1, &[(1, agent(1)), (2, agent(2))])], 1)],
+            None,
+        );
+        let close = |pane: u8| LayoutAction::ClosePane {
+            target: target(&wt("/a")),
+            window: id::<_>(1),
+            pane: id::<_>(pane),
+        };
+        ops.push(close(1));
+        let first = ops.ready(&v);
+        assert_eq!(first.len(), 1);
+        // Key repeats while it is on its way, and while it waits.
+        ops.push(close(1));
+        ops.push(close(2));
+        ops.push(close(2));
+        assert!(ops.ready(&v).is_empty());
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        ops.acked(first[0].0, &done);
+        let next = ops.ready(&v);
+        assert_eq!(next.len(), 1);
+        assert!(matches!(
+            &next[0].1,
+            Action::Layout(LayoutAction::ClosePane { pane, .. }) if *pane == id::<_>(2)
+        ));
+        ops.acked(next[0].0, &done);
+        assert!(ops.ready(&v).is_empty());
     }
 
     #[test]
