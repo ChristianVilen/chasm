@@ -712,6 +712,7 @@ mod tests {
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,
+            run_approvals: None,
             id: session(n),
             cwd: "/a".into(),
             project: None,

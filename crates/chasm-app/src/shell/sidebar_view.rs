@@ -596,6 +596,7 @@ pub(super) mod tests {
                     harness: chasm_protocol::Harness::Claude,
                     approvals: Default::default(),
                     model: None,
+                    run_approvals: None,
                     id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap(),
                     cwd: path.clone(),
                     project: Some(project.clone()),

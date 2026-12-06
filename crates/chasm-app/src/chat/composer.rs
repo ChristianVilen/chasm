@@ -422,8 +422,9 @@ impl ChatView {
 
     /// Whether the agent asks before it runs commands and edits, for a
     /// harness that can switch, and a menu to switch it unless `inert`.
-    /// The agent takes it as it starts, so a switch while it runs applies
-    /// from its next start.
+    /// The agent takes it as it starts, so chasmd restarts a running agent
+    /// to switch it, once its turn ends: until then the pill shows the
+    /// mode in force and the one to come.
     fn approvals_pill(
         &self,
         running: bool,
@@ -431,10 +432,13 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
-        let (now, next) = match self.approvals_next {
-            Some((was, next)) if running => (was, Some(next)),
+        let (now, next) = match facts.run_approvals {
+            Some(was) if running => (was, Some(facts.approvals)),
             _ => (facts.approvals, None),
         };
+        let in_turn = self
+            .live_ref(cx)
+            .is_some_and(|l| matches!(l.state.turn, chasm_model::TurnState::Running { .. }));
         let (glyph, label) = match now {
             ApprovalMode::Ask => (Icon::Shield, "Asks for approvals"),
             ApprovalMode::Skip => (Icon::ShieldOff, "Skips approvals"),
@@ -467,7 +471,7 @@ impl ChatView {
                     }))
             });
         let menu = (enabled && self.approvals_menu).then(|| {
-            let checked = next.unwrap_or(now);
+            let checked = facts.approvals;
             let row = |mode: ApprovalMode, title: &str, sub: String| MenuItem {
                 label: title.to_owned().into(),
                 checked: mode == checked,
@@ -504,7 +508,11 @@ impl ChatView {
             ];
             if running {
                 items.push(MenuItem {
-                    label: format!("Applies when {name} next starts").into(),
+                    label: match in_turn {
+                        true => format!("Restarts {name} when this turn ends"),
+                        false => format!("Restarts {name} to apply"),
+                    }
+                    .into(),
                     checked: false,
                     enabled: false,
                     action: Some(None),
@@ -547,9 +555,11 @@ impl ChatView {
                 .flex_none()
                 .text_size(style::size::S11_5)
                 .text_color(style::faint())
-                .child(match next {
-                    ApprovalMode::Ask => "→ asks from its next start",
-                    ApprovalMode::Skip => "→ skips from its next start",
+                .child(match (next, in_turn) {
+                    (ApprovalMode::Ask, true) => "→ asks after this turn",
+                    (ApprovalMode::Skip, true) => "→ skips after this turn",
+                    (ApprovalMode::Ask, false) => "→ restarting to ask",
+                    (ApprovalMode::Skip, false) => "→ restarting to skip",
                 })
         });
         Some(
@@ -696,14 +706,9 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Asks chasmd to make the agent ask for approvals, or not; while the
-    /// agent runs, the pill keeps the mode in force until it stops.
+    /// Asks chasmd to make the agent ask for approvals, or not.
     fn set_approvals(&mut self, mode: ApprovalMode, cx: &mut Context<Self>) {
         self.approvals_menu = false;
-        let Some(facts) = &self.facts else { return };
-        let was = self.approvals_next.map_or(facts.approvals, |(was, _)| was);
-        let running = self.run_alive(cx);
-        self.approvals_next = (running && mode != was).then_some((was, mode));
         // Sent also when the Index has it already: it may not have the
         // choice this one undoes yet.
         let action = Action::SetApprovals {

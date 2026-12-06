@@ -78,9 +78,6 @@ pub struct ChatView {
     approvals_menu: bool,
     /// The model menu is open.
     model_menu: bool,
-    /// A change of approvals made while the agent runs: the mode in force,
-    /// then the one it takes from its next start.
-    approvals_next: Option<(chasm_model::ApprovalMode, chasm_model::ApprovalMode)>,
     /// Answers a question once its key-picked option has shown.
     pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
@@ -216,7 +213,6 @@ impl ChatView {
             forms: HashMap::new(),
             approvals_menu: false,
             model_menu: false,
-            approvals_next: None,
             pick_timer: None,
             tasks: tasks::TaskDock::default(),
             live,
@@ -323,13 +319,6 @@ impl ChatView {
             };
             *live
         });
-        // A change of approvals waits only for the run it was made in.
-        let running = live
-            .as_ref()
-            .is_some_and(|l| matches!(l.state.run, chasm_model::RunState::Running { .. }));
-        if !running && self.approvals_next.take().is_some() {
-            cx.notify();
-        }
         // The dock and composer follow the rest of `Live`.
         if self.live_shown != live {
             self.live_shown = live;
@@ -744,6 +733,7 @@ pub(crate) mod tests {
                 chat.facts = Some(Facts {
                     harness: chasm_model::Harness::Claude,
                     approvals: chasm_model::ApprovalMode::default(),
+                    run_approvals: None,
                     model: Some(model.into()),
                     blank: false,
                     harnesses: Vec::new(),

@@ -17,10 +17,9 @@ pub struct SessionSummary {
     pub id: SessionId,
     /// The agent the session runs.
     pub harness: Harness,
-    /// Whether its agent asks before running commands and edits, from its
-    /// next run on; only a harness with
-    /// [`HarnessCaps::approvals_mode`](chasm_model::HarnessCaps) has the
-    /// choice.
+    /// Whether its agent asks before running commands and edits; only a
+    /// harness with [`HarnessCaps::approvals_mode`](chasm_model::HarnessCaps)
+    /// has the choice.
     #[serde(default, skip_serializing_if = "is_default")]
     pub approvals: ApprovalMode,
     /// The model the user chose for its turns from the next one on, one
@@ -28,6 +27,11 @@ pub struct SessionSummary {
     /// chosen, which leaves the agent's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The mode its current run was launched with, when that isn't
+    /// [`Self::approvals`]: a running one restarts with the new one once
+    /// its turn ends, and an ended one's next run takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_approvals: Option<ApprovalMode>,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,

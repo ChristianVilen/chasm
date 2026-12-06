@@ -584,7 +584,7 @@ impl RunIo {
 }
 
 /// What the scheduler goes by: the run, its turn, the latest turn, its
-/// handshake and the requests chasm doesn't serve that are open.
+/// handshake and the open requests.
 type Sched = (
     RunState,
     TurnState,
@@ -799,15 +799,11 @@ impl Actor {
             live.turn.clone(),
             live.last_turn,
             live.handshake.clone(),
-            live.open_requests
-                .iter()
-                .filter(|r| matches!(r.req, chasm_model::Request::Unsupported { .. }))
-                .map(|r| r.id.clone())
-                .collect(),
+            live.open_requests.iter().map(|r| r.id.clone()).collect(),
         );
         if self.sched.as_ref() != Some(&sched) {
             // A turn's end may let the next prompt go, a handshake's step
-            // the next step.
+            // the next step, a request's answer a restart.
             self.sched = Some(sched);
             self.engine.poke(&self.session);
         }

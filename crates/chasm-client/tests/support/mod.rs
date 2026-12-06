@@ -504,6 +504,7 @@ impl Publisher {
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,
+            run_approvals: None,
             id,
             cwd: format!("/tmp/s{n}"),
             project: None,

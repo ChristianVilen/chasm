@@ -28,6 +28,14 @@
 //! also refuses, for a harness that wants it, the agent's requests chasm
 //! doesn't serve, so they don't hold the run up.
 //!
+//! A harness that takes the approvals mode only at launch (agy) gets a
+//! switch of it by a restart: once the current run launched with the old
+//! mode is idle, the scheduler stops it, durably marked as a restart
+//! (`stop_intents.restart`), and resumes the session in a new run with the
+//! new mode once the stop completes, prompts or not. Until then prompts
+//! queue for the new run; a turn running when the mode is switched
+//! finishes first, taking steers.
+//!
 //! Once a turn ends, the scheduler also asks the run for its context
 //! breakdown (`get_context_usage`), once per turn, before the next prompt
 //! goes out; the answer comes back on the run's stdout like any other.
@@ -62,8 +70,9 @@ use crate::{launch, resume};
 
 pub enum Poke {
     Session(String),
-    /// Every session with queued prompts, and every session whose current
-    /// run's harness may have a handshake or a request to refuse.
+    /// Every session with queued prompts, every session whose current
+    /// run's harness may have a handshake, a request to refuse or a mode
+    /// to restart for, and every session owed a restart.
     All,
 }
 
@@ -114,7 +123,9 @@ fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
          UNION SELECT s.session_id FROM sessions s WHERE s.model IS NOT NULL \
          AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox o \
          WHERE o.intent_id = 'model:' || s.session_id || ':' || s.current_run || ':' \
-         || s.model_action)",
+         || s.model_action) \
+         UNION SELECT s.session_id FROM sessions s JOIN stop_intents st \
+         ON st.session_id = s.session_id AND st.run_id = s.current_run WHERE st.restart = 1",
     )?;
     stmt.query_map([], |r| r.get(0))?.collect()
 }
@@ -181,6 +192,9 @@ pub(crate) fn in_flight(
 /// or the next prompts.
 fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     prepare_run(shared, session)?;
+    if restart_for_approvals(shared, session)? {
+        return Ok(());
+    }
     probe_context(shared, session)?;
     give_model(shared, session)?;
     loop {
@@ -246,6 +260,158 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         shared.engine().control_changed(session);
         crate::live::kick(shared, &(session.to_owned(), run));
     }
+}
+
+/// Whether a run launched with `ran` must restart for the session's
+/// approvals mode `ask`: one of a harness that takes the mode at launch.
+fn approvals_stale(harness: chasm_model::Harness, ask: bool, ran: Option<bool>) -> bool {
+    harness.caps().approvals_mode && ran.is_some_and(|ran| ran != ask)
+}
+
+/// Whether the session's current run was launched with an approvals mode
+/// that is no longer the session's.
+fn stale_approvals(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    let row: Option<(bool, Option<bool>)> = db
+        .query_row(
+            "SELECT ask_approvals, run_ask_approvals FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((ask, ran)) = row else {
+        return Ok(false);
+    };
+    let harness = crate::harness::session_harness(db, session)?;
+    Ok(approvals_stale(harness, ask, ran))
+}
+
+/// Restarts the session's current run in a new one if the approvals mode
+/// it was launched with is no longer the session's, as the harness takes
+/// the mode only at launch: stops the run once it is ready and idle, with
+/// no request open and no prompt on its way, and resumes the session once
+/// that stop completes. `true` while the run is being restarted, when
+/// nothing more goes to it. A run that ended takes the mode when it is
+/// resumed.
+fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, String> {
+    if !shared.state().session_blockers(session).is_empty() {
+        return Ok(false);
+    }
+    let sql = |e: rusqlite::Error| e.to_string();
+    let run = {
+        let db = shared.db();
+        let run: Option<Option<String>> = db
+            .query_row(
+                "SELECT current_run FROM sessions WHERE session_id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)?;
+        let Some(Some(run)) = run else {
+            return Ok(false);
+        };
+        match crate::stop::restart_of(&db, session, &run).map_err(sql)? {
+            Some(true) => {
+                drop(db);
+                resume_restarted(shared, session, &run)?;
+                return Ok(true);
+            }
+            Some(false) => return Ok(true),
+            None => {}
+        }
+        if !stale_approvals(&db, session).map_err(sql)?
+            || crate::seal::ended(&db, session, &run)
+                .map_err(sql)?
+                .is_some()
+        {
+            return Ok(false);
+        }
+        run
+    };
+    let seq = crate::source::parse_run(&run).ok_or_else(|| format!("bad run {run}"))?;
+    let live = shared.engine().live(session)?;
+    // Its handshake names the provider session the new run resumes.
+    if live.run != (RunState::Running { run: seq })
+        || live.ready_session(seq).is_none()
+        || !matches!(live.turn, TurnState::Idle {})
+        || !live.open_requests.is_empty()
+        || in_flight(&shared.db(), session, &run, &live).map_err(sql)?
+    {
+        return Ok(false);
+    }
+    let requested = {
+        let mut db = shared.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let st = shared.state();
+        let on_its_way: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
+                 AND status = 'pending' AND kind IN ('user', 'raw'))",
+                [session, &run],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        if on_its_way
+            || !stale_approvals(&tx, session).map_err(sql)?
+            || crate::disposition::is_settled(&tx, session).map_err(sql)?
+            || !matches!(
+                writable(&tx, &st, session, seq).map_err(sql)?,
+                Writable::Yes(_)
+            )
+        {
+            return Ok(false);
+        }
+        let requested = crate::stop::request_restart(&tx, session, &run, now_ms())?;
+        tx.commit().map_err(sql)?;
+        requested
+    };
+    if matches!(requested, crate::stop::Requested::Accepted) {
+        eprintln!("chasmd: session {session}: restarting run {run} for its approvals mode");
+        crate::stop::requested(shared, session, &run);
+    }
+    Ok(true)
+}
+
+/// Resumes `session` from run `run`, which chasm stopped to restart it, on
+/// a thread of its own. The new run's attach pokes the scheduler again.
+/// One that can't resume gives the restart up, leaving the session ended;
+/// one that fails is tried again the next time the scheduler looks.
+fn resume_restarted(shared: &Arc<Shared>, session: &str, run: &str) -> Result<(), String> {
+    // Settled once the stop completed: nothing restarts it.
+    if crate::disposition::is_settled(&shared.db(), session).map_err(|e| e.to_string())? {
+        crate::stop::take_restart(&shared.db(), session, run).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let Some(permit) = resume::Permit::try_begin(shared, session) else {
+        return Ok(());
+    };
+    let (shared, session, run) = (shared.clone(), session.to_owned(), run.to_owned());
+    thread::Builder::new()
+        .name("chasmd-resume".into())
+        .spawn(move || {
+            let why = match resume::resume_for_restart(&shared, &session, &run, &permit) {
+                Ok(resume::Resumed::Started { run_id, .. }) => {
+                    eprintln!("chasmd: session {session}: restarted in run {run_id}");
+                    return;
+                }
+                Ok(resume::Resumed::Blocked { check, detail }) => {
+                    format!("cannot restart ({check:?}): {detail}")
+                }
+                Err(e) => format!("restarting failed: {e}"),
+            };
+            eprintln!("chasmd: session {session}: {why}");
+            // The session stays ended, as a run that exited does.
+            if let Err(e) = crate::stop::take_restart(&shared.db(), &session, &run) {
+                eprintln!("chasmd: session {session}: {e}");
+            }
+            drop(permit);
+            // Its prompts wait for a resume of their own.
+            shared.poke(&session);
+        })
+        .map(drop)
+        .map_err(|e| format!("cannot start a resume: {e}"))
 }
 
 /// Asks the session's current run for its context breakdown if its latest
@@ -702,6 +868,11 @@ fn dispatch(
     let Some(prompt) = next else {
         return Ok(false);
     };
+    // A run about to restart for its approvals mode takes only steers into
+    // the turn it runs.
+    if !steer_only && stale_approvals(&tx, session).map_err(|e| e.to_string())? {
+        return Ok(false);
+    }
     // A turn starts on the latest model choice, however recently made.
     if !steer_only {
         enqueue_model(&tx, session, run)?;
@@ -810,8 +981,9 @@ mod tests {
     use super::*;
 
     /// After recovery the scheduler visits each session with queued
-    /// prompts, and each whose run may have a handshake step or a request
-    /// to refuse with none queued: an ACP run that hasn't ended.
+    /// prompts, each whose run may have a handshake step or a request to
+    /// refuse with none queued (an ACP run that hasn't ended), and each
+    /// owed a restart.
     #[test]
     fn the_sweep_visits_swept_sessions_and_unended_acp_runs() {
         let tmp = tempfile::tempdir().unwrap();
@@ -857,5 +1029,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(swept(&db), ["agy-running", "claude"]);
+        // Owed a restart, an ended run is looked at too.
+        db.execute(
+            "INSERT INTO stop_intents (session_id, run_id, requested_ms, completed_ms, restart) \
+             VALUES (?1, '1', 0, 0, 1)",
+            [&sessions["agy-ended"]],
+        )
+        .unwrap();
+        assert_eq!(swept(&db), ["agy-ended", "agy-running", "claude"]);
     }
 }

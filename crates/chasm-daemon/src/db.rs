@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0022_project_last_harness.sql"),
     include_str!("../migrations/0023_run_jsonl_linked.sql"),
     include_str!("../migrations/0024_session_model.sql"),
+    include_str!("../migrations/0025_approvals_restart.sql"),
 ];
 
 #[derive(Debug)]

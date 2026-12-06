@@ -155,7 +155,12 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             let requested = stop::commit_request(&mut shared.db(), &session_id, &run_id, now_ms());
             match requested {
                 Ok(requested) => {
-                    if requested == stop::Requested::Accepted {
+                    // A stop already under way may have been a restart's,
+                    // which shows as a stop from now on.
+                    if matches!(
+                        requested,
+                        stop::Requested::Accepted | stop::Requested::Again { completed: false }
+                    ) {
                         stop::requested(shared, &session_id, &run_id);
                     }
                     Response::StopRequested(requested)

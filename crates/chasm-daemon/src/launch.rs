@@ -423,7 +423,14 @@ pub(crate) fn launch_run(
         // Under the write lock, which shutdown may take meanwhile.
         commit_run(&mut db, session, &run, |tx| {
             gate()?;
-            record(tx)
+            record(tx)?;
+            // The mode its argv has, whatever the session's is by now.
+            tx.execute(
+                "UPDATE sessions SET run_ask_approvals = ?1 WHERE session_id = ?2",
+                rusqlite::params![ask_approvals, session],
+            )
+            .map(drop)
+            .map_err(|e| format!("cannot record the run's approvals: {e}"))
         })?;
         shared.set_run(recovery::status(session, &run, RunState::Starting));
         Ok(())
@@ -433,6 +440,9 @@ pub(crate) fn launch_run(
         // next chasmd abandons it.
         let _ = fs::remove_dir_all(&dir);
         return Err(e);
+    }
+    if let Ok(id) = session.parse::<SessionId>() {
+        shared.publish(crate::publish::global::GlobalMsg::Session(id));
     }
     spawn(shared, ShimKind::Agent, session, &run, &dir, &shim, &env);
     Ok(run)

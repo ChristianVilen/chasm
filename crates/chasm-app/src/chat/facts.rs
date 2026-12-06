@@ -13,6 +13,8 @@ pub(super) struct Facts {
     pub approvals: ApprovalMode,
     /// The model chosen for its next turns, if any.
     pub model: Option<String>,
+    /// The mode its current run was launched with, if not `approvals`.
+    pub run_approvals: Option<ApprovalMode>,
     /// Its first run hasn't started, so its harness can still change.
     pub blank: bool,
     /// Whether chasmd can start each harness's agents.
@@ -62,6 +64,7 @@ impl Facts {
             harness: s.harness,
             approvals: s.approvals,
             model: s.model.clone(),
+            run_approvals: s.run_approvals,
             blank: s.status == SessionStatus::New {},
             harnesses: daemon,
             last_harness: project.and_then(|p| p.last_harness),

@@ -85,10 +85,21 @@ impl Drop for Permit {
     }
 }
 
+/// What a resume is for.
+#[derive(Clone, Copy)]
+enum Trigger<'a> {
+    /// `chasm ctl resume`, which waits for the new run to start.
+    Manual,
+    /// A prompt sent once run `from` had ended.
+    Prompt { from: &'a str },
+    /// Run `from`, which chasm stopped to restart it ([`crate::stop::restart_of`]).
+    Restart { from: &'a str },
+}
+
 pub(crate) fn resume(shared: &Arc<Shared>, session: &str) -> Result<Resumed, String> {
     let permit = Permit::try_begin(shared, session)
         .ok_or_else(|| format!("session {session} is being resumed already"))?;
-    let resumed = resume_from(shared, session, None, &permit);
+    let resumed = resume_from(shared, session, Trigger::Manual, &permit);
     drop(permit);
     // A prompt that asked for a resume meanwhile waited for this one.
     shared.poke(session);
@@ -104,15 +115,30 @@ pub(crate) fn resume_for_prompt(
     from: &str,
     permit: &Permit,
 ) -> Result<Resumed, String> {
-    resume_from(shared, session, Some(from), permit)
+    resume_from(shared, session, Trigger::Prompt { from }, permit)
+}
+
+/// [`resume_for_prompt`] for run `from`, which chasm stopped to restart it:
+/// the new run takes the restart, with prompts or without.
+pub(crate) fn resume_for_restart(
+    shared: &Arc<Shared>,
+    session: &str,
+    from: &str,
+    permit: &Permit,
+) -> Result<Resumed, String> {
+    resume_from(shared, session, Trigger::Restart { from }, permit)
 }
 
 fn resume_from(
     shared: &Arc<Shared>,
     session: &str,
-    expected: Option<&str>,
+    trigger: Trigger<'_>,
     permit: &Permit,
 ) -> Result<Resumed, String> {
+    let expected = match trigger {
+        Trigger::Manual => None,
+        Trigger::Prompt { from } | Trigger::Restart { from } => Some(from),
+    };
     debug_assert_eq!(permit.session, session);
     let (cwd, from_run): (String, Option<String>) = shared
         .db()
@@ -221,20 +247,48 @@ fn resume_from(
         if moved == 0 {
             return Err(format!("session {session} moved on from run {from_run}"));
         }
-        // For a prompt, one edited or removed since leaves none to resume for.
-        if expected.is_some() {
-            let wanted: bool = tx
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 \
-                     AND status = 'queued' AND resume_from = ?2)",
-                    params![session, from_run],
-                    |r| r.get(0),
-                )
-                .map_err(|e| e.to_string())?;
-            if !wanted {
-                return Err(format!("session {session} has no prompt to resume for"));
+        match trigger {
+            // For a prompt, one edited or removed since leaves none to
+            // resume for.
+            Trigger::Prompt { .. } => {
+                let wanted: bool = tx
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 \
+                         AND status = 'queued' AND resume_from = ?2)",
+                        params![session, from_run],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !wanted {
+                    return Err(format!("session {session} has no prompt to resume for"));
+                }
+            }
+            // A stop the user asked for since takes the restart back.
+            Trigger::Restart { .. } => {
+                if !crate::stop::take_restart(tx, session, &from_run).map_err(|e| e.to_string())? {
+                    return Err(format!(
+                        "run {from_run} of session {session} has no restart"
+                    ));
+                }
+            }
+            Trigger::Manual => {
+                // A restart's stop may still be clearing the run away.
+                if crate::stop::restart_of(tx, session, &from_run).map_err(|e| e.to_string())?
+                    == Some(false)
+                {
+                    return Err(format!(
+                        "run {from_run} of session {session} is still being stopped"
+                    ));
+                }
+                crate::stop::take_restart(tx, session, &from_run).map_err(|e| e.to_string())?;
             }
         }
+        // Prompts waiting for a resume from `from_run` get this one.
+        tx.execute(
+            "UPDATE prompts SET resume_from = NULL WHERE session_id = ?1 AND resume_from = ?2",
+            params![session, from_run],
+        )
+        .map_err(|e| e.to_string())?;
         attempt(tx, Some(&run_id))
     };
     let cwd = PathBuf::from(cwd);

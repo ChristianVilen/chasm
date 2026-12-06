@@ -286,9 +286,9 @@ pub(crate) fn receipt(
 struct Effects {
     /// A run whose outbox got a row.
     kick: Option<(String, String)>,
-    /// A prompt was queued, or a model chosen: the scheduler looks at the
-    /// session.
-    queued: bool,
+    /// A prompt was queued, a model chosen or the approvals mode changed:
+    /// the scheduler looks at the session.
+    poke: bool,
     /// Terminal runs to start or end.
     terminals: Vec<terminal::Effect>,
     /// A run whose stop was recorded and hasn't completed.
@@ -882,7 +882,7 @@ fn decide(
                 fx.projects = true;
             }
             queue(tx, action_id, &session, text, *mode, now)?;
-            fx.queued = true;
+            fx.poke = true;
             ActResult::Done {
                 created: None,
                 draft_rev,
@@ -1000,7 +1000,7 @@ fn decide(
             )?;
             if matches!(action, Action::Resend { .. }) {
                 queue(tx, action_id, &session, &text, SendMode::Queue, now)?;
-                fx.queued = true;
+                fx.poke = true;
             }
             done()
         }
@@ -1059,7 +1059,7 @@ fn decide(
                  WHERE session_id = ?1 AND action_id = ?2 AND status = 'queued'",
                 params![session, prompt.to_string(), resume_from],
             )?;
-            fx.queued = true;
+            fx.poke = true;
             done()
         }
         Action::RemoveQueued { session, prompt } => {
@@ -1069,7 +1069,7 @@ fn decide(
             }
             unqueue(tx, &session, *prompt)?;
             // The rest of the queue may go now.
-            fx.queued = true;
+            fx.poke = true;
             done()
         }
         Action::Snooze { session, until } => {
@@ -1185,6 +1185,8 @@ fn decide(
                 "UPDATE sessions SET ask_approvals = ?1 WHERE session_id = ?2",
                 params![*mode == chasm_model::ApprovalMode::Ask, id],
             )?;
+            // A running agent restarts with it.
+            fx.poke = true;
             done()
         }
         // The scheduler gives the choice to the session's run between
@@ -1204,7 +1206,7 @@ fn decide(
                  WHERE session_id = ?3 AND model IS NOT ?1",
                 params![model, action_id.to_string(), id],
             )?;
-            fx.queued = changed > 0;
+            fx.poke = changed > 0;
             done()
         }
     })
@@ -1286,6 +1288,10 @@ fn settle(
             Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {}
             Err(e) => return Ok(internal(e)),
         }
+    } else if let Some(run) = &current {
+        // Its run ended for a restart that a settled session doesn't
+        // take, and that a later restore mustn't either.
+        stop::take_restart(tx, &session, run)?;
     }
     Ok(done())
 }
@@ -1556,7 +1562,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         shared.wake_stop(stop::Wake::Run((session, run)));
     }
     let session = target(action).map(|s| s.to_string());
-    if fx.queued
+    if fx.poke
         && let Some(session) = &session
     {
         shared.poke(session);

@@ -64,8 +64,31 @@ pub enum Requested {
 
 /// Records a stop of run `run` of agent session `session` in `tx`. Only
 /// the session's current run can be stopped; asking again for a stop
-/// already recorded changes nothing. Call [`requested`] once `tx` commits.
+/// already recorded changes nothing but that it no longer restarts the
+/// run. Call [`requested`] once `tx` commits.
 pub fn request(tx: &Connection, session: &str, run: &str, now: i64) -> Result<Requested, String> {
+    request_as(tx, session, run, false, now)
+}
+
+/// [`request`] for a stop chasm makes to resume the session in a new run
+/// once it completes ([`restart_of`]). A stop already recorded stays as
+/// it is.
+pub fn request_restart(
+    tx: &Connection,
+    session: &str,
+    run: &str,
+    now: i64,
+) -> Result<Requested, String> {
+    request_as(tx, session, run, true, now)
+}
+
+fn request_as(
+    tx: &Connection,
+    session: &str,
+    run: &str,
+    restart: bool,
+    now: i64,
+) -> Result<Requested, String> {
     let sql = |e: rusqlite::Error| e.to_string();
     let completed: Option<Option<i64>> = tx
         .query_row(
@@ -76,6 +99,13 @@ pub fn request(tx: &Connection, session: &str, run: &str, now: i64) -> Result<Re
         .optional()
         .map_err(sql)?;
     if let Some(completed) = completed {
+        if !restart {
+            tx.execute(
+                "UPDATE stop_intents SET restart = 0 WHERE session_id = ?1 AND run_id = ?2",
+                [session, run],
+            )
+            .map_err(sql)?;
+        }
         return Ok(Requested::Again {
             completed: completed.is_some(),
         });
@@ -102,11 +132,35 @@ pub fn request(tx: &Connection, session: &str, run: &str, now: i64) -> Result<Re
         return Ok(Requested::Ended);
     }
     tx.execute(
-        "INSERT INTO stop_intents (session_id, run_id, requested_ms) VALUES (?1, ?2, ?3)",
-        params![session, run, now],
+        "INSERT INTO stop_intents (session_id, run_id, requested_ms, restart) \
+         VALUES (?1, ?2, ?3, ?4)",
+        params![session, run, now, restart],
     )
     .map_err(sql)?;
     Ok(Requested::Accepted)
+}
+
+/// Whether run `run` of `session` is being stopped to be restarted:
+/// `Some(completed)` while the restart is owed, until a resume from it
+/// takes it ([`take_restart`]) or a plain stop overrides it.
+pub fn restart_of(db: &Connection, session: &str, run: &str) -> rusqlite::Result<Option<bool>> {
+    db.query_row(
+        "SELECT completed_ms IS NOT NULL FROM stop_intents \
+         WHERE session_id = ?1 AND run_id = ?2 AND restart = 1",
+        [session, run],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Marks the restart of run `run` of `session` done: whether it was owed.
+pub fn take_restart(db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
+    db.execute(
+        "UPDATE stop_intents SET restart = 0 WHERE session_id = ?1 AND run_id = ?2 \
+         AND restart = 1",
+        [session, run],
+    )
+    .map(|n| n == 1)
 }
 
 /// [`request`] in a transaction of its own, committed.
@@ -154,11 +208,13 @@ pub fn stopped_runs(db: &Connection, session: &str) -> rusqlite::Result<Vec<RunS
 }
 
 /// The latest stop of a run of `session` that hasn't completed, as the
-/// Index shows it.
+/// Index shows it. A restart shows only once it has failed: until then
+/// the session goes on, taking prompts for the run it restarts in.
 pub fn pending(db: &Connection, session: &str) -> rusqlite::Result<Option<RunStop>> {
     db.query_row(
         "SELECT run_id, requested_ms, failed FROM stop_intents \
          WHERE session_id = ?1 AND completed_ms IS NULL \
+         AND (restart = 0 OR failed IS NOT NULL) \
          ORDER BY requested_ms DESC, CAST(run_id AS INTEGER) DESC LIMIT 1",
         [session],
         |r| {
@@ -437,6 +493,8 @@ fn complete(shared: &Shared, schedule: &mut Schedule, row: &Pending) {
         Ok(_) => {
             schedule.due.remove(key);
             publish(shared, &key.0);
+            // A restart resumes now.
+            shared.poke(&key.0);
         }
         Err(e) => {
             eprintln!("chasmd: cannot record the stop of run {}: {e}", key.1);

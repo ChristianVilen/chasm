@@ -251,6 +251,8 @@ struct SessionEntry {
     approvals: ApprovalMode,
     /// The model chosen for its next turns (`sessions.model`).
     model: Option<String>,
+    /// The mode its current run was launched with, if not `approvals`.
+    run_approvals: Option<ApprovalMode>,
     cwd: String,
     /// `cwd` with symlinks resolved, as git reports worktree paths.
     real_cwd: PathBuf,
@@ -287,6 +289,7 @@ impl SessionEntry {
             harness,
             approvals: ApprovalMode::default(),
             model: None,
+            run_approvals: None,
             cwd,
             real_cwd,
             created_ms,
@@ -556,9 +559,8 @@ impl Actor {
     fn load_sessions(&mut self) -> rusqlite::Result<()> {
         let cache = cache::open_reader(&self.setup.cache_path)?;
         let mut stmt = self.setup.db.prepare(
-            "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals, model \
-             FROM sessions \
-             ORDER BY session_id",
+            "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals, model, \
+             run_ask_approvals FROM sessions ORDER BY session_id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -569,6 +571,7 @@ impl Actor {
                 crate::harness::column(r, 4)?,
                 approvals(r, 5)?,
                 r.get::<_, Option<String>>(6)?,
+                run_approvals(r, 5, 7)?,
             ))
         })?;
         // agy's titles, read once for every agy session.
@@ -577,7 +580,7 @@ impl Actor {
         // transcripts, once for every Claude session.
         let mut claude_titles: Option<HashMap<String, String>> = None;
         for row in rows {
-            let (id, cwd, run, created_ms, harness, approvals, model) = row?;
+            let (id, cwd, run, created_ms, harness, approvals, model, run_approvals) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
             };
@@ -633,6 +636,7 @@ impl Actor {
             let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
             entry.approvals = approvals;
             entry.model = model;
+            entry.run_approvals = run_approvals;
             entry.fresh = whole;
             entry.stop = crate::stop::pending(&self.setup.db, &id)?;
             self.sessions.insert(session, entry);
@@ -697,22 +701,33 @@ impl Actor {
                         .setup
                         .db
                         .query_row(
-                            "SELECT harness, ask_approvals, model FROM sessions \
-                             WHERE session_id = ?1",
+                            "SELECT harness, ask_approvals, model, run_ask_approvals \
+                             FROM sessions WHERE session_id = ?1",
                             [session.to_string()],
                             |r| {
                                 Ok((
                                     crate::harness::column(r, 0)?,
                                     approvals(r, 1)?,
                                     r.get::<_, Option<String>>(2)?,
+                                    run_approvals(r, 1, 3)?,
                                 ))
                             },
                         )
                         .optional();
-                    let current = (entry.harness, entry.approvals, entry.model.clone());
+                    let current = (
+                        entry.harness,
+                        entry.approvals,
+                        entry.model.clone(),
+                        entry.run_approvals,
+                    );
                     match row {
                         Ok(Some(choice)) if choice != current => {
-                            (entry.harness, entry.approvals, entry.model) = choice;
+                            (
+                                entry.harness,
+                                entry.approvals,
+                                entry.model,
+                                entry.run_approvals,
+                            ) = choice;
                             self.publish_session(session);
                         }
                         Ok(_) => {}
@@ -1083,8 +1098,8 @@ impl Actor {
             .setup
             .db
             .query_row(
-                "SELECT cwd, created_at, harness, ask_approvals, model FROM sessions \
-                 WHERE session_id = ?1",
+                "SELECT cwd, created_at, harness, ask_approvals, model, run_ask_approvals \
+                 FROM sessions WHERE session_id = ?1",
                 [session.to_string()],
                 |r| {
                     Ok((
@@ -1093,11 +1108,12 @@ impl Actor {
                         crate::harness::column(r, 2)?,
                         approvals(r, 3)?,
                         r.get::<_, Option<String>>(4)?,
+                        run_approvals(r, 3, 5)?,
                     ))
                 },
             )
             .optional();
-        let Ok(Some((cwd, created_ms, harness, approvals, model))) = row else {
+        let Ok(Some((cwd, created_ms, harness, approvals, model, run_approvals))) = row else {
             return false;
         };
         let disposition = match disposition::read(&self.setup.db, &session.to_string()) {
@@ -1111,6 +1127,7 @@ impl Actor {
         let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
         entry.approvals = approvals;
         entry.model = model;
+        entry.run_approvals = run_approvals;
         entry.stop = self.read_stop(session);
         self.sessions.insert(session, entry);
         true
@@ -1278,6 +1295,7 @@ impl Actor {
             harness: entry.harness,
             approvals: entry.approvals,
             model: entry.model.clone(),
+            run_approvals: entry.run_approvals,
             cwd: entry.cwd.clone(),
             project,
             title: entry.facts.display_title(),
@@ -1717,6 +1735,22 @@ fn approvals(row: &rusqlite::Row<'_>, idx: usize) -> rusqlite::Result<ApprovalMo
     } else {
         ApprovalMode::Skip
     })
+}
+
+/// Columns `ran` and `ask` of `row`, `sessions.run_ask_approvals` and
+/// `sessions.ask_approvals`: the mode the current run was launched with,
+/// if it isn't the session's.
+fn run_approvals(
+    row: &rusqlite::Row<'_>,
+    ask: usize,
+    ran: usize,
+) -> rusqlite::Result<Option<ApprovalMode>> {
+    let ask: bool = row.get(ask)?;
+    let ran: Option<bool> = row.get(ran)?;
+    Ok(ran.filter(|ran| *ran != ask).map(|ran| match ran {
+        true => ApprovalMode::Ask,
+        false => ApprovalMode::Skip,
+    }))
 }
 
 /// Whether chasmd can start each harness's agents.

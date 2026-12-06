@@ -9,7 +9,8 @@ use std::path::PathBuf;
 
 use chasm_agy::scenario;
 use chasm_model::{
-    ActionId, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState, SessionId, TurnState,
+    ActionId, ApprovalMode, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState,
+    SessionId, TurnState,
 };
 use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
@@ -392,6 +393,119 @@ fn a_send_after_agy_exits_resumes_its_session() {
             "{name}"
         );
     }
+}
+
+/// Whether the `n`th agy process skipped approvals.
+fn skipped_approvals(live: &Live, n: usize) -> bool {
+    live.agy_record(n)["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a == "--dangerously-skip-permissions")
+}
+
+fn set_approvals(app: &mut App, session: SessionId, mode: ApprovalMode) {
+    let set = app.act(Action::SetApprovals { session, mode });
+    assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
+}
+
+/// Switching the approvals mode of an idle agy restarts it at once, with
+/// no prompt waiting: the new run resumes its agy session with the new
+/// mode.
+#[test]
+fn an_approvals_switch_restarts_an_idle_agy() {
+    let live = Live::agy(&scripts("resume"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Remember the code word PELICAN.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let provider = live.live_state(&session_id).provider_session;
+    set_approvals(&mut app, session, ApprovalMode::Ask);
+    wait_until("run 2 to be ready", || {
+        live.live_state(&session_id)
+            .ready_session(RunSeq(2))
+            .is_some()
+    });
+    assert!(skipped_approvals(&live, 0));
+    assert!(!skipped_approvals(&live, 1), "run 2 asks");
+    let writes = written(&live, &session_id, "2");
+    assert_eq!(methods(&writes), ["initialize", "session/resume"]);
+    assert_eq!(
+        writes[1]["params"]["sessionId"].as_str(),
+        provider.as_deref()
+    );
+
+    send(&mut app, session, "What was the code word?");
+    wait_turn(&live, &session_id, RunSeq(2), 1);
+    assert_eq!(
+        methods(&written(&live, &session_id, "2")),
+        ["initialize", "session/resume", "session/prompt"]
+    );
+}
+
+/// Switching the approvals mode while agy runs a turn lets the turn
+/// finish under the old mode, then restarts agy with the new one; a
+/// prompt queued meanwhile goes to the new run.
+#[test]
+fn an_approvals_switch_mid_turn_applies_when_the_turn_ends() {
+    let mut runs = scripts("resume");
+    // Holds the turn open before its end.
+    let end = runs[0].trim_end().rfind('\n').unwrap() + 1;
+    runs[0].insert_str(end, "{\"do\": \"sleep\", \"ms\": 1500}\n");
+    let live = Live::agy(&runs);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, true);
+    let session_id = session.to_string();
+    send(&mut app, session, "Remember the code word PELICAN.");
+    wait_until("the turn to start", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    set_approvals(&mut app, session, ApprovalMode::Skip);
+    send(&mut app, session, "What was the code word?");
+    assert!(
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. }),
+        "the turn still runs"
+    );
+    wait_turn(&live, &session_id, RunSeq(2), 1);
+    assert!(!skipped_approvals(&live, 0));
+    assert!(skipped_approvals(&live, 1), "run 2 skips");
+    assert_eq!(
+        methods(&written(&live, &session_id, "1")),
+        ["initialize", "session/new", "session/prompt"],
+        "the queued prompt waited for run 2"
+    );
+    assert_eq!(
+        methods(&written(&live, &session_id, "2")),
+        ["initialize", "session/resume", "session/prompt"]
+    );
+    no_duplicates(&live, &session_id, "2");
+}
+
+/// Switching the mode and back before the turn ends restarts nothing.
+#[test]
+fn an_approvals_switch_undone_mid_turn_keeps_the_run() {
+    let mut runs = scripts("resume");
+    let end = runs[0].trim_end().rfind('\n').unwrap() + 1;
+    runs[0].insert_str(end, "{\"do\": \"sleep\", \"ms\": 1500}\n");
+    let live = Live::agy(&runs);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Remember the code word PELICAN.");
+    wait_until("the turn to start", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    set_approvals(&mut app, session, ApprovalMode::Ask);
+    set_approvals(&mut app, session, ApprovalMode::Skip);
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    // Long enough for a restart to have begun.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(
+        live.live_state(&session_id).run,
+        RunState::Running { run: RunSeq(1) }
+    );
+    assert!(!live.dir(&session_id, "2").exists());
 }
 
 /// A request chasm doesn't serve is refused by chasmd itself, once, and the
