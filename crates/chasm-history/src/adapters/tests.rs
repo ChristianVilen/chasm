@@ -266,3 +266,25 @@ fn resume_commands_name_the_session() {
         }
     );
 }
+
+#[test]
+fn codex_context_blocks_are_not_prompts_but_markup_is() {
+    for generated in [
+        "<environment_context>\n  <cwd>/x</cwd>",
+        "<realtime_delegation> <source>",
+        "<in-app-browser-context>",
+        "<image name=[Image #1] path=\"/tmp/a.png\">",
+        "</image>",
+        "<no retained transcript delta entries>\n",
+        "# AGENTS.md instructions for /x",
+    ] {
+        assert!(codex_generated(generated), "{generated}");
+    }
+    for typed in [
+        "<div> is centered wrong",
+        "<T> generics in Rust",
+        "fix <this>",
+    ] {
+        assert!(!codex_generated(typed), "{typed}");
+    }
+}

@@ -45,7 +45,7 @@ impl Stat {
             dev: m.dev(),
             ino: m.ino(),
             size: m.size(),
-            mtime_ns: m.mtime() * 1_000_000_000 + m.mtime_nsec(),
+            mtime_ns: mtime_ns(&m),
         })
     }
 }
@@ -129,6 +129,9 @@ pub fn plan(
         return Ok(Plan::Replace);
     }
     let mut file = File::open(&source.path)?;
+    if !same_file(&file, stat)? {
+        return Ok(Plan::Replace);
+    }
     let (s, e) = head_range(prev.offset);
     if hash_range(&mut file, s, e)? != prev.head {
         return Ok(Plan::Replace);
@@ -149,7 +152,10 @@ pub fn plan(
 /// cursor's offset for an append, else from the start. Returns what the
 /// read lines told and the cursor after them. An unterminated last line
 /// is read only if it is whole JSON; otherwise it is left for the next
-/// read, when its writer has finished it.
+/// read, when its writer has finished it. A file that is no longer the
+/// one `stat` describes, or one rewritten in place while it was read, is
+/// an error: its cursor would vouch for bytes that weren't read, so it is
+/// read again next time.
 pub fn read(
     source: &Source,
     adapter: &dyn Adapter,
@@ -158,6 +164,9 @@ pub fn read(
     prev: Option<&Cursor>,
 ) -> io::Result<(Parsed, Cursor)> {
     let mut file = File::open(&source.path)?;
+    if !same_file(&file, stat)? {
+        return Err(changed());
+    }
     let mut parsed = Parsed::default();
     let append = plan == Plan::Append && prev.is_some();
     let mut state = match (append, prev) {
@@ -219,7 +228,14 @@ pub fn read(
     let (s, e) = tail_range(offset);
     let tail = hash_range(&mut file, s, e)?;
     let whole = match adapter.rewrites_in_place() {
-        true => Some(hash_range(&mut file, 0, offset)?),
+        true => {
+            let whole = hash_range(&mut file, 0, offset)?;
+            let now = file.metadata()?;
+            if (now.size(), mtime_ns(&now)) != (stat.size, stat.mtime_ns) {
+                return Err(changed());
+            }
+            Some(whole)
+        }
         false => None,
     };
     let cursor = Cursor {
@@ -234,6 +250,20 @@ pub fn read(
         state,
     };
     Ok((parsed, cursor))
+}
+
+fn mtime_ns(m: &std::fs::Metadata) -> i64 {
+    m.mtime() * 1_000_000_000 + m.mtime_nsec()
+}
+
+/// Whether the open `file` is the one `stat` describes.
+fn same_file(file: &File, stat: &Stat) -> io::Result<bool> {
+    let m = file.metadata()?;
+    Ok((m.dev(), m.ino()) == (stat.dev, stat.ino))
+}
+
+fn changed() -> io::Error {
+    io::Error::other("the file changed while it was read")
 }
 
 fn trim_newline(line: &[u8]) -> &[u8] {

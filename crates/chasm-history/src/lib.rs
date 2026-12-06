@@ -157,6 +157,17 @@ pub enum Resume {
     Command { argv: Vec<String> },
 }
 
+/// Whether `id` can be a harness's session ID: the characters of a UUID
+/// or a file name stem, starting with a letter or digit, so it passes to a
+/// resume command as one argument and never as an option.
+pub fn native_id_ok(id: &str) -> bool {
+    id.len() <= 128
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
 /// `argv` as one `sh -c` argument.
 pub fn shell_command(argv: &[String]) -> String {
     argv.iter()

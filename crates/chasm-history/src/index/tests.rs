@@ -181,3 +181,59 @@ fn an_index_of_another_version_is_rebuilt() {
     assert_eq!(f.sync().replaced, 1);
     assert_eq!(ids(&f.search("alpha")), ["a1"]);
 }
+
+#[test]
+fn a_database_that_isnt_an_index_is_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("other.sqlite");
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TABLE keep (x); INSERT INTO keep VALUES (1);")
+        .unwrap();
+    drop(conn);
+    assert!(Index::open(&db, Vec::new()).is_err());
+    let kept: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT x FROM keep", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[test]
+fn a_session_continues_from_its_newest_file_still_there() {
+    let mut f = Fixture::new();
+    let old = f.path("claude/projects/-a/old.jsonl");
+    let new = f.path("claude/projects/-b/new.jsonl");
+    fs::write(
+        &old,
+        claude_line("s1", "user", "2026-01-01T00:00:00Z", "alpha"),
+    )
+    .unwrap();
+    fs::write(
+        &new,
+        claude_line("s1", "user", "2026-02-01T00:00:00Z", "beta"),
+    )
+    .unwrap();
+    f.sync();
+    let hits = f.search("alpha");
+    assert_eq!(ids(&hits), ["s1"]);
+    assert_eq!(hits[0].path, new);
+    assert_eq!(hits[0].last_ms, 1_769_904_000_000);
+
+    fs::remove_file(&new).unwrap();
+    f.sync();
+    let hits = f.search("alpha");
+    assert_eq!(hits[0].path, old);
+    assert!(f.search("beta").is_empty());
+}
+
+#[test]
+fn a_session_whose_id_could_be_an_option_is_not_kept() {
+    let mut f = Fixture::new();
+    fs::write(
+        f.path("claude/projects/-a/x.jsonl"),
+        claude_line("--evil", "user", "2026-01-01T00:00:00Z", "alpha"),
+    )
+    .unwrap();
+    f.sync();
+    assert!(f.search("alpha").is_empty());
+}

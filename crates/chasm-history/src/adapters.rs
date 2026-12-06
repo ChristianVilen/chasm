@@ -482,7 +482,7 @@ fn agy_request(content: &str) -> &str {
     match content.find(OPEN) {
         Some(start) => {
             let rest = &content[start + OPEN.len()..];
-            rest.find(CLOSE).map_or(rest, |end| &rest[..end])
+            rest.rfind(CLOSE).map_or(rest, |end| &rest[..end])
         }
         None => content,
     }
@@ -652,10 +652,24 @@ impl Codex {
     }
 }
 
-/// Text Codex sends as user messages that the user didn't type.
+/// Text Codex sends as user messages that the user didn't type: its
+/// context blocks, tagged in snake_case or kebab-case (unlike the markup a
+/// prompt may start with), image wrappers and a few fixed lines.
 fn codex_generated(text: &str) -> bool {
+    const FIXED: &[&str] = &["# AGENTS.md instructions", "<no retained ", "</"];
     let t = text.trim_start();
-    t.starts_with('<') || t.starts_with("# AGENTS.md instructions")
+    if FIXED.iter().any(|p| t.starts_with(p)) {
+        return true;
+    }
+    let Some(rest) = t.strip_prefix('<') else {
+        return false;
+    };
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .unwrap_or(rest.len());
+    let (name, after) = rest.split_at(end);
+    let closed = after.starts_with(|c: char| c == '>' || c.is_whitespace());
+    closed && (name.contains(['_', '-']) || matches!(name, "image" | "skill"))
 }
 
 impl Adapter for Codex {
@@ -687,7 +701,9 @@ impl Adapter for Codex {
             content: Option<Content>,
         }
         // Tool calls and their output carry no text the user reads.
-        if contains(line, br#""custom_tool_call"#) || contains(line, br#""function_call"#) {
+        if contains(line, br#""payload":{"type":"custom_tool_call"#)
+            || contains(line, br#""payload":{"type":"function_call"#)
+        {
             return;
         }
         let Ok(l) = serde_json::from_slice::<Line>(line) else {

@@ -36,10 +36,16 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
+
+/// `PRAGMA application_id` of an index: only a database carrying it is
+/// ever deleted to be built again.
+const APPLICATION_ID: i64 = 0x6761_686e; // "gahn"
 
 /// Bits of an item's rowid below its time.
 pub const TIME_SHIFT: u32 = 16;
+/// The latest time an item's rowid holds.
+const MAX_MS: i64 = (i64::MAX >> TIME_SHIFT) - 1;
 
 const SCHEMA: &str = "
 CREATE TABLE sessions (
@@ -73,6 +79,7 @@ CREATE TABLE items (
   text       TEXT NOT NULL
 );
 CREATE INDEX items_file ON items (file_id);
+CREATE INDEX items_session ON items (session_id, role, id);
 CREATE VIRTUAL TABLE items_fts USING fts5(
   text, content = 'items', content_rowid = 'id',
   tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
@@ -105,10 +112,13 @@ pub type Result<T> = std::result::Result<T, rusqlite::Error>;
 
 fn open_conn(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.busy_timeout(Duration::from_secs(5))?;
     Ok(conn)
+}
+
+fn use_wal(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
 }
 
 /// The writer: one per index file.
@@ -163,14 +173,31 @@ struct Done {
 impl Index {
     /// Opens the index at `path`, deleting it first if it was written by
     /// another version, and reads the harnesses' files with `adapters`.
+    /// A database at `path` that isn't an index is left alone, and an
+    /// error.
     pub fn open(path: &Path, adapters: Vec<Box<dyn Adapter>>) -> Result<Self> {
         let mut conn = open_conn(path)?;
+        let empty: bool =
+            conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| {
+                r.get(0)
+            })?;
+        let id: i64 = conn.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        // One with no ID and an index's tables is an index too.
+        let tables: bool = conn.query_row(
+            "SELECT COUNT(*) = 2 FROM sqlite_master \
+             WHERE type = 'table' AND name IN ('files', 'items_fts')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !empty && id != APPLICATION_ID && !(id == 0 && tables) {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+                Some(format!("{} is not a history index", path.display())),
+            ));
+        }
+        use_wal(&conn)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version != VERSION {
-            let empty: bool =
-                conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| {
-                    r.get(0)
-                })?;
             if !empty {
                 drop(conn);
                 for suffix in ["", "-wal", "-shm"] {
@@ -179,9 +206,11 @@ impl Index {
                     let _ = std::fs::remove_file(PathBuf::from(p));
                 }
                 conn = open_conn(path)?;
+                use_wal(&conn)?;
             }
             let tx = conn.transaction()?;
             tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -231,16 +260,18 @@ impl Index {
                 stats.removed += 1;
             }
         }
-        self.metadata()?;
         let total = jobs.len();
         if total == 0 {
+            self.metadata()?;
             return Ok(stats);
         }
         let cursors: HashMap<String, Cursor> =
             known.into_iter().map(|(p, k)| (p, k.cursor)).collect();
         let readers = opts.readers.max(1);
-        let (job_tx, job_rx) = mpsc::sync_channel::<Job>(readers * 2);
-        let job_rx = std::sync::Mutex::new(job_rx);
+        // Readers take the next job themselves, so none waits on a writer
+        // that has stopped: they end when the jobs do, or when the writer
+        // hangs up.
+        let jobs = std::sync::Mutex::new(jobs.into_iter());
         let (done_tx, done_rx) = mpsc::sync_channel::<Done>(readers * 4);
         let adapters = &self.adapters;
         let cursors = &cursors;
@@ -249,14 +280,14 @@ impl Index {
         std::thread::scope(|scope| -> Result<()> {
             for _ in 0..readers {
                 let done_tx = done_tx.clone();
-                let job_rx = &job_rx;
+                let jobs = &jobs;
                 scope.spawn(move || {
                     loop {
-                        let job = match job_rx.lock() {
-                            Ok(rx) => rx.recv(),
-                            Err(_) => return,
-                        };
-                        let Ok(Job { source, stat }) = job else {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let job = jobs.lock().ok().and_then(|mut jobs| jobs.next());
+                        let Some(Job { source, stat }) = job else {
                             return;
                         };
                         let adapter = adapters
@@ -286,13 +317,6 @@ impl Index {
                 });
             }
             drop(done_tx);
-            let feeder = scope.spawn(move || {
-                for job in jobs {
-                    if stop.load(Ordering::Relaxed) || job_tx.send(job).is_err() {
-                        return;
-                    }
-                }
-            });
             let conn = &self.conn;
             let mut tx = Some(conn.unchecked_transaction()?);
             let mut batch_start = Instant::now();
@@ -343,9 +367,9 @@ impl Index {
             if let Some(t) = tx {
                 t.commit()?;
             }
-            let _ = feeder.join();
             Ok(())
         })?;
+        self.metadata()?;
         Ok(stats)
     }
 
@@ -450,6 +474,15 @@ fn remove_file(tx: &Transaction, file_id: i64, session_id: i64) -> Result<()> {
     )?;
     if !left {
         tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
+    } else {
+        retitle(tx, session_id)?;
+        // It continues from a file still there.
+        tx.execute(
+            "UPDATE sessions SET path = (SELECT path FROM files WHERE session_id = ?1 \
+             ORDER BY id DESC LIMIT 1) \
+             WHERE id = ?1 AND path NOT IN (SELECT path FROM files WHERE session_id = ?1)",
+            [session_id],
+        )?;
     }
     Ok(())
 }
@@ -486,10 +519,12 @@ fn apply(
         .optional()?;
     let file_ms = stat.mtime_ns / 1_000_000;
     // A file read whole names its session; one appended to keeps it.
+    // One that can't be resumed safely is as good as none.
     let native = parsed
         .native_id
         .clone()
-        .or_else(|| source.native_id.clone());
+        .or_else(|| source.native_id.clone())
+        .filter(|id| crate::native_id_ok(id));
     let session_id = match (plan, file, native) {
         (Plan::Append, Some((_, s)), _) => s,
         (_, _, Some(native)) => {
@@ -552,12 +587,18 @@ fn apply(
         .and_then(|i| i.at_ms)
         .unwrap_or(file_ms);
     let mut first_prompt = None;
+    // The last ID taken: items of one time go on from it, not from the
+    // first ID of their time.
+    let mut last_id = -1;
     for item in &parsed.items {
-        at = item.at_ms.unwrap_or(at).max(0);
+        at = item.at_ms.unwrap_or(at).clamp(0, MAX_MS);
         if first_prompt.is_none() && item.role == Role::User {
             first_prompt = Some(item.text.as_str());
         }
         let mut id = at << TIME_SHIFT;
+        if last_id >= id && last_id >> TIME_SHIFT == at {
+            id = last_id + 1;
+        }
         while insert.execute(params![
             id,
             session_id,
@@ -568,11 +609,13 @@ fn apply(
         {
             id += 1;
         }
+        last_id = id;
     }
     drop(insert);
     let last = parsed.last_ms.unwrap_or(file_ms);
     tx.execute(
-        "UPDATE sessions SET last_ms = MAX(last_ms, ?2), path = ?3 WHERE id = ?1",
+        "UPDATE sessions SET last_ms = MAX(last_ms, ?2), \
+         path = CASE WHEN ?2 >= last_ms THEN ?3 ELSE path END WHERE id = ?1",
         params![session_id, last, path],
     )?;
     if let Some(cwd) = &parsed.cwd {
@@ -589,16 +632,29 @@ fn apply(
             )?;
         }
         // A file read whole may have lost the prompt the title came from.
-        (None, Some(prompt)) => {
-            tx.execute(
-                "UPDATE sessions SET title = ?2 WHERE id = ?1 AND named = 0 \
-                 AND (title = '' OR ?3) AND title IS NOT ?2",
-                params![session_id, derived_title(prompt), plan == Plan::Replace],
-            )?;
-        }
+        (None, Some(_)) => retitle(tx, session_id)?,
+        (None, None) if plan == Plan::Replace => retitle(tx, session_id)?,
         (None, None) => {}
     }
     Ok(())
+}
+
+/// Titles a session the harness didn't name by its earliest prompt still
+/// indexed, whichever of its files that came from.
+fn retitle(tx: &Transaction, session_id: i64) -> Result<()> {
+    let prompt: Option<String> = tx
+        .query_row(
+            "SELECT text FROM items WHERE session_id = ?1 AND role = ?2 ORDER BY id LIMIT 1",
+            params![session_id, Role::User.as_i64()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let title = prompt.as_deref().map(derived_title).unwrap_or_default();
+    tx.execute(
+        "UPDATE sessions SET title = ?2 WHERE id = ?1 AND named = 0 AND title IS NOT ?2",
+        params![session_id, title],
+    )
+    .map(drop)
 }
 
 /// One session a query found.
@@ -659,6 +715,8 @@ impl Searcher {
         let Some(expr) = snippet::fts_expr(&words) else {
             return self.recent(limit);
         };
+        // Every read below sees one commit of the indexer.
+        let _snapshot = self.conn.unchecked_transaction()?;
         // Session -> its newest matching message, if one matched.
         let mut found: HashMap<i64, Option<i64>> = HashMap::new();
         {
