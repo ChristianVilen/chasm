@@ -165,6 +165,9 @@ enum Command {
         /// Queue this as the new session's first prompt; implies --agent
         #[arg(long)]
         prompt: Option<String>,
+        /// The agent the session runs: claude, agy, pi or codex
+        #[arg(long, default_value = "claude")]
+        harness: chasm_model::Harness,
     },
     /// Remove a worktree if it still matches the token of an inspection
     /// (`chasm ctl worktree inspect`), keeping a snapshot of it
@@ -501,6 +504,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             pr,
             agent,
             prompt,
+            harness,
         } => {
             let project = project_id(paths, &project)?;
             Action::CreateWorktree {
@@ -510,6 +514,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 pr,
                 prompt,
                 agent,
+                harness,
             }
         }
         Command::RemoveWorktree {

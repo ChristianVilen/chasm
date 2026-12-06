@@ -1506,7 +1506,9 @@ impl Shell {
             return;
         };
         let (id, name) = (project.id.clone(), project.name.clone());
-        let sheet = cx.new(|cx| NewWorktree::new(id, name, window, cx));
+        // What a new agent in the project runs, as ⌃T starts it.
+        let harness = self.new_harness(Some(&id));
+        let sheet = cx.new(|cx| NewWorktree::new(id, name, harness, window, cx));
         let subscription = cx.subscribe_in(&sheet, window, |this, _, event, _, cx| {
             match event {
                 SheetEvent::Created(session) => this.show(Selection::Agent(*session), cx),

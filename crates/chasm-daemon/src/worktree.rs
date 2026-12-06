@@ -115,6 +115,9 @@ struct Request {
     /// A session is allocated in the new worktree.
     #[serde(default)]
     agent: bool,
+    /// The agent the session runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    harness: Option<Harness>,
     /// The inspection a removal is checked against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<RemoveToken>,
@@ -387,6 +390,7 @@ fn act_now(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
                     path,
                     working_dir,
                     prompt,
+                    harness,
                 }) => Err(reopen_admitted(
                     shared,
                     &running,
@@ -395,6 +399,7 @@ fn act_now(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
                     &path,
                     &working_dir,
                     prompt.as_deref(),
+                    harness,
                 )),
                 Err(result) => Err(result),
             }
@@ -556,6 +561,7 @@ enum Planned {
         path: PathBuf,
         working_dir: PathBuf,
         prompt: Option<String>,
+        harness: Harness,
     },
 }
 
@@ -594,21 +600,29 @@ fn plan(
             pr,
             prompt,
             agent,
+            harness,
             ..
         } => {
-            if let Some(text) = prompt
-                && !crate::harness::prompt_fits(
-                    crate::harness::driver(Harness::Claude).map_err(internal)?,
-                    action_id,
-                    &[chasm_claude_rpc::protocol::Content::Text(text.clone())],
-                    MAX_WRITE,
-                )
-            {
-                return Err(internal(format!(
-                    "the prompt is over the {MAX_WRITE}-byte limit"
-                )));
-            }
             let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
+            // Only a worktree with an agent needs its harness to start.
+            if *agent || prompt.is_some() {
+                let driver = crate::harness::startable(*harness).map_err(|unavailable| {
+                    store_rejection(shared, action_id, hash, rejected(unavailable.into()))
+                })?;
+                if let Some(text) = &prompt
+                    && !crate::harness::prompt_fits(
+                        driver,
+                        action_id,
+                        &[chasm_claude_rpc::protocol::Content::Text(text.clone())],
+                        MAX_WRITE,
+                    )
+                {
+                    return Err(internal(format!(
+                        "the prompt is over the {MAX_WRITE}-byte limit"
+                    )));
+                }
+            }
+            request.harness = Some(*harness);
             if let Some(selector) = pr {
                 if !name.trim().is_empty() || base.is_some() {
                     return Err(fail(
@@ -629,6 +643,7 @@ fn plan(
                             path,
                             working_dir,
                             prompt: request.prompt,
+                            harness: *harness,
                         });
                     }
                 }
@@ -1577,6 +1592,7 @@ fn pull_request(
 
 /// [`reopen`], with `running` locked: an agent can't start in a worktree
 /// another run holds, or whose setup hasn't ended.
+#[allow(clippy::too_many_arguments)]
 fn reopen_admitted(
     shared: &Shared,
     running: &HashMap<ActionId, Waiters>,
@@ -1585,6 +1601,7 @@ fn reopen_admitted(
     path: &Path,
     working_dir: &Path,
     prompt: Option<&str>,
+    harness: Harness,
 ) -> ActResult {
     if prompt.is_some() {
         let held = match held(&shared.db(), path) {
@@ -1600,12 +1617,12 @@ fn reopen_admitted(
             );
         }
     }
-    reopen(shared, action_id, hash, path, working_dir, prompt)
+    reopen(shared, action_id, hash, path, working_dir, prompt, harness)
 }
 
 /// The result of a create that found its pull request's worktree at
-/// `path`: an agent in `working_dir` with `prompt`, if one was given,
-/// stored with the receipt.
+/// `path`: an agent of `harness` in `working_dir` with `prompt`, if one
+/// was given, stored with the receipt.
 fn reopen(
     shared: &Shared,
     action_id: ActionId,
@@ -1613,6 +1630,7 @@ fn reopen(
     path: &Path,
     working_dir: &Path,
     prompt: Option<&str>,
+    harness: Harness,
 ) -> ActResult {
     let path_text = path.to_string_lossy().into_owned();
     let made = match prompt {
@@ -1636,10 +1654,11 @@ fn reopen(
         decided(&tx, shared, action_id, hash)?;
         let now = now_ms();
         if let (Some((session, cwd)), Some(text)) = (&made, prompt) {
-            command::insert_session(&tx, *session, cwd, Harness::Claude, false, now)
-                .map_err(internal)?;
+            command::insert_session(&tx, *session, cwd, harness, false, now).map_err(internal)?;
             if let Some(owner) = &owner {
                 crate::layout::place_new_session(&tx, owner, *session).map_err(internal)?;
+                // Its first prompt, as a send's would.
+                command::remember_harness(&tx, &owner.project, harness).map_err(internal)?;
             }
             command::queue(
                 &tx,
@@ -1670,6 +1689,7 @@ fn reopen(
             if let Some((session, _)) = made {
                 shared.publish(GlobalMsg::Session(session));
                 shared.publish(GlobalMsg::Workspace);
+                shared.publish(GlobalMsg::Projects);
                 shared.poke(&session.to_string());
             }
             result
@@ -1702,11 +1722,16 @@ fn attach(
         let mut db = shared.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
-        command::insert_session(&tx, session, &cwd, Harness::Claude, false, now)?;
+        let harness = op.request.harness.unwrap_or(Harness::Claude);
+        command::insert_session(&tx, session, &cwd, harness, false, now)?;
         if let Some(owner) = &owner {
             crate::layout::place_new_session(&tx, owner, session)?;
         }
         if let Some(text) = &op.request.prompt {
+            // Its first prompt, as a send's would.
+            if let Some(owner) = &owner {
+                command::remember_harness(&tx, &owner.project, harness)?;
+            }
             command::queue(
                 &tx,
                 op.id,
@@ -1727,6 +1752,7 @@ fn attach(
     stored.map_err(|e: rusqlite::Error| e.to_string())?;
     shared.publish(GlobalMsg::Session(session));
     shared.publish(GlobalMsg::Workspace);
+    shared.publish(GlobalMsg::Projects);
     progress.update(shared, |row| row.session = Some(session));
     Ok(session)
 }

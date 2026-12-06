@@ -141,6 +141,7 @@ impl Fixture {
             pr: None,
             prompt: agent.then(|| "go".to_owned()),
             agent,
+            harness: chasm_model::Harness::Claude,
         }
     }
 
@@ -290,6 +291,19 @@ fn a_new_worktree_runs_its_hooks_and_is_indexed_with_its_session() {
     let summary = app.summary(index, session).expect("the session is indexed");
     assert_eq!(summary.project, Some(fx.project.clone()));
     assert_eq!(op_row(&app, index, id), None, "a finished operation goes");
+    // Its first prompt makes its harness the project's last, as a send's
+    // would.
+    let last: Option<String> = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT last_harness FROM projects WHERE project_id = ?1",
+            [&fx.project.0],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(last.as_deref(), Some("claude"));
 
     let calls = fx.calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
@@ -740,6 +754,7 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
         pr: None,
         prompt: prompt.map(str::to_owned),
         agent: true,
+        harness: chasm_model::Harness::Claude,
     }
 }
 
@@ -934,6 +949,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         pr: None,
         prompt: Some("one".into()),
         agent: true,
+        harness: chasm_model::Harness::Claude,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");
@@ -1172,4 +1188,33 @@ fn a_locked_worktree_fails_before_its_terminals_are_closed() {
         .unwrap();
     assert_eq!(closed, None, "left open");
     assert!(wt.exists());
+}
+
+/// The new worktree's agent runs the harness asked for: one chasmd can't
+/// start is refused before anything is made.
+#[test]
+fn a_worktree_for_a_harness_that_cannot_start_is_refused() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let mut action = fx.create("pi-agent", true);
+    if let Action::CreateWorktree { harness, .. } = &mut action {
+        *harness = chasm_model::Harness::Pi;
+    }
+    assert_eq!(
+        app.act(action),
+        ActResult::Rejected {
+            reason: Rejection::HarnessUnavailable {
+                harness: chasm_model::Harness::Pi,
+                reason: "pi driver not built".into(),
+            }
+        }
+    );
+    assert!(!fx.path("pi-agent").exists());
+    // A worktree without an agent doesn't need it.
+    let mut action = fx.create("pi-plain", false);
+    if let Action::CreateWorktree { harness, .. } = &mut action {
+        *harness = chasm_model::Harness::Pi;
+    }
+    created(&app.act(action));
+    assert!(fx.path("pi-plain").exists());
 }

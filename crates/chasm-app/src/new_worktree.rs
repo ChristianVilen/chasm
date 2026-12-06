@@ -11,7 +11,7 @@
 
 use chasm_client::View;
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, Harness, SessionId};
 use chasm_protocol::{
     ActResult, Action, Checks, Created, FetchBody, FetchError, FetchId, FetchReq, Key,
     OpenPullRequest, ProjectId, Rejection, Row, Topic, WorktreeFailure, WorktreeOpRow, WorktreeRef,
@@ -122,6 +122,8 @@ pub struct NewWorktree {
     index: Lease,
     project: ProjectId,
     project_name: String,
+    /// What the new worktree's agent runs.
+    harness: Harness,
     /// The branch, base and first prompt, in tab order.
     name: Entity<Editor>,
     base: Entity<Editor>,
@@ -149,6 +151,7 @@ impl NewWorktree {
     pub fn new(
         project: ProjectId,
         project_name: String,
+        harness: Harness,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -201,6 +204,7 @@ impl NewWorktree {
             index,
             project,
             project_name,
+            harness,
             name,
             base,
             prompt,
@@ -257,6 +261,7 @@ impl NewWorktree {
             pr,
             prompt: (!prompt.is_empty()).then_some(prompt),
             agent: true,
+            harness: self.harness,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.stage = Stage::Creating { op: id, ack: id };

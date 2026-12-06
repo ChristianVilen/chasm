@@ -187,6 +187,9 @@ pub enum Action {
         /// Allocates a session in the new worktree, as `NewSession` does.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         agent: bool,
+        /// The agent the session runs. Rejected as `HarnessUnavailable`
+        /// when chasmd can't start it.
+        harness: Harness,
     },
     /// Removes `worktree` if it still matches `token`, the token of an
     /// [`InspectWorktree`](crate::FetchReq::InspectWorktree) shown to the

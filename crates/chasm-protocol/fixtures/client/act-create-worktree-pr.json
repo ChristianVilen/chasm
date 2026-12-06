@@ -6,7 +6,8 @@
         "project": "p-chasm",
         "name": "",
         "pr": "https://github.com/acme/chasm/pull/42",
-        "prompt": "review it"
+        "prompt": "review it",
+        "harness": "Claude"
       }
     }
   }

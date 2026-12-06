@@ -6,7 +6,8 @@
         "project": "p-chasm",
         "name": "fix-sidebar",
         "base": "main",
-        "prompt": "fix the sidebar"
+        "prompt": "fix the sidebar",
+        "harness": "Claude"
       }
     }
   }

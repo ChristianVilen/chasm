@@ -1224,6 +1224,7 @@ fn new(
                 base: None,
                 prompt: None,
                 agent: false,
+                harness,
             })?;
             let Some(Created::Worktree { path, .. }) = created else {
                 bail!("unexpected result {created:?}");
