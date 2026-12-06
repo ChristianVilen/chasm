@@ -1,3 +1,13 @@
+# Project status
+
+Chasm is a new tool with no users and no releases. Backwards compatibility
+is not a concern: change protocols, stored formats, the database schema,
+CLI flags and config freely, without additive-only constraints,
+negotiation, fallbacks for older peers or migrations that preserve old
+data. Prefer the simpler design over keeping old behaviour working.
+Sessions surviving a chasmd restart (shims outliving chasmd) is a product
+feature, not compatibility; keep it working.
+
 # Validation
 
 CPU is shared between parallel agents and gpui builds are slow. Unless
