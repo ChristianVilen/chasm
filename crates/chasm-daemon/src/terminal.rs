@@ -472,8 +472,10 @@ fn reserve(
     cwd: &str,
     command: Option<&TerminalCommand>,
 ) -> rusqlite::Result<()> {
-    // Nothing starts in a worktree being removed, whatever asked.
-    if crate::removal::fenced(tx, Path::new(cwd))? {
+    // Nothing starts in a worktree being removed, whatever asked, nor
+    // through a link into one: a shell reports the path it was given.
+    let real = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.into());
+    if crate::removal::fenced(tx, &real)? {
         return Err(rusqlite::Error::InvalidParameterName(format!(
             "{cwd} is being removed"
         )));
@@ -870,4 +872,37 @@ pub(crate) fn is_terminal(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     )
     .optional()
     .map(|r| r.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_run_starts_through_a_link_into_a_worktree_being_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let removed = root.join("removed");
+        fs::create_dir(&removed).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&removed, &link).unwrap();
+        db.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+             started_at, updated_at, path) \
+             VALUES ('op', 'remove', 'p', 'running', '{}', '{}', 0, 0, 0, ?1)",
+            [removed.to_string_lossy()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO terminals (terminal_id, project_id, worktree, kind, current_run, \
+             created_at) VALUES ('t', 'p', ?1, 'shell', '1', 0)",
+            [root.to_string_lossy()],
+        )
+        .unwrap();
+        let run = RunSeq(1);
+        let refused = reserve(&db, "t", run, &link.to_string_lossy(), None).unwrap_err();
+        assert!(refused.to_string().contains("being removed"), "{refused}");
+        reserve(&db, "t", run, &root.to_string_lossy(), None).unwrap();
+    }
 }
