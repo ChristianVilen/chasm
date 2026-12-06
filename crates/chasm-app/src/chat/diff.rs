@@ -767,20 +767,35 @@ impl ChatView {
                     }
                     body.extend(rows);
                 }
-                let well = div()
-                    .border_t_1()
-                    .border_color(style::border())
-                    .bg(style::well())
-                    .pt(style::space::S8)
-                    .pb(style::space::S9)
-                    .flex()
-                    .flex_col()
-                    .children(body);
+                let well = well(body);
                 card = card.child(self.capped(key, which, well, false, cx));
             }
         }
         card.into_any_element()
     }
+}
+
+/// A well of diff rows. The rows are as wide as the longest line and the
+/// well scrolls sideways to it, so no line is clipped; every row's tint
+/// spans that width.
+pub(super) fn well(rows: Vec<AnyElement>) -> gpui::Div {
+    div()
+        .border_t_1()
+        .border_color(style::border())
+        .bg(style::well())
+        .flex()
+        // As tall as its rows, not the well, which scrolls down them.
+        .items_start()
+        .child(
+            div()
+                .flex_none()
+                .min_w_full()
+                .pt(style::space::S8)
+                .pb(style::space::S9)
+                .flex()
+                .flex_col()
+                .children(rows),
+        )
 }
 
 /// The well of a file's edits in its turn's card.

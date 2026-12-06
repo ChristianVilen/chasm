@@ -1325,15 +1325,7 @@ impl ChatView {
     /// An edit's diff in a well whose rows run edge to edge.
     pub(super) fn diff_well(&mut self, edit: &Edit, cx: &mut Context<Self>) -> Div {
         let rows = self.diff_rows(edit, cx);
-        div()
-            .border_t_1()
-            .border_color(style::border())
-            .bg(style::well())
-            .pt(style::space::S8)
-            .pb(style::space::S9)
-            .flex()
-            .flex_col()
-            .children(rows)
+        super::diff::well(rows)
     }
 
     /// An edit's rows, highlighted in the chat's code colours.
@@ -1344,8 +1336,9 @@ impl ChatView {
     }
 
     /// `well` at most [`WELL_MAX`] tall, scrolled by the wheel over it, at
-    /// its end first if `bottom`. The transcript takes the wheel once the
-    /// well can't move further that way.
+    /// its end first if `bottom`, and sideways if wider than the card. The
+    /// wheel moves it along the axis it moves most on; the transcript
+    /// takes the wheel once the well can't move further that way.
     pub(super) fn capped(
         &mut self,
         key: &RowKey,
@@ -1376,9 +1369,13 @@ impl ChatView {
                 let old = wheel.offset();
                 let max = wheel.max_offset();
                 let delta = event.delta.pixel_delta(window.line_height());
-                let y = (old.y + delta.y).clamp(-max.y, px(0.));
-                if y != old.y {
-                    wheel.set_offset(point(old.x, y));
+                let new = if delta.x.abs() > delta.y.abs() {
+                    point((old.x + delta.x).clamp(-max.x, px(0.)), old.y)
+                } else {
+                    point(old.x, (old.y + delta.y).clamp(-max.y, px(0.)))
+                };
+                if new != old {
+                    wheel.set_offset(new);
                     cx.stop_propagation();
                     cx.notify();
                 }

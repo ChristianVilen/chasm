@@ -1540,6 +1540,69 @@ pub(crate) mod tests {
         assert_eq!(cx.update(|_, cx| chats[0].read(cx).diffs.prepares), 1);
     }
 
+    /// An edit's line wider than the card scrolls into view sideways,
+    /// with the wheel moved sideways over its well, and a long edit down;
+    /// a short one doesn't move.
+    #[gpui::test]
+    fn a_long_edit_line_scrolls_sideways(cx: &mut TestAppContext) {
+        use chasm_model::{Hunk, ToolKind, ToolOutcome, ToolResult};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let edit = |n: u8, line: String| {
+            let mut row = reply(n.into(), "", chasm_model::ItemStatus::Complete);
+            row.item.body = ItemBody::ToolCall {
+                tool: ToolKind::Edit,
+                name: "Edit".into(),
+                input: serde_json::json!({"file_path": "/w/lib.rs"}),
+                result: Some(ToolResult {
+                    outcome: ToolOutcome::Success,
+                    preview: String::new(),
+                    full: None,
+                    patch: vec![Hunk {
+                        old_start: 1,
+                        new_start: 1,
+                        lines: (n == 1)
+                            .then(|| (0..100).map(|i| format!("+line {i}")))
+                            .into_iter()
+                            .flatten()
+                            .chain(["-a".into(), format!("+{line}")])
+                            .collect(),
+                    }],
+                }),
+            };
+            row
+        };
+        let long = edit(1, format!("let long = \"{}\";", "x".repeat(2000)));
+        // A reply between keeps the edits in cards of their own.
+        let between = reply(2, "between", chasm_model::ItemStatus::Complete);
+        let short = edit(3, "b".into());
+        let keys = [&long, &short].map(|r| RowKey::Run(ScopeId::Main {}, r.item.id.clone()));
+        serve_timeline(cx, 1, vec![long, between, short]);
+        for key in &keys {
+            chats[0].update(cx, |chat, cx| chat.toggle(key.clone(), cx));
+        }
+        find::tests::frames(cx);
+        let handle = |key: &RowKey, cx: &mut VisualTestContext| {
+            chats[0].read_with(cx, |chat, _| {
+                chat.wells[&(key.clone(), rows::Well::Input)].clone()
+            })
+        };
+        let (wide, narrow) = (handle(&keys[0], cx), handle(&keys[1], cx));
+        assert!(wide.max_offset().x > px(1000.), "{:?}", wide.max_offset());
+        assert_eq!(narrow.max_offset().x, px(0.));
+        // A tall one still scrolls down its length.
+        assert!(wide.max_offset().y > px(1000.), "{:?}", wide.max_offset());
+
+        let bounds = wide.bounds();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: bounds.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-300.), px(-10.))),
+            ..Default::default()
+        });
+        find::tests::frames(cx);
+        assert_eq!(wide.offset(), gpui::point(px(-300.), px(0.)));
+    }
+
     /// `session(1)`'s `Live` with an open question request for each of
     /// `questions`, given as its options' count and whether several may
     /// be chosen.
