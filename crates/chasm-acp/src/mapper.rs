@@ -682,6 +682,7 @@ impl<D: Dialect> AcpMapper<D> {
                             name: text(&c["name"])?,
                             description: text(&c["description"]),
                             argument_hint: text(&c["input"]["hint"]),
+                            source: None,
                         })
                     })
                     .collect();

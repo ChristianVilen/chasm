@@ -4,7 +4,10 @@
 //!
 //! A `/` starting the prompt, or an `@` starting a word, opens a menu of
 //! the agent's commands or the worktree's files ([`completion`]). While it
-//! shows, ↑ and ↓ move in it, Tab and Enter choose, and Esc closes it.
+//! shows, ↑ and ↓ move in it, Enter chooses, Tab chooses or opens a
+//! directory, and Esc closes it. A mention of a file that exists, and a
+//! command the agent has, are drawn as pills, and Backspace after a
+//! mention deletes all of it.
 //!
 //! Otherwise ↑ with the caret on the first row recalls earlier prompts
 //! ([`recall`]): the session's own, then its project's. ↓ on the last row
@@ -21,12 +24,13 @@ use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
 use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FontWeight, KeyBinding,
-    MouseButton, ScrollHandle, SharedString, Task, Window, actions, anchored, deferred, div, font,
-    prelude::*, px, relative,
+    AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FontWeight, HighlightStyle,
+    Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, StyledText, Task, Window, actions,
+    anchored, deferred, div, font, prelude::*, px, relative,
 };
 
-use super::completion::{self, Choice, Kind, Trigger};
+use super::completion::{self, Choice, Entry, Kind, Trigger};
+use super::mentions;
 use super::recall;
 use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
@@ -48,13 +52,24 @@ actions!(
         MenuUp,
         MenuDown,
         MenuChoose,
-        MenuClose
+        MenuOpen,
+        MenuClose,
+        DeleteMention
     ]
 );
 
 const CONTEXT: &str = "Composer";
 /// The composer's context while its completion menu shows.
 const MENU_CONTEXT: &str = "Composer Completion";
+/// The composer's context while its completion menu shows that nothing
+/// matches: keys other than Esc do what they would without it.
+const EMPTY_MENU_CONTEXT: &str = "Composer NoCompletion";
+/// How far left of its `@` the file menu starts.
+const FILE_MENU_LEAD: f32 = 30.;
+/// The file menu's width, at most.
+const FILE_MENU_WIDTH: f32 = 500.;
+/// The menu list's height, at most (`.acl`).
+const MENU_LIST_MAX: f32 = 296.;
 /// Lists of files up to this long are searched on the main thread.
 const SEARCH_INLINE: usize = 5_000;
 
@@ -71,6 +86,8 @@ pub fn init(cx: &mut App) {
         // Over the editor's, when the caret is on the edge row.
         KeyBinding::new("up", RecallBack, ctx),
         KeyBinding::new("down", RecallForward, ctx),
+        // Over the editor's; it passes on what isn't a mention.
+        KeyBinding::new("backspace", DeleteMention, ctx),
     ]);
     // After the composer's, so these win while the menu shows.
     let menu = Some("Completion > Editor");
@@ -79,9 +96,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-p", MenuUp, menu),
         KeyBinding::new("down", MenuDown, menu),
         KeyBinding::new("ctrl-n", MenuDown, menu),
-        KeyBinding::new("tab", MenuChoose, menu),
+        KeyBinding::new("tab", MenuOpen, menu),
         KeyBinding::new("enter", MenuChoose, menu),
         KeyBinding::new("escape", MenuClose, menu),
+        KeyBinding::new("escape", MenuClose, Some("NoCompletion > Editor")),
     ]);
 }
 
@@ -90,11 +108,16 @@ pub fn init(cx: &mut App) {
 pub(super) struct Completing {
     /// The word being completed, while the menu is open.
     trigger: Option<Trigger>,
-    pub(super) choices: Vec<Choice>,
+    pub(super) entries: Vec<Entry>,
     pub(super) selected: usize,
+    /// The worktree's files the entries were found in.
+    listing: Option<crate::files::Paths>,
     /// The word whose menu Esc closed, by its kind and start: it stays
     /// closed until the caret leaves the word.
     dismissed: Option<(Kind, usize)>,
+    /// Where the file menu was last drawn, by its word's start: kept for
+    /// a frame whose text the editor hasn't laid out yet.
+    left: std::cell::Cell<Option<(usize, gpui::Pixels)>>,
     scroll: ScrollHandle,
     /// The kind and query the choices are for. Until they are for the
     /// word's, choosing does nothing.
@@ -105,8 +128,10 @@ pub(super) struct Completing {
 }
 
 impl Completing {
+    /// Whether the menu shows: with choices, or once it is known there
+    /// are none.
     pub(super) fn showing(&self) -> bool {
-        self.trigger.is_some() && !self.choices.is_empty()
+        self.trigger.is_some() && (!self.entries.is_empty() || self.current())
     }
 
     fn kind(&self) -> Option<Kind> {
@@ -225,6 +250,9 @@ impl ChatView {
             ) {
                 this.complete(false, cx);
             }
+            if *event == EditorEvent::Edited {
+                this.paint_mentions(cx);
+            }
         })
         .detach();
         let handle = editor.read(cx).focus_handle(cx);
@@ -314,7 +342,7 @@ impl ChatView {
             menu.scroll.scroll_to_item(0);
         }
         if menu.kind() != Some(found.kind) {
-            menu.choices.clear();
+            menu.entries.clear();
             menu.answered = None;
         }
         let query = found.query.clone();
@@ -348,7 +376,27 @@ impl ChatView {
             return;
         };
         let resolved = completion::resolve(&query, &inside);
-        if paths.len() <= SEARCH_INLINE {
+        // A mention of a file is done, unless another file's name goes on
+        // from it; a directory's goes on to what it holds.
+        let exact = completion::mentioned(&query, &inside);
+        let at_end = self
+            .completing
+            .trigger
+            .as_ref()
+            .is_some_and(|t| t.range.end == t.range.start + 1 + query.len());
+        if at_end
+            && !exact.ends_with('/')
+            && paths.contains(&exact)
+            && !paths
+                .paths
+                .iter()
+                .any(|p| p.len() > exact.len() && p.starts_with(exact.as_str()))
+        {
+            self.close_menu(cx);
+            return;
+        }
+        self.completing.listing = Some(paths.clone());
+        if paths.paths.len() <= SEARCH_INLINE {
             self.show_choices(answers, completion::files(&paths, &resolved), cx);
             return;
         }
@@ -368,12 +416,12 @@ impl ChatView {
     fn show_choices(
         &mut self,
         answers: (Kind, String),
-        choices: Vec<Choice>,
+        choices: Vec<Entry>,
         cx: &mut Context<Self>,
     ) {
         let menu = &mut self.completing;
         menu.selected = menu.selected.min(choices.len().saturating_sub(1));
-        menu.choices = choices;
+        menu.entries = choices;
         menu.answered = Some(answers);
         cx.notify();
     }
@@ -382,8 +430,8 @@ impl ChatView {
         let menu = &mut self.completing;
         menu._searching = None;
         menu.answered = None;
-        if menu.trigger.take().is_some() || !menu.choices.is_empty() {
-            menu.choices.clear();
+        if menu.trigger.take().is_some() || !menu.entries.is_empty() {
+            menu.entries.clear();
             cx.notify();
         }
     }
@@ -394,11 +442,87 @@ impl ChatView {
         if self.completing.kind() == Some(kind) {
             self.complete(true, cx);
         }
+        self.paint_mentions(cx);
+        // Sent prompts draw their mentions from the same lists.
+        cx.notify();
+    }
+
+    /// The draft's mentions of files that exist, and its command if the
+    /// agent has it, as pills behind them.
+    pub(super) fn paint_mentions(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).text().to_owned();
+        let listing = if text.contains('@') {
+            self.files_root().and_then(|(root, inside)| {
+                let index = FileIndex::global(cx);
+                Some((index.update(cx, |i, cx| i.paths(&root, cx))?, inside))
+            })
+        } else {
+            None
+        };
+        let commands = self
+            .live_ref(cx)
+            .map(|l| &l.state.commands[..])
+            .unwrap_or(&[]);
+        let mut pills = Vec::new();
+        for token in mentions::tokens(&text) {
+            if known_mention(&token.kind, commands, listing.as_ref()) {
+                let color = match token.kind {
+                    mentions::Token::Command(_) => style::ask(),
+                    _ => style::accent(),
+                };
+                let alpha = if matches!(token.kind, mentions::Token::Command(_)) {
+                    0.18
+                } else {
+                    0.2
+                };
+                pills.push((token.range, Hsla::from(style::alpha(color, alpha))));
+            }
+        }
+        self.editor.update(cx, |e, cx| e.set_decorations(pills, cx));
+    }
+
+    /// Deletes the mention of a known file just before the caret whole,
+    /// as a chip; anything else goes to the editor's Backspace.
+    fn delete_mention(&mut self, cx: &mut Context<Self>) -> bool {
+        // While the menu is open the word is a query being edited.
+        if self.completing.showing() {
+            return false;
+        }
+        let editor = self.editor.read(cx);
+        let range = editor.selected_range();
+        if !range.is_empty() || !editor.extra_selections().is_empty() {
+            return false;
+        }
+        let text = editor.text();
+        let Some(token) = mentions::tokens(text)
+            .into_iter()
+            .find(|t| t.range.end == range.end)
+        else {
+            return false;
+        };
+        let mentions::Token::Path(path) = &token.kind else {
+            return false;
+        };
+        let Some((root, inside)) = self.files_root() else {
+            return false;
+        };
+        let index = FileIndex::global(cx);
+        let known = index
+            .update(cx, |i, cx| i.paths(&root, cx))
+            .is_some_and(|l| l.contains(&completion::mentioned(path, &inside)));
+        if !known {
+            return false;
+        }
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_range(token.range.clone(), "", cx);
+            editor.select_range(token.range.start..token.range.start, cx);
+        });
+        true
     }
 
     /// The worktree whose files `@` completes, and the session's directory
     /// relative to it.
-    fn files_root(&self) -> Option<(PathBuf, String)> {
+    pub(super) fn files_root(&self) -> Option<(PathBuf, String)> {
         let facts = self.facts.as_ref()?;
         let root = facts
             .worktree
@@ -415,7 +539,7 @@ impl ChatView {
 
     fn move_in_menu(&mut self, down: bool, cx: &mut Context<Self>) {
         let menu = &mut self.completing;
-        let len = menu.choices.len();
+        let len = menu.entries.len();
         if len == 0 {
             return;
         }
@@ -428,11 +552,13 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Puts the choice at `ix` in the draft in place of the word.
-    fn choose(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(choice) = self.completing.choices.get(ix).cloned() {
+    /// Puts the choice at `ix` in the draft in place of the word, or with
+    /// `open` goes on to what a directory holds.
+    fn choose(&mut self, ix: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.completing.entries.get(ix) {
+            let choice = entry.choice.clone();
             let answered = self.completing.answered.clone();
-            self.put(choice, answered, window, cx);
+            self.put(choice, answered, open, window, cx);
         }
     }
 
@@ -442,6 +568,7 @@ impl ChatView {
         &mut self,
         choice: Choice,
         answered: Option<(Kind, String)>,
+        open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -454,73 +581,68 @@ impl ChatView {
         }
         let inside = self.files_root().map(|(_, d)| d).unwrap_or_default();
         self.editor.update(cx, |editor, cx| {
-            let (range, insert, caret) = choice.accept(editor.text(), &trigger, &inside);
+            let (range, insert, caret) = choice.accept(editor.text(), &trigger, &inside, open);
             editor.replace_range(range, &insert, cx);
             editor.select_range(caret..caret, cx);
             editor.focus_handle(cx).focus(window, cx);
         });
     }
 
-    /// The completion menu above the composer, while it has choices and
-    /// the composer has focus. Choosing with the pointer leaves the focus
-    /// in the editor.
-    fn completion_menu(&self, focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The completion menu above the composer while the composer has focus
+    /// (`.acm`): the choices under their headings, or why there are none,
+    /// and a footer naming where the selected one is from and the keys.
+    /// The command menu spans the composer; the file menu starts by its
+    /// `@`. Choosing with the pointer leaves the focus in the editor.
+    fn completion_menu(
+        &self,
+        focused: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = &self.completing;
         if !focused || !menu.showing() {
             return None;
         }
-        let c = chasm_ui::theme::Palette::dark();
-        let width = self
-            .editor
-            .read(cx)
-            .bounds()
-            .map_or(px(560.), |b| b.size.width);
-        let name_width = match menu.kind() {
-            Some(Kind::Command) => px(180.),
-            _ => px(240.),
+        let kind = menu.kind()?;
+        let editor = self.editor.read(cx);
+        let bounds = editor.bounds();
+        let full = bounds.map_or(px(560.), |b| b.size.width);
+        let (width, left) = match kind {
+            Kind::Command => (full, px(0.)),
+            Kind::File => {
+                let width = full.min(px(FILE_MENU_WIDTH));
+                let start = menu.trigger.as_ref().map_or(0, |t| t.range.start);
+                let x = match (editor.offset_bounds(start), bounds) {
+                    (Some(at), Some(b)) => {
+                        let x = at.origin.x - b.origin.x - px(FILE_MENU_LEAD);
+                        menu.left.set(Some((start, x)));
+                        x
+                    }
+                    _ => {
+                        // The editor lays the new text out in this frame;
+                        // the next one places the menu under it.
+                        window.request_animation_frame();
+                        menu.left
+                            .get()
+                            .filter(|(at, _)| *at == start)
+                            .map_or(px(0.), |(_, x)| x)
+                    }
+                };
+                (width, x.min(full - width).max(px(0.)))
+            }
         };
-        let rows = menu.choices.iter().enumerate().map(|(ix, choice)| {
-            let (name, detail) = choice.label();
+        let harness = self.harness().display_name();
+        let rows = menu.entries.iter().enumerate().map(|(ix, entry)| {
             let lit = ix == menu.selected;
-            let agent =
-                matches!(choice, Choice::Command(c) if c.kind == chasm_model::CommandKind::Agent);
-            div()
+            let row = match &entry.choice {
+                Choice::Command(command) => command_row(command, &entry.hits, lit),
+                Choice::File(path) => {
+                    let change = menu.listing.as_ref().and_then(|l| l.change(path));
+                    file_row(path, &entry.hits, change, lit)
+                }
+            };
+            let row = row
                 .id(("completion", ix))
-                .flex_none()
-                .h(px(chasm_ui::menu::ROW_HEIGHT))
-                .flex()
-                .items_center()
-                .gap(style::space::S12)
-                .px(style::space::S8)
-                .rounded(style::radius::R5)
-                .cursor_pointer()
-                .text_color(c.text)
-                .when(lit, |row| row.bg(c.menu_selected))
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w(name_width)
-                        .truncate()
-                        .child(SharedString::from(name)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(style::size::S11_5)
-                        .text_color(if lit { c.muted } else { c.faint })
-                        .children(detail.map(SharedString::from)),
-                )
-                .when(agent, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .text_size(style::size::S11_5)
-                            .text_color(c.faint)
-                            .child("agent"),
-                    )
-                })
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if this.completing.selected != ix {
                         this.completing.selected = ix;
@@ -528,33 +650,155 @@ impl ChatView {
                     }
                 }))
                 .on_mouse_down(MouseButton::Left, {
-                    let choice = choice.clone();
+                    let choice = entry.choice.clone();
                     let answered = menu.answered.clone();
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         window.prevent_default();
-                        this.put(choice.clone(), answered.clone(), window, cx);
+                        this.put(choice.clone(), answered.clone(), false, window, cx);
                     })
-                })
+                });
+            // A heading belongs to the row under it, so rows scroll into
+            // view with theirs.
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .children(
+                    entry
+                        .heading
+                        .as_ref()
+                        .map(|h| menu_heading(&h.text, h.code, ix == 0)),
+                )
+                .child(row)
         });
-        let panel = chasm_ui::menu::panel(&c)
+        let list = div()
             .id("completion-menu")
-            .w(width)
-            .max_h(px(chasm_ui::menu::ROW_HEIGHT * 8.5))
+            .flex()
+            .flex_col()
+            .max_h(px(MENU_LIST_MAX))
             .overflow_y_scroll()
             .track_scroll(&menu.scroll)
+            .p(style::space::S4)
+            .children(rows);
+        let list = if menu.entries.is_empty() {
+            let query = menu.trigger.as_ref().map_or("", |t| t.query.as_str());
+            let (title, hint) = match kind {
+                Kind::Command
+                    if self
+                        .live_ref(cx)
+                        .is_some_and(|l| !l.state.commands.is_empty()) =>
+                {
+                    (
+                        empty_title("No command matches ", &format!("/{query}"), ""),
+                        format!("↵ sends it to {harness} as typed"),
+                    )
+                }
+                Kind::Command => (
+                    empty_title(&format!("{harness} has no commands Chasm can list"), "", ""),
+                    "Type one in full; ↵ sends it as typed".to_owned(),
+                ),
+                Kind::File => {
+                    let name = self
+                        .files_root()
+                        .and_then(|(root, _)| root.file_name()?.to_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    (
+                        empty_title(
+                            "No file matches ",
+                            &format!("@{query}"),
+                            &format!(" in {name}"),
+                        ),
+                        "esc keeps it as plain text".to_owned(),
+                    )
+                }
+            };
+            list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .px(style::space::S6)
+                    .pt(px(8.))
+                    .pb(px(9.))
+                    .child(title)
+                    .child(
+                        div()
+                            .text_size(style::size::S11_5)
+                            .text_color(style::faint())
+                            .child(hint),
+                    ),
+            )
+        } else {
+            list
+        };
+        let source = menu
+            .entries
+            .get(menu.selected)
+            .map(|entry| match &entry.choice {
+                Choice::Command(command) => {
+                    div().child(SharedString::from(command_source(command, harness)))
+                }
+                Choice::File(path) if path.ends_with('/') => div()
+                    .flex()
+                    .child(code_text(path))
+                    .child(" · ⇥ opens it, ↵ mentions the folder"),
+                Choice::File(_) => div().flex().children(self.files_root().map(|(root, _)| {
+                    code_text(&format!(
+                        "{}/",
+                        crate::sidebar::tilde(&root.to_string_lossy())
+                    ))
+                })),
+            });
+        let verb = match kind {
+            Kind::Command => "insert",
+            Kind::File => "mention",
+        };
+        let keys: Vec<Div> = if menu.entries.is_empty() {
+            vec![key_hint(&["esc"], Some("close"))]
+        } else {
+            vec![
+                key_hint(&["↑", "↓"], None),
+                key_hint(&["↵"], Some(verb)),
+                key_hint(&["esc"], None),
+            ]
+        };
+        let footer = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S12)
+            .h(px(29.))
+            .px(style::space::S10)
+            .border_t_1()
+            .border_color(style::border())
+            .bg(style::mix(style::bg(), 0.35, style::panel2()))
+            .text_color(style::faint())
+            .text_size(style::size::S11_5)
+            .whitespace_nowrap()
+            .child(div().flex_1().min_w_0().overflow_hidden().children(source))
+            .children(keys);
+        let panel = chasm_ui::menu::panel(&chasm_ui::theme::Palette::dark())
+            .id("completion-panel")
+            .p_0()
+            .w(width)
+            .rounded(style::radius::R9)
+            .bg(style::panel2())
+            .border_color(style::edge())
+            .overflow_hidden()
             .mb(px(6.))
             // The editor keeps the focus when the pointer misses a row.
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 cx.stop_propagation();
                 window.prevent_default();
             })
-            .children(rows);
+            .child(list)
+            .child(footer);
         Some(
             div()
                 .absolute()
                 .top_0()
-                .left_0()
+                .left(left)
                 .child(
                     deferred(
                         anchored()
@@ -701,7 +945,8 @@ impl ChatView {
         let editor = self.editor.read(cx);
         let unmoved = editor.text() == asked_on
             && editor.selected_range() == selection
-            && !self.completing.showing();
+            // A menu with choices takes ↑; an empty one lets it through.
+            && (!self.completing.showing() || self.completing.entries.is_empty());
         if unmoved && let Some(shown) = self.recall.step(true, &asked_on) {
             self.show_recalled(&shown, true, cx);
         }
@@ -915,7 +1160,7 @@ impl ChatView {
             ))
         })
         .relative()
-        .children(self.completion_menu(focused, cx))
+        .children(self.completion_menu(focused, window, cx))
         .when(self.mode == Mode::Active, |b| {
             b.drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(style::accent()))
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -923,10 +1168,10 @@ impl ChatView {
                 }))
         });
 
-        let context = if self.completing.showing() {
-            MENU_CONTEXT
-        } else {
-            CONTEXT
+        let context = match self.completing.showing() {
+            true if self.completing.entries.is_empty() => EMPTY_MENU_CONTEXT,
+            true => MENU_CONTEXT,
+            false => CONTEXT,
         };
         div()
             .when(self.mode == Mode::Active, |d| d.key_context(context))
@@ -934,7 +1179,16 @@ impl ChatView {
             .on_action(cx.listener(|this, _: &MenuDown, _, cx| this.move_in_menu(true, cx)))
             .on_action(cx.listener(|this, _: &MenuChoose, window, cx| {
                 let ix = this.completing.selected;
-                this.choose(ix, window, cx);
+                this.choose(ix, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MenuOpen, window, cx| {
+                let ix = this.completing.selected;
+                this.choose(ix, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteMention, _, cx| {
+                if !this.delete_mention(cx) {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &MenuClose, _, cx| {
                 if let Some(t) = &this.completing.trigger {
@@ -1590,4 +1844,299 @@ fn send_button(
         .when(live, |b| b.cursor_pointer())
         .children(key.map(|k| kbd(k, if primary { Cap::OnAccent } else { Cap::Fill })))
         .child(label)
+}
+
+/// A command's row (`.acr`): its name, the query's letters in it marked,
+/// with what its arguments are, its description, and where it is from.
+fn command_row(command: &chasm_model::AgentCommand, hits: &[usize], lit: bool) -> Div {
+    let prefix = match command.kind {
+        chasm_model::CommandKind::Command => "/",
+        chasm_model::CommandKind::Agent => "@agent-",
+    };
+    let offset = prefix.chars().count();
+    let shown: Vec<usize> = hits.iter().map(|h| h + offset).collect();
+    let name = format!("{prefix}{}", command.name);
+    let (tag, color) = command_tag(command);
+    menu_row(lit)
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_baseline()
+                .min_w(px(150.))
+                .font_family(style::mono())
+                .text_size(style::size::S12)
+                .text_color(style::text())
+                .child(marked(&name, &shown, &[]))
+                .children(command.argument_hint.clone().map(|hint| {
+                    div()
+                        .ml(px(7.))
+                        .text_size(style::size::S11)
+                        .text_color(style::faint())
+                        .child(hint)
+                })),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(if lit { style::text2() } else { style::muted() })
+                .children(command.description.clone()),
+        )
+        .children(tag.map(|tag| {
+            div()
+                .flex_none()
+                .h(px(17.))
+                .px(style::space::S6)
+                .border_1()
+                .border_color(color.map_or(style::edge(), |c| style::mix(c, 0.35, style::edge())))
+                .rounded(style::radius::R9)
+                .text_size(style::size::S10_5)
+                .line_height(px(15.))
+                .text_color(color.unwrap_or(style::faint()))
+                .child(tag)
+        }))
+}
+
+/// A file's or directory's row: its icon, its path with the query's
+/// letters marked, how git sees it changed and when, and a chevron into a
+/// directory.
+fn file_row(path: &str, hits: &[usize], change: Option<&crate::files::Changed>, lit: bool) -> Div {
+    let dir = path.ends_with('/');
+    let base = path.trim_end_matches('/').rfind('/').map_or(0, |i| i + 1);
+    let dir_chars = path[..base].chars().count();
+    let dims: Vec<usize> = (0..dir_chars).collect();
+    let (letter, color, ago) = match change {
+        Some(c) if c.added => ("A", style::run(), c.modified),
+        Some(c) => ("M", style::wait(), c.modified),
+        None => ("", style::faint(), None),
+    };
+    menu_row(lit)
+        .child(
+            icon(
+                if dir { Icon::Folder } else { Icon::File },
+                style::icon::I13,
+            )
+            .flex_none()
+            .text_color(if dir { style::muted() } else { style::faint() }),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(style::mono())
+                .text_size(style::size::S12)
+                .text_color(style::text())
+                .child(marked(
+                    path,
+                    hits,
+                    &dims
+                        .iter()
+                        .map(|&i| (i, if lit { style::text2() } else { style::muted() }))
+                        .collect::<Vec<_>>(),
+                )),
+        )
+        .when(change.is_some(), |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .w(px(10.))
+                    .text_center()
+                    .font_family(style::mono())
+                    .text_size(style::size::S11)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color)
+                    .child(letter),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(px(22.))
+                    .text_right()
+                    .text_size(style::size::S11)
+                    .text_color(style::faint())
+                    .children(ago.map(since)),
+            )
+        })
+        .when(dir, |row| {
+            row.child(
+                icon(Icon::ChevronRight, style::icon::I11)
+                    .flex_none()
+                    .text_color(style::faint()),
+            )
+        })
+}
+
+/// A menu row's box: 28 px, its selection the menu's.
+fn menu_row(lit: bool) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S10)
+        .h(px(28.))
+        .px(style::space::S8)
+        .rounded(style::radius::R5)
+        .cursor_pointer()
+        .text_color(style::text2())
+        .when(lit, |row| row.bg(style::sel()).text_color(style::text()))
+}
+
+/// `text` with the characters at `hits` in the accent, bold, and those
+/// at `colored` in their color.
+fn marked(text: &str, hits: &[usize], colored: &[(usize, gpui::Rgba)]) -> StyledText {
+    let mut runs: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    for (n, (at, c)) in text.char_indices().enumerate() {
+        let hit = hits.contains(&n);
+        let color = colored.iter().find(|(i, _)| *i == n).map(|(_, c)| *c);
+        if !hit && color.is_none() {
+            continue;
+        }
+        let style = HighlightStyle {
+            color: Some(
+                if hit {
+                    style::accent()
+                } else {
+                    color.unwrap_or(style::text())
+                }
+                .into(),
+            ),
+            font_weight: hit.then_some(FontWeight::SEMIBOLD),
+            ..HighlightStyle::default()
+        };
+        let range = at..at + c.len_utf8();
+        match runs.last_mut() {
+            Some((last, s)) if last.end == at && *s == style => last.end = range.end,
+            _ => runs.push((range, style)),
+        }
+    }
+    StyledText::new(SharedString::from(text.to_owned())).with_highlights(runs)
+}
+
+/// A heading over a section of the menu (`.mh`): a name, or a directory
+/// as code.
+fn menu_heading(text: &str, code: bool, first: bool) -> Div {
+    let heading = div()
+        .flex_none()
+        .flex()
+        .px(style::space::S8)
+        .pt(if first { px(3.) } else { px(7.) })
+        .pb(style::space::S4)
+        .text_size(style::size::S10_5)
+        .text_color(style::faint());
+    if code {
+        heading
+            .font_family(style::mono())
+            .font_weight(FontWeight::MEDIUM)
+            .opacity(0.8)
+            .child(text.to_owned())
+    } else {
+        heading
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text.to_uppercase())
+    }
+}
+
+/// Why the menu has no choices, with what was typed as code.
+fn empty_title(before: &str, code: &str, after: &str) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(style::text2())
+        .child(before.to_owned())
+        .when(!code.is_empty(), |d| {
+            d.child(
+                div()
+                    .font_family(style::mono())
+                    .text_size(style::size::S12)
+                    .text_color(style::text())
+                    .child(code.to_owned()),
+            )
+        })
+        .child(after.to_owned())
+}
+
+/// A path in the footer, as code.
+fn code_text(text: &str) -> Div {
+    div()
+        .flex_none()
+        .font_family(style::mono())
+        .text_size(style::size::S11)
+        .text_color(style::muted())
+        .child(text.to_owned())
+}
+
+/// Keys and what they do, in the footer (`.kh`).
+fn key_hint(keys: &[&str], label: Option<&str>) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S5)
+        .children(keys.iter().map(|k| kbd(k.to_string(), Cap::Outline)))
+        .children(label.map(str::to_owned))
+}
+
+/// A command's tag, where it is from, and its color.
+fn command_tag(command: &chasm_model::AgentCommand) -> (Option<String>, Option<gpui::Rgba>) {
+    use chasm_model::{CommandKind, CommandSource};
+    if command.kind == CommandKind::Agent {
+        return (Some("agent".into()), Some(style::wait()));
+    }
+    match &command.source {
+        Some(CommandSource::Project) => (Some("project".into()), Some(style::accent())),
+        Some(CommandSource::User) => (Some("user".into()), Some(style::merged())),
+        Some(CommandSource::Plugin { name }) => (Some(name.clone()), Some(style::run())),
+        Some(CommandSource::Synced) => (Some("claude.ai".into()), None),
+        Some(CommandSource::BuiltIn) => (Some("built-in".into()), None),
+        None => (None, None),
+    }
+}
+
+/// Where the footer says a command is from.
+fn command_source(command: &chasm_model::AgentCommand, harness: &str) -> String {
+    use chasm_model::{CommandKind, CommandSource};
+    if command.kind == CommandKind::Agent {
+        return format!("A subagent {harness} can hand work to");
+    }
+    match &command.source {
+        Some(CommandSource::Project) => "Defined in this project".into(),
+        Some(CommandSource::User) => "Defined in your own configuration".into(),
+        Some(CommandSource::Plugin { name }) => format!("From the {name} plugin"),
+        Some(CommandSource::Synced) => "Synced from claude.ai".into(),
+        Some(CommandSource::BuiltIn) => format!("Built into {harness}"),
+        None => format!("From {harness}"),
+    }
+}
+
+/// How long ago `at` was, briefly: `now`, `5m`, `3h`, `2d`.
+fn since(at: std::time::SystemTime) -> String {
+    let minutes = at.elapsed().map_or(0, |d| d.as_secs() / 60);
+    match minutes {
+        0 => "now".into(),
+        m if m < 60 => format!("{m}m"),
+        m if m < 1440 => format!("{}h", m / 60),
+        m => format!("{}d", m / 1440),
+    }
+}
+
+/// Whether `token` names something there is: a command or agent the
+/// agent has, or a file or directory of `listing`, the worktree's paths
+/// and the session's directory in it.
+pub(super) fn known_mention(
+    token: &mentions::Token,
+    commands: &[chasm_model::AgentCommand],
+    listing: Option<&(crate::files::Paths, String)>,
+) -> bool {
+    match token {
+        mentions::Token::Command(name) => mentions::has_command(commands, name),
+        mentions::Token::Agent(name) => mentions::has_agent(commands, name),
+        mentions::Token::Path(path) => {
+            listing.is_some_and(|(l, inside)| l.contains(&completion::mentioned(path, inside)))
+        }
+    }
 }

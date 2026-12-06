@@ -3,15 +3,19 @@
 //! worktree after an `@` that starts a word.
 //!
 //! [`trigger`] finds the word being completed, [`commands`] and [`files`]
-//! rank what may complete it, and [`Choice::accept`] says how the text
+//! list what may complete it, and [`Choice::accept`] says how the text
 //! changes when one is chosen.
 
 use std::ops::Range;
 
-use chasm_model::{AgentCommand, CommandKind};
+use chasm_model::{AgentCommand, CommandKind, CommandSource};
 
-/// The most choices a menu offers.
+use crate::files::Listing;
+
+/// The most choices a search offers.
 pub const LIMIT: usize = 50;
+/// The most entries of one directory listed.
+const LISTED: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -57,7 +61,8 @@ pub fn trigger(text: &str, selection: Range<usize>) -> Option<Trigger> {
         '@' => Kind::File,
         _ => return None,
     };
-    if caret == start {
+    // A path isn't a command.
+    if caret == start || (kind == Kind::Command && text[start + 1..caret].contains('/')) {
         return None;
     }
     Some(Trigger {
@@ -104,7 +109,7 @@ impl Choice {
     /// What it puts in the prompt: `/name` for a command or skill,
     /// `@agent-name` for an agent, and `@path` for a file, relative to
     /// `cwd_in_root` (the session's directory relative to the worktree),
-    /// quoted if it has whitespace.
+    /// quoted if it would read as something else.
     pub fn insert(&self, cwd_in_root: &str) -> String {
         match self {
             Choice::Command(c) => match c.kind {
@@ -113,7 +118,7 @@ impl Choice {
             },
             Choice::File(path) => {
                 let path = relative(path, cwd_in_root);
-                if path.contains(char::is_whitespace) {
+                if super::mentions::needs_quotes(&path) {
                     format!("@\"{path}\"")
                 } else {
                     format!("@{path}")
@@ -122,19 +127,25 @@ impl Choice {
         }
     }
 
+    /// Whether it is a directory, which a choice can open.
+    pub fn is_dir(&self) -> bool {
+        matches!(self, Choice::File(path) if path.ends_with('/'))
+    }
+
     /// The edit choosing it makes to `text`: the range to replace, what
     /// replaces it, and where the caret goes after. The word is replaced
     /// whole, and a space follows it unless one does already; the caret
-    /// lands after the space. A directory takes no space, so the menu goes
-    /// on to what it holds.
+    /// lands after the space. A directory chosen to `open` takes no space,
+    /// so the menu goes on to what it holds.
     pub fn accept(
         &self,
         text: &str,
         trigger: &Trigger,
         cwd_in_root: &str,
+        open: bool,
     ) -> (Range<usize>, String, usize) {
         let mut insert = self.insert(cwd_in_root);
-        if matches!(self, Choice::File(path) if path.ends_with('/')) {
+        if open && self.is_dir() {
             // Inside a quoted directory's closing quote.
             let caret = trigger.range.start + insert.trim_end_matches('"').len();
             return (trigger.range.clone(), insert, caret);
@@ -148,26 +159,6 @@ impl Choice {
         }
         let caret = trigger.range.start + insert.len() + after.map_or(0, char::len_utf8);
         (trigger.range.clone(), insert, caret)
-    }
-
-    /// Its name in the menu, and what follows it there: a command's
-    /// description, or the directory holding a file.
-    pub fn label(&self) -> (String, Option<String>) {
-        match self {
-            Choice::Command(c) => {
-                let name = match c.kind {
-                    CommandKind::Command => format!("/{}", c.name),
-                    CommandKind::Agent => c.name.clone(),
-                };
-                (name, c.description.clone())
-            }
-            Choice::File(path) => {
-                let trimmed = path.trim_end_matches('/');
-                let (dir, name) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
-                let name = format!("{name}{}", &path[trimmed.len()..]);
-                (name, (!dir.is_empty()).then(|| dir.to_owned()))
-            }
-        }
     }
 }
 
@@ -214,9 +205,101 @@ pub fn resolve(query: &str, cwd_in_root: &str) -> String {
     parts.join("/")
 }
 
+/// The path a mention of `path` names, relative to the worktree:
+/// mentions are relative to `cwd_in_root`, a bare name included.
+pub fn mentioned(path: &str, cwd_in_root: &str) -> String {
+    resolve(&format!("./{path}"), cwd_in_root)
+}
+
+/// A heading over the choices that follow it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heading {
+    pub text: String,
+    /// It names a directory, drawn as code.
+    pub code: bool,
+}
+
+/// A choice as the menu shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub choice: Choice,
+    /// The heading over it, on the first of a section.
+    pub heading: Option<Heading>,
+    /// Which characters of its name the query matched, by index: of a
+    /// command's name, or of a file's whole path.
+    pub hits: Vec<usize>,
+}
+
+/// Where a command comes from, as the menu groups them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    Project,
+    User,
+    Plugin,
+    Synced,
+    /// Defined somewhere the agent doesn't say.
+    Other,
+    Agent,
+    BuiltIn,
+}
+
+impl Group {
+    pub fn of(command: &AgentCommand) -> Self {
+        if command.kind == CommandKind::Agent {
+            return Group::Agent;
+        }
+        match command.source {
+            Some(CommandSource::Project) => Group::Project,
+            Some(CommandSource::User) => Group::User,
+            Some(CommandSource::Plugin { .. }) => Group::Plugin,
+            Some(CommandSource::Synced) => Group::Synced,
+            Some(CommandSource::BuiltIn) => Group::BuiltIn,
+            None => Group::Other,
+        }
+    }
+
+    fn heading(self) -> Option<&'static str> {
+        Some(match self {
+            Group::Project => "Project",
+            Group::User => "User",
+            Group::Plugin => "Plugins",
+            Group::Synced => "claude.ai",
+            Group::Agent => "Agents",
+            Group::BuiltIn => "Built-in",
+            Group::Other => return None,
+        })
+    }
+}
+
 /// The commands matching `query`, best first. An empty query lists them
-/// all as the agent reported them.
-pub fn commands(list: &[AgentCommand], query: &str) -> Vec<Choice> {
+/// all, the user's own before the agent's built-ins, under headings.
+pub fn commands(list: &[AgentCommand], query: &str) -> Vec<Entry> {
+    if query.is_empty() {
+        let mut all: Vec<&AgentCommand> = list.iter().collect();
+        // Stable, so each group keeps the agent's order.
+        all.sort_by_key(|c| Group::of(c));
+        let headed = all.first().map(|c| Group::of(c)) != all.last().map(|c| Group::of(c));
+        let mut last = None;
+        return all
+            .into_iter()
+            .map(|c| {
+                let group = Group::of(c);
+                let heading = (headed && last != Some(group))
+                    .then(|| group.heading())
+                    .flatten()
+                    .map(|text| Heading {
+                        text: text.to_owned(),
+                        code: false,
+                    });
+                last = Some(group);
+                Entry {
+                    choice: Choice::Command(c.clone()),
+                    heading,
+                    hits: Vec::new(),
+                }
+            })
+            .collect();
+    }
     let mut hits: Vec<(i32, &AgentCommand)> = list
         .iter()
         .filter_map(|c| Some((score(query, &c.name)?, c)))
@@ -225,18 +308,52 @@ pub fn commands(list: &[AgentCommand], query: &str) -> Vec<Choice> {
     hits.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
     hits.into_iter()
         .take(LIMIT)
-        .map(|(_, c)| Choice::Command(c.clone()))
+        .map(|(_, c)| Entry {
+            choice: Choice::Command(c.clone()),
+            heading: None,
+            hits: positions(query, &c.name),
+        })
         .collect()
 }
 
-/// The paths matching `query`, best first: by their name, or by the
-/// whole path when the query has a `/` or the name doesn't match, with
-/// shorter paths first among equals. An empty query lists the shallowest.
-/// A query naming a directory lists what it holds, not it.
-pub fn files(paths: &[String], query: &str) -> Vec<Choice> {
-    let mut hits: Vec<(i32, &String)> = paths
+/// The paths of `listing` matching `query`, relative to the worktree. An
+/// empty query lists the files changed in the worktree, then what is at
+/// its top; one naming a directory, ending in `/`, lists what it holds.
+/// Either lists directories first. Any other is searched: by name, or by
+/// the whole path when the query has a `/` or the name doesn't match,
+/// with shorter paths first among equals.
+pub fn files(listing: &Listing, query: &str) -> Vec<Entry> {
+    let heading = |text: &str, code| {
+        Some(Heading {
+            text: text.to_owned(),
+            code,
+        })
+    };
+    if query.is_empty() {
+        let changed = listing
+            .changed
+            .iter()
+            .take(LIMIT)
+            .enumerate()
+            .map(|(n, c)| Entry {
+                choice: Choice::File(c.path.clone()),
+                heading: if n == 0 {
+                    heading("Changed in this worktree", false)
+                } else {
+                    None
+                },
+                hits: Vec::new(),
+            });
+        let mut out: Vec<Entry> = changed.collect();
+        out.extend(children(listing, "", heading("Worktree", false)));
+        return out;
+    }
+    if query.ends_with('/') && listing.contains(query) {
+        return children(listing, query, heading(query, true));
+    }
+    let mut hits: Vec<(i32, &String)> = listing
+        .paths
         .iter()
-        .filter(|p| !(query.ends_with('/') && *p == query))
         .filter_map(|p| Some((path_score(query, p)?, p)))
         .collect();
     let depth = |p: &str| p.trim_end_matches('/').matches('/').count();
@@ -248,8 +365,63 @@ pub fn files(paths: &[String], query: &str) -> Vec<Choice> {
     });
     hits.into_iter()
         .take(LIMIT)
-        .map(|(_, p)| Choice::File(p.clone()))
+        .map(|(_, p)| Entry {
+            choice: Choice::File(p.clone()),
+            heading: None,
+            hits: path_hits(query, p),
+        })
         .collect()
+}
+
+/// What directory `dir` (empty for the worktree) holds, directories first,
+/// under `heading`.
+fn children(listing: &Listing, dir: &str, heading: Option<Heading>) -> Vec<Entry> {
+    let mut kids: Vec<&String> = listing
+        .paths
+        .iter()
+        .filter(|p| {
+            p.len() > dir.len()
+                && p.starts_with(dir)
+                && !p[dir.len()..].trim_end_matches('/').contains('/')
+        })
+        .collect();
+    kids.sort_by(|a, b| {
+        b.ends_with('/')
+            .cmp(&a.ends_with('/'))
+            .then_with(|| a.cmp(b))
+    });
+    let mut heading = heading;
+    kids.into_iter()
+        .take(LISTED)
+        .map(|p| Entry {
+            choice: Choice::File(p.clone()),
+            heading: heading.take(),
+            hits: Vec::new(),
+        })
+        .collect()
+}
+
+/// Which characters of `path` [`path_score`] matched `query` to.
+fn path_hits(query: &str, path: &str) -> Vec<usize> {
+    let trimmed = path.trim_end_matches('/');
+    let (dir, name) = trimmed.rsplit_once('/').unwrap_or(("", trimmed));
+    let base = if dir.is_empty() {
+        0
+    } else {
+        dir.chars().count() + 1
+    };
+    if !query.contains('/') {
+        let whole = score(query, path);
+        if let Some(s) = score(query, name)
+            && whole.is_none_or(|w| w <= s)
+        {
+            return positions(query, name)
+                .into_iter()
+                .map(|i| i + base)
+                .collect();
+        }
+    }
+    positions(query, path)
 }
 
 /// How well `query` matches `path`: its name scores higher than the rest.
@@ -286,10 +458,23 @@ const PREFIX: i32 = 500;
 /// lower for gaps, highest for the whole text or its start. `None` if it
 /// doesn't match; an empty query matches everything equally.
 pub fn score(query: &str, text: &str) -> Option<i32> {
+    align(query, text, false).map(|(s, _)| s)
+}
+
+/// Which characters of `text`, by index, the best alignment of `query`
+/// to it matches; none if it doesn't match.
+pub fn positions(query: &str, text: &str) -> Vec<usize> {
+    align(query, text, true)
+        .map(|(_, at)| at)
+        .unwrap_or_default()
+}
+
+/// [`score`], and with `trace` the characters it matched.
+fn align(query: &str, text: &str, trace: bool) -> Option<(i32, Vec<usize>)> {
     let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
     let q: Vec<char> = query.chars().map(lower).collect();
     if q.is_empty() {
-        return Some(0);
+        return Some((0, Vec::new()));
     }
     let raw: Vec<char> = text.chars().collect();
     let t: Vec<char> = raw.iter().copied().map(lower).collect();
@@ -314,37 +499,69 @@ pub fn score(query: &str, text: &str) -> Option<i32> {
             }
         })
         .collect();
+    // With `trace`, where each character's best alignment matched the
+    // one before.
+    let mut back: Vec<Vec<usize>> = Vec::new();
     for &qc in &q[1..] {
         let mut next = vec![NONE; t.len()];
+        let mut from = vec![0; if trace { t.len() } else { 0 }];
         // The best of `row[k] + GAP * k` for `k` before the previous
         // character, to score a gap from it in constant time.
-        let mut far = NONE;
+        let (mut far, mut far_at) = (NONE, 0);
         for j in 1..t.len() {
             if j >= 2 {
-                far = far.max(row[j - 2].saturating_add(GAP * (j as i32 - 2)));
+                let k = row[j - 2].saturating_add(GAP * (j as i32 - 2));
+                if k > far {
+                    (far, far_at) = (k, j - 2);
+                }
             }
             if t[j] != qc {
                 continue;
             }
             let run = row[j - 1].saturating_add(CONSECUTIVE);
             let gap = far.saturating_sub(GAP * (j as i32 - 1));
-            let best = run.max(gap);
+            let (best, at) = if run >= gap {
+                (run, j - 1)
+            } else {
+                (gap, far_at)
+            };
             if best > NONE / 2 {
                 next[j] = best + MATCH + bonus(j);
+                if trace {
+                    from[j] = at;
+                }
             }
         }
         row = next;
+        if trace {
+            back.push(from);
+        }
     }
-    let best = row.into_iter().max().filter(|s| *s > NONE / 2)?;
+    let (end, best) = row
+        .into_iter()
+        .enumerate()
+        .filter(|(_, s)| *s > NONE / 2)
+        .max_by_key(|(j, s)| (*s, std::cmp::Reverse(*j)))?;
+    let mut at = Vec::new();
+    if trace {
+        at.push(end);
+        let mut j = end;
+        for from in back.iter().rev() {
+            j = from[j];
+            at.push(j);
+        }
+        at.reverse();
+    }
     let whole: String = t.iter().collect();
     let query: String = q.iter().collect();
-    Some(if whole == query {
+    let best = if whole == query {
         best + EXACT
     } else if whole.starts_with(&query) {
         best + PREFIX
     } else {
         best
-    })
+    };
+    Some((best, at))
 }
 
 #[cfg(test)]
@@ -372,6 +589,8 @@ mod tests {
         assert_eq!(at("hi /comp", 8), None);
         assert_eq!(at(" /comp", 6), None);
         assert_eq!(at("hi\n/comp", 8), None);
+        // A path isn't a command.
+        assert_eq!(at("/usr/bin", 8), None);
     }
 
     #[test]
@@ -396,7 +615,7 @@ mod tests {
         let t = at("read @srx next", 8).unwrap();
         assert_eq!((t.range.clone(), t.query.as_str()), (5..9, "sr"));
         let choice = Choice::File("src/main.rs".into());
-        let (range, insert, caret) = choice.accept("read @srx next", &t, "");
+        let (range, insert, caret) = choice.accept("read @srx next", &t, "", false);
         assert_eq!((range, insert.as_str()), (5..9, "@src/main.rs"));
         // The space after it is kept, and the caret goes past it.
         assert_eq!(caret, 5 + "@src/main.rs".len() + 1);
@@ -418,6 +637,7 @@ mod tests {
                 name: name.into(),
                 description: None,
                 argument_hint: None,
+                source: None,
             })
         };
         assert_eq!(
@@ -443,16 +663,15 @@ mod tests {
         );
 
         let t = at("see @sr", 7).unwrap();
-        let (range, insert, caret) = file("src/").accept("see @sr", &t, "");
+        let (range, insert, caret) = file("src/").accept("see @sr", &t, "", true);
         assert_eq!((range, insert.as_str(), caret), (4..7, "@src/", 9));
-        assert_eq!(
-            file("src/deep/").label(),
-            ("deep/".into(), Some("src".into()))
-        );
-        assert_eq!(file("a.rs").label(), ("a.rs".into(), None));
+        // Mentioned rather than opened, a directory is done.
+        let (_, insert, caret) = file("src/").accept("see @sr", &t, "", false);
+        assert_eq!((insert.as_str(), caret), ("@src/ ", 10));
 
         let t = at("/co", 3).unwrap();
-        let (range, insert, caret) = command(CommandKind::Command, "compact").accept("/co", &t, "");
+        let (range, insert, caret) =
+            command(CommandKind::Command, "compact").accept("/co", &t, "", true);
         assert_eq!((range, insert.as_str(), caret), (0..3, "/compact ", 9));
     }
 
@@ -465,7 +684,7 @@ mod tests {
             (t.kind, t.range.clone(), t.query.as_str()),
             (Kind::File, 4..18, "docs/a")
         );
-        let (range, insert, _) = Choice::File("docs/a c.md".into()).accept(text, &t, "");
+        let (range, insert, _) = Choice::File("docs/a c.md".into()).accept(text, &t, "", false);
         assert_eq!((range, insert.as_str()), (4..18, "@\"docs/a c.md\""));
         // Still open, its word runs to the next space.
         assert_eq!(
@@ -483,7 +702,7 @@ mod tests {
         let file = |p: &str| Choice::File(p.into());
         // A quoted directory leaves the caret inside its quotes.
         let t = at("@my", 3).unwrap();
-        let (_, insert, caret) = file("my docs/").accept("@my", &t, "");
+        let (_, insert, caret) = file("my docs/").accept("@my", &t, "", true);
         assert_eq!((insert.as_str(), caret), ("@\"my docs/\"", 10));
         assert_eq!(at(&insert, caret).map(|t| t.query), Some("my docs/".into()));
         // The session's own directory.
@@ -494,15 +713,22 @@ mod tests {
         assert_eq!(resolve("src/ma", "crates/app"), "crates/app/src/ma");
         assert_eq!(resolve("src/", ""), "src/");
         assert_eq!(resolve("main", "crates/app"), "main");
-        let paths: Vec<String> = ["src/", "src/main.rs"].map(str::to_owned).to_vec();
-        assert_eq!(files(&paths, "src/"), [file("src/main.rs")]);
+        // A mention is always relative to the session's directory.
+        assert_eq!(mentioned("main.rs", "crates/app"), "crates/app/main.rs");
+        assert_eq!(mentioned("docs/", ""), "docs/");
+        assert_eq!(mentioned("../core/", "crates/app"), "crates/core/");
+        let listing = Listing::new(
+            ["src/", "src/main.rs"].map(str::to_owned).to_vec(),
+            Vec::new(),
+        );
+        assert_eq!(chosen(files(&listing, "src/")), ["src/main.rs"]);
     }
 
     #[test]
     fn choosing_steps_over_a_wide_space() {
         let text = "/co\u{3000}args";
         let t = at(text, 3).unwrap();
-        let (_, insert, caret) = Choice::File("a".into()).accept(text, &t, "");
+        let (_, insert, caret) = Choice::File("a".into()).accept(text, &t, "", false);
         assert_eq!(insert, "@a");
         assert!(text.replacen("/co", &insert, 1).is_char_boundary(caret));
         assert_eq!(caret, 2 + '\u{3000}'.len_utf8());
@@ -533,22 +759,57 @@ mod tests {
                 name: (*n).into(),
                 description: None,
                 argument_hint: None,
+                source: None,
             })
             .collect();
-        let names = |q: &str| {
-            commands(&list, q)
-                .into_iter()
-                .map(|c| match c {
-                    Choice::Command(c) => c.name,
-                    Choice::File(_) => unreachable!(),
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(""), ["review", "compact", "context", "commit"]);
-        assert_eq!(names("com"), ["compact", "commit"]);
+        let names = |list: &[AgentCommand], q: &str| chosen(commands(list, q));
+        assert_eq!(names(&list, ""), ["review", "compact", "context", "commit"]);
+        // Nowhere to say they come from, they have no headings.
+        assert!(commands(&list, "").iter().all(|e| e.heading.is_none()));
+        assert_eq!(names(&list, "com"), ["compact", "commit"]);
         // A run beats a gap; a shorter gap beats a longer one.
-        assert_eq!(names("cot"), ["context", "commit", "compact"]);
-        assert_eq!(names("zz"), Vec::<String>::new());
+        assert_eq!(names(&list, "cot"), ["context", "commit", "compact"]);
+        assert_eq!(names(&list, "zz"), Vec::<String>::new());
+        assert_eq!(commands(&list, "cot")[0].hits, [0, 1, 3]);
+
+        // Unfiltered, the user's own come first, by where they are from.
+        let from = |name: &str, kind, source| AgentCommand {
+            kind,
+            name: name.into(),
+            description: None,
+            argument_hint: None,
+            source,
+        };
+        let list = [
+            from(
+                "compact",
+                CommandKind::Command,
+                Some(CommandSource::BuiltIn),
+            ),
+            from("Explore", CommandKind::Agent, None),
+            from("mine", CommandKind::Command, Some(CommandSource::User)),
+            from("ours", CommandKind::Command, Some(CommandSource::Project)),
+            from("clear", CommandKind::Command, Some(CommandSource::BuiltIn)),
+        ];
+        let all = commands(&list, "");
+        assert_eq!(
+            chosen(all.clone()),
+            ["ours", "mine", "Explore", "compact", "clear"]
+        );
+        let headings: Vec<_> = all
+            .iter()
+            .map(|e| e.heading.as_ref().map(|h| h.text.as_str()))
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                Some("Project"),
+                Some("User"),
+                Some("Agents"),
+                Some("Built-in"),
+                None
+            ]
+        );
     }
 
     #[test]
@@ -564,15 +825,8 @@ mod tests {
         .iter()
         .map(|p| (*p).to_owned())
         .collect();
-        let found = |q: &str| {
-            files(&paths, q)
-                .into_iter()
-                .map(|c| match c {
-                    Choice::File(p) => p,
-                    Choice::Command(_) => unreachable!(),
-                })
-                .collect::<Vec<_>>()
-        };
+        let listing = Listing::new(paths, Vec::new());
+        let found = |q: &str| chosen(files(&listing, q));
         assert_eq!(
             found("composer.rs"),
             [
@@ -585,8 +839,75 @@ mod tests {
         assert_eq!(found("chat/comp"), ["crates/app/src/chat/composer.rs"]);
         // A name matches before a directory that merely holds the letters.
         assert_eq!(found("main")[0], "crates/app/src/main.rs");
-        // Unfiltered, the shallowest and shortest come first.
-        assert_eq!(found("")[..2], ["crates/", "composer.rs"]);
-        assert_eq!(files(&paths, "").len(), paths.len());
+        // The name's letters are what matched.
+        let hits = &files(&listing, "main")[0].hits;
+        assert_eq!(hits, &[15, 16, 17, 18]);
+        assert_eq!(
+            files(&listing, "chat/comp")[0].hits[..5],
+            [15, 16, 17, 18, 19]
+        );
+    }
+
+    #[test]
+    fn browsing_lists_changes_then_a_directory_dirs_first() {
+        let paths = [
+            "docs/",
+            "src/",
+            "src/deep/",
+            "Cargo.toml",
+            "docs/a.md",
+            "src/b.rs",
+            "src/deep/c.rs",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let changed = vec![crate::files::Changed {
+            path: "src/b.rs".into(),
+            added: false,
+            modified: None,
+        }];
+        let listing = Listing::new(paths, changed);
+        let top = files(&listing, "");
+        assert_eq!(
+            chosen(top.clone()),
+            ["src/b.rs", "docs/", "src/", "Cargo.toml"]
+        );
+        let headings: Vec<_> = top
+            .iter()
+            .map(|e| e.heading.as_ref().map(|h| h.text.as_str()))
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                Some("Changed in this worktree"),
+                Some("Worktree"),
+                None,
+                None
+            ]
+        );
+        let src = files(&listing, "src/");
+        assert_eq!(chosen(src.clone()), ["src/deep/", "src/b.rs"]);
+        assert_eq!(
+            src[0].heading,
+            Some(Heading {
+                text: "src/".into(),
+                code: true
+            })
+        );
+        // A name ending in `/` that isn't a directory is searched.
+        assert_eq!(
+            chosen(files(&listing, "rc/")),
+            ["src/", "src/b.rs", "src/deep/", "src/deep/c.rs"]
+        );
+    }
+
+    fn chosen(entries: Vec<Entry>) -> Vec<String> {
+        entries
+            .into_iter()
+            .map(|e| match e.choice {
+                Choice::Command(c) => c.name,
+                Choice::File(p) => p,
+            })
+            .collect()
     }
 }

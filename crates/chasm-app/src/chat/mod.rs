@@ -20,6 +20,7 @@ pub mod composer;
 mod dock;
 mod facts;
 mod markdown;
+mod mentions;
 mod meta;
 pub mod model;
 mod recall;
@@ -1427,6 +1428,7 @@ pub(crate) mod tests {
             name: name.into(),
             description: Some(format!("{name}'s description")),
             argument_hint: None,
+            source: None,
         };
         let state = chasm_model::LiveState {
             commands: vec![
@@ -1452,11 +1454,19 @@ pub(crate) mod tests {
             if !menu.showing() {
                 return Vec::new();
             }
-            menu.choices
+            menu.entries
                 .iter()
                 .enumerate()
-                .map(|(ix, c)| {
-                    let (name, _) = c.label();
+                .map(|(ix, e)| {
+                    let name = match &e.choice {
+                        completion::Choice::Command(c)
+                            if c.kind == chasm_model::CommandKind::Agent =>
+                        {
+                            c.name.clone()
+                        }
+                        completion::Choice::Command(c) => format!("/{}", c.name),
+                        completion::Choice::File(p) => p.clone(),
+                    };
                     if ix == menu.selected {
                         format!("[{name}]")
                     } else {
@@ -1661,6 +1671,79 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(text(&chat, cx), "");
         assert_eq!(sent(cx), 1);
+    }
+
+    /// `chat` working in a new directory holding `files`, kept while the
+    /// returned guard lives.
+    fn in_files(
+        chat: &Entity<ChatView>,
+        files: &[&str],
+        cx: &mut VisualTestContext,
+    ) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for f in files {
+            let path = dir.path().join(f);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        let cwd = dir.path().to_str().unwrap().to_owned();
+        chat.update(cx, |chat, _| {
+            chat.facts = Some(Facts {
+                harness: chasm_model::Harness::Claude,
+                approvals: chasm_model::ApprovalMode::default(),
+                run_approvals: None,
+                model: None,
+                mode: None,
+                effort: None,
+                recall: Vec::new(),
+                blank: false,
+                harnesses: Vec::new(),
+                last_harness: None,
+                project: None,
+                project_name: None,
+                worktree: None,
+                cwd,
+                setup: None,
+            });
+        });
+        dir
+    }
+
+    #[gpui::test]
+    fn an_at_browses_files_tab_opens_a_folder_and_enter_mentions(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        let _dir = in_files(&chat, &["src/main.rs", "src/lib.rs", "README.md"], cx);
+        cx.simulate_input("see @");
+        cx.run_until_parked();
+        assert_eq!(menu(&chat, cx), ["[src/]", "README.md"]);
+        // Tab goes into a folder, and the menu lists what it holds.
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(text(&chat, cx), "see @src/");
+        assert_eq!(menu(&chat, cx), ["[src/lib.rs]", "src/main.rs"]);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&chat, cx), "see @src/lib.rs ");
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+        // Backspace takes the space, then the whole mention.
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(&chat, cx), "see @src/lib.rs");
+        assert_eq!(
+            menu(&chat, cx),
+            Vec::<String>::new(),
+            "a finished mention is no query"
+        );
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(&chat, cx), "see ");
+        // Enter on a folder mentions it.
+        cx.simulate_input("@");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&chat, cx), "see @src/ ");
+        // A mention of something that isn't there is plain text.
+        cx.simulate_input("@nope");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(&chat, cx), "see @src/ @nop");
     }
 
     #[gpui::test]

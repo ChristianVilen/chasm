@@ -107,6 +107,24 @@ pub struct AgentCommand {
     /// What its arguments are, such as `<file>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub argument_hint: Option<String>,
+    /// Where it is defined, when the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<CommandSource>,
+}
+
+/// Where a command is defined.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandSource {
+    /// The project's own, such as its `.claude/commands/`.
+    Project,
+    /// The user's own, such as `~/.claude/commands/` or skills.
+    User,
+    /// A plugin's, named.
+    Plugin { name: String },
+    /// Synced from the user's account, such as claude.ai's.
+    Synced,
+    /// Part of the agent.
+    BuiltIn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

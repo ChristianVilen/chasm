@@ -441,7 +441,25 @@ impl Element for EditorElement {
                     .collect();
                 (visible, found.current.and_then(|ix| ix.checked_sub(first)))
             });
+        let decorations = editor
+            .decorations
+            .as_ref()
+            .filter(|d| d.revision == layout.revision)
+            .map(|d| d.ranges.clone());
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            // A pill reaches 2px past its text on either side.
+            for (range, color) in decorations.into_iter().flatten() {
+                for rect in layout.range_rects(range, false) {
+                    if rect.bottom() < bounds.top() || rect.top() > bounds.bottom() {
+                        continue;
+                    }
+                    let rect = Bounds::new(
+                        rect.origin - point(px(2.), px(0.)),
+                        size(rect.size.width + px(4.), rect.size.height),
+                    );
+                    window.paint_quad(fill(rect, color).corner_radii(px(4.)));
+                }
+            }
             if let Some((ranges, current)) = found {
                 for (ix, range) in ranges.into_iter().enumerate() {
                     let color = if current == Some(ix) {

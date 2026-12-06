@@ -763,12 +763,14 @@ fn available_commands_replace_the_list() {
                     name: "plan".into(),
                     description: Some("Plan before acting".into()),
                     argument_hint: None,
+                    source: None,
                 },
                 AgentCommand {
                     kind: CommandKind::Command,
                     name: "web".into(),
                     description: Some("Search the web".into()),
                     argument_hint: Some("query".into()),
+                    source: None,
                 },
             ]
         }]

@@ -117,6 +117,8 @@ pub struct Icon {
     pub size: Pixels,
     /// Space between the icon and the text.
     pub gap: Pixels,
+    /// Its color; the segment's text color by default.
+    pub color: Option<Hsla>,
 }
 
 impl Chip {
@@ -845,7 +847,7 @@ fn paint_chip(
         // Centered between the text's ascent and descent.
         let middle = baseline - (piece.line.ascent - piece.line.descent) / 2.;
         let origin = point(left + border + chip.pad_x, middle - icon.size / 2.);
-        let color = segment.color.unwrap_or_else(|| window.text_style().color);
+        let color = (icon.color.or(segment.color)).unwrap_or_else(|| window.text_style().color);
         window
             .paint_svg(
                 Bounds::new(origin, size(icon.size, icon.size)),

@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
-    AgentCommand, AlwaysOffer, CanonicalEvent, CommandKind, Delta, Item, ItemBody, ItemId,
-    ItemKind, ItemStatus, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request,
-    RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile,
+    AgentCommand, AlwaysOffer, CanonicalEvent, CommandKind, CommandSource, Delta, Item, ItemBody,
+    ItemId, ItemKind, ItemStatus, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson,
+    Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile,
     SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
     UsageSnapshot,
 };
@@ -1271,11 +1271,21 @@ fn commands(answer: &Value) -> Option<Vec<AgentCommand>> {
             .into_iter()
             .flatten()
             .filter_map(move |c| {
+                let name = text(&c["name"])?;
+                let (description, source) = match kind {
+                    CommandKind::Command => provenance(
+                        &name,
+                        text(&c["description"]),
+                        c["builtin"].as_bool() == Some(true),
+                    ),
+                    CommandKind::Agent => (text(&c["description"]), None),
+                };
                 Some(AgentCommand {
                     kind,
-                    name: text(&c["name"])?,
-                    description: text(&c["description"]),
+                    name,
+                    description,
                     argument_hint: text(&c["argumentHint"]),
+                    source,
                 })
             })
     };
@@ -1284,6 +1294,46 @@ fn commands(answer: &Value) -> Option<Vec<AgentCommand>> {
             .chain(list("agents", CommandKind::Agent))
             .collect(),
     )
+}
+
+/// Where command `name` is defined, from how Claude marks it, and its
+/// description without the mark: built-ins say so, the user's, the
+/// project's and those synced from claude.ai end in `(user)`, `(project)`
+/// or `(claude.ai sync)`, and a plugin's are named `plugin:name` and start
+/// with `(plugin)`.
+fn provenance(
+    name: &str,
+    description: Option<String>,
+    builtin: bool,
+) -> (Option<String>, Option<CommandSource>) {
+    if builtin {
+        return (description, Some(CommandSource::BuiltIn));
+    }
+    let Some(text) = description else {
+        return (None, None);
+    };
+    let tidy = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
+    for (mark, source) in [
+        ("(user)", CommandSource::User),
+        ("(project)", CommandSource::Project),
+        ("(claude.ai sync)", CommandSource::Synced),
+    ] {
+        // The mark follows the description, or is all of it.
+        if let Some(rest) = text.strip_suffix(mark)
+            && (rest.is_empty() || rest.ends_with(' '))
+        {
+            return (tidy(rest), Some(source));
+        }
+    }
+    if let Some((plugin, _)) = name.split_once(':')
+        && let Some(rest) = text.strip_prefix(&format!("({plugin})"))
+    {
+        let source = CommandSource::Plugin {
+            name: plugin.to_owned(),
+        };
+        return (tidy(rest), Some(source));
+    }
+    (Some(text), None)
 }
 
 #[cfg(test)]

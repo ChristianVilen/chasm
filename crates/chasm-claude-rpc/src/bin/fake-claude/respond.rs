@@ -636,18 +636,24 @@ fn list_reply(items: u64) -> String {
 }
 
 /// An `initialize` answer, in claude's shape, cut to its commands and
-/// agents.
+/// agents: built-ins say so, the user's and the project's end in `(user)`
+/// or `(project)`, and a plugin's are named and marked with it.
 fn commands() -> Value {
     let command = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint});
+    let builtin = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint, "builtin": true});
     json!({
         "commands": [
-            command("compact", "Clear conversation history but keep a summary in context", "<optional custom summarization instructions>"),
-            command("review", "Review a pull request (bundled)", ""),
-            command("simplify", "Review changed code for reuse, quality and efficiency (bundled)", ""),
+            command("release", "Bump the version, write the changelog and tag (project)", "<version>"),
+            command("fix-ci", "Read the failing checks and fix what they point at (project)", "[pr]"),
             command("commit", "Stage and commit the current changes (user)", ""),
-            command("context", "Visualize current context usage as a colored grid", ""),
-            command("model", "Set the AI model for Claude Code", "[model]"),
-            command("init", "Initialize a new CLAUDE.md file with codebase documentation", ""),
+            command("explain", "Explain a function and everything that calls it (user)", "<symbol>"),
+            command("docs:writing", "(docs) Write or rewrite reader-facing docs", ""),
+            builtin("compact", "Clear conversation history but keep a summary in context", "<optional custom summarization instructions>"),
+            builtin("review", "Review a pull request", "[pr]"),
+            builtin("simplify", "Review changed code for reuse, quality and efficiency", ""),
+            builtin("context", "Visualize current context usage as a colored grid", ""),
+            builtin("model", "Set the AI model for Claude Code", "[model]"),
+            builtin("init", "Initialize a new CLAUDE.md file with codebase documentation", ""),
         ],
         "agents": [
             {"name": "Explore", "description": "Fast read-only search agent for locating code", "model": "inherit"},

@@ -410,6 +410,7 @@ pub struct Editor {
     menu_renderer: Option<ContextMenuRenderer>,
     pub(crate) flash: Option<Flash>,
     pub(crate) found: Option<Found>,
+    pub(crate) decorations: Option<Decorations>,
     /// Text pointed out until it is cleared or the text changes.
     pub(crate) marked: Option<Range<usize>>,
     /// Set when the mark changed, so the next layout scrolls it into view.
@@ -439,6 +440,13 @@ pub(crate) struct Found {
     pub(crate) ranges: Vec<Range<usize>>,
     /// The index of the one tinted more strongly.
     pub(crate) current: Option<usize>,
+    /// The buffer revision the ranges are for; they show only on it.
+    pub(crate) revision: u64,
+}
+
+/// Pills behind ranges of the text; see [`Editor::set_decorations`].
+pub(crate) struct Decorations {
+    pub(crate) ranges: Vec<(Range<usize>, Hsla)>,
     /// The buffer revision the ranges are for; they show only on it.
     pub(crate) revision: u64,
 }
@@ -497,6 +505,7 @@ impl Editor {
             blink_epoch: 0,
             flash: None,
             found: None,
+            decorations: None,
             marked: None,
             reveal_marked: false,
             reveal: None,
@@ -739,6 +748,19 @@ impl Editor {
         cx.notify();
     }
 
+    /// Draws a rounded pill in its color behind each of `ranges` of the
+    /// current text, such as the names of files a prompt mentions. They
+    /// show only while the text is unchanged: set them again after an edit.
+    pub fn set_decorations(&mut self, ranges: Vec<(Range<usize>, Hsla)>, cx: &mut Context<Self>) {
+        let revision = self.buffer.revision();
+        let same = self.decorations.as_ref().map(|d| (&d.ranges, d.revision));
+        if same == Some((&ranges, revision)) || (ranges.is_empty() && self.decorations.is_none()) {
+            return;
+        }
+        self.decorations = (!ranges.is_empty()).then_some(Decorations { ranges, revision });
+        cx.notify();
+    }
+
     /// Scrolls `range` into view on the next layout, leaving the selection
     /// where it is.
     pub fn reveal(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
@@ -944,6 +966,16 @@ impl Editor {
         }
         let selection = self.buffer.selection();
         Some(layout.caret_bounds(selection.head, selection.affinity))
+    }
+
+    /// Where a caret at buffer offset `offset` would be, in window
+    /// coordinates; `None` when the text changed since the last frame.
+    pub fn offset_bounds(&self, offset: usize) -> Option<Bounds<Pixels>> {
+        let layout = self.layout.as_ref()?;
+        if layout.revision != self.buffer.revision() || offset > self.text().len() {
+            return None;
+        }
+        Some(layout.caret_bounds(offset, Affinity::Downstream))
     }
 
     /// The viewport height, content height and scroll offset as last laid

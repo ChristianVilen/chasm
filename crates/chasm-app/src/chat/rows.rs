@@ -509,11 +509,7 @@ impl ChatView {
             .text_size(style::size::S13_5)
             .line_height(relative(1.55))
             .child(
-                InlineText::new(vec![Segment {
-                    text: SharedString::from(shown),
-                    ..Segment::default()
-                }])
-                .selectable({
+                InlineText::new(self.prompt_segments(&shown, cx)).selectable({
                     let body = self.select_body(ix, 0);
                     Some(Select {
                         state: body.state,
@@ -546,6 +542,56 @@ impl ChatView {
             .children(thumbnails)
             .children(bubble)
             .into_any_element()
+    }
+
+    /// A sent prompt's text: a mention of a file or folder that exists as
+    /// a chip naming it, and a command the agent has in its color.
+    fn prompt_segments(&self, text: &str, cx: &mut Context<Self>) -> Vec<Segment> {
+        use super::mentions::{self, Token};
+        let found = mentions::tokens(text);
+        if found.is_empty() {
+            return vec![Segment {
+                text: SharedString::from(text.to_owned()),
+                ..Segment::default()
+            }];
+        }
+        let listing = self.files_root().and_then(|(root, inside)| {
+            let index = crate::files::FileIndex::global(cx);
+            Some((index.update(cx, |i, cx| i.paths(&root, cx))?, inside))
+        });
+        let commands = self
+            .live_ref(cx)
+            .map(|l| &l.state.commands[..])
+            .unwrap_or(&[]);
+        let plain = |s: &str| Segment {
+            text: SharedString::from(s.to_owned()),
+            ..Segment::default()
+        };
+        let mut out = Vec::new();
+        let mut at = 0;
+        for token in found {
+            let segment = match &token.kind {
+                Token::Command(name) if mentions::has_command(commands, name) => Segment {
+                    text: SharedString::from(text[token.range.clone()].to_owned()),
+                    family: Some(style::mono()),
+                    scale: Some(12.5 / 13.5),
+                    color: Some(style::ask().into()),
+                    ..Segment::default()
+                },
+                Token::Path(path)
+                    if super::composer::known_mention(&token.kind, commands, listing.as_ref()) =>
+                {
+                    mention_chip(path)
+                }
+                _ => continue,
+            };
+            out.push(plain(&text[at..token.range.start]));
+            out.push(segment);
+            at = token.range.end;
+        }
+        out.push(plain(&text[at..]));
+        out.retain(|s| !s.text.is_empty());
+        out
     }
 
     /// Body `part` of row `ix` of the transcript's selection, numbered so
@@ -665,6 +711,7 @@ impl ChatView {
         let me = me.clone();
         let fork = div()
             .id("fork")
+            .group("fork")
             .flex()
             .items_center()
             .gap(style::space::S5)
@@ -682,7 +729,11 @@ impl ChatView {
                 me.update(cx, |_, cx| cx.emit(super::ForkRequested { at: id.clone() }))
                     .ok();
             })
-            .child(icon(Icon::Fork, style::icon::I11))
+            .child(
+                icon(Icon::Fork, style::icon::I11)
+                    .text_color(style::muted())
+                    .group_hover("fork", |s| s.text_color(style::text())),
+            )
             .child("Fork from here");
         Some(
             div()
@@ -1527,6 +1578,35 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
         .text_size(style::size::S12_5)
         .text_color(style::muted())
         .children(lines)
+}
+
+/// A mention of `path` in a sent prompt (`.umen`): its icon, and the path
+/// in a chip.
+fn mention_chip(path: &str) -> Segment {
+    let folder = path.ends_with('/');
+    Segment {
+        text: SharedString::from(path.to_owned()),
+        family: Some(style::mono()),
+        scale: Some(12. / 13.5),
+        color: Some(style::text2().into()),
+        chip: Some(chasm_ui::inline_text::Chip {
+            background: style::mix(style::accent(), 0.11, style::panel2()).into(),
+            border: Some(style::mix(style::accent(), 0.26, style::border()).into()),
+            radius: style::radius::R4,
+            pad_x: px(4.5),
+            pad_top: px(1.),
+            pad_bottom: px(1.),
+            icon: Some(chasm_ui::inline_text::Icon {
+                path: (if folder { Icon::Folder } else { Icon::File })
+                    .path()
+                    .into(),
+                size: px(11.),
+                gap: px(4.),
+                color: Some(style::accent().into()),
+            }),
+        }),
+        ..Segment::default()
+    }
 }
 
 fn notice_row(notice: &Notice) -> AnyElement {

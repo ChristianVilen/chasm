@@ -4,12 +4,13 @@
 //! where it is a git checkout (tracked files and untracked ones it doesn't
 //! ignore), and shared by every chat in it. A list in use is read again
 //! once it is [`STALE`], keeping the old one until the new one is ready, so
-//! files that come and go show up while the user goes on typing.
+//! files that come and go show up while the user goes on typing. With it
+//! come the files changed in the checkout, as `git status` tells.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{App, AppContext, Context, Entity, Global};
 
@@ -20,9 +21,60 @@ const KEPT: usize = 8;
 /// The most paths a list holds.
 const CAP: usize = 200_000;
 
-/// A worktree's paths relative to it, `/`-separated, directories ending in
-/// `/` and listed before what they hold.
-pub type Paths = Arc<Vec<String>>;
+/// What a worktree holds.
+pub type Paths = Arc<Listing>;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Listing {
+    /// Its paths relative to it, `/`-separated, directories ending in `/`
+    /// and listed before what they hold.
+    pub paths: Vec<String>,
+    /// Its files changed since the last commit, still there, the latest
+    /// changed first.
+    pub changed: Vec<Changed>,
+    /// Each path, and where in `changed` it is if it is.
+    known: HashMap<String, Option<usize>>,
+}
+
+impl Listing {
+    pub fn new(paths: Vec<String>, changed: Vec<Changed>) -> Self {
+        let mut known: HashMap<String, Option<usize>> =
+            paths.iter().map(|p| (p.clone(), None)).collect();
+        for (i, c) in changed.iter().enumerate() {
+            if let Some(at) = known.get_mut(&c.path) {
+                *at = Some(i);
+            }
+        }
+        Self {
+            paths,
+            changed,
+            known,
+        }
+    }
+
+    /// Whether `path`, relative to the worktree, is one of its paths.
+    pub fn contains(&self, path: &str) -> bool {
+        self.known.contains_key(path)
+    }
+
+    /// How `path` changed, if it did.
+    pub fn change(&self, path: &str) -> Option<&Changed> {
+        self.known
+            .get(path)
+            .copied()
+            .flatten()
+            .map(|i| &self.changed[i])
+    }
+}
+
+/// A file changed in the worktree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Changed {
+    pub path: String,
+    /// New to git, rather than modified.
+    pub added: bool,
+    pub modified: Option<SystemTime>,
+}
 
 #[derive(Default)]
 pub struct FileIndex {
@@ -75,8 +127,8 @@ impl FileIndex {
             let old = entry.paths.clone();
             // Compared off the main thread too: only a changed list comes back.
             let task = cx.background_spawn(async move {
-                let paths = list(&dir);
-                (old.as_deref() != Some(&paths)).then(|| Arc::new(paths))
+                let listing = Listing::new(list(&dir), changed(&dir));
+                (old.as_deref() != Some(&listing)).then(|| Arc::new(listing))
             });
             let root = root.to_owned();
             cx.spawn(async move |this, cx| {
@@ -154,6 +206,76 @@ fn git_files(root: &Path) -> Option<Vec<String>> {
     files.sort();
     files.dedup();
     Some(files)
+}
+
+/// The files git sees changed in the checkout at `root`, still there, the
+/// latest changed first; none outside a checkout.
+pub fn changed(root: &Path) -> Vec<Changed> {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+    };
+    // Status names paths from the repository's top, which `root` may be
+    // below.
+    let Some(prefix) = git(&["rev-parse", "--show-prefix"]) else {
+        return Vec::new();
+    };
+    let prefix = String::from_utf8_lossy(&prefix.stdout)
+        .trim_end()
+        .to_owned();
+    let Some(out) = git(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--",
+        ".",
+    ]) else {
+        return Vec::new();
+    };
+    let mut fields = out.stdout.split(|b| *b == 0);
+    let mut found = Vec::new();
+    while let Some(entry) = fields.next() {
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        // A rename or copy names where it came from next.
+        if code.contains(&b'R') || code.contains(&b'C') {
+            fields.next();
+        }
+        let Some(path) = std::str::from_utf8(path)
+            .ok()
+            .and_then(|p| p.strip_prefix(prefix.as_str()))
+        else {
+            continue;
+        };
+        if code.contains(&b'D') || path.ends_with('/') {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(root.join(path)) else {
+            continue;
+        };
+        found.push(Changed {
+            path: path.to_owned(),
+            added: code == b"??" || code.contains(&b'A'),
+            modified: meta.modified().ok(),
+        });
+        if found.len() >= CAP {
+            break;
+        }
+    }
+    found.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    found
 }
 
 /// Files under `root`, skipping hidden entries and symlinked directories.
@@ -235,6 +357,50 @@ mod tests {
                 "src/main.rs"
             ]
         );
+    }
+
+    #[test]
+    fn changes_are_git_statuses_latest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        for f in ["kept.rs", "edited.rs", "gone.rs"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        git(root, &["add", "."]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "x",
+            ],
+        );
+        std::fs::write(root.join("edited.rs"), "y").unwrap();
+        std::fs::remove_file(root.join("gone.rs")).unwrap();
+        std::fs::create_dir_all(root.join("new")).unwrap();
+        std::fs::write(root.join("new/file.rs"), "x").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("edited.rs"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let found = changed(root);
+        let got: Vec<_> = found.iter().map(|c| (c.path.as_str(), c.added)).collect();
+        assert_eq!(got, [("new/file.rs", true), ("edited.rs", false)]);
+        // Below the repository's top, paths are the directory's own.
+        let below: Vec<_> = changed(&root.join("new"))
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert_eq!(below, ["file.rs"]);
+        assert!(changed(&root.join("missing")).is_empty());
     }
 
     #[test]

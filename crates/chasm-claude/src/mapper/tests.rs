@@ -314,8 +314,15 @@ fn an_initialize_answer_lists_commands_and_agents() {
         "request_id": "chasm-00ab", "response": {
             "commands": [
                 {"name": "compact", "description": "Clear history but keep a summary",
-                 "argumentHint": "<optional custom summarization instructions>"},
+                 "argumentHint": "<optional custom summarization instructions>", "builtin": true},
                 {"name": "aven", "description": "Use the aven CLI (user)", "argumentHint": ""},
+                {"name": "release", "description": "Tag a release (project)"},
+                {"name": "mail", "description": "Draft a reply (claude.ai sync)"},
+                {"name": "chasm:terminal", "description": "(chasm) Start a terminal",
+                 "aliases": ["terminal"]},
+                {"name": "plain", "description": "No mark"},
+                {"name": "bare", "description": "(user)"},
+                {"name": "near", "description": "Not a mark(user)"},
                 {"description": "no name"},
             ],
             "agents": [{"name": "Explore", "description": "Search agent", "model": "inherit"}],
@@ -326,28 +333,59 @@ fn an_initialize_answer_lists_commands_and_agents() {
         json!({"type": "control_response", "response": {"subtype": "success",
             "request_id": "init", "response": {"commands": [], "agents": []}}}),
     ]);
-    let command = |kind, name: &str, description: &str, hint: Option<&str>| AgentCommand {
+    let command = |kind, name: &str, description: &str, source| AgentCommand {
         kind,
         name: name.into(),
         description: Some(description.into()),
-        argument_hint: hint.map(Into::into),
+        argument_hint: None,
+        source,
+    };
+    let plugin = CommandSource::Plugin {
+        name: "chasm".into(),
     };
     assert_eq!(
         &events[2..],
         [CanonicalEvent::Commands {
             commands: vec![
-                command(
-                    CommandKind::Command,
-                    "compact",
-                    "Clear history but keep a summary",
-                    Some("<optional custom summarization instructions>"),
-                ),
+                AgentCommand {
+                    argument_hint: Some("<optional custom summarization instructions>".into()),
+                    ..command(
+                        CommandKind::Command,
+                        "compact",
+                        "Clear history but keep a summary",
+                        Some(CommandSource::BuiltIn),
+                    )
+                },
                 command(
                     CommandKind::Command,
                     "aven",
-                    "Use the aven CLI (user)",
-                    None
+                    "Use the aven CLI",
+                    Some(CommandSource::User)
                 ),
+                command(
+                    CommandKind::Command,
+                    "release",
+                    "Tag a release",
+                    Some(CommandSource::Project)
+                ),
+                command(
+                    CommandKind::Command,
+                    "mail",
+                    "Draft a reply",
+                    Some(CommandSource::Synced)
+                ),
+                command(
+                    CommandKind::Command,
+                    "chasm:terminal",
+                    "Start a terminal",
+                    Some(plugin)
+                ),
+                command(CommandKind::Command, "plain", "No mark", None),
+                AgentCommand {
+                    description: None,
+                    ..command(CommandKind::Command, "bare", "", Some(CommandSource::User))
+                },
+                command(CommandKind::Command, "near", "Not a mark(user)", None),
                 command(CommandKind::Agent, "Explore", "Search agent", None),
             ]
         }]
