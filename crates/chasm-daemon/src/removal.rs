@@ -5,9 +5,10 @@
 //! A removal's `worktree_ops` row names the worktree's canonical path.
 //! While the row is running, actions that would start or wake something
 //! there ([`starts_in`]) are rejected as `WorktreeBusy`: a new agent or
-//! terminal, a prompt to an agent of it, a restore. The check runs in the
-//! action's own transaction, so an action either commits before the row
-//! (and its agent or terminal is one the removal finds) or is refused.
+//! terminal, a prompt or an answer to an agent of it, a restore. The check
+//! runs in the action's own transaction, so an action either commits
+//! before the row (and its agent or terminal is one the removal finds) or
+//! is refused.
 //!
 //! An inspection's processes are split by run identity
 //! ([`chasm_run::procs::run_members`]): those of the current runs of the
@@ -88,7 +89,11 @@ pub(crate) fn starts_in(
         | Action::Resend { session, .. }
         | Action::SendQueuedNow { session, .. }
         | Action::Restore { session }
-        | Action::UndoSettle { session, .. } => session_dir(session)?,
+        | Action::UndoSettle { session, .. }
+        | Action::Approve { session, .. }
+        | Action::ApproveAlways { session, .. }
+        | Action::Deny { session, .. }
+        | Action::Answer { session, .. } => session_dir(session)?,
         Action::CreateShell { .. } | Action::EnsurePopup { .. } => target.map(PathBuf::from),
         Action::Layout(_) if fresh => target.map(PathBuf::from),
         Action::ReopenTerminal { terminal, .. } => {

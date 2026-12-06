@@ -1071,6 +1071,29 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         from: None,
     }));
     busy(app.act(Action::Restore { session }));
+    // Nor does an answer that would wake its agent.
+    let request = chasm_model::RequestId {
+        run: chasm_model::RunSeq(1),
+        provider: "p".into(),
+    };
+    busy(app.act(Action::Approve {
+        session,
+        request: request.clone(),
+    }));
+    busy(app.act(Action::ApproveAlways {
+        session,
+        request: request.clone(),
+    }));
+    busy(app.act(Action::Deny {
+        session,
+        request: request.clone(),
+        message: None,
+    }));
+    busy(app.act(Action::Answer {
+        session,
+        request,
+        answers: Vec::new(),
+    }));
 
     fs::write(fx.dir.join("release"), "").unwrap();
     removed(&app.ack(id));
