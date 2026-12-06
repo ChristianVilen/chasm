@@ -1,0 +1,183 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+
+use super::*;
+use crate::adapters::{Claude, Pi};
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    index: Index,
+}
+
+fn claude_line(sid: &str, kind: &str, ts: &str, text: &str) -> String {
+    let content = if kind == "assistant" {
+        format!(r#"[{{"type":"text","text":"{text}"}}]"#)
+    } else {
+        format!("\"{text}\"")
+    };
+    format!(
+        r#"{{"type":"{kind}","sessionId":"{sid}","cwd":"/code/proj/wt","timestamp":"{ts}","message":{{"id":"{text}","content":{content}}}}}"#
+    ) + "\n"
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_owned();
+        let adapters: Vec<Box<dyn Adapter>> = vec![
+            Box::new(Claude {
+                root: root.join("claude"),
+            }),
+            Box::new(Pi {
+                root: root.join("pi"),
+            }),
+        ];
+        let index = Index::open(&root.join(INDEX_FILE), adapters).unwrap();
+        Self { tmp, index }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        let p = self.tmp.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        p
+    }
+
+    fn sync(&mut self) -> SyncStats {
+        let stop = AtomicBool::new(false);
+        self.index
+            .sync(SyncOptions {
+                readers: 2,
+                stop: &stop,
+                progress: &mut |_, _| {},
+            })
+            .unwrap()
+    }
+
+    fn search(&self, q: &str) -> Vec<Hit> {
+        Searcher::open(&self.tmp.path().join(INDEX_FILE))
+            .unwrap()
+            .search(q, 20)
+            .unwrap()
+    }
+}
+
+fn ids(hits: &[Hit]) -> Vec<&str> {
+    hits.iter().map(|h| h.native_id.as_str()).collect()
+}
+
+#[test]
+fn finds_sessions_by_message_title_and_place_newest_first() {
+    let mut f = Fixture::new();
+    fs::write(
+        f.path("claude/projects/-a/a1.jsonl"),
+        claude_line("a1", "user", "2026-01-01T00:00:00Z", "refactor the parser")
+            + &claude_line(
+                "a1",
+                "assistant",
+                "2026-01-01T00:00:01Z",
+                "The parser is tidy now",
+            ),
+    )
+    .unwrap();
+    fs::write(
+        f.path("claude/projects/-a/a2.jsonl"),
+        claude_line("a2", "user", "2026-02-01T00:00:00Z", "parsing dates"),
+    )
+    .unwrap();
+    fs::write(
+        f.path("pi/sessions/--x--/t_p1.jsonl"),
+        concat!(
+            r#"{"type":"session","id":"p1","timestamp":"2026-03-01T00:00:00Z","cwd":"/code/other"}"#,
+            "\n",
+            r#"{"type":"session_info","name":"Release notes"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let s = f.sync();
+    assert_eq!((s.files, s.replaced, s.items), (3, 3, 3));
+
+    let hits = f.search("pars");
+    assert_eq!(ids(&hits), ["a2", "a1"]);
+    let a1 = &hits[1];
+    assert_eq!(a1.title, "refactor the parser");
+    assert_eq!(a1.cwd, "/code/proj/wt");
+    let snip = a1.snippet.as_ref().unwrap();
+    assert_eq!(snip.role, Role::Assistant);
+    assert_eq!(&snip.text[snip.matches[0].0..snip.matches[0].1], "pars");
+    // A finished word no longer matches as a prefix.
+    assert_eq!(ids(&f.search("pars ")), Vec::<&str>::new());
+
+    let notes = f.search("release");
+    assert_eq!(ids(&notes), ["p1"]);
+    assert!(notes[0].snippet.is_none());
+    assert_eq!(notes[0].title_matches, [(0, 7)]);
+    assert_eq!(ids(&f.search("other")), ["p1"]);
+    assert_eq!(ids(&f.search("")), ["p1", "a2", "a1"]);
+    assert_eq!(ids(&f.search("parser tidy")), ["a1"]);
+}
+
+#[test]
+fn appends_add_to_the_index_and_rewrites_replace_it() {
+    let mut f = Fixture::new();
+    let path = f.path("claude/projects/-a/a1.jsonl");
+    fs::write(
+        &path,
+        claude_line("a1", "user", "2026-01-01T00:00:00Z", "alpha"),
+    )
+    .unwrap();
+    f.sync();
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(claude_line("a1", "assistant", "2026-01-02T00:00:00Z", "beta").as_bytes())
+        .unwrap();
+    let s = f.sync();
+    assert_eq!((s.appended, s.items, s.unchanged), (1, 1, 0));
+    assert_eq!(ids(&f.search("alpha")), ["a1"]);
+    assert_eq!(ids(&f.search("beta")), ["a1"]);
+    assert_eq!(f.search("beta")[0].last_ms, 1_767_312_000_000);
+
+    let s = f.sync();
+    assert_eq!((s.unchanged, s.appended, s.replaced), (1, 0, 0));
+
+    fs::write(
+        &path,
+        claude_line("a1", "user", "2026-01-01T00:00:00Z", "gamma"),
+    )
+    .unwrap();
+    let s = f.sync();
+    assert_eq!(s.replaced, 1);
+    assert!(f.search("alpha").is_empty());
+    assert!(f.search("beta").is_empty());
+    assert_eq!(ids(&f.search("gamma")), ["a1"]);
+
+    fs::remove_file(&path).unwrap();
+    let s = f.sync();
+    assert_eq!(s.removed, 1);
+    assert!(f.search("").is_empty());
+}
+
+#[test]
+fn an_index_of_another_version_is_rebuilt() {
+    let mut f = Fixture::new();
+    fs::write(
+        f.path("claude/projects/-a/a1.jsonl"),
+        claude_line("a1", "user", "2026-01-01T00:00:00Z", "alpha"),
+    )
+    .unwrap();
+    f.sync();
+    let db = f.tmp.path().join(INDEX_FILE);
+    Connection::open(&db)
+        .unwrap()
+        .pragma_update(None, "user_version", 0)
+        .unwrap();
+    let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Claude {
+        root: f.tmp.path().join("claude"),
+    })];
+    f.index = Index::open(&db, adapters).unwrap();
+    assert!(f.search("").is_empty());
+    assert_eq!(f.sync().replaced, 1);
+    assert_eq!(ids(&f.search("alpha")), ["a1"]);
+}

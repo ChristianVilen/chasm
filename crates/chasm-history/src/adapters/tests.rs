@@ -1,0 +1,268 @@
+use super::*;
+
+fn parse(adapter: &dyn Adapter, lines: &[&str]) -> Parsed {
+    let mut state = LineState::default();
+    let mut out = Parsed::default();
+    for l in lines {
+        adapter.line(l.as_bytes(), &mut state, &mut out);
+    }
+    out
+}
+
+fn texts(p: &Parsed) -> Vec<(Role, &str)> {
+    p.items.iter().map(|i| (i.role, i.text.as_str())).collect()
+}
+
+#[test]
+fn times_parse_as_unix_milliseconds() {
+    assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(
+        parse_time("2026-12-06T06:51:11.998Z"),
+        Some(1_796_539_871_998)
+    );
+    assert_eq!(
+        parse_time("2026-12-06T08:51:11.998+02:00"),
+        Some(1_796_539_871_998)
+    );
+    assert_eq!(parse_time("yesterday"), None);
+}
+
+#[test]
+fn claude_keeps_prompts_and_replies_but_no_tools_or_generated_prompts() {
+    let c = Claude {
+        root: PathBuf::new(),
+    };
+    let p = parse(
+        &c,
+        &[
+            r#"{"type":"user","sessionId":"s1","cwd":"/w","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"fix the bug"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","content":[{"type":"thinking","thinking":"hmm"}]}}"#,
+            r#"{"type":"assistant","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m1","content":[{"type":"text","text":"Looking."}]}}"#,
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Looking."}]}}"#,
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"secret output"}]}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"meta"}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-stdout>x</local-command-stdout>"}}"#,
+            r#"{"type":"user","isSidechain":true,"message":{"content":"subagent prompt"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"<system-reminder>r</system-reminder>"},{"type":"text","text":"and images"}]}}"#,
+            r#"{"type":"ai-title","aiTitle":"Bug fix"}"#,
+            "not json",
+        ],
+    );
+    assert_eq!(p.native_id.as_deref(), Some("s1"));
+    assert_eq!(p.cwd.as_deref(), Some("/w"));
+    assert_eq!(p.title.as_deref(), Some("Bug fix"));
+    assert_eq!(
+        texts(&p),
+        [
+            (Role::User, "fix the bug"),
+            (Role::Assistant, "Looking."),
+            (Role::User, "and images")
+        ]
+    );
+    assert_eq!(p.last_ms, Some(1_767_225_602_000));
+}
+
+#[test]
+fn a_name_the_user_gave_outlasts_generated_titles() {
+    let c = Claude {
+        root: PathBuf::new(),
+    };
+    let p = parse(
+        &c,
+        &[
+            r#"{"type":"custom-title","customTitle":"Mine"}"#,
+            r#"{"type":"ai-title","aiTitle":"Generated"}"#,
+        ],
+    );
+    assert_eq!(p.title.as_deref(), Some("Mine"));
+}
+
+#[test]
+fn pi_reads_its_header_name_and_text_blocks() {
+    let pi = Pi {
+        root: PathBuf::new(),
+    };
+    let p = parse(
+        &pi,
+        &[
+            r#"{"type":"session","version":3,"id":"p1","timestamp":"2026-01-01T00:00:00Z","cwd":"/r"}"#,
+            r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"x"},{"type":"toolCall","name":"bash"}]}}"#,
+            r#"{"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"tool says"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}"#,
+            r#"{"type":"session_info","name":"Greeting"}"#,
+        ],
+    );
+    assert_eq!(
+        (p.native_id.as_deref(), p.cwd.as_deref()),
+        (Some("p1"), Some("/r"))
+    );
+    assert_eq!(p.title.as_deref(), Some("Greeting"));
+    assert_eq!(texts(&p), [(Role::User, "hello"), (Role::Assistant, "hi")]);
+}
+
+#[test]
+fn agy_unwraps_prompts_and_skips_tool_steps() {
+    let agy = Agy {
+        root: PathBuf::new(),
+    };
+    let p = parse(
+        &agy,
+        &[
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>\nwrite it\n</USER_REQUEST>\n<ADDITIONAL_METADATA>m</ADDITIONAL_METADATA>"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[]}"#,
+            r#"{"step_index":2,"source":"MODEL","type":"GENERIC","content":"file contents"}"#,
+            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","content":"Done."}"#,
+        ],
+    );
+    assert_eq!(
+        texts(&p),
+        [(Role::User, "write it"), (Role::Assistant, "Done.")]
+    );
+}
+
+#[test]
+fn codex_reads_messages_but_not_instructions_or_tools() {
+    let codex = Codex {
+        root: PathBuf::new(),
+    };
+    let p = parse(
+        &codex,
+        &[
+            r#"{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"c1","cwd":"/c"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"rules"}]}}"#,
+            r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /c"},{"type":"input_text","text":"<environment_context>x</environment_context>"},{"type":"input_text","text":"add a flag"}]}}"##,
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"ls"}}"#,
+            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Added."}]}}"#,
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Added."}}"#,
+        ],
+    );
+    assert_eq!(
+        (p.native_id.as_deref(), p.cwd.as_deref()),
+        (Some("c1"), Some("/c"))
+    );
+    assert_eq!(
+        texts(&p),
+        [(Role::User, "add a flag"), (Role::Assistant, "Added.")]
+    );
+}
+
+#[test]
+fn rollout_names_end_in_their_session_id() {
+    let p = Path::new("rollout-2026-11-01T10-52-47-01a1964f-b02a-79c3-8696-ec0eb323138b.jsonl.zst");
+    assert_eq!(
+        rollout_id(p).as_deref(),
+        Some("01a1964f-b02a-79c3-8696-ec0eb323138b")
+    );
+}
+
+#[test]
+fn discovery_finds_each_layout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let mk = |p: &str| {
+        let p = r.join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "").unwrap();
+    };
+    mk("claude/projects/-w/aaa.jsonl");
+    mk("claude/projects/-w/aaa/subagents/agent-1.jsonl");
+    mk("pi/sessions/--w--/2026-01-01T00-00-00-000Z_p1.jsonl");
+    mk("agy/brain/g1/.system_generated/logs/transcript.jsonl");
+    mk("agy/brain/g1/.system_generated/logs/transcript_full.jsonl");
+    mk(
+        "codex/sessions/2026/01/02/rollout-2026-01-02T00-00-00-01a1964f-b02a-79c3-8696-ec0eb323138b.jsonl.zst",
+    );
+    mk("codex/archived_sessions/rollout-x-01a1964f-b02a-79c3-8696-ec0eb323138c.jsonl");
+    let adapters: Vec<Box<dyn Adapter>> = vec![
+        Box::new(Claude {
+            root: r.join("claude"),
+        }),
+        Box::new(Pi { root: r.join("pi") }),
+        Box::new(Agy {
+            root: r.join("agy"),
+        }),
+        Box::new(Codex {
+            root: r.join("codex"),
+        }),
+    ];
+    let mut found = Vec::new();
+    for a in &adapters {
+        a.discover(&mut found);
+    }
+    let got: Vec<(Harness, String, bool, Option<String>)> = found
+        .iter()
+        .map(|s| {
+            (
+                s.harness,
+                s.path
+                    .strip_prefix(r)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                s.compressed,
+                s.native_id.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(got.len(), 5, "{got:#?}");
+    assert!(got.contains(&(
+        Harness::Claude,
+        "claude/projects/-w/aaa.jsonl".into(),
+        false,
+        Some("aaa".into())
+    )));
+    assert!(got.contains(&(
+        Harness::Pi,
+        "pi/sessions/--w--/2026-01-01T00-00-00-000Z_p1.jsonl".into(),
+        false,
+        Some("p1".into())
+    )));
+    assert!(got.contains(&(
+        Harness::Agy,
+        "agy/brain/g1/.system_generated/logs/transcript_full.jsonl".into(),
+        false,
+        Some("g1".into())
+    )));
+    assert!(got.iter().any(|g| g.0 == Harness::Codex && g.2));
+    assert!(got.iter().any(|g| g.0 == Harness::Codex && !g.2));
+}
+
+#[test]
+fn resume_commands_name_the_session() {
+    let s = SessionRef {
+        native_id: "id1",
+        cwd: Some("/w"),
+        path: Path::new("/p/f.jsonl"),
+    };
+    let codex = Codex {
+        root: PathBuf::new(),
+    };
+    let pi = Pi {
+        root: PathBuf::new(),
+    };
+    let claude = Claude {
+        root: PathBuf::new(),
+    };
+    assert_eq!(
+        codex.resume(&s),
+        Resume::Command {
+            argv: ["codex", "resume", "id1"].map(str::to_owned).to_vec()
+        }
+    );
+    assert_eq!(
+        pi.resume(&s),
+        Resume::Command {
+            argv: ["pi", "--session", "/p/f.jsonl"]
+                .map(str::to_owned)
+                .to_vec()
+        }
+    );
+    assert_eq!(
+        claude.resume(&s),
+        Resume::Claude {
+            native_id: "id1".into()
+        }
+    );
+}

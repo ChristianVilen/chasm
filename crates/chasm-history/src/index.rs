@@ -1,0 +1,790 @@
+//! The full-text index: `history.sqlite`, rebuilt from the transcripts
+//! whenever its schema changes, so it holds nothing that can't be read
+//! again.
+//!
+//! - `sessions`: one row per (harness, native session ID), with its title
+//!   (the name the harness gave it, else its first prompt), directory, the
+//!   file it continues from and when it was last active.
+//! - `files`: every transcript read, with its [`Cursor`].
+//! - `items`: the user prompts and assistant replies of each file. An
+//!   item's rowid is its time in milliseconds shifted left by
+//!   [`TIME_SHIFT`] bits, plus a counter, so FTS5 hands matches out newest
+//!   first without sorting them.
+//! - `items_fts`, `sessions_fts`: external-content FTS5 tables over
+//!   `items.text`, and over `sessions.title` and the last two components
+//!   of its directory.
+//!
+//! [`Index::sync`] brings it up to date with the harnesses' files, newest
+//! first; a file is committed with its items and cursor together, so a
+//! reader never sees half a file and a restart reads on from the last
+//! commit. [`Searcher`] answers queries on its own connection.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+
+use crate::adapters::Adapter;
+use crate::cursor::{self, Cursor, Plan, Stat};
+use crate::snippet::{self, Term};
+use crate::{Harness, Parsed, Role, Source};
+
+pub const INDEX_FILE: &str = "history.sqlite";
+
+/// Bumped whenever the schema or what adapters read changes; an index of
+/// another version is deleted and built again.
+const VERSION: i64 = 2;
+
+/// Bits of an item's rowid below its time.
+pub const TIME_SHIFT: u32 = 16;
+
+const SCHEMA: &str = "
+CREATE TABLE sessions (
+  id        INTEGER PRIMARY KEY,
+  harness   TEXT NOT NULL,
+  native_id TEXT NOT NULL,
+  title     TEXT NOT NULL DEFAULT '',
+  -- 1 when the harness named it; else the title is its first prompt.
+  named     INTEGER NOT NULL DEFAULT 0,
+  cwd       TEXT NOT NULL DEFAULT '',
+  -- The last two components of cwd, which titles are searched with.
+  place     TEXT NOT NULL DEFAULT '',
+  path      TEXT NOT NULL,
+  last_ms   INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (harness, native_id)
+);
+CREATE INDEX sessions_recent ON sessions (last_ms DESC);
+CREATE TABLE files (
+  id         INTEGER PRIMARY KEY,
+  path       TEXT NOT NULL UNIQUE,
+  harness    TEXT NOT NULL,
+  session_id INTEGER NOT NULL,
+  cursor     TEXT NOT NULL
+);
+CREATE INDEX files_session ON files (session_id);
+CREATE TABLE items (
+  id         INTEGER PRIMARY KEY,
+  session_id INTEGER NOT NULL,
+  file_id    INTEGER NOT NULL,
+  role       INTEGER NOT NULL,
+  text       TEXT NOT NULL
+);
+CREATE INDEX items_file ON items (file_id);
+CREATE VIRTUAL TABLE items_fts USING fts5(
+  text, content = 'items', content_rowid = 'id',
+  tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
+);
+CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+  INSERT INTO items_fts (rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+  INSERT INTO items_fts (items_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+CREATE VIRTUAL TABLE sessions_fts USING fts5(
+  title, place, content = 'sessions', content_rowid = 'id',
+  tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
+);
+CREATE TRIGGER sessions_ai AFTER INSERT ON sessions BEGIN
+  INSERT INTO sessions_fts (rowid, title, place) VALUES (new.id, new.title, new.place);
+END;
+CREATE TRIGGER sessions_ad AFTER DELETE ON sessions BEGIN
+  INSERT INTO sessions_fts (sessions_fts, rowid, title, place)
+    VALUES ('delete', old.id, old.title, old.place);
+END;
+CREATE TRIGGER sessions_au AFTER UPDATE OF title, place ON sessions BEGIN
+  INSERT INTO sessions_fts (sessions_fts, rowid, title, place)
+    VALUES ('delete', old.id, old.title, old.place);
+  INSERT INTO sessions_fts (rowid, title, place) VALUES (new.id, new.title, new.place);
+END;
+";
+
+pub type Result<T> = std::result::Result<T, rusqlite::Error>;
+
+fn open_conn(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+/// The writer: one per index file.
+pub struct Index {
+    conn: Connection,
+    adapters: Vec<Box<dyn Adapter>>,
+}
+
+/// What one [`Index::sync`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncStats {
+    pub files: usize,
+    pub unchanged: usize,
+    pub appended: usize,
+    pub replaced: usize,
+    pub removed: usize,
+    pub failed: usize,
+    pub items: usize,
+    /// Bytes read from transcripts.
+    pub bytes: u64,
+}
+
+/// How a sync runs.
+pub struct SyncOptions<'a> {
+    /// Threads reading files while one writes; at least 1.
+    pub readers: usize,
+    /// Set to stop between files, committing what was read.
+    pub stop: &'a AtomicBool,
+    /// Called after each commit, with the files done so far and the
+    /// number to do.
+    pub progress: &'a mut dyn FnMut(usize, usize),
+}
+
+struct Known {
+    file_id: i64,
+    session_id: i64,
+    cursor: Cursor,
+}
+
+/// One file to read and what was found reading it.
+struct Job {
+    source: Source,
+    stat: Stat,
+}
+
+struct Done {
+    source: Source,
+    stat: Stat,
+    result: std::io::Result<(Plan, Option<(Parsed, Cursor)>)>,
+}
+
+impl Index {
+    /// Opens the index at `path`, deleting it first if it was written by
+    /// another version, and reads the harnesses' files with `adapters`.
+    pub fn open(path: &Path, adapters: Vec<Box<dyn Adapter>>) -> Result<Self> {
+        let mut conn = open_conn(path)?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version != VERSION {
+            let empty: bool =
+                conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| {
+                    r.get(0)
+                })?;
+            if !empty {
+                drop(conn);
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut p = path.as_os_str().to_owned();
+                    p.push(suffix);
+                    let _ = std::fs::remove_file(PathBuf::from(p));
+                }
+                conn = open_conn(path)?;
+            }
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.commit()?;
+        }
+        Ok(Self { conn, adapters })
+    }
+
+    fn adapter(&self, harness: Harness) -> Option<&dyn Adapter> {
+        self.adapters
+            .iter()
+            .find(|a| a.harness() == harness)
+            .map(|a| &**a)
+    }
+
+    /// Brings the index up to date: reads every new or changed transcript,
+    /// newest first, and forgets those that are gone.
+    pub fn sync(&mut self, opts: SyncOptions<'_>) -> Result<SyncStats> {
+        let mut stats = SyncStats::default();
+        let mut sources = Vec::new();
+        for a in &self.adapters {
+            a.discover(&mut sources);
+        }
+        let known = self.known()?;
+        let mut seen = HashSet::new();
+        let mut jobs = Vec::new();
+        for source in sources {
+            let key = source.path.to_string_lossy().into_owned();
+            let Ok(stat) = Stat::of(&source.path) else {
+                continue;
+            };
+            seen.insert(key.clone());
+            stats.files += 1;
+            if known.get(&key).is_some_and(|k| {
+                (k.cursor.dev, k.cursor.ino, k.cursor.size, k.cursor.mtime_ns)
+                    == (stat.dev, stat.ino, stat.size, stat.mtime_ns)
+            }) {
+                stats.unchanged += 1;
+                continue;
+            }
+            jobs.push(Job { source, stat });
+        }
+        jobs.sort_by_key(|j| std::cmp::Reverse(j.stat.mtime_ns));
+        for (path, k) in &known {
+            if !seen.contains(path) && !Path::new(path).exists() {
+                let tx = self.conn.transaction()?;
+                remove_file(&tx, k.file_id, k.session_id)?;
+                tx.commit()?;
+                stats.removed += 1;
+            }
+        }
+        self.metadata()?;
+        let total = jobs.len();
+        if total == 0 {
+            return Ok(stats);
+        }
+        let cursors: HashMap<String, Cursor> =
+            known.into_iter().map(|(p, k)| (p, k.cursor)).collect();
+        let readers = opts.readers.max(1);
+        let (job_tx, job_rx) = mpsc::sync_channel::<Job>(readers * 2);
+        let job_rx = std::sync::Mutex::new(job_rx);
+        let (done_tx, done_rx) = mpsc::sync_channel::<Done>(readers * 4);
+        let adapters = &self.adapters;
+        let cursors = &cursors;
+        let stop = opts.stop;
+        let progress = opts.progress;
+        std::thread::scope(|scope| -> Result<()> {
+            for _ in 0..readers {
+                let done_tx = done_tx.clone();
+                let job_rx = &job_rx;
+                scope.spawn(move || {
+                    loop {
+                        let job = match job_rx.lock() {
+                            Ok(rx) => rx.recv(),
+                            Err(_) => return,
+                        };
+                        let Ok(Job { source, stat }) = job else {
+                            return;
+                        };
+                        let adapter = adapters
+                            .iter()
+                            .find(|a| a.harness() == source.harness)
+                            .expect("an adapter found it");
+                        let prev = cursors.get(&*source.path.to_string_lossy());
+                        let result =
+                            cursor::plan(&source, &**adapter, &stat, prev).and_then(|plan| {
+                                match plan {
+                                    Plan::Unchanged => Ok((plan, None)),
+                                    _ => cursor::read(&source, &**adapter, &stat, plan, prev)
+                                        .map(|r| (plan, Some(r))),
+                                }
+                            });
+                        if done_tx
+                            .send(Done {
+                                source,
+                                stat,
+                                result,
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                });
+            }
+            drop(done_tx);
+            let feeder = scope.spawn(move || {
+                for job in jobs {
+                    if stop.load(Ordering::Relaxed) || job_tx.send(job).is_err() {
+                        return;
+                    }
+                }
+            });
+            let conn = &self.conn;
+            let mut tx = Some(conn.unchecked_transaction()?);
+            let mut batch_start = Instant::now();
+            let mut done = 0;
+            for d in done_rx {
+                done += 1;
+                let t = tx.as_ref().expect("open");
+                match d.result {
+                    Err(_) => stats.failed += 1,
+                    Ok((Plan::Unchanged, _)) => {
+                        // Touched but not changed: remember its new time.
+                        let prev = cursors.get(&*d.source.path.to_string_lossy());
+                        if let Some(prev) = prev {
+                            let mut c = prev.clone();
+                            c.size = d.stat.size;
+                            c.mtime_ns = d.stat.mtime_ns;
+                            save_cursor(t, &d.source.path, &c)?;
+                        }
+                        stats.unchanged += 1;
+                    }
+                    Ok((plan, Some((parsed, cursor)))) => {
+                        stats.bytes += cursor.offset.saturating_sub(match plan {
+                            Plan::Append => cursors
+                                .get(&*d.source.path.to_string_lossy())
+                                .map_or(0, |c| c.offset),
+                            _ => 0,
+                        });
+                        stats.items += parsed.items.len();
+                        if plan == Plan::Append {
+                            stats.appended += 1;
+                        } else {
+                            stats.replaced += 1;
+                        }
+                        apply(t, &d.source, &d.stat, plan, parsed, &cursor)?;
+                    }
+                    Ok((_, None)) => {}
+                }
+                if batch_start.elapsed() > Duration::from_millis(200) || done == total {
+                    tx.take().expect("open").commit()?;
+                    progress(done, total);
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    tx = Some(conn.unchecked_transaction()?);
+                    batch_start = Instant::now();
+                }
+            }
+            if let Some(t) = tx {
+                t.commit()?;
+            }
+            let _ = feeder.join();
+            Ok(())
+        })?;
+        Ok(stats)
+    }
+
+    fn known(&self) -> Result<HashMap<String, Known>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, id, session_id, cursor FROM files")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (path, file_id, session_id, cursor) = row?;
+            // A cursor that doesn't read leaves the file to be read again.
+            if let Ok(cursor) = serde_json::from_str(&cursor) {
+                out.insert(
+                    path,
+                    Known {
+                        file_id,
+                        session_id,
+                        cursor,
+                    },
+                );
+            }
+        }
+        Ok(out)
+    }
+
+    /// Applies what harnesses keep outside their transcripts: names given
+    /// replace derived titles, and directories fill in missing ones.
+    fn metadata(&mut self) -> Result<()> {
+        let mut all = Vec::new();
+        for a in &self.adapters {
+            let h = a.harness();
+            all.extend(a.metadata().into_iter().map(|m| (h, m)));
+        }
+        if all.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        for (
+            h,
+            crate::adapters::Metadata {
+                native_id: id,
+                title,
+                cwd,
+            },
+        ) in all
+        {
+            if let Some(title) = title {
+                tx.execute(
+                    "UPDATE sessions SET title = ?3, named = 1 \
+                     WHERE harness = ?1 AND native_id = ?2 AND title IS NOT ?3",
+                    params![h.as_str(), id, title],
+                )?;
+            }
+            if let Some(cwd) = cwd {
+                tx.execute(
+                    "UPDATE sessions SET cwd = ?3, place = ?4 \
+                     WHERE harness = ?1 AND native_id = ?2 AND cwd = ''",
+                    params![h.as_str(), id, cwd, place(&cwd)],
+                )?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// The adapter of a session's harness, for continuing it.
+    pub fn adapter_of(&self, harness: Harness) -> Option<&dyn Adapter> {
+        self.adapter(harness)
+    }
+}
+
+/// The last two components of `cwd`.
+fn place(cwd: &str) -> String {
+    let parts: Vec<&str> = cwd.trim_end_matches('/').rsplit('/').take(2).collect();
+    parts.into_iter().rev().collect::<Vec<_>>().join("/")
+}
+
+fn save_cursor(tx: &Transaction, path: &Path, cursor: &Cursor) -> Result<()> {
+    let json = serde_json::to_string(cursor).expect("a cursor serializes");
+    tx.execute(
+        "UPDATE files SET cursor = ?2 WHERE path = ?1",
+        params![path.to_string_lossy(), json],
+    )
+    .map(drop)
+}
+
+/// Forgets a file, and its session once it has no file left.
+fn remove_file(tx: &Transaction, file_id: i64, session_id: i64) -> Result<()> {
+    tx.execute("DELETE FROM items WHERE file_id = ?1", [file_id])?;
+    tx.execute("DELETE FROM files WHERE id = ?1", [file_id])?;
+    let left: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM files WHERE session_id = ?1)",
+        [session_id],
+        |r| r.get(0),
+    )?;
+    if !left {
+        tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
+    }
+    Ok(())
+}
+
+/// The first line of a prompt, shortened, as a title.
+fn derived_title(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut out: String = line.chars().take(120).collect();
+    if line.chars().count() > 120 {
+        out.push('…');
+    }
+    out
+}
+
+fn apply(
+    tx: &Transaction,
+    source: &Source,
+    stat: &Stat,
+    plan: Plan,
+    parsed: Parsed,
+    cursor: &Cursor,
+) -> Result<()> {
+    let path = source.path.to_string_lossy();
+    let file: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT id, session_id FROM files WHERE path = ?1",
+            [&*path],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let file_ms = stat.mtime_ns / 1_000_000;
+    // A file read whole names its session; one appended to keeps it.
+    let native = parsed
+        .native_id
+        .clone()
+        .or_else(|| source.native_id.clone());
+    let session_id = match (plan, file, native) {
+        (Plan::Append, Some((_, s)), _) => s,
+        (_, _, Some(native)) => {
+            tx.execute(
+                "INSERT INTO sessions (harness, native_id, path) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (harness, native_id) DO NOTHING",
+                params![source.harness.as_str(), native, path],
+            )?;
+            tx.query_row(
+                "SELECT id FROM sessions WHERE harness = ?1 AND native_id = ?2",
+                params![source.harness.as_str(), native],
+                |r| r.get(0),
+            )?
+        }
+        // No session ID anywhere: nothing to continue, so nothing kept.
+        (_, file, None) => {
+            if let Some((f, s)) = file {
+                remove_file(tx, f, s)?;
+            }
+            return Ok(());
+        }
+    };
+    let cursor_json = serde_json::to_string(cursor).expect("a cursor serializes");
+    let file_id: i64 = match file {
+        Some((f, old_session)) => {
+            if plan == Plan::Replace {
+                tx.execute("DELETE FROM items WHERE file_id = ?1", [f])?;
+            }
+            tx.execute(
+                "UPDATE files SET session_id = ?2, cursor = ?3 WHERE id = ?1",
+                params![f, session_id, cursor_json],
+            )?;
+            if old_session != session_id {
+                let left: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM files WHERE session_id = ?1)",
+                    [old_session],
+                    |r| r.get(0),
+                )?;
+                if !left {
+                    tx.execute("DELETE FROM sessions WHERE id = ?1", [old_session])?;
+                }
+            }
+            f
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO files (path, harness, session_id, cursor) VALUES (?1, ?2, ?3, ?4)",
+                params![path, source.harness.as_str(), session_id, cursor_json],
+            )?;
+            tx.last_insert_rowid()
+        }
+    };
+    let mut insert = tx.prepare_cached(
+        "INSERT OR IGNORE INTO items (id, session_id, file_id, role, text) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    let mut at = parsed
+        .items
+        .first()
+        .and_then(|i| i.at_ms)
+        .unwrap_or(file_ms);
+    let mut first_prompt = None;
+    for item in &parsed.items {
+        at = item.at_ms.unwrap_or(at).max(0);
+        if first_prompt.is_none() && item.role == Role::User {
+            first_prompt = Some(item.text.as_str());
+        }
+        let mut id = at << TIME_SHIFT;
+        while insert.execute(params![
+            id,
+            session_id,
+            file_id,
+            item.role.as_i64(),
+            item.text
+        ])? == 0
+        {
+            id += 1;
+        }
+    }
+    drop(insert);
+    let last = parsed.last_ms.unwrap_or(file_ms);
+    tx.execute(
+        "UPDATE sessions SET last_ms = MAX(last_ms, ?2), path = ?3 WHERE id = ?1",
+        params![session_id, last, path],
+    )?;
+    if let Some(cwd) = &parsed.cwd {
+        tx.execute(
+            "UPDATE sessions SET cwd = ?2, place = ?3 WHERE id = ?1 AND cwd IS NOT ?2",
+            params![session_id, cwd, place(cwd)],
+        )?;
+    }
+    match (&parsed.title, first_prompt) {
+        (Some(title), _) => {
+            tx.execute(
+                "UPDATE sessions SET title = ?2, named = 1 WHERE id = ?1 AND title IS NOT ?2",
+                params![session_id, title],
+            )?;
+        }
+        // A file read whole may have lost the prompt the title came from.
+        (None, Some(prompt)) => {
+            tx.execute(
+                "UPDATE sessions SET title = ?2 WHERE id = ?1 AND named = 0 \
+                 AND (title = '' OR ?3) AND title IS NOT ?2",
+                params![session_id, derived_title(prompt), plan == Plan::Replace],
+            )?;
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+/// One session a query found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub harness: Harness,
+    pub native_id: String,
+    pub title: String,
+    /// Byte ranges of `title` the query matches.
+    pub title_matches: Vec<(usize, usize)>,
+    /// Empty when unknown.
+    pub cwd: String,
+    /// The transcript it continues from.
+    pub path: PathBuf,
+    pub last_ms: i64,
+    /// The newest message that matched, when one did rather than only the
+    /// title or directory.
+    pub snippet: Option<Snippet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snippet {
+    pub role: Role,
+    pub text: String,
+    /// Byte ranges of `text` the query matches.
+    pub matches: Vec<(usize, usize)>,
+    pub at_ms: i64,
+}
+
+/// Matching messages read per step while gathering sessions.
+const PAGE: usize = 256;
+/// Matching messages read at most per query: a word in most messages
+/// stops there, with the sessions found so far.
+const SCAN_CAP: usize = 4096;
+
+/// Reads the index on its own connection.
+pub struct Searcher {
+    conn: Connection,
+}
+
+impl Searcher {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(Duration::from_secs(1))?;
+        Ok(Self { conn })
+    }
+
+    /// Up to `limit` sessions matching `query`, most recently active
+    /// first: those whose messages contain every word of it, and those
+    /// whose title and directory do. The last word matches as a prefix
+    /// while it is being typed. An empty query lists the latest sessions.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
+        let words = snippet::words(query);
+        let terms: Vec<Term> = words.iter().flatten().cloned().collect();
+        let Some(expr) = snippet::fts_expr(&words) else {
+            return self.recent(limit);
+        };
+        // Session -> its newest matching message, if one matched.
+        let mut found: HashMap<i64, Option<i64>> = HashMap::new();
+        {
+            let mut titles = self.conn.prepare_cached(
+                "SELECT s.id FROM sessions_fts f JOIN sessions s ON s.id = f.rowid \
+                 WHERE sessions_fts MATCH ?1 ORDER BY s.last_ms DESC LIMIT ?2",
+            )?;
+            let rows = titles.query_map(params![expr, limit as i64], |r| r.get::<_, i64>(0))?;
+            for id in rows {
+                found.insert(id?, None);
+            }
+        }
+        let mut msgs = self.conn.prepare_cached(
+            "SELECT f.rowid, i.session_id FROM items_fts f JOIN items i ON i.id = f.rowid \
+             WHERE items_fts MATCH ?1 AND f.rowid < ?2 ORDER BY f.rowid DESC LIMIT ?3",
+        )?;
+        let mut before = i64::MAX;
+        let mut scanned = 0;
+        let mut by_message = 0;
+        while by_message < limit && scanned < SCAN_CAP {
+            let rows: Vec<(i64, i64)> = msgs
+                .query_map(params![expr, before, PAGE as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<Result<_>>()?;
+            for &(item, session) in &rows {
+                let e = found.entry(session).or_insert(None);
+                if e.is_none() {
+                    *e = Some(item);
+                    by_message += 1;
+                }
+            }
+            scanned += rows.len();
+            match rows.last() {
+                Some(&(item, _)) if rows.len() == PAGE => before = item,
+                _ => break,
+            }
+        }
+        drop(msgs);
+        let mut hits = Vec::with_capacity(found.len());
+        let mut session = self.conn.prepare_cached(
+            "SELECT harness, native_id, title, cwd, path, last_ms FROM sessions WHERE id = ?1",
+        )?;
+        for (&id, &item) in &found {
+            if let Some(hit) = session.query_row([id], row_hit).optional()? {
+                hits.push((hit, item));
+            }
+        }
+        drop(session);
+        hits.sort_by(|a, b| {
+            b.0.last_ms
+                .cmp(&a.0.last_ms)
+                .then(a.0.native_id.cmp(&b.0.native_id))
+        });
+        hits.truncate(limit);
+        let mut text = self
+            .conn
+            .prepare_cached("SELECT role, text FROM items WHERE id = ?1")?;
+        let mut out = Vec::with_capacity(hits.len());
+        for (mut hit, item) in hits {
+            hit.title_matches = snippet::matches(&hit.title, &terms);
+            if let Some(item) = item
+                && let Some((role, body)) = text
+                    .query_row([item], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .optional()?
+            {
+                let (text, matches) = snippet::snippet(&body, &terms);
+                hit.snippet = Some(Snippet {
+                    role: Role::from_i64(role),
+                    text,
+                    matches,
+                    at_ms: item >> TIME_SHIFT,
+                });
+            }
+            out.push(hit);
+        }
+        Ok(out)
+    }
+
+    fn recent(&self, limit: usize) -> Result<Vec<Hit>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT harness, native_id, title, cwd, path, last_ms FROM sessions \
+             ORDER BY last_ms DESC LIMIT ?1",
+        )?;
+        stmt.query_map([limit as i64], row_hit)?.collect()
+    }
+
+    /// The session `native_id` of `harness`, as a hit with no matches.
+    pub fn session(&self, harness: Harness, native_id: &str) -> Result<Option<Hit>> {
+        self.conn
+            .query_row(
+                "SELECT harness, native_id, title, cwd, path, last_ms FROM sessions \
+                 WHERE harness = ?1 AND native_id = ?2",
+                params![harness.as_str(), native_id],
+                row_hit,
+            )
+            .optional()
+    }
+
+    /// How many sessions and messages are indexed.
+    pub fn counts(&self) -> Result<(i64, i64)> {
+        self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM sessions), (SELECT COUNT(*) FROM items)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+}
+
+fn row_hit(r: &rusqlite::Row<'_>) -> Result<Hit> {
+    let harness: String = r.get(0)?;
+    Ok(Hit {
+        harness: Harness::parse(&harness).ok_or_else(|| {
+            rusqlite::Error::InvalidColumnType(0, harness.clone(), rusqlite::types::Type::Text)
+        })?,
+        native_id: r.get(1)?,
+        title: r.get(2)?,
+        title_matches: Vec::new(),
+        cwd: r.get(3)?,
+        path: PathBuf::from(r.get::<_, String>(4)?),
+        last_ms: r.get(5)?,
+        snippet: None,
+    })
+}
+
+#[cfg(test)]
+mod tests;
