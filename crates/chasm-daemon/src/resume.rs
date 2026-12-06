@@ -147,7 +147,21 @@ fn resume_from(
     }
     // Projects every ended run, which records their transcripts.
     let live = shared.engine().live(session)?;
-    let provider = live.provider_session;
+    // A run that ended before Claude named its session still continues
+    // the one the session was started to resume.
+    let provider = match live.provider_session {
+        Some(sid) => Some(sid),
+        None => shared
+            .db()
+            .query_row(
+                "SELECT resume_from FROM sessions WHERE session_id = ?1",
+                [session.to_string()],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten(),
+    };
 
     let (check, detail, live_len) = match &provider {
         None => (

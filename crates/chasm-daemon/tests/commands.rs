@@ -515,6 +515,20 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         panic!("no session\n{}", live.log());
     };
     assert_eq!(search_history(&mut app, "zebra")[0].session, Some(session));
+    // Resuming it again, as a second window might, answers with the same
+    // session rather than a second one on the same conversation.
+    let again = app.act(Action::NewSession {
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: Some(SID.to_owned()),
+    });
+    assert_eq!(
+        again,
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            draft_rev: None
+        }
+    );
     assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
     let session_id = session.to_string();
     wait_until("the resumed turn to end", || {

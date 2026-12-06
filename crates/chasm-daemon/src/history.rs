@@ -10,7 +10,7 @@
 //!
 //! [`FetchReq::SearchHistory`]: chasm_protocol::FetchReq::SearchHistory
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -50,6 +50,8 @@ struct Flags {
     opened: AtomicBool,
     /// The first sync has finished.
     indexed: AtomicBool,
+    /// The index can't be opened: searches fail rather than wait.
+    failed: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -137,6 +139,7 @@ fn run_indexer(path: PathBuf, flags: &Flags) {
                 "chasmd: cannot open the history index {}: {e}",
                 path.display()
             );
+            flags.failed.store(true, Ordering::Release);
             return;
         }
     };
@@ -178,18 +181,29 @@ struct SearchWorker {
 }
 
 impl SearchWorker {
+    /// Answers each connection's latest search, in the order connections
+    /// asked. What arrives meanwhile is taken in before every answer, so a
+    /// search waiting its turn is replaced by a later one of its
+    /// connection.
     fn run(mut self, rx: Receiver<Search>) {
-        while let Ok(first) = rx.recv() {
-            let mut order = vec![first.conn];
-            let mut latest = HashMap::from([(first.conn, first)]);
-            while let Ok(next) = rx.try_recv() {
-                let conn = next.conn;
-                match latest.insert(conn, next) {
-                    Some(old) => (old.reply)(Err(FetchError::Superseded {})),
-                    None => order.push(conn),
-                }
+        let mut order = VecDeque::new();
+        let mut latest: HashMap<u64, Search> = HashMap::new();
+        fn take(next: Search, order: &mut VecDeque<u64>, latest: &mut HashMap<u64, Search>) {
+            let conn = next.conn;
+            match latest.insert(conn, next) {
+                Some(old) => (old.reply)(Err(FetchError::Superseded {})),
+                None => order.push_back(conn),
             }
-            for conn in order {
+        }
+        while let Ok(first) = rx.recv() {
+            take(first, &mut order, &mut latest);
+            loop {
+                while let Ok(next) = rx.try_recv() {
+                    take(next, &mut order, &mut latest);
+                }
+                let Some(conn) = order.pop_front() else {
+                    break;
+                };
                 let search = latest.remove(&conn).expect("queued");
                 let body = self.answer(&search.query, search.limit);
                 (search.reply)(body);
@@ -205,6 +219,11 @@ impl SearchWorker {
                 .ok();
         }
         let Some(searcher) = &self.searcher else {
+            if self.flags.failed.load(Ordering::Acquire) {
+                return Err(FetchError::Internal {
+                    message: "chasmd cannot open the history index".into(),
+                });
+            }
             return Ok(FetchBody::SearchHistory {
                 hits: Vec::new(),
                 indexing,
@@ -275,7 +294,8 @@ impl SearchWorker {
         }
     }
 
-    /// The chasm session that runs Claude session `native_id`.
+    /// The chasm session, not settled, that runs Claude session `native_id`.
+    /// A settled one can't be shown, so the hit resumes in a new one.
     fn chasm_session(&mut self, native_id: &str) -> Option<chasm_model::SessionId> {
         if self.chasm.is_none() {
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -284,13 +304,17 @@ impl SearchWorker {
                 .inspect_err(|e| eprintln!("chasmd: cannot open the database to search: {e}"))
                 .ok();
         }
-        let found = self.chasm.as_ref()?.query_row(
-            "SELECT p.session_id FROM provider_sessions p \
+        let found = self
+            .chasm
+            .as_ref()?
+            .prepare_cached(
+                "SELECT p.session_id FROM provider_sessions p \
              JOIN sessions s ON s.session_id = p.session_id \
-             WHERE p.provider_session_id = ?1",
-            [native_id],
-            |r| r.get::<_, String>(0),
-        );
+             WHERE p.provider_session_id = ?1 AND NOT EXISTS ( \
+               SELECT 1 FROM dispositions d \
+               WHERE d.session_id = p.session_id AND d.kind = 'settled')",
+            )
+            .and_then(|mut stmt| stmt.query_row([native_id], |r| r.get::<_, String>(0)));
         match found.optional() {
             Ok(id) => id?.parse().ok(),
             Err(e) => {

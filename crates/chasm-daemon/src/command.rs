@@ -615,6 +615,22 @@ fn provider_session_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+/// The chasm session, not settled, that runs provider session `native`.
+fn owner_of_provider_session(tx: &Connection, native: &str) -> rusqlite::Result<Option<SessionId>> {
+    let id: Option<String> = tx
+        .query_row(
+            "SELECT p.session_id FROM provider_sessions p \
+             JOIN sessions s ON s.session_id = p.session_id \
+             WHERE p.provider_session_id = ?1 AND NOT EXISTS ( \
+               SELECT 1 FROM dispositions d \
+               WHERE d.session_id = p.session_id AND d.kind = 'settled')",
+            [native],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(id.and_then(|id| id.parse().ok()))
+}
+
 /// A new session's row; its first run launches on its first prompt.
 pub(crate) fn insert_session(
     tx: &Connection,
@@ -746,6 +762,20 @@ fn decide(
     let now = now_ms();
     Ok(match action {
         Action::NewSession { resume, .. } => match allocated.expect("allocated before deciding") {
+            // A chasm session runs it already: that one is the answer, and
+            // no second session resumes the same conversation.
+            Ok(_)
+                if let Some(existing) = resume
+                    .as_deref()
+                    .map(|native| owner_of_provider_session(tx, native))
+                    .transpose()?
+                    .flatten() =>
+            {
+                ActResult::Done {
+                    created: Some(Created::Session { session: existing }),
+                    draft_rev: None,
+                }
+            }
             Ok((session, cwd)) => {
                 insert_session(tx, session, &cwd, now)?;
                 if let Some(native) = resume {
