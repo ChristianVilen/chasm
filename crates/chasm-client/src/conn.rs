@@ -2,17 +2,25 @@
 //!
 //! One connection thread connects, reads and decodes frames, and reconnects
 //! with backoff; a writer thread per connection writes what the core asks
-//! to send, and a timer thread sends the resubscribes the core delays. Every event, whether caused by the socket or by a consumer
-//! call, joins one queue in the order the core produced it, and the
-//! consumer takes them from [`Events`]. The connection thread stops reading
-//! the socket while [`EVENT_CAPACITY`] events wait; consumer calls never
-//! wait.
+//! to send, and a timer thread sends the resubscribes the core delays.
+//! Every event, whether caused by the socket or by a consumer call, joins
+//! one queue in the order the core produced it, and the consumer takes them
+//! from [`Events`]. The connection thread stops reading the socket while
+//! [`EVENT_CAPACITY`] events wait; consumer calls never wait.
+//!
+//! What waits for the writer is bounded by [`WRITE_FRAMES`] and
+//! [`WRITE_BYTES`], checked before each batch the core asks to send, so
+//! one batch, such as the resends and subscribes a connection starts with,
+//! always goes. A write that makes no progress for [`WRITE_TIMEOUT`] also
+//! counts: past either, the connection closes, and the next one resends
+//! the pending actions and subscribes again.
 
 use std::collections::VecDeque;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::process::Child;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -35,6 +43,12 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(2);
 /// [`ChannelConnector`] from starting it again.
 pub const CRASH_LIMIT: usize = 3;
 pub const CRASH_WINDOW: Duration = Duration::from_secs(10);
+/// Frames waiting for the writer past which the connection closes.
+pub const WRITE_FRAMES: usize = 4096;
+/// Bytes waiting for the writer past which the connection closes.
+pub const WRITE_BYTES: usize = 32 << 20;
+/// How long a write may make no progress before the connection closes.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Opens the socket to chasmd.
 pub trait Connector: Send + 'static {
@@ -369,7 +383,7 @@ struct Inner {
 struct Shared {
     core: ClientCore,
     events: VecDeque<Event>,
-    writer: Option<Sender<ClientMsg>>,
+    writer: Option<Outgoing>,
     stream: Option<UnixStream>,
     /// The client or the consumer is gone, or the connection thread ended.
     stopped: bool,
@@ -388,24 +402,27 @@ impl Inner {
         if shared.stopped {
             return true;
         }
-        if let Some(writer) = &shared.writer {
-            for msg in fx.send {
-                let _ = writer.send(msg);
-            }
+        let mut closed = fx.disconnect;
+        if let Some(writer) = &shared.writer
+            && !fx.send.is_empty()
+            && !writer.send(fx.send)
+        {
+            // Too far behind: the connection closes and the next sends
+            // what is still wanted.
+            shared.writer = None;
+            closed = true;
         }
         if fx.resync_later {
             self.timer.notify_all();
         }
-        if fx.disconnect
-            && let Some(stream) = &shared.stream
-        {
+        if closed && let Some(stream) = &shared.stream {
             let _ = stream.shutdown(Shutdown::Both);
         }
         if !fx.events.is_empty() {
             shared.events.extend(fx.events);
             self.ready.notify_all();
         }
-        fx.disconnect
+        closed
     }
 
     fn push(&self, shared: &mut Shared, event: Event) {
@@ -775,14 +792,15 @@ fn serve(inner: &Inner, stream: UnixStream) -> Option<Served> {
     let (Ok(write_half), Ok(control)) = (stream.try_clone(), stream.try_clone()) else {
         return Some(Served::NotWelcomed);
     };
-    let (msg_tx, msg_rx) = mpsc::channel::<ClientMsg>();
+    let (outgoing, frames) = Outgoing::new(WRITE_FRAMES, WRITE_BYTES);
     let writer = {
         let mut shared = inner.lock();
         if shared.stopped {
             return None;
         }
-        let writer = thread::spawn(move || write_loop(write_half, &msg_rx));
-        shared.writer = Some(msg_tx);
+        let queued = outgoing.queued.clone();
+        let writer = thread::spawn(move || write_loop(write_half, &frames, &queued, WRITE_TIMEOUT));
+        shared.writer = Some(outgoing);
         shared.stream = Some(control);
         let fx = shared.core.connected();
         inner.apply(&mut shared, fx);
@@ -835,10 +853,78 @@ fn serve(inner: &Inner, stream: UnixStream) -> Option<Served> {
     })
 }
 
-fn write_loop(mut stream: UnixStream, rx: &Receiver<ClientMsg>) {
-    let mut frame = Vec::new();
-    while let Ok(msg) = rx.recv() {
-        if wire::write_with(&mut stream, &mut frame, &msg).is_err() {
+/// The encoded frames waiting for a connection's writer.
+struct Outgoing {
+    frames: Sender<Vec<u8>>,
+    /// Their count and bytes; the writer subtracts what it wrote.
+    queued: Arc<Queued>,
+    max_frames: usize,
+    max_bytes: usize,
+}
+
+#[derive(Default)]
+struct Queued {
+    frames: AtomicUsize,
+    bytes: AtomicUsize,
+}
+
+impl Queued {
+    fn add(&self, len: usize) {
+        self.frames.fetch_add(1, Ordering::AcqRel);
+        self.bytes.fetch_add(len, Ordering::AcqRel);
+    }
+
+    fn sub(&self, len: usize) {
+        self.frames.fetch_sub(1, Ordering::AcqRel);
+        self.bytes.fetch_sub(len, Ordering::AcqRel);
+    }
+}
+
+impl Outgoing {
+    fn new(max_frames: usize, max_bytes: usize) -> (Self, Receiver<Vec<u8>>) {
+        let (frames, rx) = mpsc::channel();
+        let outgoing = Self {
+            frames,
+            queued: Arc::default(),
+            max_frames,
+            max_bytes,
+        };
+        (outgoing, rx)
+    }
+
+    /// Queues `batch` for the writer, whole. `false` if what already
+    /// waits is past a bound, a message doesn't encode, or the writer is
+    /// gone.
+    fn send(&self, batch: Vec<ClientMsg>) -> bool {
+        if self.queued.frames.load(Ordering::Acquire) > self.max_frames
+            || self.queued.bytes.load(Ordering::Acquire) > self.max_bytes
+        {
+            return false;
+        }
+        batch.iter().all(|msg| {
+            let Ok(frame) = wire::encode(msg) else {
+                return false;
+            };
+            let len = frame.len();
+            self.queued.add(len);
+            if self.frames.send(frame).is_err() {
+                self.queued.sub(len);
+                return false;
+            }
+            true
+        })
+    }
+}
+
+fn write_loop(mut stream: UnixStream, rx: &Receiver<Vec<u8>>, queued: &Queued, timeout: Duration) {
+    if stream.set_write_timeout(Some(timeout)).is_err() {
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
+    while let Ok(frame) = rx.recv() {
+        let written = io::Write::write_all(&mut stream, &frame);
+        queued.sub(frame.len());
+        if written.is_err() {
             let _ = stream.shutdown(Shutdown::Both);
             return;
         }
@@ -848,6 +934,52 @@ fn write_loop(mut stream: UnixStream, rx: &Receiver<ClientMsg>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn msg() -> ClientMsg {
+        ClientMsg::Unsubscribe { sub: SubId(1) }
+    }
+
+    #[test]
+    fn a_batch_goes_whole_but_none_after_the_writer_falls_behind() {
+        let len = wire::encode(&msg()).unwrap().len();
+        let (outgoing, rx) = Outgoing::new(2, 3 * len);
+        // Past both bounds, one batch still goes.
+        assert!(outgoing.send(vec![msg(); 5]));
+        assert!(!outgoing.send(vec![msg()]), "five frames wait");
+        // The writer took three: two frames, within bounds.
+        for _ in 0..3 {
+            outgoing.queued.sub(rx.recv().unwrap().len());
+        }
+        assert!(outgoing.send(vec![msg()]));
+        assert!(!outgoing.send(vec![msg()]), "three frames wait");
+        let (outgoing, _rx) = Outgoing::new(usize::MAX, 2 * len);
+        assert!(outgoing.send(vec![msg(); 3]));
+        assert!(!outgoing.send(vec![msg()]), "past the byte bound");
+    }
+
+    #[test]
+    fn a_write_the_peer_never_reads_times_out_and_closes() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let queued = Arc::new(Queued::default());
+        let writer = thread::spawn({
+            let queued = queued.clone();
+            move || write_loop(ours, &rx, &queued, Duration::from_millis(200))
+        });
+        // Far more than a socket buffer holds, never read.
+        queued.add(8 << 20);
+        tx.send(vec![0; 8 << 20]).unwrap();
+        let started = Instant::now();
+        while !writer.is_finished() {
+            assert!(started.elapsed() < Duration::from_secs(10), "still writing");
+            thread::sleep(Duration::from_millis(10));
+        }
+        writer.join().unwrap();
+        assert_eq!(queued.bytes.load(Ordering::Acquire), 0);
+        // Shut, so the peer reads to its end.
+        io::Read::read_to_end(&mut &theirs, &mut Vec::new()).unwrap();
+        drop(tx);
+    }
 
     #[test]
     fn crash_limit_latches_until_reset() {
