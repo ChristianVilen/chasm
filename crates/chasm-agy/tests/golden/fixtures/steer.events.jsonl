@@ -1,0 +1,32 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:1092","event":{"RunStarted":{"provider_session":"58d2d756-9f45-41f4-8602-19153b4f6f52","run":1}}}
+{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1092,"body":{"UserMessage":{"text":"Run the shell command `sleep 12 && echo first-done`, then reply with its output."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
+{"at":"out:11793","event":{"ItemStarted":{"id":"reasoning:1:out:11793","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:11793","event":{"ItemDelta":{"delta":{"Text":{"text":"Initial hypothesis suggests running the long-running command with a background timeout threshold. Because the execution duration exceeds the maximum synchronous wait limit, scheduling asynchronous execution ensures proper completion tracking without blocking.\n\n"}},"id":"reasoning:1:out:11793"}}}
+{"at":"out:12247","event":{"Context":{"tokens":9892,"window":1048576}}}
+{"at":"out:12422","event":{"ItemCompleted":{"item":{"at_ms":11793,"body":{"Reasoning":{"text":"Initial hypothesis suggests running the long-running command with a background timeout threshold. Because the execution duration exceeds the maximum synchronous wait limit, scheduling asynchronous execution ensures proper completion tracking without blocking.\n\n"}},"id":"reasoning:1:out:11793","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12422","event":{"ItemStarted":{"id":"tool:call_8557589687478941473","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:12422","event":{"ItemCompleted":{"item":{"at_ms":12422,"body":{"ToolCall":{"input":{"NotificationTimeoutSeconds":30,"WaitMsBeforeAsync":10000,"command":"sleep 12 && echo first-done","toolSummary":"Run sleep and echo command"},"name":"run_command","tool":"Bash"}},"id":"tool:call_8557589687478941473","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:13617","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Approval":{"input":{"NotificationTimeoutSeconds":30,"WaitMsBeforeAsync":10000,"command":"sleep 12 && echo first-done","toolSummary":"Run sleep and echo command"},"item":"tool:call_8557589687478941473","tool":"run_command"}}}}}
+{"at":"in:4","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"1","run":1}}}}
+{"at":"in:5","event":{"TurnStarted":{"cause":{"Steer":{}},"turn":{"n":2,"run":1}}}}
+{"at":"in:5","event":{"ItemCompleted":{"item":{"at_ms":14355,"body":{"UserMessage":{"text":"Also: when you reply, append the word STEERED."}},"id":"user:1-4","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:14958","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7649,"context_window":1048576,"input_tokens":2056,"output_tokens":187}}}}
+{"at":"out:14958","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:15151","event":{"ItemResult":{"id":"tool:call_8557589687478941473","result":{"outcome":"Success","preview":"Duration: 12s\nCommand exited with code 0.\n\nCommand output:\nfirst-done\r\n"}}}}
+{"at":"out:16013","event":{"ItemStarted":{"id":"reasoning:1:out:16013","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:16013","event":{"ItemDelta":{"delta":{"Text":{"text":"Awaiting the active background process completion to synchronize state before processing the latest user input. Incorporating the explicit word suffix requirement into the response generation queue once processing resumes.\n\n"}},"id":"reasoning:1:out:16013"}}}
+{"at":"out:16430","event":{"ItemDelta":{"delta":{"Text":{"text":"Background task interruption requires pausing active tool execution rather than polling. Suspending further tool calls to let the asynchronous notification trigger upon completion.\n\n"}},"id":"reasoning:1:out:16013"}}}
+{"at":"out:16805","event":{"ItemCompleted":{"item":{"at_ms":16013,"body":{"Reasoning":{"text":"Awaiting the active background process completion to synchronize state before processing the latest user input. Incorporating the explicit word suffix requirement into the response generation queue once processing resumes.\n\nBackground task interruption requires pausing active tool execution rather than polling. Suspending further tool calls to let the asynchronous notification trigger upon completion.\n\n"}},"id":"reasoning:1:out:16013","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:16805","event":{"ItemStarted":{"id":"text:1:out:16805","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:16805","event":{"ItemDelta":{"delta":{"Text":{"text":"Got it — waiting for the command to finish, then I'll reply with its output."}},"id":"text:1:out:16805"}}}
+{"at":"out:17074","event":{"Context":{"tokens":10784,"window":1048576}}}
+{"at":"out:17250","event":{"ItemDelta":{"delta":{"Text":{"text":"\n\nfirst-done\nSTEERED"}},"id":"text:1:out:16805"}}}
+{"at":"out:17464","event":{"Context":{"tokens":11148,"window":1048576}}}
+{"at":"out:17640","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":23478,"context_window":1048576,"input_tokens":7400,"output_tokens":946}}}}
+{"at":"out:17640","event":{"ItemCompleted":{"item":{"at_ms":16805,"body":{"AssistantText":{"text":"Got it — waiting for the command to finish, then I'll reply with its output.\n\nfirst-done\nSTEERED"}},"id":"text:1:out:16805","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:17640","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

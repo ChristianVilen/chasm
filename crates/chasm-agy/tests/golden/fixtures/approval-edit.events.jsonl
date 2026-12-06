@@ -1,0 +1,48 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:1092","event":{"RunStarted":{"provider_session":"9e5e294e-7b0c-4883-b689-e6e14fce9b4d","run":1}}}
+{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1092,"body":{"UserMessage":{"text":"Create a file named note.txt containing `one` in the current directory using your file-writing tool, then run `cat note.txt`. Reply with only the file's contents."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
+{"at":"out:11794","event":{"ItemStarted":{"id":"reasoning:1:out:11794","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:11794","event":{"ItemDelta":{"delta":{"Text":{"text":"Target file path resolves to the workspace directory. Writing exact string payload to the target file while evaluating newline requirements for stream output verification.\n\n"}},"id":"reasoning:1:out:11794"}}}
+{"at":"out:12160","event":{"Context":{"tokens":10013,"window":1048576}}}
+{"at":"out:12336","event":{"ItemCompleted":{"item":{"at_ms":11794,"body":{"Reasoning":{"text":"Target file path resolves to the workspace directory. Writing exact string payload to the target file while evaluating newline requirements for stream output verification.\n\n"}},"id":"reasoning:1:out:11794","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12336","event":{"ItemStarted":{"id":"tool:call_13607425560966926161","kind":{"ToolCall":{"tool":"Write"}},"scope":{"Main":{}}}}}
+{"at":"out:12336","event":{"ItemCompleted":{"item":{"at_ms":12336,"body":{"ToolCall":{"input":{"Overwrite":true,"content":"one","file_path":"/private/tmp/agy-spike-carj/work/note.txt"},"name":"write_file","tool":"Write"}},"id":"tool:call_13607425560966926161","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:13387","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Approval":{"input":{"Overwrite":true,"content":"one","file_path":"/private/tmp/agy-spike-carj/work/note.txt"},"item":"tool:call_13607425560966926161","tool":"write_file"}}}}}
+{"at":"in:4","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"1","run":1}}}}
+{"at":"out:14679","event":{"ItemResult":{"id":"tool:call_13607425560966926161","result":{"outcome":"Success","preview":"/private/tmp/agy-spike-carj/work/note.txt"}}}}
+{"at":"out:15318","event":{"Context":{"tokens":10087,"window":1048576}}}
+{"at":"out:15494","event":{"ItemStarted":{"id":"tool:call_12610549907039874608","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:15494","event":{"ItemCompleted":{"item":{"at_ms":15494,"body":{"ToolCall":{"input":{"WaitMsBeforeAsync":5000,"command":"cat note.txt","toolSummary":"Read note.txt"},"name":"run_command","tool":"Bash"}},"id":"tool:call_12610549907039874608","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:16417","event":{"RequestOpened":{"id":{"provider":"2","run":1},"req":{"Approval":{"input":{"WaitMsBeforeAsync":5000,"command":"cat note.txt","toolSummary":"Read note.txt"},"item":"tool:call_12610549907039874608","tool":"run_command"}}}}}
+{"at":"in:5","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"2","run":1}}}}
+{"at":"out:17486","event":{"ItemResult":{"id":"tool:call_12610549907039874608","result":{"outcome":"Success","preview":"Command exited with code 0.\n\nCommand output:\none"}}}}
+{"at":"out:18160","event":{"ItemStarted":{"id":"text:1:out:18160","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:18160","event":{"ItemDelta":{"delta":{"Text":{"text":"one"}},"id":"text:1:out:18160"}}}
+{"at":"out:18354","event":{"Context":{"tokens":10135,"window":1048576}}}
+{"at":"out:18530","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15649,"context_window":1048576,"input_tokens":14226,"output_tokens":360}}}}
+{"at":"out:18530","event":{"ItemCompleted":{"item":{"at_ms":18160,"body":{"AssistantText":{"text":"one"}},"id":"text:1:out:18160","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:18530","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"in:6","event":{"TurnStarted":{"cause":{"Prompt":{"message":"4"}},"turn":{"n":2,"run":1}}}}
+{"at":"in:6","event":{"ItemCompleted":{"item":{"at_ms":18530,"body":{"UserMessage":{"text":"Now overwrite note.txt with `two` using your file tool, then run `cat note.txt` again. Reply with only the contents."}},"id":"user:1-4","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:18726","event":{"Context":{"tokens":10338,"window":1048576}}}
+{"at":"out:18902","event":{"ItemStarted":{"id":"tool:call_3158626424205247015","kind":{"ToolCall":{"tool":"Write"}},"scope":{"Main":{}}}}}
+{"at":"out:18902","event":{"ItemCompleted":{"item":{"at_ms":18902,"body":{"ToolCall":{"input":{"Overwrite":true,"content":"two","file_path":"/private/tmp/agy-spike-carj/work/note.txt"},"name":"write_file","tool":"Write"}},"id":"tool:call_3158626424205247015","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:19951","event":{"RequestOpened":{"id":{"provider":"3","run":1},"req":{"Approval":{"input":{"Overwrite":true,"content":"two","file_path":"/private/tmp/agy-spike-carj/work/note.txt"},"item":"tool:call_3158626424205247015","tool":"write_file"}}}}}
+{"at":"in:7","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"3","run":1}}}}
+{"at":"out:21241","event":{"ItemResult":{"id":"tool:call_3158626424205247015","result":{"outcome":"Success","preview":"/private/tmp/agy-spike-carj/work/note.txt"}}}}
+{"at":"out:21895","event":{"Context":{"tokens":10412,"window":1048576}}}
+{"at":"out:22071","event":{"ItemStarted":{"id":"tool:call_1830644785762175809","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:22071","event":{"ItemCompleted":{"item":{"at_ms":22071,"body":{"ToolCall":{"input":{"WaitMsBeforeAsync":5000,"command":"cat note.txt","toolSummary":"Read note.txt"},"name":"run_command","tool":"Bash"}},"id":"tool:call_1830644785762175809","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:22992","event":{"RequestOpened":{"id":{"provider":"4","run":1},"req":{"Approval":{"input":{"WaitMsBeforeAsync":5000,"command":"cat note.txt","toolSummary":"Read note.txt"},"item":"tool:call_1830644785762175809","tool":"run_command"}}}}}
+{"at":"in:8","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"4","run":1}}}}
+{"at":"out:24059","event":{"ItemResult":{"id":"tool:call_1830644785762175809","result":{"outcome":"Success","preview":"Command exited with code 0.\n\nCommand output:\ntwo"}}}}
+{"at":"out:24732","event":{"ItemStarted":{"id":"text:1:out:24732","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:24732","event":{"ItemDelta":{"delta":{"Text":{"text":"two"}},"id":"text:1:out:24732"}}}
+{"at":"out:24926","event":{"Context":{"tokens":10456,"window":1048576}}}
+{"at":"out:25102","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":24570,"context_window":1048576,"input_tokens":6472,"output_tokens":164}}}}
+{"at":"out:25102","event":{"ItemCompleted":{"item":{"at_ms":24732,"body":{"AssistantText":{"text":"two"}},"id":"text:1:out:24732","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:25102","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

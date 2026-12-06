@@ -1,0 +1,23 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:1092","event":{"RunStarted":{"provider_session":"af0ec80b-0fba-40fe-96ac-8448ca315034","run":1}}}
+{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1092,"body":{"UserMessage":{"text":"In a single ask_question call, ask me two questions at once: 1) red or blue (single choice), 2) which of cats, dogs, birds I like (multi-select). Then reply with only my answers. Do not run any other tools."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
+{"at":"out:11808","event":{"ItemStarted":{"id":"reasoning:1:out:11808","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:11808","event":{"ItemDelta":{"delta":{"Text":{"text":"Constructing the dual query structure requires defining the first parameter as a single-choice preference and the second as a multi-select query. The schema expects distinct question objects, ensuring the first handles the binary color choice while the second accommodates multiple animal selections without redundant selection phrasing in the prompt text.\n\n"}},"id":"reasoning:1:out:11808"}}}
+{"at":"out:12359","event":{"Context":{"tokens":10153,"window":1048576}}}
+{"at":"out:12535","event":{"ItemCompleted":{"item":{"at_ms":11808,"body":{"Reasoning":{"text":"Constructing the dual query structure requires defining the first parameter as a single-choice preference and the second as a multi-select query. The schema expects distinct question objects, ensuring the first handles the binary color choice while the second accommodates multiple animal selections without redundant selection phrasing in the prompt text.\n\n"}},"id":"reasoning:1:out:11808","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12535","event":{"ItemStarted":{"id":"tool:call_2856190817576649833","kind":{"ToolCall":{"tool":"Other"}},"scope":{"Main":{}}}}}
+{"at":"out:12535","event":{"ItemCompleted":{"item":{"at_ms":12535,"body":{"ToolCall":{"input":{"questions":[{"is_multi_select":false,"options":["Red","Blue"],"question":"Do you prefer red or blue?"},{"is_multi_select":true,"options":["Cats","Dogs","Birds"],"question":"Which of these animals do you like?"}]},"name":"ask_question","tool":"Other"}},"id":"tool:call_2856190817576649833","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:13978","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Red"},{"label":"Blue"}],"question":"Do you prefer red or blue?"},{"multi_select":true,"options":[{"label":"Cats"},{"label":"Dogs"},{"label":"Birds"}],"question":"Which of these animals do you like?"}]}}}}}
+{"at":"in:4","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"1","run":1}}}}
+{"at":"out:15516","event":{"ItemResult":{"id":"tool:call_2856190817576649833","result":{"outcome":"Success","preview":""}}}}
+{"at":"out:16241","event":{"ItemStarted":{"id":"text:1:out:16241","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:16241","event":{"ItemDelta":{"delta":{"Text":{"text":"1. Red\n2."}},"id":"text:1:out:16241"}}}
+{"at":"out:16442","event":{"ItemDelta":{"delta":{"Text":{"text":" Cats"}},"id":"text:1:out:16241"}}}
+{"at":"out:16638","event":{"Context":{"tokens":10238,"window":1048576}}}
+{"at":"out:16814","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15410,"context_window":1048576,"input_tokens":4497,"output_tokens":484}}}}
+{"at":"out:16814","event":{"ItemCompleted":{"item":{"at_ms":16241,"body":{"AssistantText":{"text":"1. Red\n2. Cats"}},"id":"text:1:out:16241","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:16814","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

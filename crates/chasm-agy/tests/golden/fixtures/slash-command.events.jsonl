@@ -1,0 +1,18 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:1092","event":{"RunStarted":{"provider_session":"e60c8ad3-07ef-49dc-af9c-fb4ab6571397","run":1}}}
+{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1092,"body":{"UserMessage":{"text":"Reply with only the word PING. No tools."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
+{"at":"out:11804","event":{"ItemStarted":{"id":"text:1:out:11804","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:11804","event":{"ItemDelta":{"delta":{"Text":{"text":"PING"}},"id":"text:1:out:11804"}}}
+{"at":"out:11999","event":{"Context":{"tokens":9709,"window":1048576}}}
+{"at":"out:12174","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":1048576,"input_tokens":9681,"output_tokens":28}}}}
+{"at":"out:12174","event":{"ItemCompleted":{"item":{"at_ms":11804,"body":{"AssistantText":{"text":"PING"}},"id":"text:1:out:11804","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12174","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"in:4","event":{"TurnStarted":{"cause":{"Prompt":{"message":"4"}},"turn":{"n":2,"run":1}}}}
+{"at":"in:4","event":{"ItemCompleted":{"item":{"at_ms":12174,"body":{"UserMessage":{"text":"/compact"}},"id":"user:1-4","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:12362","event":{"Context":{"tokens":11066,"window":1048576}}}
+{"at":"out:12538","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":8396,"context_window":1048576,"input_tokens":2223,"output_tokens":447}}}}
+{"at":"out:12538","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

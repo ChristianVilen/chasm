@@ -42,6 +42,11 @@ resolve.
 | `concurrent-pps-a`, `concurrent-pps-b` | the same with `--process-per-session` |
 | `crash-resume-1`, `crash-resume-2` | `SIGKILL` of agy inside a running tool, then `session/resume` from a new process |
 
+Each recording is also a `fake-agy` script as it stands (see
+`src/scenario.rs` for the format and for the scenarios built from them and
+from `../scenarios/`). `tests/golden.rs` decodes every recording into
+snapshots under `tests/golden/`; rewrite them with `CHASM_BLESS=1`.
+
 ## Re-recording
 
 Re-recording spends agy quota and writes conversations to the default

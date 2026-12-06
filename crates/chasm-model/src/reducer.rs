@@ -578,7 +578,47 @@ impl State {
             Some(ix) => {
                 let open = &mut self.open[ix];
                 if !open.is_streaming() {
-                    // Already complete, awaiting a result or an answer.
+                    // Already complete, awaiting a result or an answer. A
+                    // call's provider may still revise what it describes
+                    // until the result comes.
+                    match (&mut open.item.body, item.body) {
+                        (
+                            ItemBody::ToolCall {
+                                tool,
+                                name,
+                                input,
+                                result: None,
+                            },
+                            ItemBody::ToolCall {
+                                tool: new_tool,
+                                name: new_name,
+                                input: new_input,
+                                ..
+                            },
+                        ) if *tool != new_tool || *name != new_name || *input != new_input => {
+                            *tool = new_tool;
+                            *name = new_name;
+                            *input = new_input;
+                        }
+                        (
+                            ItemBody::Subagent {
+                                description,
+                                prompt,
+                                result: None,
+                                ..
+                            },
+                            ItemBody::Subagent {
+                                description: new_description,
+                                prompt: new_prompt,
+                                ..
+                            },
+                        ) if *description != new_description || *prompt != new_prompt => {
+                            *description = new_description;
+                            *prompt = new_prompt;
+                        }
+                        _ => return,
+                    }
+                    out.push(open.upsert());
                     return;
                 }
                 // The completed body replaces the streamed one; where the item

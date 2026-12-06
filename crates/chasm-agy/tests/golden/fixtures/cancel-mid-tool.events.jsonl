@@ -1,0 +1,26 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:1092","event":{"RunStarted":{"provider_session":"7263cd54-6024-4b3b-8086-f71aaa702644","run":1}}}
+{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1092,"body":{"UserMessage":{"text":"Run the shell command `sleep 30 && echo done-sleeping` and wait for it to finish, then reply with its output."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
+{"at":"out:11793","event":{"ItemStarted":{"id":"reasoning:1:out:11793","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:11793","event":{"ItemDelta":{"delta":{"Text":{"text":"Initial assumption pointed toward executing the timed delay synchronously, but command duration exceeds standard thresholds. Shifting strategy to dispatch the execution as a background process to prevent blocking, allowing asynchronous completion notification to trigger the final output.\n\n"}},"id":"reasoning:1:out:11793"}}}
+{"at":"out:12276","event":{"Context":{"tokens":9978,"window":1048576}}}
+{"at":"out:12451","event":{"ItemCompleted":{"item":{"at_ms":11793,"body":{"Reasoning":{"text":"Initial assumption pointed toward executing the timed delay synchronously, but command duration exceeds standard thresholds. Shifting strategy to dispatch the execution as a background process to prevent blocking, allowing asynchronous completion notification to trigger the final output.\n\n"}},"id":"reasoning:1:out:11793","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12451","event":{"ItemStarted":{"id":"tool:call_12434186482251259538","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:12451","event":{"ItemCompleted":{"item":{"at_ms":12451,"body":{"ToolCall":{"input":{"NotificationTimeoutSeconds":60,"WaitMsBeforeAsync":10000,"command":"sleep 30 && echo done-sleeping","toolSummary":"Sleep and echo done"},"name":"run_command","tool":"Bash"}},"id":"tool:call_12434186482251259538","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:13638","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Approval":{"input":{"NotificationTimeoutSeconds":60,"WaitMsBeforeAsync":10000,"command":"sleep 30 && echo done-sleeping","toolSummary":"Sleep and echo done"},"item":"tool:call_12434186482251259538","tool":"run_command"}}}}}
+{"at":"in:4","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"1","run":1}}}}
+{"at":"out:14971","event":{"ItemResult":{"id":"tool:call_12434186482251259538","result":{"outcome":"Interrupted","preview":"Command was terminated by signal or canceled.\n\nNo output from the command."}}}}
+{"at":"out:15825","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7637,"context_window":1048576,"input_tokens":2069,"output_tokens":272}}}}
+{"at":"out:15825","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":1,"run":1}}}}
+{"at":"in:6","event":{"TurnStarted":{"cause":{"Prompt":{"message":"4"}},"turn":{"n":2,"run":1}}}}
+{"at":"in:6","event":{"ItemCompleted":{"item":{"at_ms":15825,"body":{"UserMessage":{"text":"Reply with only the word READY. Do not run tools."}},"id":"user:1-4","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:16019","event":{"ItemStarted":{"id":"text:1:out:16019","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:16019","event":{"ItemDelta":{"delta":{"Text":{"text":"READY"}},"id":"text:1:out:16019"}}}
+{"at":"out:16215","event":{"Context":{"tokens":10119,"window":1048576}}}
+{"at":"out:16391","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7661,"context_window":1048576,"input_tokens":2421,"output_tokens":37}}}}
+{"at":"out:16391","event":{"ItemCompleted":{"item":{"at_ms":16019,"body":{"AssistantText":{"text":"READY"}},"id":"text:1:out:16019","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:16391","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

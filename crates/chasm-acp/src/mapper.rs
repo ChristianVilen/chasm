@@ -1,0 +1,943 @@
+//! One run's ACP evidence as [`CanonicalEvent`]s.
+
+use std::collections::HashMap;
+
+use chasm_model::{
+    AlwaysOffer, AtKind, CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus,
+    RawJson, Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId,
+    SpoolFile, SpoolPos, Todo, TodoOp, TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId,
+    TurnOutcome, UsageSnapshot,
+};
+use serde_json::Value;
+use serde_json::value::RawValue;
+
+use crate::dialect::{Dialect, permission_kind};
+use crate::wire::{self, Id, Message, RpcError};
+
+/// The most of a tool's output a result's preview holds, in bytes.
+pub const PREVIEW_MAX: usize = 4096;
+
+/// Decodes one run of an ACP agent: what chasm wrote to it and what it
+/// wrote back, in the order the shim observed them.
+///
+/// The events depend only on that evidence, its offsets and times, so
+/// decoding a run again from its start gives the same events and item IDs.
+/// Item keys:
+///
+/// - a prompt is `user:<uuid>` of the chasm action its `_meta` names, or
+///   `user:<run>-<JSON-RPC id>` for one chasm didn't attribute;
+/// - a tool call is `tool:<toolCallId>`;
+/// - ACP text and reasoning chunks carry no message ID, so an item of them
+///   is keyed by its first chunk's position in `out.bin`;
+/// - an agent's request is `req:` its run and JSON-RPC ID.
+pub struct AcpMapper<D> {
+    run: RunSeq,
+    dialect: D,
+    started: bool,
+    /// The agent session last reported in `RunStarted`.
+    session: Option<String>,
+    model: Option<String>,
+    /// The `model` config option's value, which may name the model
+    /// differently from the session's model list.
+    model_option: Option<String>,
+    /// The context window, from the latest `usage_update`.
+    window: Option<u64>,
+    /// The context's size last reported.
+    tokens: Option<u64>,
+    turns: u32,
+    turn: Option<TurnId>,
+    /// The turns of the prompts awaiting the agent's reply, oldest first.
+    prompts: Vec<TurnId>,
+    /// The turn of the latest prompt that steered nothing: its usage and
+    /// that of the prompts steering it is [`Self::usage`].
+    chain: Option<TurnId>,
+    /// chasm's requests awaiting the agent's reply.
+    calls: HashMap<Id, Call>,
+    /// Usage of the prompts since [`Self::chain`]: the agent reports each
+    /// prompt's share.
+    usage: UsageSnapshot,
+    /// The failure the turn's latest assistant text reports, if it ends on
+    /// it.
+    failure: Option<String>,
+    text: Option<Text>,
+    /// Tool calls by `toolCallId`.
+    tools: HashMap<String, Tool>,
+    /// The agent's requests awaiting chasm's answer.
+    asks: HashMap<Id, Ask>,
+}
+
+enum Call {
+    Initialize,
+    New,
+    Resume { session: String },
+    Prompt { turn: TurnId },
+    Other,
+}
+
+/// Assistant text or reasoning being streamed.
+struct Text {
+    id: ItemId,
+    reasoning: bool,
+    text: String,
+    at_ms: i64,
+    turn: Option<TurnId>,
+}
+
+struct Tool {
+    /// The call as the agent last described it, updates merged in, until
+    /// it ends.
+    call: Value,
+    body: ItemBody,
+    /// The turn the call was made in.
+    turn: Option<TurnId>,
+    done: bool,
+    /// chasm cancelled the turn while the call ran.
+    cancelled: bool,
+}
+
+enum Ask {
+    /// A permission request and the options it offered.
+    Permission {
+        options: Value,
+    },
+    Question,
+    Unsupported,
+}
+
+/// One line being decoded: where it is and when it was read.
+struct At<'a> {
+    offset: u64,
+    bytes: &'a [u8],
+    ms: i64,
+}
+
+impl<D: Dialect> RunMapper for AcpMapper<D> {
+    fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
+        let mut out = Vec::new();
+        match ev {
+            RunEvidence::Out {
+                offset,
+                line,
+                at_ms,
+            } => {
+                let at = At {
+                    offset,
+                    bytes: line,
+                    ms: at_ms,
+                };
+                self.out(&at, &mut out);
+            }
+            RunEvidence::In { bytes, at_ms, .. } => {
+                for line in bytes.split(|&b| b == b'\n') {
+                    // What chasm wrote is always a message; anything else
+                    // never reached the agent as one.
+                    if let Some(msg) = Message::parse(line) {
+                        self.ensure_run(None, &mut out);
+                        self.written(msg, at_ms, &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
+        let mut out = Vec::new();
+        self.ensure_run(None, &mut out);
+        out.push(CanonicalEvent::RunEnded { outcome });
+        out
+    }
+}
+
+impl<D: Dialect> AcpMapper<D> {
+    pub fn new(run: RunSeq, dialect: D) -> Self {
+        Self {
+            run,
+            dialect,
+            started: false,
+            session: None,
+            model: None,
+            model_option: None,
+            window: None,
+            tokens: None,
+            turns: 0,
+            turn: None,
+            prompts: Vec::new(),
+            chain: None,
+            calls: HashMap::new(),
+            usage: UsageSnapshot::default(),
+            failure: None,
+            text: None,
+            tools: HashMap::new(),
+            asks: HashMap::new(),
+        }
+    }
+
+    /// A line of the agent's stdout.
+    fn out(&mut self, at: &At, out: &mut Vec<CanonicalEvent>) {
+        let text = at.bytes.strip_suffix(b"\n").unwrap_or(at.bytes);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        if text.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        self.ensure_run(None, out);
+        let known = match Message::parse(text) {
+            Some(Message::Response { id, result }) => match self.calls.remove(&id) {
+                Some(call) => {
+                    self.reply(call, result, out);
+                    true
+                }
+                None => false,
+            },
+            // A request with the ID of one still open is not one chasm can
+            // answer apart from it.
+            Some(Message::Request { id, method, params }) if !self.asks.contains_key(&id) => {
+                self.ask(id, &method, &params, at, out);
+                true
+            }
+            Some(Message::Request { .. }) => false,
+            Some(Message::Notification { method, params }) => match method.as_str() {
+                "session/update" => self.update(&params["update"], at, out),
+                "$/cancel_request" => {
+                    if let Some(id) = Id::from_value(&params["requestId"]) {
+                        self.resolve(&id, Resolution::Cancelled {}, out);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            None => false,
+        };
+        if !known {
+            let json = match serde_json::from_slice::<&RawValue>(text) {
+                Ok(_) => raw_json(text),
+                // Output that isn't JSON, kept as its text.
+                Err(_) => {
+                    let text = String::from_utf8_lossy(text);
+                    RawJson(serde_json::value::to_raw_value(&text).expect("a string"))
+                }
+            };
+            out.push(CanonicalEvent::Raw {
+                at: self.pos(at),
+                json,
+            });
+        }
+    }
+
+    /// A message chasm wrote to the agent.
+    fn written(&mut self, msg: Message, at_ms: i64, out: &mut Vec<CanonicalEvent>) {
+        match msg {
+            Message::Request { id, method, params } => {
+                let call = match method.as_str() {
+                    "initialize" => Call::Initialize,
+                    "session/new" => Call::New,
+                    "session/resume" => Call::Resume {
+                        session: params["sessionId"].as_str().unwrap_or_default().to_owned(),
+                    },
+                    "session/prompt" => Call::Prompt {
+                        turn: self.prompt(&id, &params, at_ms, out),
+                    },
+                    _ => Call::Other,
+                };
+                self.calls.insert(id, call);
+            }
+            Message::Notification { method, .. } => {
+                if method == "session/cancel" {
+                    for tool in self.tools.values_mut().filter(|t| !t.done) {
+                        tool.cancelled = true;
+                    }
+                }
+            }
+            Message::Response { id, result } => {
+                let Some(ask) = self.asks.get(&id) else {
+                    return;
+                };
+                let how = match (ask, result) {
+                    (_, Err(e)) => Resolution::Denied {
+                        action: None,
+                        message: Some(e.message),
+                    },
+                    (Ask::Permission { options }, Ok(r)) => {
+                        let outcome = &r["outcome"];
+                        match outcome["outcome"].as_str() {
+                            Some("selected") => {
+                                let option = outcome["optionId"].as_str().unwrap_or_default();
+                                match permission_kind(options, option) {
+                                    Some(kind) if kind.starts_with("allow") => {
+                                        Resolution::Approved { action: None }
+                                    }
+                                    _ => Resolution::Denied {
+                                        action: None,
+                                        message: None,
+                                    },
+                                }
+                            }
+                            _ => Resolution::Cancelled {},
+                        }
+                    }
+                    (_, Ok(r)) => match r["action"].as_str() {
+                        Some("decline") => Resolution::Denied {
+                            action: None,
+                            message: None,
+                        },
+                        Some("cancel") => Resolution::Cancelled {},
+                        _ => Resolution::Answered { action: None },
+                    },
+                };
+                self.resolve(&id, how, out);
+            }
+        }
+    }
+
+    /// A prompt chasm wrote: its turn starts, or, with a turn running, it
+    /// steers that turn and the turn continues as the prompt's. Returns
+    /// the prompt's turn, which its reply ends.
+    fn prompt(
+        &mut self,
+        id: &Id,
+        params: &Value,
+        at_ms: i64,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> TurnId {
+        self.flush_text(ItemStatus::Complete, out);
+        let action = wire::prompt_action(params);
+        let steer = self.turn.is_some();
+        let cause = if steer {
+            TurnCause::Steer { action }
+        } else {
+            TurnCause::Prompt {
+                action,
+                message: Some(id.text()),
+            }
+        };
+        let turn = self.start_turn(cause, out);
+        if !steer {
+            self.chain = Some(turn);
+            self.usage = UsageSnapshot::default();
+        }
+        self.prompts.push(turn);
+        let item_id = match action {
+            Some(action) => ItemId::for_action(action),
+            None => ItemId::user(&format!("{}-{}", self.run, id.text())),
+        };
+        out.push(CanonicalEvent::ItemCompleted {
+            item: Item {
+                id: item_id,
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: Some(turn),
+                status: ItemStatus::Complete,
+                at_ms,
+                body: ItemBody::UserMessage {
+                    text: wire::prompt_text(params),
+                    action,
+                },
+            },
+        });
+        turn
+    }
+
+    /// The agent's reply to one of chasm's requests.
+    fn reply(
+        &mut self,
+        call: Call,
+        result: Result<Value, RpcError>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        match (call, result) {
+            (Call::Initialize, Ok(r)) => {
+                if let Err(message) = self.dialect.check_initialize(&r) {
+                    self.fail(message, out);
+                }
+            }
+            (Call::Initialize, Err(e)) => {
+                let message = self.dialect.error_message("initialize", &e);
+                self.fail(message, out);
+            }
+            (Call::New, Ok(r)) => self.session_started(&r, None, out),
+            (Call::Resume { session }, Ok(r)) => self.session_started(&r, Some(&session), out),
+            (Call::New, Err(e)) => {
+                let message = self.dialect.error_message("session/new", &e);
+                self.fail(message, out);
+            }
+            (Call::Resume { .. }, Err(e)) => {
+                let message = self.dialect.error_message("session/resume", &e);
+                self.fail(message, out);
+            }
+            (Call::Prompt { turn }, Ok(r)) => {
+                self.prompts.retain(|t| *t != turn);
+                if self.chain.is_some_and(|c| turn >= c) {
+                    self.add_usage(&r["usage"], out);
+                }
+                let current = self.turn == Some(turn);
+                let stop = r["stopReason"].as_str().unwrap_or_default();
+                // The turn's last text can say it failed.
+                if current && stop != "cancelled" {
+                    self.flush_text(ItemStatus::Complete, out);
+                }
+                let outcome = match stop {
+                    "cancelled" => TurnOutcome::Interrupted {},
+                    "end_turn" => match current.then(|| self.failure.take()).flatten() {
+                        Some(message) => TurnOutcome::Error { message },
+                        None => TurnOutcome::Completed {},
+                    },
+                    "max_tokens" => error("the model reached its output limit"),
+                    "max_turn_requests" => error("the turn reached its request limit"),
+                    "refusal" => error("the model refused to continue"),
+                    other => error(&format!("the turn stopped: {other}")),
+                };
+                self.end_turn(turn, outcome, out);
+            }
+            (Call::Prompt { turn }, Err(e)) => {
+                self.prompts.retain(|t| *t != turn);
+                let message = self.dialect.error_message("session/prompt", &e);
+                self.end_turn(turn, TurnOutcome::Error { message }, out);
+            }
+            (Call::Other, _) => {}
+        }
+    }
+
+    /// `session/new` or `session/resume` succeeded.
+    fn session_started(&mut self, r: &Value, resumed: Option<&str>, out: &mut Vec<CanonicalEvent>) {
+        let session = r["sessionId"].as_str().or(resumed);
+        self.ensure_run(session, out);
+        let option = model_option(&r["configOptions"]);
+        self.model_option = option.map(str::to_owned);
+        let model = r["models"]["currentModelId"].as_str().or(option);
+        if let Some(model) = model {
+            self.set_model(model, out);
+        }
+    }
+
+    /// The handshake failed: the error ends a turn of its own, so it shows
+    /// and stays with the live state.
+    fn fail(&mut self, message: String, out: &mut Vec<CanonicalEvent>) {
+        let turn = match self.turn {
+            Some(turn) => turn,
+            None => self.start_turn(TurnCause::Resume {}, out),
+        };
+        self.end_turn(turn, TurnOutcome::Error { message }, out);
+    }
+
+    /// A request from the agent.
+    fn ask(
+        &mut self,
+        id: Id,
+        method: &str,
+        params: &Value,
+        at: &At,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        self.flush_text(ItemStatus::Complete, out);
+        self.ensure_turn(out);
+        let (ask, req) = match method {
+            "session/request_permission" => {
+                let call = &params["toolCall"];
+                let item = self.tool(call, at, out);
+                let body = self
+                    .tool_body(call)
+                    .unwrap_or_else(|| self.dialect.tool(call));
+                let (tool, input) = match body {
+                    ItemBody::ToolCall { name, input, .. } => (name, input),
+                    ItemBody::Subagent {
+                        description,
+                        prompt,
+                        ..
+                    } => (
+                        call["title"].as_str().unwrap_or("Agent").to_owned(),
+                        serde_json::json!({"description": description, "prompt": prompt}),
+                    ),
+                    _ => (
+                        call["title"].as_str().unwrap_or("tool").to_owned(),
+                        call.get("rawInput").cloned().unwrap_or(Value::Null),
+                    ),
+                };
+                let options = params["options"].clone();
+                let always = options
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|o| o["kind"] == "allow_always")
+                    .and_then(|o| {
+                        Some(AlwaysOffer::Option {
+                            option_id: o["optionId"].as_str()?.to_owned(),
+                            label: o["name"].as_str().unwrap_or("Always allow").to_owned(),
+                            warning: self.dialect.always_warning(o),
+                        })
+                    });
+                (
+                    Ask::Permission { options },
+                    Request::Approval {
+                        tool,
+                        input,
+                        item,
+                        always,
+                    },
+                )
+            }
+            "elicitation/create" if let Some(questions) = self.dialect.questions(params) => {
+                (Ask::Question, Request::Question { questions })
+            }
+            _ => (
+                Ask::Unsupported,
+                Request::Unsupported {
+                    subtype: method.to_owned(),
+                    raw: raw_json(at.bytes),
+                },
+            ),
+        };
+        out.push(CanonicalEvent::RequestOpened {
+            id: self.request_id(&id),
+            req,
+        });
+        self.asks.insert(id, ask);
+    }
+
+    fn resolve(&mut self, id: &Id, how: Resolution, out: &mut Vec<CanonicalEvent>) {
+        if self.asks.remove(id).is_some() {
+            out.push(CanonicalEvent::RequestResolved {
+                id: self.request_id(id),
+                how,
+            });
+        }
+    }
+
+    /// A `session/update`. Returns `false` for one it doesn't know, which
+    /// the caller keeps raw.
+    fn update(&mut self, u: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+        match u["sessionUpdate"].as_str().unwrap_or_default() {
+            kind @ ("agent_message_chunk" | "agent_thought_chunk") => {
+                let content = &u["content"];
+                let Some(text) = content["text"]
+                    .as_str()
+                    .filter(|_| content["type"] == "text")
+                else {
+                    return false;
+                };
+                self.chunk(kind == "agent_thought_chunk", text, at, out);
+            }
+            "tool_call" | "tool_call_update" => {
+                if u["toolCallId"].as_str().is_none() {
+                    return false;
+                }
+                // An update of a call already made belongs to the call's
+                // turn; a new call is new work.
+                let id = u["toolCallId"].as_str().unwrap_or_default();
+                if !self.tools.contains_key(id) {
+                    self.flush_text(ItemStatus::Complete, out);
+                    self.ensure_turn(out);
+                }
+                self.tool(u, at, out);
+            }
+            "plan" => {
+                let Some(entries) = u["entries"].as_array() else {
+                    return false;
+                };
+                let todos = entries
+                    .iter()
+                    .map(|e| Todo {
+                        content: e["content"].as_str().unwrap_or_default().to_owned(),
+                        status: match e["status"].as_str() {
+                            Some("completed") => TodoStatus::Completed,
+                            Some("in_progress") => TodoStatus::InProgress,
+                            _ => TodoStatus::Pending,
+                        },
+                        active_form: None,
+                    })
+                    .collect();
+                out.push(CanonicalEvent::Todos {
+                    op: TodoOp::Replace { todos },
+                });
+            }
+            "usage_update" => {
+                let (tokens, window) = (u["used"].as_u64(), u["size"].as_u64());
+                let changed = (tokens.is_some() && tokens != self.tokens)
+                    || (window.is_some() && window != self.window);
+                if !changed {
+                    return true;
+                }
+                self.tokens = tokens.or(self.tokens);
+                self.window = window.or(self.window);
+                out.push(CanonicalEvent::Context {
+                    model: None,
+                    tokens,
+                    window,
+                });
+            }
+            "config_option_update" => {
+                let option = model_option(&u["configOptions"]);
+                if let Some(model) = option.filter(|o| self.model_option.as_deref() != Some(*o)) {
+                    self.model_option = Some(model.to_owned());
+                    self.set_model(model, out);
+                }
+            }
+            // chasm runs agents with its own prompts and title; the user's
+            // own echo, the agent's mode, commands and title aren't items.
+            "user_message_chunk"
+            | "current_mode_update"
+            | "available_commands_update"
+            | "session_info_update" => {}
+            _ => return false,
+        }
+        true
+    }
+
+    fn chunk(&mut self, reasoning: bool, text: &str, at: &At, out: &mut Vec<CanonicalEvent>) {
+        if text.is_empty() {
+            return;
+        }
+        if self.text.as_ref().is_some_and(|t| t.reasoning != reasoning) {
+            self.flush_text(ItemStatus::Complete, out);
+        }
+        self.ensure_turn(out);
+        if self.text.is_none() {
+            let (kind, at_kind) = if reasoning {
+                (ItemKind::Reasoning {}, AtKind::Reasoning)
+            } else {
+                (ItemKind::AssistantText {}, AtKind::Text)
+            };
+            let id = ItemId::at(at_kind, &self.pos(at));
+            out.push(CanonicalEvent::ItemStarted {
+                id: id.clone(),
+                kind,
+                scope: ScopeId::Main {},
+                parent: None,
+            });
+            self.text = Some(Text {
+                id,
+                reasoning,
+                text: String::new(),
+                at_ms: at.ms,
+                turn: self.turn,
+            });
+        }
+        let open = self.text.as_mut().expect("opened above");
+        open.text.push_str(text);
+        out.push(CanonicalEvent::ItemDelta {
+            id: open.id.clone(),
+            delta: Delta::Text {
+                text: text.to_owned(),
+            },
+        });
+    }
+
+    /// Completes the text being streamed, which the next item or the
+    /// turn's end ends. Assistant text says whether the turn failed.
+    fn flush_text(&mut self, status: ItemStatus, out: &mut Vec<CanonicalEvent>) {
+        let Some(t) = self.text.take() else {
+            return;
+        };
+        let body = if t.reasoning {
+            ItemBody::Reasoning { text: t.text }
+        } else {
+            self.failure = self.dialect.turn_failure(&t.text);
+            ItemBody::AssistantText { text: t.text }
+        };
+        out.push(CanonicalEvent::ItemCompleted {
+            item: Item {
+                id: t.id,
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: t.turn,
+                status,
+                at_ms: t.at_ms,
+                body,
+            },
+        });
+    }
+
+    /// A tool call or an update of one: its item, revised as the call
+    /// changes, and its result once it ends. Returns its item.
+    fn tool(&mut self, update: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> Option<ItemId> {
+        let call_id = update["toolCallId"].as_str()?;
+        let id = ItemId::tool(call_id);
+        match self.tools.get_mut(call_id) {
+            None => {
+                // A new tool call means the turn went on past any failure.
+                self.failure = None;
+                let body = self.dialect.tool(update);
+                out.push(CanonicalEvent::ItemStarted {
+                    id: id.clone(),
+                    kind: body.kind(),
+                    scope: ScopeId::Main {},
+                    parent: None,
+                });
+                out.push(tool_item(&id, body.clone(), self.turn, at));
+                self.tools.insert(
+                    call_id.to_owned(),
+                    Tool {
+                        call: update.clone(),
+                        body,
+                        turn: self.turn,
+                        done: false,
+                        cancelled: false,
+                    },
+                );
+            }
+            // An ended call's item is final.
+            Some(tool) if tool.done => return Some(id),
+            Some(tool) => {
+                tool.call = merge(&tool.call, update);
+                let body = self.dialect.tool(&tool.call);
+                if tool.body != body {
+                    tool.body = body.clone();
+                    out.push(tool_item(&id, body, tool.turn, at));
+                }
+            }
+        }
+        let tool = self.tools.get_mut(call_id).expect("inserted above");
+        let outcome = match tool.call["status"].as_str() {
+            Some("completed") => ToolOutcome::Success,
+            Some("failed") if tool.cancelled => ToolOutcome::Interrupted,
+            Some("failed") => ToolOutcome::Error,
+            _ => return Some(id),
+        };
+        tool.done = true;
+        // The final update's output, else what an earlier one reported.
+        let call = std::mem::take(&mut tool.call);
+        let output = Some(tool_output(update))
+            .filter(|o| !o.is_empty())
+            .unwrap_or_else(|| tool_output(&call));
+        let (preview, cut) = preview(&output);
+        out.push(CanonicalEvent::ItemResult {
+            id: id.clone(),
+            result: ToolResult {
+                outcome,
+                preview: preview.to_owned(),
+                full: cut.then(|| self.pos(at)),
+            },
+        });
+        Some(id)
+    }
+
+    /// The item of a tool call the agent hasn't announced, as its
+    /// permission request describes it.
+    fn tool_body(&self, call: &Value) -> Option<ItemBody> {
+        let id = call["toolCallId"].as_str()?;
+        Some(self.tools.get(id)?.body.clone())
+    }
+
+    /// Adds a prompt's share to the usage of its turn and the prompts it
+    /// steered, and reports the sum.
+    fn add_usage(&mut self, usage: &Value, out: &mut Vec<CanonicalEvent>) {
+        if !usage.is_object() {
+            return;
+        }
+        let n = |key: &str| usage[key].as_u64().unwrap_or(0);
+        let u = &mut self.usage;
+        u.input_tokens += n("inputTokens");
+        u.output_tokens += n("outputTokens");
+        u.cache_read_tokens += n("cachedReadTokens");
+        u.cache_creation_tokens += n("cachedWriteTokens");
+        u.context_window = self.window;
+        out.push(CanonicalEvent::Usage {
+            usage: self.usage.clone(),
+        });
+    }
+
+    fn set_model(&mut self, model: &str, out: &mut Vec<CanonicalEvent>) {
+        if self.model.as_deref() == Some(model) {
+            return;
+        }
+        self.model = Some(model.to_owned());
+        // The reducer forgets the context of the model before.
+        self.window = None;
+        self.tokens = None;
+        out.push(CanonicalEvent::Context {
+            model: Some(model.to_owned()),
+            tokens: None,
+            window: None,
+        });
+    }
+
+    /// Emits `RunStarted` before the run's first event, and again once the
+    /// agent names its session.
+    fn ensure_run(&mut self, session: Option<&str>, out: &mut Vec<CanonicalEvent>) {
+        let session = session.filter(|s| !s.is_empty() && self.session.as_deref() != Some(*s));
+        if self.started && session.is_none() {
+            return;
+        }
+        self.started = true;
+        if let Some(session) = session {
+            self.session = Some(session.to_owned());
+        }
+        out.push(CanonicalEvent::RunStarted {
+            run: self.run,
+            provider_session: session.map(str::to_owned),
+            resumed_from: None,
+        });
+    }
+
+    /// Starts a turn for output that arrives with none running: the agent
+    /// went on by itself.
+    fn ensure_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
+        if self.turn.is_none() {
+            self.start_turn(TurnCause::Resume {}, out);
+        }
+    }
+
+    fn start_turn(&mut self, cause: TurnCause, out: &mut Vec<CanonicalEvent>) -> TurnId {
+        if !matches!(cause, TurnCause::Steer { .. }) {
+            self.failure = None;
+        }
+        self.turns += 1;
+        let turn = TurnId {
+            run: self.run,
+            n: self.turns,
+        };
+        self.turn = Some(turn);
+        out.push(CanonicalEvent::TurnStarted { turn, cause });
+        turn
+    }
+
+    /// Ends `turn`. A turn a later prompt steered ends on its own: its
+    /// prompt is answered, and the steered turn goes on, unless no prompt
+    /// is left to end it.
+    fn end_turn(&mut self, turn: TurnId, outcome: TurnOutcome, out: &mut Vec<CanonicalEvent>) {
+        if let Some(current) = self.turn.filter(|t| *t != turn) {
+            out.push(CanonicalEvent::TurnEnded {
+                turn,
+                outcome: outcome.clone(),
+            });
+            if !self.prompts.is_empty() {
+                return;
+            }
+            // The running turn has no prompt of its own (it started with
+            // output, or its prompt failed), so the agent is done with it.
+            return self.end_turn(current, outcome, out);
+        }
+        let status = match outcome {
+            TurnOutcome::Interrupted {} => ItemStatus::Interrupted,
+            _ => ItemStatus::Complete,
+        };
+        self.flush_text(status, out);
+        self.turn = None;
+        self.failure = None;
+        out.push(CanonicalEvent::TurnEnded { turn, outcome });
+        if self.prompts.is_empty() {
+            // With no prompt left, nothing the agent asked is still wanted.
+            let mut open: Vec<Id> = self.asks.keys().cloned().collect();
+            open.sort_by_key(Id::text);
+            for id in open {
+                self.resolve(&id, Resolution::Cancelled {}, out);
+            }
+        }
+    }
+
+    /// A request's ID: a string ID as it is, a numeric one as `#<n>`, so
+    /// the two kinds stay apart.
+    fn request_id(&self, id: &Id) -> RequestId {
+        RequestId {
+            run: self.run,
+            provider: match id {
+                Id::Str(s) => s.clone(),
+                Id::Num(n) => format!("#{n}"),
+            },
+        }
+    }
+
+    fn pos(&self, at: &At) -> SpoolPos {
+        SpoolPos {
+            run: self.run,
+            file: SpoolFile::Out,
+            offset: at.offset,
+            len: at.bytes.len() as u64,
+        }
+    }
+}
+
+fn tool_item(id: &ItemId, body: ItemBody, turn: Option<TurnId>, at: &At) -> CanonicalEvent {
+    CanonicalEvent::ItemCompleted {
+        item: Item {
+            id: id.clone(),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn,
+            status: ItemStatus::Complete,
+            at_ms: at.ms,
+            body,
+        },
+    }
+}
+
+fn error(message: &str) -> TurnOutcome {
+    TurnOutcome::Error {
+        message: message.to_owned(),
+    }
+}
+
+/// The current model among ACP config options: the `model` option's value.
+fn model_option(options: &Value) -> Option<&str> {
+    options
+        .as_array()?
+        .iter()
+        .find(|o| o["id"] == "model" || o["category"] == "model")?["currentValue"]
+        .as_str()
+}
+
+/// `call` with the fields `update` sets replaced.
+fn merge(call: &Value, update: &Value) -> Value {
+    let mut merged = call.clone();
+    if let (Value::Object(m), Value::Object(u)) = (&mut merged, update) {
+        for (k, v) in u {
+            if !v.is_null() {
+                m.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    merged
+}
+
+/// What a tool's final update says it output: its text content, else its
+/// raw output as text, else the files it changed.
+fn tool_output(update: &Value) -> String {
+    let content = update["content"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let texts: Vec<&str> = content
+        .iter()
+        .filter_map(|c| c["content"]["text"].as_str())
+        .collect();
+    if !texts.is_empty() {
+        return texts.join("\n");
+    }
+    let raw = &update["rawOutput"];
+    if let Some(text) = raw.as_str().or_else(|| {
+        ["output", "combinedOutput", "stdout"]
+            .iter()
+            .find_map(|k| raw[k].as_str())
+    }) {
+        return text.to_owned();
+    }
+    content
+        .iter()
+        .filter(|c| c["type"] == "diff")
+        .filter_map(|c| c["path"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The start of `text`, at most [`PREVIEW_MAX`] bytes, and whether it was
+/// cut.
+fn preview(text: &str) -> (&str, bool) {
+    if text.len() <= PREVIEW_MAX {
+        return (text, false);
+    }
+    let end = (0..=PREVIEW_MAX)
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0);
+    (&text[..end], true)
+}
+
+/// The exact text of a JSON line, without its line ending.
+fn raw_json(line: &[u8]) -> RawJson {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let text = String::from_utf8(line.to_vec()).expect("serde_json parsed it, so it is UTF-8");
+    RawJson(RawValue::from_string(text).expect("serde_json parsed it"))
+}
+
+#[cfg(test)]
+mod tests;

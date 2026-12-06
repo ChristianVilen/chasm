@@ -1,0 +1,4 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:319","event":{"TurnStarted":{"cause":{"Resume":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:319","event":{"TurnEnded":{"outcome":{"Error":{"message":"agy is signed out — run `agy` once to log in"}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

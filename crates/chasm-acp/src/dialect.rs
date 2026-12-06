@@ -1,0 +1,76 @@
+//! What one agent does differently over ACP.
+
+use chasm_model::{ItemBody, Question, ToolKind};
+use serde_json::Value;
+
+use crate::wire::RpcError;
+
+/// An agent's quirks, as hooks the [`AcpMapper`](crate::AcpMapper) asks.
+/// Every hook has the protocol's plain reading as its default.
+pub trait Dialect: Send {
+    /// Checks the agent's `initialize` result: `Err` says why chasm can't
+    /// run this agent, which ends the handshake's turn with that error.
+    fn check_initialize(&self, _result: &Value) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// What an error reply to chasm's `method` request tells the user.
+    fn error_message(&self, _method: &str, error: &RpcError) -> String {
+        error.message.clone()
+    }
+
+    /// The item a tool call is, from its latest full form (`tool_call`
+    /// with every later update merged in): a tool call, or a subagent.
+    fn tool(&self, call: &Value) -> ItemBody {
+        ItemBody::ToolCall {
+            tool: call["kind"].as_str().map_or(ToolKind::Other, acp_tool_kind),
+            name: call["title"].as_str().unwrap_or("tool").to_owned(),
+            input: call.get("rawInput").cloned().unwrap_or(Value::Null),
+            result: None,
+        }
+    }
+
+    /// What the agent warns allowing a permission option always risks.
+    fn always_warning(&self, _option: &Value) -> Option<String> {
+        None
+    }
+
+    /// The questions an `elicitation/create` request asks, or `None` if
+    /// it isn't one chasm can show as questions.
+    fn questions(&self, _params: &Value) -> Option<Vec<Question>> {
+        None
+    }
+
+    /// Whether assistant text the turn ends on reports a failure rather
+    /// than an answer, and the error to show for it.
+    fn turn_failure(&self, _text: &str) -> Option<String> {
+        None
+    }
+}
+
+/// ACP as the protocol defines it, with no agent's quirks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlainAcp;
+
+impl Dialect for PlainAcp {}
+
+/// The tool family of an ACP tool `kind`.
+pub fn acp_tool_kind(kind: &str) -> ToolKind {
+    match kind {
+        "execute" => ToolKind::Bash,
+        "read" => ToolKind::Read,
+        "edit" | "delete" | "move" => ToolKind::Edit,
+        "search" => ToolKind::Grep,
+        "fetch" => ToolKind::WebFetch,
+        _ => ToolKind::Other,
+    }
+}
+
+/// The `kind` of permission option `option_id` among `options`.
+pub fn permission_kind<'a>(options: &'a Value, option_id: &str) -> Option<&'a str> {
+    options
+        .as_array()?
+        .iter()
+        .find(|o| o["optionId"] == option_id)?["kind"]
+        .as_str()
+}

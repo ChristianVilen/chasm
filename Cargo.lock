@@ -1898,6 +1898,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-acp"
+version = "0.1.0"
+dependencies = [
+ "chasm-model",
+ "serde_json",
+]
+
+[[package]]
+name = "chasm-agy"
+version = "0.1.0"
+dependencies = [
+ "chasm-acp",
+ "chasm-model",
+ "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-app"
 version = "0.1.0"
 dependencies = [

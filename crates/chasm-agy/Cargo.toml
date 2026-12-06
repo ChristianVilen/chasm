@@ -1,0 +1,28 @@
+[package]
+name = "chasm-agy"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Antigravity's `agy acp` as chasm-model events: its ACP dialect, the
+# handshake gate and command line, and `fake-agy` for tests.
+[dependencies]
+chasm-acp = { path = "../chasm-acp" }
+chasm-model = { path = "../chasm-model" }
+serde_json = "1"
+
+# Scripted stand-in for `agy acp`, replaying the recordings in `fixtures/`
+# and the scripts in `scenarios/`.
+[[bin]]
+name = "fake-agy"
+path = "src/bin/fake-agy.rs"
+test = false
+doc = false
+
+[target.'cfg(unix)'.dependencies]
+# fake-agy's kill directive.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -578,6 +578,54 @@ fn tool_call_is_upserted_by_its_result() {
 }
 
 #[test]
+fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let tool = ItemId::tool("call_1");
+    let first = f.ev(completed(&tool, main(), None, bash("ls")));
+    let [ItemChange::Upsert { seq, .. }] = first.as_slice() else {
+        panic!("{first:?}");
+    };
+    // The same input again changes nothing.
+    assert!(f.ev(completed(&tool, main(), None, bash("ls"))).is_empty());
+    let revised = f.ev(completed(&tool, main(), None, bash("ls -la")));
+    let [ItemChange::Upsert { seq: seq2, item }] = revised.as_slice() else {
+        panic!("{revised:?}");
+    };
+    assert_eq!(seq, seq2);
+    assert_eq!(item.body, bash("ls -la"));
+    // So is a revised kind.
+    let other = ItemBody::ToolCall {
+        tool: ToolKind::Other,
+        name: "Bash".into(),
+        input: json!({"command": "ls -la"}),
+        result: None,
+    };
+    let revised = f.ev(completed(&tool, main(), None, other.clone()));
+    assert!(matches!(&revised[..], [ItemChange::Upsert { item, .. }] if item.body == other));
+    f.ev(CanonicalEvent::ItemResult {
+        id: tool.clone(),
+        result: ok("a.txt"),
+    });
+    // Once it has its result, the call is closed.
+    assert!(f.ev(completed(&tool, main(), None, bash("pwd"))).is_empty());
+
+    let sub = ItemId::tool("call_2");
+    let subagent = |prompt: &str| ItemBody::Subagent {
+        task: None,
+        description: "explore".into(),
+        prompt: prompt.into(),
+        result: None,
+    };
+    f.ev(completed(&sub, main(), None, subagent("")));
+    let revised = f.ev(completed(&sub, main(), None, subagent("look around")));
+    assert!(
+        matches!(&revised[..], [ItemChange::Upsert { item, .. }] if item.body == subagent("look around"))
+    );
+}
+
+#[test]
 fn subagent_items_are_scoped_under_it() {
     let mut f = Fold::new();
     f.ev(run_started(1));

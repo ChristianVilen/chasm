@@ -1,0 +1,33 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:1092","event":{"RunStarted":{"provider_session":"c2eb0a16-eb25-46ff-8ff3-f561cf375025","run":1}}}
+{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1092,"body":{"UserMessage":{"text":"Run the shell command `sleep 20 && echo a-done` and wait for it, then reply with only its output."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
+{"at":"out:11793","event":{"ItemStarted":{"id":"reasoning:1:out:11793","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:11793","event":{"ItemDelta":{"delta":{"Text":{"text":"Execution of the long-running task requires backgrounding due to time limits. Configuring the process to detach and notify upon completion prevents execution timeouts.\n\n"}},"id":"reasoning:1:out:11793"}}}
+{"at":"out:12155","event":{"Context":{"tokens":10112,"window":1048576}}}
+{"at":"out:12331","event":{"ItemCompleted":{"item":{"at_ms":11793,"body":{"Reasoning":{"text":"Execution of the long-running task requires backgrounding due to time limits. Configuring the process to detach and notify upon completion prevents execution timeouts.\n\n"}},"id":"reasoning:1:out:11793","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12331","event":{"ItemStarted":{"id":"tool:call_4301670857001706508","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:12331","event":{"ItemCompleted":{"item":{"at_ms":12331,"body":{"ToolCall":{"input":{"NotificationTimeoutSeconds":60,"WaitMsBeforeAsync":10000,"command":"sleep 20 && echo a-done","toolSummary":"Sleep and echo command"},"name":"run_command","tool":"Bash"}},"id":"tool:call_4301670857001706508","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12907","event":{"ItemStarted":{"id":"reasoning:1:out:12907","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:12907","event":{"ItemDelta":{"delta":{"Text":{"text":"Asynchronous execution initiated successfully via the background worker. Pausing further actions to await the automated completion notification rather than polling.\n\n"}},"id":"reasoning:1:out:12907"}}}
+{"at":"out:13266","event":{"ItemResult":{"id":"tool:call_4301670857001706508","result":{"outcome":"Success","preview":"Duration: 20s\nCommand exited with code 0.\n\nCommand output:\na-done\r\n"}}}}
+{"at":"out:14100","event":{"ItemCompleted":{"item":{"at_ms":12907,"body":{"Reasoning":{"text":"Asynchronous execution initiated successfully via the background worker. Pausing further actions to await the automated completion notification rather than polling.\n\n"}},"id":"reasoning:1:out:12907","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:14100","event":{"ItemStarted":{"id":"text:1:out:14100","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:14100","event":{"ItemDelta":{"delta":{"Text":{"text":"Waiting for the command to finish..."}},"id":"text:1:out:14100"}}}
+{"at":"out:14327","event":{"Context":{"tokens":10652,"window":1048576}}}
+{"at":"out:14503","event":{"ItemDelta":{"delta":{"Text":{"text":"\n\na-done"}},"id":"text:1:out:14100"}}}
+{"at":"out:14704","event":{"Context":{"tokens":10969,"window":1048576}}}
+{"at":"out:14880","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15839,"context_window":1048576,"input_tokens":15015,"output_tokens":879}}}}
+{"at":"out:14880","event":{"ItemCompleted":{"item":{"at_ms":14100,"body":{"AssistantText":{"text":"Waiting for the command to finish...\n\na-done"}},"id":"text:1:out:14100","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:14880","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"in:4","event":{"TurnStarted":{"cause":{"Prompt":{"message":"4"}},"turn":{"n":2,"run":1}}}}
+{"at":"in:4","event":{"ItemCompleted":{"item":{"at_ms":14880,"body":{"UserMessage":{"text":"Reply with only the word AFTER. No tools."}},"id":"user:1-4","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:15076","event":{"ItemStarted":{"id":"text:1:out:15076","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:15076","event":{"ItemDelta":{"delta":{"Text":{"text":"AFTER"}},"id":"text:1:out:15076"}}}
+{"at":"out:15272","event":{"Context":{"tokens":11069,"window":1048576}}}
+{"at":"out:15448","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":8860,"context_window":1048576,"input_tokens":2190,"output_tokens":19}}}}
+{"at":"out:15448","event":{"ItemCompleted":{"item":{"at_ms":15076,"body":{"AssistantText":{"text":"AFTER"}},"id":"text:1:out:15076","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:15448","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

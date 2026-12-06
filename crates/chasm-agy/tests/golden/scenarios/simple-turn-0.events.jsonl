@@ -1,0 +1,18 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:319","event":{"RunStarted":{"provider_session":"5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07","run":1}}}
+{"at":"out:319","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":319,"body":{"UserMessage":{"text":"What is 2+2? Plan it first."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:836","event":{"Context":{"tokens":0,"window":1048576}}}
+{"at":"out:1189","event":{"ItemStarted":{"id":"reasoning:1:out:1189","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
+{"at":"out:1189","event":{"ItemDelta":{"delta":{"Text":{"text":"Adding two numbers."}},"id":"reasoning:1:out:1189"}}}
+{"at":"out:1399","event":{"Todos":{"op":{"Replace":{"todos":[{"content":"Add the numbers","status":"Completed"},{"content":"Reply","status":"InProgress"}]}}}}}
+{"at":"out:1683","event":{"ItemCompleted":{"item":{"at_ms":1189,"body":{"Reasoning":{"text":"Adding two numbers."}},"id":"reasoning:1:out:1189","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1683","event":{"ItemStarted":{"id":"text:1:out:1683","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:1683","event":{"ItemDelta":{"delta":{"Text":{"text":"2+2"}},"id":"text:1:out:1683"}}}
+{"at":"out:1877","event":{"Context":{"tokens":9731,"window":1048576}}}
+{"at":"out:2052","event":{"ItemDelta":{"delta":{"Text":{"text":" = 4"}},"id":"text:1:out:1683"}}}
+{"at":"out:2247","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7600,"context_window":1048576,"input_tokens":2100,"output_tokens":40}}}}
+{"at":"out:2247","event":{"ItemCompleted":{"item":{"at_ms":1683,"body":{"AssistantText":{"text":"2+2 = 4"}},"id":"text:1:out:1683","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:2247","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

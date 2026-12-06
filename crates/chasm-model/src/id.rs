@@ -212,6 +212,8 @@ impl ItemId {
         let kind = match kind {
             AtKind::Notice => "notice",
             AtKind::Raw => "raw",
+            AtKind::Text => "text",
+            AtKind::Reasoning => "reasoning",
         };
         let file = match &pos.file {
             SpoolFile::Out => "out".into(),
@@ -234,6 +236,12 @@ impl ItemId {
 pub enum AtKind {
     Notice,
     Raw,
+    /// Assistant text from a provider that gives its messages no ID, keyed
+    /// by its first chunk.
+    Text,
+    /// Reasoning from a provider that gives it no ID, keyed by its first
+    /// chunk.
+    Reasoning,
 }
 
 impl fmt::Display for ItemId {

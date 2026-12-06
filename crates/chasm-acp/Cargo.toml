@@ -1,0 +1,13 @@
+[package]
+name = "chasm-acp"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The Agent Client Protocol (JSON-RPC over NDJSON) as chasm-model events:
+# wire helpers and a mapper with per-agent dialect hooks. Pure: no I/O,
+# clocks or process handling.
+[dependencies]
+chasm-model = { path = "../chasm-model" }
+serde_json = { version = "1", features = ["raw_value"] }

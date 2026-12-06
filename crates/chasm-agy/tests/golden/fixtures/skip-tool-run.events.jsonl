@@ -1,0 +1,17 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:1092","event":{"RunStarted":{"provider_session":"2444e224-b41c-4e7d-88ba-6b6f9bbfe3b5","run":1}}}
+{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon-high"}}}
+{"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":1092,"body":{"UserMessage":{"text":"Run the shell command `echo hello-chasm` and reply with only its output."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
+{"at":"out:11798","event":{"Context":{"tokens":9776,"window":1048576}}}
+{"at":"out:11973","event":{"ItemStarted":{"id":"tool:call_3609476182178579581","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:11973","event":{"ItemCompleted":{"item":{"at_ms":11973,"body":{"ToolCall":{"input":{"WaitMsBeforeAsync":5000,"command":"echo hello-chasm","toolSummary":"Echo hello-chasm"},"name":"run_command","tool":"Bash"}},"id":"tool:call_3609476182178579581","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12445","event":{"ItemResult":{"id":"tool:call_3609476182178579581","result":{"outcome":"Success","preview":"Command exited with code 0.\n\nCommand output:\nhello-chasm\r\n"}}}}
+{"at":"out:13153","event":{"ItemStarted":{"id":"text:1:out:13153","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:13153","event":{"ItemDelta":{"delta":{"Text":{"text":"hello-chasm"}},"id":"text:1:out:13153"}}}
+{"at":"out:13354","event":{"Context":{"tokens":9838,"window":1048576}}}
+{"at":"out:13529","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15300,"context_window":1048576,"input_tokens":4209,"output_tokens":105}}}}
+{"at":"out:13529","event":{"ItemCompleted":{"item":{"at_ms":13153,"body":{"AssistantText":{"text":"hello-chasm"}},"id":"text:1:out:13153","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:13529","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}
