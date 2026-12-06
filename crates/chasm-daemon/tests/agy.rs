@@ -14,6 +14,7 @@ use chasm_model::{
 };
 use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
+use rusqlite::OptionalExtension;
 use serde_json::Value;
 use support::app::App;
 use support::live::{Live, now_ns};
@@ -569,9 +570,25 @@ fn a_send_after_a_failed_handshake_opens_a_session() {
     let session = new_session(&live, &mut app, false);
     let session_id = session.to_string();
     send(&mut app, session, "hello");
-    wait_until("the run to end", || {
-        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
+    // The run's end is recorded before the stop chasmd made of it completes,
+    // and a send is refused as `StopPending` until then.
+    wait_until("the failed run's stop to complete", || {
+        live.env
+            .db()
+            .query_row(
+                "SELECT completed_ms IS NOT NULL FROM stop_intents \
+                 WHERE session_id = ?1 AND run_id = '1'",
+                [&session_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+            .unwrap()
+            .unwrap_or(false)
     });
+    assert!(matches!(
+        live.live_state(&session_id).run,
+        RunState::Ended { .. }
+    ));
     send(&mut app, session, "again");
     wait_turn(&live, &session_id, RunSeq(2), 1);
     let wrote = methods(&written(&live, &session_id, "2"));
