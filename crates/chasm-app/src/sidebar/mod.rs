@@ -58,6 +58,8 @@ pub enum SidebarEvent {
     OpenProject,
     /// The search of past sessions, as ⌘K.
     Search,
+    /// The browser of past sessions in the main area.
+    History,
     /// Snoozes, wakes, settles or restores the session.
     Act(SessionId, FocusOp),
     /// Opens a session menu at a point in the window.
@@ -280,7 +282,7 @@ fn search_field(on_event: &OnEvent) -> Stateful<Div> {
         .child(crate::chat::ui::kbd("⌘K", crate::chat::ui::Cap::Outline))
 }
 
-/// The sidebar's foot: History, which lists past sessions in the search,
+/// The sidebar's foot: History, which browses past sessions,
 /// and beside it the settled sessions to restore, while there are any.
 fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
     let on_history = on_event.clone();
@@ -302,10 +304,10 @@ fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
         .tooltip(|_, cx| {
-            cx.new(|_| Tip("Past sessions of every agent (⌘K)".into()))
+            cx.new(|_| Tip("Past sessions of every agent; ⌘K searches them".into()))
                 .into()
         })
-        .on_click(move |_: &ClickEvent, window, cx| on_history(SidebarEvent::Search, window, cx))
+        .on_click(move |_: &ClickEvent, window, cx| on_history(SidebarEvent::History, window, cx))
         .child("History");
     div()
         .flex_none()

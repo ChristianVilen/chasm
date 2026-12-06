@@ -191,6 +191,7 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     }) {
         ActResult::Done {

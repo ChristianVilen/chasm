@@ -412,6 +412,8 @@ struct Prepared {
     allocated: Option<Result<(SessionId, String), Rejection>>,
     /// What a `ForkSession` copies.
     fork: Option<crate::fork::Fork>,
+    /// Where a forking `NewSession` forks the session it resumes.
+    fork_tip: Option<String>,
     /// A layout `Place`'s new resource.
     fresh: Option<Result<crate::layout::Fresh, Rejection>>,
     /// Where a `ReopenTerminal` starts its run.
@@ -462,6 +464,7 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
             cwd,
             harness,
             resume,
+            fork,
             ..
         } => {
             let driver = match crate::harness::startable(*harness) {
@@ -476,6 +479,24 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
                 .is_some_and(|id| !driver.valid_native_id(id))
             {
                 return Err(format!("{resume:?} is not a {harness} session ID"));
+            }
+            if *fork {
+                let tip = match (harness, resume) {
+                    (Harness::Claude, Some(native)) => crate::fork::claude_tip(native),
+                    (_, None) => Err(Rejection::CannotFork {
+                        reason: "there is no session to fork".into(),
+                    }),
+                    _ => Err(Rejection::CannotFork {
+                        reason: format!("{} sessions can't be forked", harness.display_name()),
+                    }),
+                };
+                match tip {
+                    Ok(tip) => prepared.fork_tip = Some(tip),
+                    Err(reason) => {
+                        prepared.allocated = Some(Err(reason));
+                        return Ok(prepared);
+                    }
+                }
             }
             // Before allocating, which leaves a directory to remove.
             prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
@@ -881,6 +902,7 @@ fn decide(
         owner,
         allocated,
         fork,
+        fork_tip,
         fresh,
         reopen,
         popup,
@@ -900,13 +922,15 @@ fn decide(
             ..
         } => match allocated.expect("allocated before deciding") {
             // A chasm session runs it already: that one is the answer, and
-            // no second session resumes the same conversation.
+            // no second session resumes the same conversation. A fork is a
+            // conversation of its own.
             Ok(_)
-                if let Some(existing) = resume
-                    .as_deref()
-                    .map(|native| owner_of_provider_session(tx, native))
-                    .transpose()?
-                    .flatten() =>
+                if fork_tip.is_none()
+                    && let Some(existing) = resume
+                        .as_deref()
+                        .map(|native| owner_of_provider_session(tx, native))
+                        .transpose()?
+                        .flatten() =>
             {
                 ActResult::Done {
                     created: Some(Created::Session { session: existing }),
@@ -915,7 +939,10 @@ fn decide(
             }
             Ok((session, cwd)) => {
                 insert_session(tx, session, &cwd, *harness, *ask_approvals, now)?;
-                if let Some(native) = resume {
+                if let (Some(native), Some(tip)) = (resume, &fork_tip) {
+                    let owner = owner_of_provider_session(tx, native)?;
+                    crate::fork::record_tip(tx, session, owner, native, tip)?;
+                } else if let Some(native) = resume {
                     tx.execute(
                         "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
                         params![native, session.to_string()],

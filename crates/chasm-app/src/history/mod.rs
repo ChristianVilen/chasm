@@ -1,0 +1,1702 @@
+//! History: every harness's past sessions in the main area, a page at a
+//! time, with the selected one's conversation beside them.
+//!
+//! The list asks chasmd for a page ([`FetchReq::BrowseHistory`]) as the
+//! query or a filter changes and for the next as it scrolls near its end;
+//! only the latest request's answer is shown. The preview asks for the
+//! selected session's newest messages ([`FetchReq::HistoryMessages`]) and
+//! for earlier ones on request. The shell acts on what's chosen
+//! ([`HistoryEvent`]).
+
+mod filter;
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use chrono::Local;
+use chasm_editor::{Editor, EditorEvent};
+use chasm_protocol::{
+    FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
+    HistoryMessage, WorktreeRef,
+};
+use chasm_ui::menu::{MenuItem, menu_panel};
+use gpui::{
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    ListAlignment, ListState, SharedString, StyledText, Subscription, Task, Window, anchored,
+    deferred, div, list, prelude::*, px,
+};
+use markup::Document;
+
+use crate::chat::{folded_prompt, prompt_bubble};
+use crate::chooser::{Confirm, Dismiss, KEY_CONTEXT, Next, Previous, key_hint, query_style};
+use crate::harness;
+use crate::icons::{Icon, icon};
+use crate::search::{self, harness_name, matched, place, valid};
+use crate::sidebar::{self, SidebarModel};
+use crate::style;
+use crate::sync::{Fetched, SyncHub};
+use filter::{Filters, Group, Kind, Place, When};
+
+/// Sessions asked for per page.
+const PAGE: u32 = 50;
+/// Messages asked for per page of a preview.
+const MESSAGES: u32 = 40;
+/// The pause in typing after which the query is asked.
+const DEBOUNCE: Duration = Duration::from_millis(120);
+/// How often History asks again while the index is being built.
+const REFRESH: Duration = Duration::from_secs(2);
+/// How close to the list's end a drawn row asks for the next page.
+const AHEAD: usize = 15;
+
+pub enum HistoryEvent {
+    Continue(Box<HistoryHit>),
+    Fork(Box<HistoryHit>),
+    OpenWorktree(WorktreeRef),
+    Close,
+}
+
+type FetchFn = Box<dyn Fn(FetchReq, &mut App) -> FetchId>;
+
+/// A session as the list and the preview know it.
+type Key = (Harness, String);
+
+fn key(hit: &HistoryHit) -> Key {
+    (hit.harness, hit.native_id.clone())
+}
+
+/// A line of the list.
+#[derive(Clone, Debug, PartialEq)]
+enum Line {
+    Heading(SharedString),
+    Hit(usize),
+}
+
+/// Which filter's menu is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    Harness,
+    When,
+    Place,
+    Kind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Pick {
+    Harness(Option<Harness>),
+    When(When),
+    Place(Place),
+    Kind(Kind),
+}
+
+struct Preview {
+    key: Key,
+    req: Option<FetchId>,
+    /// Oldest first.
+    messages: Vec<HistoryMessage>,
+    earlier: bool,
+    /// The messages have come at least once.
+    answered: bool,
+    error: Option<String>,
+    /// The last ask for earlier messages failed; showing them asks again.
+    earlier_failed: bool,
+    list: ListState,
+    docs: HashMap<i64, Rc<Document>>,
+    /// Prompts unfolded to their whole text.
+    open: Vec<i64>,
+}
+
+pub struct HistoryBrowser {
+    fetch: FetchFn,
+    model: Rc<SidebarModel>,
+    query: Entity<Editor>,
+    filters: Filters,
+    group: Group,
+    menu: Option<Menu>,
+    hits: Vec<HistoryHit>,
+    lines: Vec<Line>,
+    list: ListState,
+    next: Option<HistoryCursor>,
+    /// The request for the first page whose answer shows next.
+    req: Option<FetchId>,
+    /// The request for the page after `hits`.
+    more: Option<FetchId>,
+    /// Why the last page after `hits` didn't come; it isn't asked again
+    /// by itself.
+    more_failed: Option<String>,
+    /// The query and filter the first page asked for, which every page
+    /// after it asks for too.
+    asked: Option<(String, HistoryFilter)>,
+    /// The query and filter of the rows shown.
+    shown: Option<(String, HistoryFilter)>,
+    indexing: bool,
+    error: Option<String>,
+    answered: bool,
+    selected: Option<Key>,
+    preview: Option<Preview>,
+    markup: Rc<chasm_markup_view::MarkupStyle>,
+    zoom: f32,
+    debounce: Option<Task<()>>,
+    refresh: Option<Task<()>>,
+    focus: FocusHandle,
+    _edits: Subscription,
+    _fetched: Option<Subscription>,
+}
+
+impl EventEmitter<HistoryEvent> for HistoryBrowser {}
+
+impl Focusable for HistoryBrowser {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl HistoryBrowser {
+    pub fn new(
+        hub: Entity<SyncHub>,
+        model: Rc<SidebarModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let fetched = cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
+            this.fetched(fetched, cx)
+        });
+        let fetch: FetchFn = Box::new(move |what, cx| hub.update(cx, |hub, _| hub.fetch(what)));
+        let mut this = Self::with_fetch(fetch, model, window, cx);
+        this._fetched = Some(fetched);
+        this
+    }
+
+    /// History sending its fetches through `fetch`; their answers come to
+    /// [`HistoryBrowser::fetched`].
+    fn with_fetch(
+        fetch: FetchFn,
+        model: Rc<SidebarModel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let query = cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            editor.set_markdown(false, cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| query_style(), cx);
+            editor
+        });
+        let edits = cx.subscribe(&query, |this, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                this.debounce = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DEBOUNCE).await;
+                    let _ = this.update(cx, |this, cx| this.ask(cx));
+                }));
+            }
+        });
+        window.focus(&query.read(cx).focus_handle(cx), cx);
+        let zoom = chasm_ui::theme::zoom(cx);
+        let mut this = Self {
+            fetch,
+            model,
+            query,
+            filters: Filters::default(),
+            group: Group::default(),
+            menu: None,
+            hits: Vec::new(),
+            lines: Vec::new(),
+            list: ListState::new(0, ListAlignment::Top, px(400.)),
+            next: None,
+            req: None,
+            more: None,
+            more_failed: None,
+            asked: None,
+            shown: None,
+            indexing: false,
+            error: None,
+            answered: false,
+            selected: None,
+            preview: None,
+            markup: Rc::new(style::chat_markup(true, zoom)),
+            zoom,
+            debounce: None,
+            refresh: None,
+            focus: cx.focus_handle(),
+            _edits: edits,
+            _fetched: None,
+        };
+        this.ask(cx);
+        this
+    }
+
+    /// Where the keys go when History takes them: the query.
+    pub fn query_focus(&self, cx: &App) -> FocusHandle {
+        self.query.read(cx).focus_handle(cx)
+    }
+
+    /// Gives the keys back to the query after a click elsewhere in History,
+    /// so typing goes on searching and the arrows go on choosing.
+    fn keep_keys(&self, window: &mut Window, cx: &mut App) {
+        let handle = self.query_focus(cx);
+        if !handle.is_focused(window) {
+            window.focus(&handle, cx);
+        }
+    }
+
+    /// Follows the sidebar's worktrees, which name where sessions ran and
+    /// which a filter on them keeps.
+    pub fn set_model(&mut self, model: Rc<SidebarModel>, cx: &mut Context<Self>) {
+        if Rc::ptr_eq(&model, &self.model) {
+            return;
+        }
+        let now = Local::now();
+        let rescoped =
+            self.filters.request(&self.model, now).scope != self.filters.request(&model, now).scope;
+        self.model = model;
+        if rescoped {
+            self.ask(cx);
+        } else if self.group == Group::Project {
+            self.arrange();
+        }
+        cx.notify();
+    }
+
+    /// Asks for the first page of what the query and filters find.
+    fn ask(&mut self, cx: &mut Context<Self>) {
+        self.debounce = None;
+        self.refresh = None;
+        self.more = None;
+        let asked = (
+            self.query.read(cx).text().to_owned(),
+            self.filters.request(&self.model, Local::now()),
+        );
+        self.asked = Some(asked.clone());
+        let req = FetchReq::BrowseHistory {
+            query: asked.0,
+            filter: asked.1,
+            after: None,
+            limit: PAGE,
+        };
+        self.req = Some((self.fetch)(req, cx));
+    }
+
+    /// Asks for the page after the rows shown, for what they were asked
+    /// with, unless it's on its way or newer rows are.
+    fn ask_more(&mut self, cx: &mut Context<Self>) {
+        if self.more.is_some() || self.req.is_some() || self.debounce.is_some() {
+            return;
+        }
+        let (Some(after), Some((query, filter))) = (self.next, self.shown.clone()) else {
+            return;
+        };
+        self.more_failed = None;
+        let req = FetchReq::BrowseHistory {
+            query,
+            filter,
+            after: Some(after),
+            limit: PAGE,
+        };
+        self.more = Some((self.fetch)(req, cx));
+    }
+
+    fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        let id = Some(fetched.req);
+        if id == self.req {
+            self.req = None;
+            self.first_page(&fetched.body, cx);
+        } else if id == self.more {
+            self.more = None;
+            match &fetched.body {
+                Ok(FetchBody::BrowseHistory {
+                    hits,
+                    next,
+                    indexing,
+                }) => {
+                    self.hits.extend(hits.iter().cloned());
+                    self.next = *next;
+                    self.indexing = *indexing;
+                    self.arrange();
+                }
+                // The first page of a newer request is on its way.
+                Err(FetchError::Superseded {}) => {}
+                Err(e) => self.more_failed = Some(format!("{e:?}")),
+                Ok(other) => self.more_failed = Some(format!("unexpected answer {other:?}")),
+            }
+            cx.notify();
+        } else if let Some(preview) = &mut self.preview
+            && id == preview.req
+        {
+            preview.req = None;
+            match &fetched.body {
+                Ok(FetchBody::HistoryMessages { messages, earlier }) => {
+                    let added = messages.len();
+                    let mut all = messages.clone();
+                    all.append(&mut preview.messages);
+                    let first = !preview.answered;
+                    preview.messages = all;
+                    preview.earlier = *earlier;
+                    preview.answered = true;
+                    preview.error = None;
+                    preview.earlier_failed = false;
+                    match first {
+                        true => preview.list.reset(preview_rows(preview)),
+                        // The earlier messages go above the ones shown, and
+                        // the line offering them goes or stays.
+                        false => preview.list.splice(0..1, added + 1),
+                    }
+                }
+                Err(FetchError::Superseded {}) => {}
+                // The messages shown stay, and the line above them offers
+                // to ask again.
+                Err(_) | Ok(_) if preview.answered => {
+                    preview.earlier_failed = true;
+                    preview.list.splice(0..1, 1);
+                }
+                Err(FetchError::NotFound {}) => {
+                    preview.error = Some("This session is no longer in the history.".into());
+                }
+                Err(e) => preview.error = Some(format!("{e:?}")),
+                Ok(other) => preview.error = Some(format!("unexpected answer {other:?}")),
+            }
+            cx.notify();
+        }
+    }
+
+    fn first_page(&mut self, body: &Result<FetchBody, FetchError>, cx: &mut Context<Self>) {
+        match body {
+            Ok(FetchBody::BrowseHistory {
+                hits,
+                next,
+                indexing,
+            }) => {
+                self.hits = hits.clone();
+                self.next = *next;
+                self.indexing = *indexing;
+                self.error = None;
+            }
+            // A later one is on its way.
+            Err(FetchError::Superseded {}) => return,
+            Ok(other) => self.error = Some(format!("unexpected answer {other:?}")),
+            Err(FetchError::NotFound {}) => self.error = Some("chasmd can't list them".into()),
+            Err(FetchError::Internal { message }) => self.error = Some(message.clone()),
+        }
+        if self.error.is_some() {
+            self.hits.clear();
+            self.next = None;
+        }
+        self.answered = true;
+        self.more_failed = None;
+        // The same rows asked again while the index reads keep their place.
+        let fresh = self.shown != self.asked;
+        self.shown = self.asked.clone();
+        self.lines = self.lines();
+        self.list.reset(self.lines.len());
+        if fresh {
+            self.list.scroll_to_reveal_item(0);
+        }
+        let kept = (self.selected.as_ref()).filter(|k| self.hits.iter().any(|h| key(h) == **k));
+        match kept.cloned() {
+            Some(k) => self.reveal(&k),
+            None => self.select(self.hits.first().map(key), cx),
+        }
+        // What the index has read since shows by itself, while only the
+        // first page is loaded.
+        if self.indexing && self.error.is_none() {
+            self.refresh = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REFRESH).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.hits.len() <= PAGE as usize {
+                        this.ask(cx);
+                    }
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    /// The rows in their groups.
+    fn lines(&self) -> Vec<Line> {
+        filter::arrange(&self.hits, self.group, &self.model, Local::now())
+            .into_iter()
+            .flat_map(|(label, rows)| {
+                std::iter::once(Line::Heading(label.into())).chain(rows.into_iter().map(Line::Hit))
+            })
+            .collect()
+    }
+
+    /// Lays the rows out in their groups again, keeping the lines that
+    /// stay as they were so the list keeps its place.
+    fn arrange(&mut self) {
+        let lines = self.lines();
+        let same = (self.lines.iter().zip(&lines))
+            .take_while(|(a, b)| a == b)
+            .count();
+        self.list.splice(same..self.lines.len(), lines.len() - same);
+        self.lines = lines;
+    }
+
+    /// The hits in the order the list shows them.
+    fn order(&self) -> impl Iterator<Item = usize> + '_ {
+        self.lines.iter().filter_map(|l| match l {
+            Line::Hit(at) => Some(*at),
+            Line::Heading(_) => None,
+        })
+    }
+
+    fn selected_hit(&self) -> Option<&HistoryHit> {
+        let k = self.selected.as_ref()?;
+        self.hits.iter().find(|h| key(h) == *k)
+    }
+
+    fn select(&mut self, k: Option<Key>, cx: &mut Context<Self>) {
+        if self.selected == k && self.preview.as_ref().map(|p| &p.key) == k.as_ref() {
+            return;
+        }
+        self.selected = k.clone();
+        self.preview = k.map(|k| {
+            let req = (self.fetch)(
+                FetchReq::HistoryMessages {
+                    harness: k.0,
+                    native_id: k.1.clone(),
+                    before: None,
+                    limit: MESSAGES,
+                },
+                cx,
+            );
+            Preview {
+                key: k,
+                req: Some(req),
+                messages: Vec::new(),
+                earlier: false,
+                answered: false,
+                error: None,
+                earlier_failed: false,
+                list: ListState::new(0, ListAlignment::Bottom, px(600.)),
+                docs: HashMap::new(),
+                open: Vec::new(),
+            }
+        });
+        if let Some(k) = &self.selected {
+            self.reveal(&k.clone());
+        }
+        cx.notify();
+    }
+
+    /// Scrolls the list to `k`'s row.
+    fn reveal(&self, k: &Key) {
+        let line = self.lines.iter().position(|l| match l {
+            Line::Hit(at) => key(&self.hits[*at]) == *k,
+            Line::Heading(_) => false,
+        });
+        if let Some(line) = line {
+            self.list.scroll_to_reveal_item(line);
+        }
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let order: Vec<usize> = self.order().collect();
+        if order.is_empty() {
+            return;
+        }
+        let at = (self.selected.as_ref())
+            .and_then(|k| order.iter().position(|&i| key(&self.hits[i]) == *k));
+        let to = match at {
+            Some(at) => (at as isize + by).clamp(0, order.len() as isize - 1) as usize,
+            None => 0,
+        };
+        self.select(Some(key(&self.hits[order[to]])), cx);
+        if to + AHEAD >= order.len() {
+            self.ask_more(cx);
+        }
+    }
+
+    fn earlier(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        let Some(oldest) = preview.messages.first() else {
+            return;
+        };
+        if preview.req.is_some() || !preview.earlier {
+            return;
+        }
+        preview.earlier_failed = false;
+        preview.req = Some((self.fetch)(
+            FetchReq::HistoryMessages {
+                harness: preview.key.0,
+                native_id: preview.key.1.clone(),
+                before: Some(oldest.id),
+                limit: MESSAGES,
+            },
+            cx,
+        ));
+        cx.notify();
+    }
+
+    fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        self.menu = None;
+        match pick {
+            Pick::Harness(h) => self.filters.harness = h,
+            Pick::When(w) => self.filters.when = w,
+            Pick::Place(p) => self.filters.place = p,
+            Pick::Kind(k) => self.filters.kind = k,
+        }
+        self.ask(cx);
+        cx.notify();
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            return cx.notify();
+        }
+        if self.query.read(cx).text().is_empty() {
+            return cx.emit(HistoryEvent::Close);
+        }
+        self.query.update(cx, |q, cx| q.set_text("", cx));
+        self.ask(cx);
+    }
+
+    fn act(
+        &mut self,
+        event: impl FnOnce(&HistoryHit) -> Option<HistoryEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(event) = self.selected_hit().and_then(event) {
+            cx.emit(event);
+        }
+    }
+
+    /// The listed worktree `hit` ran in.
+    fn worktree(&self, hit: &HistoryHit) -> Option<WorktreeRef> {
+        let cwd = hit.cwd.as_deref()?;
+        search::worktree_holding(&self.model, cwd).map(|(w, ..)| w)
+    }
+}
+
+/// How many lines the preview's list has: the one before the messages,
+/// then one per message.
+fn preview_rows(preview: &Preview) -> usize {
+    preview.messages.len() + 1
+}
+
+// Drawing.
+impl HistoryBrowser {
+    fn line(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        if ix + AHEAD >= self.lines.len()
+            && self.next.is_some()
+            && self.more.is_none()
+            && self.more_failed.is_none()
+        {
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| this.ask_more(cx));
+            });
+        }
+        match self.lines.get(ix) {
+            Some(Line::Heading(label)) => heading(label.clone()).into_any_element(),
+            Some(Line::Hit(at)) => {
+                let at = *at;
+                div()
+                    .w_full()
+                    .px(style::r(6.))
+                    .child(self.row(at, cx))
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        }
+    }
+
+    fn row(&self, at: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let hit = &self.hits[at];
+        let k = key(hit);
+        let selected = self.selected.as_ref() == Some(&k);
+        let title = if hit.title.is_empty() {
+            StyledText::new("Untitled session")
+        } else {
+            let ranges = valid(&hit.title, &hit.title_matches, 0);
+            StyledText::new(hit.title.clone())
+                .with_highlights(ranges.into_iter().map(|r| (r, matched())))
+        };
+        let place = place(&self.model, hit.cwd.as_deref());
+        let snippet = hit.snippet.as_ref().map(|s| {
+            let who = if s.user {
+                "You: ".to_owned()
+            } else {
+                format!("{}: ", harness::short_name(hit.harness))
+            };
+            let text = format!("{who}{}", s.text);
+            let mut ranges = vec![(
+                0..who.len(),
+                gpui::HighlightStyle {
+                    color: Some(
+                        if s.user {
+                            style::accent()
+                        } else {
+                            style::run()
+                        }
+                        .into(),
+                    ),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+            )];
+            ranges.extend(
+                valid(&text, &s.matches, who.len())
+                    .into_iter()
+                    .map(|r| (r, matched())),
+            );
+            StyledText::new(text).with_highlights(ranges)
+        });
+        let line = |d: gpui::Div| {
+            d.min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+        };
+        div()
+            .id(ElementId::Name(
+                format!("history-{}-{}", hit.harness.as_str(), hit.native_id).into(),
+            ))
+            .w_full()
+            .px(style::r(10.))
+            .py(style::r(7.))
+            .flex()
+            .items_start()
+            .gap(style::r(10.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                this.keep_keys(window, cx);
+                this.select(Some(k.clone()), cx);
+                if e.click_count() == 2 {
+                    this.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx);
+                }
+            }))
+            .child(div().flex_none().pt(style::r(2.)).child(harness::mark(
+                hit.harness,
+                style::icon::I13,
+                style::faint(),
+                1.,
+            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(style::r(2.))
+                    .child(
+                        line(div())
+                            .text_size(style::size::S13)
+                            .text_color(if hit.title.is_empty() {
+                                style::faint()
+                            } else {
+                                style::text()
+                            })
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(style::r(6.))
+                            .text_size(style::size::S11_5)
+                            .text_color(style::faint())
+                            .when(!place.is_empty(), |d| {
+                                d.child(
+                                    line(div())
+                                        .font_family(style::mono())
+                                        .text_size(style::size::S11)
+                                        .child(SharedString::from(place)),
+                                )
+                            })
+                            .when(hit.session.is_some(), |d| {
+                                d.child("·").child(div().flex_none().child("in Chasm"))
+                            }),
+                    )
+                    .children(snippet.map(|s| {
+                        line(div())
+                            .text_size(style::size::S12)
+                            .text_color(style::muted())
+                            .child(s)
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pt(style::r(2.))
+                    .text_size(style::size::S11_5)
+                    .font_features(style::tabular())
+                    .text_color(style::faint())
+                    .child(SharedString::from(sidebar::ago(
+                        hit.last_ms,
+                        sidebar::now_ms(),
+                    ))),
+            )
+    }
+
+    fn chip(&self, which: Menu, label: String, on: bool, cx: &Context<Self>) -> AnyElement {
+        let open = self.menu == Some(which);
+        let items = match which {
+            Menu::Harness => std::iter::once((Pick::Harness(None), "Every agent".to_owned()))
+                .chain(
+                    [Harness::Claude, Harness::Pi, Harness::Codex, Harness::Agy]
+                        .map(|h| (Pick::Harness(Some(h)), harness_name(h).to_owned())),
+                )
+                .map(|(p, l)| item(l, Pick::Harness(self.filters.harness) == p, p))
+                .collect::<Vec<_>>(),
+            Menu::When => When::ALL
+                .map(|w| item(w.label().into(), self.filters.when == w, Pick::When(w)))
+                .into(),
+            Menu::Place => std::iter::once(Place::Any)
+                .chain(
+                    self.model
+                        .projects
+                        .iter()
+                        .map(|p| Place::Project(p.id.clone())),
+                )
+                .chain([Place::Other])
+                .map(|p| {
+                    let label = self.place_label(&p);
+                    item(label, self.filters.place == p, Pick::Place(p))
+                })
+                .collect(),
+            Menu::Kind => Kind::ALL
+                .map(|k| item(k.label().into(), self.filters.kind == k, Pick::Kind(k)))
+                .into(),
+        };
+        let this = cx.entity().downgrade();
+        let dismiss = this.clone();
+        let menu = open.then(|| {
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().mt(style::r(4.)).child(menu_panel(
+                        &chasm_ui::theme::Palette::dark(),
+                        &items,
+                        move |pick: Pick, window, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.pick(pick, cx);
+                                this.keep_keys(window, cx);
+                            });
+                        },
+                        move |_, cx| {
+                            let _ = dismiss.update(cx, |this, cx| {
+                                this.menu = None;
+                                cx.notify();
+                            });
+                        },
+                    ))),
+            )
+            .with_priority(1)
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                div()
+                    .id(ElementId::Name(format!("history-filter-{which:?}").into()))
+                    .h(style::r(24.))
+                    .px(style::r(9.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(5.))
+                    .rounded(style::radius::R6)
+                    .border_1()
+                    .border_color(if on { style::accent() } else { style::border() })
+                    .when(on, |d| d.bg(style::alpha(style::accent(), 0.12)))
+                    .text_size(style::size::S12)
+                    .text_color(if on { style::text() } else { style::muted() })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.keep_keys(window, cx);
+                        this.menu = match this.menu {
+                            Some(m) if m == which => None,
+                            _ => Some(which),
+                        };
+                        cx.notify();
+                    }))
+                    .child(label)
+                    .child(icon(Icon::ChevronDown, style::icon::I11).text_color(style::faint())),
+            )
+            .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m)))
+            .into_any_element()
+    }
+
+    fn place_label(&self, place: &Place) -> String {
+        match place {
+            Place::Any => "Every project".into(),
+            Place::Other => "Elsewhere".into(),
+            Place::Project(id) => (self.model.projects.iter())
+                .find(|p| p.id == *id)
+                .map_or_else(|| id.0.clone(), |p| p.name.clone()),
+        }
+    }
+
+    fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let f = &self.filters;
+        let group = |g: Group, label: &'static str| {
+            let on = self.group == g;
+            div()
+                .id(label)
+                .h(style::r(22.))
+                .px(style::r(8.))
+                .flex()
+                .items_center()
+                .rounded(style::radius::R5)
+                .text_size(style::size::S12)
+                .text_color(if on { style::text() } else { style::faint() })
+                .when(on, |d| d.bg(style::panel2()))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.keep_keys(window, cx);
+                    if this.group != g {
+                        this.group = g;
+                        this.lines = this.lines();
+                        this.list.reset(this.lines.len());
+                        if let Some(k) = this.selected.clone() {
+                            this.reveal(&k);
+                        }
+                        cx.notify();
+                    }
+                }))
+                .child(label)
+        };
+        div()
+            .flex_none()
+            .px(style::r(16.))
+            .pt(style::r(12.))
+            .pb(style::r(10.))
+            .flex()
+            .flex_col()
+            .gap(style::r(10.))
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(12.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(style::size::S15)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(style::strong())
+                            .child("History"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(style::r(30.))
+                            .px(style::r(10.))
+                            .flex()
+                            .items_center()
+                            .gap(style::r(8.))
+                            .rounded(style::radius::R7)
+                            .border_1()
+                            .border_color(style::edge())
+                            .bg(style::panel())
+                            .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.query.clone())
+                                    .when(self.query.read(cx).text().is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .left_0()
+                                                .text_size(style::size::S14_5)
+                                                .text_color(style::faint())
+                                                .child("Search titles, folders and messages"),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("history-close")
+                            .flex_none()
+                            .cursor_pointer()
+                            .text_size(style::size::S11_5)
+                            .text_color(style::faint())
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(HistoryEvent::Close)))
+                            .child(key_hint(&["esc"], "close")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(6.))
+                    .child(self.chip(
+                        Menu::Harness,
+                        f.harness.map_or("Every agent", harness_name).to_owned(),
+                        f.harness.is_some(),
+                        cx,
+                    ))
+                    .child(self.chip(Menu::When, f.when.label().into(), f.when != When::Any, cx))
+                    .child(self.chip(
+                        Menu::Place,
+                        self.place_label(&f.place),
+                        f.place != Place::Any,
+                        cx,
+                    ))
+                    .child(self.chip(Menu::Kind, f.kind.label().into(), f.kind != Kind::Any, cx))
+                    .when(f.count() > 0, |d| {
+                        d.child(
+                            div()
+                                .id("history-clear")
+                                .px(style::r(6.))
+                                .text_size(style::size::S12)
+                                .text_color(style::faint())
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(style::text()))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.keep_keys(window, cx);
+                                    this.filters = Filters::default();
+                                    this.ask(cx);
+                                    cx.notify();
+                                }))
+                                .child("Clear"),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(style::size::S11_5)
+                            .text_color(style::faint())
+                            .child("Group by"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .p(px(2.))
+                            .rounded(style::radius::R6)
+                            .border_1()
+                            .border_color(style::border())
+                            .child(group(Group::Day, "Day"))
+                            .child(group(Group::Project, "Project")),
+                    ),
+            )
+    }
+
+    fn list_status(&self, cx: &App) -> Option<String> {
+        let typed = !self.query.read(cx).text().trim().is_empty();
+        match (&self.error, self.answered, self.hits.is_empty()) {
+            (Some(e), ..) => Some(format!("Listing failed: {e}")),
+            (None, false, _) => Some("Loading…".to_owned()),
+            (None, true, true) if self.indexing => {
+                Some("Reading the history for the first time…".to_owned())
+            }
+            (None, true, true) if typed || self.filters.count() > 0 => {
+                Some("No session matches.".to_owned())
+            }
+            (None, true, true) => Some("No past sessions found.".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn preview_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(hit) = self.selected_hit().cloned() else {
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(style::size::S13)
+                .text_color(style::faint())
+                .child("Select a session to read it")
+                .into_any_element();
+        };
+        let worktree = self.worktree(&hit);
+        let claude = hit.harness == Harness::Claude;
+        let button = |id: &'static str, label: &'static str, enabled: bool, primary: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .h(style::r(26.))
+                .px(style::r(11.))
+                .flex()
+                .items_center()
+                .gap(style::r(6.))
+                .rounded(style::radius::R6)
+                .border_1()
+                .text_size(style::size::S12)
+                .map(|d| match (enabled, primary) {
+                    (false, _) => d
+                        .border_color(style::border())
+                        .text_color(style::faint())
+                        .opacity(0.6),
+                    (true, true) => d
+                        .border_color(style::accent())
+                        .bg(style::alpha(style::accent(), 0.16))
+                        .text_color(style::strong())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::alpha(style::accent(), 0.26))),
+                    (true, false) => d
+                        .border_color(style::edge())
+                        .text_color(style::text())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::hover())),
+                })
+                .child(label)
+        };
+        let continue_label = if hit.session.is_some() {
+            "Show"
+        } else {
+            "Continue"
+        };
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .child(
+                button("history-continue", continue_label, true, true)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx)
+                    }))
+                    .child(div().text_color(style::faint()).child("↵")),
+            )
+            .child(
+                button("history-fork", "Fork", claude, false)
+                    .when(claude, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
+                            this.act(|h| Some(HistoryEvent::Fork(Box::new(h.clone()))), cx)
+                        }))
+                    })
+                    .when(!claude, |d| {
+                        d.tooltip(|_, cx| crate::tabs::tip("Only Claude sessions fork", cx))
+                    }),
+            )
+            .child(
+                button(
+                    "history-worktree",
+                    "Open worktree",
+                    worktree.is_some(),
+                    false,
+                )
+                .when_some(worktree, |d, w| {
+                    d.on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(HistoryEvent::OpenWorktree(w.clone()))
+                    }))
+                }),
+            );
+        let place = place(&self.model, hit.cwd.as_deref());
+        let header = div()
+            .flex_none()
+            .px(style::r(20.))
+            .pt(style::r(14.))
+            .pb(style::r(12.))
+            .flex()
+            .flex_col()
+            .gap(style::r(8.))
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .text_size(style::size::S15)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if hit.title.is_empty() {
+                        style::faint()
+                    } else {
+                        style::strong()
+                    })
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(SharedString::from(match hit.title.is_empty() {
+                        true => "Untitled session".to_owned(),
+                        false => hit.title.clone(),
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(6.))
+                    .text_size(style::size::S12)
+                    .text_color(style::faint())
+                    .child(harness::mark(
+                        hit.harness,
+                        style::icon::I12,
+                        style::faint(),
+                        1.,
+                    ))
+                    .child(
+                        div()
+                            .text_color(style::muted())
+                            .child(harness_name(hit.harness)),
+                    )
+                    .when(!place.is_empty(), |d| {
+                        d.child("·").child(
+                            div()
+                                .font_family(style::mono())
+                                .text_size(style::size::S11_5)
+                                .child(SharedString::from(place)),
+                        )
+                    })
+                    .child("·")
+                    .child(SharedString::from(sidebar::ago(
+                        hit.last_ms,
+                        sidebar::now_ms(),
+                    )))
+                    .when(hit.session.is_some(), |d| d.child("·").child("in Chasm")),
+            )
+            .child(actions);
+        let body = match &self.preview {
+            Some(p) if p.error.is_some() => note(p.error.clone().unwrap_or_default()),
+            Some(p) if !p.answered => note("Loading…".into()),
+            Some(p) if p.messages.is_empty() => note("Nothing indexed in this session.".into()),
+            Some(p) => list(
+                p.list.clone(),
+                cx.processor(|this, ix: usize, _, cx| this.message(ix, cx)),
+            )
+            .flex_1()
+            .min_h_0()
+            .into_any_element(),
+            None => note("".into()),
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(body)
+            .child(
+                div()
+                    .flex_none()
+                    .px(style::r(20.))
+                    .py(style::r(6.))
+                    .border_t_1()
+                    .border_color(style::border())
+                    .text_size(style::size::S11_5)
+                    .text_color(style::faint())
+                    .child("Prompts and replies only; tool calls aren't shown here."),
+            )
+            .into_any_element()
+    }
+
+    /// Line `ix` of the preview: what comes before the messages, then each.
+    fn message(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let markup = self.markup.clone();
+        let Some(preview) = &mut self.preview else {
+            return div().into_any_element();
+        };
+        let column = |d: gpui::Div| {
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .px(style::column::GUTTER)
+                .child(d.w_full().max_w(style::column::MAX_WIDTH))
+        };
+        if ix == 0 {
+            let line = match preview.earlier {
+                true => div()
+                    .id("history-earlier")
+                    .py(style::r(10.))
+                    .flex()
+                    .justify_center()
+                    .text_size(style::size::S12)
+                    .text_color(style::accent())
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(style::strong()))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.keep_keys(window, cx);
+                        this.earlier(cx)
+                    }))
+                    .child(match (preview.req.is_some(), preview.earlier_failed) {
+                        (true, _) => "Loading…",
+                        (false, true) => "Earlier messages didn't load; try again",
+                        (false, false) => "Show earlier messages",
+                    })
+                    .into_any_element(),
+                false => div()
+                    .py(style::r(10.))
+                    .flex()
+                    .justify_center()
+                    .text_size(style::size::S11_5)
+                    .text_color(style::faint())
+                    .child("Start of the session")
+                    .into_any_element(),
+            };
+            return column(div().child(line)).into_any_element();
+        }
+        let Some(m) = preview.messages.get(ix - 1).cloned() else {
+            return div().into_any_element();
+        };
+        let body = if m.user {
+            let open = preview.open.contains(&m.id);
+            let folded = folded_prompt(&m.text);
+            let more = folded.is_some();
+            let shown = match folded.filter(|_| !open) {
+                Some(f) => f,
+                None => m.text.clone(),
+            };
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(style::r(4.))
+                .child(
+                    prompt_bubble(false)
+                        .text_color(style::text())
+                        .whitespace_normal()
+                        .child(SharedString::from(shown)),
+                )
+                .when(more, |d| {
+                    let id = m.id;
+                    d.child(
+                        div()
+                            .id(ElementId::Name(format!("history-unfold-{id}").into()))
+                            .text_size(style::size::S11_5)
+                            .text_color(style::faint())
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(style::text()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(p) = &mut this.preview {
+                                    match p.open.iter().position(|&o| o == id) {
+                                        Some(at) => _ = p.open.remove(at),
+                                        None => p.open.push(id),
+                                    }
+                                    // Its row moves as earlier messages load.
+                                    if let Some(at) = p.messages.iter().position(|m| m.id == id) {
+                                        p.list.splice(at + 1..at + 2, 1);
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(if open { "Show less" } else { "Show all" }),
+                    )
+                })
+                .into_any_element()
+        } else {
+            let doc = preview
+                .docs
+                .entry(m.id)
+                .or_insert_with(|| Rc::new(markup::github::parse(&m.text)))
+                .clone();
+            chasm_markup_view::render(
+                &doc,
+                &markup,
+                ElementId::Name(format!("history-md-{}", m.id).into()),
+                None,
+            )
+        };
+        column(div().py(style::r(8.)).child(body)).into_any_element()
+    }
+}
+
+fn item(label: String, checked: bool, pick: Pick) -> MenuItem<Pick> {
+    MenuItem {
+        label: label.into(),
+        checked,
+        enabled: true,
+        action: Some(pick),
+        detail: None,
+        heading: false,
+        icon: None,
+        icon_color: None,
+        subtitle: None,
+    }
+}
+
+fn heading(label: SharedString) -> impl IntoElement {
+    div()
+        .px(style::r(16.))
+        .pt(style::r(12.))
+        .pb(style::r(4.))
+        .text_size(style::size::S10_5)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::faint())
+        .child(SharedString::from(label.to_uppercase()))
+}
+
+fn note(text: String) -> AnyElement {
+    div()
+        .flex_1()
+        .px(style::r(20.))
+        .py(style::r(18.))
+        .text_size(style::size::S12_5)
+        .text_color(style::faint())
+        .child(SharedString::from(text))
+        .into_any_element()
+}
+
+impl Render for HistoryBrowser {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let zoom = chasm_ui::theme::zoom(cx);
+        if zoom != self.zoom {
+            self.zoom = zoom;
+            self.markup = Rc::new(style::chat_markup(true, zoom));
+        }
+        let status = self.list_status(cx);
+        let more = self.more.is_some();
+        let rows = list(
+            self.list.clone(),
+            cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
+        )
+        .flex_1()
+        .min_h_0()
+        .pb(style::r(8.));
+        let preview = self.preview_pane(cx);
+        div()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| {
+                this.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx)
+            }))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(style::bg())
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(style::r(400.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .border_r_1()
+                            .border_color(style::border())
+                            .when(self.indexing && !self.hits.is_empty(), |d| {
+                                d.child(heading(
+                                    "Still reading the history; older sessions may be missing"
+                                        .into(),
+                                ))
+                            })
+                            .child(match status {
+                                Some(status) => note(status),
+                                None => rows.into_any_element(),
+                            })
+                            .when(more, |d| d.child(heading("Loading more…".into())))
+                            .when_some(self.more_failed.clone(), |d, why| {
+                                d.child(
+                                    div()
+                                        .id("history-more-retry")
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(style::hover()))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.keep_keys(window, cx);
+                                            this.ask_more(cx);
+                                            cx.notify();
+                                        }))
+                                        .child(heading(
+                                            format!("More didn't load ({why}); click to try again")
+                                                .into(),
+                                        )),
+                                )
+                            }),
+                    )
+                    .child(preview),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use chasm_protocol::{HistoryResume, HistorySnippet};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    type Sent = Rc<RefCell<Vec<(FetchId, FetchReq)>>>;
+
+    fn mount(cx: &mut TestAppContext) -> (Entity<HistoryBrowser>, Sent, &mut VisualTestContext) {
+        let sent: Sent = Rc::default();
+        let log = sent.clone();
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            let fetch: FetchFn = Box::new(move |what, _| {
+                let mut log = log.borrow_mut();
+                let id = FetchId(log.len() as u32 + 1);
+                log.push((id, what));
+                id
+            });
+            HistoryBrowser::with_fetch(fetch, Rc::default(), window, cx)
+        });
+        (view, sent, cx)
+    }
+
+    fn hit(n: usize) -> HistoryHit {
+        HistoryHit {
+            harness: Harness::Claude,
+            native_id: format!("s{n}"),
+            title: format!("session {n}"),
+            title_matches: Vec::new(),
+            cwd: None,
+            last_ms: 1_000_000 - n as i64,
+            snippet: Some(HistorySnippet {
+                user: true,
+                text: "x".into(),
+                matches: Vec::new(),
+            }),
+            session: None,
+            resume: HistoryResume::Claude {
+                native_id: format!("s{n}"),
+            },
+        }
+    }
+
+    fn page(range: std::ops::Range<usize>, more: bool) -> FetchBody {
+        FetchBody::BrowseHistory {
+            next: more.then_some(HistoryCursor {
+                last_ms: 1_000_000 - range.end as i64 + 1,
+                id: range.end as i64,
+            }),
+            hits: range.map(hit).collect(),
+            indexing: false,
+        }
+    }
+
+    fn answer(
+        view: &Entity<HistoryBrowser>,
+        req: FetchId,
+        body: FetchBody,
+        cx: &mut VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            view.fetched(
+                &Fetched {
+                    req,
+                    body: Ok(body),
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+    }
+
+    fn last(sent: &Sent) -> (FetchId, FetchReq) {
+        sent.borrow().last().cloned().expect("a request")
+    }
+
+    fn message(id: i64, user: bool, text: &str) -> HistoryMessage {
+        HistoryMessage {
+            id,
+            user,
+            at_ms: id,
+            text: text.into(),
+        }
+    }
+
+    #[gpui::test]
+    fn the_list_pages_on_as_its_end_draws_and_selects_the_newest(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        let (first, req) = last(&sent);
+        assert!(matches!(
+            req,
+            FetchReq::BrowseHistory {
+                after: None,
+                limit: PAGE,
+                ..
+            }
+        ));
+        answer(&view, first, page(0..20, true), cx);
+        // The first page drew to its end: the next is asked for once,
+        // after the last row, besides the newest one's messages.
+        let asked: Vec<_> = sent
+            .borrow()
+            .iter()
+            .skip(1)
+            .map(|(_, r)| r.clone())
+            .collect();
+        assert!(
+            matches!(&asked[0], FetchReq::HistoryMessages { native_id, before: None, .. } if native_id == "s0"),
+            "{asked:?}"
+        );
+        let more: Vec<_> = (sent.borrow().iter())
+            .filter(|(_, r)| matches!(r, FetchReq::BrowseHistory { after: Some(_), .. }))
+            .cloned()
+            .collect();
+        assert_eq!(more.len(), 1, "{asked:?}");
+        let FetchReq::BrowseHistory {
+            after: Some(after), ..
+        } = &more[0].1
+        else {
+            unreachable!()
+        };
+        assert_eq!(after.id, 20);
+        answer(&view, more[0].0, page(20..25, false), cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.hits.len(), 25);
+            assert_eq!(view.next, None);
+            assert_eq!(view.selected.as_ref().map(|k| k.1.as_str()), Some("s0"));
+        });
+        // No page is left to ask for.
+        let browses = || {
+            (sent.borrow().iter())
+                .filter(|(_, r)| matches!(r, FetchReq::BrowseHistory { .. }))
+                .count()
+        };
+        let before = browses();
+        view.update(cx, |view, cx| view.step(30, cx));
+        cx.run_until_parked();
+        assert_eq!(browses(), before);
+    }
+
+    #[gpui::test]
+    fn a_newer_query_drops_the_older_answers(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        let (stale, _) = last(&sent);
+        view.update(cx, |view, cx| {
+            view.filters.harness = Some(Harness::Pi);
+            view.ask(cx);
+        });
+        let (current, req) = last(&sent);
+        let FetchReq::BrowseHistory { filter, .. } = req else {
+            unreachable!()
+        };
+        assert_eq!(filter.harness, Some(Harness::Pi));
+        answer(&view, stale, page(0..3, false), cx);
+        view.read_with(cx, |view, _| assert!(view.hits.is_empty()));
+        answer(&view, current, page(5..6, false), cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.hits.len(), 1);
+            assert_eq!(view.hits[0].native_id, "s5");
+        });
+    }
+
+    #[gpui::test]
+    fn each_first_page_replaces_every_row_of_the_last(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        for range in [0..30, 0..3, 0..0, 4..9] {
+            view.update(cx, |view, cx| view.ask(cx));
+            answer(&view, last(&sent).0, page(range.clone(), false), cx);
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.hits.len(), range.len());
+                assert_eq!(view.list.item_count(), view.lines.len(), "{range:?}");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn the_next_page_asks_for_what_the_rows_shown_were_asked_with(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        let first = sent.borrow()[0].0;
+        let browses = || {
+            (sent.borrow().iter())
+                .filter(|(_, r)| matches!(r, FetchReq::BrowseHistory { .. }))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        // Typed while the first page was on its way.
+        view.update(cx, |view, cx| {
+            view.query.update(cx, |q, cx| q.set_text("yak", cx))
+        });
+        answer(&view, first, page(0..60, true), cx);
+        // Nothing pages on for the old query while the new one waits.
+        view.update(cx, |view, cx| view.ask_more(cx));
+        assert_eq!(browses().len(), 1);
+        cx.executor().advance_clock(DEBOUNCE * 2);
+        cx.run_until_parked();
+        let (id, req) = browses().last().cloned().unwrap();
+        assert!(
+            matches!(&req, FetchReq::BrowseHistory { query, after: None, .. } if query == "yak"),
+            "{req:?}"
+        );
+        answer(&view, id, page(0..60, true), cx);
+        view.update(cx, |view, cx| {
+            view.query.update(cx, |q, cx| q.set_text("yaks", cx));
+            view.debounce = None;
+            view.ask_more(cx);
+        });
+        let (_, req) = browses().last().cloned().unwrap();
+        assert!(
+            matches!(&req, FetchReq::BrowseHistory { query, after: Some(_), .. } if query == "yak"),
+            "{req:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn the_preview_loads_the_newest_messages_then_earlier_ones(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        answer(&view, last(&sent).0, page(0..1, false), cx);
+        let (newest, req) = last(&sent);
+        assert!(
+            matches!(req, FetchReq::HistoryMessages { before: None, .. }),
+            "{req:?}"
+        );
+        let body = FetchBody::HistoryMessages {
+            messages: vec![message(5, true, "fix it"), message(6, false, "**fixed**")],
+            earlier: true,
+        };
+        answer(&view, newest, body, cx);
+        view.read_with(cx, |view, _| {
+            let p = view.preview.as_ref().unwrap();
+            assert_eq!(p.list.item_count(), 3);
+            assert!(p.earlier);
+        });
+        view.update(cx, |view, cx| view.earlier(cx));
+        let (earlier, req) = last(&sent);
+        assert!(
+            matches!(
+                req,
+                FetchReq::HistoryMessages {
+                    before: Some(5),
+                    ..
+                }
+            ),
+            "{req:?}"
+        );
+        // Asked once while on its way.
+        view.update(cx, |view, cx| view.earlier(cx));
+        assert_eq!(last(&sent).0, earlier);
+        let body = FetchBody::HistoryMessages {
+            messages: vec![message(1, true, "start")],
+            earlier: false,
+        };
+        answer(&view, earlier, body, cx);
+        view.read_with(cx, |view, _| {
+            let p = view.preview.as_ref().unwrap();
+            let ids: Vec<_> = p.messages.iter().map(|m| m.id).collect();
+            assert_eq!(ids, [1, 5, 6]);
+            assert_eq!(p.list.item_count(), 4);
+            assert!(!p.earlier);
+        });
+    }
+
+    #[gpui::test]
+    fn escape_clears_the_query_then_closes(cx: &mut TestAppContext) {
+        let (view, _, cx) = mount(cx);
+        let closed = Rc::new(std::cell::Cell::new(false));
+        let seen = closed.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &HistoryEvent, _| {
+                if matches!(event, HistoryEvent::Close) {
+                    seen.set(true);
+                }
+            })
+        });
+        view.update(cx, |view, cx| {
+            view.query.update(cx, |q, cx| q.set_text("yak", cx));
+            view.dismiss(cx);
+        });
+        cx.run_until_parked();
+        assert!(!closed.get());
+        view.read_with(cx, |view, cx| assert_eq!(view.query.read(cx).text(), ""));
+        view.update(cx, |view, cx| view.dismiss(cx));
+        cx.run_until_parked();
+        assert!(closed.get());
+    }
+}

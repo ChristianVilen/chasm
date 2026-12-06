@@ -39,6 +39,32 @@ pub enum FetchReq {
     /// chasmd answers only a connection's latest search; one it skips for
     /// a later one fails as [`FetchError::Superseded`].
     SearchHistory { query: String, limit: u32 },
+    /// A page of up to `limit` past sessions matching `query` and
+    /// `filter`, most recently active first, after `after`: every match,
+    /// unlike [`FetchReq::SearchHistory`], so paging lists each session
+    /// once. chasmd answers only a connection's latest browse; one it skips
+    /// fails as [`FetchError::Superseded`].
+    BrowseHistory {
+        query: String,
+        #[serde(default, skip_serializing_if = "HistoryFilter::is_empty")]
+        filter: HistoryFilter,
+        /// The `next` of the page before; none for the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<HistoryCursor>,
+        limit: u32,
+    },
+    /// Up to `limit` indexed prompts and replies of a past session, the
+    /// newest, or those before message `before`; `NotFound` when the
+    /// history doesn't hold the session. Tool calls aren't indexed. chasmd
+    /// answers only a connection's latest; one it skips fails as
+    /// [`FetchError::Superseded`].
+    HistoryMessages {
+        harness: Harness,
+        native_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+        limit: u32,
+    },
     /// What removing `worktree` would lose, and the token a
     /// [`RemoveWorktree`](crate::Action::RemoveWorktree) names it by.
     InspectWorktree { worktree: WorktreeRef },
@@ -91,6 +117,21 @@ pub enum FetchBody {
         /// older sessions may be missing.
         #[serde(default, skip_serializing_if = "is_false")]
         indexing: bool,
+    },
+    BrowseHistory {
+        hits: Vec<HistoryHit>,
+        /// Where the next page starts; none on the last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<HistoryCursor>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        indexing: bool,
+    },
+    HistoryMessages {
+        /// Oldest first.
+        messages: Vec<HistoryMessage>,
+        /// Messages before the first are indexed.
+        #[serde(default, skip_serializing_if = "is_false")]
+        earlier: bool,
     },
     InspectWorktree {
         inspection: Box<WorktreeInspection>,
@@ -362,6 +403,64 @@ pub struct HistoryHit {
     pub session: Option<SessionId>,
     /// How it continues outside chasm's sessions.
     pub resume: HistoryResume,
+}
+
+/// Which past sessions a [`FetchReq::BrowseHistory`] lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
+    /// Last active at or after this time, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<i64>,
+    /// Last active before this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<i64>,
+    /// Where they ran; none lists sessions wherever they ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<HistoryScope>,
+}
+
+impl HistoryFilter {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Which directories' sessions are listed. A session belongs to the
+/// deepest root that is its directory or contains it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryScope {
+    /// Roots whose sessions are listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    /// Roots whose sessions aren't, though a root above them is listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// Sessions under no root, and those with no known directory, are
+    /// listed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub others: bool,
+}
+
+/// Where a page of [`FetchReq::BrowseHistory`] ended. Opaque.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCursor {
+    pub last_ms: i64,
+    pub id: i64,
+}
+
+/// One indexed prompt or reply of a past session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryMessage {
+    /// Its place in the session: later messages have greater IDs.
+    pub id: i64,
+    /// The user's prompt, not the assistant's reply.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub user: bool,
+    pub at_ms: i64,
+    /// At most 32 KiB of it.
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

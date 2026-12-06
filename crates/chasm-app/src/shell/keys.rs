@@ -8,13 +8,14 @@ use chasm_client::View;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, Harness, HistoryHit, WorktreeRef};
+use chasm_protocol::{Action, Harness, HistoryHit, HistoryResume, WorktreeRef};
 use gpui::{
     AnyView, AppContext, Context, FocusHandle, Modifiers, SharedString, Subscription, Task, Window,
 };
 
 use super::Shell;
 use crate::chooser::{self, Chooser, ChooserEvent, Target};
+use crate::history::{HistoryBrowser, HistoryEvent};
 use crate::open_in;
 use crate::prefix::{Cmd, Held};
 use crate::search::{self, Continue, SearchEvent, SearchPalette};
@@ -26,6 +27,12 @@ use crate::workspace::{self, Selection};
 
 /// How long a hint shows in the bar's place.
 const HINT: Duration = Duration::from_millis(1800);
+
+/// The open History view.
+pub(super) struct OpenHistory {
+    pub view: gpui::Entity<HistoryBrowser>,
+    _events: Subscription,
+}
 
 /// The open chooser or search palette.
 pub(super) struct Open {
@@ -55,6 +62,21 @@ impl Shell {
         }
         if let Cmd::Reserved(why) = cmd {
             return self.hint(why, cx);
+        }
+        // History covers the tabs: what acts on them waits until it is
+        // closed, and a new tab shows in its place.
+        if self.history.is_some() {
+            match cmd {
+                Cmd::NewShellTab | Cmd::NewAgentTab => self.close_history(cx),
+                Cmd::ToggleFocus
+                | Cmd::OpenInEditor
+                | Cmd::NewShellIn
+                | Cmd::ChooseWindow
+                | Cmd::Search
+                | Cmd::StepLine { .. }
+                | Cmd::NextAttention => {}
+                _ => return self.hint("History covers the tabs; Esc closes it.", cx),
+            }
         }
         // The app's own: it doesn't wait for chasmd.
         if cmd == Cmd::ToggleFocus {
@@ -392,6 +414,75 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows History in the main area, or gives it the keys if it shows.
+    pub(super) fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.is_some() || self.sheet.is_some() || self.chooser.is_some() {
+            return;
+        }
+        self.traversal = None;
+        self.commit_rename(cx);
+        if let Some(open) = &self.history {
+            let handle = open.view.read(cx).query_focus(cx);
+            return window.focus(&handle, cx);
+        }
+        let hub = self.hub.clone();
+        let model = self.model.clone();
+        let view = cx.new(|cx| HistoryBrowser::new(hub, model, window, cx));
+        let events = cx.subscribe(&view, |this, _, event: &HistoryEvent, cx| match event {
+            HistoryEvent::Continue(hit) => this.continue_hit(hit, cx),
+            HistoryEvent::Fork(hit) => this.fork_hit(hit, cx),
+            HistoryEvent::OpenWorktree(worktree) => this.select_worktree(worktree.clone(), cx),
+            HistoryEvent::Close => this.close_history(cx),
+        });
+        self.history = Some(OpenHistory {
+            view,
+            _events: events,
+        });
+        self.refresh_status(cx);
+        cx.notify();
+    }
+
+    /// Stops showing History; what's selected takes the keys again.
+    pub(super) fn close_history(&mut self, cx: &mut Context<Self>) {
+        if self.history.take().is_some() {
+            self.focus_selected = true;
+            self.refresh_status(cx);
+            cx.notify();
+        }
+    }
+
+    /// Starts a chasm session of its own from a past Claude session, at its
+    /// last reply; the past session stays as it was.
+    fn fork_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; nothing can start now.", cx);
+        }
+        let HistoryResume::Claude { native_id } = &hit.resume else {
+            return self.hint("Only Claude sessions fork.", cx);
+        };
+        let Some(cwd) = hit.cwd.clone() else {
+            return self.hint("Claude didn't record where this session ran.", cx);
+        };
+        if !std::path::Path::new(&cwd).is_dir() {
+            return self.hint("The directory this session ran in is gone.", cx);
+        }
+        if self.new_agent.is_some() {
+            return;
+        }
+        let project = search::worktree_holding(&self.model, &cwd).map(|(w, ..)| w.project);
+        let action = Action::NewSession {
+            cwd,
+            harness: Harness::Claude,
+            project,
+            resume: Some(native_id.clone()),
+            fork: true,
+            ask_approvals: false,
+        };
+        self.notice = None;
+        self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        cx.notify();
+    }
+
     /// Continues a past session the search found: shows the Chasm session
     /// that runs it, or starts one resuming it, or opens a terminal running
     /// its harness's resume command.
@@ -425,6 +516,7 @@ impl Shell {
                     harness: Harness::Claude,
                     project,
                     resume: Some(native_id),
+                    fork: false,
                     ask_approvals: false,
                 };
                 self.notice = None;

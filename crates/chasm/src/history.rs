@@ -1,5 +1,6 @@
 //! `chasm history`: searches every harness's past sessions, as the app's ⌘K
-//! does, and shows one's conversation, paged by turns.
+//! does, lists them a page at a time, as its History does, and shows one's
+//! conversation, paged by turns.
 //!
 //! A session chasm runs is named by its agent address; any other by
 //! `<harness>:<native-id>`. Conversations come from chasmd's history index
@@ -13,7 +14,9 @@ use clap::{Args, Subcommand};
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{INDEX_FILE, Searcher};
 use chasm_history::{Harness, Resume, Role, SessionRef};
-use chasm_protocol::{Action, Created, FetchBody, FetchError, FetchReq, HistoryHit};
+use chasm_protocol::{
+    Action, Created, FetchBody, FetchError, FetchReq, HistoryCursor, HistoryFilter, HistoryHit,
+};
 use serde_json::json;
 
 use crate::agent::address::{Agents, handle};
@@ -38,6 +41,27 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         limit: u32,
         /// One JSON object per hit
+        #[arg(long)]
+        json: bool,
+    },
+    /// List past sessions of every harness a page at a time, most
+    /// recently active first, as the app's History does: every session,
+    /// or those whose title, directory or messages contain every word
+    List {
+        /// Words to find; the last matches as a prefix
+        words: Vec<String>,
+        /// Only sessions of this harness (claude, pi, agy, codex)
+        #[arg(long, value_parser = parse_harness)]
+        harness: Option<Harness>,
+        /// Only sessions active in the last this many days
+        #[arg(long)]
+        days: Option<u32>,
+        /// Start after this place, the `next` a page before printed
+        #[arg(long)]
+        after: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        /// One JSON object per hit, then one with `next`
         #[arg(long)]
         json: bool,
     },
@@ -70,6 +94,22 @@ pub fn run(paths: &ChannelPaths, cmd: HistoryCmd) -> Result<()> {
     let mut ctx = Ctx::connect(paths)?;
     match cmd.command {
         Command::Search { words, limit, json } => search(&mut ctx, &words.join(" "), limit, json),
+        Command::List {
+            words,
+            harness,
+            days,
+            after,
+            limit,
+            json,
+        } => {
+            let after = after.as_deref().map(parse_cursor).transpose()?;
+            let filter = HistoryFilter {
+                harness,
+                since_ms: days.map(|d| now_ms() - i64::from(d) * 86_400_000),
+                ..HistoryFilter::default()
+            };
+            list(&mut ctx, &words.join(" "), filter, after, limit, json)
+        }
         Command::Show {
             reference,
             turns,
@@ -114,6 +154,58 @@ fn place(agents: &Agents, cwd: Option<&str>) -> String {
     }
 }
 
+fn parse_harness(s: &str) -> Result<Harness, String> {
+    Harness::parse(&s.to_lowercase()).ok_or_else(|| format!("no harness {s:?}"))
+}
+
+/// A cursor as `list` prints it: `<last_ms>:<id>`.
+fn parse_cursor(s: &str) -> Result<HistoryCursor> {
+    let (last_ms, id) = s
+        .split_once(':')
+        .and_then(|(m, i)| Some((m.parse().ok()?, i.parse().ok()?)))
+        .ok_or_else(|| anyhow!("--after takes the `next` a page printed, not {s:?}"))?;
+    Ok(HistoryCursor { last_ms, id })
+}
+
+fn list(
+    ctx: &mut Ctx<'_>,
+    query: &str,
+    filter: HistoryFilter,
+    after: Option<HistoryCursor>,
+    limit: u32,
+    json: bool,
+) -> Result<()> {
+    let (hits, next, indexing) = match ctx.chasmd.fetch(FetchReq::BrowseHistory {
+        query: query.to_owned(),
+        filter,
+        after,
+        limit,
+    })? {
+        Ok(FetchBody::BrowseHistory {
+            hits,
+            next,
+            indexing,
+        }) => (hits, next, indexing),
+        Ok(other) => bail!("unexpected fetch result {other:?}"),
+        Err(FetchError::Internal { message }) => bail!("listing failed: {message}"),
+        Err(e) => bail!("listing failed: {e:?}"),
+    };
+    print_hits(ctx, &hits, json)?;
+    let next = next.map(|n| format!("{}:{}", n.last_ms, n.id));
+    match (json, &next) {
+        (true, _) => println!("{}", json!({ "next": next })),
+        (false, Some(next)) => eprintln!("chasm: more with --after {next}"),
+        (false, None) => {}
+    }
+    if hits.is_empty() && !json {
+        eprintln!("chasm: no past session matches");
+    }
+    if indexing {
+        eprintln!("chasm: still reading the history; older sessions may be missing");
+    }
+    Ok(())
+}
+
 fn search(ctx: &mut Ctx<'_>, query: &str, limit: u32, json: bool) -> Result<()> {
     let (hits, indexing) = match ctx.chasmd.fetch(FetchReq::SearchHistory {
         query: query.to_owned(),
@@ -124,8 +216,20 @@ fn search(ctx: &mut Ctx<'_>, query: &str, limit: u32, json: bool) -> Result<()> 
         Err(FetchError::Internal { message }) => bail!("search failed: {message}"),
         Err(e) => bail!("search failed: {e:?}"),
     };
+    print_hits(ctx, &hits, json)?;
+    if hits.is_empty() {
+        eprintln!("chasm: no past session matches");
+    }
+    if indexing {
+        eprintln!("chasm: still reading the history; older sessions may be missing");
+    }
+    Ok(())
+}
+
+/// One line per hit: its ref, age, place, title and the matching message.
+fn print_hits(ctx: &Ctx<'_>, hits: &[HistoryHit], json: bool) -> Result<()> {
     let now = now_ms();
-    for hit in &hits {
+    for hit in hits {
         let reference = hit_ref(&ctx.agents, hit);
         if json {
             let mut line = serde_json::to_value(hit)?;
@@ -147,12 +251,6 @@ fn search(ctx: &mut Ctx<'_>, query: &str, limit: u32, json: bool) -> Result<()> 
             let _ = write!(line, "  · {who}: {}", one_line(&snippet.text, 120));
         }
         println!("{line}");
-    }
-    if hits.is_empty() {
-        eprintln!("chasm: no past session matches");
-    }
-    if indexing {
-        eprintln!("chasm: still reading the history; older sessions may be missing");
     }
     Ok(())
 }
@@ -344,6 +442,7 @@ pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()
                 harness: Harness::Claude,
                 project: None,
                 resume: Some(native_id),
+                fork: false,
                 ask_approvals: false,
             })? {
                 chasm_protocol::ActResult::Done { created, .. } => created,

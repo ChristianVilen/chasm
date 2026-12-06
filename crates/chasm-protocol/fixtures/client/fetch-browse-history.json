@@ -1,0 +1,29 @@
+{
+  "Fetch": {
+    "req": 21,
+    "what": {
+      "BrowseHistory": {
+        "query": "parser",
+        "filter": {
+          "harness": "Claude",
+          "since_ms": 1764720000000,
+          "until_ms": 1764979200000,
+          "scope": {
+            "include": [
+              "/code/acme"
+            ],
+            "exclude": [
+              "/code/acme/.worktrees/feat"
+            ],
+            "others": true
+          }
+        },
+        "after": {
+          "last_ms": 1764892800000,
+          "id": 412
+        },
+        "limit": 50
+      }
+    }
+  }
+}

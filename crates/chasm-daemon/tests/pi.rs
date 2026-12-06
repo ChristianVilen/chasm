@@ -39,6 +39,7 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     }) {
         ActResult::Done {
@@ -546,6 +547,7 @@ fn pi_not_installed_gets_no_session() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     });
     let ActResult::Rejected {

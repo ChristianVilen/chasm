@@ -164,7 +164,11 @@ pub fn place(model: &SidebarModel, cwd: Option<&str>) -> String {
 }
 
 /// `ranges` of `text` that are valid to highlight, in order.
-fn valid(text: &str, ranges: &[(u32, u32)], shift: usize) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn valid(
+    text: &str,
+    ranges: &[(u32, u32)],
+    shift: usize,
+) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = ranges
         .iter()
         .map(|&(s, e)| (s as usize + shift)..(e as usize + shift))
@@ -180,7 +184,7 @@ fn valid(text: &str, ranges: &[(u32, u32)], shift: usize) -> Vec<std::ops::Range
     out
 }
 
-fn matched() -> HighlightStyle {
+pub(crate) fn matched() -> HighlightStyle {
     HighlightStyle {
         color: Some(style::strong().into()),
         font_weight: Some(FontWeight::SEMIBOLD),

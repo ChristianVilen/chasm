@@ -330,3 +330,215 @@ fn a_full_agy_transcript_replaces_the_short_one() {
     assert!(f.search("shortonly").is_empty());
     assert_eq!(ids(&f.search("uncommitted")), ["c1"]);
 }
+
+/// A Claude session `sid` in `cwd`: a prompt at `minute` past midnight
+/// of 2026-01-01 and a reply a second later.
+fn claude_session(f: &Fixture, sid: &str, cwd: &str, minute: u32, prompt: &str, reply: &str) {
+    let ts = |s: u32| format!("2026-01-01T00:{minute:02}:{s:02}Z");
+    let text =
+        claude_line(sid, "user", &ts(0), prompt) + &claude_line(sid, "assistant", &ts(1), reply);
+    let text = text.replace("/code/proj/wt", cwd);
+    fs::write(f.path(&format!("claude/projects/-p/{sid}.jsonl")), text).unwrap();
+}
+
+fn browse_all(f: &Fixture, q: &str, filter: &Filter, per_page: usize) -> Vec<Vec<String>> {
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let mut pages = Vec::new();
+    let mut after = None;
+    loop {
+        let page = searcher.browse(q, filter, after, per_page).unwrap();
+        pages.push(page.hits.iter().map(|h| h.native_id.clone()).collect());
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return pages,
+        }
+    }
+}
+
+#[test]
+fn browsing_pages_through_every_session_once_newest_first() {
+    let mut f = Fixture::new();
+    for (i, sid) in ["s0", "s1", "s2", "s3", "s4"].into_iter().enumerate() {
+        claude_session(&f, sid, "/code/a", i as u32, &format!("prompt {i}"), "ok");
+    }
+    // Two sessions active at the same moment still page apart.
+    claude_session(&f, "t4", "/code/a", 4, "prompt tie", "ok");
+    f.sync();
+    let pages = browse_all(&f, "", &Filter::default(), 2);
+    let flat: Vec<&str> = pages.iter().flatten().map(String::as_str).collect();
+    assert_eq!(pages.len(), 3);
+    assert_eq!(flat.len(), 6);
+    assert_eq!(&flat[2..], ["s3", "s2", "s1", "s0"]);
+    assert!(flat[..2].contains(&"s4") && flat[..2].contains(&"t4"));
+    // A last page that is exactly full says there is no other.
+    assert_eq!(browse_all(&f, "", &Filter::default(), 3).len(), 2);
+}
+
+#[test]
+fn a_browse_finds_every_matching_session_with_its_newest_match() {
+    let mut f = Fixture::new();
+    claude_session(&f, "old", "/code/a", 1, "fix the parser", "parser fixed");
+    claude_session(&f, "mid", "/code/a", 2, "unrelated", "nothing");
+    claude_session(&f, "new", "/code/b", 3, "parse more", "done");
+    // Matched by its directory alone.
+    claude_session(&f, "dir", "/code/parsers", 4, "hello", "hi");
+    f.sync();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let page = searcher
+        .browse("pars", &Filter::default(), None, 10)
+        .unwrap();
+    assert_eq!(ids(&page.hits), ["dir", "new", "old"]);
+    assert_eq!(page.next, None);
+    let old = &page.hits[2];
+    let snippet = old.snippet.as_ref().unwrap();
+    // The newest matching message: the reply.
+    assert_eq!(snippet.role, Role::Assistant);
+    assert_eq!(snippet.text, "parser fixed");
+    assert_eq!(old.title_matches, [(8, 12)]);
+    assert!(page.hits[0].snippet.is_none());
+    assert_eq!(
+        browse_all(&f, "pars", &Filter::default(), 1),
+        [vec!["dir"], vec!["new"], vec!["old"]]
+    );
+}
+
+#[test]
+fn a_browse_filters_by_harness_time_and_place() {
+    let mut f = Fixture::new();
+    claude_session(&f, "main", "/code/acme", 1, "one", "ok");
+    claude_session(&f, "nested", "/code/acme/.worktrees/feat", 2, "two", "ok");
+    claude_session(
+        &f,
+        "deep",
+        "/code/acme/.worktrees/feat/src",
+        3,
+        "three",
+        "ok",
+    );
+    claude_session(&f, "else", "/tmp/scratch", 4, "four", "ok");
+    fs::write(
+        f.path("pi/sessions/--code-acme--/2026-01-01T00-05-00-000Z_pi1.jsonl"),
+        r#"{"type":"session","id":"pi1","timestamp":"2026-01-01T00:05:00.000Z","cwd":"/code/acme"}
+{"type":"message","timestamp":"2026-01-01T00:05:01.000Z","message":{"role":"user","content":[{"type":"text","text":"pi prompt"}]}}
+"#,
+    )
+    .unwrap();
+    f.sync();
+    let all = |filter: Filter| -> Vec<String> { browse_all(&f, "", &filter, 10).concat() };
+    assert_eq!(
+        all(Filter {
+            harness: Some(Harness::Pi),
+            ..Filter::default()
+        }),
+        ["pi1"]
+    );
+    let minute = |m: i64| 1_767_225_600_000 + m * 60_000;
+    assert_eq!(
+        all(Filter {
+            since_ms: Some(minute(2)),
+            until_ms: Some(minute(4)),
+            ..Filter::default()
+        }),
+        ["deep", "nested"]
+    );
+    // The main worktree without the linked one nested in it.
+    let acme_main = Scope {
+        roots: vec![
+            ("/code/acme".into(), true),
+            ("/code/acme/.worktrees/feat".into(), false),
+        ],
+        others: false,
+    };
+    assert_eq!(
+        all(Filter {
+            harness: Some(Harness::Claude),
+            scope: Some(acme_main),
+            ..Filter::default()
+        }),
+        ["main"]
+    );
+    let feat = Scope {
+        roots: vec![
+            ("/code/acme".into(), false),
+            ("/code/acme/.worktrees/feat/".into(), true),
+        ],
+        others: false,
+    };
+    assert_eq!(
+        all(Filter {
+            scope: Some(feat),
+            ..Filter::default()
+        }),
+        ["deep", "nested"]
+    );
+    let others = Scope {
+        roots: vec![("/code/acme".into(), false)],
+        others: true,
+    };
+    assert_eq!(
+        all(Filter {
+            scope: Some(others),
+            ..Filter::default()
+        }),
+        ["else"]
+    );
+}
+
+#[test]
+fn a_scope_takes_the_deepest_root_by_whole_components() {
+    let scope = Scope {
+        roots: vec![("/a".into(), true), ("/a/b".into(), false)],
+        others: false,
+    };
+    assert!(scope.admits("/a"));
+    assert!(scope.admits("/a/c"));
+    assert!(scope.admits("/a/bc"));
+    assert!(!scope.admits("/a/b"));
+    assert!(!scope.admits("/a/b/c"));
+    assert!(!scope.admits("/ab"));
+    assert!(!scope.admits(""));
+    let root = Scope {
+        roots: vec![("/".into(), true), ("/x/".into(), false)],
+        others: false,
+    };
+    assert!(root.admits("/a"));
+    assert!(!root.admits("/x"));
+    assert!(!root.admits("/x/y"));
+    assert!(root.admits("/xy"));
+    assert!(!root.admits(""));
+}
+
+#[test]
+fn a_sessions_messages_page_back_from_the_newest() {
+    let mut f = Fixture::new();
+    let mut text = String::new();
+    for i in 0..5 {
+        let ts = format!("2026-01-01T00:00:{:02}Z", i * 2);
+        text += &claude_line("m", "user", &ts, &format!("q{i}"));
+        let ts = format!("2026-01-01T00:00:{:02}Z", i * 2 + 1);
+        text += &claude_line("m", "assistant", &ts, &format!("a{i}"));
+    }
+    fs::write(f.path("claude/projects/-p/m.jsonl"), text).unwrap();
+    f.sync();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let texts =
+        |m: &Messages| -> Vec<String> { m.messages.iter().map(|m| m.text.clone()).collect() };
+    let last = searcher
+        .messages_page(Harness::Claude, "m", None, 4)
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts(&last), ["q3", "a3", "q4", "a4"]);
+    assert!(last.earlier);
+    assert_eq!(last.messages[0].role, Role::User);
+    let before = last.messages[0].id;
+    let rest = searcher
+        .messages_page(Harness::Claude, "m", Some(before), 10)
+        .unwrap()
+        .unwrap();
+    assert_eq!(texts(&rest), ["q0", "a0", "q1", "a1", "q2", "a2"]);
+    assert!(!rest.earlier);
+    assert_eq!(
+        searcher.messages_page(Harness::Pi, "m", None, 4).unwrap(),
+        None
+    );
+}

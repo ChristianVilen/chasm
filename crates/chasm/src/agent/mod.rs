@@ -1245,6 +1245,7 @@ fn new(
         harness,
         project: Some(ProjectId(target.project.0.clone())),
         resume: None,
+        fork: false,
         ask_approvals: false,
     })?;
     let Some(Created::Session { session }) = created else {

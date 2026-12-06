@@ -409,6 +409,16 @@ fn transcript(shared: &Shared, session: &str, sid: &str) -> Result<PathBuf, Stri
             return Ok(found);
         }
     }
+    // A session chasm never ran: where chasmd's own Claude keeps
+    // transcripts.
+    let var = |key: &str| std::env::var(key).ok();
+    if runs.is_empty()
+        && let Some(found) =
+            claude_jsonl::config_dir(var("CLAUDE_CONFIG_DIR").as_ref(), var("HOME").as_ref())
+                .and_then(|config| claude_jsonl::find(&config, sid))
+    {
+        return Ok(found);
+    }
     let copy = claude_jsonl::latest(&shared.db(), session, sid)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the transcript of {sid} is gone, and no run kept a copy"))?;

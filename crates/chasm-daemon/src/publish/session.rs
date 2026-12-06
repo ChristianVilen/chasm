@@ -753,6 +753,8 @@ impl SessionPub {
                 .map_err(|message| FetchError::Internal { message }),
             // Not a session's to answer.
             FetchReq::SearchHistory { .. }
+            | FetchReq::BrowseHistory { .. }
+            | FetchReq::HistoryMessages { .. }
             | FetchReq::PromptHistory { .. }
             | FetchReq::InspectWorktree { .. }
             | FetchReq::RemovedWorktrees { .. }

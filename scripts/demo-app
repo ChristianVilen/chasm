@@ -45,6 +45,10 @@ agents, then runs chasm-app. Reaps leftover channels first (see reap).
           DIR starts again. With real, chasmd runs the agy installed, and
           atlas has no agents.
 
+History lists past sessions written into the fixture: Claude's, Pi's and
+Codex's, over six weeks in acme, beacon and a scratch directory outside
+them. It reads no store of the user's, except agy's with CHASM_DEMO_AGY=real.
+
 The beacon agents raise a cause whenever a prompt starts with its word,
 over and over, whichever agent gets it. Type the word in an agent's
 composer, or send it with `trigger`.
@@ -644,6 +648,11 @@ export CHASM_CLAUDE_BIN="$fixture/claude"
 export CHASM_DEMO_AGY="${CHASM_DEMO_AGY:-ready}"
 # Where fake-claude would keep transcripts, away from the real ones.
 export CLAUDE_CONFIG_DIR="$fake"
+# History reads the other harnesses' stores from the fixture too, not the
+# user's, unless agy is the real one.
+export PI_CODING_AGENT_DIR="$fixture/history/pi"
+export CODEX_HOME="$fixture/history/codex"
+[[ $CHASM_DEMO_AGY == real ]] || export CHASM_AGY_STORE="$fixture/history/agy"
 # chasmd finds the fake gh first.
 export PATH="$fixture/bin:$PATH"
 unset CHASM_GH_BIN
@@ -729,6 +738,91 @@ GH
 
 # Sets up the fixture in the empty directory $fixture and starts its
 # agents, writing demo.env last.
+# Writes past sessions of Claude, Pi and Codex for History to list, in the
+# fixture's worktrees and one elsewhere, over the last six weeks.
+write_history() {
+  local now=$(($(date +%s) - 1800)) n=0 harness ago cwd prompt reply follow answer
+  local id at slug file day
+  # The time $1 seconds before now, as the harnesses write it.
+  stamp() { date -u -r $((now - $1)) +%Y-%m-%dT%H:%M:%SZ; }
+  while IFS='|' read -r harness ago cwd prompt reply follow answer; do
+    [[ -n $harness ]] || continue
+    n=$((n + 1))
+    id="$(printf '7d3c%04x-5a1e-4b2f-9c6d-%012x' "$n" "$n")"
+    cwd="$fixture/$cwd"
+    at=$((ago * 3600))
+    case "$harness" in
+      claude)
+        slug="$(printf '%s' "$cwd" | tr '/.' '--')"
+        mkdir -p "$fake/projects/$slug"
+        file="$fake/projects/$slug/$id.jsonl"
+        entry() {
+          printf '{"type":"%s","sessionId":"%s","uuid":"%s-%s","cwd":"%s","timestamp":"%s","message":{"role":"%s","content":"%s"}}\n' \
+            "$1" "$id" "$id" "$2" "$cwd" "$(stamp "$3")" "$1" "$4"
+        }
+        {
+          entry user 1 $((at + 600)) "$prompt"
+          entry assistant 2 $((at + 540)) "$reply"
+          [[ -z $follow ]] || entry user 3 $((at + 120)) "$follow"
+          [[ -z $follow ]] || entry assistant 4 "$at" "$answer"
+        } >"$file"
+        ;;
+      pi)
+        slug="$(printf '%s' "$cwd" | tr '/' '-')"
+        mkdir -p "$fixture/history/pi/sessions/-$slug--"
+        file="$fixture/history/pi/sessions/-$slug--/$(stamp $((at + 600)) | tr ':' '-')_$id.jsonl"
+        entry() {
+          printf '{"type":"message","timestamp":"%s","message":{"role":"%s","content":[{"type":"text","text":"%s"}]}}\n' \
+            "$(stamp "$2")" "$1" "$3"
+        }
+        {
+          printf '{"type":"session","version":3,"id":"%s","timestamp":"%s","cwd":"%s"}\n' \
+            "$id" "$(stamp $((at + 600)))" "$cwd"
+          entry user $((at + 600)) "$prompt"
+          entry assistant $((at + 540)) "$reply"
+          [[ -z $follow ]] || entry user $((at + 120)) "$follow"
+          [[ -z $follow ]] || entry assistant "$at" "$answer"
+        } >"$file"
+        ;;
+      codex)
+        day="$(date -u -r $((now - at - 600)) +%Y/%m/%d)"
+        mkdir -p "$fixture/history/codex/sessions/$day"
+        file="$fixture/history/codex/sessions/$day/rollout-$(stamp $((at + 600)) | tr -d Z | tr ':' '-')-$id.jsonl"
+        entry() {
+          printf '{"timestamp":"%s","type":"response_item","payload":{"type":"message","role":"%s","content":[{"type":"%s","text":"%s"}]}}\n' \
+            "$(stamp "$2")" "$1" "$([[ $1 == user ]] && echo input_text || echo output_text)" "$3"
+        }
+        {
+          printf '{"timestamp":"%s","type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' \
+            "$(stamp $((at + 600)))" "$id" "$cwd"
+          entry user $((at + 600)) "$prompt"
+          entry assistant $((at + 540)) "$reply"
+          [[ -z $follow ]] || entry user $((at + 120)) "$follow"
+          [[ -z $follow ]] || entry assistant "$at" "$answer"
+        } >"$file"
+        ;;
+    esac
+  done <<'HISTORY'
+claude|2|acme-login|Add passkey sign-in next to the password form|I added a **Sign in with a passkey** button under the password form.\n\n- `auth/passkey.ts` asks the browser for a credential and posts it to `/session/passkey`\n- The server checks the assertion against the stored public key\n- A failed check falls back to the password form with a notice|The checks fail on Safari, can you look?|Safari rejects the request because `userVerification` was `required` while the key has no PIN. I set it to `preferred`:\n\n```ts\nconst options = { userVerification: \"preferred\", timeout: 60_000 };\n```\n\nThe login tests pass again in Safari and Chrome.
+codex|5|acme-login|write tests for the passkey endpoint|Added `tests/passkey.test.ts` with four cases: a valid assertion, a replayed one, an unknown credential and a wrong origin. All pass.||
+pi|9|acme-sidebar|The sidebar forgets its width after a restart|The width was only kept in memory. It is now saved with the window layout in `ui-state.json` and read back on start, clamped to the window.|Make it snap back to the default on double click|Double-clicking the divider now restores the default width of 260 px and saves it.
+claude|14|acme-sidebar|Why does the sidebar flicker while it scrolls?|Each scroll event re-measured every row. I cached the row heights by item and only measure rows whose content changed, so scrolling no longer lays the whole list out again.||
+claude|20|acme-jobs|Move the nightly cleanup into the job queue|The cleanup now runs as a queued job:\n\n1. `jobs/cleanup.ts` deletes expired sessions in batches of 500\n2. The scheduler enqueues it at 03:00 UTC\n3. Failures retry three times with backoff|Can it report how many rows it removed?|It logs the count per batch and the total, and the job's result holds the total for the dashboard.
+codex|26|acme-flaky|the upload test fails one run in ten|The test raced the upload's progress events. It now waits for the `done` event instead of sleeping 200 ms. Ran it 200 times without a failure.||
+pi|32|acme|Bump the TypeScript target to ES2022|Changed `tsconfig.json` to target ES2022 and removed two polyfills it no longer needs. The build and tests pass.||
+claude|38|acme|Write a README section on running the app locally|Added **Running locally**: install, copy `.env.example` to `.env`, start the database with `docker compose up db`, then `npm run dev`.||
+claude|50|beacon|Sketch the plan for the alerts page|Here is a first plan:\n\n- A list of alerts grouped by service\n- Filters for severity and time\n- Muting an alert for an hour or a day\n\nI would start with the list and the filters.|Start with the list then|The list is in `pages/alerts.tsx`, grouped by service with the newest first.
+codex|75|beacon|add an index on alerts.created_at|Added a migration creating `alerts_created_at_idx`. The alerts query went from a sequential scan to an index scan.||
+pi|110|scratch|Convert these CSV exports to JSON lines|Wrote `convert.py`, which reads every `.csv` in the folder and writes one `.jsonl` per file, one object per row with the header as keys.||
+claude|170|acme-jobs|Retry failed webhooks with exponential backoff|Webhook deliveries now retry after 1, 2, 4, 8 and 16 minutes, then mark the delivery failed and show it on the dashboard.||
+codex|260|acme|clean up unused dependencies|Removed `left-pad`, `moment` and two unused type packages. The lockfile shrank by 1,200 lines and the build is unchanged.||
+claude|420|beacon|How should we store alert rules?|A table per rule kind would be rigid. I suggest one `alert_rules` table with a JSON `condition` column validated by a schema, so new kinds need no migration.||
+pi|700|acme-sidebar|Add keyboard focus styles to the sidebar rows|Rows now show a focus ring when reached with the keyboard, and arrow keys move between them.||
+claude|980|scratch|Explain how the session cookie is signed|The cookie holds the session ID and an HMAC-SHA256 of it keyed with `SESSION_SECRET`. The server recomputes the HMAC on each request and rejects a cookie whose signature differs.||
+HISTORY
+  mkdir -p "$fixture/scratch" "$fixture/history/agy"
+}
+
 setup() {
   local name sum channel
   name="$(basename "$fixture" | tr '[:upper:]' '[:lower:]' | tr -dc 'a-z0-9')"
@@ -773,6 +867,7 @@ setup() {
   git -C "$atlas" worktree add -q -b feature/forms "$fixture/atlas-forms"
   git -C "$atlas" worktree add -q -b chore/ask "$fixture/atlas-ask"
   git -C "$atlas" worktree add -q -b fix/auth "$fixture/atlas-auth"
+  write_history
 
   # fake-claude's scripts, one per process in start order. chasmd hands the
   # agent a filtered environment, so a wrapper sets FAKE_CLAUDE_DIR. Each

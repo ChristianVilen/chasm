@@ -91,7 +91,7 @@ pub fn adapters() -> Vec<Box<dyn Adapter>> {
             root: env_dir("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent")),
         }),
         Box::new(Agy {
-            root: home.join(".gemini/antigravity-cli"),
+            root: env_dir(crate::agy::STORE_ENV).unwrap_or_else(|| home.join(crate::agy::STORE)),
         }),
         Box::new(Codex {
             root: env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),

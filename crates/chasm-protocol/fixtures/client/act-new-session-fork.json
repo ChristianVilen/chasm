@@ -1,0 +1,13 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8G0",
+    "action": {
+      "NewSession": {
+        "cwd": "/code/acme",
+        "harness": "Claude",
+        "resume": "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915",
+        "fork": true
+      }
+    }
+  }
+}

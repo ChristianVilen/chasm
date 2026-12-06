@@ -29,9 +29,16 @@ use crate::adapters::{Metadata, parse_time};
 /// The store under the user's home.
 pub const STORE: &str = ".gemini/antigravity-cli";
 
-/// The store of the user whose home is [`crate::home`].
+/// Names a store to read instead of the user's, as for a demo.
+pub const STORE_ENV: &str = "CHASM_AGY_STORE";
+
+/// The store named by [`STORE_ENV`], else that of the user whose home is
+/// [`crate::home`].
 pub fn root() -> Option<PathBuf> {
-    crate::home().map(|h| h.join(STORE))
+    match std::env::var_os(STORE_ENV).filter(|v| !v.is_empty()) {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => crate::home().map(|h| h.join(STORE)),
+    }
 }
 
 /// Conversation `id`'s directory, which agy leaves behind when it cleans

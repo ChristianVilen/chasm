@@ -361,6 +361,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             harness,
             project: None,
             resume,
+            fork: false,
             ask_approvals,
         },
         Command::ForkSession { session, at } => Action::ForkSession {

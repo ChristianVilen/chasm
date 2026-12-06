@@ -4,12 +4,15 @@
 //! date with the harnesses' transcripts ([`chasm_history::index`]): once
 //! recovery has finished, then every [`INTERVAL`], reading only what
 //! changed, at utility priority. A search thread answers
-//! [`FetchReq::SearchHistory`]: when searches queue up, it answers only each
-//! connection's latest and fails the rest as superseded. A harness's
-//! session a chasm session runs (`provider_sessions`) is found as that chasm
-//! session.
+//! [`FetchReq::SearchHistory`], [`FetchReq::BrowseHistory`] and
+//! [`FetchReq::HistoryMessages`]: when requests queue up, it answers only
+//! each connection's latest of each kind and fails the rest as
+//! superseded. A harness's session a chasm session runs
+//! (`provider_sessions`) is found as that chasm session.
 //!
 //! [`FetchReq::SearchHistory`]: chasm_protocol::FetchReq::SearchHistory
+//! [`FetchReq::BrowseHistory`]: chasm_protocol::FetchReq::BrowseHistory
+//! [`FetchReq::HistoryMessages`]: chasm_protocol::FetchReq::HistoryMessages
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -22,24 +25,36 @@ use std::time::{Duration, Instant};
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions};
 use chasm_history::{Adapter, Harness, Resume, Role, SessionRef};
-use chasm_protocol::{FetchBody, FetchError, HistoryHit, HistoryResume, HistorySnippet};
+use chasm_protocol::{
+    FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistoryResume,
+    HistorySnippet,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// How often the indexer looks for changed transcripts.
 const INTERVAL: Duration = Duration::from_secs(5);
 /// Threads reading transcripts while indexing.
 const READERS: usize = 2;
-/// The most hits one search returns.
+/// The most hits one search or browse returns.
 const MAX_LIMIT: u32 = 100;
+/// The most messages one `HistoryMessages` returns: 32 KiB each at most,
+/// well inside a frame.
+const MAX_MESSAGES: u32 = 100;
 
 /// Answers one search.
 pub(crate) type Reply = Box<dyn FnOnce(Result<FetchBody, FetchError>) + Send>;
 
 struct Search {
     conn: u64,
-    query: String,
-    limit: u32,
+    req: FetchReq,
     reply: Reply,
+}
+
+impl Search {
+    /// Requests of one kind from one connection supersede each other.
+    fn key(&self) -> (u64, std::mem::Discriminant<FetchReq>) {
+        (self.conn, std::mem::discriminant(&self.req))
+    }
 }
 
 /// What the indexer and the search thread share.
@@ -98,14 +113,10 @@ impl History {
         });
     }
 
-    /// Searches for connection `conn`, answering through `reply`.
-    pub(crate) fn search(&self, conn: u64, query: String, limit: u32, reply: Reply) {
-        let search = Search {
-            conn,
-            query,
-            limit,
-            reply,
-        };
+    /// Answers connection `conn`'s `SearchHistory`, `BrowseHistory` or
+    /// `HistoryMessages` through `reply`.
+    pub(crate) fn search(&self, conn: u64, req: FetchReq, reply: Reply) {
+        let search = Search { conn, req, reply };
         if let Err(mpsc::SendError(search)) = self.searches.send(search) {
             (search.reply)(Err(FetchError::Internal {
                 message: "the history search thread has stopped".into(),
@@ -169,6 +180,28 @@ fn run_indexer(path: PathBuf, flags: &Flags) {
     }
 }
 
+/// What the index answered, before hits are told how they continue.
+enum Answer {
+    /// Hits, and for a browse where the next page starts.
+    Search(Vec<index::Hit>, Option<Option<HistoryCursor>>),
+    Messages(Option<index::Messages>),
+}
+
+/// The index's filter for a browse's.
+fn browse_filter(filter: chasm_protocol::HistoryFilter) -> index::Filter {
+    index::Filter {
+        harness: filter.harness,
+        since_ms: filter.since_ms,
+        until_ms: filter.until_ms,
+        scope: filter.scope.map(|scope| index::Scope {
+            roots: (scope.include.into_iter().map(|r| (r, true)))
+                .chain(scope.exclude.into_iter().map(|r| (r, false)))
+                .collect(),
+            others: scope.others,
+        }),
+    }
+}
+
 struct SearchWorker {
     index: PathBuf,
     db: PathBuf,
@@ -180,18 +213,19 @@ struct SearchWorker {
 }
 
 impl SearchWorker {
-    /// Answers each connection's latest search, in the order connections
-    /// asked. What arrives meanwhile is taken in before every answer, so a
-    /// search waiting its turn is replaced by a later one of its
-    /// connection.
+    /// Answers each connection's latest request of each kind, in the
+    /// order they were asked. What arrives meanwhile is taken in before
+    /// every answer, so a request waiting its turn is replaced by a later
+    /// one of its kind and connection.
     fn run(mut self, rx: Receiver<Search>) {
+        type Key = (u64, std::mem::Discriminant<FetchReq>);
         let mut order = VecDeque::new();
-        let mut latest: HashMap<u64, Search> = HashMap::new();
-        fn take(next: Search, order: &mut VecDeque<u64>, latest: &mut HashMap<u64, Search>) {
-            let conn = next.conn;
-            match latest.insert(conn, next) {
+        let mut latest: HashMap<Key, Search> = HashMap::new();
+        fn take(next: Search, order: &mut VecDeque<Key>, latest: &mut HashMap<Key, Search>) {
+            let key = next.key();
+            match latest.insert(key, next) {
                 Some(old) => (old.reply)(Err(FetchError::Superseded {})),
-                None => order.push_back(conn),
+                None => order.push_back(key),
             }
         }
         while let Ok(first) = rx.recv() {
@@ -200,17 +234,17 @@ impl SearchWorker {
                 while let Ok(next) = rx.try_recv() {
                     take(next, &mut order, &mut latest);
                 }
-                let Some(conn) = order.pop_front() else {
+                let Some(key) = order.pop_front() else {
                     break;
                 };
-                let search = latest.remove(&conn).expect("queued");
-                let body = self.answer(&search.query, search.limit);
+                let search = latest.remove(&key).expect("queued");
+                let body = self.answer(search.req);
                 (search.reply)(body);
             }
         }
     }
 
-    fn answer(&mut self, query: &str, limit: u32) -> Result<FetchBody, FetchError> {
+    fn answer(&mut self, req: FetchReq) -> Result<FetchBody, FetchError> {
         let indexing = !self.flags.indexed.load(Ordering::Acquire);
         if self.searcher.is_none() && self.flags.opened.load(Ordering::Acquire) {
             self.searcher = Searcher::open(&self.index)
@@ -223,23 +257,102 @@ impl SearchWorker {
                     message: "chasmd cannot open the history index".into(),
                 });
             }
-            return Ok(FetchBody::SearchHistory {
-                hits: Vec::new(),
-                indexing,
-            });
+            // Nothing is indexed yet.
+            return match req {
+                FetchReq::HistoryMessages { .. } => Err(FetchError::NotFound {}),
+                FetchReq::BrowseHistory { .. } => Ok(FetchBody::BrowseHistory {
+                    hits: Vec::new(),
+                    next: None,
+                    indexing,
+                }),
+                _ => Ok(FetchBody::SearchHistory {
+                    hits: Vec::new(),
+                    indexing,
+                }),
+            };
         };
-        let hits = match searcher.search(query, limit.min(MAX_LIMIT) as usize) {
-            Ok(hits) => hits,
+        let answered = match req {
+            FetchReq::SearchHistory { query, limit } => searcher
+                .search(&query, limit.min(MAX_LIMIT) as usize)
+                .map(|hits| Answer::Search(hits, None)),
+            FetchReq::BrowseHistory {
+                query,
+                filter,
+                after,
+                limit,
+            } => searcher
+                .browse(
+                    &query,
+                    &browse_filter(filter),
+                    after.map(|a| index::Position {
+                        last_ms: a.last_ms,
+                        id: a.id,
+                    }),
+                    limit.clamp(1, MAX_LIMIT) as usize,
+                )
+                .map(|page| {
+                    let next = page.next.map(|n| HistoryCursor {
+                        last_ms: n.last_ms,
+                        id: n.id,
+                    });
+                    Answer::Search(page.hits, Some(next))
+                }),
+            FetchReq::HistoryMessages {
+                harness,
+                native_id,
+                before,
+                limit,
+            } => searcher
+                .messages_page(
+                    harness,
+                    &native_id,
+                    before,
+                    limit.clamp(1, MAX_MESSAGES) as usize,
+                )
+                .map(Answer::Messages),
+            other => {
+                return Err(FetchError::Internal {
+                    message: format!("not a history request: {other:?}"),
+                });
+            }
+        };
+        let answered = match answered {
+            Ok(answered) => answered,
             Err(e) => {
                 // Opened again next time, in case the index was rebuilt.
                 self.searcher = None;
                 return Err(FetchError::Internal {
-                    message: format!("cannot search the history: {e}"),
+                    message: format!("cannot read the history: {e}"),
                 });
             }
         };
-        let hits = hits.into_iter().map(|hit| self.hit(hit)).collect();
-        Ok(FetchBody::SearchHistory { hits, indexing })
+        Ok(match answered {
+            Answer::Search(hits, page) => {
+                let hits = hits.into_iter().map(|hit| self.hit(hit)).collect();
+                match page {
+                    None => FetchBody::SearchHistory { hits, indexing },
+                    Some(next) => FetchBody::BrowseHistory {
+                        hits,
+                        next,
+                        indexing,
+                    },
+                }
+            }
+            Answer::Messages(None) => return Err(FetchError::NotFound {}),
+            Answer::Messages(Some(page)) => FetchBody::HistoryMessages {
+                messages: page
+                    .messages
+                    .into_iter()
+                    .map(|m| HistoryMessage {
+                        id: m.id,
+                        user: m.role == Role::User,
+                        at_ms: m.at_ms,
+                        text: m.text,
+                    })
+                    .collect(),
+                earlier: page.earlier,
+            },
+        })
     }
 
     fn hit(&mut self, hit: index::Hit) -> HistoryHit {

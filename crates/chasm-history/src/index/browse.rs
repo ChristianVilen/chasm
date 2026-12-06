@@ -1,0 +1,296 @@
+//! Browsing the index a page at a time: every session that matches a
+//! query and a [`Filter`], most recently active first, and a session's
+//! messages a page at a time from the newest.
+//!
+//! Unlike [`Searcher::search`], which stops reading matches once it has
+//! enough sessions, a browse lists every match: a page holds the sessions
+//! after the last one of the page before in one total order (`last_ms`,
+//! then the session's row ID, both descending), so paging never skips or
+//! repeats one that didn't change meanwhile.
+
+use std::path::PathBuf;
+
+use rusqlite::OptionalExtension;
+
+use super::{Hit, Result, Searcher, Snippet, TIME_SHIFT};
+use crate::snippet::{self, Term};
+use crate::{Harness, Role};
+
+/// Which sessions a browse lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filter {
+    pub harness: Option<Harness>,
+    /// Last active at or after this time, in Unix milliseconds.
+    pub since_ms: Option<i64>,
+    /// Last active before this time.
+    pub until_ms: Option<i64>,
+    /// Where they ran; `None` lists sessions wherever they ran.
+    pub scope: Option<Scope>,
+}
+
+/// Which directories' sessions are listed, by the directories that hold
+/// them: a session belongs to the deepest root that is its directory or
+/// contains it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scope {
+    /// Each root, with whether its sessions are listed.
+    pub roots: Vec<(String, bool)>,
+    /// Whether sessions under no root are, those with no known directory
+    /// among them.
+    pub others: bool,
+}
+
+impl Scope {
+    /// Whether a session that ran in `cwd` (empty when unknown) is listed.
+    pub fn admits(&self, cwd: &str) -> bool {
+        let holds = |root: &str| {
+            // `/` holds every known directory.
+            let root = root.trim_end_matches('/');
+            !cwd.is_empty()
+                && cwd
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        self.roots
+            .iter()
+            .filter(|(root, _)| holds(root))
+            .max_by_key(|(root, _)| root.trim_end_matches('/').len())
+            .map_or(self.others, |&(_, admitted)| admitted)
+    }
+}
+
+/// Where a page ends: the next page starts after this session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub last_ms: i64,
+    /// The session's row ID, which orders sessions active at the same
+    /// time.
+    pub id: i64,
+}
+
+/// One page of a browse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub hits: Vec<Hit>,
+    /// Where the next page starts; `None` on the last.
+    pub next: Option<Position>,
+}
+
+/// One indexed prompt or reply of a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    /// Its place in the index: later messages have greater IDs.
+    pub id: i64,
+    pub role: Role,
+    pub at_ms: i64,
+    pub text: String,
+}
+
+/// A page of a session's messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Messages {
+    /// Oldest first.
+    pub messages: Vec<Message>,
+    /// Messages before the first one are indexed.
+    pub earlier: bool,
+}
+
+const COLUMNS: &str = "s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, s.id";
+
+impl Searcher {
+    /// Up to `limit` sessions after `after` that match `query` and
+    /// `filter`, most recently active first. A session matches when its
+    /// title or directory, or any of its messages, contains every word of
+    /// the query, the last as a prefix while it is being typed; an empty
+    /// query matches every session.
+    pub fn browse(
+        &self,
+        query: &str,
+        filter: &Filter,
+        after: Option<Position>,
+        limit: usize,
+    ) -> Result<Page> {
+        let words = snippet::words(query);
+        let terms: Vec<Term> = words.iter().flatten().cloned().collect();
+        let expr = snippet::fts_expr(&words);
+        // Every read below sees one commit of the indexer.
+        let _snapshot = self.conn.unchecked_transaction()?;
+        let cwds = filter
+            .scope
+            .as_ref()
+            .map(|scope| self.admitted(scope))
+            .transpose()?;
+        // Only the filters set, so SQLite seeks to the cursor in
+        // `sessions_recent` rather than reading every session before it.
+        let harness = filter.harness.map(Harness::as_str);
+        let after_ms = after.map(|a| a.last_ms);
+        let after_id = after.map(|a| a.id);
+        let limit_param = limit as i64 + 1;
+        let mut conds = vec!["1"];
+        let mut params: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
+        if let Some(expr) = &expr {
+            params.push((":expr", expr));
+        }
+        if let Some(harness) = &harness {
+            conds.push("s.harness = :harness");
+            params.push((":harness", harness));
+        }
+        if let Some(since) = &filter.since_ms {
+            conds.push("s.last_ms >= :since");
+            params.push((":since", since));
+        }
+        if let Some(until) = &filter.until_ms {
+            conds.push("s.last_ms < :until");
+            params.push((":until", until));
+        }
+        if let Some(cwds) = &cwds {
+            conds.push("s.cwd IN (SELECT value FROM json_each(:cwds))");
+            params.push((":cwds", cwds));
+        }
+        if let (Some(ms), Some(id)) = (&after_ms, &after_id) {
+            conds.push("(s.last_ms, s.id) < (:after_ms, :after_id)");
+            params.push((":after_ms", ms));
+            params.push((":after_id", id));
+        }
+        // One more than asked tells whether there is another page.
+        params.push((":limit", &limit_param));
+        let conds = conds.join(" AND ");
+        let sql = match expr {
+            None => format!(
+                "SELECT {COLUMNS}, NULL FROM sessions s WHERE {conds} \
+                 ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit"
+            ),
+            // Sessions with a matching message, with their newest one,
+            // and those whose title or directory matches.
+            Some(_) => format!(
+                "WITH m (sid, item) AS ( \
+                   SELECT i.session_id, f.rowid FROM items_fts f JOIN items i ON i.id = f.rowid \
+                   WHERE items_fts MATCH :expr \
+                   UNION ALL \
+                   SELECT rowid, NULL FROM sessions_fts WHERE sessions_fts MATCH :expr) \
+                 SELECT {COLUMNS}, MAX(m.item) FROM m JOIN sessions s ON s.id = m.sid \
+                 WHERE {conds} GROUP BY s.id \
+                 ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit"
+            ),
+        };
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let params = params.as_slice();
+        let mut rows: Vec<(Hit, i64, Option<i64>)> = stmt
+            .query_map(params, |r| {
+                let harness: String = r.get(0)?;
+                let hit = Hit {
+                    harness: Harness::parse(&harness).ok_or_else(|| {
+                        rusqlite::Error::InvalidColumnType(0, harness, rusqlite::types::Type::Text)
+                    })?,
+                    native_id: r.get(1)?,
+                    title: r.get(2)?,
+                    title_matches: Vec::new(),
+                    cwd: r.get(3)?,
+                    path: PathBuf::from(r.get::<_, String>(4)?),
+                    last_ms: r.get(5)?,
+                    snippet: None,
+                };
+                Ok((hit, r.get(6)?, r.get(7)?))
+            })?
+            .collect::<Result<_>>()?;
+        drop(stmt);
+        let next = match rows.len() > limit {
+            true => {
+                rows.truncate(limit);
+                rows.last().map(|(hit, id, _)| Position {
+                    last_ms: hit.last_ms,
+                    id: *id,
+                })
+            }
+            false => None,
+        };
+        let mut text = self
+            .conn
+            .prepare_cached("SELECT role, text FROM items WHERE id = ?1")?;
+        let mut hits = Vec::with_capacity(rows.len());
+        for (mut hit, _, item) in rows {
+            if !terms.is_empty() {
+                hit.title_matches = snippet::matches(&hit.title, &terms);
+            }
+            if let Some(item) = item
+                && let Some((role, body)) = text
+                    .query_row([item], |r| {
+                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .optional()?
+            {
+                let (text, matches) = snippet::snippet(&body, &terms);
+                hit.snippet = Some(Snippet {
+                    role: Role::from_i64(role),
+                    text,
+                    matches,
+                    at_ms: item >> TIME_SHIFT,
+                });
+            }
+            hits.push(hit);
+        }
+        Ok(Page { hits, next })
+    }
+
+    /// The directories sessions ran in that `scope` admits, as a JSON
+    /// array; the empty one stands for sessions with none known.
+    fn admitted(&self, scope: &Scope) -> Result<String> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT DISTINCT cwd FROM sessions")?;
+        let cwds: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .filter_map(|cwd| match cwd {
+                Ok(cwd) if !scope.admits(&cwd) => None,
+                other => Some(other),
+            })
+            .collect::<Result<_>>()?;
+        Ok(serde_json::to_string(&cwds).expect("strings encode"))
+    }
+
+    /// Up to `limit` messages of `harness`'s session `native_id` before
+    /// the message `before` (from the newest when `None`), oldest first;
+    /// `None` when the index doesn't hold the session.
+    pub fn messages_page(
+        &self,
+        harness: Harness,
+        native_id: &str,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Option<Messages>> {
+        let _snapshot = self.conn.unchecked_transaction()?;
+        let session: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM sessions WHERE harness = ?1 AND native_id = ?2",
+                rusqlite::params![harness.as_str(), native_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(session) = session else {
+            return Ok(None);
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, role, text FROM items WHERE session_id = ?1 AND id < ?2 \
+             ORDER BY id DESC LIMIT ?3",
+        )?;
+        let mut messages: Vec<Message> = stmt
+            .query_map(
+                rusqlite::params![session, before.unwrap_or(i64::MAX), limit as i64 + 1],
+                |r| {
+                    let id: i64 = r.get(0)?;
+                    Ok(Message {
+                        id,
+                        role: Role::from_i64(r.get(1)?),
+                        at_ms: id >> TIME_SHIFT,
+                        text: r.get(2)?,
+                    })
+                },
+            )?
+            .collect::<Result<_>>()?;
+        let earlier = messages.len() > limit;
+        messages.truncate(limit);
+        messages.reverse();
+        Ok(Some(Messages { messages, earlier }))
+    }
+}

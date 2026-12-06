@@ -1893,6 +1893,7 @@ fn new_session(app: &mut App, cwd: &Path) -> chasm_model::SessionId {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     }) {
         ActResult::Done {

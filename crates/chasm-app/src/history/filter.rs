@@ -1,0 +1,413 @@
+//! What History's filters ask chasmd for, and how its rows group.
+//!
+//! The index knows only where a session ran, so filters on projects and
+//! worktrees become a [`HistoryScope`] of the listed worktrees' roots:
+//! those whose sessions are wanted, and the rest, so a worktree nested in
+//! a wanted one keeps its own sessions out.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use chasm_protocol::{Harness, HistoryFilter, HistoryHit, HistoryScope, ProjectId};
+
+use crate::search;
+use crate::sidebar::SidebarModel;
+
+/// When sessions were last active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum When {
+    #[default]
+    Any,
+    Today,
+    Week,
+    Month,
+}
+
+impl When {
+    pub const ALL: [When; 4] = [When::Any, When::Today, When::Week, When::Month];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            When::Any => "Any time",
+            When::Today => "Today",
+            When::Week => "Last 7 days",
+            When::Month => "Last 30 days",
+        }
+    }
+}
+
+/// Where sessions ran.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Any,
+    Project(ProjectId),
+    /// Outside every listed worktree, or nowhere known.
+    Other,
+}
+
+/// What the worktree a session ran in has now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Any,
+    /// A branch checked out: not detached.
+    Branch,
+    /// A pull request.
+    Pr,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Any, Kind::Branch, Kind::Pr];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Any => "Any worktree",
+            Kind::Branch => "On a branch",
+            Kind::Pr => "Has a PR",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Filters {
+    pub harness: Option<Harness>,
+    pub when: When,
+    pub place: Place,
+    pub kind: Kind,
+}
+
+impl Filters {
+    /// How many differ from showing everything.
+    pub fn count(&self) -> usize {
+        [
+            self.harness.is_some(),
+            self.when != When::Any,
+            self.place != Place::Any,
+            self.kind != Kind::Any,
+        ]
+        .into_iter()
+        .filter(|&on| on)
+        .count()
+    }
+
+    /// The filter chasmd applies, at `now`.
+    pub fn request(&self, model: &SidebarModel, now: DateTime<Local>) -> HistoryFilter {
+        let day_start = |days_back: i64| {
+            let date = now.date_naive() - chrono::Duration::days(days_back);
+            local_midnight(date).timestamp_millis()
+        };
+        let since_ms = match self.when {
+            When::Any => None,
+            When::Today => Some(day_start(0)),
+            When::Week => Some(day_start(6)),
+            When::Month => Some(day_start(29)),
+        };
+        HistoryFilter {
+            harness: self.harness,
+            since_ms,
+            until_ms: None,
+            scope: self.scope(model),
+        }
+    }
+
+    fn scope(&self, model: &SidebarModel) -> Option<HistoryScope> {
+        if self.place == Place::Any && self.kind == Kind::Any {
+            return None;
+        }
+        let mut scope = HistoryScope {
+            others: self.place == Place::Other && self.kind == Kind::Any,
+            ..HistoryScope::default()
+        };
+        for p in &model.projects {
+            for w in &p.worktrees {
+                let here = match &self.place {
+                    Place::Any => true,
+                    Place::Project(id) => *id == p.id,
+                    Place::Other => false,
+                };
+                let kind = match self.kind {
+                    Kind::Any => true,
+                    Kind::Branch => !w.detached,
+                    Kind::Pr => w.pr.is_some(),
+                };
+                match here && kind {
+                    true => scope.include.push(w.path.clone()),
+                    false => scope.exclude.push(w.path.clone()),
+                }
+            }
+        }
+        Some(scope)
+    }
+}
+
+/// Midnight of `date` here, or the earliest time of it a change of clocks
+/// leaves.
+fn local_midnight(date: NaiveDate) -> DateTime<Local> {
+    let midnight = date.and_hms_opt(0, 0, 0).expect("midnight is a time");
+    Local
+        .from_local_datetime(&midnight)
+        .earliest()
+        .unwrap_or_else(|| Local.from_utc_datetime(&midnight))
+}
+
+/// How rows group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Group {
+    #[default]
+    Day,
+    Project,
+}
+
+/// The heading of the day `ms` falls on, seen at `now`: Today, Yesterday,
+/// a weekday within the week, else the date.
+pub fn day_label(ms: i64, now: DateTime<Local>) -> String {
+    let Some(at) = Local.timestamp_millis_opt(ms).single() else {
+        return "Unknown date".to_owned();
+    };
+    let (day, today) = (at.date_naive(), now.date_naive());
+    let back = (today - day).num_days();
+    match back {
+        ..=0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        2..=6 => at.format("%A").to_string(),
+        _ if day.year() == today.year() => at.format("%B %-d").to_string(),
+        _ => at.format("%B %-d, %Y").to_string(),
+    }
+}
+
+/// The project `hit` ran in, with its name: the project of the listed
+/// worktree holding its directory, else none.
+pub fn project_of(model: &SidebarModel, hit: &HistoryHit) -> Option<(ProjectId, String)> {
+    let (worktree, name, _) = search::worktree_holding(model, hit.cwd.as_deref()?)?;
+    Some((worktree.project, name))
+}
+
+/// The rows in the order shown, each under its group's heading: by day,
+/// as `hits` are; by project, each project's rows together, in the order
+/// projects first appear, sessions elsewhere last.
+pub fn arrange(
+    hits: &[HistoryHit],
+    group: Group,
+    model: &SidebarModel,
+    now: DateTime<Local>,
+) -> Vec<(String, Vec<usize>)> {
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    // Where each project's group is, by the project: two may share a name.
+    let mut projects: HashMap<ProjectId, usize> = HashMap::new();
+    let mut other = Vec::new();
+    for (at, hit) in hits.iter().enumerate() {
+        match group {
+            // Days come in order: only the last can grow.
+            Group::Day => {
+                let label = day_label(hit.last_ms, now);
+                match groups.last_mut() {
+                    Some((last, rows)) if *last == label => rows.push(at),
+                    _ => groups.push((label, vec![at])),
+                }
+            }
+            Group::Project => match project_of(model, hit) {
+                Some((id, name)) => {
+                    let ix = *projects.entry(id).or_insert_with(|| {
+                        groups.push((name, Vec::new()));
+                        groups.len() - 1
+                    });
+                    groups[ix].1.push(at);
+                }
+                None => other.push(at),
+            },
+        }
+    }
+    if !other.is_empty() {
+        groups.push(("Elsewhere".to_owned(), other));
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    use chasm_protocol::{
+        HistoryResume, PrState, ProjectRow, PullRequest, Row as IndexRow, WorktreeRow,
+    };
+
+    fn model() -> SidebarModel {
+        let worktree = |project: &str, path: &str, branch: Option<&str>, main: bool, pr: bool| {
+            IndexRow::Worktree(WorktreeRow {
+                project: ProjectId(project.into()),
+                path: path.into(),
+                branch: branch.map(str::to_owned),
+                head: None,
+                main,
+                locked: false,
+                prunable: false,
+                diff: None,
+                pr: pr.then(|| PullRequest {
+                    number: 7,
+                    url: "https://example.com/pr/7".into(),
+                    state: PrState::Open,
+                    checks: None,
+                    review: None,
+                }),
+            })
+        };
+        let project = |id: &str, root: &str| {
+            IndexRow::Project(ProjectRow {
+                id: ProjectId(id.into()),
+                name: id.into(),
+                root: root.into(),
+                common_git_dir: format!("{root}/.git"),
+                last_harness: None,
+            })
+        };
+        let rows = [
+            project("acme", "/code/acme"),
+            worktree("acme", "/code/acme", Some("main"), true, false),
+            worktree(
+                "acme",
+                "/code/acme/.worktrees/feat",
+                Some("feat"),
+                false,
+                true,
+            ),
+            worktree("acme", "/code/acme/.worktrees/det", None, false, false),
+            project("beacon", "/code/beacon"),
+            worktree("beacon", "/code/beacon", Some("main"), true, false),
+        ];
+        SidebarModel::build(&rows, |c: &str| PathBuf::from(c))
+    }
+
+    fn filters(place: Place, kind: Kind) -> Filters {
+        Filters {
+            place,
+            kind,
+            ..Filters::default()
+        }
+    }
+
+    fn scope(f: Filters) -> Option<HistoryScope> {
+        f.request(&model(), Local::now()).scope
+    }
+
+    #[test]
+    fn showing_everything_needs_no_scope() {
+        assert_eq!(scope(Filters::default()), None);
+        assert_eq!(Filters::default().count(), 0);
+    }
+
+    #[test]
+    fn a_project_keeps_its_worktrees_and_leaves_out_the_rest() {
+        let acme = ProjectId("acme".into());
+        let s = scope(filters(Place::Project(acme), Kind::Any)).unwrap();
+        assert_eq!(
+            s.include,
+            [
+                "/code/acme",
+                "/code/acme/.worktrees/det",
+                "/code/acme/.worktrees/feat"
+            ]
+        );
+        assert_eq!(s.exclude, ["/code/beacon"]);
+        assert!(!s.others);
+    }
+
+    #[test]
+    fn a_pr_filter_leaves_out_the_worktrees_nested_without_one() {
+        let s = scope(filters(Place::Any, Kind::Pr)).unwrap();
+        assert_eq!(s.include, ["/code/acme/.worktrees/feat"]);
+        assert_eq!(
+            s.exclude,
+            ["/code/acme", "/code/acme/.worktrees/det", "/code/beacon"]
+        );
+        assert!(!s.others);
+        let s = scope(filters(Place::Any, Kind::Branch)).unwrap();
+        assert_eq!(s.exclude, ["/code/acme/.worktrees/det"]);
+    }
+
+    #[test]
+    fn elsewhere_is_every_place_no_listed_worktree_holds() {
+        let s = scope(filters(Place::Other, Kind::Any)).unwrap();
+        assert!(s.include.is_empty());
+        assert_eq!(s.exclude.len(), 4);
+        assert!(s.others);
+        // No worktree there has a PR: nothing.
+        let s = scope(filters(Place::Other, Kind::Pr)).unwrap();
+        assert!(s.include.is_empty() && !s.others);
+    }
+
+    #[test]
+    fn time_windows_start_at_local_midnight() {
+        let now = Local.with_ymd_and_hms(2026, 3, 10, 15, 30, 0).unwrap();
+        let since = |when| {
+            Filters {
+                when,
+                ..Filters::default()
+            }
+            .request(&model(), now)
+            .since_ms
+        };
+        let midnight = |d| local_midnight(NaiveDate::from_ymd_opt(2026, 3, d).unwrap());
+        assert_eq!(since(When::Any), None);
+        assert_eq!(since(When::Today), Some(midnight(10).timestamp_millis()));
+        assert_eq!(since(When::Week), Some(midnight(4).timestamp_millis()));
+    }
+
+    fn hit(id: &str, cwd: Option<&str>, last_ms: i64) -> HistoryHit {
+        HistoryHit {
+            harness: Harness::Claude,
+            native_id: id.into(),
+            title: id.into(),
+            title_matches: Vec::new(),
+            cwd: cwd.map(str::to_owned),
+            last_ms,
+            snippet: None,
+            session: None,
+            resume: HistoryResume::Claude {
+                native_id: id.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn rows_group_by_calendar_day_and_by_project() {
+        let now = Local.with_ymd_and_hms(2026, 3, 10, 9, 0, 0).unwrap();
+        let at = |d, h| {
+            Local
+                .with_ymd_and_hms(2026, 3, d, h, 0, 0)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let hits = [
+            hit("a", Some("/code/acme/src"), at(10, 1)),
+            hit("b", Some("/code/beacon"), at(9, 23)),
+            hit("c", Some("/tmp/x"), at(9, 1)),
+            hit("d", Some("/code/acme/.worktrees/feat"), at(5, 1)),
+            hit("e", None, at(1, 1)),
+        ];
+        let model = model();
+        assert_eq!(
+            arrange(&hits, Group::Day, &model, now),
+            [
+                ("Today".to_owned(), vec![0]),
+                ("Yesterday".to_owned(), vec![1, 2]),
+                ("Thursday".to_owned(), vec![3]),
+                ("March 1".to_owned(), vec![4]),
+            ]
+        );
+        assert_eq!(
+            arrange(&hits, Group::Project, &model, now),
+            [
+                ("acme".to_owned(), vec![0, 3]),
+                ("beacon".to_owned(), vec![1]),
+                ("Elsewhere".to_owned(), vec![2, 4]),
+            ]
+        );
+        let last_year = Local.with_ymd_and_hms(2025, 12, 24, 9, 0, 0).unwrap();
+        assert_eq!(
+            day_label(last_year.timestamp_millis(), now),
+            "December 24, 2025"
+        );
+    }
+}

@@ -4,6 +4,7 @@ mod chooser;
 mod dev_control;
 mod files;
 mod harness;
+mod history;
 mod icons;
 mod markdown_demo;
 mod new_worktree;

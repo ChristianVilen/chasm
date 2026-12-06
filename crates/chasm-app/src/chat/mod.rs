@@ -60,6 +60,7 @@ use markdown::MarkdownCache;
 use model::{ChatModel, Row, RowKey, diff};
 
 pub use activation::Mode;
+pub(crate) use rows::{folded_prompt, prompt_bubble};
 
 /// Items of a scope subscribed at first; older ones load as the list
 /// scrolls up to them.

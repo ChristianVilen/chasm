@@ -458,6 +458,7 @@ impl Render for SidebarView {
                 sidebar::SidebarEvent::OpenProject => this.open_project(window, cx),
                 // Run as ⌘K is, so the same states hold it back.
                 sidebar::SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
+                sidebar::SidebarEvent::History => this.open_history(window, cx),
                 event => this.sidebar_event(event, cx),
             });
         });

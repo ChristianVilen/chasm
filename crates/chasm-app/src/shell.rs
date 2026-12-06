@@ -276,6 +276,8 @@ pub struct Shell {
     /// window.
     pending_sheet: Option<PendingSheet>,
     chooser: Option<keys::Open>,
+    /// History, shown in the main area over what's selected.
+    history: Option<keys::OpenHistory>,
     /// A brief word shown in the prefix bar's place, until its task ends.
     hint: Option<(SharedString, Task<()>)>,
     /// Where ⌃F Space last went.
@@ -457,6 +459,7 @@ impl Shell {
             sheet: None,
             pending_sheet: None,
             chooser: None,
+            history: None,
             hint: None,
             traversal: None,
             prefix: Prefix::new(prefix_focus),
@@ -537,6 +540,10 @@ impl Shell {
         self.sidebar_rev += 1;
         self.model = Rc::new(model);
         self.loaded = true;
+        if let Some(open) = &self.history {
+            let model = self.model.clone();
+            open.view.update(cx, |view, cx| view.set_model(model, cx));
+        }
         if current {
             // Only chasmd's current word removes a shell: a stale view may
             // miss one created since, and its shim still answers.
@@ -674,9 +681,11 @@ impl Shell {
     /// off screen.
     pub(crate) fn visible_leaves(&self) -> Vec<Selection> {
         let covered = self.sheet.is_some() || self.chooser.is_some();
+        // History covers the tabs, and a popup shows over it.
         let overlay = match &self.popup {
             _ if covered => Overlay::Sheet,
             Some(popup) => Overlay::Popup(popup.shown.map(|(id, _)| id)),
+            None if self.history.is_some() => Overlay::Sheet,
             None => Overlay::None,
         };
         workspace::visible_leaves(
@@ -692,7 +701,10 @@ impl Shell {
     fn park_hidden(&mut self, cx: &mut Context<Self>) {
         let mut drawn = Vec::new();
         if self.window_visible {
-            drawn = self.visible_terminals();
+            // History covers the tabs' terminals.
+            if self.history.is_none() {
+                drawn = self.visible_terminals();
+            }
             drawn.extend(self.popup.as_ref().and_then(|p| p.shown).map(|(id, _)| id));
         }
         for (id, mounted) in &self.terminals {
@@ -854,6 +866,7 @@ impl Shell {
     /// Selects `worktree`; it shows its active tab, and its project
     /// opens.
     fn select_worktree(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        self.close_history(cx);
         self.traversal = None;
         self.commit_rename(cx);
         self.leave_loose(cx);
@@ -881,6 +894,7 @@ impl Shell {
     /// Shows an agent or shell: the pane that shows it, else a new tab of
     /// its worktree. One outside every worktree shows by itself.
     fn show(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.close_history(cx);
         self.traversal = None;
         self.commit_rename(cx);
         let found = match self.hub.read(cx).view(&self.workspace) {
@@ -1106,7 +1120,7 @@ impl Shell {
             SidebarEvent::ShowAllProjects => self.set_focused(false, cx),
             SidebarEvent::NewAgent => self.new_agent(cx),
             // It needs the window, so it is taken where it arrives.
-            SidebarEvent::OpenProject | SidebarEvent::Search => {}
+            SidebarEvent::OpenProject | SidebarEvent::Search | SidebarEvent::History => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             SidebarEvent::OpenMenu(target, at) => {
                 self.menus_opened += 1;
@@ -1627,6 +1641,7 @@ impl Shell {
             harness: self.new_harness(target.project.as_ref()),
             project: target.project,
             resume: None,
+            fork: false,
             ask_approvals: false,
         };
         self.notice = None;
@@ -1982,6 +1997,7 @@ impl Shell {
     fn shown_terminal(&self) -> Option<TerminalId> {
         match &self.popup {
             Some(popup) => popup.shown.map(|(id, _)| id),
+            None if self.history.is_some() => None,
             None => self.selected().and_then(Selection::terminal),
         }
     }
@@ -1998,6 +2014,11 @@ impl Shell {
             || self.menu.is_some()
         {
             return;
+        }
+        if let Some(open) = &self.history {
+            self.focus_selected = false;
+            let handle = open.view.read(cx).query_focus(cx);
+            return window.focus(&handle, cx);
         }
         let handle = match self.selected() {
             Some(Selection::Terminal(id)) => match self.terminals.get(&id) {
@@ -2562,6 +2583,11 @@ impl Shell {
             .flex()
             .flex_col()
             .bg(style::bg());
+        if let Some(open) = &self.history {
+            return area
+                .children(self.banner(cx))
+                .child(div().flex_1().min_h_0().child(open.view.clone()));
+        }
         let worktree = self.worktree.clone().filter(|_| self.loose.is_none());
         let area = area
             .children(worktree.as_ref().map(|w| self.tab_strip(w, window, cx)))
@@ -2831,6 +2857,7 @@ struct PaneStamp {
     popup: Option<Option<(TerminalId, RunSeq)>>,
     notice: Option<String>,
     fullscreen: bool,
+    history: Option<EntityId>,
 }
 
 impl Shell {
@@ -2854,6 +2881,7 @@ impl Shell {
             popup: self.popup.as_ref().map(|p| p.shown),
             notice: self.notice.clone(),
             fullscreen: self.fullscreen,
+            history: self.history.as_ref().map(|h| h.view.entity_id()),
         }
     }
 

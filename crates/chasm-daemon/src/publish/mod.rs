@@ -583,14 +583,16 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
-            what: FetchReq::SearchHistory { query, limit },
+            what:
+                what @ (FetchReq::SearchHistory { .. }
+                | FetchReq::BrowseHistory { .. }
+                | FetchReq::HistoryMessages { .. }),
         } => {
             let conn = conn.clone();
             let id = conn.id;
             shared.history.search(
                 id,
-                query,
-                limit,
+                what,
                 Box::new(move |body| {
                     conn.push_global(ServerMsg::FetchResult { req, body });
                 }),
@@ -677,6 +679,8 @@ fn handle(
                 | FetchReq::Peek { session, .. }
                 | FetchReq::SessionPrompts { session, .. } => session.to_string(),
                 FetchReq::SearchHistory { .. }
+                | FetchReq::BrowseHistory { .. }
+                | FetchReq::HistoryMessages { .. }
                 | FetchReq::PromptHistory { .. }
                 | FetchReq::InspectWorktree { .. }
                 | FetchReq::RemovedWorktrees { .. }

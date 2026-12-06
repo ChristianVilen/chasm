@@ -42,6 +42,7 @@ fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals,
     }) {
         ActResult::Done {
@@ -683,6 +684,7 @@ fn agy_not_installed_gets_no_session() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     });
     let ActResult::Rejected {

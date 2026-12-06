@@ -528,22 +528,7 @@ impl ChatView {
             Some(shown) => shown,
             None => text.to_owned(),
         };
-        let bubble = div()
-            .max_w(relative(0.8))
-            .px(style::r(13.))
-            .py(style::r(8.))
-            .bg(style::panel2())
-            .border_1()
-            .border_color(match from {
-                Some(_) => style::accent(),
-                None => style::border(),
-            })
-            .rounded_tl(px(12.))
-            .rounded_tr(px(12.))
-            .rounded_bl(px(12.))
-            .rounded_br(px(4.))
-            .text_size(style::size::S13_5)
-            .line_height(relative(1.55))
+        let bubble = prompt_bubble(from.is_some())
             .child(
                 InlineText::new(self.prompt_segments(&shown, cx)).selectable({
                     let body = self.select_body(ix, 0);
@@ -1030,9 +1015,30 @@ impl ChatView {
     }
 }
 
+/// The bubble a prompt's text sits in, outlined in the accent colour when
+/// another agent sent it.
+pub(crate) fn prompt_bubble(accent: bool) -> Div {
+    div()
+        .max_w(relative(0.8))
+        .px(style::r(13.))
+        .py(style::r(8.))
+        .bg(style::panel2())
+        .border_1()
+        .border_color(match accent {
+            true => style::accent(),
+            false => style::border(),
+        })
+        .rounded_tl(px(12.))
+        .rounded_tr(px(12.))
+        .rounded_bl(px(12.))
+        .rounded_br(px(4.))
+        .text_size(style::size::S13_5)
+        .line_height(relative(1.55))
+}
+
 /// What a prompt too long to show whole shows while folded.
 /// It is the start of the text, so offsets in it are the text's.
-pub(super) fn folded_prompt(text: &str) -> Option<String> {
+pub(crate) fn folded_prompt(text: &str) -> Option<String> {
     if text.lines().count() <= USER_LINES {
         return None;
     }

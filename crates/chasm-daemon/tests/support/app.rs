@@ -122,6 +122,28 @@ impl App {
         }
     }
 
+    /// Sends every fetch of `whats` at once and returns their answers in
+    /// the same order, applying every event before the last.
+    pub fn fetch_all(
+        &mut self,
+        whats: Vec<chasm_protocol::FetchReq>,
+    ) -> Vec<Result<chasm_protocol::FetchBody, chasm_protocol::FetchError>> {
+        let reqs: Vec<_> = whats.into_iter().map(|w| self.client.fetch(w)).collect();
+        let mut answers: Vec<Option<_>> = vec![None; reqs.len()];
+        let deadline = Instant::now() + TIMEOUT;
+        while answers.iter().any(Option::is_none) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left).expect("fetch results");
+            self.apply(event.clone());
+            if let Event::Fetched { req, body } = event
+                && let Some(at) = reqs.iter().position(|r| *r == req)
+            {
+                answers[at] = Some(body);
+            }
+        }
+        answers.into_iter().map(Option::unwrap).collect()
+    }
+
     fn apply(&mut self, event: Event) {
         if let Event::TerminalNotice {
             terminal,

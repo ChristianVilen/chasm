@@ -36,7 +36,7 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.
@@ -62,7 +62,7 @@ CREATE TABLE sessions (
   last_ms   INTEGER NOT NULL DEFAULT 0,
   UNIQUE (harness, native_id)
 );
-CREATE INDEX sessions_recent ON sessions (last_ms DESC);
+CREATE INDEX sessions_recent ON sessions (last_ms DESC, id DESC);
 CREATE TABLE files (
   id         INTEGER PRIMARY KEY,
   path       TEXT NOT NULL UNIQUE,
@@ -80,6 +80,8 @@ CREATE TABLE items (
 );
 CREATE INDEX items_file ON items (file_id);
 CREATE INDEX items_session ON items (session_id, role, id);
+-- A session's messages in order, by their rowid.
+CREATE INDEX items_timeline ON items (session_id);
 CREATE VIRTUAL TABLE items_fts USING fts5(
   text, content = 'items', content_rowid = 'id',
   tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
@@ -888,6 +890,10 @@ fn row_hit(r: &rusqlite::Row<'_>) -> Result<Hit> {
         snippet: None,
     })
 }
+
+mod browse;
+
+pub use browse::{Filter, Message, Messages, Page, Position, Scope};
 
 #[cfg(test)]
 mod tests;

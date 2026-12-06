@@ -170,6 +170,76 @@ fn copied(items: &[Item]) -> Vec<Item> {
     out
 }
 
+/// Where a new session forking Claude session `native` continues from:
+/// the main chain's last reply in its transcript that waits on no tool,
+/// found where chasmd's own Claude keeps transcripts.
+pub(crate) fn claude_tip(native: &str) -> Result<String, Rejection> {
+    use std::io::BufRead;
+    let cannot = |reason: String| Rejection::CannotFork { reason };
+    let var = |key: &str| std::env::var(key).ok();
+    let path =
+        crate::claude_jsonl::config_dir(var("CLAUDE_CONFIG_DIR").as_ref(), var("HOME").as_ref())
+            .and_then(|config| crate::claude_jsonl::find(&config, native))
+            .ok_or_else(|| cannot(format!("Claude has no transcript of {native}")))?;
+    let file = std::fs::File::open(&path)
+        .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    let mut tip = None;
+    loop {
+        line.clear();
+        let read = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?;
+        if read == 0 {
+            break;
+        }
+        // A cheap look first: most entries aren't replies.
+        if !line.windows(11).any(|w| w == br#""assistant""#) {
+            continue;
+        }
+        let entry: serde_json::Value = serde_json::from_slice(&line).unwrap_or_default();
+        let calls_tool = entry["message"]["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use"));
+        if entry["type"] == "assistant"
+            && entry["isSidechain"] != true
+            && !calls_tool
+            && let Some(uuid) = entry["uuid"].as_str()
+        {
+            tip = Some(uuid.to_owned());
+        }
+    }
+    tip.ok_or_else(|| cannot("the session has no reply to continue from".into()))
+}
+
+/// Records session `session` as a fork of Claude session `native` at
+/// `tip` ([`claude_tip`]). It shows nothing of the conversation it
+/// continues. Its transcript is found through `owner`, the chasm session
+/// that ran `native`, else through `session`'s own runs.
+pub(crate) fn record_tip(
+    tx: &Connection,
+    session: SessionId,
+    owner: Option<SessionId>,
+    native: &str,
+    tip: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
+        params![native, session.to_string()],
+    )?;
+    tx.execute(
+        "INSERT INTO session_forks (session_id, source_session, resume_at, items) \
+         VALUES (?1, ?2, ?3, '[]')",
+        params![
+            session.to_string(),
+            owner.unwrap_or(session).to_string(),
+            tip
+        ],
+    )
+    .map(drop)
+}
+
 /// Records `fork` as session `session`'s, made by `action` in `tx`.
 pub(crate) fn record(
     tx: &Connection,

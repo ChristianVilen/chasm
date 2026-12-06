@@ -34,6 +34,7 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     }) {
         ActResult::Done {
@@ -554,6 +555,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: Some(native_id),
+        fork: false,
         ask_approvals: false,
     })
     else {
@@ -567,6 +569,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: Some(SID.to_owned()),
+        fork: false,
         ask_approvals: false,
     });
     assert_eq!(
@@ -588,9 +591,210 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: Some("--help".into()),
+        fork: false,
         ask_approvals: false,
     });
     assert!(matches!(refused, ActResult::Rejected { .. }), "{refused:?}");
+}
+
+/// Writes a Claude transcript of session `sid` in `cwd`, as Claude leaves
+/// one run outside chasm: a prompt at `minute`, a reply, a subagent's
+/// reply on a side chain after it, and a tool call cut off unanswered.
+fn past_claude_session(live: &Live, sid: &str, cwd: &std::path::Path, minute: u32, prompt: &str) {
+    let path = live
+        .fake
+        .path()
+        .join("projects/-p")
+        .join(format!("{sid}.jsonl"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let cwd = cwd.display();
+    let lines = [
+        format!(
+            r#"{{"type":"user","sessionId":"{sid}","uuid":"{sid}-u","cwd":"{cwd}","timestamp":"2026-01-01T00:{minute:02}:00Z","message":{{"role":"user","content":"{prompt}"}}}}"#
+        ),
+        format!(
+            r#"{{"type":"assistant","sessionId":"{sid}","uuid":"{sid}-a","cwd":"{cwd}","timestamp":"2026-01-01T00:{minute:02}:01Z","message":{{"id":"m-{sid}","role":"assistant","content":[{{"type":"text","text":"**done** with {prompt}"}}]}}}}"#
+        ),
+        format!(
+            r#"{{"type":"assistant","isSidechain":true,"sessionId":"{sid}","uuid":"{sid}-side","cwd":"{cwd}","timestamp":"2026-01-01T00:{minute:02}:02Z","message":{{"id":"s-{sid}","role":"assistant","content":[{{"type":"text","text":"side"}}]}}}}"#
+        ),
+        format!(
+            r#"{{"type":"assistant","sessionId":"{sid}","uuid":"{sid}-call","cwd":"{cwd}","timestamp":"2026-01-01T00:{minute:02}:03Z","message":{{"id":"c-{sid}","role":"assistant","content":[{{"type":"tool_use","id":"t-{sid}","name":"Bash","input":{{}}}}]}}}}"#
+        ),
+    ];
+    fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
+/// Browsing lists every past session a page at a time, filtered, and a
+/// session's indexed messages load a page at a time from the newest.
+#[test]
+fn past_sessions_browse_in_pages_and_preview_their_messages() {
+    const A: &str = "00000000-0000-4000-8000-00000000000a";
+    const B: &str = "00000000-0000-4000-8000-00000000000b";
+    let live = Live::new(&[]);
+    let cwd = project(&live);
+    past_claude_session(&live, A, &cwd, 1, "untangle the yak parser");
+    past_claude_session(&live, B, &cwd, 2, "shave the yak");
+    let mut app = App::new(&live);
+    search_history(&mut app, "yak");
+    let browse = |after, filter| FetchReq::BrowseHistory {
+        query: "yak".into(),
+        filter,
+        after,
+        limit: 1,
+    };
+    let page = |body| match body {
+        Ok(FetchBody::BrowseHistory { hits, next, .. }) => (hits, next),
+        other => panic!("{other:?}"),
+    };
+    let (first, next) = page(app.fetch(browse(None, Default::default())));
+    assert_eq!(first[0].native_id, B);
+    assert!(next.is_some());
+    let (second, last) = page(app.fetch(browse(next, Default::default())));
+    assert_eq!(second[0].native_id, A);
+    assert_eq!(
+        second[0].snippet.as_ref().unwrap().text,
+        "**done** with untangle the yak parser"
+    );
+    assert_eq!(last, None);
+    // Another place's sessions only: none.
+    let elsewhere = chasm_protocol::HistoryFilter {
+        scope: Some(chasm_protocol::HistoryScope {
+            include: vec!["/nowhere".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(page(app.fetch(browse(None, elsewhere))), (vec![], None));
+
+    let messages = |before| FetchReq::HistoryMessages {
+        harness: chasm_model::Harness::Claude,
+        native_id: A.into(),
+        before,
+        limit: 1,
+    };
+    let Ok(FetchBody::HistoryMessages {
+        messages: newest,
+        earlier: true,
+    }) = app.fetch(messages(None))
+    else {
+        panic!("no messages");
+    };
+    assert_eq!(newest.len(), 1);
+    assert!(!newest[0].user);
+    let Ok(FetchBody::HistoryMessages {
+        messages: older,
+        earlier: false,
+    }) = app.fetch(messages(Some(newest[0].id)))
+    else {
+        panic!("no earlier messages");
+    };
+    assert_eq!(older[0].text, "untangle the yak parser");
+    assert!(older[0].user);
+    let missing = app.fetch(FetchReq::HistoryMessages {
+        harness: chasm_model::Harness::Pi,
+        native_id: A.into(),
+        before: None,
+        limit: 10,
+    });
+    assert_eq!(missing, Err(chasm_protocol::FetchError::NotFound {}));
+
+    // Requests of other kinds don't supersede each other; a later one of
+    // the same kind may.
+    let answers = app.fetch_all(vec![
+        browse(None, Default::default()),
+        FetchReq::SearchHistory {
+            query: "yak".into(),
+            limit: 10,
+        },
+        messages(None),
+        browse(None, Default::default()),
+    ]);
+    assert!(
+        matches!(answers[1], Ok(FetchBody::SearchHistory { .. })),
+        "{answers:?}"
+    );
+    assert!(
+        matches!(answers[2], Ok(FetchBody::HistoryMessages { .. })),
+        "{answers:?}"
+    );
+    assert!(
+        matches!(answers[3], Ok(FetchBody::BrowseHistory { .. })),
+        "{answers:?}"
+    );
+}
+
+/// A past Claude session forked from History starts a session of its
+/// own: its first run resumes the session forked at its last reply on the
+/// main chain, and the past session isn't taken over by it.
+#[test]
+fn a_past_claude_session_forks_at_its_last_reply() {
+    const FORKED: &str = "9b1e7c2d-0a4f-4c3e-8e21-5d7a3f6b0c19";
+    let u = "00000000-0000-4000-8000-000000000003";
+    let forked = |line: String| line.replace(SID, FORKED);
+    let script = format!(
+        "### args --resume {SID} --fork-session --resume-session-at {SID}-a\n>>> {}\n{}\n{}\n{}\n{}\n### eof\n",
+        user_line(u, "and then"),
+        forked(system_init()),
+        forked(replay(u, "and then")),
+        forked(assistant("msg_f", "forked")),
+        forked(result()),
+    );
+    let live = Live::new(&[&script]);
+    let cwd = project(&live);
+    past_claude_session(&live, SID, &cwd, 1, "brush the walrus");
+    let mut app = App::new(&live);
+    search_history(&mut app, "walrus");
+    let fork = |harness| Action::NewSession {
+        harness,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: Some(SID.to_owned()),
+        fork: true,
+        ask_approvals: false,
+    };
+    let refused = app.act(fork(chasm_model::Harness::Pi));
+    assert!(
+        matches!(
+            &refused,
+            ActResult::Rejected {
+                reason: Rejection::CannotFork { .. }
+            }
+        ),
+        "{refused:?}"
+    );
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(fork(chasm_model::Harness::Claude))
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    // A second fork is another session, not the first again.
+    let Ok(again) = (match app.act(fork(chasm_model::Harness::Claude)) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => Ok(session),
+        other => Err(other),
+    }) else {
+        panic!("no second fork");
+    };
+    assert_ne!(again, session);
+    assert_eq!(search_history(&mut app, "walrus")[0].session, None);
+    assert_eq!(
+        app.act(send(session, "and then", SendMode::Queue)),
+        done(None)
+    );
+    let id = session.to_string();
+    wait_until("the forked turn to end", || {
+        let state = live.live_state(&id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some()
+    });
+    assert_eq!(
+        live.live_state(&id).provider_session.as_deref(),
+        Some(FORKED)
+    );
 }
 
 /// A session forked from a reply shows the conversation up to it, and its
@@ -834,6 +1038,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     })
     else {
@@ -1071,6 +1276,7 @@ fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     })
     else {
@@ -1508,6 +1714,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
         cwd: cwd.clone(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     };
     let id = chasm_client::new_action_id();
@@ -1527,6 +1734,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
         cwd: format!("{cwd}/."),
         project: Some(chasm_protocol::ProjectId("p".into())),
         resume: None,
+        fork: false,
         ask_approvals: false,
     };
     assert_eq!(
@@ -1551,6 +1759,7 @@ fn a_harness_without_a_driver_gets_no_session() {
         cwd: cwd.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     });
     assert_eq!(
@@ -1919,6 +2128,7 @@ fn session_in_a_project(live: &Live) -> (App, chasm_client::TopicHandle, Session
         cwd: repo.to_str().unwrap().to_owned(),
         project: None,
         resume: None,
+        fork: false,
         ask_approvals: false,
     }) {
         ActResult::Done {

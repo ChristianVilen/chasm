@@ -1,0 +1,36 @@
+{
+  "FetchResult": {
+    "req": 21,
+    "body": {
+      "Ok": {
+        "BrowseHistory": {
+          "hits": [
+            {
+              "harness": "Claude",
+              "native_id": "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915",
+              "title": "Fix the parser",
+              "title_matches": [
+                [
+                  8,
+                  14
+                ]
+              ],
+              "cwd": "/code/acme",
+              "last_ms": 1764806400000,
+              "resume": {
+                "Claude": {
+                  "native_id": "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"
+                }
+              }
+            }
+          ],
+          "next": {
+            "last_ms": 1764806400000,
+            "id": 377
+          },
+          "indexing": true
+        }
+      }
+    }
+  }
+}

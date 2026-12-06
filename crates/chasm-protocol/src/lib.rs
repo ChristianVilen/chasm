@@ -99,5 +99,6 @@ pub use topic::*;
 /// of pull requests, version 17 forking a session from a reply, version 18
 /// blocked terminal runs, version 19 a session's prompts on unloaded pages
 /// and a new worktree's harness, version 20 the configured text size,
-/// version 21 rewinding a session to before one of its prompts.
-pub const PROTOCOL: u16 = 21;
+/// version 21 rewinding a session to before one of its prompts, version
+/// 22 browsing past sessions and forking one.
+pub const PROTOCOL: u16 = 22;
