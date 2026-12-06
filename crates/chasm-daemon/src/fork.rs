@@ -19,7 +19,9 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use chasm_model::{Harness, Item, ItemBody, ItemId, ItemStatus, Notice, ScopeId, SessionId};
+use chasm_model::{
+    ActionId, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, ScopeId, SessionId,
+};
 use chasm_protocol::Rejection;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -168,17 +170,29 @@ fn copied(items: &[Item]) -> Vec<Item> {
     out
 }
 
-/// Records `fork` as session `session`'s, made in `tx`.
+/// Records `fork` as session `session`'s, made by `action` in `tx`.
 pub(crate) fn record(
     tx: &Connection,
     session: SessionId,
     source: SessionId,
     fork: &Fork,
+    action: ActionId,
 ) -> rusqlite::Result<()> {
     let items = serde_json::to_string(&fork.items).expect("items encode");
     tx.execute(
         "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
         params![fork.provider, session.to_string()],
+    )?;
+    // The source's model, mode and effort, chosen by the fork's action,
+    // so its first run is given them as a choice made on it would be.
+    tx.execute(
+        "UPDATE sessions SET \
+           model = src.model, model_action = iif(src.model IS NULL, NULL, ?3), \
+           mode = src.mode, mode_action = iif(src.mode IS NULL, NULL, ?3), \
+           effort = src.effort, effort_action = iif(src.effort IS NULL, NULL, ?3) \
+         FROM (SELECT model, mode, effort FROM sessions WHERE session_id = ?2) AS src \
+         WHERE session_id = ?1",
+        params![session.to_string(), source.to_string(), action.to_string()],
     )?;
     tx.execute(
         "INSERT INTO session_forks (session_id, source_session, resume_at, items) \
@@ -232,4 +246,67 @@ pub(crate) fn seed(db: &Connection, session: &str) -> Result<Option<Vec<Item>>, 
     items
         .map(|items| serde_json::from_str(&items).map_err(|e| format!("bad fork items: {e}")))
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fork starts with its source's model, mode and effort, chosen by
+    /// the fork's action; a choice the source never made stays unmade.
+    #[test]
+    fn a_fork_keeps_its_sources_choices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let [source, fork] = [(); 2].map(|()| {
+            let id = SessionId(ulid::Ulid::generate());
+            crate::command::insert_session(&db, id, "/", Harness::Claude, false, 0).unwrap();
+            id
+        });
+        db.execute(
+            "UPDATE sessions SET model = 'opus', model_action = 'a', mode = 'plan', \
+             mode_action = 'b' WHERE session_id = ?1",
+            [source.to_string()],
+        )
+        .unwrap();
+        let made = Fork {
+            cwd: "/".into(),
+            harness: Harness::Claude,
+            ask_approvals: false,
+            provider: "p".into(),
+            resume_at: "r".into(),
+            items: Vec::new(),
+        };
+        let action = ActionId(ulid::Ulid::generate());
+        record(&db, fork, source, &made, action).unwrap();
+        let choices: [Option<String>; 6] = db
+            .query_row(
+                "SELECT model, model_action, mode, mode_action, effort, effort_action \
+                 FROM sessions WHERE session_id = ?1",
+                [fork.to_string()],
+                |r| {
+                    Ok([
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ])
+                },
+            )
+            .unwrap();
+        let action = Some(action.to_string());
+        assert_eq!(
+            choices,
+            [
+                Some("opus".into()),
+                action.clone(),
+                Some("plan".into()),
+                action,
+                None,
+                None
+            ]
+        );
+    }
 }

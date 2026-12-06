@@ -913,7 +913,7 @@ fn decide(
         } => match (allocated.expect("allocated before deciding"), fork) {
             (Ok((session, cwd)), Some(fork)) => {
                 insert_session(tx, session, &cwd, fork.harness, fork.ask_approvals, now)?;
-                crate::fork::record(tx, session, *source, &fork)?;
+                crate::fork::record(tx, session, *source, &fork, action_id)?;
                 if let Some(owner) = &owner {
                     crate::layout::place_new_session(tx, owner, session)?;
                 }
