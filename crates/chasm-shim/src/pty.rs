@@ -598,7 +598,7 @@ impl Shim {
     fn read_until_end(&self, mut pty: File) {
         let mut buf = vec![0; MAX_LOCKED_READ];
         let mut next_meta = Instant::now() + META_INTERVAL;
-        let mut reported = (0, None::<String>);
+        let mut reported = Reported::default();
         let mut sync_deadline = None;
         // Whether the last batch stopped with output still waiting.
         let mut more = false;
@@ -727,13 +727,17 @@ impl Shim {
         }
     }
 
-    /// Sends `Meta::Activity` if output arrived since the last report, and
-    /// `Meta::Fg` if the foreground process changed.
-    fn report_meta(&self, reported: &mut (u64, Option<String>)) {
-        let out_end = self.state().out_end;
+    /// Sends `Meta::Activity` if output arrived since the last report,
+    /// `Meta::Fg` if the foreground process changed, and `Meta::Cwd` if
+    /// the child moved to another directory.
+    fn report_meta(&self, reported: &mut Reported) {
+        let (out_end, cwd) = {
+            let st = self.state();
+            (st.out_end, st.cwd.clone())
+        };
         let mut out = Vec::new();
-        if out_end != reported.0 {
-            reported.0 = out_end;
+        if out_end != reported.out_end {
+            reported.out_end = out_end;
             out.push(Output::Meta(Meta::Activity {
                 out_offset: out_end,
             }));
@@ -741,11 +745,29 @@ impl Shim {
         // SAFETY: the master is open.
         let pgid = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
         let name = (pgid > 0).then(|| proc_name(pgid)).flatten();
-        if name.is_some() && name != reported.1 {
-            reported.1.clone_from(&name);
+        if name.is_some() && name != reported.fg {
+            reported.fg.clone_from(&name);
             out.push(Output::Meta(Meta::Fg {
                 name: name.unwrap_or_default(),
             }));
+        }
+        // The child's own directory, not the foreground job's: a shell
+        // reopens where it was. A shell that reports its directory
+        // (OSC 7) spells it as the user does, through symlinks, so a report
+        // since the last look only moves the baseline the kernel's path is
+        // compared with. A report needn't name the child's directory: a
+        // shell run inside it reports its own.
+        if let Some(now) = proc_cwd(self.info.pid) {
+            if cwd != reported.cwd {
+                reported.cwd = cwd;
+                reported.sampled = Some(now);
+            } else if reported.sampled.as_ref() != Some(&now) {
+                reported.sampled = Some(now.clone());
+                if reported.cwd.as_ref() != Some(&now) {
+                    reported.cwd = Some(now.clone());
+                    out.push(Output::Meta(Meta::Cwd(now)));
+                }
+            }
         }
         if !out.is_empty() {
             self.publish(None, 0, out);
@@ -1389,6 +1411,42 @@ impl Service for Shim {
     fn reader_closed(&self, id: u64) {
         self.leave(id, false);
     }
+}
+
+/// What [`Shim::report_meta`] last reported, or saw reported.
+#[derive(Default)]
+struct Reported {
+    out_end: u64,
+    fg: Option<String>,
+    /// The directory last reported, by the shell or by the shim.
+    cwd: Option<String>,
+    /// The child's directory as the kernel last gave it.
+    sampled: Option<String>,
+}
+
+/// The working directory of process `pid`, if it can be read and is an
+/// absolute UTF-8 path.
+fn proc_cwd(pid: i32) -> Option<String> {
+    // SAFETY: all zeros is a valid `proc_vnodepathinfo`.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    // SAFETY: `info` is valid for `size` bytes.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if n != size {
+        return None;
+    }
+    let path = info.pvi_cdir.vip_path.as_flattened();
+    let len = path.iter().position(|&c| c == 0)?;
+    let bytes: Vec<u8> = path[..len].iter().map(|&c| c as u8).collect();
+    String::from_utf8(bytes).ok().filter(|p| p.starts_with('/'))
 }
 
 /// The name of process `pid`, if it can be read.

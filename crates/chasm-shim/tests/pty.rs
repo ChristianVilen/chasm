@@ -599,6 +599,45 @@ fn vt_script() {
     std::process::exit(0);
 }
 
+/// A shell that doesn't report its directory (OSC 7) has it reported for
+/// it from the kernel, while one that does keeps its own spelling, such
+/// as through a symlink, until it moves again.
+#[test]
+fn the_shells_directory_is_reported_with_or_without_osc_7() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().canonicalize().unwrap().join("real");
+    fs::create_dir_all(real.join("sub")).unwrap();
+    let link = tmp.path().canonicalize().unwrap().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (real, link) = (real.to_str().unwrap(), link.to_str().unwrap());
+    let script = format!(
+        "cd {real} && sleep 1.5 && printf '\\033]7;file://localhost{link}\\007' \\
+         && sleep 2.5 && cd sub && sleep 30"
+    );
+    let session = Session::start(
+        vec!["/bin/sh".into(), "-c".into(), script],
+        BTreeMap::new(),
+        (80, 24),
+    );
+    let mut chasmd = session.connect(Role::Controller, false);
+    let cwd = |c: &mut Client, what: &str| match c
+        .until_event(what, |e| matches!(e, Event::Meta(Meta::Cwd(_))))
+    {
+        Event::Meta(Meta::Cwd(cwd)) => cwd,
+        _ => unreachable!(),
+    };
+    let mut seen = cwd(&mut chasmd, "the first directory");
+    while seen != real {
+        seen = cwd(&mut chasmd, "the shell's directory");
+    }
+    assert_eq!(cwd(&mut chasmd, "the shell's own report"), link);
+    assert_eq!(
+        cwd(&mut chasmd, "the move after it"),
+        format!("{real}/sub"),
+        "the report held until the shell moved"
+    );
+}
+
 /// The launch sets how much scrollback the terminal keeps.
 #[test]
 fn the_launch_sets_the_scrollback() {
