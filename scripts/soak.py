@@ -298,6 +298,13 @@ class Soak:
                 if reason == "Internal":
                     self.anomaly("internal_rejection", id=action_id, args=list(args),
                                  result=result)
+            elif out is not None and out.returncode == 2:
+                # A usage error: the same arguments never get further.
+                self.journal("unresolved", id=action_id, attempts=attempts,
+                             last_err=(err or "")[-300:])
+                self.anomaly("action_usage_error", id=action_id, args=list(args),
+                             err=(err or "")[-300:])
+                return action_id, None
             else:
                 failed_attempts += 1
             if now() > end or self.stop.is_set():
@@ -1748,12 +1755,14 @@ class Soak:
         """Runs a create or restore, then runs it again from the step it
         stopped at while chasmd interrupted it; (action id, result)."""
         aid, res = self.lane_act(*args)
+        # The run a retry acts on: the operation's own, then each retry's.
+        attempt = aid
         for _ in range(3):
             if rejection(res) != "WorktreeFailed" or \
                     res["Rejected"]["reason"]["WorktreeFailed"].get("stage") != "Interrupted":
                 break
             self.count(f"wt_{op}_interrupted")
-            _, res = self.lane_act("retry-worktree-op", aid)
+            attempt, res = self.lane_act("retry-worktree-op", "--attempt", attempt, aid)
             self.journal("wt_retry", op=aid, result=res)
             if is_done(res):
                 self.count(f"wt_{op}_retried")
