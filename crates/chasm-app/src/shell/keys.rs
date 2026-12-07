@@ -533,6 +533,28 @@ impl Shell {
         cx.notify();
     }
 
+    /// Shows the file a chat cites in the changes panel, aimed at the
+    /// chat's worktree, and gives the panel the keys.
+    pub(super) fn open_file(
+        &mut self,
+        open: &crate::chat::OpenFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_history(cx);
+        if !self.changes.as_ref().is_some_and(|c| c.open) {
+            self.toggle_changes(window, cx);
+        }
+        self.aim_changes_at(Some(open.worktree.clone()), cx);
+        let Some(view) = self.shown_changes().cloned() else {
+            return;
+        };
+        view.update(cx, |view, cx| {
+            view.open_file(open.path.clone(), open.line, cx)
+        });
+        window.focus(&view.focus_handle(cx), cx);
+    }
+
     /// Hides the changes panel; what's selected takes the keys again.
     pub(super) fn close_changes(&mut self, cx: &mut Context<Self>) {
         if let Some(changes) = &mut self.changes
@@ -597,10 +619,15 @@ impl Shell {
     /// there that was active last.
     /// True if the panel asked for its changes.
     pub(super) fn aim_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        self.aim_changes_at(self.selected_worktree(), cx)
+    }
+
+    /// Points the changes panel at `worktree`, as [`Self::aim_changes`]
+    /// does at the selected one.
+    fn aim_changes_at(&mut self, worktree: Option<WorktreeRef>, cx: &mut Context<Self>) -> bool {
         let Some(view) = self.shown_changes().cloned() else {
             return false;
         };
-        let worktree = self.selected_worktree();
         let selected = self.selected().and_then(Selection::agent);
         let recipient = worktree.as_ref().and_then(|w| {
             let here = |a: &&AgentRow| a.worktree.as_ref() == Some(w);

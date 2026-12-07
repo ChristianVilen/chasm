@@ -22,7 +22,7 @@ use chasm_ui::assets::{
     ALERT_CAUTION_ICON, ALERT_IMPORTANT_ICON, ALERT_NOTE_ICON, ALERT_TIP_ICON, ALERT_WARNING_ICON,
     CHECK_ICON,
 };
-use chasm_ui::inline_text::{Chip, InlineText, Segment, Trailing, is_emoji};
+use chasm_ui::inline_text::{Chip, InlineText, Link, Segment, Trailing, is_emoji};
 use chasm_ui::selectable::{Select, TextRegistry, TextSelection};
 
 /// Visual parameters of a markdown body.
@@ -116,7 +116,14 @@ pub struct MarkupStyle {
     /// Called with the path of a task list item whose checkbox is clicked;
     /// `None` leaves checkboxes inert.
     pub on_task: Option<TaskClick>,
+    /// Makes what cites a file a link to it: words of plain text, inline
+    /// code and link targets (see [`markup::file_links`]). Called with the
+    /// text and whether it is a word of plain text; `None` links no files.
+    pub file_links: Option<FileLinks>,
 }
+
+/// The link to the file `text` cites, if it cites one that exists.
+pub type FileLinks = Rc<dyn Fn(&str, bool) -> Option<Link>>;
 
 /// The strip above a code block that names its language, with a rule
 /// under it in `code_border`'s color.
@@ -393,6 +400,7 @@ impl MarkupStyle {
                 caution: c(0xd1242fff, 0xf85149ff),
             },
             on_task: None,
+            file_links: None,
         }
     }
 }
@@ -979,8 +987,8 @@ impl<'a> Renderer<'a> {
             .into_any_element()
     }
 
-    /// Inline content as one wrapped paragraph; web and mail links open on
-    /// click.
+    /// Inline content as one wrapped paragraph; web and mail links, and
+    /// what cites a file, open on click.
     fn text(&mut self, spans: &[Span]) -> AnyElement {
         let segments = self.segments(spans);
         let trailing = self.leaf();
@@ -993,18 +1001,20 @@ impl<'a> Renderer<'a> {
     /// How `spans` show.
     fn segments(&self, spans: &[Span]) -> Vec<Segment> {
         let style = self.style;
+        let files = style.file_links.as_ref();
         let mut segments = Vec::new();
         for span in spans {
+            let link = match span.link.as_deref() {
+                Some(url) if is_openable(url) => Some(Link::Url(url.to_owned().into())),
+                Some(url) => files.and_then(|files| files(url, false)),
+                None if span.style.code => files.and_then(|files| files(&span.text, false)),
+                None => None,
+            };
             let base = Segment {
                 weight: span.style.strong.then_some(style.strong_weight),
                 color: style.strong_color.filter(|_| span.style.strong),
                 italic: span.style.emph,
                 strike: span.style.strike,
-                link: span
-                    .link
-                    .as_deref()
-                    .filter(|url| is_openable(url))
-                    .map(|url| url.to_owned().into()),
                 ..Segment::default()
             };
             if span.style.code {
@@ -1024,10 +1034,14 @@ impl<'a> Renderer<'a> {
                 segments.push(Segment {
                     text: span.text.clone().into(),
                     scale: Some(inline.scale),
-                    color: inline.color,
+                    color: match link {
+                        Some(_) => Some(style.link_color),
+                        None => inline.color,
+                    },
                     chip: Some(inline.chip.clone()),
                     family: Some(style.mono_family.clone()),
                     features: Some(style.mono_features.clone()),
+                    link,
                     ..base
                 });
             } else if span.link.is_some() {
@@ -1035,16 +1049,37 @@ impl<'a> Renderer<'a> {
                     text: span.text.clone().into(),
                     color: Some(style.link_color),
                     underline: style.link_underline,
+                    link,
                     ..base
                 });
             } else {
-                for (run, kind) in runs(&span.text) {
+                let plain = |segments: &mut Vec<Segment>, text: &str| {
+                    for (run, kind) in runs(text) {
+                        segments.push(Segment {
+                            text: run.to_owned().into(),
+                            scale: (kind == Run::Emoji).then_some(style.emoji_scale),
+                            ..base.clone()
+                        });
+                    }
+                };
+                let mut at = 0;
+                let cited = files.into_iter().flat_map(|files| {
+                    markup::file_links::candidates(&span.text)
+                        .into_iter()
+                        .filter_map(|range| Some((files(&span.text[range.clone()], true)?, range)))
+                });
+                for (link, range) in cited.collect::<Vec<_>>() {
+                    plain(&mut segments, &span.text[at..range.start]);
                     segments.push(Segment {
-                        text: run.to_owned().into(),
-                        scale: (kind == Run::Emoji).then_some(style.emoji_scale),
+                        text: span.text[range.clone()].to_owned().into(),
+                        color: Some(style.link_color),
+                        underline: style.link_underline,
+                        link: Some(link),
                         ..base.clone()
                     });
+                    at = range.end;
                 }
+                plain(&mut segments, &span.text[at..]);
             }
         }
         segments
@@ -1161,8 +1196,10 @@ fn ordered_marker(number: u64, numbering: Numbering) -> String {
     }
 }
 
-/// Only web and mail links open. Drafts are agent-written, so other schemes
-/// (`file:`, custom app URLs) and relative links stay inert.
+/// Only web and mail links open in the system. Drafts are agent-written,
+/// so other schemes (`file:`, custom app URLs) and relative links open
+/// nothing there; one that cites a file opens it in the app, through
+/// [`MarkupStyle::file_links`].
 fn is_openable(url: &str) -> bool {
     ["https://", "http://", "mailto:"].iter().any(|scheme| {
         url.get(..scheme.len())
@@ -1223,6 +1260,55 @@ mod tests {
         assert!(ends_in_text(&doc.blocks[1], Part::Item(0)));
         assert!(ends_in_text(&doc.blocks[3], Part::Block));
         assert!(!ends_in_text(doc.blocks.last().unwrap(), Part::Block));
+    }
+
+    #[test]
+    fn links_what_cites_a_file_and_keeps_the_text() {
+        use chasm_ui::inline_text::{Link, LinkAction};
+        let mut style = super::MarkupStyle::github(true);
+        style.file_links = Some(std::rc::Rc::new(|text: &str, plain: bool| {
+            let cite = markup::file_links::parse(text, plain)?;
+            ["src/a.rs", "justfile"]
+                .contains(&cite.path.as_str())
+                .then(|| {
+                    Link::Action(std::rc::Rc::new(LinkAction {
+                        target: cite.path.into(),
+                        open: Box::new(|_, _| {}),
+                        tooltip: Box::new(|_, _| unreachable!()),
+                    }))
+                })
+        }));
+        let text = "See src/a.rs:4, src/b.rs and `justfile` or [it](src/a.rs#L2),                     [web](https://x.y) 🎉.";
+        let doc = markup::github::parse(text);
+        let markup::Block::Paragraph(spans) = &doc.blocks[0] else {
+            panic!("a paragraph");
+        };
+        let segments = super::Renderer::new(&style, None).segments(spans);
+        let linked: Vec<(&str, Option<&str>)> = segments
+            .iter()
+            .filter_map(|s| {
+                let target = match s.link.as_ref()? {
+                    Link::Url(_) => None,
+                    Link::Action(action) => Some(action.target.as_ref()),
+                };
+                Some((s.text.as_ref(), target))
+            })
+            .collect();
+        assert_eq!(
+            linked,
+            [
+                ("src/a.rs:4", Some("src/a.rs")),
+                ("justfile", Some("justfile")),
+                ("it", Some("src/a.rs")),
+                ("web", None),
+            ]
+        );
+        let joined: String = segments.iter().map(|s| s.text.as_ref()).collect();
+        let plain = super::Renderer::new(&super::MarkupStyle::github(true), None).segments(spans);
+        assert_eq!(
+            joined,
+            plain.iter().map(|s| s.text.as_ref()).collect::<String>()
+        );
     }
 
     #[test]

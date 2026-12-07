@@ -22,6 +22,7 @@ pub mod composer;
 pub(crate) mod diff;
 mod dock;
 mod facts;
+mod file_links;
 pub mod find;
 mod foot;
 mod markdown;
@@ -132,6 +133,9 @@ pub struct ChatView {
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
     markup_plain: Rc<MarkupStyle>,
+    /// The worktree and the listing of its files (by address) the markup
+    /// styles link cited files by.
+    links_for: Option<(String, String, usize)>,
     /// The text zoom the markup styles and row heights are for.
     zoom: f32,
     /// Content's mono family the markup styles are for.
@@ -159,6 +163,8 @@ pub struct ChatView {
 pub struct FocusRequested;
 
 impl EventEmitter<FocusRequested> for ChatView {}
+
+pub use file_links::OpenFile;
 
 /// The chat asks its host to open a terminal in `worktree` running
 /// `command` in `cwd`, or a shell without one.
@@ -335,6 +341,7 @@ impl ChatView {
             setup_acted: None,
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
+            links_for: None,
             zoom,
             mono: style::code_mono(),
             wells: HashMap::new(),
@@ -925,11 +932,10 @@ impl Render for ChatView {
         }
         let zoom = chasm_ui::theme::zoom(cx);
         let mono = style::code_mono();
-        if zoom != self.zoom || mono != self.mono {
-            self.zoom = zoom;
-            self.mono = mono;
-            self.markup = Rc::new(style::chat_markup(true, zoom));
-            self.markup_plain = Rc::new(style::chat_markup(false, zoom));
+        let restyle = zoom != self.zoom || mono != self.mono;
+        self.zoom = zoom;
+        self.mono = mono;
+        if self.style_links(restyle, cx) && restyle {
             self.list.remeasure();
         }
         let transcript = list(

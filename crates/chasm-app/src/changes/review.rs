@@ -171,6 +171,15 @@ pub fn row_of(rows: &(impl Rows + ?Sized), id: (Option<u32>, Option<u32>)) -> Op
     (0..rows.len()).find(|&row| rows.line(row).is_some_and(|l| l.id() == id))
 }
 
+/// The row of the line numbered `line` in the new file, or of the line
+/// of the new file nearest it; none if no row has a line of the new file.
+pub fn nearest_row(rows: &(impl Rows + ?Sized), line: u32) -> Option<usize> {
+    (0..rows.len())
+        .filter_map(|row| Some((row, rows.line(row)?.new?)))
+        .min_by_key(|(_, new)| new.abs_diff(line))
+        .map(|(row, _)| row)
+}
+
 /// Where `anchor` is in `rows`: none when its lines aren't in them.
 pub fn place(rows: &(impl Rows + ?Sized), anchor: &Anchor) -> Option<Placed> {
     let a = row_of(rows, anchor.first)?;

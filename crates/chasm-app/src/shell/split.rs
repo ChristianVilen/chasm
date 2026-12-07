@@ -247,6 +247,14 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        cx.subscribe_in(
+            &chat,
+            window,
+            |this, _, open: &chat::OpenFile, window, cx| {
+                this.open_file(open, window, cx);
+            },
+        )
+        .detach();
         cx.subscribe(&chat, |this, _, show: &chat::ShowSession, cx| {
             this.show(Selection::Agent(show.0), cx);
         })

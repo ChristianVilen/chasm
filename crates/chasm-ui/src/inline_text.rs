@@ -14,13 +14,14 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle, DispatchPhase, Edges, Element,
-    ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ShapedLine, ShapedLineCursor, SharedString, Size,
+    AnyTooltip, AnyView, App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle,
+    DispatchPhase, Edges, Element, ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, ShapedLineCursor, SharedString, Size,
     StrikethroughStyle, TextAlign, TextRun, TransformationMatrix, UnderlineStyle, WhiteSpace,
     Window, fill, point, px, quad, size,
 };
+use std::time::{Duration, Instant};
 
 use crate::selectable::Select;
 
@@ -71,7 +72,7 @@ pub struct Segment {
     pub underline: bool,
     pub chip: Option<Chip>,
     /// Opened on click.
-    pub link: Option<SharedString>,
+    pub link: Option<Link>,
     /// A change in a redline, which reacts to the pointer.
     pub mark: Option<SegmentMark>,
 }
@@ -88,6 +89,58 @@ pub struct SegmentMark {
     /// A bar in this color in place of the text, for where text was
     /// removed.
     pub bar: Option<Hsla>,
+}
+
+/// What a linked segment opens.
+#[derive(Clone)]
+pub enum Link {
+    /// A web or mail address, which the system opens.
+    Url(SharedString),
+    /// Something the app opens itself, named in a tooltip on hover.
+    Action(Rc<LinkAction>),
+}
+
+/// A link the app opens, and what its tooltip says.
+pub struct LinkAction {
+    /// What the link opens, which also tells its tooltip from another's.
+    pub target: SharedString,
+    pub open: OpenLink,
+    pub tooltip: BuildTip,
+}
+
+/// Opens what a link links to.
+pub type OpenLink = Box<dyn Fn(&mut Window, &mut App)>;
+
+/// Builds a tooltip's view.
+pub type BuildTip = Box<dyn Fn(&mut Window, &mut App) -> AnyView>;
+
+/// How long the pointer rests on an app link before its tooltip shows.
+const TIP_DELAY: Duration = Duration::from_millis(500);
+
+/// The app link under the pointer, of every text in the app: a pointer
+/// is on one link at a time.
+#[derive(Default)]
+struct LinkTip {
+    over: Option<Over>,
+}
+
+impl gpui::Global for LinkTip {}
+
+struct Over {
+    target: SharedString,
+    /// The part of the link under the pointer, where a wrapped link is in
+    /// parts.
+    bounds: Bounds<Pixels>,
+    /// Where the pointer came onto it.
+    at: Point<Pixels>,
+    since: Instant,
+    view: Option<AnyView>,
+}
+
+impl Over {
+    fn is(&self, target: &SharedString, bounds: Bounds<Pixels>) -> bool {
+        self.target == *target && self.bounds == bounds
+    }
 }
 
 /// Called with the hunk of a clicked mark.
@@ -289,8 +342,8 @@ struct Laid {
 pub struct Hitboxes {
     /// The whole text, when it is selectable.
     text: Option<Hitbox>,
-    /// Links and their URLs.
-    links: Vec<(Hitbox, SharedString)>,
+    /// Links' parts, where they are and what they open.
+    links: Vec<(Hitbox, Bounds<Pixels>, Link)>,
     /// Marked changes and their hunks.
     marks: Vec<(Hitbox, usize)>,
     /// Where the selection's tracked ranges fall in this text, which a
@@ -467,7 +520,7 @@ impl Element for InlineText {
                     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                     hitboxes.marks.push((hitbox, mark.hunk));
                 }
-                if let Some(url) = &segment.link {
+                if let Some(link) = &segment.link {
                     // A chip's box, icon included, is part of the link.
                     let (lead, trail) = frag.edges(piece);
                     let width = piece.line.x_for_index(frag.range.end)
@@ -477,7 +530,10 @@ impl Element for InlineText {
                         size(lead + width + trail, laid.shaped.line_height),
                     );
                     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                    hitboxes.links.push((hitbox, url.clone()));
+                    if let Link::Action(action) = link {
+                        show_tip(action, bounds, window, cx);
+                    }
+                    hitboxes.links.push((hitbox, bounds, link.clone()));
                 }
             }
         }
@@ -647,8 +703,11 @@ impl Element for InlineText {
             );
             (trailing.paint)(rect, window, cx);
         }
-        for (hitbox, url) in hitboxes.links.drain(..) {
+        for (hitbox, bounds, link) in hitboxes.links.drain(..) {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+            if let Link::Action(action) = &link {
+                track_tip(action.target.clone(), bounds, hitbox.clone(), window);
+            }
             let state = self.select.as_ref().map(|select| select.state.clone());
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                 // Releasing a drag that selected text over a link doesn't
@@ -661,7 +720,13 @@ impl Element for InlineText {
                     && hitbox.is_hovered(window)
                     && !selecting
                 {
-                    cx.open_url(&url);
+                    match &link {
+                        Link::Url(url) => cx.open_url(url),
+                        Link::Action(action) => {
+                            cx.default_global::<LinkTip>().over = None;
+                            (action.open)(window, cx);
+                        }
+                    }
                 }
             });
         }
@@ -1368,6 +1433,79 @@ fn cut_word(items: &[Item], word: Word, wrap: Pixels) -> Vec<Word> {
     }
     parts.retain(|part| !part.is_empty());
     parts
+}
+
+/// Shows the tooltip of the part of `action` at `bounds` once the pointer
+/// has rested on it for [`TIP_DELAY`]. Called in prepaint, as gpui takes
+/// tooltips then.
+fn show_tip(action: &LinkAction, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let target = &action.target;
+    let Some(over) = cx.try_global::<LinkTip>().and_then(|tip| tip.over.as_ref()) else {
+        return;
+    };
+    // Keys pressed since, or the pointer elsewhere, hide it whatever
+    // moved last. Hitboxes are new each frame, so bounds tell instead.
+    if !over.is(target, bounds) || over.since.elapsed() < TIP_DELAY || !pointer_on(bounds, window) {
+        return;
+    }
+    let at = over.at;
+    let view = match over.view.clone() {
+        Some(view) => view,
+        None => {
+            let view = (action.tooltip)(window, cx);
+            if let Some(over) = cx.default_global::<LinkTip>().over.as_mut() {
+                over.view = Some(view.clone());
+            }
+            view
+        }
+    };
+    let target = target.clone();
+    window.set_tooltip(AnyTooltip {
+        view,
+        mouse_position: at,
+        check_visible_and_update: Rc::new(move |_, window, cx| {
+            pointer_on(bounds, window)
+                && (cx.try_global::<LinkTip>())
+                    .and_then(|tip| tip.over.as_ref())
+                    .is_some_and(|over| over.is(&target, bounds))
+        }),
+    });
+}
+
+/// The pointer, not keys, was used last, and is on `bounds`.
+fn pointer_on(bounds: Bounds<Pixels>, window: &Window) -> bool {
+    !window.last_input_was_keyboard() && bounds.contains(&window.mouse_position())
+}
+
+/// Notes the pointer coming onto and leaving the part of the link to
+/// `target` at `bounds`, and draws again once its tooltip is due.
+fn track_tip(target: SharedString, bounds: Bounds<Pixels>, hitbox: Hitbox, window: &mut Window) {
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        let hovered = hitbox.is_hovered(window);
+        let tip = cx.default_global::<LinkTip>();
+        let mine = tip.over.as_ref().is_some_and(|o| o.is(&target, bounds));
+        if hovered && !mine {
+            tip.over = Some(Over {
+                target: target.clone(),
+                bounds,
+                at: event.position,
+                since: Instant::now(),
+                view: None,
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    cx.background_executor().timer(TIP_DELAY).await;
+                    cx.update(|window, _| window.refresh()).ok();
+                })
+                .detach();
+        } else if !hovered && mine {
+            tip.over = None;
+            window.refresh();
+        }
+    });
 }
 
 /// Pictographic characters, which render as emoji and lines may break
