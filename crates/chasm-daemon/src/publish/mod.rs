@@ -180,24 +180,25 @@ impl SessionFacts {
         live: &LiveState,
         control: &Control,
     ) -> Self {
-        let user_stopped =
-            matches!(&live.run, RunState::Ended { run, .. } if control.stopped.contains(run));
-        if user_stopped {
-            self.causes.retain(|c| !c.is_run_lost());
-            self.attention = legacy_of(&self.causes);
-            // chasm's own stops go the same way, but keep their reason.
-            if let SessionStatus::Ended {
-                stopped, outcome, ..
-            } = &mut self.status
-                && !matches!(
+        // chasm's own stops are asked for the same way, but keep their reason.
+        let (asked, user_stopped) = match &live.run {
+            RunState::Ended { run, outcome, .. } if control.stopped.contains(run) => (
+                true,
+                !matches!(
                     outcome,
                     RunOutcome::IdleStopped {}
                         | RunOutcome::Restarted {}
                         | RunOutcome::Rewound { .. }
-                )
-            {
-                *stopped = true;
-            }
+                ),
+            ),
+            _ => (false, false),
+        };
+        if asked {
+            self.causes.retain(|c| !c.is_run_lost());
+            self.attention = legacy_of(&self.causes);
+        }
+        if user_stopped && let SessionStatus::Ended { stopped, .. } = &mut self.status {
+            *stopped = true;
         }
         // Prompts queued for an ended run go out in a new one only once a
         // resume from it is asked for and not blocked; any other waits on
@@ -218,15 +219,22 @@ impl SessionFacts {
                     _ => None,
                 };
                 let reason = AttentionReason::RunLost { interrupt };
-                self.causes.push(Cause {
-                    attention: EffectiveAttention {
-                        rank: reason.rank(),
-                        reason,
-                        cause_id: format!("run:{session}:{run}:lost"),
-                        cause_ms: *at_ms,
+                // Where a run's end goes: before its turns' causes.
+                let at = (self.causes.iter())
+                    .position(|c| c.attention.cause_id.starts_with("turn:"))
+                    .unwrap_or(self.causes.len());
+                self.causes.insert(
+                    at,
+                    Cause {
+                        attention: EffectiveAttention {
+                            rank: reason.rank(),
+                            reason,
+                            cause_id: format!("run:{session}:{run}:lost"),
+                            cause_ms: *at_ms,
+                        },
+                        until_ms: None,
                     },
-                    until_ms: None,
-                });
+                );
                 self.attention = legacy_of(&self.causes);
             }
         }
@@ -1403,6 +1411,26 @@ mod tests {
             ..Control::default()
         });
         assert!(lost(&stranded));
+        let stranded_turn = SessionFacts::from_live(
+            &session(),
+            &LiveState {
+                last_turn_end: ended(TurnOutcome::Completed {}).last_turn_end,
+                ..live.clone()
+            },
+            0,
+        )
+        .with_control(
+            &session(),
+            &live,
+            &Control {
+                queued: queued.clone(),
+                ..Control::default()
+            },
+        );
+        assert!(matches!(
+            stranded_turn.effective_at(0).unwrap().reason,
+            AttentionReason::RunLost { .. }
+        ));
         assert!(matches!(
             stranded.status,
             SessionStatus::Ended {
@@ -1422,14 +1450,37 @@ mod tests {
             resuming.status,
             SessionStatus::Ended { starting: true, .. }
         ));
-        // A blocked resume leaves them waiting on the user.
-        let blocked = facts(Control {
-            queued,
+        // A blocked resume leaves them waiting on the user, after chasm's
+        // own idle stop too.
+        let blocked = Control {
+            queued: queued.clone(),
             resuming: vec![RunSeq(1)],
             resume_blocked: Some("changed".into()),
             ..Control::default()
-        });
-        assert!(lost(&blocked));
+        };
+        assert!(lost(&facts(blocked.clone())));
+        let mut idle = live.clone();
+        if let RunState::Ended { outcome, .. } = &mut idle.run {
+            *outcome = RunOutcome::IdleStopped {};
+        }
+        let stopped = Control {
+            stopped: vec![RunSeq(1)],
+            ..blocked
+        };
+        let after_idle =
+            SessionFacts::from_live(&session(), &idle, 0).with_control(&session(), &idle, &stopped);
+        assert!(lost(&after_idle));
+        // Not after the user's stop: they wait for the user's next prompt.
+        let users = SessionFacts::from_live(&session(), &live, 0).with_control(
+            &session(),
+            &live,
+            &Control {
+                queued,
+                stopped: vec![RunSeq(1)],
+                ..Control::default()
+            },
+        );
+        assert!(!lost(&users));
     }
 
     #[test]
