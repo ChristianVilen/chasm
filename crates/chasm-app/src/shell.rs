@@ -92,7 +92,14 @@ pub fn init(cx: &mut App) {
         prefix::KEY_CONTEXT,
         crate::chooser::KEY_CONTEXT
     );
-    for ctx in [Some(shell.as_str()), Some("Composer > Editor")] {
+    // Over the editor's own uses of them in the composer and History's
+    // search field.
+    let history_field = format!("{} > Editor", crate::history::KEY_CONTEXT);
+    for ctx in [
+        Some(shell.as_str()),
+        Some("Composer > Editor"),
+        Some(history_field.as_str()),
+    ] {
         cx.bind_keys([
             KeyBinding::new("cmd-t", NewAgent, ctx),
             KeyBinding::new("cmd-n", NewWorktreeAgent, ctx),

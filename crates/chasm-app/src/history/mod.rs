@@ -28,15 +28,15 @@ use chasm_ui::menu::{MenuItem, menu_panel};
 use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    ListAlignment, ListState, SharedString, StyledText, Subscription, Task, Window, anchored,
-    deferred, div, list, prelude::*, px,
+    KeyBinding, ListAlignment, ListState, SharedString, StyledText, Subscription, Task, Window,
+    anchored, deferred, div, list, prelude::*, px,
 };
 use markup::Document;
 
 use crate::chat::{
     calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble, tool_name, tool_summary,
 };
-use crate::chooser::{Confirm, Dismiss, KEY_CONTEXT, Next, Previous, key_hint, query_style};
+use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint, query_style};
 use crate::harness;
 use crate::icons::{Icon, icon};
 use crate::search::{self, harness_name, matched, place, valid};
@@ -201,6 +201,27 @@ pub struct HistoryBrowser {
 }
 
 impl EventEmitter<HistoryEvent> for HistoryBrowser {}
+
+/// History's key context. It is not the chooser's: History fills the
+/// main area rather than covering the window, so the shell's shortcuts
+/// and the ⌃F prefix reach past it, its search field included.
+pub const KEY_CONTEXT: &str = "History";
+
+/// The chooser's keys, in History and its search field. After the
+/// editor's bindings, so these win in the field.
+pub fn init(cx: &mut App) {
+    let field = format!("{KEY_CONTEXT} > Editor");
+    for ctx in [Some(KEY_CONTEXT), Some(field.as_str())] {
+        cx.bind_keys([
+            KeyBinding::new("down", Next, ctx),
+            KeyBinding::new("ctrl-n", Next, ctx),
+            KeyBinding::new("up", Previous, ctx),
+            KeyBinding::new("ctrl-p", Previous, ctx),
+            KeyBinding::new("enter", Confirm, ctx),
+            KeyBinding::new("escape", Dismiss, ctx),
+        ]);
+    }
+}
 
 impl Focusable for HistoryBrowser {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -1978,9 +1999,90 @@ mod tests {
         });
     }
 
+    /// What reached the shell from a view it holds.
+    struct Host {
+        history: Option<Entity<HistoryBrowser>>,
+        seen: Vec<String>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .key_context("Shell")
+                .on_action(cx.listener(|this, run: &crate::prefix::Run, _, _| {
+                    this.seen.push(format!("{:?}", run.0))
+                }))
+                .on_action(cx.listener(|this, _: &crate::prefix::ArmPrefix, _, _| {
+                    this.seen.push("prefix".into())
+                }))
+                .on_action(cx.listener(|this, _: &crate::shell::NewAgent, _, _| {
+                    this.seen.push("new agent".into())
+                }))
+                .size_full()
+                .children(self.history.clone())
+        }
+    }
+
+    /// With History's search field focused, the shell's shortcuts and
+    /// the ⌃F prefix reach the shell as they do from the composer, while
+    /// the chooser's keys still move in History's list.
+    #[gpui::test]
+    fn shell_shortcuts_reach_past_history_s_search_field(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            chasm_editor::init(cx);
+            init(cx);
+            crate::chooser::init(cx);
+            crate::shell::init(cx);
+        });
+        let sent: Sent = Rc::default();
+        let log = sent.clone();
+        let (host, cx) = cx.add_window_view(|_, _| Host {
+            history: None,
+            seen: Vec::new(),
+        });
+        let view = host.update_in(cx, |host, window, cx| {
+            let fetch: FetchFn = Box::new(move |what, _| {
+                let mut log = log.borrow_mut();
+                let id = FetchId(log.len() as u32 + 1);
+                log.push((id, what));
+                id
+            });
+            let view = cx.new(|cx| HistoryBrowser::with_fetch(fetch, Rc::default(), window, cx));
+            host.history = Some(view.clone());
+            cx.notify();
+            view
+        });
+        cx.run_until_parked();
+        answer(&view, last(&sent).0, page(0..3, false), cx);
+        let focused = view.update_in(cx, |view, window, cx| {
+            view.query.read(cx).focus_handle(cx).is_focused(window)
+        });
+        assert!(focused, "the search field has the keys");
+
+        cx.simulate_keystrokes("cmd-1 alt-2 cmd-t cmd-] ctrl-f");
+        let seen = host.read_with(cx, |host, _| host.seen.clone());
+        assert_eq!(
+            seen,
+            [
+                "Line(1)",
+                "Line(2)",
+                "new agent",
+                "Cycle { forward: true }",
+                "prefix"
+            ]
+        );
+        view.read_with(cx, |view, cx| assert_eq!(view.query.read(cx).text(), ""));
+
+        let before = view.read_with(cx, |view, _| view.selected.clone());
+        cx.simulate_keystrokes("ctrl-n");
+        let after = view.read_with(cx, |view, _| view.selected.clone());
+        assert_ne!(before, after, "⌃N moves in the list");
+        assert_eq!(host.read_with(cx, |host, _| host.seen.len()), 5);
+    }
+
     #[gpui::test]
     fn escape_clears_the_query_and_only_a_fresh_press_closes(cx: &mut TestAppContext) {
-        cx.update(crate::chooser::init);
+        cx.update(init);
         let (view, _, cx) = mount(cx);
         let closed = Rc::new(std::cell::Cell::new(false));
         let seen = closed.clone();

@@ -75,6 +75,7 @@ fn run_shell() -> Result<()> {
             rewind::init(cx);
             changes::init(cx);
             chooser::init(cx);
+            history::init(cx);
             tabs::init(cx);
             shell::init(cx);
             chat::attachments::init(paths.clone(), cx);

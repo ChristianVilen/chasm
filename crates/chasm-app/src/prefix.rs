@@ -309,8 +309,9 @@ pub fn command(keystroke: &Keystroke) -> Option<Cmd> {
 }
 
 /// Binds ⌃F to arm the prefix from anywhere in `shell_context` that isn't
-/// the armed prefix, and from the composer over the editor's own ⌃F.
-/// Registered after the editor's bindings, so it wins in the composer.
+/// the armed prefix, and from the composer's and History's search fields
+/// over the editor's own ⌃F.
+/// Registered after the editor's bindings, so it wins in those fields.
 /// `global` are the keys bound outside every context: the armed prefix
 /// unbinds them, so they reach it as unknown keys and only disarm it.
 pub fn bind_keys(shell_context: &str, global: &[&'static str], cx: &mut App) {
@@ -318,6 +319,7 @@ pub fn bind_keys(shell_context: &str, global: &[&'static str], cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-f", ArmPrefix, Some(anywhere.as_str())),
         KeyBinding::new("ctrl-f", ArmPrefix, Some("Composer > Editor")),
+        KeyBinding::new("ctrl-f", ArmPrefix, Some("History > Editor")),
     ]);
     cx.bind_keys(
         global
