@@ -336,13 +336,24 @@ pub fn pending_runs(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>
 /// drops its payload, which may hold a prompt's images: it is never sent
 /// again, and the transcript shows what it became.
 pub fn resolve(conn: &Connection, req_id: u128, status: Status) -> rusqlite::Result<bool> {
-    conn.execute(
+    let resolved = conn.execute(
         "UPDATE outbox SET status = ?1, \
          payload = CASE WHEN ?1 = 'written' THEN x'' ELSE payload END \
          WHERE req_id = ?2 AND status = 'pending'",
         params![status.as_str(), req_id.to_be_bytes().as_slice()],
-    )
-    .map(|n| n > 0)
+    )? > 0;
+    if resolved && matches!(status, Status::Failed | Status::Unsent) {
+        // A prompt that didn't reach its agent started no turn; sent again,
+        // it is marked again.
+        conn.execute(
+            "UPDATE turn_checkpoints SET started = 0 WHERE (session_id, action_id) IN \
+             (SELECT session_id, substr(intent_id, \
+                length('dispatch:' || session_id || ':' || run_id || ':') + 1) \
+              FROM outbox WHERE req_id = ?1 AND intent_id LIKE 'dispatch:%')",
+            [req_id.to_be_bytes().as_slice()],
+        )?;
+    }
+    Ok(resolved)
 }
 
 /// What `in.log` shows for a `req_id`: its strongest record.
@@ -434,6 +445,41 @@ mod tests {
         let raw = enqueue(&conn, "raw:s:r:n", "s", "r", "raw", b"x", 1).unwrap();
         assert_eq!(super::action(&conn, raw.req_id).unwrap(), None);
         assert_eq!(super::action(&conn, 7).unwrap(), None);
+    }
+
+    /// A prompt that didn't reach its agent started no turn; one written
+    /// did. A send to an earlier run left pending changes nothing.
+    #[test]
+    fn a_prompt_not_sent_starts_no_turn() {
+        let (_tmp, conn) = db();
+        for (action, run) in [("p1", "r0"), ("p1", "r"), ("p2", "r")] {
+            crate::checkpoints::started(&conn, "s", action).unwrap();
+            let row = enqueue(
+                &conn,
+                &IntentId::dispatch("s", run, action),
+                "s",
+                run,
+                "user",
+                b"x",
+                1,
+            )
+            .unwrap();
+            let status = match (action, run) {
+                ("p1", "r") => Status::Unsent,
+                _ => Status::Written,
+            };
+            if run == "r" {
+                assert!(resolve(&conn, row.req_id, status).unwrap());
+            }
+        }
+        let started: Vec<(String, bool)> = conn
+            .prepare("SELECT action_id, started FROM turn_checkpoints ORDER BY action_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(started, [("p1".to_owned(), false), ("p2".to_owned(), true)]);
     }
 
     #[test]

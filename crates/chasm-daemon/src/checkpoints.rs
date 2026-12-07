@@ -17,6 +17,7 @@
 //! where the turn before it ends ([`crate::changes`]). A worktree's are
 //! deleted when it is removed ([`forget_worktree`]).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -80,12 +81,26 @@ pub(crate) fn turn_starts(
 ) -> rusqlite::Result<Vec<(String, Recorded)>> {
     db.prepare_cached(
         "SELECT action_id, status, detail, top FROM turn_checkpoints \
-         WHERE session_id = ?1 ORDER BY created_at, action_id",
+         WHERE session_id = ?1 AND started ORDER BY created_at, action_id",
     )?
     .query_map([session], |r| {
         Ok((r.get(0)?, row(r.get(1)?, r.get(2)?, r.get(3)?)?))
     })?
     .collect()
+}
+
+/// Marks prompt `action` of `session` as having started a turn, as it goes
+/// to the agent, recording that it has no checkpoint if no row was
+/// written for it.
+pub(crate) fn started(db: &Connection, session: &str, action: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO turn_checkpoints \
+         (session_id, action_id, status, detail, top, created_at, started) \
+         VALUES (?1, ?2, 'failed', 'no checkpoint was recorded', NULL, ?3, 1) \
+         ON CONFLICT (session_id, action_id) DO UPDATE SET started = 1",
+        params![session, action, now_ms()],
+    )?;
+    Ok(())
 }
 
 fn row(status: String, detail: Option<String>, top: Option<String>) -> rusqlite::Result<Recorded> {
@@ -116,7 +131,48 @@ pub(crate) fn before_turn(shared: &Shared, session: &str, action: &str, cwd: &Pa
         }
     };
     let outcome = capture(&tools, session, action, cwd, DEADLINE);
+    let top = outcome.as_ref().ok().map(|(top, _)| top.clone());
     record(shared, session, action, outcome);
+    if let Some(top) = top {
+        evict(shared, &tools, &top, session);
+    }
+}
+
+/// Deletes `session`'s oldest checkpoints in the repository of `top` past
+/// [`KEEP`], marking their rows `evicted`. Those of prompts a rewind
+/// discarded, which retention deletes, don't count, but for the first of
+/// each rewind, which stays as the end of the turn before it.
+fn evict(shared: &Shared, tools: &Tools, top: &Path, session: &str) {
+    let discarded: rusqlite::Result<HashSet<String>> = shared.with_db(|db| {
+        db.prepare(&format!(
+            "SELECT c.action_id FROM session_rewinds r, {DISCARDED} AND r.session_id = ?1"
+        ))?
+        .query_map([session], |r| r.get(0))?
+        .collect()
+    });
+    let discarded = match discarded {
+        Ok(discarded) => discarded,
+        Err(e) => {
+            eprintln!("chasmd: session {session}: cannot read its rewinds: {e}");
+            return;
+        }
+    };
+    let evicted = keep_latest(tools, top, &prefix(session), &discarded);
+    let marked = shared.with_db(|db| {
+        let tx = db.unchecked_transaction()?;
+        for action in &evicted {
+            tx.execute(
+                "UPDATE turn_checkpoints SET status = 'evicted', \
+                 detail = 'it was deleted to keep the session''s latest ones' \
+                 WHERE session_id = ?1 AND action_id = ?2",
+                params![session, action],
+            )?;
+        }
+        tx.commit()
+    });
+    if let Err(e) = marked {
+        eprintln!("chasmd: session {session}: cannot mark deleted checkpoints: {e}");
+    }
 }
 
 /// The checkpoint and its worktree's top, or why there is none, given up
@@ -141,7 +197,6 @@ fn capture(
             abandoned.clone(),
             reference.clone(),
         );
-        let prefix = prefix(session);
         std::thread::Builder::new()
             .name("chasmd-checkpoint".into())
             .spawn(move || {
@@ -162,11 +217,8 @@ fn capture(
                 });
                 // Sent under the lock, so a capture given up after it
                 // published has its outcome.
-                tx.send(outcome.clone()).ok();
+                tx.send(outcome).ok();
                 drop(given_up);
-                if let Ok((top, _)) = &outcome {
-                    keep_latest(&tools, top, &prefix);
-                }
             })
             .map_err(|e| Unavailable::Failed {
                 message: format!("cannot start a checkpoint: {e}"),
@@ -189,15 +241,19 @@ fn capture(
 
 const SLOW: &str = "the checkpoint took too long";
 
-/// Deletes the oldest of a session's checkpoints past [`KEEP`]; undo refs
-/// are left to retention.
-fn keep_latest(tools: &Tools, top: &Path, prefix: &str) {
+/// Deletes the oldest of a session's checkpoints under `prefix` past
+/// [`KEEP`], and returns the prompts they were taken before. Undo refs and
+/// the checkpoints of prompts in `exempt` are left to retention.
+fn keep_latest(tools: &Tools, top: &Path, prefix: &str, exempt: &HashSet<String>) -> Vec<String> {
     let Ok(mut refs) = checkpoint::list(tools, top, prefix) else {
-        return;
+        return Vec::new();
     };
-    refs.retain(|(name, _)| !name[prefix.len()..].starts_with("undo-"));
+    refs.retain(|(name, _)| {
+        let action = &name[prefix.len()..];
+        !action.starts_with("undo-") && !exempt.contains(action)
+    });
     if refs.len() <= KEEP {
-        return;
+        return Vec::new();
     }
     refs.sort_by_key(|(_, at)| *at);
     let old: Vec<String> = refs[..refs.len() - KEEP]
@@ -206,7 +262,11 @@ fn keep_latest(tools: &Tools, top: &Path, prefix: &str) {
         .collect();
     if let Err(e) = checkpoint::delete(tools, top, &old) {
         eprintln!("chasmd: cannot delete old checkpoints: {e}");
+        return Vec::new();
     }
+    old.iter()
+        .map(|name| name[prefix.len()..].to_owned())
+        .collect()
 }
 
 /// A rewind that can't be undone, with what it still keeps.
@@ -384,9 +444,11 @@ fn record(
         eprintln!("chasmd: session {session}: no checkpoint before {action}: {detail}");
     }
     let done = shared.db().execute(
-        "INSERT OR REPLACE INTO turn_checkpoints \
+        "INSERT INTO turn_checkpoints \
          (session_id, action_id, status, detail, top, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+         ON CONFLICT (session_id, action_id) DO UPDATE SET status = excluded.status, \
+         detail = excluded.detail, top = excluded.top, created_at = excluded.created_at",
         params![session, action, status, detail, top, now_ms()],
     );
     if let Err(e) = done {
@@ -481,15 +543,19 @@ mod tests {
             .unwrap();
         }
         checkpoint::capture(&tools, dir, &format!("{}undo-r", prefix("s")), 0).unwrap();
-        keep_latest(&tools, dir, &prefix("s"));
+        // A prompt a rewind discarded is left to retention, however old.
+        let exempt = HashSet::from(["000".to_owned()]);
+        let evicted = keep_latest(&tools, dir, &prefix("s"), &exempt);
+        assert_eq!(evicted, ["001"]);
         let mut left: Vec<String> = checkpoint::list(&tools, dir, &prefix("s"))
             .unwrap()
             .into_iter()
             .map(|(name, _)| name)
             .collect();
         left.sort();
-        assert_eq!(left.len(), KEEP + 1);
-        assert_eq!(left[0], reference("s", "002"));
+        assert_eq!(left.len(), KEEP + 2);
+        assert_eq!(left[0], reference("s", "000"));
+        assert_eq!(left[1], reference("s", "002"));
         assert!(left.contains(&format!("{}undo-r", prefix("s"))));
     }
 }

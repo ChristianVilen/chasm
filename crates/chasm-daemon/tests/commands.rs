@@ -1071,6 +1071,27 @@ fn a_turns_changes_run_between_its_checkpoints() {
             state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
         });
     }
+    // Both prompts started turns as they went out. A checkpoint of a
+    // prompt readied and never sent, as one that went ahead of it may
+    // leave, ends no turn.
+    {
+        let db = live.env.db();
+        let started: Vec<i64> = db
+            .prepare("SELECT started FROM turn_checkpoints WHERE session_id = ?1")
+            .unwrap()
+            .query_map([&id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(started, [1, 1]);
+        db.execute(
+            "INSERT INTO turn_checkpoints (session_id, action_id, status, top, created_at) \
+             SELECT session_id, 'readied', 'ready', top, created_at + 1 FROM turn_checkpoints \
+             WHERE session_id = ?1 ORDER BY created_at LIMIT 1",
+            [&id],
+        )
+        .unwrap();
+    }
     // An edit made since the latest turn ended counts in it.
     fs::write(cwd.join("later.txt"), "later\n").unwrap();
     let mut project = None;

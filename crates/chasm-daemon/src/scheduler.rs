@@ -1307,6 +1307,11 @@ fn commit(
         )
         .map_err(|e| e.to_string())?;
     }
+    // It starts a turn: the turn before it ends here.
+    if !turn.steer_only {
+        crate::checkpoints::started(&tx, session, &next.action.to_string())
+            .map_err(|e| e.to_string())?;
+    }
     // Committed with the state lock held, so the run checked writable still
     // is.
     tx.commit().map_err(|e| e.to_string())?;

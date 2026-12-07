@@ -352,6 +352,10 @@ fn turns(shared: &Shared, session: SessionId) -> Result<Vec<Turn>, FetchError> {
                 ..
             } => {
                 let recorded = starts.get(&action.to_string())?;
+                // Retention deleted its checkpoint: it can't be shown.
+                if matches!(recorded, Recorded::Missing { status, .. } if status == "evicted") {
+                    return None;
+                }
                 Some(Turn {
                     top: match recorded {
                         Recorded::Ready { top } => Some(top.clone()),
