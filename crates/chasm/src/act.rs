@@ -13,7 +13,7 @@ use chasm_daemon::ctl::{self, Response};
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
 use chasm_protocol::{
     ActResult, Action, DraftRev, FetchBody, FetchError, FetchReq, ProjectId, QuestionAnswer,
-    SendMode, ServerMsg, SnoozeUntil, Topic, TopicSnapshot, WorktreeRef,
+    QueuePlace, SendMode, ServerMsg, SnoozeUntil, Topic, TopicSnapshot, WorktreeRef,
 };
 
 /// How long to wait for the action's result.
@@ -173,6 +173,16 @@ enum Command {
     RemoveQueued {
         session: SessionId,
         prompt: ActionId,
+    },
+    /// Move a queued prompt to just before or after another queued prompt
+    MoveQueued {
+        session: SessionId,
+        prompt: ActionId,
+        /// The queued prompt it goes before
+        anchor: ActionId,
+        /// Put it after `anchor` instead
+        #[arg(long)]
+        after: bool,
     },
     /// Replace the app's stored UI state
     SetUiState { ui_state: String },
@@ -498,6 +508,20 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::SendQueuedNow { session, prompt } => Action::SendQueuedNow { session, prompt },
         Command::RemoveQueued { session, prompt } => Action::RemoveQueued { session, prompt },
+        Command::MoveQueued {
+            session,
+            prompt,
+            anchor,
+            after,
+        } => Action::MoveQueued {
+            session,
+            prompt,
+            to: if after {
+                QueuePlace::After(anchor)
+            } else {
+                QueuePlace::Before(anchor)
+            },
+        },
         Command::SetUiState { ui_state } => Action::SetUiState { ui_state },
         Command::OpenProject { path } => Action::OpenProject {
             path: std::path::absolute(&path)?

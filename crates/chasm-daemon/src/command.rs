@@ -59,7 +59,7 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
-    ActResult, Action, AttentionRank, BusyReason, Created, Draft, DraftRev, ProjectId,
+    ActResult, Action, AttentionRank, BusyReason, Created, Draft, DraftRev, ProjectId, QueuePlace,
     QueuedPrompt, Rejection, SendMode, ServerMsg, SnoozeUntil, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
@@ -220,6 +220,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::EditQueued { session, .. }
         | Action::SendQueuedNow { session, .. }
         | Action::RemoveQueued { session, .. }
+        | Action::MoveQueued { session, .. }
         | Action::Snooze { session, .. }
         | Action::Wake { session }
         | Action::UndoSnooze { session, .. }
@@ -264,6 +265,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::Discard { .. }
             | Action::EditQueued { .. }
             | Action::RemoveQueued { .. }
+            | Action::MoveQueued { .. }
             | Action::NewSession { .. }
             | Action::ForkSession { .. }
             | Action::HandOver { .. }
@@ -1583,6 +1585,26 @@ fn decide(
             fx.poke = true;
             done()
         }
+        Action::MoveQueued {
+            session,
+            prompt,
+            to,
+        } => {
+            let session = session.to_string();
+            let (QueuePlace::Before(anchor) | QueuePlace::After(anchor)) = *to;
+            for id in [*prompt, anchor] {
+                if let Err(reason) = queued_text(tx, &session, id)? {
+                    return Ok(rejected(reason));
+                }
+            }
+            if anchor == *prompt {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            move_queued(tx, &session, *prompt, *to)?;
+            // The head of the queue may have changed.
+            fx.poke = true;
+            done()
+        }
         Action::Snooze { session, until } => {
             if disposition::is_settled(tx, &session.to_string())? {
                 return Ok(rejected(Rejection::Settled {}));
@@ -2054,6 +2076,58 @@ fn unqueue(tx: &Connection, session: &str, prompt: ActionId) -> rusqlite::Result
         [session, &prompt.to_string()],
     )
     .map(drop)
+}
+
+/// Moves the session's queued `prompt` next to the queued prompt `to`
+/// names, both known to be queued. The queued prompts keep their `seq`s,
+/// which order the queue, handed out again in the new order.
+fn move_queued(
+    tx: &Connection,
+    session: &str,
+    prompt: ActionId,
+    to: QueuePlace,
+) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String)> = tx
+        .prepare_cached(
+            "SELECT seq, action_id FROM prompts \
+             WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
+        )?
+        .query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let (moved, (anchor, after)) = (
+        prompt.to_string(),
+        match to {
+            QueuePlace::Before(a) => (a.to_string(), false),
+            QueuePlace::After(a) => (a.to_string(), true),
+        },
+    );
+    let mut order: Vec<&str> = rows
+        .iter()
+        .map(|(_, a)| a.as_str())
+        .filter(|a| *a != moved)
+        .collect();
+    let at = order
+        .iter()
+        .position(|a| *a == anchor)
+        .map_or(order.len(), |i| i + usize::from(after));
+    order.insert(at, &moved);
+    let moved: Vec<(i64, &str)> = rows
+        .iter()
+        .zip(&order)
+        .filter(|((_, was), now)| was != *now)
+        .map(|((seq, _), now)| (*seq, *now))
+        .collect();
+    // `seq` is the primary key: each row that moves steps aside, below all
+    // of them, before taking its new one.
+    let below: i64 = tx.query_row("SELECT min(seq) - 1 FROM prompts", [], |r| r.get(0))?;
+    let mut set = tx.prepare_cached("UPDATE prompts SET seq = ?1 WHERE action_id = ?2")?;
+    for (i, (_, action)) in moved.iter().enumerate() {
+        set.execute(params![below - i as i64, action])?;
+    }
+    for (seq, action) in &moved {
+        set.execute(params![seq, action])?;
+    }
+    Ok(())
 }
 
 /// Restores settled `session` once its stop has completed.

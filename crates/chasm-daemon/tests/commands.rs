@@ -15,7 +15,7 @@ use chasm_daemon::outbox;
 use chasm_model::{Attachment, Item, ItemBody, RequestId, RunSeq, SessionId, TurnState};
 use chasm_protocol::{
     ActResult, Action, Created, Draft, DraftRev, FetchBody, FetchReq, HistoryHit, HistoryResume,
-    Rejection, SendMode, Topic,
+    QueuePlace, Rejection, SendMode, Topic,
 };
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use chasm_shim_protocol as shim;
@@ -3247,6 +3247,121 @@ fn queued_prompts_are_edited_sent_now_or_removed() {
     }
     // The rejected edits left the draft alone.
     assert_eq!(app.live(handle).unwrap().draft.text, "three");
+}
+
+/// A turn on "first" that "three" steers, then "two" and "one" in turns of
+/// their own.
+fn reorder_script() -> String {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let mut lines = vec![
+        format!(">>> {INIT}"),
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#.into(),
+        format!(">>> {}", user_line(&u(1), "first")),
+        system_init(),
+        replay(&u(1), "first"),
+        assistant("msg_1", "working"),
+    ];
+    for (n, text) in [(2, "three"), (3, "two"), (4, "one")] {
+        lines.extend([
+            format!(">>> {}", user_line(&u(n), text)),
+            replay(&u(n), text),
+            assistant(&format!("msg_{n}"), "done"),
+            result(),
+        ]);
+    }
+    lines.push("### eof".into());
+    lines.join("\n")
+}
+
+/// Queued prompts move next to each other, published to every client, and
+/// go out in their new order; a prompt gone to the agent no longer moves.
+#[test]
+fn queued_prompts_move_and_go_out_in_their_new_order() {
+    let live = Live::new(&[&reorder_script()]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let mut other = App::with_kind(&live, chasm_protocol::ClientKind::Ctl);
+    let handle = app.subscribe(Topic::Live { session });
+    let other_handle = other.subscribe(Topic::Live { session });
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    let mut ids = Vec::new();
+    for text in ["one", "two", "three"] {
+        let id = chasm_client::new_action_id();
+        assert_eq!(
+            app.act_as(id, send(session, text, SendMode::Queue)),
+            done(None)
+        );
+        ids.push(id);
+    }
+    let [one, two, three] = ids[..] else {
+        unreachable!()
+    };
+    let queued = |app: &App, handle| -> Vec<String> {
+        app.live(handle)
+            .unwrap()
+            .queued
+            .into_iter()
+            .map(|q| q.text)
+            .collect()
+    };
+    let to = |prompt, to| Action::MoveQueued {
+        session,
+        prompt,
+        to,
+    };
+
+    assert_eq!(app.act(to(three, QueuePlace::Before(one))), done(None));
+    assert_eq!(queued(&app, handle), ["three", "one", "two"]);
+    assert_eq!(app.act(to(one, QueuePlace::After(two))), done(None));
+    assert_eq!(queued(&app, handle), ["three", "two", "one"]);
+    // The other client sees the new order; a move to where it already is
+    // leaves it.
+    other.wait("the other client to see the order", |other| {
+        other.live(other_handle).is_some_and(|l| {
+            l.queued
+                .iter()
+                .map(|q| q.text.as_str())
+                .eq(["three", "two", "one"])
+        })
+    });
+    assert_eq!(other.act(to(two, QueuePlace::Before(one))), done(None));
+    assert_eq!(queued(&other, other_handle), ["three", "two", "one"]);
+    // Next to itself, or to a prompt that was never queued.
+    for place in [
+        QueuePlace::Before(two),
+        QueuePlace::After(chasm_client::new_action_id()),
+    ] {
+        assert_eq!(app.act(to(two, place)), rejected(Rejection::NotFound {}));
+    }
+    assert_eq!(queued(&app, handle), ["three", "two", "one"]);
+
+    // "three" steers the running turn; the script fails on any other order.
+    assert_eq!(
+        app.act(Action::SendQueuedNow {
+            session,
+            prompt: three
+        }),
+        done(None)
+    );
+    wait_until("every prompt to run", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 3)
+    });
+    assert_eq!(
+        user_texts(&live.timeline(&session_id)),
+        ["first", "three", "two", "one"]
+    );
+    for action in [
+        to(one, QueuePlace::Before(two)),
+        to(two, QueuePlace::After(three)),
+    ] {
+        assert_eq!(app.act(action), rejected(Rejection::AlreadyResolved {}));
+    }
 }
 
 /// The project's row in the index, once published.

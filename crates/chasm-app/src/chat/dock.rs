@@ -8,7 +8,7 @@ use chasm_model::{
     ActionId, AlwaysOffer, LiveState, OpenRequest, Question, Request, RequestId, RunState,
     SessionId, TaskKind, TaskStatus, TurnState,
 };
-use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, SendMode};
+use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode};
 use std::time::Duration;
 
 use gpui::{
@@ -1214,6 +1214,38 @@ impl ChatView {
                                     )
                                     .child("Steer"),
                             )
+                        })
+                        .when(n > 1, |d| {
+                            let mv = |name: &str,
+                                      tip: &'static str,
+                                      glyph,
+                                      to: Option<QueuePlace>| {
+                                let on = enabled && to.is_some();
+                                text_button(format!("q{name}-{prompt}"), "", on)
+                                    .flex()
+                                    .items_center()
+                                    .py(style::r(4.))
+                                    .tooltip(move |_, cx| crate::tabs::tip(tip, cx))
+                                    .child(icon(glyph, style::icon::I11).text_color(style::muted()))
+                                    .when_some(to.filter(|_| on), |b, to| {
+                                        b.on_click(cx.listener(move |this, _, _, cx| {
+                                            let action = Action::MoveQueued {
+                                                session,
+                                                prompt,
+                                                to,
+                                            };
+                                            this.actions.update(cx, |a, cx| {
+                                                a.act(Busy::Queued(session, prompt), action, cx)
+                                            });
+                                        }))
+                                    })
+                            };
+                            let before = i
+                                .checked_sub(1)
+                                .map(|k| QueuePlace::Before(waiting[k].action));
+                            let after = waiting.get(i + 1).map(|q| QueuePlace::After(q.action));
+                            d.child(mv("up", "Move up", Icon::ChevronUp, before))
+                                .child(mv("down", "Move down", Icon::ChevronDown, after))
                         })
                         .child(act("edit", "Edit", |_, _| None))
                         // Sending again retries a resume that can't start,

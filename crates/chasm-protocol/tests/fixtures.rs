@@ -17,10 +17,10 @@ use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
     ActResult, Action, AttentionLevel, AttentionRank, AttentionReason, BusyReason, Checks,
     ClientKind, ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError, FetchReq,
-    Harness, HistoryResume, Key, Op, OutboxStatus, PrState, Refusal, Rejection, RemovedBranch,
-    ResetReason, Review, Row, SendMode, ServerMsg, SessionStatus, SnoozeUntil, StopState,
-    TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeAgentState, WorktreeOpKind,
-    WorktreeOpState, WorktreeStage, WorktreeUpstream, model,
+    Harness, HistoryResume, Key, Op, OutboxStatus, PrState, QueuePlace, Refusal, Rejection,
+    RemovedBranch, ResetReason, Review, Row, SendMode, ServerMsg, SessionStatus, SnoozeUntil,
+    StopState, TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeAgentState,
+    WorktreeOpKind, WorktreeOpState, WorktreeStage, WorktreeUpstream, model,
 };
 use chasm_shim_protocol::framing::{read_frame, write_frame};
 use serde::Serialize;
@@ -396,6 +396,7 @@ fn fixtures_cover_every_variant() {
         ("ItemStatus", variants::<model::ItemStatus>()),
         ("ClientKind", variants::<ClientKind>()),
         ("SendMode", variants::<SendMode>()),
+        ("QueuePlace", variants::<QueuePlace>()),
         ("TerminalKind", variants::<TerminalKind>()),
         ("TerminalLifecycle", variants::<TerminalLifecycle>()),
         ("LayoutAction", variants::<LayoutAction>()),

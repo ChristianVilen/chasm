@@ -15,6 +15,14 @@ use crate::layout::{LayoutAction, LayoutRev, Placed};
 #[serde(transparent)]
 pub struct DraftRev(pub u64);
 
+/// Where [`Action::MoveQueued`] puts a queued prompt: next to another,
+/// named by the action that queued it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueuePlace {
+    Before(ActionId),
+    After(ActionId),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SendMode {
     /// Runs after the current turn ends.
@@ -156,6 +164,15 @@ pub enum Action {
     RemoveQueued {
         session: SessionId,
         prompt: ActionId,
+    },
+    /// Moves a queued prompt to just before or after another of the
+    /// session's queued prompts, which then go out in their new order.
+    /// Rejected as `EditQueued` is, for either prompt, and as `NotFound`
+    /// for a prompt placed next to itself.
+    MoveQueued {
+        session: SessionId,
+        prompt: ActionId,
+        to: QueuePlace,
     },
     /// Creates a worktree on branch `name`, as the project's
     /// `.workmux.yaml` configures, optionally starting an agent in it. It
