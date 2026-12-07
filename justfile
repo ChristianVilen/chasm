@@ -20,7 +20,7 @@ check-pkg +packages:
     for package in "$@"; do packages+=(-p "$package"); done
     cargo clippy -j 2 --target-dir target/clippy --all-targets --locked \
       "${packages[@]}" -- -D warnings -D clippy::all
-    cargo nextest run --build-jobs 2 --target-dir target/test --all-targets \
+    scripts/nextest --build-jobs 2 --target-dir target/test --all-targets \
       --locked --no-fail-fast --status-level fail "${packages[@]}"
 
 # Run cheap read-only checks in parallel

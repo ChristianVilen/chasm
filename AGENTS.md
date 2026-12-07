@@ -35,8 +35,13 @@ explicitly asked:
   outside `default-members` and list them in that script.
 - While iterating, use `just check-pkg <package>...` (clippy and all tests of
   those packages), or narrower, one test target:
-  `cargo nextest run --build-jobs 2 --target-dir target/test -p chasm-core --lib`
+  `scripts/nextest --build-jobs 2 --target-dir target/test -p chasm-core --lib`
   (or `--test <name>`). A bare name filter still builds every test target.
+- `scripts/nextest` is `cargo nextest run` that builds first and then runs
+  the tests in one of 3 machine-wide test slots (`CHASM_TEST_SLOTS`), so
+  parallel agents' test runs queue instead of slowing and flaking each
+  other. The gates and `just check-pkg` use it; a run waiting for a slot
+  says which worktrees hold them.
 - Clippy and tests use their own target directories (`target/clippy`,
   `target/test`); pass the same `--target-dir` when running them by hand so
   they reuse `just check`'s builds.

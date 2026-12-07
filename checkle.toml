@@ -25,15 +25,17 @@ command = ["cargo", "clippy", "-j", "2", "--message-format=json", "--target-dir"
 
 # CHASM_TEST_BIN_DIR hands the binaries this run builds to the tests that
 # spawn them from other packages; see scripts/build-test-fixture.
+# scripts/nextest builds, then runs the tests in one of the machine's few
+# test slots, so parallel agents' gates queue rather than load each other.
 [[check]]
 name = "test"
 mode = "nextest"
-command = ["env", "CHASM_TEST_BIN_DIR=target/test/debug", "cargo", "nextest", "run", "--build-jobs", "2", "--target-dir", "target/test", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+command = ["env", "CHASM_TEST_BIN_DIR=target/test/debug", "scripts/nextest", "--build-jobs", "2", "--target-dir", "target/test", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
 [[check]]
 name = "test-app"
 mode = "nextest"
-command = ["cargo", "nextest", "run", "--build-jobs", "2", "--target-dir", "target/test", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+command = ["scripts/nextest", "--build-jobs", "2", "--target-dir", "target/test", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
 [[check]]
 name = "clippy-app"
