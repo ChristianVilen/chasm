@@ -1481,7 +1481,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     assert_eq!((changes.unavailable, changes.live), (None, false));
     let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
         worktree: worktree.clone(),
-        scope: first,
+        scope: first.clone(),
         path: "notes.txt".into(),
         old_path: None,
     }) else {
@@ -1509,7 +1509,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     // The branch's changes don't need the turns: a session that can't be
     // read lists none.
     let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
-        worktree,
+        worktree: worktree.clone(),
         scope: chasm_protocol::ChangeScope::Uncommitted {},
         turns_of: Some("01ARZ3NDEKRSV4RRFFQ69G5FAV".parse().unwrap()),
     }) else {
@@ -1519,6 +1519,45 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         changes.turns.is_empty() && !changes.turn_gone,
         "{changes:?}"
     );
+
+    // While a rewind puts files back in the worktree, the files there are
+    // not shown; a turn between two checkpoints still is.
+    let fence = |db: &rusqlite::Connection| {
+        db.execute(
+            "INSERT INTO rewind_files \
+             (action_id, kind, session_id, rewind, top, target, keep, started_at) \
+             VALUES ('fence', 'rewind', ?1, 'r', ?2, 't', 'k', 0)",
+            rusqlite::params![id, cwd.to_str().unwrap()],
+        )
+        .unwrap();
+    };
+    fence(&live.env.db());
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree: worktree.clone(),
+        scope: chasm_protocol::ChangeScope::Uncommitted {},
+        turns_of: None,
+    }) else {
+        panic!("no changes");
+    };
+    assert!(
+        changes
+            .unavailable
+            .as_deref()
+            .is_some_and(|u| u.contains("rewind")),
+        "{changes:?}"
+    );
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree,
+        scope: first,
+        turns_of: None,
+    }) else {
+        panic!("no changes");
+    };
+    assert_eq!((changes.unavailable, changes.files.len()), (None, 1));
+    live.env
+        .db()
+        .execute("DELETE FROM rewind_files WHERE action_id = 'fence'", [])
+        .unwrap();
 
     // The timeline is a function of the runs and the rewinds: a lost cache
     // gives it back the same.

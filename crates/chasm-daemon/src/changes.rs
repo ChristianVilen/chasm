@@ -151,10 +151,11 @@ pub(crate) fn fetch(
                 }
                 _ => false,
             };
-            let find = || ends(shared, &tools, (&catalog, at), scope, deadline);
+            let steps = crate::rewind::steps(&dir);
+            let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
             let turn = matches!(scope, ChangeScope::Turn { .. });
             let read = || {
-                settled(turn, find, |found| {
+                settled(find, |found| {
                     let (from, to) = match found {
                         Err(unavailable) => {
                             return Ok(Changes {
@@ -222,9 +223,9 @@ pub(crate) fn fetch(
             }
             let (catalog, at) = checkout(shared, worktree, deadline)?;
             let dir = catalog.worktrees[at].path.clone();
-            let find = || ends(shared, &tools, (&catalog, at), scope, deadline);
-            let turn = matches!(scope, ChangeScope::Turn { .. });
-            let patch = settled(turn, find, |found| {
+            let steps = crate::rewind::steps(&dir);
+            let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
+            let patch = settled(find, |found| {
                 let (from, to) = found.map_err(internal)?;
                 changes::patch(
                     &tools,
@@ -262,19 +263,20 @@ pub(crate) fn fetch(
 /// Where a scope starts and ends, or why it can't be compared.
 type Found = Result<(String, End), String>;
 
-/// What `read` makes of the ends `find` finds. A turn's read up to the
-/// files now, they are found again after: a turn that was the latest may have ended
-/// meanwhile, the next one's first edits already in the files read, and is
-/// read again between its checkpoints. A turn's next checkpoint is
-/// recorded before its prompt goes to the agent, so a turn found still
-/// the latest after the read had none of the next one's edits in it.
+/// What `read` makes of the ends `find` finds. Read up to the files now,
+/// they are found again after, and read again if they moved: a turn that
+/// was the latest may have ended meanwhile, the next one's first edits
+/// already in the files read, so it is read between its checkpoints; or a
+/// rewind may have started putting files back, so the files read can't be
+/// shown. A turn's next checkpoint is recorded before its prompt goes to
+/// the agent, and a rewind's file step before it touches a file, so ends
+/// found the same after the read held for all of it.
 fn settled<T>(
-    turn: bool,
     mut find: impl FnMut() -> Result<Found, FetchError>,
     mut read: impl FnMut(Found) -> Result<T, FetchError>,
 ) -> Result<T, FetchError> {
     let found = find()?;
-    let live = turn && matches!(found, Ok((_, End::Live)));
+    let live = matches!(found, Ok((_, End::Live)));
     let out = read(found.clone())?;
     if !live {
         return Ok(out);
@@ -314,14 +316,42 @@ fn plain(path: &str) -> bool {
 }
 
 /// Where `scope` starts and ends in the worktree at `at` of `catalog`, or
-/// why it can't be compared.
+/// why it can't be compared. `steps` is [`crate::rewind::steps`] as the
+/// read began.
 fn ends(
     shared: &Shared,
     tools: &Tools,
     (catalog, at): (&Catalog, usize),
     scope: &ChangeScope,
     deadline: Instant,
-) -> Result<Result<(String, End), String>, FetchError> {
+    steps: u64,
+) -> Result<Found, FetchError> {
+    let internal = |message: String| FetchError::Internal { message };
+    let dir = &catalog.worktrees[at].path;
+    let found = ends_in(shared, tools, (catalog, at), scope, deadline)?;
+    // The files now, while a rewind or undo puts some back, are neither
+    // before nor after it; nor, read as one began or ended, are they known
+    // to be either.
+    if matches!(found, Ok((_, End::Live)))
+        && (crate::rewind::steps(dir) != steps
+            || crate::rewind::stepping_in(&shared.db(), dir)
+                .map_err(|e| internal(e.to_string()))?)
+    {
+        return Ok(Err(
+            "a rewind is putting this worktree's files back".to_owned()
+        ));
+    }
+    Ok(found)
+}
+
+/// [`ends`], whatever the worktree's files are doing.
+fn ends_in(
+    shared: &Shared,
+    tools: &Tools,
+    (catalog, at): (&Catalog, usize),
+    scope: &ChangeScope,
+    deadline: Instant,
+) -> Result<Found, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
     let dir = &catalog.worktrees[at].path;
     match scope {
@@ -450,6 +480,7 @@ mod tests {
 
     /// A turn read up to the files now while the next one started is read
     /// again between its checkpoints; one still the latest is read once.
+    /// Files read as a rewind started putting some back aren't shown.
     #[test]
     fn a_turn_that_ended_while_read_is_read_again_between_its_checkpoints() {
         let live = Ok(("before".to_owned(), End::Live));
@@ -457,7 +488,6 @@ mod tests {
         let mut found = vec![ended.clone(), live.clone()];
         let mut reads = Vec::new();
         let out = settled(
-            true,
             || Ok(found.pop().unwrap()),
             |f| {
                 reads.push(f.clone());
@@ -470,7 +500,6 @@ mod tests {
         let mut found = vec![live.clone(), live.clone()];
         let mut reads = 0;
         let out = settled(
-            true,
             || Ok(found.pop().unwrap()),
             |f| {
                 reads += 1;
@@ -482,7 +511,6 @@ mod tests {
         // Between two checkpoints already, nothing can change.
         let mut finds = 0;
         let out = settled(
-            true,
             || {
                 finds += 1;
                 Ok(ended.clone())
@@ -490,17 +518,11 @@ mod tests {
             Ok,
         );
         assert_eq!((out, finds), (Ok(ended), 1));
-        // Nor for the branch's changes, which have no turns.
-        let mut finds = 0;
-        let out = settled(
-            false,
-            || {
-                finds += 1;
-                Ok(live.clone())
-            },
-            Ok,
-        );
-        assert_eq!((out, finds), (Ok(live), 1));
+        // Files read while a rewind started putting some back aren't shown.
+        let fenced: super::Found = Err("a rewind".to_owned());
+        let mut found = vec![fenced.clone(), live.clone()];
+        let out = settled(|| Ok(found.pop().unwrap()), Ok);
+        assert_eq!(out, Ok(fenced));
     }
 
     /// However many jobs are given at once, no more than [`WORKERS`] run

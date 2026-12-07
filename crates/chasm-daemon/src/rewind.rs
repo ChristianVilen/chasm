@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chasm_model::{
@@ -699,7 +699,26 @@ pub(crate) fn stepping_in(db: &Connection, dir: &Path) -> rusqlite::Result<bool>
         .any(|top| top.starts_with(dir) || dir.starts_with(top)))
 }
 
+/// Counts the file steps begun and ended by the directory they put files
+/// back in, so a read of a worktree's files can tell whether one began or
+/// ended meanwhile: [`stepping_in`] sees only a step under way.
+static STEPS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+/// The count of file steps begun and ended in or around `dir`, as
+/// [`stepping_in`] matches them.
+pub(crate) fn steps(dir: &Path) -> u64 {
+    (STEPS.lock().unwrap().iter())
+        .filter(|(top, _)| top.starts_with(dir) || dir.starts_with(top))
+        .map(|(_, n)| n)
+        .sum()
+}
+
+fn stepped(top: &Path) {
+    *STEPS.lock().unwrap().entry(top.to_owned()).or_default() += 1;
+}
+
 fn insert_step(tx: &Connection, step: &Step, now: i64) -> rusqlite::Result<()> {
+    stepped(&step.top);
     tx.execute(
         "INSERT INTO rewind_files (action_id, kind, session_id, rewind, top, target, keep, \
          plan, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -721,6 +740,16 @@ fn insert_step(tx: &Connection, step: &Step, now: i64) -> rusqlite::Result<()> {
 }
 
 fn delete_step(tx: &Connection, action: ActionId) -> rusqlite::Result<()> {
+    let top: Option<String> = tx
+        .query_row(
+            "SELECT top FROM rewind_files WHERE action_id = ?1",
+            [action.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(top) = top {
+        stepped(Path::new(&top));
+    }
     tx.execute(
         "DELETE FROM rewind_files WHERE action_id = ?1",
         [action.to_string()],
@@ -1294,6 +1323,23 @@ pub(crate) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step begun or ended in a worktree, or around it, moves its count;
+    /// one in another worktree doesn't.
+    #[test]
+    fn steps_count_by_the_worktree_they_touch() {
+        let root = Path::new("/steps-test/proj");
+        let (here, inside, other) = (root.join("w"), root.join("w/sub"), root.join("v"));
+        let before = steps(&here);
+        stepped(&here);
+        assert_eq!(steps(&here), before + 1);
+        stepped(&inside);
+        stepped(root);
+        assert_eq!(steps(&here), before + 3);
+        let elsewhere = steps(&other);
+        stepped(&here);
+        assert_eq!(steps(&other), elsewhere);
+    }
 
     fn rewind(n: u8, cut_run: u32, cut_seq: u64, after_run: u32) -> Row {
         Row {
