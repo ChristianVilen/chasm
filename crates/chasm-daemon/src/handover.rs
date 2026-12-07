@@ -14,7 +14,8 @@
 use std::path::Path;
 
 use chasm_model::{
-    ActionId, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, ScopeId, SessionId, TurnState,
+    ActionId, Harness, Item, ItemBody, ItemId, ItemStatus, LiveState, Notice, ScopeId, SessionId,
+    TurnState,
 };
 use chasm_protocol::{BusyReason, Rejection};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -29,6 +30,50 @@ pub(crate) struct HandOver {
     pub ask_approvals: bool,
     /// What the new session shows above its own timeline.
     pub items: Vec<Item>,
+    /// The source as `items` were copied from it, unchanged while
+    /// [`Mark`] is.
+    pub mark: Mark,
+}
+
+/// What changes in a session as its conversation does: its harness, its
+/// latest prompt and its rewinds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Mark {
+    harness: String,
+    prompt: Option<i64>,
+    rewinds: i64,
+    rewind: Option<i64>,
+}
+
+/// `session`'s [`Mark`].
+pub(crate) fn mark(db: &Connection, session: &str) -> rusqlite::Result<Mark> {
+    db.query_row(
+        "SELECT harness, (SELECT MAX(seq) FROM prompts WHERE session_id = ?1), \
+         (SELECT COUNT(*) FROM session_rewinds WHERE session_id = ?1), \
+         (SELECT MAX(seq) FROM session_rewinds WHERE session_id = ?1) \
+         FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| {
+            Ok(Mark {
+                harness: r.get(0)?,
+                prompt: r.get(1)?,
+                rewinds: r.get(2)?,
+                rewind: r.get(3)?,
+            })
+        },
+    )
+}
+
+/// Whether a prompt of `session`'s waits to be sent or is on its way:
+/// its conversation is about to change.
+pub(crate) fn prompting(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued') \
+         OR EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 AND status = 'pending' \
+         AND kind IN ('user', 'raw'))",
+        [session],
+        |r| r.get(0),
+    )
 }
 
 /// The handover of `source` to an agent of `to`.
@@ -59,7 +104,10 @@ pub(crate) fn prepare(
     if !Path::new(&cwd).is_dir() {
         return Err(cannot(format!("{cwd} is gone")));
     }
-    // Its conversation as it stands: none of a turn half done.
+    // Its conversation as it stands: none of a turn half done, nor one
+    // about to start. Taken first, the mark changes with anything that
+    // could change the conversation copied after it.
+    let mark = mark(&shared.db(), &session).map_err(|e| internal(e.to_string()))?;
     let live = shared.engine().live(&session).map_err(internal)?;
     if !live.open_requests.is_empty() {
         return Err(Rejection::Busy {
@@ -69,6 +117,11 @@ pub(crate) fn prepare(
     if matches!(live.turn, TurnState::Running { .. }) {
         return Err(Rejection::Busy {
             reason: BusyReason::Turn {},
+        });
+    }
+    if waiting(&shared.db(), &session, &live).map_err(|e| internal(e.to_string()))? {
+        return Err(Rejection::Busy {
+            reason: BusyReason::Prompt {},
         });
     }
     let mut items = crate::fork::copied(&crate::fork::timeline(shared, &session)?);
@@ -95,7 +148,23 @@ pub(crate) fn prepare(
         from,
         ask_approvals,
         items,
+        mark,
     })
+}
+
+/// Whether a prompt of `session`'s is queued, on its way, or written but
+/// not yet a turn `live` shows.
+fn waiting(db: &Connection, session: &str, live: &LiveState) -> rusqlite::Result<bool> {
+    let run: Option<String> = db.query_row(
+        "SELECT current_run FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| r.get(0),
+    )?;
+    let in_flight = match &run {
+        Some(run) => crate::scheduler::in_flight(db, session, run, live)?,
+        None => false,
+    };
+    Ok(in_flight || prompting(db, session)?)
 }
 
 /// Records `handover` of `source` as session `session`'s, made by `action`

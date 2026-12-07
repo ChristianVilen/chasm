@@ -145,7 +145,22 @@ impl Live {
     /// A chasmd whose Codex runs are fake-codex playing `scripts`, one per
     /// process started, in order (see `chasm_codex::scenario`).
     pub fn codex(scripts: &[String]) -> Self {
+        Self::pi_and_codex(&[], scripts)
+    }
+
+    /// A chasmd whose Pi runs play `pi` (as [`Self::pi`]) and whose Codex
+    /// runs play `codex` (as [`Self::codex`]).
+    pub fn pi_and_codex(pi: &[String], codex: &[String]) -> Self {
+        let scripts = codex;
         let mut live = Self::unstarted(&[], &[]);
+        if !pi.is_empty() {
+            let dir = live.pi_dir();
+            live.pi = Some(live.fake_harness("pi", &dir, "FAKE_PI_DIR", fake_pi(), pi));
+            let agent = live.pi_agent_dir().display().to_string();
+            live.vars
+                .push(("PI_CODING_AGENT_DIR", Box::leak(agent.into_boxed_str())));
+            live.vars.push(("PI_CODING_AGENT_SESSION_DIR", ""));
+        }
         let dir = live.codex_dir();
         live.codex =
             Some(live.fake_harness("codex", &dir, "FAKE_CODEX_DIR", fake_codex(), scripts));

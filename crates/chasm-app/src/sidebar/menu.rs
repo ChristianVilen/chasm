@@ -372,7 +372,7 @@ pub fn worktree_menu(path: &str, main: bool) -> Vec<MenuItem<Pick>> {
 /// each hands it over to a new agent of that harness in its worktree,
 /// unless that harness can't run or the agent is busy.
 pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> Vec<MenuItem<Pick>> {
-    let busy = if row.status == (SessionStatus::New {}) {
+    let busy = if row.status == (SessionStatus::New {}) && !row.titled {
         Some("nothing to carry yet")
     } else if row.open_request.is_some() || row.status == (SessionStatus::Blocked {}) {
         Some("waiting for you")
@@ -395,7 +395,8 @@ pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> V
         let glyph = match harness {
             Harness::Claude => Icon::Claude,
             Harness::Agy => Icon::Agy,
-            Harness::Pi | Harness::Codex => Icon::Pi,
+            Harness::Pi => Icon::Pi,
+            Harness::Codex => Icon::Codex,
         };
         let entry = match why {
             None => item(harness.display_name(), None, Some(pick)),
@@ -608,6 +609,7 @@ mod tests {
             harness: chasm_model::Harness::Claude,
             approvals: Default::default(),
             title: "agent".into(),
+            titled: true,
             cwd: "/a".into(),
             status,
             attention: None,
@@ -687,6 +689,7 @@ mod tests {
         let waiting = |title: &str, n: u8, reason: AttentionReason| AgentRow {
             id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T00{n}").parse().unwrap(),
             title: title.into(),
+            titled: true,
             effective: Some(chasm_protocol::EffectiveAttention {
                 rank: reason.rank(),
                 reason,
@@ -973,6 +976,7 @@ mod tests {
     fn restore_waits_for_the_stop() {
         let settled = |title: &str, stop| AgentRow {
             title: title.into(),
+            titled: true,
             disposition: Some(Disposition::Settled { since_ms: 0 }),
             stop,
             ..row(SessionStatus::Ended {})

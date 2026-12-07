@@ -106,6 +106,17 @@ pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> 
     content
 }
 
+/// What pasted text attachment `a` holds; `None` for an image or one that
+/// can't be read.
+pub fn pasted(paths: &ChannelPaths, a: &Attachment) -> Option<String> {
+    match (a, part(paths, a)) {
+        (Attachment::Text { .. }, Content::Text(text)) if !text.starts_with("[attachment ") => {
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
 fn part(paths: &ChannelPaths, a: &Attachment) -> Content {
     let bytes = match fs::read(attachments::path(paths, a.blob().as_str())) {
         Ok(bytes) if attachments::id_of(&bytes) == a.blob().as_str() => bytes,

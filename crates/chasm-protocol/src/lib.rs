@@ -102,5 +102,6 @@ pub use topic::*;
 /// version 21 rewinding a session to before one of its prompts, version
 /// 22 browsing past sessions and forking one, version 23 reviewing a
 /// worktree's changes, version 24 the tool calls of past sessions,
-/// version 25 forking those of every harness that forks.
-pub const PROTOCOL: u16 = 25;
+/// version 25 forking those of every harness that forks, version 26
+/// handing a session over to another harness.
+pub const PROTOCOL: u16 = 26;

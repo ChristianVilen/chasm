@@ -134,6 +134,7 @@ mod tests {
             harness: chasm_model::Harness::Claude,
             approvals: Default::default(),
             title: format!("agent {n}"),
+            titled: true,
             cwd: "/a".into(),
             status: SessionStatus::Idle {},
             attention: None,

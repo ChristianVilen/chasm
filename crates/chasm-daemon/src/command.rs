@@ -1057,6 +1057,16 @@ fn decide(
                     reason: format!("{cwd} is gone"),
                 })
             }
+            // Its conversation changed, or is about to, since it was
+            // copied.
+            (Ok(_), Some(handover))
+                if crate::handover::mark(tx, &source.to_string())? != handover.mark
+                    || crate::handover::prompting(tx, &source.to_string())? =>
+            {
+                rejected(Rejection::Busy {
+                    reason: BusyReason::Prompt {},
+                })
+            }
             (Ok((session, cwd)), Some(handover)) => {
                 insert_session(tx, session, &cwd, *to, handover.ask_approvals, now)?;
                 crate::handover::record(tx, session, *source, &handover, action_id)?;

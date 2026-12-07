@@ -566,22 +566,29 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
         } => {
             let agent = ctx.resolve(&agent)?;
             let session = handoff(&mut ctx, &agent, to, force)?;
-            if and_settle {
-                settle(&mut ctx, &agent, false)?;
-            }
             ctx.refresh()?;
             let new = ctx.agent(session)?;
-            if json && !(wait.wait && text.is_some()) {
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "agent": new.address,
-                        "session": session,
-                        "from": agent.address,
-                    })
-                );
+            if json {
+                if text.is_none() {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "agent": new.address,
+                            "session": session,
+                            "from": agent.address,
+                        })
+                    );
+                }
             } else {
                 println!("handed {} over to {}", agent.address, new.address);
+            }
+            if and_settle {
+                settle(&mut ctx, &agent, false).with_context(|| {
+                    format!(
+                        "handed over to {}, but settling {}",
+                        new.address, agent.address
+                    )
+                })?;
             }
             if let Some(text) = text {
                 return send(&mut ctx, &new, &text, SendMode::Queue, &wait, json);
@@ -1009,12 +1016,10 @@ fn settle(ctx: &mut Ctx<'_>, agent: &Agent, force: bool) -> Result<()> {
     }
 }
 
-/// Hands `agent` over to an agent of `to`; the new session.
+/// Hands `agent` over to an agent of `to`; the new session. With `force`,
+/// a running turn refusing it is interrupted first, and only then.
 fn handoff(ctx: &mut Ctx<'_>, agent: &Agent, to: Harness, force: bool) -> Result<SessionId> {
-    if force {
-        interrupt_and_settle(ctx, agent)?;
-    }
-    let deadline = Instant::now() + SETTLE_WAIT;
+    let mut deadline = None;
     loop {
         match ctx.chasmd.act(Action::HandOver {
             session: agent.id(),
@@ -1025,16 +1030,23 @@ fn handoff(ctx: &mut Ctx<'_>, agent: &Agent, to: Harness, force: bool) -> Result
                 ..
             } => return Ok(session),
             ActResult::Done { created, .. } => bail!("unexpected result {created:?}"),
-            // An interrupted turn's end may not have reached chasmd's
-            // check yet.
             ActResult::Rejected {
                 reason:
                     Rejection::Busy {
                         reason: BusyReason::Turn {},
                     },
-            } if force && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(200));
-            }
+            } if force => match deadline {
+                None => {
+                    interrupt_and_settle(ctx, agent)?;
+                    deadline = Some(Instant::now() + SETTLE_WAIT);
+                }
+                // An interrupted turn's end may not have reached chasmd's
+                // check yet.
+                Some(at) if Instant::now() < at => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Some(_) => bail!("the interrupted turn of {} hasn't ended", agent.address),
+            },
             ActResult::Rejected { reason } => bail!("{}", rejection(&reason)),
         }
     }

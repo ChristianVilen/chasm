@@ -560,3 +560,54 @@ fn codex_not_installed_gets_no_session() {
     assert_eq!(harness, Harness::Codex);
     assert!(reason.starts_with("codex is not installed"), "{reason}");
 }
+
+/// A Pi session handed over to Codex: Codex's first turn starts with a
+/// transcript of the conversation, ahead of the text typed.
+#[test]
+fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
+    let pi = chasm_pi::scenario::scripts("simple-turn").unwrap();
+    let live = Live::pi_and_codex(&pi, &scripts("session"));
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session: source }),
+        ..
+    } = app.act(Action::NewSession {
+        harness: Harness::Pi,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    send(&mut app, source, "The secret word is heron.");
+    wait_turn(&live, &source.to_string(), RunSeq(1), 1);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::HandOver {
+        session: source,
+        to: Harness::Codex,
+    })
+    else {
+        panic!("no handover\n{}", live.log());
+    };
+    let id = session.to_string();
+    let typed = "What is the secret word?";
+    send(&mut app, session, typed);
+    wait_until("codex's first turn to start", || {
+        written(&live, &id, "1")
+            .iter()
+            .any(|w| w["method"] == "turn/start")
+    });
+    let writes = written(&live, &id, "1");
+    let start = writes.iter().find(|w| w["method"] == "turn/start").unwrap();
+    let input = start["params"]["input"].to_string();
+    assert!(input.contains("<earlier-conversation>"), "{input}");
+    assert!(input.contains("handed over to you from Pi"), "{input}");
+    assert!(input.contains("User: The secret word is heron."), "{input}");
+    assert!(input.contains(typed), "{input}");
+}

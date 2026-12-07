@@ -125,6 +125,9 @@ pub struct AgentRow {
     pub harness: Harness,
     pub approvals: ApprovalMode,
     pub title: String,
+    /// chasmd gave it a title: it has a conversation, its own or one it was
+    /// forked or handed over with.
+    pub titled: bool,
     pub cwd: String,
     pub status: SessionStatus,
     pub attention: Option<Attention>,
@@ -173,6 +176,7 @@ impl AgentRow {
             harness: s.harness,
             approvals: s.approvals,
             title,
+            titled: s.title.as_deref().is_some_and(|t| !t.trim().is_empty()),
             cwd: s.cwd.clone(),
             status: s.status.clone(),
             attention: s.attention.clone(),

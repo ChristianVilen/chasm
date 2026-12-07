@@ -3,16 +3,16 @@
 # checkout's; see usage below.
 set -euo pipefail
 
-# The last commit on main at chasm-protocol 24, before the bump to 25, with
+# The last commit on main at chasm-protocol 25, before the bump to 26, with
 # shim protocol 1.
-default_old=f76b3eaa99c7c26c8362effb508ca7ab8ca834e6
+default_old=93dd73197e281ace1efa89eb51be28e312f9d759
 
 usage() {
   cat <<USAGE
 Usage: scripts/upgrade-test [--old REV] [--keep] | --dry-run-cleanup DIR
 
 Builds chasm, chasmd and chasm-shim at REV (default $default_old,
-the last commit on chasm-protocol 24) in a temporary git worktree, and at
+the last commit on chasm-protocol 25) in a temporary git worktree, and at
 this checkout. On a throwaway channel it starts an agent session (fake-claude)
 and a terminal with the old binaries, swaps the new ones into their place in
 one rename, and runs the new \`chasm ctl start\`, which asks the old chasmd to

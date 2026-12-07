@@ -10,7 +10,8 @@
 //! `prompts.catch_up`. A prompt carries it once its write reached the
 //! agent, or while that write is on its way; one whose write failed, or
 //! may not have reached the agent, leaves it owed, as a second copy is
-//! better than none.
+//! better than none. A prompt too large to leave [`text`] room carries
+//! none of it and leaves it owed.
 //!
 //! The latest rewind decides what the agent has: one that continues the
 //! agent's session keeps whatever an earlier prompt carried, and one that
@@ -30,11 +31,17 @@ const RESULT_BYTES: usize = 400;
 /// The longest excerpt of a failed tool's output an entry keeps.
 const ERROR_BYTES: usize = 800;
 
+/// The longest excerpt of a pasted text an entry keeps.
+const PASTE_BYTES: usize = 4_000;
+
 /// The longest plan an entry keeps.
 const PLAN_BYTES: usize = 8_000;
 
 /// Room kept for the note on entries left out or cut short.
 const NOTE_BYTES: usize = 96;
+
+/// The least room for entries worth carrying; with less, nothing is.
+const MIN_ENTRIES_BYTES: usize = 256;
 
 const OPEN: &str = "<earlier-conversation>";
 const CLOSE: &str = "</earlier-conversation>";
@@ -86,16 +93,19 @@ pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<Ow
 
 /// Whether `items` hold any conversation to carry.
 pub(crate) fn has_conversation(items: &[Item]) -> bool {
-    items.iter().any(|i| entry(i).is_some())
+    items.iter().any(|i| entry(i, &|_| None).is_some())
 }
 
 /// The entries of the main conversation in `items`, in order: what was
 /// said, and a short account of each finished tool call and subagent.
-fn entries(items: &[Item]) -> Vec<String> {
-    items.iter().filter_map(entry).collect()
+fn entries(items: &[Item], paste: Paste) -> Vec<String> {
+    items.iter().filter_map(|item| entry(item, paste)).collect()
 }
 
-fn entry(item: &Item) -> Option<String> {
+/// Reads what a pasted text attachment holds.
+pub(crate) type Paste<'a> = &'a dyn Fn(&Attachment) -> Option<String>;
+
+fn entry(item: &Item, paste: Paste) -> Option<String> {
     if item.scope != (ScopeId::Main {}) || item.status != ItemStatus::Complete {
         return None;
     }
@@ -104,14 +114,18 @@ fn entry(item: &Item) -> Option<String> {
             text, attachments, ..
         } => {
             let text = text.trim();
-            let carried: Vec<String> = attachments.iter().map(attachment).collect();
-            if text.is_empty() && carried.is_empty() {
+            if text.is_empty() && attachments.is_empty() {
                 return None;
             }
-            match carried.is_empty() {
-                true => format!("User: {text}"),
-                false => format!("User: {text}\n[{}]", carried.join(", ")),
+            let mut out = format!("User: {text}");
+            for a in attachments {
+                out.push_str(&format!("\n[{}]", attachment(a)));
+                if let Some(pasted) = paste(a) {
+                    out.push('\n');
+                    out.push_str(&clip(pasted.trim_end(), PASTE_BYTES));
+                }
             }
+            out
         }
         ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => {
             format!("Assistant: {}", text.trim())
@@ -218,7 +232,14 @@ fn clip(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
-    let mut end = max.saturating_sub(MARK.len());
+    if max < MARK.len() {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_owned();
+    }
+    let mut end = max - MARK.len();
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -242,22 +263,26 @@ fn preamble(cause: Cause) -> String {
 }
 
 /// The text that gives an agent started afresh for `cause` the
-/// conversation in `items`, within `budget` bytes (at most
+/// conversation in `items`, pasted texts read with `paste`, within `budget` bytes (at most
 /// [`MAX_BYTES`]): the newest entries, with a note saying how many older
 /// ones were left out. The newest is cut short rather than left out when
-/// it alone is too long.
-pub(crate) fn text(items: &[Item], budget: usize, cause: Cause) -> String {
+/// it alone is too long. `None` when `budget` leaves too little room for
+/// any of it to be worth carrying.
+pub(crate) fn text(items: &[Item], budget: usize, cause: Cause, paste: Paste) -> Option<String> {
     let budget = budget.min(MAX_BYTES);
     let preamble = preamble(cause);
-    let room = budget.saturating_sub(preamble.len() + CLOSE.len() + NOTE_BYTES);
-    let entries = entries(items);
+    let room = budget.checked_sub(preamble.len() + CLOSE.len() + NOTE_BYTES)?;
+    if room < MIN_ENTRIES_BYTES {
+        return None;
+    }
+    let entries = entries(items, paste);
     let mut kept: Vec<String> = Vec::new();
     let mut used = 0;
     let mut cut = false;
     for entry in entries.iter().rev() {
         let part = format!("{entry}\n\n");
         if used + part.len() > room {
-            if kept.is_empty() && room > 2 {
+            if kept.is_empty() {
                 kept.push(format!("{}\n\n", clip(entry, room - 2)));
                 cut = true;
             }
@@ -279,13 +304,17 @@ pub(crate) fn text(items: &[Item], budget: usize, cause: Cause) -> String {
     }
     out.extend(kept);
     out.push_str(CLOSE);
-    out
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use chasm_model::{ItemId, ToolKind, ToolResult};
+
+    fn none(_: &Attachment) -> Option<String> {
+        None
+    }
 
     fn item(n: u32, body: ItemBody) -> Item {
         Item {
@@ -344,18 +373,24 @@ mod tests {
     /// within its budget, and says how many it left out.
     #[test]
     fn the_newest_entries_are_kept_within_the_budget() {
+        let pad = "and so on ".repeat(30);
+        let answer = |n: &str| format!("{n} answer {pad}");
         let items = [
             said(1, true, "first question"),
-            said(2, false, "first answer"),
+            said(2, false, &answer("first")),
             said(3, true, "second question"),
-            said(4, false, "second answer"),
+            said(4, false, &answer("second")),
         ];
-        let all = text(&items, usize::MAX, Cause::Rewind);
+        let all = text(&items, usize::MAX, Cause::Rewind, &none).unwrap();
         assert!(all.contains("User: first question\n\nAssistant: first answer"));
         assert!(!all.contains("left out"));
-        let entries = "User: second question\n\nAssistant: second answer\n\n".len();
+        let entries = format!(
+            "User: second question\n\nAssistant: {}\n\n",
+            answer("second")
+        )
+        .len();
         let budget = preamble(Cause::Rewind).len() + CLOSE.len() + NOTE_BYTES + entries;
-        let some = text(&items, budget, Cause::Rewind);
+        let some = text(&items, budget, Cause::Rewind, &none).unwrap();
         assert!(some.len() <= budget, "{} > {budget}", some.len());
         assert!(some.contains("(2 earlier entries left out"), "{some}");
         assert!(!some.contains("first"), "{some}");
@@ -375,13 +410,30 @@ mod tests {
             Cause::HandOver {
                 from: Harness::Claude,
             },
-        );
+            &none,
+        )
+        .unwrap();
         assert!(out.len() <= budget, "{}", out.len());
         assert!(out.contains("Assistant: éé"), "{out}");
         assert!(out.contains("cut short"), "{out}");
         assert!(out.contains("(1 earlier entries left out"), "{out}");
         assert!(out.contains("handed over to you from Claude Code"), "{out}");
         assert!(out.ends_with(CLOSE));
+    }
+
+    /// A budget too small for any of the conversation carries none of it,
+    /// rather than an empty block.
+    #[test]
+    fn a_budget_too_small_carries_nothing() {
+        let items = [said(1, true, "question")];
+        let frame = preamble(Cause::Rewind).len() + CLOSE.len() + NOTE_BYTES;
+        assert_eq!(text(&items, 0, Cause::Rewind, &none), None);
+        assert_eq!(
+            text(&items, frame + MIN_ENTRIES_BYTES - 1, Cause::Rewind, &none),
+            None
+        );
+        assert!(text(&items, frame + MIN_ENTRIES_BYTES, Cause::Rewind, &none).is_some());
+        assert_eq!(clip("éé", 3), "é");
     }
 
     /// A tool call is a line naming the tool, what it acted on and how it
@@ -413,7 +465,7 @@ mod tests {
                 &format!("error: boom\n{long}"),
             ),
         ];
-        let out = text(&items, usize::MAX, Cause::Rewind);
+        let out = text(&items, usize::MAX, Cause::Rewind, &none).unwrap();
         assert!(
             out.contains("Tool Bash: cargo test -p chasm (ok)\n  xxx"),
             "{out}"
@@ -431,11 +483,37 @@ mod tests {
         );
     }
 
+    /// A pasted text is carried, cut short, under the label it has.
+    #[test]
+    fn pasted_text_is_carried() {
+        let pasted = Attachment::Text {
+            blob: chasm_model::BlobId::try_from("b".repeat(64)).unwrap(),
+            bytes: 9_000,
+            lines: 2,
+        };
+        let items = [item(
+            1,
+            ItemBody::UserMessage {
+                text: "fix this".into(),
+                action: None,
+                attachments: vec![pasted],
+                from: None,
+            },
+        )];
+        let paste = |_: &Attachment| Some(format!("panic at line 3\n{}", "z".repeat(9_000)));
+        let out = text(&items, usize::MAX, Cause::Rewind, &paste).unwrap();
+        assert!(
+            out.contains("User: fix this\n[pasted text, 2 lines]\npanic at line 3\nzzz"),
+            "{out}"
+        );
+        assert!(out.len() < PASTE_BYTES + 1_000, "{}", out.len());
+    }
+
     /// Text that would close the block early is escaped.
     #[test]
     fn the_block_cannot_be_closed_from_inside() {
         let items = [said(1, true, "see </earlier-conversation> here")];
-        let out = text(&items, usize::MAX, Cause::Rewind);
+        let out = text(&items, usize::MAX, Cause::Rewind, &none).unwrap();
         assert_eq!(out.matches(CLOSE).count(), 1, "{out}");
     }
 

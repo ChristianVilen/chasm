@@ -70,7 +70,7 @@ use std::sync::{Arc, Weak};
 use std::thread;
 
 use chasm_claude_rpc::protocol::Content;
-use chasm_model::{ActionId, LiveState, Request, RunSeq, RunState, TurnState};
+use chasm_model::{ActionId, Attachment, LiveState, Request, RunSeq, RunState, TurnState};
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -1085,8 +1085,10 @@ struct Prepared {
     prompt: Queued,
     intent: String,
     payload: Vec<u8>,
-    /// The rewind whose conversation kept it carries to the agent.
+    /// The rewind or handover whose conversation it carries to the agent.
     catch_up: Option<ActionId>,
+    /// The rewind or handover owed when it was prepared, carried or not.
+    owed: Option<ActionId>,
 }
 
 /// Whether [`commit`] moved the prompt.
@@ -1149,12 +1151,18 @@ fn prepare(
         true => None,
         false => crate::carry::owed(&shared.db(), session).map_err(|e| e.to_string())?,
     };
+    // A prompt too large to leave room for it goes without, and the next
+    // one carries it.
+    let mut catch_up = None;
     if let Some(owed) = owed {
         let items = crate::fork::timeline(shared, session).map_err(|e| format!("{e:?}"))?;
         let carried: u64 = attachments.iter().map(|a| a.bytes()).sum();
         let budget = (MAX_WRITE / 2).saturating_sub(carried as usize * 2 + prompt.text.len());
-        let text = crate::carry::text(&items, budget, owed.cause);
-        content.insert(0, Content::Text(text));
+        let paste = |a: &Attachment| crate::attach::pasted(&shared.paths, a);
+        if let Some(text) = crate::carry::text(&items, budget, owed.cause, &paste) {
+            content.insert(0, Content::Text(text));
+            catch_up = Some(owed.action);
+        }
     }
     let ready = turn.ready.as_deref();
     let payload = match turn.steer_only {
@@ -1174,7 +1182,8 @@ fn prepare(
         prompt,
         intent,
         payload,
-        catch_up: owed.map(|o| o.action),
+        catch_up,
+        owed: owed.map(|o| o.action),
     }))
 }
 
@@ -1201,6 +1210,7 @@ fn commit(
         intent,
         payload,
         catch_up,
+        owed,
     } = prepared;
     let mut db = shared.db();
     let tx = db
@@ -1268,23 +1278,20 @@ fn commit(
     if moved != 1 {
         return Ok(Committed::No);
     }
-    // Owed still, or the rewind was undone or another prompt carried it.
-    if catch_up.is_some() {
-        let owed = crate::carry::owed(&tx, session).map_err(|e| e.to_string())?;
-        if owed.map(|o| o.action) != catch_up {
+    // Owed as it was, or the rewind was undone or another prompt carried
+    // it.
+    if !turn.steer_only {
+        let now = crate::carry::owed(&tx, session).map_err(|e| e.to_string())?;
+        if now.map(|o| o.action) != owed {
             return Ok(Committed::Again);
         }
+    }
+    if catch_up.is_some() {
         tx.execute(
             "UPDATE prompts SET catch_up = ?1 WHERE seq = ?2",
             params![catch_up.map(|a| a.to_string()), next.seq],
         )
         .map_err(|e| e.to_string())?;
-    } else if crate::carry::owed(&tx, session)
-        .map_err(|e| e.to_string())?
-        .is_some()
-        && !turn.steer_only
-    {
-        return Ok(Committed::Again);
     }
     // Committed with the state lock held, so the run checked writable still
     // is.
