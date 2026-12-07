@@ -46,7 +46,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use crate::keys::{
-    Binding, COMMAND_NAMES, DEFAULT_DIRECT, DEFAULT_PREFIX, DEFAULT_PREFIX_KEY, Keys, PANE_KEYS,
+    COMMAND_NAMES, DEFAULT_DIRECT, DEFAULT_PREFIX, DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS,
     canonical, parse_key,
 };
 pub use crate::popups::{DEFAULT_PRESET, Dim, Dims, Dir, PRESETS, Paste, Popup, SizeSpec};

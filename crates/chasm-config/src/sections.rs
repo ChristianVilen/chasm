@@ -1,7 +1,7 @@
 //! Reading `keys`, `popups` and `popup_sizes`: sections whose keys are the
 //! user's own names, so they aren't in the table of fixed keys.
 
-use crate::keys::{self, Binding};
+use crate::keys::{self, KeyBinding};
 use crate::popups::{Dim, Dims, Dir, Paste, Popup, SizeSpec};
 use crate::yaml::{Entry, Kind, Node};
 use crate::{Diagnostic, Merge, Severity, Source, scalar};
@@ -97,7 +97,7 @@ impl Merge<'_> {
             Err(message) => return self.error(entry.value.line, &shown, message),
         };
         let canonical = keys::canonical(&entry.key);
-        if direct && binding != Binding::None {
+        if direct && binding != KeyBinding::None {
             if keys::PANE_KEYS.contains(&canonical.as_str()) {
                 self.warning(
                     entry.line,
@@ -138,7 +138,7 @@ impl Merge<'_> {
             let missing: Vec<(String, String)> = map
                 .iter()
                 .filter_map(|(key, binding)| match binding {
-                    Binding::Popup { name, .. } if !self.config.popups.contains_key(name) => {
+                    KeyBinding::Popup { name, .. } if !self.config.popups.contains_key(name) => {
                         Some((key.clone(), name.clone()))
                     }
                     _ => None,

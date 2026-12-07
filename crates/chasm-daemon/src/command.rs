@@ -247,6 +247,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::SetUiState { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
+        | Action::RunPopup { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. }
         | Action::Layout(_) => None,
@@ -278,6 +279,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::SetUiState { .. }
             | Action::CreateShell { .. }
             | Action::EnsurePopup { .. }
+            | Action::RunPopup { .. }
             | Action::CloseTerminal { .. }
             | Action::ReopenTerminal { .. }
             | Action::Layout(_)
@@ -458,7 +460,9 @@ impl Prepared {
 
 fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prepared, String> {
     let worktree = match action {
-        Action::CreateShell { worktree } | Action::EnsurePopup { worktree } => Some(worktree),
+        Action::CreateShell { worktree }
+        | Action::EnsurePopup { worktree }
+        | Action::RunPopup { worktree, .. } => Some(worktree),
         Action::Layout(layout) => crate::layout::resolves(layout),
         _ => None,
     };
@@ -1128,6 +1132,7 @@ fn decide(
         }
         Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
+        | Action::RunPopup { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. } => {
             terminal::decide(tx, action, target, reopen, popup, &mut fx.terminals)?
@@ -2350,7 +2355,10 @@ fn open_project(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, pat
 fn terminal_changed(action: &Action, result: &ActResult) -> Option<TerminalId> {
     match (action, result) {
         (
-            Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::ReopenTerminal { .. },
+            Action::CreateShell { .. }
+            | Action::EnsurePopup { .. }
+            | Action::RunPopup { .. }
+            | Action::ReopenTerminal { .. },
             ActResult::Done {
                 created: Some(Created::Terminal { terminal }),
                 ..

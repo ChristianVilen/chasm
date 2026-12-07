@@ -150,7 +150,7 @@ fn candidates(
     }
     let mut stmt = tx.prepare(
         "SELECT terminal_id, project_id, worktree, created_at FROM terminals \
-         WHERE kind = 'shell' AND closed_at IS NULL AND created_at < ?1",
+         WHERE kind = 'shell' AND one_shot = 0 AND closed_at IS NULL AND created_at < ?1",
     )?;
     let rows = stmt.query_map([since], |r| {
         Ok((

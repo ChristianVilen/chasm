@@ -1773,7 +1773,8 @@ fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecycle> {
     })
 }
 
-const TERMINAL_COLUMNS: &str = "t.terminal_id, t.project_id, t.worktree, t.kind, t.current_run, \
+const TERMINAL_COLUMNS: &str = "t.terminal_id, t.project_id, t.worktree, \
+     CASE WHEN t.one_shot THEN 'command-popup' ELSE t.kind END, t.current_run, \
      t.created_at, r.reported_cwd, r.command, r.command_name, r.last_activity_at FROM terminals t \
      LEFT JOIN terminal_runs r \
      ON r.terminal_id = t.terminal_id AND r.run_id = t.current_run WHERE t.closed_at IS NULL";
@@ -1830,10 +1831,10 @@ fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>>
             project: ProjectId(r.get(1)?),
             path: r.get(2)?,
         },
-        kind: if kind == "popup" {
-            TerminalKind::Popup
-        } else {
-            TerminalKind::Shell
+        kind: match kind.as_str() {
+            "popup" => TerminalKind::Popup,
+            "command-popup" => TerminalKind::CommandPopup,
+            _ => TerminalKind::Shell,
         },
         run,
         lifecycle: TerminalLifecycle::Starting {},

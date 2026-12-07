@@ -8,6 +8,43 @@
           "path": "/Users/u/.config/chasm/config.yaml",
           "editor": "zed",
           "text_size": 14,
+          "interaction": {
+            "keys": {
+              "prefix_key": "ctrl-f",
+              "prefix": {
+                "ctrl-f": { "Popup": { "name": "files", "args": "--zoxide" } },
+                "x": "None"
+              },
+              "direct": { "cmd-shift-e": { "Command": "toggle-changes" } }
+            },
+            "popups": {
+              "files": {
+                "command": "chasm-file-picker",
+                "dir": "Pane",
+                "size": { "Dims": { "width": { "Percent": 60 }, "height": { "Cells": 30 } } },
+                "paste": "Paste"
+              },
+              "add": {
+                "command": "aven tui --add-task-only",
+                "dir": "Worktree",
+                "size": { "Preset": "big" },
+                "paste": "Typed"
+              },
+              "notes": {
+                "command": "chasm-file-picker ~/notes",
+                "dir": "Project",
+                "size": { "Preset": "medium" },
+                "paste": "Paste"
+              },
+              "elsewhere": {
+                "command": "ls",
+                "dir": { "Path": "~/src" },
+                "size": { "Preset": "small" },
+                "paste": "Paste"
+              }
+            },
+            "popup_sizes": { "wide": { "width": { "Cells": 100 }, "height": { "Percent": 50 } } }
+          },
           "diagnostics": [
             {
               "severity": "Error",

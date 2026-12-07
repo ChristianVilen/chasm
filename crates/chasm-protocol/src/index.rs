@@ -272,6 +272,9 @@ pub enum TerminalKind {
     Shell,
     /// The worktree's popup shell; at most one per worktree is live.
     Popup,
+    /// A command run once over the window by a configured popup. It is
+    /// in no layout and is closed when its result is read.
+    CommandPopup,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

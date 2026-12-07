@@ -76,6 +76,14 @@ pub enum TopicSnapshot {
     },
 }
 
+/// The configured key bindings and popups.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interaction {
+    pub keys: chasm_config::Keys,
+    pub popups: std::collections::BTreeMap<String, chasm_config::Popup>,
+    pub popup_sizes: std::collections::BTreeMap<String, chasm_config::Dims>,
+}
+
 /// What the app uses of chasmd's config file (`chasm_config`), as chasmd
 /// last read it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +95,8 @@ pub struct AppConfig {
     pub editor: Option<String>,
     /// `ui.text_size`, the app's text size before ⌘= and ⌘- change it.
     pub text_size: u8,
+    /// `keys`, `popups` and `popup_sizes`.
+    pub interaction: Box<Interaction>,
     /// The file's problems as of its last reading, for the app to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<chasm_config::Diagnostic>,

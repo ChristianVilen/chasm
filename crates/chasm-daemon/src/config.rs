@@ -80,6 +80,11 @@ impl Settings {
                 .unwrap_or_default(),
             editor: current.config.editor.clone(),
             text_size: current.config.ui.text_size,
+            interaction: Box::new(chasm_protocol::Interaction {
+                keys: current.config.keys.clone(),
+                popups: current.config.popups.clone(),
+                popup_sizes: current.config.popup_sizes.clone(),
+            }),
             diagnostics: current.diagnostics.clone(),
         }
     }

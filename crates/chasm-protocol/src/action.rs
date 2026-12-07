@@ -264,6 +264,18 @@ pub enum Action {
     /// Names the worktree's live popup shell in [`Created::Terminal`],
     /// starting one if there is none. Concurrent calls get the same one.
     EnsurePopup { worktree: WorktreeRef },
+    /// Starts a terminal that runs `command` once, in `cwd`, with `env`
+    /// added to its environment, outside the worktree's layout; `Done`
+    /// names it with [`Created::Terminal`]. Its row is of kind
+    /// [`TerminalKind::CommandPopup`](crate::TerminalKind::CommandPopup)
+    /// and stays until `CloseTerminal`. `env` names must start with
+    /// `CHASM_`; anything else is `NotPlaceable`.
+    RunPopup {
+        worktree: WorktreeRef,
+        command: String,
+        cwd: String,
+        env: Vec<(String, String)>,
+    },
     /// Ends the terminal's shell and removes its row and its pane, if a
     /// window shows it.
     CloseTerminal { terminal: TerminalId },

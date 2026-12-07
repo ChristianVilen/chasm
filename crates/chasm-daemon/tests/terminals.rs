@@ -2251,3 +2251,54 @@ fn command_targets_resolve_and_agents_learn_theirs() {
     );
     assert_eq!(intent.env.get("CHASM_WORKTREE"), Some(&s(&fx.worktree)));
 }
+
+#[test]
+fn a_command_popup_runs_with_its_env_outside_the_layout() {
+    let fx = Fixture::new();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    let owner = fx.worktree_ref();
+    let out = fx.worktree.join("result");
+    let action = Action::RunPopup {
+        worktree: owner.clone(),
+        command: r#"printf '%s|%s' "$CHASM_POPUP_TARGET" "$PWD" > out; exit 3"#.into(),
+        cwd: fx.worktree.to_str().unwrap().into(),
+        env: vec![("CHASM_POPUP_TARGET".into(), "terminal".into())],
+    };
+    let popup = terminal(&app.act(action));
+    let row = wait_row(&mut app, ix, popup, "the command to exit", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    assert_eq!(row.kind, TerminalKind::CommandPopup);
+    assert_eq!(
+        row.lifecycle,
+        TerminalLifecycle::Exited {
+            status: Some(3),
+            signal: None
+        }
+    );
+    let _ = out;
+    let written = fs::read_to_string(fx.worktree.join("out")).unwrap();
+    assert!(written.starts_with("terminal|"), "{written}");
+    // It is in no window.
+    let layouts = workspace(&app, ws).map(|w| w.layouts).unwrap_or_default();
+    assert!(layouts.get(&owner).is_none_or(|l| l.windows.is_empty()));
+    // Closing it removes it for good.
+    app.act(Action::CloseTerminal { terminal: popup });
+}
+
+#[test]
+fn a_command_popup_takes_only_chasm_env() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    let result = app.act_as(
+        chasm_client::new_action_id(),
+        Action::RunPopup {
+            worktree: fx.worktree_ref(),
+            command: "true".into(),
+            cwd: fx.worktree.to_str().unwrap().into(),
+            env: vec![("PATH".into(), "/x".into())],
+        },
+    );
+    assert!(matches!(result, ActResult::Rejected { .. }), "{result:?}");
+}

@@ -72,6 +72,9 @@ const SIZE: (u16, u16) = (80, 24);
 /// How long a closed terminal's shell has to exit after its hangup.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
 
+/// The `kind` of a terminal that runs one command for a popup.
+const COMMAND_POPUP: &str = "command-popup";
+
 /// What a terminal's run runs.
 pub(crate) enum Program {
     /// The user's login shell, interactive.
@@ -89,6 +92,8 @@ pub(crate) enum Effect {
         run: RunSeq,
         cwd: PathBuf,
         program: Program,
+        /// Added to the run's environment.
+        env: Vec<(String, String)>,
     },
     /// End the run of a closed terminal.
     Close { terminal: String, run: String },
@@ -297,6 +302,35 @@ pub(crate) fn decide(
             advance(tx, &terminal, parse_run(&run)?, &path, effects)?;
             created(&terminal)
         }
+        Action::RunPopup {
+            worktree: w,
+            command,
+            cwd,
+            env,
+        } => {
+            let Some((project, path)) = worktree(w) else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            if command.trim().is_empty()
+                || !valid_cwd(cwd)
+                || env.iter().any(|(k, v)| {
+                    !k.starts_with("CHASM_") || k.contains(['=', '\0']) || v.contains('\0')
+                })
+            {
+                return Ok(rejected(Rejection::NotPlaceable {}));
+            }
+            let run = TerminalCommand {
+                command: command.clone(),
+                name: None,
+            };
+            let (terminal, _, mut effect) =
+                create(tx, &project, &path, COMMAND_POPUP, cwd, Some(&run), now)?;
+            if let Effect::Launch { env: e, .. } = &mut effect {
+                e.clone_from(env);
+            }
+            effects.push(effect);
+            created(&terminal.to_string())
+        }
         Action::ReopenTerminal {
             terminal,
             expected_run,
@@ -395,10 +429,14 @@ pub(crate) fn create(
     let terminal = TerminalId(ulid::Ulid::generate());
     let id = terminal.to_string();
     let run = RunSeq(1);
+    let (kind, one_shot) = match kind {
+        COMMAND_POPUP => ("shell", true),
+        kind => (kind, false),
+    };
     tx.execute(
-        "INSERT INTO terminals (terminal_id, project_id, worktree, kind, current_run, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![id, project, worktree, kind, run.to_string(), now],
+        "INSERT INTO terminals (terminal_id, project_id, worktree, kind, current_run, \
+         created_at, one_shot) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![id, project, worktree, kind, run.to_string(), now, one_shot],
     )?;
     reserve(tx, &id, run, cwd, command)?;
     let effect = Effect::Launch {
@@ -406,6 +444,7 @@ pub(crate) fn create(
         run,
         cwd: cwd.into(),
         program: command.map_or(Program::Shell, |c| Program::Command(c.command.clone())),
+        env: Vec::new(),
     };
     Ok((terminal, run, effect))
 }
@@ -459,6 +498,7 @@ fn advance(
         run: next,
         cwd: cwd.into(),
         program: Program::Shell,
+        env: Vec::new(),
     });
     Ok(())
 }
@@ -670,7 +710,8 @@ pub(crate) fn apply(shared: &Arc<Shared>, effect: Effect) {
             run,
             cwd,
             program,
-        } => launch(shared, &terminal, run, &cwd, &program),
+            env,
+        } => launch(shared, &terminal, run, &cwd, &program, &env),
         Effect::Close { terminal, run } => close(shared, &terminal, &run),
     }
 }
@@ -685,10 +726,17 @@ fn status(terminal: &str, run: &str, state: RunState) -> RunStatus {
 /// Starts reserved run `run` of `terminal` in `cwd`, running `program`; a
 /// start that fails before its shim is spawned, for want of a shell or of
 /// `cwd`, is recorded as failed.
-fn launch(shared: &Arc<Shared>, terminal: &str, run: RunSeq, cwd: &Path, program: &Program) {
+fn launch(
+    shared: &Arc<Shared>,
+    terminal: &str,
+    run: RunSeq,
+    cwd: &Path,
+    program: &Program,
+    extra_env: &[(String, String)],
+) {
     let run = run.to_string();
     shared.set_run(status(terminal, &run, RunState::Starting));
-    if let Err(detail) = start(shared, terminal, &run, cwd, program) {
+    if let Err(detail) = start(shared, terminal, &run, cwd, program, extra_env) {
         failed(shared, terminal, &run, &detail);
     }
 }
@@ -699,6 +747,7 @@ fn start(
     run: &str,
     cwd: &Path,
     program: &Program,
+    extra_env: &[(String, String)],
 ) -> Result<(), String> {
     let config = shared.settings.config();
     let shell = shell(config.terminal.shell.as_deref())?;
@@ -716,6 +765,7 @@ fn start(
     launch::managed_env(shared, &mut env, None);
     env.insert("SHELL".to_owned(), shell.clone());
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
+    env.extend(extra_env.iter().cloned());
     let intent = Intent {
         session_id: terminal.to_owned(),
         run_id: run.to_owned(),

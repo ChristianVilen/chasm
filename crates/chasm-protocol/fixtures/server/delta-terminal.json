@@ -25,6 +25,26 @@
         }
       },
       {
+        "Upsert": {
+          "Terminal": {
+            "id": "01JEB6T0000000000000000004",
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/with space"
+            },
+            "kind": "CommandPopup",
+            "run": 1,
+            "lifecycle": {
+              "Exited": { "status": 0 }
+            },
+            "cwd": "/Users/me/code/chasm__worktrees/with space",
+            "created_ms": 1764850000000,
+            "last_activity_ms": 1764850200000,
+            "bell_seq": 0
+          }
+        }
+      },
+      {
         "Remove": {
           "Terminal": {
             "id": "01JEB6T0000000000000000003"

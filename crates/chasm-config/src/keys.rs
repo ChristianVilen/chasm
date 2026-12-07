@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 /// What a key does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Binding {
+pub enum KeyBinding {
     /// A built-in command, by its name in [`COMMAND_NAMES`].
     Command(String),
     /// A popup of `popups`, with `args` appended to its command.
@@ -36,9 +36,9 @@ pub struct Keys {
     /// `keys.prefix_key`: the key that arms the prefix. Default `ctrl-f`.
     pub prefix_key: String,
     /// `keys.prefix.<key>`.
-    pub prefix: BTreeMap<String, Binding>,
+    pub prefix: BTreeMap<String, KeyBinding>,
     /// `keys.direct.<key>`.
-    pub direct: BTreeMap<String, Binding>,
+    pub direct: BTreeMap<String, KeyBinding>,
 }
 
 pub const DEFAULT_PREFIX_KEY: &str = "ctrl-f";
@@ -56,29 +56,33 @@ impl Default for Keys {
 impl Keys {
     /// Every key bound after the prefix: the built-ins with the file's
     /// entries over them, unbound ones left out.
-    pub fn prefix_bindings(&self) -> Vec<(String, Binding)> {
+    pub fn prefix_bindings(&self) -> Vec<(String, KeyBinding)> {
         overlay(DEFAULT_PREFIX, &self.prefix)
     }
 
     /// Every key bound without the prefix.
-    pub fn direct_bindings(&self) -> Vec<(String, Binding)> {
+    pub fn direct_bindings(&self) -> Vec<(String, KeyBinding)> {
         overlay(DEFAULT_DIRECT, &self.direct)
     }
 }
 
-fn overlay(defaults: &[(&str, &str)], user: &BTreeMap<String, Binding>) -> Vec<(String, Binding)> {
-    let user_keys: Vec<(String, &Binding)> = user.iter().map(|(k, b)| (canonical(k), b)).collect();
-    let mut out: Vec<(String, Binding)> = defaults
+fn overlay(
+    defaults: &[(&str, &str)],
+    user: &BTreeMap<String, KeyBinding>,
+) -> Vec<(String, KeyBinding)> {
+    let user_keys: Vec<(String, &KeyBinding)> =
+        user.iter().map(|(k, b)| (canonical(k), b)).collect();
+    let mut out: Vec<(String, KeyBinding)> = defaults
         .iter()
         .filter(|(key, _)| {
             let key = canonical(key);
             !user_keys.iter().any(|(k, _)| *k == key)
         })
-        .map(|(key, name)| ((*key).to_owned(), Binding::Command((*name).to_owned())))
+        .map(|(key, name)| ((*key).to_owned(), KeyBinding::Command((*name).to_owned())))
         .collect();
     out.extend(
         user.iter()
-            .filter(|(_, b)| **b != Binding::None)
+            .filter(|(_, b)| **b != KeyBinding::None)
             .map(|(k, b)| (k.clone(), b.clone())),
     );
     out
@@ -357,10 +361,10 @@ pub fn check_prefix_key(key: &str) -> Result<(), String> {
 
 /// What a binding's text says: `none`, `popup <name> [args…]`, or a
 /// command's name.
-pub fn parse_binding(text: &str) -> Result<Binding, String> {
+pub fn parse_binding(text: &str) -> Result<KeyBinding, String> {
     let text = text.trim();
     if text == "none" {
-        return Ok(Binding::None);
+        return Ok(KeyBinding::None);
     }
     let (word, rest) = text
         .split_once(char::is_whitespace)
@@ -372,13 +376,13 @@ pub fn parse_binding(text: &str) -> Result<Binding, String> {
         if name.is_empty() {
             return Err("expected `popup <name>`".to_owned());
         }
-        return Ok(Binding::Popup {
+        return Ok(KeyBinding::Popup {
             name: name.to_owned(),
             args: args.to_owned(),
         });
     }
     if COMMAND_NAMES.contains(&text) {
-        return Ok(Binding::Command(text.to_owned()));
+        return Ok(KeyBinding::Command(text.to_owned()));
     }
     Err(format!(
         "expected a command, `popup <name>` or `none`, not {text:?}"
@@ -427,14 +431,14 @@ mod tests {
 
     #[test]
     fn bindings_read_each_form() {
-        assert_eq!(parse_binding("none"), Ok(Binding::None));
+        assert_eq!(parse_binding("none"), Ok(KeyBinding::None));
         assert_eq!(
             parse_binding("split-right"),
-            Ok(Binding::Command("split-right".into()))
+            Ok(KeyBinding::Command("split-right".into()))
         );
         assert_eq!(
             parse_binding("popup files  --zoxide -d"),
-            Ok(Binding::Popup {
+            Ok(KeyBinding::Popup {
                 name: "files".into(),
                 args: "--zoxide -d".into()
             })
@@ -446,21 +450,21 @@ mod tests {
     #[test]
     fn the_file_merges_over_the_built_ins() {
         let mut keys = Keys::default();
-        keys.prefix.insert("x".into(), Binding::None);
+        keys.prefix.insert("x".into(), KeyBinding::None);
         keys.prefix.insert(
             "ctrl-f".into(),
-            Binding::Popup {
+            KeyBinding::Popup {
                 name: "files".into(),
                 args: String::new(),
             },
         );
         keys.prefix
-            .insert("shift-v".into(), Binding::Command("toggle-zoom".into()));
+            .insert("shift-v".into(), KeyBinding::Command("toggle-zoom".into()));
         let bound = keys.prefix_bindings();
         assert!(!bound.iter().any(|(k, _)| k == "x"));
         assert!(bound.iter().any(|(k, _)| k == "ctrl-f"));
         assert_eq!(bound.iter().filter(|(k, _)| k == "shift-v").count(), 1);
-        assert!(bound.contains(&("shift-v".into(), Binding::Command("toggle-zoom".into()))));
-        assert!(bound.contains(&("c".into(), Binding::Command("new-shell-tab".into()))));
+        assert!(bound.contains(&("shift-v".into(), KeyBinding::Command("toggle-zoom".into()))));
+        assert!(bound.contains(&("c".into(), KeyBinding::Command("new-shell-tab".into()))));
     }
 }

@@ -118,7 +118,7 @@ pub(crate) fn starts_in(
         | Action::ApproveAlways { session, .. }
         | Action::Deny { session, .. }
         | Action::Answer { session, .. } => session_dir(session)?.into_iter().collect(),
-        Action::CreateShell { .. } | Action::EnsurePopup { .. } => {
+        Action::CreateShell { .. } | Action::EnsurePopup { .. } | Action::RunPopup { .. } => {
             target.map(PathBuf::from).into_iter().collect()
         }
         Action::Layout(_) if fresh => target.map(PathBuf::from).into_iter().collect(),

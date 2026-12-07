@@ -1248,7 +1248,8 @@ fn placeable(
         Binding::Terminal { terminal } => {
             let row: Option<(String, String, String, String)> = tx
                 .query_row(
-                    "SELECT project_id, worktree, kind, current_run FROM terminals \
+                    "SELECT project_id, worktree, \
+                     CASE WHEN one_shot THEN 'popup' ELSE kind END, current_run FROM terminals \
                      WHERE terminal_id = ?1 AND closed_at IS NULL",
                     [terminal.to_string()],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),

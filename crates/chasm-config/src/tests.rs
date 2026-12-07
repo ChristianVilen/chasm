@@ -355,12 +355,12 @@ fn keys_popups_and_sizes_are_read() {
     assert_eq!(c.keys.prefix_key, "ctrl-space");
     assert_eq!(
         c.keys.prefix["ctrl-f"],
-        Binding::Popup {
+        KeyBinding::Popup {
             name: "files".into(),
             args: "--zoxide".into()
         }
     );
-    assert_eq!(c.keys.prefix["x"], Binding::None);
+    assert_eq!(c.keys.prefix["x"], KeyBinding::None);
     assert_eq!(c.keys.direct.len(), 1);
     let files = &c.popups["files"];
     assert_eq!(files.size, SizeSpec::Dims(Dims::percent(60)));
@@ -387,7 +387,7 @@ fn a_channel_overrides_single_keys_and_popups() {
          channels:\n  dev-x:\n    popups:\n      p: { command: b }\n    keys:\n      prefix:\n        ctrl-f: none\n",
     );
     assert_eq!(c.popups["p"].command, "b");
-    assert_eq!(c.keys.prefix["ctrl-f"], Binding::None);
+    assert_eq!(c.keys.prefix["ctrl-f"], KeyBinding::None);
     assert!(c.keys.prefix.contains_key("ctrl-y"));
 }
 
