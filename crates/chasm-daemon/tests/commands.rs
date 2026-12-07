@@ -4445,3 +4445,65 @@ fn turns_a_rate_limit_failed_are_continued_once_it_resets() {
     // Each was continued once, and the session the user sent to not at all.
     assert_eq!(auto_continue(reset + slack + 60_000), None);
 }
+
+/// An idle stop isn't activity: the session's row keeps its time when
+/// chasmd starts again and projects the stop without its cache.
+#[test]
+fn an_idle_stop_keeps_its_rows_time_across_a_restart_without_a_cache() {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let script = format!(
+        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n{}\n{}\n### hang\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
+        user_line(&u(1), "hi"),
+        system_init(),
+        replay(&u(1), "hi"),
+        assistant("msg_1", "hello"),
+        result(),
+    );
+    let mut live = Live::new(&[&script]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let activity = |live: &Live, what: &str, want: Option<i64>| {
+        let mut app = App::new(live);
+        let index = app.subscribe(Topic::Index {});
+        let mut got = 0;
+        app.wait(what, |app| {
+            app.summary(index, session).is_some_and(|s| {
+                got = s.last_activity_ms;
+                s.status == chasm_protocol::SessionStatus::Idle {} && want.is_none_or(|w| w == got)
+            })
+        });
+        got
+    };
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "hi", SendMode::Queue)), done(None));
+    wait_until("the turn to end", || {
+        live.live_state(&session_id).last_turn_end.is_some()
+    });
+    drop(app);
+    let ended = live.live_state(&session_id).last_turn_end.unwrap().at_ms;
+    let stop = ended + 3_600_000;
+    match live.ctl(chasm_daemon::ctl::Request::IdleStop { now_ms: Some(stop) }) {
+        chasm_daemon::ctl::Response::IdleStopped(stopped) => {
+            assert_eq!(stopped, [session_id.as_str()])
+        }
+        other => panic!("{other:?}"),
+    }
+    wait_until("the run to end", || {
+        matches!(
+            live.live_state(&session_id).run,
+            chasm_model::RunState::Ended { .. }
+        )
+    });
+    let before = activity(&live, "the stopped row", None);
+    assert!(before < stop, "{before}");
+    live.kill9();
+    let dir = &live.env.paths.data_dir;
+    fs::remove_file(dir.join("cache.sqlite")).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(dir.join(format!("cache.sqlite{suffix}")));
+    }
+    live.start();
+    activity(&live, "the same time after the restart", Some(before));
+}

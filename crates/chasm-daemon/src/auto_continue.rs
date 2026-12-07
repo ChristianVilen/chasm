@@ -44,9 +44,10 @@ pub const MAX_LATE: Duration = Duration::from_secs(60 * 60);
 /// How often a pass runs.
 const EVERY: Duration = Duration::from_secs(5);
 
-/// When the next session may be continued, in ms.
+/// When the latest session was continued, in ms. Held through a pass, so
+/// passes take turns.
 #[derive(Default)]
-pub struct Pace(Mutex<i64>);
+pub struct Pace(Mutex<Option<i64>>);
 
 /// Passes every [`EVERY`] while chasmd runs, once recovery has finished.
 pub(crate) fn spawn(shared: Weak<Shared>) {
@@ -72,36 +73,53 @@ fn ms(d: Duration) -> i64 {
     i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The rejection episode of run `run` whose failed turn is due to be
-/// continued at `now`, if one is.
-fn due(live: &LiveState, run: RunSeq, now: i64) -> Option<&RateLimitEpisode> {
+/// The rejection episode of run `run` that failed its latest turn, with a
+/// known reset, if one did; `run` still running and waiting for a prompt.
+fn failed(live: &LiveState, run: RunSeq) -> Option<(&RateLimitEpisode, i64)> {
     let ep = live.rate_limit_rejection.as_ref()?;
     let reset = ep.resets_at_ms?;
     if ep.run != run
         || live.run != (RunState::Running { run })
         || !matches!(live.turn, TurnState::Idle {})
         || !live.open_requests.is_empty()
-        || now < reset.saturating_add(ms(SLACK))
-        || now >= reset.saturating_add(ms(MAX_LATE))
     {
         return None;
     }
-    // The latest turn is the one the limit failed.
     let end = live.last_turn_end.as_ref()?;
     let failed = end.turn.run == run
         && Some(end.turn) == live.last_turn
         && end.at_ms >= ep.since_ms
         && matches!(end.outcome, TurnOutcome::Error { .. });
-    failed.then_some(ep)
+    failed.then_some((ep, reset))
 }
 
-/// One pass at `now`: continues the first session due, if the last was
-/// continued at least [`STAGGER`] ago, and returns it.
+/// The rejection episode of run `run` whose failed turn is due to be
+/// continued at `now`, if one is.
+fn due(live: &LiveState, run: RunSeq, now: i64) -> Option<&RateLimitEpisode> {
+    let (ep, reset) = failed(live, run)?;
+    let window = reset.saturating_add(ms(SLACK))..reset.saturating_add(ms(MAX_LATE));
+    window.contains(&now).then_some(ep)
+}
+
+/// Whether run `run` waits at `now` for chasm to continue the turn its
+/// rate limit failed, before or once that is due.
+pub(crate) fn pending(live: &LiveState, run: RunSeq, now: i64) -> bool {
+    failed(live, run).is_some_and(|(_, reset)| now < reset.saturating_add(ms(MAX_LATE)))
+}
+
+/// One pass at `now`: continues the first session due, unless one was
+/// continued less than [`STAGGER`] before, and returns it.
 pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Option<String>, String> {
     if !shared.settings.config().agents.auto_continue {
         return Ok(None);
     }
-    if now < *shared.continue_pace.0.lock().unwrap() {
+    let mut pace = shared
+        .continue_pace
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // A pass as of another time than the last's isn't held back by it.
+    if pace.is_some_and(|last| (last..last.saturating_add(ms(STAGGER))).contains(&now)) {
         return Ok(None);
     }
     let candidates = crate::idle_stop::candidates(&shared.db()).map_err(|e| e.to_string())?;
@@ -109,33 +127,51 @@ pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Option<String>, String> {
         let Some(seq) = parse_run(&run) else {
             continue;
         };
-        let live = shared.engine().live(&session)?;
-        let Some(ep) = due(&live, seq, now) else {
-            continue;
+        // One session's trouble doesn't hold back the others.
+        let live = match shared.engine().live(&session) {
+            Ok(live) => live,
+            Err(e) => {
+                eprintln!("chasmd: session {session}: cannot check it to continue: {e}");
+                continue;
+            }
         };
-        if continue_turn(shared, &session, &run, seq, ep, now)? {
-            *shared.continue_pace.0.lock().unwrap() = now.saturating_add(ms(STAGGER));
-            return Ok(Some(session));
+        if due(&live, seq, now).is_none() {
+            continue;
+        }
+        match continue_turn(shared, &session, &run, seq, now) {
+            Ok(true) => {
+                *pace = Some(now);
+                return Ok(Some(session));
+            }
+            Ok(false) => {}
+            Err(e) => eprintln!("chasmd: session {session}: cannot continue it: {e}"),
         }
     }
     Ok(None)
 }
 
-/// Queues [`TEXT`] to `session`, whose episode `ep` failed its turn,
-/// unless it was continued already or anything says it shouldn't be:
-/// whether it was.
+/// Queues [`TEXT`] to `session`, whose turn a rate limit failed, unless
+/// it was continued already or anything says it shouldn't be: whether it
+/// was.
 fn continue_turn(
     shared: &Arc<Shared>,
     session: &str,
     run_id: &str,
     run: RunSeq,
-    ep: &RateLimitEpisode,
     now: i64,
 ) -> Result<bool, String> {
     let sql = |e: rusqlite::Error| e.to_string();
     if !shared.state().session_blockers(session).is_empty() || shared.resuming(session) {
         return Ok(false);
     }
+    // Read again, just before deciding: a prompt may have been sent, or
+    // the limit reported again, since the pass looked. A write queued
+    // after the mark is one this read may not show yet.
+    let mark = crate::idle_stop::writes_mark(&shared.db(), session).map_err(sql)?;
+    let live = shared.engine().live(session)?;
+    let Some(ep) = due(&live, run, now) else {
+        return Ok(false);
+    };
     // The attention cause the episode raises, so one row per episode.
     let cause = format!("limit:{session}:{}:{}", ep.run, ep.offset);
     {
@@ -155,7 +191,7 @@ fn continue_turn(
         let sent_since: bool = tx
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 \
-                 AND (status = 'queued' OR queued_at > ?2)) \
+                 AND (status = 'queued' OR queued_at >= ?2)) \
                  OR EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 \
                  AND status = 'pending' AND kind IN ('user', 'raw')) \
                  OR EXISTS (SELECT 1 FROM stop_intents WHERE session_id = ?1 AND run_id = ?3)",
@@ -166,7 +202,11 @@ fn continue_turn(
         let st = shared.state();
         if continued
             || sent_since
+            || crate::idle_stop::writes_mark(&tx, session).map_err(sql)? != mark
+            || crate::scheduler::in_flight(&tx, session, run_id, &live).map_err(sql)?
             || disposition::read(&tx, session).map_err(sql)?.set_aside()
+            || crate::worktree::holds(&tx, session).map_err(sql)?
+            || crate::removal::holds_session(&tx, session).map_err(sql)?
             || crate::rewind::stepping(&tx, session).map_err(sql)?
             || !matches!(
                 writable(&tx, &st, session, run).map_err(sql)?,
@@ -185,13 +225,13 @@ fn continue_turn(
             &[],
             SendMode::Queue,
             Some(crate::prompts::Sender::Chasm {}),
-            now,
+            crate::now_ms(),
         )
         .map_err(sql)?;
         tx.execute(
             "INSERT INTO auto_continues (cause_id, session_id, action_id, at_ms) \
              VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![cause, session, action.to_string(), now],
+            rusqlite::params![cause, session, action.to_string(), crate::now_ms()],
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)?;

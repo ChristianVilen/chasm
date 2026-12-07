@@ -1777,7 +1777,16 @@ fn cold_live(
         projector.begin_run(seq);
     }
     let by_chasm = seal::stopped_by_chasm(db, session, run).ok().flatten();
-    projector.end(crate::session::outcome(end, by_chasm), ended_ms);
+    let outcome = crate::session::outcome(end, by_chasm);
+    // Stopping an agent that was doing nothing isn't activity: it ended
+    // when its last turn did, as far as anything shows.
+    let at_ms = match outcome {
+        chasm_model::RunOutcome::IdleStopped {} => {
+            (projector.live().last_turn_end.as_ref()).map_or(0, |end| end.at_ms)
+        }
+        _ => ended_ms,
+    };
+    projector.end(outcome, at_ms);
     let mut live = projector.live().clone();
     if let chasm_model::RunState::Ended { cut_turn, .. } = &mut live.run {
         *cut_turn = None;

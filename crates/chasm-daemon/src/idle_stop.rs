@@ -64,8 +64,9 @@ pub(crate) fn spawn(shared: Weak<Shared>) {
         });
 }
 
-/// Why a live run is not stopped however long it idles, if it isn't.
-fn veto(live: &LiveState, run: RunSeq, now: i64) -> Option<&'static str> {
+/// Why a live run is not stopped however long it idles, if it isn't;
+/// `continuing` if `agents.auto_continue` is on.
+fn veto(live: &LiveState, run: RunSeq, now: i64, continuing: bool) -> Option<&'static str> {
     if live.run != (RunState::Running { run }) {
         return Some("its run isn't the one running");
     }
@@ -87,6 +88,9 @@ fn veto(live: &LiveState, run: RunSeq, now: i64) -> Option<&'static str> {
         .is_some_and(|ep| ep.run == run && ep.active_at(now))
     {
         return Some("it waits for a rate limit to reset");
+    }
+    if continuing && crate::auto_continue::pending(live, run, now) {
+        return Some("chasm is to continue the turn its rate limit failed");
     }
     None
 }
@@ -114,6 +118,18 @@ fn turn_idle_since(live: &LiveState, session: &str, run: RunSeq, seen: &Seen, no
     }
 }
 
+/// The latest prompt or raw write to `session` chasm has queued for its
+/// agent: one queued after this was read is something the agent may yet
+/// need its process for.
+pub(crate) fn writes_mark(db: &Connection, session: &str) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM outbox \
+         WHERE session_id = ?1 AND kind IN ('user', 'raw')",
+        [session],
+        |r| r.get(0),
+    )
+}
+
 /// The sessions whose current run is live and not being stopped.
 pub(crate) fn candidates(db: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
     let mut stmt = db.prepare(
@@ -135,6 +151,7 @@ pub fn sweep(shared: &Arc<Shared>, now: i64) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     };
     let period = i64::try_from(period.as_millis()).unwrap_or(i64::MAX);
+    let continuing = shared.settings.config().agents.auto_continue;
     let candidates = candidates(&shared.db()).map_err(|e| e.to_string())?;
     let mut live_runs = HashSet::new();
     let mut stopped = Vec::new();
@@ -143,8 +160,15 @@ pub fn sweep(shared: &Arc<Shared>, now: i64) -> Result<Vec<String>, String> {
             continue;
         };
         live_runs.insert((session.clone(), seq));
-        let live = shared.engine().live(&session)?;
-        if veto(&live, seq, now).is_some() {
+        // One session's trouble doesn't keep the others running.
+        let live = match shared.engine().live(&session) {
+            Ok(live) => live,
+            Err(e) => {
+                eprintln!("chasmd: session {session}: cannot check it for idling: {e}");
+                continue;
+            }
+        };
+        if veto(&live, seq, now, continuing).is_some() {
             shared
                 .idle_seen
                 .0
@@ -156,8 +180,10 @@ pub fn sweep(shared: &Arc<Shared>, now: i64) -> Result<Vec<String>, String> {
         if now.saturating_sub(idle_since(&live, &session, seq, &shared.idle_seen, now)) < period {
             continue;
         }
-        if stop_idle(shared, &session, &run, seq, now)? {
-            stopped.push(session);
+        match stop_idle(shared, &session, &run, seq, now, period, continuing) {
+            Ok(true) => stopped.push(session),
+            Ok(false) => {}
+            Err(e) => eprintln!("chasmd: session {session}: cannot stop it for idling: {e}"),
         }
     }
     // Forget runs that ended or were stopped.
@@ -173,15 +199,21 @@ fn stop_idle(
     run: &str,
     seq: RunSeq,
     now: i64,
+    period: i64,
+    continuing: bool,
 ) -> Result<bool, String> {
     let sql = |e: rusqlite::Error| e.to_string();
     if !shared.state().session_blockers(session).is_empty() || shared.resuming(session) {
         return Ok(false);
     }
     // Read again, just before deciding: a turn or request may have
-    // started since the sweep looked.
+    // started since the sweep looked. A write queued after the mark is
+    // one this read may not show yet.
+    let mark = writes_mark(&shared.db(), session).map_err(sql)?;
     let live = shared.engine().live(session)?;
-    if veto(&live, seq, now).is_some() {
+    if veto(&live, seq, now, continuing).is_some()
+        || now.saturating_sub(idle_since(&live, session, seq, &shared.idle_seen, now)) < period
+    {
         return Ok(false);
     }
     let requested = {
@@ -200,6 +232,7 @@ fn stop_idle(
             )
             .map_err(sql)?;
         if busy
+            || writes_mark(&tx, session).map_err(sql)? != mark
             || crate::scheduler::in_flight(&tx, session, run, &live).map_err(sql)?
             || disposition::is_settled(&tx, session).map_err(sql)?
             || crate::worktree::holds(&tx, session).map_err(sql)?
@@ -243,12 +276,12 @@ mod tests {
     #[test]
     fn a_run_is_vetoed_while_anything_could_need_it() {
         let run = RunSeq(2);
-        assert_eq!(veto(&idle(run), run, 0), None);
-        assert!(veto(&idle(run), RunSeq(3), 0).is_some());
+        assert_eq!(veto(&idle(run), run, 0, false), None);
+        assert!(veto(&idle(run), RunSeq(3), 0, false).is_some());
 
         let mut live = idle(run);
         live.provider_session = None;
-        assert!(veto(&live, run, 0).is_some());
+        assert!(veto(&live, run, 0, false).is_some());
 
         let mut live = idle(run);
         live.turn = TurnState::Running {
@@ -256,7 +289,7 @@ mod tests {
             cause: chasm_model::TurnCause::Resume {},
             since_ms: 0,
         };
-        assert_eq!(veto(&live, run, 0), Some("a turn runs"));
+        assert_eq!(veto(&live, run, 0, false), Some("a turn runs"));
 
         let mut live = idle(run);
         let task = |status| TaskState {
@@ -267,9 +300,9 @@ mod tests {
             item: None,
         };
         live.tasks = vec![task(TaskStatus::Completed), task(TaskStatus::Running)];
-        assert_eq!(veto(&live, run, 0), Some("a background task runs"));
+        assert_eq!(veto(&live, run, 0, false), Some("a background task runs"));
         live.tasks.pop();
-        assert_eq!(veto(&live, run, 0), None);
+        assert_eq!(veto(&live, run, 0, false), None);
 
         let mut live = idle(run);
         live.rate_limit_rejection = Some(RateLimitEpisode {
@@ -278,8 +311,25 @@ mod tests {
             since_ms: 0,
             resets_at_ms: Some(100),
         });
-        assert!(veto(&live, run, 99).is_some());
-        assert_eq!(veto(&live, run, 100), None);
+        assert!(veto(&live, run, 99, false).is_some());
+        assert_eq!(veto(&live, run, 100, false), None);
+        // Past the reset, while chasm may still continue the turn the
+        // limit failed.
+        let turn = TurnId { run, n: 1 };
+        live.last_turn = Some(turn);
+        live.last_turn_end = Some(TurnEnd {
+            turn,
+            outcome: TurnOutcome::Error {
+                message: "limit".into(),
+            },
+            since_ms: 0,
+            at_ms: 1,
+        });
+        let late = 100 + crate::auto_continue::MAX_LATE.as_millis() as i64;
+        assert!(veto(&live, run, 100, true).is_some());
+        assert!(veto(&live, run, late - 1, true).is_some());
+        assert_eq!(veto(&live, run, late, true), None);
+        assert_eq!(veto(&live, run, 100, false), None);
     }
 
     /// A run idles from its latest turn's end, or from when it was first
