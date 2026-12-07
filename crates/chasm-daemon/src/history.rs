@@ -29,7 +29,7 @@ use chasm_protocol::{
     FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistoryResume,
     HistorySnippet, HistoryTool,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags};
 
 /// How often the indexer looks for changed transcripts.
 const INTERVAL: Duration = Duration::from_secs(5);
@@ -442,8 +442,9 @@ impl SearchWorker {
     }
 
     /// The chasm session, not settled, that runs `harness`'s session
-    /// `native_id`. A settled one can't be shown, so the hit resumes as
-    /// the harness's adapter says.
+    /// `native_id` ([`crate::command::owner_of_provider_session`]). A
+    /// settled one can't be shown, so the hit resumes as the harness's
+    /// adapter says.
     fn chasm_session(&mut self, harness: Harness, native_id: &str) -> Option<chasm_model::SessionId> {
         if self.chasm.is_none() {
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -452,21 +453,10 @@ impl SearchWorker {
                 .inspect_err(|e| eprintln!("chasmd: cannot open the database to search: {e}"))
                 .ok();
         }
-        let found = self
-            .chasm
-            .as_ref()?
-            .prepare_cached(
-                "SELECT p.session_id FROM provider_sessions p \
-             JOIN sessions s ON s.session_id = p.session_id \
-             WHERE p.provider_session_id = ?1 AND s.harness = ?2 AND NOT EXISTS ( \
-               SELECT 1 FROM dispositions d \
-               WHERE d.session_id = p.session_id AND d.kind = 'settled')",
-            )
-            .and_then(|mut stmt| {
-                stmt.query_row([native_id, harness.as_str()], |r| r.get::<_, String>(0))
-            });
-        match found.optional() {
-            Ok(id) => id?.parse().ok(),
+        let found =
+            crate::command::owner_of_provider_session(self.chasm.as_ref()?, harness, native_id);
+        match found {
+            Ok(id) => id,
             Err(e) => {
                 eprintln!("chasmd: cannot look up {harness:?} session {native_id}: {e}");
                 None

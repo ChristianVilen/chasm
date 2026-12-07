@@ -766,16 +766,27 @@ fn driver_of(
     Ok(crate::harness::driver(harness).map_err(Rejection::from))
 }
 
-/// The chasm session, not settled, that runs provider session `native`.
-fn owner_of_provider_session(tx: &Connection, native: &str) -> rusqlite::Result<Option<SessionId>> {
-    let id: Option<String> = tx
-        .query_row(
+/// The chasm session, not settled, whose conversation is `harness`'s
+/// session `native`: Show and Continue open it. Not one a rewind of it
+/// went back from, which holds the prompts the rewind took out; until
+/// the rewind is undone, that one is a conversation of its own.
+pub(crate) fn owner_of_provider_session(
+    db: &Connection,
+    harness: Harness,
+    native: &str,
+) -> rusqlite::Result<Option<SessionId>> {
+    let id: Option<String> = db
+        .prepare_cached(
             "SELECT p.session_id FROM provider_sessions p \
              JOIN sessions s ON s.session_id = p.session_id \
-             WHERE p.provider_session_id = ?1 AND NOT EXISTS ( \
-               SELECT 1 FROM dispositions d \
-               WHERE d.session_id = p.session_id AND d.kind = 'settled')",
-            [native],
+             WHERE p.provider_session_id = ?1 AND coalesce(s.harness, ?3) = ?2 \
+               AND NOT EXISTS (SELECT 1 FROM dispositions d \
+                 WHERE d.session_id = p.session_id AND d.kind = 'settled') \
+               AND NOT EXISTS (SELECT 1 FROM session_rewinds r \
+                 WHERE r.session_id = p.session_id AND r.provider = p.provider_session_id)",
+        )?
+        .query_row(
+            params![native, harness.as_str(), Harness::Claude.as_str()],
             |r| r.get(0),
         )
         .optional()?;
@@ -987,7 +998,7 @@ fn decide(
                 if fork_tip.is_none()
                     && let Some(existing) = resume
                         .as_deref()
-                        .map(|native| owner_of_provider_session(tx, native))
+                        .map(|native| owner_of_provider_session(tx, *harness, native))
                         .transpose()?
                         .flatten() =>
             {
@@ -2407,9 +2418,42 @@ mod tests {
             [pi.to_string()],
         )
         .unwrap();
-        assert_eq!(owner_of_provider_session(&db, "n").unwrap(), None);
+        assert_eq!(
+            owner_of_provider_session(&db, Harness::Pi, "n").unwrap(),
+            None
+        );
         assert_eq!(fork_owner(&db, Harness::Pi, "n").unwrap(), Some(pi));
         assert_eq!(fork_owner(&db, Harness::Agy, "n").unwrap(), None);
+    }
+
+    /// The conversation a rewind went back from isn't the session's any
+    /// more, while the rewind stands; the one it goes on in is.
+    #[test]
+    fn a_conversation_rewound_from_has_no_owner_until_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let session = SessionId(ulid::Ulid::generate());
+        insert_session(&db, session, "/", Harness::Claude, false, 0).unwrap();
+        for native in ["before", "after"] {
+            db.execute(
+                "INSERT INTO provider_sessions (provider_session_id, session_id) \
+                 VALUES (?1, ?2)",
+                params![native, session.to_string()],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
+             cut_run, cut_seq, after_run, provider, files, created_at) \
+             VALUES ('r', ?1, 'p', 'text', '1', 0, '1', 'before', '{\"Kept\":{}}', 0)",
+            [session.to_string()],
+        )
+        .unwrap();
+        let owner = |native| owner_of_provider_session(&db, Harness::Claude, native).unwrap();
+        assert_eq!(owner("before"), None);
+        assert_eq!(owner("after"), Some(session));
+        db.execute("DELETE FROM session_rewinds", []).unwrap();
+        assert_eq!(owner("before"), Some(session));
     }
 
     #[test]
