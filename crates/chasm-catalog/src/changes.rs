@@ -53,6 +53,19 @@ pub struct ChangedFile {
     pub status: char,
     /// Lines added and deleted; `None` for a binary file.
     pub lines: Option<(u64, u64)>,
+    /// With [`Whitespace::Hidden`], its lines changed only in their
+    /// whitespace: it is listed with no lines added or deleted. A file
+    /// whose only change is its mode or path never is.
+    pub whitespace_only: bool,
+}
+
+/// Whether a comparison counts changes to whitespace alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Whitespace {
+    #[default]
+    Shown,
+    /// As `git diff -w`: a change to a line's whitespace alone is none.
+    Hidden,
 }
 
 /// The files a comparison changes, in git's order (by path).
@@ -155,39 +168,66 @@ const DIFF: &[&str] = &[
     "--submodule=short",
 ];
 
-/// The files changed from `from` to `to` in the worktree at `dir`.
+/// The files changed from `from` to `to` in the worktree at `dir`. With
+/// whitespace hidden, a file is still listed when its only changes were to
+/// whitespace, so the list holds the same files either way; its counts are
+/// `-w`'s.
 pub fn files(
     tools: &Tools,
     dir: &Path,
     from: &str,
     to: &End,
+    whitespace: Whitespace,
     deadline: Instant,
 ) -> Result<FileList, String> {
     let live = match to {
         End::Live => Some(Live::new(tools, dir, &[], deadline)?),
         End::Tree(_) => None,
     };
-    let mut args: Vec<&str> = DIFF.to_vec();
-    args.extend(["--raw", "--numstat", "-z", from]);
-    if let End::Tree(to) = to {
-        args.push(to);
-    }
-    args.push("--");
     let env = live.as_ref().map(|l| l.env());
-    let out = git_capped(
-        tools,
-        dir,
-        &args,
-        env.as_ref().map_or(&[][..], |e| &e[..]),
-        deadline,
-        LIST_CAP,
-    )?
-    .ok_or("too many files changed to list")?;
-    parse_files(&out)
+    let env = env.as_ref().map_or(&[][..], |e| &e[..]);
+    let list = |extra: &[&str]| {
+        let mut args: Vec<&str> = DIFF.to_vec();
+        args.extend(extra);
+        args.extend(["--raw", "--numstat", "-z", from]);
+        if let End::Tree(to) = to {
+            args.push(to);
+        }
+        args.push("--");
+        let out = git_capped(tools, dir, &args, env, deadline, LIST_CAP)?
+            .ok_or("too many files changed to list")?;
+        parse_files(&out)
+    };
+    let mut files = list(&[])?;
+    if whitespace == Whitespace::Hidden {
+        let counted = list(&["-w"])?;
+        hide_whitespace(&mut files.files, &counted.files);
+    }
+    Ok(files)
+}
+
+/// Gives `files` the counts of `counted`, the same comparison's files
+/// with whitespace hidden. `-w` leaves out a file whose lines changed only
+/// in whitespace: it keeps no lines and is marked so.
+fn hide_whitespace(files: &mut [ChangedFile], counted: &[ChangedFile]) {
+    let key = |f: &ChangedFile| (f.path.clone(), f.old_path.clone());
+    let counts: std::collections::HashMap<_, _> =
+        counted.iter().map(|f| (key(f), f.lines)).collect();
+    for file in files {
+        match counts.get(&key(file)) {
+            Some(lines) => file.lines = *lines,
+            None if file.lines.is_some_and(|(a, d)| a + d > 0) => {
+                file.lines = Some((0, 0));
+                file.whitespace_only = true;
+            }
+            None => {}
+        }
+    }
 }
 
 /// The patch of the file at `path`, at `old_path` before a rename or
 /// copy, from `from` to `to` in the worktree at `dir`.
+#[allow(clippy::too_many_arguments)]
 pub fn patch(
     tools: &Tools,
     dir: &Path,
@@ -195,6 +235,7 @@ pub fn patch(
     to: &End,
     path: &str,
     old_path: Option<&str>,
+    whitespace: Whitespace,
     deadline: Instant,
 ) -> Result<Patch, String> {
     let paths: Vec<&str> = old_path.into_iter().chain([path]).collect();
@@ -205,6 +246,9 @@ pub fn patch(
         End::Tree(_) => None,
     };
     let mut args = DIFF.to_vec();
+    if whitespace == Whitespace::Hidden {
+        args.push("-w");
+    }
     args.extend(["--unified=3", from]);
     if let End::Tree(to) = to {
         args.push(to);
@@ -302,6 +346,7 @@ fn parse_files(bytes: &[u8]) -> Result<FileList, String> {
             old_path,
             status,
             lines,
+            whitespace_only: false,
         });
     }
     if fields.next().is_some() {
@@ -449,6 +494,7 @@ mod tests {
             old_path: old.map(Into::into),
             status,
             lines,
+            whitespace_only: false,
         }
     }
 

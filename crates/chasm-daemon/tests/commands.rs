@@ -1114,6 +1114,7 @@ fn a_turns_changes_run_between_its_checkpoints() {
             worktree: worktree.clone(),
             scope,
             turns_of: Some(session),
+            ignore_whitespace: false,
         }) else {
             panic!("no changes");
         };
@@ -1139,6 +1140,7 @@ fn a_turns_changes_run_between_its_checkpoints() {
         scope: turn(1),
         path: "notes.txt".into(),
         old_path: None,
+        ignore_whitespace: false,
     }) else {
         panic!("no patch");
     };
@@ -1150,6 +1152,48 @@ fn a_turns_changes_run_between_its_checkpoints() {
     let latest = changes(&mut app, turn(0));
     assert_eq!(paths(&latest), ["later.txt", "notes.txt"]);
     assert!(latest.live);
+
+    // Hiding whitespace, a file only reindented since HEAD stays listed,
+    // marked, with nothing to show.
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-q", "-m", "turns"]);
+    fs::write(cwd.join("later.txt"), "  later\n").unwrap();
+    fs::write(cwd.join("notes.txt"), "kept\n").unwrap();
+    let Ok(FetchBody::Changes { changes: hidden }) = app.fetch(FetchReq::Changes {
+        worktree: worktree.clone(),
+        scope: chasm_protocol::ChangeScope::Uncommitted {},
+        turns_of: None,
+        ignore_whitespace: true,
+    }) else {
+        panic!("no changes");
+    };
+    let counts: Vec<_> = (hidden.files.iter())
+        .map(|f| (f.path.as_str(), f.lines, f.whitespace_only))
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("later.txt", Some((0, 0)), true),
+            ("notes.txt", Some((1, 1)), false)
+        ]
+    );
+    let mut patch = |ignore_whitespace| {
+        let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
+            worktree: worktree.clone(),
+            scope: chasm_protocol::ChangeScope::Uncommitted {},
+            path: "later.txt".into(),
+            old_path: None,
+            ignore_whitespace,
+        }) else {
+            panic!("no patch");
+        };
+        patch
+    };
+    assert_eq!(patch(true), chasm_protocol::FilePatch::Unchanged {});
+    let chasm_protocol::FilePatch::Hunks { hunks, .. } = patch(false) else {
+        panic!("hunks expected");
+    };
+    assert_eq!(hunks[0].lines, ["-later", "+  later"]);
 }
 
 /// A steer sent while the agent is idle starts a turn, so the session can
@@ -1495,6 +1539,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         worktree: worktree.clone(),
         scope: chasm_protocol::ChangeScope::Uncommitted {},
         turns_of: Some(session),
+        ignore_whitespace: false,
     }) else {
         panic!("no changes");
     };
@@ -1508,6 +1553,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         worktree: worktree.clone(),
         scope: first.clone(),
         turns_of: Some(session),
+        ignore_whitespace: false,
     }) else {
         panic!("no changes");
     };
@@ -1517,6 +1563,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         scope: first.clone(),
         path: "notes.txt".into(),
         old_path: None,
+        ignore_whitespace: false,
     }) else {
         panic!("no patch");
     };
@@ -1534,6 +1581,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
             prompt: second,
         },
         turns_of: Some(session),
+        ignore_whitespace: false,
     }) else {
         panic!("no changes");
     };
@@ -1545,6 +1593,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         worktree: worktree.clone(),
         scope: chasm_protocol::ChangeScope::Uncommitted {},
         turns_of: Some("01ARZ3NDEKRSV4RRFFQ69G5FAV".parse().unwrap()),
+        ignore_whitespace: false,
     }) else {
         panic!("no changes");
     };
@@ -1591,6 +1640,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         worktree: worktree.clone(),
         scope: chasm_protocol::ChangeScope::Uncommitted {},
         turns_of: None,
+        ignore_whitespace: false,
     }) else {
         panic!("no changes");
     };
@@ -1605,6 +1655,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         worktree: worktree.clone(),
         scope: first,
         turns_of: None,
+        ignore_whitespace: false,
     }) else {
         panic!("no changes");
     };

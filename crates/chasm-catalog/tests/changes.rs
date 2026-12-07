@@ -5,7 +5,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chasm_catalog::changes::{self, ChangedFile, End, Hunk, PATCH_CAP, Patch};
+use chasm_catalog::changes::{self, ChangedFile, End, Hunk, PATCH_CAP, Patch, Whitespace};
 use support::Sandbox;
 
 fn deadline() -> Instant {
@@ -83,7 +83,15 @@ fn the_base_scope_holds_commits_since_the_merge_base_and_every_uncommitted_chang
     let index = std::fs::read(sandbox.path("repo/.git/worktrees/feature/index")).unwrap();
 
     let base = changes::base(&sandbox.tools, &feature, false, deadline()).unwrap();
-    let list = changes::files(&sandbox.tools, &feature, &base, &End::Live, deadline()).unwrap();
+    let list = changes::files(
+        &sandbox.tools,
+        &feature,
+        &base,
+        &End::Live,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap();
     // main's README commit is not in it.
     assert_eq!(
         names(&list.files),
@@ -103,6 +111,7 @@ fn the_base_scope_holds_commits_since_the_merge_base_and_every_uncommitted_chang
         &End::Live,
         "untracked.txt",
         None,
+        Whitespace::Shown,
         deadline(),
     )
     .unwrap();
@@ -128,7 +137,15 @@ fn the_uncommitted_scope_starts_at_head() {
     write(&feature.join("a.txt"), "one\ntwo\nthree\nfour\n");
 
     let head = changes::base(&sandbox.tools, &feature, true, deadline()).unwrap();
-    let list = changes::files(&sandbox.tools, &feature, &head, &End::Live, deadline()).unwrap();
+    let list = changes::files(
+        &sandbox.tools,
+        &feature,
+        &head,
+        &End::Live,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap();
     assert_eq!(names(&list.files), [('M', "a.txt")]);
     let patch = changes::patch(
         &sandbox.tools,
@@ -137,6 +154,7 @@ fn the_uncommitted_scope_starts_at_head() {
         &End::Live,
         "a.txt",
         None,
+        Whitespace::Shown,
         deadline(),
     )
     .unwrap();
@@ -163,7 +181,15 @@ fn an_unborn_branch_starts_from_the_empty_tree() {
     sandbox.git(&repo, &["init", "-q", "-b", "main"]);
     write(&repo.join("new.txt"), "n\n");
     let base = changes::base(&sandbox.tools, &repo, false, deadline()).unwrap();
-    let list = changes::files(&sandbox.tools, &repo, &base, &End::Live, deadline()).unwrap();
+    let list = changes::files(
+        &sandbox.tools,
+        &repo,
+        &base,
+        &End::Live,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap();
     assert_eq!(names(&list.files), [('A', "new.txt")]);
 }
 
@@ -182,7 +208,15 @@ fn a_turn_compares_the_trees_at_its_two_boundaries() {
     write(&repo.join("later.txt"), "l\n");
 
     let to = End::Tree(after);
-    let list = changes::files(&sandbox.tools, &repo, &before, &to, deadline()).unwrap();
+    let list = changes::files(
+        &sandbox.tools,
+        &repo,
+        &before,
+        &to,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap();
     assert_eq!(names(&list.files), [('M', "a.txt"), ('A', "new.txt")]);
     let patch = changes::patch(
         &sandbox.tools,
@@ -191,13 +225,22 @@ fn a_turn_compares_the_trees_at_its_two_boundaries() {
         &to,
         "a.txt",
         None,
+        Whitespace::Shown,
         deadline(),
     )
     .unwrap();
     assert_eq!(hunks(patch)[0].lines.last().unwrap(), "+4");
 
     // The latest turn ends at the files now.
-    let list = changes::files(&sandbox.tools, &repo, &before, &End::Live, deadline()).unwrap();
+    let list = changes::files(
+        &sandbox.tools,
+        &repo,
+        &before,
+        &End::Live,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap();
     assert_eq!(
         names(&list.files),
         [('M', "a.txt"), ('A', "later.txt"), ('A', "new.txt")]
@@ -216,7 +259,15 @@ fn a_rename_is_one_file_whose_patch_holds_only_the_edit() {
     write(&repo.join("new.txt"), &format!("{body}line 21\n"));
 
     let head = changes::base(&sandbox.tools, &repo, true, deadline()).unwrap();
-    let list = changes::files(&sandbox.tools, &repo, &head, &End::Live, deadline()).unwrap();
+    let list = changes::files(
+        &sandbox.tools,
+        &repo,
+        &head,
+        &End::Live,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap();
     assert_eq!(list.files.len(), 1);
     let file = &list.files[0];
     assert_eq!(
@@ -231,6 +282,7 @@ fn a_rename_is_one_file_whose_patch_holds_only_the_edit() {
         &End::Live,
         "new.txt",
         Some("old.txt"),
+        Whitespace::Shown,
         deadline(),
     )
     .unwrap();
@@ -253,7 +305,15 @@ fn binary_and_mode_only_files_have_no_lines() {
     std::fs::set_permissions(repo.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let head = changes::base(&sandbox.tools, &repo, true, deadline()).unwrap();
-    let list = changes::files(&sandbox.tools, &repo, &head, &End::Live, deadline()).unwrap();
+    let list = changes::files(
+        &sandbox.tools,
+        &repo,
+        &head,
+        &End::Live,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap();
     assert_eq!(names(&list.files), [('M', "b.bin"), ('M', "run.sh")]);
     assert_eq!(list.files[0].lines, None);
     let patch = |path| {
@@ -264,6 +324,7 @@ fn binary_and_mode_only_files_have_no_lines() {
             &End::Live,
             path,
             None,
+            Whitespace::Shown,
             deadline(),
         )
         .unwrap()
@@ -284,7 +345,15 @@ fn a_file_past_the_patch_cap_is_too_large_and_the_rest_still_list() {
     write(&repo.join("small.txt"), "s\n");
 
     let head = changes::base(&sandbox.tools, &repo, true, deadline()).unwrap();
-    let list = changes::files(&sandbox.tools, &repo, &head, &End::Live, deadline()).unwrap();
+    let list = changes::files(
+        &sandbox.tools,
+        &repo,
+        &head,
+        &End::Live,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap();
     assert_eq!(names(&list.files), [('A', "big.txt"), ('A', "small.txt")]);
     let patch = |path| {
         changes::patch(
@@ -294,6 +363,7 @@ fn a_file_past_the_patch_cap_is_too_large_and_the_rest_still_list() {
             &End::Live,
             path,
             None,
+            Whitespace::Shown,
             deadline(),
         )
         .unwrap()
@@ -323,7 +393,15 @@ fn a_file_swapped_with_a_directory_is_a_type_change_of_the_file_alone() {
     let after = tree(&sandbox, &repo);
 
     for to in [End::Live, End::Tree(after)] {
-        let list = changes::files(&sandbox.tools, &repo, &before, &to, deadline()).unwrap();
+        let list = changes::files(
+            &sandbox.tools,
+            &repo,
+            &before,
+            &to,
+            Whitespace::Shown,
+            deadline(),
+        )
+        .unwrap();
         assert_eq!(
             names(&list.files),
             [
@@ -336,7 +414,16 @@ fn a_file_swapped_with_a_directory_is_a_type_change_of_the_file_alone() {
             "{to:?}"
         );
         let lines = |path: &str| -> Vec<String> {
-            let patch = changes::patch(&sandbox.tools, &repo, &before, &to, path, None, deadline());
+            let patch = changes::patch(
+                &sandbox.tools,
+                &repo,
+                &before,
+                &to,
+                path,
+                None,
+                Whitespace::Shown,
+                deadline(),
+            );
             hunks(patch.unwrap())
                 .into_iter()
                 .flat_map(|h| h.lines)
@@ -367,7 +454,15 @@ fn a_file_renamed_into_a_directory_of_its_name_has_its_own_patch() {
     let after = tree(&sandbox, &repo);
 
     for to in [End::Live, End::Tree(after)] {
-        let list = changes::files(&sandbox.tools, &repo, &before, &to, deadline()).unwrap();
+        let list = changes::files(
+            &sandbox.tools,
+            &repo,
+            &before,
+            &to,
+            Whitespace::Shown,
+            deadline(),
+        )
+        .unwrap();
         let renamed = (list.files.iter())
             .find(|f| f.path == "config/main")
             .expect("listed");
@@ -379,6 +474,7 @@ fn a_file_renamed_into_a_directory_of_its_name_has_its_own_patch() {
             &to,
             "config/main",
             Some("config"),
+            Whitespace::Shown,
             deadline(),
         );
         let lines: Vec<String> = hunks(patch.unwrap())
@@ -421,4 +517,77 @@ fn a_slow_catalog_load_runs_out_the_deadline() {
     let err = changes::base(&sandbox.tools, &repo, false, deadline).unwrap_err();
     assert!(err.contains("took too long"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn hidden_whitespace_counts_and_patches_only_other_changes_and_keeps_every_file() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    write(&repo.join("indent.rs"), "fn a() {\n  b();\n}\n");
+    write(&repo.join("mixed.rs"), "one\n  two\nthree\n");
+    write(&repo.join("run.sh"), "echo\n");
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "files"]);
+    write(&repo.join("indent.rs"), "fn a() {\n    b();\n}\n");
+    write(&repo.join("mixed.rs"), "one\n    two\nTHREE\n");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(repo.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let head = changes::base(&sandbox.tools, &repo, true, deadline()).unwrap();
+    let list = |whitespace| {
+        let list = changes::files(
+            &sandbox.tools,
+            &repo,
+            &head,
+            &End::Live,
+            whitespace,
+            deadline(),
+        )
+        .unwrap();
+        (list.files.iter())
+            .map(|f| (f.path.as_str().to_owned(), f.lines, f.whitespace_only))
+            .collect::<Vec<_>>()
+    };
+    let at = |p: &str, l, w| (p.to_owned(), l, w);
+    assert_eq!(
+        list(Whitespace::Shown),
+        [
+            at("indent.rs", Some((1, 1)), false),
+            at("mixed.rs", Some((2, 2)), false),
+            at("run.sh", Some((0, 0)), false),
+        ]
+    );
+    // The reindented file stays, marked; the mode-only one isn't.
+    assert_eq!(
+        list(Whitespace::Hidden),
+        [
+            at("indent.rs", Some((0, 0)), true),
+            at("mixed.rs", Some((1, 1)), false),
+            at("run.sh", Some((0, 0)), false),
+        ]
+    );
+
+    let patch = |path, whitespace| {
+        changes::patch(
+            &sandbox.tools,
+            &repo,
+            &head,
+            &End::Live,
+            path,
+            None,
+            whitespace,
+            deadline(),
+        )
+        .unwrap()
+    };
+    assert_eq!(patch("indent.rs", Whitespace::Hidden), Patch::Unchanged);
+    let lines = |patch| -> Vec<String> { hunks(patch).into_iter().flat_map(|h| h.lines).collect() };
+    assert_eq!(
+        lines(patch("mixed.rs", Whitespace::Hidden)),
+        [" one", "     two", "-three", "+THREE"]
+    );
+    assert_eq!(
+        lines(patch("mixed.rs", Whitespace::Shown)),
+        [" one", "-  two", "-three", "+    two", "+THREE"]
+    );
 }

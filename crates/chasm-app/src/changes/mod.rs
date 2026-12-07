@@ -372,6 +372,7 @@ impl ChangesView {
             worktree: self.worktree.clone()?,
             scope: self.scope.clone(),
             turns_of: self.recipient.as_ref().map(|r| r.id),
+            ignore_whitespace: false,
         })
     }
 
@@ -551,6 +552,7 @@ impl ChangesView {
             scope: self.scope.clone(),
             path: file.path.clone(),
             old_path: file.old_path.clone(),
+            ignore_whitespace: false,
         })
     }
 
@@ -1394,6 +1396,7 @@ mod tests {
             old_path: None,
             status: 'M',
             lines: Some((1, 1)),
+            whitespace_only: false,
         };
         let changes = Changes {
             files: vec![file],

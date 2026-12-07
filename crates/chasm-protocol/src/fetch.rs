@@ -101,6 +101,10 @@ pub enum FetchReq {
         scope: ChangeScope,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turns_of: Option<SessionId>,
+        /// Counts lines as `git diff -w` does; see
+        /// [`ChangedFile::whitespace_only`].
+        #[serde(default, skip_serializing_if = "is_false")]
+        ignore_whitespace: bool,
     },
     /// The patch of one file [`FetchReq::Changes`] listed: `path`, at
     /// `old_path` before a rename or copy.
@@ -110,6 +114,9 @@ pub enum FetchReq {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         old_path: Option<String>,
+        /// Leaves out changes to whitespace alone, as `git diff -w`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        ignore_whitespace: bool,
     },
     /// Answered once the worktree's files or its index, HEAD or branches
     /// changed past `seen`, a [`FetchBody::FilesMoved`] `moved` from an
@@ -256,9 +263,16 @@ pub struct ChangedFile {
     /// git's status letter: `A`, `C`, `D`, `M`, `R`, `T`. A file that
     /// became a directory, or the reverse, is `T`.
     pub status: char,
-    /// Lines added and deleted; `None` for a binary file.
+    /// Lines added and deleted, without changes to whitespace alone when
+    /// asked to ignore them; `None` for a binary file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<(u64, u64)>,
+    /// Asked to ignore whitespace, its lines changed only in whitespace:
+    /// `lines` is none added or deleted, and its patch is
+    /// [`FilePatch::Unchanged`]. Never set for a file whose only change is
+    /// its mode or path.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub whitespace_only: bool,
 }
 
 /// A turn a [`ChangeScope::Turn`] can show.

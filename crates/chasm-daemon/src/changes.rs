@@ -129,6 +129,7 @@ pub(crate) fn fetch(
             worktree,
             scope,
             turns_of,
+            ignore_whitespace,
         } => {
             let (catalog, at) = checkout(shared, worktree, deadline)?;
             let dir = catalog.worktrees[at].path.clone();
@@ -165,8 +166,15 @@ pub(crate) fn fetch(
                         }
                         Ok(found) => found,
                     };
-                    let list =
-                        changes::files(&tools, &dir, &from, &to, deadline).map_err(internal)?;
+                    let list = changes::files(
+                        &tools,
+                        &dir,
+                        &from,
+                        &to,
+                        whitespace(*ignore_whitespace),
+                        deadline,
+                    )
+                    .map_err(internal)?;
                     let mut bytes = 0;
                     let files: Vec<ChangedFile> = (list.files.iter())
                         .take(MAX_CHANGED_FILES)
@@ -179,6 +187,7 @@ pub(crate) fn fetch(
                             old_path: f.old_path.clone(),
                             status: f.status,
                             lines: f.lines,
+                            whitespace_only: f.whitespace_only,
                         })
                         .collect();
                     Ok(Changes {
@@ -213,6 +222,7 @@ pub(crate) fn fetch(
             scope,
             path,
             old_path,
+            ignore_whitespace,
         } => {
             if [Some(path), old_path.as_ref()]
                 .into_iter()
@@ -234,6 +244,7 @@ pub(crate) fn fetch(
                     &to,
                     path,
                     old_path.as_deref(),
+                    whitespace(*ignore_whitespace),
                     deadline,
                 )
                 .map_err(internal)
@@ -257,6 +268,13 @@ pub(crate) fn fetch(
             })
         }
         _ => unreachable!("only change fetches come here"),
+    }
+}
+
+fn whitespace(ignore: bool) -> changes::Whitespace {
+    match ignore {
+        true => changes::Whitespace::Hidden,
+        false => changes::Whitespace::Shown,
     }
 }
 
