@@ -13,6 +13,8 @@
 //! Constructing a chat never moves focus.
 
 mod activation;
+#[cfg(test)]
+mod anchoring;
 pub mod attachments;
 mod blank;
 pub(crate) mod completion;
