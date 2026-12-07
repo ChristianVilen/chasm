@@ -1611,6 +1611,92 @@ fn an_undo_cut_short_is_rolled_back_on_restart() {
     });
 }
 
+/// Three turns, then an agent that ignores SIGTERM and writes `notes.txt`
+/// once `go` is there, beside the worktree, before it exits.
+fn late_writer(file: &Path) -> Vec<String> {
+    let dir = file.parent().unwrap().parent().unwrap();
+    let turns = rewind_turns(SID, &["first", "second", "third"], 1, file, "");
+    vec![format!(
+        "{}### ignore-term\n### await {}\n### write {} \"late\"\n### write {} \"x\"\n### exit 0\n",
+        turns.strip_suffix("### eof\n").unwrap(),
+        dir.join("go").display(),
+        file.display(),
+        dir.join("wrote").display(),
+    )]
+}
+
+/// A rewind's files go back only once the run it stopped has ended, and
+/// nothing starts in the worktree until they did: what the agent wrote
+/// on its way out doesn't land on the restored files.
+#[test]
+fn a_rewind_fences_its_worktree_until_its_files_are_back() {
+    let mut r = Rewinding::new(late_writer, &[]);
+    let other = Rewinding::claude(&r.live, &mut r.app, &r.cwd);
+    assert_eq!(r.rewind(chasm_client::new_action_id(), "second"), done(None));
+    // Another session there can't start meanwhile.
+    let sent = r.app.act(send(other, "elsewhere", SendMode::Queue));
+    assert_eq!(sent, rejected(Rejection::WorktreeBusy {}));
+    // The agent writes after files put back at once would be, and well
+    // before its stop's grace runs out.
+    std::thread::sleep(Duration::from_millis(500));
+    let beside = r.cwd.parent().unwrap();
+    fs::write(beside.join("go"), "").unwrap();
+    wait_until("the agent to write", || beside.join("wrote").exists());
+    wait_until("the rewind to show", || !r.rewound().is_empty());
+    assert_eq!(r.notes(), "first");
+    assert_eq!(
+        r.rewound(),
+        [(
+            "second".to_owned(),
+            chasm_model::RewoundFiles::Restored { paths: 1 }
+        )]
+    );
+}
+
+/// The undo of a rewind is refused while another session runs a turn in
+/// its worktree, as the rewind would be.
+#[test]
+fn an_undo_is_refused_while_another_session_runs_there() {
+    const OTHER: &str = "7a1e9c40-2b6d-4f8a-b5c3-0d9e8f7a6b51";
+    let mut r = Rewinding::new(
+        |file| {
+            let dir = file.parent().unwrap();
+            let busy = rewind_turns(OTHER, &["busy"], 10, &dir.join("other.txt"), "");
+            let busy = busy.replacen(
+                "### write",
+                &format!("### await {}\n### write", dir.join("go").display()),
+                1,
+            );
+            let mut scripts = three_turns(file);
+            scripts.push(busy);
+            scripts
+        },
+        &[],
+    );
+    let rewind = chasm_client::new_action_id();
+    assert_eq!(r.rewind(rewind, "second"), done(None));
+    wait_until("the rewind to show", || !r.rewound().is_empty());
+    let other = Rewinding::claude(&r.live, &mut r.app, &r.cwd);
+    assert_eq!(r.app.act(send(other, "busy", SendMode::Queue)), done(None));
+    let other = other.to_string();
+    wait_until("the other turn to run", || {
+        matches!(r.live.live_state(&other).turn, TurnState::Running { .. })
+    });
+    let undo = r.app.act(Action::UndoRewind {
+        session: r.session,
+        rewind,
+    });
+    assert!(
+        matches!(&undo, ActResult::Rejected { reason: Rejection::CannotRewind { reason } }
+            if reason.contains("is running a turn there")),
+        "{undo:?}"
+    );
+    assert_eq!(r.notes(), "first");
+    assert_eq!(r.rewound().len(), 1);
+    assert_eq!(r.steps(), 0);
+    fs::write(r.cwd.join("go"), "").unwrap();
+}
+
 /// `NewSession` allocates a session with no run; its first `Send` starts
 /// run 1, and the prompt goes out once chasmd attaches to it.
 #[test]

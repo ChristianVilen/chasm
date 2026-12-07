@@ -2,6 +2,9 @@
 //! in it, its agents and terminals as the remove dialog shows them, and
 //! settling and closing them before the removal checks the worktree.
 //!
+//! A rewind or an undo putting a worktree's files back holds the same
+//! fence while its `rewind_files` row is there ([`fenced`]).
+//!
 //! A removal's `worktree_ops` row names the worktree's canonical path.
 //! While the row is running, actions that would start or wake something
 //! there ([`starts_in`]) are rejected as `WorktreeBusy`: a new agent or
@@ -50,11 +53,12 @@ use crate::{Shared, disposition, layout, now_ms, seal, stop, terminal};
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
 const DRAIN_POLL: Duration = Duration::from_millis(100);
 
-/// Whether a running removal holds `dir` or a directory above it.
+/// Whether a running removal, or a rewind or undo putting files back
+/// ([`crate::rewind`]), holds `dir` or a directory above it.
 pub(crate) fn fenced(tx: &Connection, dir: &Path) -> rusqlite::Result<bool> {
     let mut stmt = tx.prepare_cached(
         "SELECT path FROM worktree_ops WHERE kind = 'remove' AND state = 'running' \
-         AND path IS NOT NULL",
+         AND path IS NOT NULL UNION ALL SELECT top FROM rewind_files",
     )?;
     let paths = stmt
         .query_map([], |r| r.get::<_, String>(0))?

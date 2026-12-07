@@ -27,6 +27,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chasm_model::{
     ActionId, Attachment, Item, ItemBody, ItemId, ItemStatus, LiveState, RewoundFiles, RunOutcome,
@@ -480,7 +481,24 @@ pub(crate) struct Files {
 /// Another session working in the same worktree.
 struct Sharing {
     title: String,
-    running: bool,
+    /// What it is doing that writes files now, if anything.
+    busy: Option<&'static str>,
+}
+
+impl Sharing {
+    /// Why the files can't be changed under it, if they can't.
+    fn refusal(&self) -> Option<String> {
+        self.busy
+            .map(|busy| format!("“{}” {busy} there", self.title))
+    }
+}
+
+/// Why the files of the worktree `top` can't be changed now under
+/// another session working there, if they can't.
+fn busy_there(shared: &Shared, session: &str, top: &Path) -> Result<Option<String>, String> {
+    Ok(sharing(shared, session, top)?
+        .iter()
+        .find_map(Sharing::refusal))
 }
 
 /// The checkpoint before `prompt`, or why its files can't be restored.
@@ -535,7 +553,13 @@ fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, S
                 .clone()
                 .or_else(|| live.first_prompt.clone())
                 .unwrap_or(id),
-            running: matches!(live.turn, TurnState::Running { .. }),
+            busy: if matches!(live.turn, TurnState::Running { .. }) {
+                Some("is running a turn")
+            } else if live.tasks.iter().any(|t| t.status == TaskStatus::Running) {
+                Some("has a background task running")
+            } else {
+                None
+            },
         });
     }
     Ok(out)
@@ -560,12 +584,8 @@ pub(crate) fn prepare(
             reason: format!("the files can't be restored: {reason}"),
         };
         let files = files(shared, &id, target.prompt).map_err(cannot)?;
-        let busy = sharing(shared, &id, &files.top)
-            .map_err(cannot)?
-            .into_iter()
-            .find(|s| s.running);
-        if let Some(busy) = busy {
-            return Err(cannot(format!("“{}” is running a turn there", busy.title)));
+        if let Some(busy) = busy_there(shared, &id, &files.top).map_err(cannot)? {
+            return Err(cannot(busy));
         }
         Some(files)
     } else {
@@ -790,8 +810,7 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
         eprintln!("chasmd: rewind {action}: its step has no plan");
         return;
     };
-    crate::kill_point("rewind-files");
-    let (files, undo) = match restore_files(&step) {
+    let (files, undo) = match restore_files(shared, &step, plan.after_run) {
         Ok(paths) => (RewoundFiles::Restored { paths }, Some(step.keep.as_str())),
         Err(message) => {
             eprintln!(
@@ -829,6 +848,8 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
         return;
     }
     shared.engine().rewound(&step.session);
+    // Prompts the fence held back go.
+    shared.engine().poke_all();
 }
 
 /// The ref keeping the files a rewind or its undo found.
@@ -836,15 +857,54 @@ fn undo_ref(session: &str, action: ActionId) -> String {
     format!("{}undo-{action}", crate::checkpoints::prefix(session))
 }
 
-/// Puts the files of a rewind's `step` back, returning how many paths
-/// changed: those from the files it found first to the checkpoint.
-fn restore_files(step: &Step) -> Result<u32, String> {
+/// Puts the files of a rewind's `step` back once run `run`, which it
+/// stopped, has ended with nothing left of it, and if no other session
+/// works there now; returns how many paths changed: those from the files
+/// it found first to the checkpoint.
+fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, String> {
+    let as_were = |e: String| format!("{e}; the files are as they were");
+    ended(shared, &step.session, run).map_err(as_were)?;
+    if let Some(busy) = busy_there(shared, &step.session, &step.top)? {
+        return Err(as_were(busy));
+    }
+    crate::kill_point("rewind-files");
     let tools = crate::worktree::tools()?;
     let target = checkpoint::load(&tools, &step.top, &step.target)?
         .ok_or("the checkpoint before that prompt was deleted")?;
     let kept = checkpoint::restore(&tools, &step.top, &target, &step.keep, now_ms())
         .map_err(|e| e.to_string())?;
     Ok(checkpoint::changes(&tools, &step.top, &kept, &target)?.len() as u32)
+}
+
+/// How long the run a rewind stops gets to end before its files go back.
+const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Waits until run `run` of `session` has ended, its stop if it has one
+/// has completed, and nothing is left of it: its background tasks write
+/// files until then.
+fn ended(shared: &Shared, session: &str, run: RunSeq) -> Result<(), String> {
+    let id = run.to_string();
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    loop {
+        let (ended, stopping) = shared
+            .with_db(|db| {
+                Ok::<_, rusqlite::Error>((
+                    crate::seal::ended(db, session, &id)?.is_some(),
+                    crate::stop::pending(db, session)?.is_some_and(|s| s.run == run),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        if ended && !stopping && crate::stop::leftovers(shared, session, &id)? {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the agent didn't stop in {}s",
+                STOP_TIMEOUT.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Takes up the file steps a previous chasmd left: a rewind's is finished,
@@ -892,6 +952,7 @@ fn roll_back(shared: &Shared, step: &Step) {
     if let Err(e) = shared.with_db(|db| delete_step(db, step.action)) {
         eprintln!("chasmd: undo {}: cannot end its step: {e}", step.action);
     }
+    shared.engine().poke_all();
 }
 
 /// Files an undo put back before its transaction.
@@ -984,6 +1045,10 @@ pub(crate) fn put_back(
             [rewind.to_string()],
             |r| r.get(0),
         )?;
+        // Nothing else changes the files there meanwhile.
+        if crate::removal::fenced(&tx, Path::new(top))? {
+            return Ok(Err(Rejection::WorktreeBusy {}));
+        }
         let step = Step {
             action,
             undo: true,
@@ -1004,16 +1069,23 @@ pub(crate) fn put_back(
     let Some((step, restored)) = started().map_err(|e| internal(e.to_string()))?? else {
         return Ok(None);
     };
-    let put = crate::worktree::tools().and_then(|tools| {
-        let found = checkpoint::load(&tools, &step.top, &step.target)?
-            .ok_or("the files the rewind found were deleted")?;
-        let replaced = checkpoint::restore(&tools, &step.top, &found, &step.keep, now_ms())
-            .map_err(|e| e.to_string())?;
-        let left = checkpoint::load(&tools, &step.top, &restored)?;
-        Ok(left.is_some_and(|l| {
-            (&l.index_tree, &l.work_tree) == (&replaced.index_tree, &replaced.work_tree)
-        }))
+    // A session there that went on before the fence went up.
+    let put = busy_there(shared, &id, &step.top).and_then(|busy| match busy {
+        Some(busy) => Err(busy),
+        None => Ok(()),
     });
+    let put = put
+        .and_then(|()| crate::worktree::tools())
+        .and_then(|tools| {
+            let found = checkpoint::load(&tools, &step.top, &step.target)?
+                .ok_or("the files the rewind found were deleted")?;
+            let replaced = checkpoint::restore(&tools, &step.top, &found, &step.keep, now_ms())
+                .map_err(|e| e.to_string())?;
+            let left = checkpoint::load(&tools, &step.top, &restored)?;
+            Ok(left.is_some_and(|l| {
+                (&l.index_tree, &l.work_tree) == (&replaced.index_tree, &replaced.work_tree)
+            }))
+        });
     match put {
         Ok(unchanged) => {
             crate::kill_point("undo-files");
@@ -1025,6 +1097,7 @@ pub(crate) fn put_back(
             if let Err(e) = shared.with_db(|db| delete_step(db, action)) {
                 eprintln!("chasmd: undo {action}: cannot end its step: {e}");
             }
+            shared.engine().poke_all();
             Err(Rejection::CannotRewind {
                 reason: format!("the files can't be put back: {message}"),
             })
@@ -1079,10 +1152,11 @@ pub(crate) fn undo(
     Ok(Ok(Undone { put_back }))
 }
 
-/// After undo `action` of a rewind committed: has the session projected
-/// again. No row names the rewind's undo ref any more, and it goes. So
-/// does the one the undo kept of the files it found, unless they changed
-/// since the rewind: then it stays, and the log names it.
+/// After the undo of a rewind committed: has the session projected
+/// again, and prompts the fence held back go. No row names the rewind's
+/// undo ref any more, and it goes. So does the one the undo kept of the
+/// files it found, unless they changed since the rewind: then it stays,
+/// and the log names it.
 pub(crate) fn undone(shared: &Shared, session: &str, undone: Undone) {
     if let Some(PutBack { step, unchanged }) = undone.put_back {
         let mut refs = vec![step.target];
@@ -1102,6 +1176,7 @@ pub(crate) fn undone(shared: &Shared, session: &str, undone: Undone) {
         }
     }
     shared.engine().rewound(session);
+    shared.engine().poke_all();
 }
 
 /// Answers `RewindPreview`. Reads git, so on a thread of the caller's.
@@ -1140,10 +1215,8 @@ pub(crate) fn preview(
                 },
                 Ok(preview) => {
                     let sharing = sharing(shared, &id, &files.top).map_err(internal)?;
-                    match sharing.iter().find(|s| s.running) {
-                        Some(busy) => RewindFiles::Unavailable {
-                            reason: format!("“{}” is running a turn there", busy.title),
-                        },
+                    match sharing.iter().find_map(Sharing::refusal) {
+                        Some(reason) => RewindFiles::Unavailable { reason },
                         None => RewindFiles::Available {
                             changed: preview.paths.len() as u32,
                             paths: preview.paths.into_iter().take(MAX_REWIND_PATHS).collect(),
