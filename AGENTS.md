@@ -11,8 +11,8 @@ feature, not compatibility; keep it working.
 # Reference repos
 
 Shallow clones of projects Chasm takes ideas from live in `~/code/refs/`:
-`orca` (stablyai/orca) and `t3code` (pingdotgg/t3code). Read them there
-instead of cloning to /tmp; `git -C ~/code/refs/<name> pull --depth 1`
+`orca` (stablyai/orca), `paseo` (getpaseo/paseo) and `t3code`
+(pingdotgg/t3code). Read them there instead of cloning to /tmp; `git -C ~/code/refs/<name> pull --depth 1`
 updates one. Don't edit them.
 
 # Validation
