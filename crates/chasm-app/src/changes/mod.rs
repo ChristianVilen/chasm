@@ -960,9 +960,10 @@ impl ChangesView {
         let Shown::Diff { prepared, .. } = &mut self.shown else {
             return Vec::new();
         };
-        let segments = prepared.segments(syntax.as_ref(), view, cx);
+        let segments = prepared.segments(range.clone(), syntax.as_ref(), view, cx);
         let rows = prepared.rows.len();
         let hidden = prepared.hidden;
+        let first = range.start;
         range
             .map(|i| {
                 if i >= rows {
@@ -1008,7 +1009,7 @@ impl ChangesView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(diff::draw_row(row, &segments[i])),
+                            .child(diff::draw_row(row, &segments[i - first])),
                     )
                     .when(line, |d| {
                         d.cursor_pointer()

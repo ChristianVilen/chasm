@@ -183,12 +183,18 @@ pub(crate) struct Prepared {
     pub removed: usize,
     /// Rows past [`DIFF_ROWS`], not shown.
     pub hidden: usize,
-    /// Each row's code, highlighted if `settled`, plain until then.
-    styled: Option<Rc<[Vec<Segment>]>>,
-    /// Sides whose highlighting is known, so `styled` has it.
+    /// Each side's tokens as looked up last.
+    tokens: [Option<markup::highlight::Tokens>; 2],
+    /// Rows' code styled with `tokens`, by row; at most [`STYLED_ROWS`].
+    styled: HashMap<usize, Rc<[Segment]>>,
+    /// Sides whose highlighting is known, so `tokens` has it.
     ready: usize,
     settled: bool,
 }
+
+/// The rows a [`Prepared`] keeps styled, so a long diff costs the rows
+/// drawn, not all of them.
+const STYLED_ROWS: usize = 1024;
 
 impl Prepared {
     pub fn new(path: &str, hunks: &[Hunk]) -> Self {
@@ -260,7 +266,8 @@ impl Prepared {
             added,
             removed,
             hidden,
-            styled: None,
+            tokens: [None, None],
+            styled: HashMap::new(),
             ready: 0,
             settled: false,
         }
@@ -284,19 +291,37 @@ impl Prepared {
         Some(format!("{sign}{text}"))
     }
 
-    /// Each row's code, highlighted in `colors` once the fenced-code cache
-    /// has its tokens; until then plain, and `view` draws again when
-    /// they're ready.
+    /// The code of the rows in `rows`, highlighted in `colors` once the
+    /// fenced-code cache has its tokens; until then plain, and `view` draws
+    /// again when they're ready.
     pub(crate) fn segments(
         &mut self,
+        rows: Range<usize>,
         colors: Option<&SyntaxColors>,
         view: EntityId,
         cx: &mut App,
-    ) -> Rc<[Vec<Segment>]> {
-        if self.settled
-            && let Some(styled) = &self.styled
-        {
-            return styled.clone();
+    ) -> Vec<Rc<[Segment]>> {
+        self.look_up(colors, view, cx);
+        let rows = rows.start.min(self.rows.len())..rows.end.min(self.rows.len());
+        if self.styled.len() + rows.len() > STYLED_ROWS {
+            self.styled.clear();
+        }
+        rows.map(|i| {
+            if let Some(styled) = self.styled.get(&i) {
+                return styled.clone();
+            }
+            let styled: Rc<[Segment]> = self.style(i, colors).into();
+            self.styled.insert(i, styled.clone());
+            styled
+        })
+        .collect()
+    }
+
+    /// Takes the sides' tokens from the fenced-code cache, dropping rows
+    /// styled without them, until both are known.
+    fn look_up(&mut self, colors: Option<&SyntaxColors>, view: EntityId, cx: &mut App) {
+        if self.settled {
+            return;
         }
         let mut tokens = [None, None];
         let mut pending = false;
@@ -315,66 +340,49 @@ impl Prepared {
         }
         // A side ready while the other is pending shows now: the other
         // may come back without tokens, which draws nothing again.
-        if let Some(styled) = &self.styled
-            && ready == self.ready
-        {
-            self.settled = !pending;
-            return styled.clone();
+        if ready != self.ready {
+            self.tokens = tokens;
+            self.styled.clear();
+            self.ready = ready;
         }
-        let styled: Rc<[Vec<Segment>]> = self.style(&tokens, colors).into();
-        self.styled = Some(styled.clone());
-        self.ready = ready;
         self.settled = !pending;
-        styled
     }
 
-    /// Each row's code cut into its tokens, each in its color; a side
+    /// Row `row`'s code cut into its tokens, each in its color; a side
     /// without tokens is plain.
-    fn style(
-        &self,
-        tokens: &[Option<markup::highlight::Tokens>; 2],
-        colors: Option<&SyntaxColors>,
-    ) -> Vec<Vec<Segment>> {
-        // Rows of a side come in its text's order, as do its tokens.
-        let mut next = [0, 0];
-        (self.rows.iter())
-            .map(|row| {
-                let Row::Line { new, range, .. } = row else {
-                    return Vec::new();
-                };
-                let side = usize::from(*new);
-                let text = &self.sides[side];
-                let piece = |r: Range<usize>| Segment {
-                    text: SharedString::from(text[r].to_owned()),
-                    ..Segment::default()
-                };
-                let mut out = Vec::new();
-                let mut at = range.start;
-                if let (Some(tokens), Some(colors)) = (&tokens[side], colors) {
-                    let i = &mut next[side];
-                    while *i < tokens.len() && tokens[*i].0.end <= range.start {
-                        *i += 1;
-                    }
-                    let mut j = *i;
-                    while j < tokens.len() && tokens[j].0.start < range.end {
-                        let (r, token) = &tokens[j];
-                        let (start, end) = (r.start.max(range.start), r.end.min(range.end));
-                        if at < start {
-                            out.push(piece(at..start));
-                        }
-                        let mut segment = piece(start..end);
-                        colors.style(&mut segment, *token);
-                        out.push(segment);
-                        at = end;
-                        j += 1;
-                    }
+    fn style(&self, row: usize, colors: Option<&SyntaxColors>) -> Vec<Segment> {
+        let Some(Row::Line { new, range, .. }) = self.rows.get(row) else {
+            return Vec::new();
+        };
+        let side = usize::from(*new);
+        let text = &self.sides[side];
+        let piece = |r: Range<usize>| Segment {
+            text: SharedString::from(text[r].to_owned()),
+            ..Segment::default()
+        };
+        let mut out = Vec::new();
+        let mut at = range.start;
+        if let (Some(tokens), Some(colors)) = (&self.tokens[side], colors) {
+            // A side's tokens come in its text's order.
+            let first = tokens.partition_point(|(r, _)| r.end <= range.start);
+            for (r, token) in tokens[first..]
+                .iter()
+                .take_while(|(r, _)| r.start < range.end)
+            {
+                let (start, end) = (r.start.max(range.start), r.end.min(range.end));
+                if at < start {
+                    out.push(piece(at..start));
                 }
-                if at < range.end {
-                    out.push(piece(at..range.end));
-                }
-                out
-            })
-            .collect()
+                let mut segment = piece(start..end);
+                colors.style(&mut segment, *token);
+                out.push(segment);
+                at = end;
+            }
+        }
+        if at < range.end {
+            out.push(piece(at..range.end));
+        }
+        out
     }
 }
 
@@ -464,7 +472,7 @@ impl DiffCache {
         cx: &mut App,
     ) -> Vec<AnyElement> {
         let prepared = self.get(edit);
-        let segments = prepared.segments(colors, view, cx);
+        let segments = prepared.segments(0..prepared.rows.len(), colors, view, cx);
         let mut out: Vec<AnyElement> = (prepared.rows.iter().zip(segments.iter()))
             .map(|(row, code)| draw_row(row, code))
             .collect();
@@ -988,6 +996,48 @@ mod tests {
         let prepared = Prepared::new("a.rs", &hunks(ToolKind::Edit, &json!({}), Some(&result)));
         assert_eq!(&*prepared.sides[0], "a\nb\n");
         assert_eq!(&*prepared.sides[1], "a\nc\n");
+    }
+
+    /// Opening a long diff styles the rows drawn, from their own tokens,
+    /// and keeps few styled however far it scrolls.
+    #[gpui::test]
+    fn a_long_diff_styles_only_the_rows_drawn(cx: &mut gpui::TestAppContext) {
+        let lines = (0..10_000)
+            .map(|i| (Sign::Same, format!("line {i}")))
+            .collect();
+        let hunk = Hunk {
+            start: Some((1, 1)),
+            lines,
+        };
+        let mut prepared = Prepared::capped("a.rs", &[hunk], usize::MAX);
+        cx.update(|cx| {
+            let view = cx.new(|_| ()).entity_id();
+            let drawn = prepared.segments(5000..5040, None, view, cx);
+            assert_eq!(drawn.len(), 40);
+            assert_eq!(&*drawn[0][0].text, "line 5000");
+            assert_eq!(prepared.styled.len(), 40);
+            assert_eq!(prepared.segments(9990..10_020, None, view, cx).len(), 10);
+            for start in (0..10_000).step_by(40) {
+                prepared.segments(start..start + 40, None, view, cx);
+            }
+            assert!(prepared.styled.len() <= STYLED_ROWS);
+        });
+        let Row::Line { range, .. } = prepared.rows[5000].clone() else {
+            panic!("a gap");
+        };
+        let token = (
+            range.start..range.start + 4,
+            markup::highlight::Token::Keyword,
+        );
+        prepared.tokens[1] = Some(vec![(0..4, token.1), token].into());
+        let colors = chasm_markup_view::MarkupStyle::github(true).syntax.unwrap();
+        let styled = prepared.style(5000, Some(&colors));
+        let texts: Vec<&str> = styled.iter().map(|s| &*s.text).collect();
+        assert_eq!(texts, ["line", " 5000"]);
+        assert_eq!(
+            styled.iter().map(|s| s.color.is_some()).collect::<Vec<_>>(),
+            [true, false]
+        );
     }
 
     #[test]
