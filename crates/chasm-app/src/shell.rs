@@ -247,6 +247,9 @@ pub struct Shell {
     /// they move chasmd's selection to doesn't replace it. Each goes with
     /// its Ack, which follows its Workspace update.
     loose_after: Vec<ActionId>,
+    /// What the user last asked to bring into view, until another pick
+    /// replaces it: a late refusal of an older ask doesn't override it.
+    showing: Option<Selection>,
     ops: LayoutOps,
     renaming: Option<Renaming>,
     /// Session cwds resolved as chasmd resolves them.
@@ -475,6 +478,7 @@ impl Shell {
             dividers: split::Dividers::default(),
             loose: None,
             loose_after: Vec::new(),
+            showing: None,
             ops: LayoutOps::default(),
             renaming: None,
             canonical: HashMap::new(),
@@ -915,6 +919,19 @@ impl Shell {
         self.send_layout(cx);
     }
 
+    /// Asks for a layout edit that brings `selection` into view. If chasmd
+    /// can't find where to put it, it shows by itself.
+    fn layout_showing(
+        &mut self,
+        action: LayoutAction,
+        selection: Selection,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        self.ops.push_showing(action, selection);
+        self.send_layout(cx);
+    }
+
     /// Sends the layout edits that can go now, against the current view.
     /// A close goes once the drafts of the agents it closes are saved, so
     /// chasmd discards a blank tab's session only if it holds no draft.
@@ -956,19 +973,32 @@ impl Shell {
     /// Selects `worktree`; it shows its active tab, and its project
     /// opens.
     fn select_worktree(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        self.select_worktree_showing(worktree, None, cx);
+    }
+
+    /// Selects `worktree` to bring `shows` into view; if chasmd no longer
+    /// finds the worktree, `shows` shows by itself.
+    fn select_worktree_showing(
+        &mut self,
+        worktree: WorktreeRef,
+        shows: Option<Selection>,
+        cx: &mut Context<Self>,
+    ) {
         self.close_history(cx);
         self.traversal = None;
         self.commit_rename(cx);
         self.leave_loose(cx);
+        self.showing = shows;
         self.unfold(&worktree.project);
         self.save_ui_state(cx);
-        self.layout(
-            LayoutAction::SelectWorktree {
-                worktree,
-                base_rev: None,
-            },
-            cx,
-        );
+        let action = LayoutAction::SelectWorktree {
+            worktree,
+            base_rev: None,
+        };
+        match shows {
+            Some(selection) => self.layout_showing(action, selection, cx),
+            None => self.layout(action, cx),
+        }
     }
 
     /// Stops showing an agent or shell outside every worktree.
@@ -1005,7 +1035,7 @@ impl Shell {
                 },
                 cx,
             );
-            self.select_worktree(place.worktree, cx);
+            self.select_worktree_showing(place.worktree, Some(selection), cx);
             if shown {
                 self.focus_selected = true;
             }
@@ -1013,20 +1043,7 @@ impl Shell {
             return;
         }
         let Some(worktree) = self.model.selected_worktree(Some(selection)) else {
-            // No tab can show it.
-            let project = match selection {
-                Selection::Agent(id) => self.model.agent(id).and_then(|a| a.project.clone()),
-                Selection::Terminal(id) => self.model.shell(id).map(|s| s.worktree.project.clone()),
-            };
-            if let Some(project) = project {
-                self.unfold(&project);
-                self.save_ui_state(cx);
-            }
-            self.loose = Some(selection);
-            self.loose_after = self.ops.supersede_selections();
-            self.focus_selected = true;
-            self.refresh_status(cx);
-            cx.notify();
+            self.show_loose(selection, cx);
             return;
         };
         if !self.hub.read(cx).state().can_act() {
@@ -1048,8 +1065,36 @@ impl Shell {
                 },
             },
         };
-        self.layout(action, cx);
-        self.select_worktree(worktree, cx);
+        self.layout_showing(action, selection, cx);
+        self.select_worktree_showing(worktree, Some(selection), cx);
+    }
+
+    /// Whether the sidebar has a row for `selection`.
+    fn listed(&self, selection: Selection) -> bool {
+        match selection {
+            Selection::Agent(id) => self.model.agent(id).is_some(),
+            Selection::Terminal(id) => self.model.shell(id).is_some(),
+        }
+    }
+
+    /// Shows an agent or shell by itself, outside any tab: no tab can
+    /// show it, as when its worktree is gone.
+    fn show_loose(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        let project = match selection {
+            Selection::Agent(id) => self.model.agent(id).and_then(|a| a.project.clone()),
+            Selection::Terminal(id) => self.model.shell(id).map(|s| s.worktree.project.clone()),
+        };
+        if let Some(project) = project {
+            self.unfold(&project);
+            self.save_ui_state(cx);
+        }
+        self.notice = None;
+        self.showing = Some(selection);
+        self.loose = Some(selection);
+        self.loose_after = self.ops.supersede_selections();
+        self.focus_selected = true;
+        self.refresh_status(cx);
+        cx.notify();
     }
 
     fn tab_event(&mut self, event: TabEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1067,6 +1112,7 @@ impl Shell {
         }
         match event {
             TabEvent::Select(id) => {
+                self.showing = None;
                 self.traversal = None;
                 self.leave_loose(cx);
                 // A click on the selected tab gives its pane focus again;
@@ -1908,9 +1954,20 @@ impl Shell {
                 Outcome::Done(_) => {}
                 // A selection or a divider of something gone since, or
                 // moved on, isn't news.
+                // Its worktree is gone from chasmd's view, though the
+                // sidebar still lists the row: the row shows it itself.
+                Outcome::Rejected {
+                    reason: Rejection::NotFound {},
+                    shows: Some(selection),
+                    ..
+                } if self.showing == Some(selection) && self.listed(selection) => {
+                    traversal::refused(&mut self.traversal);
+                    self.show_loose(selection, cx);
+                }
                 Outcome::Rejected {
                     reason: Rejection::NotFound {} | Rejection::LayoutConflict { .. },
                     quiet: true,
+                    ..
                 } => traversal::refused(&mut self.traversal),
                 Outcome::Rejected { reason, .. } => {
                     traversal::refused(&mut self.traversal);

@@ -357,6 +357,9 @@ struct Queued {
     pinned: Option<LayoutRev>,
     /// It goes only while its worktree has no tab.
     when_empty: bool,
+    /// The agent or shell it brings into view, for showing it by itself
+    /// if chasmd can't place it.
+    shows: Option<Selection>,
 }
 
 impl Queued {
@@ -367,6 +370,7 @@ impl Queued {
             panes,
             pinned: None,
             when_empty: false,
+            shows: None,
         }
     }
 
@@ -433,12 +437,23 @@ pub enum Outcome {
     Rejected {
         reason: Rejection,
         quiet: bool,
+        /// What the action was to bring into view, if anything.
+        shows: Option<Selection>,
     },
 }
 
 impl LayoutOps {
     pub fn push(&mut self, action: LayoutAction) {
         self.enqueue(Queued::new(action, None));
+    }
+
+    /// Asks for an edit that brings `shows` into view; if chasmd refuses
+    /// it as not found, the outcome names `shows`.
+    pub fn push_showing(&mut self, action: LayoutAction, shows: Selection) {
+        self.enqueue(Queued {
+            shows: Some(shows),
+            ..Queued::new(action, None)
+        });
     }
 
     /// Asks for an edit of its worktree's record at revision `rev`, the
@@ -625,6 +640,7 @@ impl LayoutOps {
             ActResult::Rejected { reason } => Some(Outcome::Rejected {
                 reason: reason.clone(),
                 quiet: selects(&sent.action) || sent.pinned.is_some(),
+                shows: sent.shows,
             }),
         }
     }
@@ -993,11 +1009,36 @@ mod tests {
                 reason: Rejection::LayoutConflict {
                     current: Some(LayoutRev(9))
                 },
-                quiet: true
+                quiet: true,
+                shows: None,
             })
         );
         // Not one of these.
         assert_eq!(ops.acked(chasm_client::new_action_id(), &done), None);
+    }
+
+    #[test]
+    fn a_refused_show_names_what_it_was_to_show() {
+        // An agent no pane shows, in a worktree chasmd no longer finds.
+        let mut ops = LayoutOps::default();
+        let v = view(vec![], None);
+        let open = LayoutAction::OpenAgent {
+            target: target(&wt("/gone")),
+            session: id::<_>(7),
+        };
+        ops.push_showing(open, Selection::Agent(id::<_>(7)));
+        let sent = ops.ready(&v, |_| Readiness::Ready);
+        let refused = ActResult::Rejected {
+            reason: Rejection::NotFound {},
+        };
+        assert_eq!(
+            ops.acked(sent[0].0, &refused),
+            Some(Outcome::Rejected {
+                reason: Rejection::NotFound {},
+                quiet: false,
+                shows: Some(Selection::Agent(id::<_>(7))),
+            })
+        );
     }
 
     #[test]
