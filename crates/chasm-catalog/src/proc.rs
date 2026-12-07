@@ -490,21 +490,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ready = dir.path().join("ready");
         let cleaned = dir.path().join("cleaned");
+        let exited = dir.path().join("exited");
         let mut cmd = Command::new("sh");
-        // The child exits on SIGTERM at once; its hook takes a while to
-        // clean up.
+        // The child exits on SIGTERM at once. Its hook cleans up only once
+        // the child has exited: the child holds the only writer of the
+        // `exited` FIFO, which the hook reads to its end. The hook is ready
+        // once it has the FIFO and its trap.
         cmd.args([
             "-c",
-            r#"sh -c 'trap "sleep 0.3; : > \"$0\"; exit" TERM; while :; do sleep 0.05; done' "$1" & : > "$0"; wait"#,
+            r#"mkfifo "$2"; exec 3<>"$2"; sh -c 'exec 4<"$2"; trap "cat <&4 >/dev/null; : > \"$1\"; exit" TERM; : > "$0"; while :; do sleep 0.05; done' "$0" "$1" "$2" 3>&- & wait"#,
         ])
-        .args([&ready, &cleaned]);
+        .args([&ready, &cleaned, &exited]);
         let mut run = Run::spawn(&mut cmd, 1024).unwrap();
         wait_until("the fixture to be ready", || ready.exists());
 
         let started = Instant::now();
         assert_eq!(run.wait(Duration::ZERO).unwrap(), None);
         assert!(cleaned.exists());
-        // And no longer than that took.
+        // And no longer than the group took to finish.
         assert!(started.elapsed() < TERM_GRACE);
     }
 

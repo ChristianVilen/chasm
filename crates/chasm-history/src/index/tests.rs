@@ -608,18 +608,17 @@ fn tool_calls_page_with_the_messages_but_are_never_searched() {
     assert!(messages.iter().all(|m| m.role != Role::Tool));
 }
 
-/// A browse's first page for each letter, as the first key typed into
-/// History, over an index the size of a heavy user's: 6400 sessions of
-/// 12 messages each.
-#[test]
-fn a_one_letter_browse_answers_within_50_ms_over_thousands_of_sessions() {
+/// Fills the index with `sessions` sessions of 12 messages each, of random
+/// words over a vocabulary like a heavy user's, one every 10 minutes.
+/// Returns each session's native ID, its last activity and the first
+/// letters of its words, bit 0 for `a`.
+fn seed_sessions(f: &Fixture, sessions: i64) -> Vec<(String, i64, u32)> {
     const COMMON: &[&str] = &[
         "the", "fix", "test", "error", "run", "build", "file", "add", "change", "check", "branch",
         "commit", "review", "index", "query", "session", "worktree", "agent", "window", "render",
         "panel", "sidebar", "history", "search", "page", "list", "row", "jump", "quick", "zoom",
         "yank", "vault", "xterm", "keep", "open", "close",
     ];
-    let f = Fixture::new();
     let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut next = move |n: usize| {
         seed ^= seed << 13;
@@ -651,25 +650,66 @@ fn a_one_letter_browse_answers_within_50_ms_over_thousands_of_sessions() {
             "INSERT INTO items (id, session_id, file_id, role, text) VALUES (?1, ?2, 0, ?3, ?4)",
         )
         .unwrap();
-    for s in 0..6400_i64 {
+    let initial = |word: &str| 1_u32 << (word.as_bytes()[0] - b'a');
+    let mut seeded = Vec::new();
+    for s in 0..sessions {
         let start = 1_700_000_000_000 + s * 600_000;
         let title = &vocab[next(vocab.len())];
+        let last_ms = start + 11_000;
         session
-            .execute(params![s + 1, format!("s{s}"), title, start + 11_000])
+            .execute(params![s + 1, format!("s{s}"), title, last_ms])
             .unwrap();
+        // The place, code/p, is part of every session's document.
+        let mut letters = initial(title) | initial("code") | initial("p");
         for m in 0..12_i64 {
-            let words = 20 + next(120);
-            let text: Vec<&str> = (0..words)
+            let count = 20 + next(120);
+            let text: Vec<&str> = (0..count)
                 .map(|_| vocab[next(vocab.len())].as_str())
                 .collect();
             let id = (start + m * 1000) << TIME_SHIFT;
             item.execute(params![id, s + 1, m % 2, text.join(" ")])
                 .unwrap();
+            letters |= text.iter().fold(0, |acc, w| acc | initial(w));
         }
         refresh_text(&tx, s + 1).unwrap();
+        seeded.push((format!("s{s}"), last_ms, letters));
     }
     drop((session, item));
     tx.commit().unwrap();
+    seeded
+}
+
+/// A browse's first page for each letter, as the first key typed into
+/// History: the newest 50 sessions holding a word that starts with it.
+#[test]
+fn a_one_letter_browse_pages_the_newest_matching_sessions() {
+    let f = Fixture::new();
+    let mut seeded = seed_sessions(&f, 300);
+    seeded.sort_by_key(|(_, last_ms, _)| std::cmp::Reverse(*last_ms));
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    for (bit, q) in ('a'..='z').enumerate() {
+        let page = searcher
+            .browse(&q.to_string(), &Filter::default(), None, 50)
+            .unwrap();
+        let got: Vec<&str> = page.hits.iter().map(|h| h.native_id.as_str()).collect();
+        let want: Vec<&str> = seeded
+            .iter()
+            .filter(|(_, _, letters)| letters & (1 << bit) != 0)
+            .map(|(id, _, _)| id.as_str())
+            .take(50)
+            .collect();
+        assert_eq!(got, want, "query {q:?}");
+    }
+}
+
+/// The same first pages over an index the size of a heavy user's: 6400
+/// sessions of 12 messages each. A wall-clock budget, so it runs alone,
+/// outside the gate: `just bench-history`.
+#[test]
+#[ignore = "wall-clock budget; run alone with `just bench-history`"]
+fn a_one_letter_browse_answers_within_50_ms_over_thousands_of_sessions() {
+    let f = Fixture::new();
+    seed_sessions(&f, 6400);
     let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
     let letters: Vec<String> = ('a'..='z').map(String::from).collect();
     // Warm the page cache, as a running chasmd has it.
