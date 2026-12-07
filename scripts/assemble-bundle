@@ -103,6 +103,8 @@ for file in "${files[@]}"; do
     }
   fi
 done
+# The popup file picker, which chasm's popups run by name.
+cp "$(dirname "${BASH_SOURCE[0]}")/chasm-file-picker" "$contents/MacOS/"
 
 channel_entry=""
 if [[ -n "$channel" ]]; then

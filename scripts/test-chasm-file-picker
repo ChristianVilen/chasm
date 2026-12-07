@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Tests scripts/chasm-file-picker over a fixture tree, with an fzf that
+# answers a query instead of asking: fzf --filter "$PICK".
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+picker="$here/chasm-file-picker"
+for tool in fd fzf git; do
+  command -v "$tool" >/dev/null 2>&1 || {
+    echo "skipped: $tool isn't installed"
+    exit 0
+  }
+done
+real_fzf="$(command -v fzf)"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+work="$(cd "$work" && pwd -P)"
+mkdir -p "$work/bin" "$work/repo/src" "$work/repo/docs"
+cat >"$work/bin/fzf" <<SHIM
+#!/usr/bin/env bash
+exec "$real_fzf" --filter "\$PICK"
+SHIM
+chmod +x "$work/bin/fzf"
+touch "$work/repo/src/main.rs" "$work/repo/docs/my notes.md" "$work/repo/docs/it's.md"
+git -C "$work/repo" init -q
+
+fails=0
+# check NAME EXPECTED PICK TARGET FG ARGS...
+check() {
+  local name="$1" expected="$2" pick="$3" target="$4" fg="$5" got
+  shift 5
+  : >"$work/out"
+  got="$(
+    cd "$work/repo/docs"
+    PATH="$work/bin:$PATH" PICK="$pick" CHASM_POPUP_OUTPUT="$work/out" \
+      CHASM_POPUP_TARGET="$target" CHASM_POPUP_FG="$fg" \
+      CHASM_PANE_DIR="$work/repo/docs" "$picker" "$@" >/dev/null 2>&1 || echo "exit $?"
+    cat "$work/out"
+  )"
+  if [[ "$got" == "$expected" ]]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: expected [$expected] got [$got]"
+    fails=$((fails + 1))
+  fi
+}
+
+check "a shell gets quoted paths" "my\\ notes.md " "my notes" terminal zsh
+check "a quote is escaped for a shell" "it\\'s.md " "it's" terminal zsh
+check "claude gets mentions" "@it's.md " "it's" terminal claude
+check "a space needs a quoted mention" '@"my notes.md" ' "my notes" terminal claude
+check "a composer gets mentions" '@"my notes.md" ' "my notes" composer ""
+check "pi gets mentions" '@"my notes.md" ' "my notes" terminal pi
+check "no target gets quoted paths" "my\\ notes.md " "my notes" none ""
+check "git root makes paths repo-relative" "docs/my\\ notes.md " "my notes" terminal zsh --git-root
+check "a path argument gives absolute paths" "$(printf '%q' "$work/repo/src/main.rs") " "main" terminal zsh "$work/repo/src"
+check "cancel writes nothing" "" "zzzznomatch" terminal zsh
+
+: >"$work/out"
+if env -u CHASM_POPUP_OUTPUT "$picker" 2>"$work/err"; then
+  echo "FAIL a missing CHASM_POPUP_OUTPUT is an error"
+  fails=$((fails + 1))
+elif grep -q CHASM_POPUP_OUTPUT "$work/err"; then
+  echo "ok   a missing CHASM_POPUP_OUTPUT is an error"
+else
+  echo "FAIL the missing-output error doesn't name CHASM_POPUP_OUTPUT"
+  fails=$((fails + 1))
+fi
+
+((fails == 0)) || exit 1

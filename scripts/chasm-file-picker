@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+# Picks files or directories with fzf inside a chasm popup and writes them,
+# formatted for where they are going, to $CHASM_POPUP_OUTPUT.
+#
+# Usage: chasm-file-picker [-g|--git-root] [-d|--directories]
+#                         [--include-ignored] [--zoxide [--dir-only]] [PATH]
+#
+#   -g, --git-root     paths relative to the repository root
+#   -d, --directories  pick directories instead of files
+#   --include-ignored  also list files .gitignore and friends exclude
+#   --zoxide           pick the directories to search from zoxide's list
+#   --dir-only         with --zoxide, output the directories themselves
+#   PATH               search PATH, and output absolute paths
+#
+# CHASM_FILE_PICKER_FD_FLAGS replaces fd's default flags.
+#
+# Output is `@path ` per path for a composer, and for a terminal running an
+# agent that completes @-mentions; `@"path" ` when the path has characters
+# the mention parser would misread. Anywhere else it is shell-quoted paths.
+# Cancelling writes nothing.
+set -euo pipefail
+
+die() {
+  echo "chasm-file-picker: $*" >&2
+  exit 1
+}
+
+usage_error() {
+  die "$* (see the comment at the top of this script)"
+}
+
+[[ -n "${CHASM_POPUP_OUTPUT-}" ]] ||
+  die "CHASM_POPUP_OUTPUT is not set: run this as a chasm popup, e.g. bind a key to 'popup files' with command: chasm-file-picker"
+
+pane_dir="${CHASM_PANE_DIR:-$PWD}"
+target="${CHASM_POPUP_TARGET-none}"
+fg="${CHASM_POPUP_FG-}"
+
+# Whether the destination completes @-mentions.
+at_mode=false
+if [[ "$target" == composer ]]; then
+  at_mode=true
+elif [[ "$target" == terminal ]]; then
+  case "$fg" in
+    claude* | codex* | gemini* | node* | pi | omp | pi-* | *oh-my-pi*) at_mode=true ;;
+  esac
+fi
+
+use_git_root=false
+use_zoxide=false
+dir_only=false
+select_directories=false
+include_ignored=false
+path_arg=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --git-root | -g) use_git_root=true ;;
+    --zoxide) use_zoxide=true ;;
+    --dir-only) dir_only=true ;;
+    --directories | -d) select_directories=true ;;
+    --include-ignored) include_ignored=true ;;
+    -*) usage_error "unknown option '$1'" ;;
+    *)
+      [[ -z "$path_arg" ]] || usage_error "only one path argument is allowed"
+      path_arg="$1"
+      ;;
+  esac
+  shift
+done
+
+$use_zoxide && [[ -n "$path_arg" ]] && usage_error "--zoxide can't take a path"
+$dir_only && ! $use_zoxide && usage_error "--dir-only needs --zoxide"
+
+# Whether `@path` would read as something else, as the composer's mention
+# parser sees it: whitespace or `@` in it, punctuation ending it, or a name
+# like an agent's.
+needs_quotes() {
+  local path="$1"
+  [[ "$path" =~ [[:space:]@] ]] && return 0
+  case "$path" in
+    *[,\;:\!\?\)\]\}.\']) return 0 ;;
+    agent-*/* | agent-*.*) return 1 ;;
+    agent-?*) return 0 ;;
+  esac
+  return 1
+}
+
+format() {
+  local path out=""
+  for path in "$@"; do
+    if $at_mode; then
+      if needs_quotes "$path"; then
+        out+="@\"$path\" "
+      else
+        out+="@$path "
+      fi
+    else
+      printf -v path '%q' "$path"
+      out+="$path "
+    fi
+  done
+  printf '%s' "$out"
+}
+
+emit() {
+  [[ $# -gt 0 ]] || exit 0
+  format "$@" >|"$CHASM_POPUP_OUTPUT"
+}
+
+# Normalises `path` to an absolute path without needing it to exist.
+absolute() {
+  local path="$1"
+  [[ "$path" == /* ]] || path="$pane_dir/$path"
+  (cd "$path" 2>/dev/null && pwd -P) || echo "$path"
+}
+
+relative_to() {
+  local base="$1" path
+  shift
+  for path in "$@"; do
+    if [[ "$path" == "$base" ]]; then
+      echo "."
+    elif [[ "$path" == "$base"/* ]]; then
+      echo "${path#"$base"/}"
+    else
+      echo "$path"
+    fi
+  done
+}
+
+fzf_pick() {
+  fzf --multi --reverse --freeze-right=1 --tiebreak=index --preview "$1" || true
+}
+
+search_dirs=()
+if $use_zoxide; then
+  command -v zoxide >/dev/null 2>&1 || die "zoxide isn't installed"
+  preview='ls -ap --color=always {}'
+  command -v tree >/dev/null 2>&1 && preview='tree -C {} | head -n 30'
+  chosen="$(zoxide query -l | fzf --multi --reverse --preview "$preview" || true)"
+  [[ -n "$chosen" ]] || exit 0
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || search_dirs+=("$line")
+  done <<<"$chosen"
+else
+  search_dirs=("$(absolute "${path_arg:-.}")")
+fi
+
+for dir in "${search_dirs[@]}"; do
+  [[ -d "$dir" ]] || die "directory '$dir' does not exist"
+done
+
+git_root="$(cd "$pane_dir" && git rev-parse --show-toplevel 2>/dev/null || true)"
+if $use_git_root && [[ -z "$git_root" ]]; then
+  die "--git-root used outside a git repository"
+fi
+
+if $dir_only; then
+  emit "${search_dirs[@]}"
+  exit 0
+fi
+
+if command -v fd >/dev/null 2>&1; then
+  fd_cmd=fd
+elif command -v fdfind >/dev/null 2>&1; then
+  fd_cmd=fdfind
+else
+  die "fd (or fdfind) isn't installed"
+fi
+
+if $select_directories; then
+  default_flags='-H --follow --type d --exclude .git'
+  if command -v tree >/dev/null 2>&1; then
+    preview='tree -C {} | head -n 30'
+  else
+    preview='ls -ap --color=always {}'
+  fi
+else
+  default_flags='-H --follow --type f --exclude .git'
+  if command -v bat >/dev/null 2>&1; then
+    preview='bat --style=numbers --color=always {}'
+  elif command -v batcat >/dev/null 2>&1; then
+    preview='batcat --style=numbers --color=always {}'
+  else
+    preview='cat {}'
+  fi
+fi
+read -r -a fd_flags <<<"${CHASM_FILE_PICKER_FD_FLAGS:-$default_flags}"
+if $include_ignored && [[ -z "${CHASM_FILE_PICKER_FD_FLAGS+x}" ]]; then
+  fd_flags+=(--no-ignore)
+fi
+
+if [[ ${#search_dirs[@]} -eq 1 ]]; then
+  # Inside the directory, fzf lists short relative paths.
+  picked="$(
+    cd "${search_dirs[0]}"
+    "$fd_cmd" "${fd_flags[@]}" | fzf_pick "$preview"
+  )"
+else
+  picked="$("$fd_cmd" "${fd_flags[@]}" "${search_dirs[@]}" | fzf_pick "$preview")"
+fi
+[[ -n "$picked" ]] || exit 0
+
+selected=()
+while IFS= read -r line; do
+  [[ -z "$line" ]] || selected+=("$line")
+done <<<"$picked"
+
+if $use_zoxide || [[ -n "$path_arg" ]]; then
+  # Absolute paths.
+  if [[ ${#search_dirs[@]} -eq 1 ]]; then
+    paths=("${selected[@]/#/${search_dirs[0]}/}")
+  else
+    paths=("${selected[@]}")
+  fi
+elif $use_git_root; then
+  full=("${selected[@]/#/${search_dirs[0]}/}")
+  paths=()
+  while IFS= read -r line; do
+    paths+=("$line")
+  done < <(relative_to "$(cd "$git_root" && pwd -P)" "${full[@]}")
+else
+  paths=("${selected[@]}")
+fi
+
+emit "${paths[@]}"
