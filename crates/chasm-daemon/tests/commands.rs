@@ -2214,6 +2214,46 @@ fn an_undo_cut_short_is_rolled_back_on_restart() {
     });
 }
 
+/// An undo cut short once it was recorded, before the copies of the
+/// files it no longer needs were deleted, has them deleted by the next
+/// prune pass.
+#[test]
+fn an_undo_cut_short_after_it_was_recorded_has_its_refs_deleted_later() {
+    let mut r = Rewinding::new(three_turns, &[("CHASM_TEST_KILL_AT", "undo-recorded")]);
+    let rewind = chasm_client::new_action_id();
+    assert_eq!(r.rewind(rewind, "second"), done(None));
+    wait_until("the rewind to show", || !r.rewound().is_empty());
+    let undo = chasm_client::new_action_id();
+    r.app.client.act_with_id(
+        undo,
+        Action::UndoRewind {
+            session: r.session,
+            rewind,
+        },
+    );
+    r.restart();
+    assert_eq!(r.notes(), "third");
+    let refs = || {
+        let out = std::process::Command::new("git")
+            .current_dir(&r.cwd)
+            .args(["for-each-ref", "--format=%(refname)"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter(|name| name.contains("/undo-"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(refs().len(), 2, "{:?}", refs());
+    match r.live.ctl(chasm_daemon::ctl::Request::Prune) {
+        chasm_daemon::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 2, "{p:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(refs(), Vec::<String>::new());
+}
+
 /// Three turns, then an agent that ignores SIGTERM and writes `notes.txt`
 /// once `go` is there, beside the worktree, before it exits.
 fn late_writer(file: &Path) -> Vec<String> {

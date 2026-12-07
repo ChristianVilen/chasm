@@ -183,7 +183,7 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     let (files, bytes) = attachment_files(shared, cutoff).map_err(|e| e.to_string())?;
     pruned.attachments = files;
     pruned.file_bytes += bytes;
-    pruned.checkpoints = crate::checkpoints::stale(shared)?;
+    pruned.checkpoints = crate::checkpoints::stale(shared)? + crate::rewind::delete_dropped(shared);
     Ok(pruned)
 }
 

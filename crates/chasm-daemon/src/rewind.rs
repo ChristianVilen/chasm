@@ -822,13 +822,6 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
                 "chasmd: session {}: rewind {action}: {message}",
                 step.session
             );
-            // The files are as they were: nothing to keep.
-            let gone = crate::worktree::tools().and_then(|tools| {
-                checkpoint::delete(&tools, &step.top, std::slice::from_ref(&step.keep))
-            });
-            if let Err(e) = gone {
-                eprintln!("chasmd: cannot delete {}: {e}", step.keep);
-            }
             (RewoundFiles::Failed { message }, None)
         }
         Err(Unrestored::Unfinished(message)) => {
@@ -855,6 +848,10 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
             undo,
             now_ms(),
         )?;
+        // The files are as they were: nothing to keep.
+        if undo.is_none() {
+            drop_refs(&tx, &step.top, std::slice::from_ref(&step.keep))?;
+        }
         delete_step(&tx, action)?;
         tx.commit()
     });
@@ -866,6 +863,7 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
         );
         return;
     }
+    delete_dropped(shared);
     shared.engine().rewound(&step.session);
     // The draft has the prompt.
     shared.engine().control_changed(&step.session);
@@ -1259,8 +1257,15 @@ pub(crate) fn undo(
         "DELETE FROM session_rewinds WHERE action_id = ?1",
         [rewind.to_string()],
     )?;
-    if let Some(put_back) = &put_back {
-        delete_step(tx, put_back.step.action)?;
+    if let Some(PutBack { step, unchanged }) = &put_back {
+        delete_step(tx, step.action)?;
+        // What the undo replaced goes only if it is what the rewind left;
+        // otherwise it is the only copy of the changes made since.
+        let mut refs = vec![step.target.clone()];
+        if *unchanged {
+            refs.push(step.keep.clone());
+        }
+        drop_refs(tx, &step.top, &refs)?;
     }
     let attachments = crate::attach::from_json(&attachments.unwrap_or_default());
     crate::command::draft_unprepend(tx, session, &latest.prompt_text, &attachments)?;
@@ -1273,26 +1278,82 @@ pub(crate) fn undo(
 /// files it found, unless they changed since the rewind: then it stays,
 /// and the log names it.
 pub(crate) fn undone(shared: &Shared, session: &str, undone: Undone) {
-    if let Some(PutBack { step, unchanged }) = undone.put_back {
-        let mut refs = vec![step.target];
-        if unchanged {
-            refs.push(step.keep);
-        } else {
-            eprintln!(
-                "chasmd: session {session}: the files changed after the rewind; what the undo \
-                 replaced is kept in {}",
-                step.keep
-            );
-        }
-        let deleted =
-            crate::worktree::tools().and_then(|tools| checkpoint::delete(&tools, &step.top, &refs));
-        if let Err(e) = deleted {
-            eprintln!("chasmd: session {session}: cannot delete {refs:?}: {e}");
-        }
+    if let Some(PutBack {
+        step,
+        unchanged: false,
+    }) = &undone.put_back
+    {
+        eprintln!(
+            "chasmd: session {session}: the files changed after the rewind; what the undo \
+             replaced is kept in {}",
+            step.keep
+        );
     }
+    crate::kill_point("undo-recorded");
+    delete_dropped(shared);
     shared.engine().rewound(session);
     shared.engine().poke_all();
     moved_in(shared, session);
+}
+
+/// Records, in the transaction letting go of them, that `refs` of the
+/// repository of the worktree `top` are no longer needed, for
+/// [`delete_dropped`] to delete.
+fn drop_refs(tx: &Connection, top: &Path, refs: &[String]) -> rusqlite::Result<()> {
+    let mut stmt =
+        tx.prepare_cached("INSERT OR IGNORE INTO dropped_refs (top, ref) VALUES (?1, ?2)")?;
+    for reference in refs {
+        stmt.execute(params![top.to_string_lossy(), reference])?;
+    }
+    Ok(())
+}
+
+/// Deletes the refs [`drop_refs`] recorded, and their rows once they are
+/// gone; returns how many there were. Those of a worktree gone went with
+/// it. What fails is logged and tried again on the next call.
+pub(crate) fn delete_dropped(shared: &Shared) -> u64 {
+    let rows: rusqlite::Result<Vec<(String, String)>> = shared.with_db(|db| {
+        db.prepare("SELECT top, ref FROM dropped_refs ORDER BY top")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    });
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!("chasmd: cannot read the refs to delete: {e}");
+            return 0;
+        }
+    };
+    let mut by_top: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (top, reference) in rows {
+        by_top.entry(top).or_default().push(reference);
+    }
+    let mut deleted = 0;
+    for (top, refs) in by_top {
+        if Path::new(&top).exists() {
+            let gone = crate::worktree::tools()
+                .and_then(|tools| checkpoint::delete(&tools, Path::new(&top), &refs));
+            if let Err(e) = gone {
+                eprintln!("chasmd: cannot delete {refs:?} in {top}: {e}");
+                continue;
+            }
+        }
+        let forgotten = shared.with_db(|db| {
+            let tx = db.unchecked_transaction()?;
+            for reference in &refs {
+                tx.execute(
+                    "DELETE FROM dropped_refs WHERE top = ?1 AND ref = ?2",
+                    params![top, reference],
+                )?;
+            }
+            tx.commit()
+        });
+        match forgotten {
+            Ok(()) => deleted += refs.len() as u64,
+            Err(e) => eprintln!("chasmd: cannot forget the refs deleted in {top}: {e}"),
+        }
+    }
+    deleted
 }
 
 /// Answers `RewindPreview`. Reads git, so on a thread of the caller's.
