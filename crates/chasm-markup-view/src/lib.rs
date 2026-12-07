@@ -31,6 +31,8 @@ pub struct MarkupStyle {
     pub mono_family: SharedString,
     /// OpenType features of code blocks' mono text.
     pub mono_features: FontFeatures,
+    /// OpenType features of the body text.
+    pub text_features: FontFeatures,
     pub text_size: Pixels,
     /// Relative to `text_size`.
     pub line_height: f32,
@@ -310,6 +312,7 @@ impl MarkupStyle {
             font_family: editor::platform::ui_font(),
             mono_family: chasm_ui::tokens::font::mono(),
             mono_features: FontFeatures::default(),
+            text_features: FontFeatures::default(),
             text_size: px(14.),
             line_height: 1.5,
             heading_scale: [2., 1.5, 1.25, 1., 0.875, 0.85],
@@ -577,6 +580,7 @@ fn uncolored_root(style: &MarkupStyle) -> Div {
         .w_full()
         .min_w_0()
         .font_family(style.font_family.clone())
+        .font_features(style.text_features.clone())
         .text_size(style.text_size)
         .line_height(relative(style.line_height))
 }
@@ -1072,6 +1076,7 @@ impl<'a> Renderer<'a> {
                     color: inline.color,
                     chip: Some(inline.chip.clone()),
                     family: Some(style.mono_family.clone()),
+                    features: Some(style.mono_features.clone()),
                     ..base
                 });
             } else if span.link.is_some() {

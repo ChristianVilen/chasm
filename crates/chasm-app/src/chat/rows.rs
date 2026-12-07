@@ -687,7 +687,8 @@ impl ChatView {
                 Token::Command(name) if mentions::has_command(commands, name) => Segment {
                     text: SharedString::from(text[token.range.clone()].to_owned()),
                     family: Some(style::mono()),
-                    scale: Some(12.5 / 13.5),
+                    features: Some(chasm_ui::tokens::font::code()),
+                    scale: Some(style::ty::UI.mono().size.0 / style::ty::BODY.size.0),
                     color: Some(style::ask().into()),
                     ..Segment::default()
                 },
@@ -948,12 +949,7 @@ impl ChatView {
             .child(ui::chevron(open, style::icon::I12))
             .child(tool_name(name))
             .child(tool_summary(*tool, input))
-            .child(
-                annotation
-                    .flex_none()
-                    .ty(style::ty::CAPTION)
-                    .font_features(style::tabular()),
-            );
+            .child(annotation.flex_none().ty(style::ty::CAPTION));
         let mut card = div()
             .flex()
             .flex_col()
@@ -1765,7 +1761,8 @@ fn mention_chip(path: &str, zoom: f32) -> Segment {
     Segment {
         text: SharedString::from(path.to_owned()),
         family: Some(style::mono()),
-        scale: Some(12. / 13.5),
+        features: Some(chasm_ui::tokens::font::code()),
+        scale: Some(style::ty::CODE.size.0 / style::ty::BODY.size.0),
         color: Some(style::text2().into()),
         chip: Some(
             chasm_ui::inline_text::Chip {

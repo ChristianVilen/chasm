@@ -330,7 +330,6 @@ impl Render for ContextPop {
             div()
                 .text_color(style::text())
                 .font_weight(FontWeight::MEDIUM)
-                .font_features(style::tabular())
                 .child(ktok(n))
         };
         let row = |label: &'static str, n: u64| {
@@ -370,7 +369,6 @@ impl Render for ContextPop {
                     div()
                         .text_color(style::text())
                         .font_weight(FontWeight::MEDIUM)
-                        .font_features(style::tabular())
                         .child(format!("{} / {}", ktok(self.tokens), ktok(self.window))),
                 ),
             )

@@ -139,14 +139,14 @@ impl ChatView {
             return Squeeze::None;
         };
         let width = |text: &str, size| {
-            crate::sidebar::text_width(window, text, size, FontWeight::NORMAL, None).ceil()
+            crate::sidebar::text_width(window, text, size, FontWeight::NORMAL).ceil()
         };
         let mut need = 0.;
         let mut pills: usize = 0;
         let mut savings = [0.; 6];
         let mut note = |note: Option<&str>, need: &mut f32| {
             if let Some(note) = note {
-                let w = NOTE_GAP + width(note, style::ty::CAPTION.size);
+                let w = NOTE_GAP + width(note, style::ty::CAPTION);
                 *need += w;
                 savings[0] += w;
             }
@@ -154,7 +154,7 @@ impl ChatView {
         if let Some((view, menu)) = self.model_view(cx) {
             pills += 1;
             let name = view.now.as_deref().unwrap_or("Model");
-            need += MODEL_CHROME + width(name, style::ty::LABEL.size);
+            need += MODEL_CHROME + width(name, style::ty::LABEL);
             if menu {
                 need += MODEL_MENU;
             }
@@ -170,8 +170,8 @@ impl ChatView {
         for (step, hide, text, chrome) in settings {
             let Some(text) = text else { continue };
             pills += 1;
-            let label = width(&text.label, style::ty::LABEL.size);
-            let short = width(&text.short, style::ty::LABEL.size);
+            let label = width(&text.label, style::ty::LABEL);
+            let short = width(&text.short, style::ty::LABEL);
             need += chrome + label;
             shorter[step] = label - short;
             if let Some(hide) = hide {

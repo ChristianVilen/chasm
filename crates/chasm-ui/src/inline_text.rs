@@ -59,6 +59,8 @@ pub type PaintBox = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 pub struct Segment {
     pub text: SharedString,
     pub family: Option<SharedString>,
+    /// OpenType features; `None` keeps the surrounding text's.
+    pub features: Option<gpui::FontFeatures>,
     pub weight: Option<FontWeight>,
     pub italic: bool,
     /// Font size relative to the surrounding text.
@@ -931,6 +933,9 @@ fn shape(
         let mut font = base_font.clone();
         if let Some(family) = &segment.family {
             font.family = family.clone();
+        }
+        if let Some(features) = &segment.features {
+            font.features = features.clone();
         }
         if let Some(weight) = segment.weight {
             font.weight = weight;

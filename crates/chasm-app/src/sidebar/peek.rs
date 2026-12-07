@@ -569,7 +569,7 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .font_family(style::mono())
+                .ty(style::ty::CAPTION.mono())
                 .child(SharedString::from(b))
         }))
         .children(activity.map(|a| div().flex_none().child(SharedString::from(a))));

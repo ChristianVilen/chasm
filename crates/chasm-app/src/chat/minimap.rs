@@ -845,7 +845,6 @@ impl ChatView {
                         .min_w(style::r(18.))
                         .text_right()
                         .text_color(style::faint())
-                        .font_features(style::tabular())
                         .child((i + 1).to_string()),
                 )
                 .child(

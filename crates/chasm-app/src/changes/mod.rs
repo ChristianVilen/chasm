@@ -1227,7 +1227,7 @@ impl ChangesView {
                     .child(
                         div()
                             .flex_none()
-                            .font_family(style::mono())
+                            .ty(style::ty::CODE)
                             .text_color(style::accent())
                             .child(comment.place()),
                     )

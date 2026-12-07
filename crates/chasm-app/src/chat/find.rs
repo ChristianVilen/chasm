@@ -585,7 +585,7 @@ impl ChatView {
                             if none {
                                 div().text_color(style::fail()).child(label)
                             } else {
-                                div().font_family(style::mono()).child(label)
+                                div().ty(style::ty::CAPTION.mono()).child(label)
                             }
                         })),
                 )

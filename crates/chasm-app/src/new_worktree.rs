@@ -798,7 +798,6 @@ impl NewWorktree {
             .child(
                 div()
                     .flex_none()
-                    .font_features(style::tabular())
                     .text_color(style::muted())
                     .child(SharedString::from(format!("#{number}"))),
             )

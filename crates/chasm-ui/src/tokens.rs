@@ -353,6 +353,27 @@ pub mod ty {
             super::design_px(self.line)
         }
 
+        /// The role's family: the mono family or the system UI font.
+        pub fn family(self) -> gpui::SharedString {
+            if self.mono {
+                super::font::mono()
+            } else {
+                editor::platform::ui_font()
+            }
+        }
+
+        /// The role's OpenType features. Every role sets them, so text
+        /// never inherits a parent's figures or ligatures.
+        pub fn features(self) -> gpui::FontFeatures {
+            if self.mono {
+                super::font::code()
+            } else if self.tabular {
+                super::font::tabular()
+            } else {
+                gpui::FontFeatures::default()
+            }
+        }
+
         /// The role in the mono family, half a pixel smaller.
         pub const fn mono(self) -> Self {
             Self {
@@ -387,15 +408,10 @@ pub mod ty {
     /// Styles text by its role.
     pub trait Typed: Styled + Sized {
         fn ty(self, t: Type) -> Self {
-            let this = self.text_size(t.size).line_height(t.line);
-            if t.mono {
-                this.font_family(super::font::mono())
-                    .font_features(super::font::code())
-            } else if t.tabular {
-                this.font_features(super::font::tabular())
-            } else {
-                this.font_features(gpui::FontFeatures::default())
-            }
+            self.text_size(t.size)
+                .line_height(t.line)
+                .font_family(t.family())
+                .font_features(t.features())
         }
     }
 

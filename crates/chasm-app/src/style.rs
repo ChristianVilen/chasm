@@ -2,7 +2,7 @@
 //! style built from them.
 
 pub use chasm_ui::tokens::color::*;
-pub use chasm_ui::tokens::font::{mono, tabular};
+pub use chasm_ui::tokens::font::mono;
 pub use chasm_ui::tokens::ty::{self, Typed};
 pub use chasm_ui::tokens::{border, column, design_px, height, icon, motion, r, radius, space};
 
@@ -18,6 +18,7 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     // h1 18 px and h2 16 px; the rest at the body's size, set apart by
     // weight and colour, so no heading reads smaller than its text.
     s.heading_scale = [18. / 14., 16. / 14., 1., 1., 1., 1.];
+    s.text_features = body.features();
     s.heading_rule_max_level = 0;
     s.heading_line_height = 1.3;
     s.block_gap = design_px(space::S12);

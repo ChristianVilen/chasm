@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use chasm_client::terminal::{FindMatch, FindQuery, Found, MAX_FIND_QUERY, SendError, Viewer};
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_ui::tokens::ty::{self, Typed};
-use chasm_ui::tokens::{border, color, font, height, r, radius, space};
+use chasm_ui::tokens::{border, color, height, r, radius, space};
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
@@ -469,7 +469,7 @@ impl TerminalPane {
         let count = bar.count(cx);
         let toggle = |id: &'static str, label: &'static str, on: bool, tip: &'static str| {
             button(id, label, tip)
-                .font_family(font::mono())
+                .ty(ty::CODE)
                 .when(on, |b| b.bg(color::sel()).text_color(color::text()))
         };
         Some(

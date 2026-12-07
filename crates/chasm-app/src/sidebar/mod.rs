@@ -799,15 +799,13 @@ pub fn fit_pips(required: &[bool], room: f32, marker: impl Fn(usize) -> f32) -> 
 pub(crate) fn text_width(
     window: &Window,
     text: &str,
-    size: gpui::Rems,
+    t: style::ty::Type,
     weight: FontWeight,
-    family: Option<SharedString>,
 ) -> f32 {
     let mut font = window.text_style().font();
     font.weight = weight;
-    if let Some(family) = family {
-        font.family = family;
-    }
+    font.family = t.family();
+    font.features = t.features();
     let run = gpui::TextRun {
         len: text.len(),
         font,
@@ -818,7 +816,7 @@ pub(crate) fn text_width(
     };
     let line = (window.text_system()).shape_line(
         SharedString::from(text.to_owned()),
-        style::design_px(size),
+        style::design_px(t.size),
         &[run],
         None,
     );
@@ -877,7 +875,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
             .collect();
         // Shaped as one line, as the name shows.
         let one_line = project.group.name.replace(['\n', '\r'], " ");
-        let name = text_width(window, &one_line, style::ty::UI.size, weight, None)
+        let name = text_width(window, &one_line, style::ty::UI, weight)
             .min(heading_room(cx.props.width) / 2.);
         let summary = match &summary {
             Some(HeadingSummary::NeedsYou(n)) => {
@@ -888,18 +886,13 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
                     + text_width(
                         window,
                         &needs_text(*n),
-                        style::ty::CAPTION.size,
+                        style::ty::CAPTION,
                         FontWeight::SEMIBOLD,
-                        None,
                     )
             }
-            Some(HeadingSummary::Text(text, _)) => text_width(
-                window,
-                text,
-                style::ty::CAPTION.size,
-                FontWeight::NORMAL,
-                None,
-            ),
+            Some(HeadingSummary::Text(text, _)) => {
+                text_width(window, text, style::ty::CAPTION, FontWeight::NORMAL)
+            }
             None => 0.,
         };
         // The chevron, and the gaps between it, the name, the pips and
@@ -910,9 +903,8 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
                 + text_width(
                     window,
                     &format!("+{hidden}"),
-                    style::ty::CAPTION.mono().size,
+                    style::ty::CAPTION.mono(),
                     FontWeight::NORMAL,
-                    Some(style::mono()),
                 )
         };
         let shown = fit_pips(&required, room, marker);
@@ -1496,14 +1488,13 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
         .flex()
         .items_center()
         .gap(style::space::S4)
-        .font_family(style::mono())
         .text_color(color)
         .cursor_pointer()
         .when(pill, |d| {
             d.h(style::height::H16)
                 .px(style::space::S5)
                 .rounded(style::radius::R4)
-                .ty(style::ty::MICRO)
+                .ty(style::ty::MICRO.mono())
                 .bg(style::alpha(state_color, 0.11))
         })
         .when(!pill, |d| d.ty(style::ty::CAPTION.mono()))
@@ -1559,8 +1550,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             .flex_none()
             .flex()
             .gap(style::r(6.))
-            .ty(style::ty::CAPTION)
-            .font_family(style::mono());
+            .ty(style::ty::CAPTION.mono());
         if d.added == 0 && d.deleted == 0 {
             // Binary or mode changes only.
             let files = if d.files == 1 { "file" } else { "files" };

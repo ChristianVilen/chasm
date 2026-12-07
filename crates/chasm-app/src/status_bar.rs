@@ -326,7 +326,6 @@ fn meter_view(m: &Meter) -> impl IntoElement {
             div()
                 .flex()
                 .items_baseline()
-                .font_features(style::tabular())
                 .text_color(m.tone.color())
                 .child(m.used_pct.to_string())
                 .child(
