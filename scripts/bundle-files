@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Prints, one per line, the files of the chasm app bundle's Contents/MacOS:
+# the Cargo binaries, from DIR (a Cargo profile directory such as
+# target/release), then the helper scripts of this checkout. Everything
+# that ships in the bundle is named here, and scripts/package and
+# scripts/dev-bundle pass exactly this list to scripts/assemble-bundle,
+# which signs whatever it copies. scripts/check-bundle fails when a binary
+# or helper script exists that this list lacks.
+#
+# Usage: scripts/bundle-files DIR | scripts/bundle-files --names
+#
+# --names prints the file names alone, without a directory.
+set -euo pipefail
+
+# The first is the bundle's main executable.
+binaries=(chasm-app chasmd chasm-shim chasm)
+# Scripts in scripts/ that chasm runs by name.
+helpers=(chasm-file-picker)
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+case "${1:-}" in
+  --names)
+    printf '%s\n' "${binaries[@]}" "${helpers[@]}"
+    ;;
+  -* | "")
+    echo "usage: scripts/bundle-files DIR | --names" >&2
+    exit 2
+    ;;
+  *)
+    for name in "${binaries[@]}"; do echo "$1/$name"; done
+    for name in "${helpers[@]}"; do echo "$root/scripts/$name"; done
+    ;;
+esac

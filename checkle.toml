@@ -8,6 +8,10 @@ name = "no-gpui"
 command = ["scripts/check-no-gpui"]
 
 [[check]]
+name = "bundle-files"
+command = ["scripts/check-bundle", "--locked"]
+
+[[check]]
 name = "text-roles"
 command = ["scripts/check-text-roles"]
 
@@ -40,11 +44,11 @@ command = ["cargo", "clippy", "-j", "2", "--message-format=json", "--target-dir"
 # before clippy and tests start building it.
 [[group]]
 name = "all"
-checks = ["format-check", "text-roles", "cargo-machete", "clippy", "test"]
+checks = ["format-check", "text-roles", "bundle-files", "cargo-machete", "clippy", "test"]
 
 [[group]]
 name = "fast-readonly"
-checks = ["format-check", "no-gpui", "text-roles", "cargo-machete"]
+checks = ["format-check", "no-gpui", "text-roles", "bundle-files", "cargo-machete"]
 
 [[group]]
 name = "app"

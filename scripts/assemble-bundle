@@ -10,12 +10,12 @@ Usage: scripts/assemble-bundle --out PATH.app --id ID --name NAME
                                [--build N] [--no-symbols]
                                EXECUTABLE [HELPER...]
 
-Copies EXECUTABLE and the HELPERs into Contents/MacOS, each with the
+Copies EXECUTABLE and the HELPERs (binaries or scripts) into Contents/MacOS, each with the
 debug symbols of a packed build (FILE.dSYM) if there are any, where panic
 backtraces find their file:line, and the chasm icon
 (assets/icon/chasm.icns) into Contents/Resources of a new bundle next to
-PATH.app, writes its Info.plist, signs it ad hoc (helpers first, then the
-bundle, which seals Info.plist and the main executable) and verifies the
+PATH.app, writes its Info.plist, signs it ad hoc (every executable in
+Contents/MacOS first, then the bundle, which seals Info.plist) and verifies the
 signature. Then it takes PATH.app's place: if PATH.app is a bundle with
 the same ID (anything else there is an error), the two directories are
 exchanged in one rename (renamex_np RENAME_SWAP) and the old tree is
@@ -103,8 +103,6 @@ for file in "${files[@]}"; do
     }
   fi
 done
-# The popup file picker, which chasm's popups run by name.
-cp "$(dirname "${BASH_SOURCE[0]}")/chasm-file-picker" "$contents/MacOS/"
 
 channel_entry=""
 if [[ -n "$channel" ]]; then
@@ -144,8 +142,14 @@ ${channel_entry}  <key>NSHighResolutionCapable</key>
 PLIST
 plutil -lint -s "$contents/Info.plist"
 
-for file in "${files[@]:1}"; do
-  codesign --force --sign - "$contents/MacOS/$(basename "$file")"
+# Every executable in Contents/MacOS but the main one, whatever put it
+# there. The bundle's signature seals Info.plist and the main executable;
+# verification requires the rest to be signed already, and signing the main
+# executable on its own would sign the bundle around unsigned files.
+main="$(basename "${files[0]}")"
+for file in "$contents/MacOS"/*; do
+  [[ -f "$file" && -x "$file" && "$(basename "$file")" != "$main" ]] &&
+    codesign --force --sign - "$file"
 done
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"

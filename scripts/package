@@ -76,10 +76,14 @@ if $build; then
   cargo_build -p chasm-app
 fi
 
+files=()
+while IFS= read -r file; do files+=("$file"); done < <("$root/scripts/bundle-files" "$release")
+
 assemble=()
 if $symbols; then
-  for bin in chasm-app chasmd chasm-shim chasm; do
-    [[ -d "$release/$bin.dSYM" ]] || die "no debug symbols: $release/$bin.dSYM"
+  for file in "${files[@]}"; do
+    # Only the Cargo binaries have symbols.
+    [[ "$file" == "$release"/* && ! -d "$file.dSYM" ]] && die "no debug symbols: $file.dSYM"
   done
 else
   assemble+=(--no-symbols)
@@ -96,4 +100,4 @@ fi
 
 "$root/scripts/assemble-bundle" --out "$out/$name.app" --id "$id" --name "$name" \
   --channel "$channel" --version "$version" --build "$CHASM_BUILD_SEQ" ${assemble[@]+"${assemble[@]}"} \
-  "$release/chasm-app" "$release/chasmd" "$release/chasm-shim" "$release/chasm"
+  "${files[@]}"
