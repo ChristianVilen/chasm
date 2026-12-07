@@ -77,7 +77,7 @@ pub struct ChatShown {
     notice: Option<String>,
     /// In order, without marking the session seen, which no chat shows.
     busy: Vec<Busy>,
-    prompts: Vec<prompts::Pending>,
+    pub prompts: Vec<prompts::Pending>,
 }
 
 pub struct Actions {
@@ -190,7 +190,7 @@ impl Actions {
             error: draft.and_then(|d| d.error().map(str::to_owned)),
             notice: self.notice(session).map(str::to_owned),
             busy,
-            prompts: self.prompts.shown(session, None).cloned().collect(),
+            prompts: self.prompts.all(session).cloned().collect(),
         }
     }
 
@@ -490,6 +490,14 @@ impl Actions {
             return None;
         }
         self.notices.remove(&what.session());
+        // Taken out of the queue, it isn't on its way any more.
+        if let Action::RemoveQueued { session, prompt }
+        | Action::EditQueued {
+            session, prompt, ..
+        } = &action
+        {
+            self.prompts.remove(*session, *prompt);
+        }
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.busy.insert(id, what);
         cx.notify();

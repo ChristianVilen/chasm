@@ -1,3 +1,3 @@
 {"at_ms":319,"body":{"Notice":{"notice":{"SignedOut":{}}}},"id":"notice:1:out:319","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
 {"at_ms":319,"body":{"Notice":{"notice":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}},"id":"notice:1:life:0","scope":{"Main":{}},"status":"Complete"}
-{"live":{"handshake":{"run":1,"stage":{"Failed":{}}},"last_turn":{"n":1,"run":1},"last_turn_end":{"at_ms":319,"outcome":{"SignedOut":{}},"turn":{"n":1,"run":1}},"open_requests":[],"run":{"Ended":{"at_ms":319,"outcome":{"Exited":{"status":0}},"run":1}},"tasks":[],"turn":{"Idle":{}}}}
+{"live":{"handshake":{"run":1,"stage":{"Failed":{}}},"last_turn":{"n":1,"run":1},"last_turn_end":{"at_ms":319,"outcome":{"SignedOut":{}},"since_ms":319,"turn":{"n":1,"run":1}},"open_requests":[],"run":{"Ended":{"at_ms":319,"outcome":{"Exited":{"status":0}},"run":1}},"tasks":[],"turn":{"Idle":{}}}}

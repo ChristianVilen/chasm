@@ -15,7 +15,7 @@ use std::hash::{Hash, Hasher};
 
 use super::ChatView;
 use super::diff::Edit;
-use super::model::{Gap, Row, RowKey};
+use super::model::{Gap, Outcome, Row, RowKey, Status};
 use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -63,6 +63,10 @@ impl ChatView {
                 faint_line("Loading the subagent's transcript…").into_any_element()
             }
             RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, cx),
+            RowKey::Status => match self.status {
+                Some(status) => status_line(status),
+                None => div().into_any_element(),
+            },
             RowKey::Part(scope, id, n) => {
                 let hub = self.hub.clone();
                 let hub = hub.read(cx);
@@ -83,7 +87,37 @@ impl ChatView {
             RowKey::Item(scope, id) | RowKey::Run(scope, id) => {
                 let hub = self.hub.clone();
                 let hub = hub.read(cx);
-                let Some(view) = self.view(hub, scope) else {
+                let view = self.view(hub, scope);
+                // A prompt on its way draws as the user message it becomes,
+                // with room for what that offers, until it arrives.
+                if let RowKey::Item(ScopeId::Main {}, id) = &row.key
+                    && view.is_none_or(|v| v.get(id).is_none())
+                    && let Some(p) = self
+                        .sent
+                        .iter()
+                        .find(|p| chasm_model::ItemId::for_action(p.id) == *id)
+                        .cloned()
+                {
+                    let open = self.model.is_open(&row.key);
+                    let rewind = if self.harness().caps().rewind && self.mode == super::Mode::Active
+                    {
+                        Rewind::Room
+                    } else {
+                        Rewind::None
+                    };
+                    let user = self.user(
+                        &row.key,
+                        &p.text,
+                        &p.attachments,
+                        None,
+                        rewind,
+                        open,
+                        ix,
+                        cx,
+                    );
+                    return frame(&row, div().opacity(0.7).child(user).into_any_element());
+                }
+                let Some(view) = view else {
                     return div().into_any_element();
                 };
                 // A reply draws from its parse, without a copy of its text.
@@ -139,12 +173,16 @@ impl ChatView {
             } => {
                 // A prompt Chasm sent to the main conversation can be
                 // rewound to, by a harness that rewinds.
-                let rewind = (action.is_some()
+                let rewind = if action.is_some()
                     && self.harness().caps().rewind
                     && self.mode == super::Mode::Active
                     && item.status == ItemStatus::Complete
-                    && item.scope == (ScopeId::Main {}))
-                .then(|| item.id.clone());
+                    && item.scope == (ScopeId::Main {})
+                {
+                    Rewind::To(item.id.clone())
+                } else {
+                    Rewind::None
+                };
                 self.user(key, text, attachments, *from, rewind, open, ix, cx)
             }
             ItemBody::AssistantText { text, .. } => {
@@ -526,7 +564,7 @@ impl ChatView {
         text: &str,
         attachments: &[chasm_model::Attachment],
         from: Option<chasm_model::SessionId>,
-        rewind: Option<chasm_model::ItemId>,
+        rewind: Rewind,
         open: bool,
         ix: usize,
         cx: &mut Context<Self>,
@@ -577,49 +615,12 @@ impl ChatView {
                 }))
                 .child(format!("from {}", self.sender_name(session, cx)))
         });
-        let actions = rewind.map(|to| {
-            let text = text.to_owned();
-            let rewind = div()
-                .id("rewind")
-                .group("rewind")
-                .flex()
-                .items_center()
-                .gap(style::space::S5)
-                .h(px(20.))
-                .px(px(7.))
-                .rounded(style::radius::R5)
-                .ty(style::ty::CAPTION)
-                .text_color(style::muted())
-                .cursor_pointer()
-                .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                .tooltip(|_, cx| {
-                    crate::tabs::tip(
-                        "Go back to before this prompt, and optionally restore the files",
-                        cx,
-                    )
-                })
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(super::RewindRequested {
-                        to: to.clone(),
-                        text: text.clone(),
-                    })
-                }))
-                .child(
-                    icon(Icon::Undo, style::icon::I11)
-                        .text_color(style::muted())
-                        .group_hover("rewind", |s| s.text_color(style::text())),
-                )
-                .child("Rewind to here");
-            // With an ID, it keeps its hover state and is drawn again as
-            // the pointer comes and goes.
-            div()
-                .id("prompt-actions")
-                .flex()
-                .mr(px(-7.))
-                .invisible()
-                .group_hover("prompt", |s| s.visible())
-                .child(rewind)
-        });
+        let actions = match rewind {
+            Rewind::None => None,
+            // As tall as the action, which shows only under the pointer.
+            Rewind::Room => Some(div().h(px(20.)).into_any_element()),
+            Rewind::To(to) => Some(self.rewind_action(to, text, cx)),
+        };
         div()
             .group("prompt")
             .flex()
@@ -630,6 +631,57 @@ impl ChatView {
             .children(thumbnails)
             .children(bubble)
             .children(actions)
+            .into_any_element()
+    }
+
+    /// Rewind to here, under a prompt, shown while the pointer is on it.
+    fn rewind_action(
+        &self,
+        to: chasm_model::ItemId,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = text.to_owned();
+        let rewind = div()
+            .id("rewind")
+            .group("rewind")
+            .flex()
+            .items_center()
+            .gap(style::space::S5)
+            .h(px(20.))
+            .px(px(7.))
+            .rounded(style::radius::R5)
+            .ty(style::ty::CAPTION)
+            .text_color(style::muted())
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            .tooltip(|_, cx| {
+                crate::tabs::tip(
+                    "Go back to before this prompt, and optionally restore the files",
+                    cx,
+                )
+            })
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(super::RewindRequested {
+                    to: to.clone(),
+                    text: text.clone(),
+                })
+            }))
+            .child(
+                icon(Icon::Undo, style::icon::I11)
+                    .text_color(style::muted())
+                    .group_hover("rewind", |s| s.text_color(style::text())),
+            )
+            .child("Rewind to here");
+        // With an ID, it keeps its hover state and is drawn again as
+        // the pointer comes and goes.
+        div()
+            .id("prompt-actions")
+            .flex()
+            .mr(px(-7.))
+            .invisible()
+            .group_hover("prompt", |s| s.visible())
+            .child(rewind)
             .into_any_element()
     }
 
@@ -1122,6 +1174,73 @@ fn frame(row: &Row, content: AnyElement) -> AnyElement {
         .px(style::column::GUTTER)
         .child(inner)
         .into_any_element()
+}
+
+/// What a prompt offers under it.
+enum Rewind {
+    None,
+    /// Rewinding the session to before it.
+    To(chasm_model::ItemId),
+    /// Room for that, on a prompt on its way that will offer it.
+    Room,
+}
+
+/// The status row: what the running turn is doing, with how long it has
+/// run, or how the latest turn ended. Every state is one height, so the
+/// rows above stay where they are as it changes.
+fn status_line(status: Status) -> AnyElement {
+    let row = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(style::height::H24)
+        .pl(style::space::S2)
+        .ty(style::ty::LABEL)
+        .text_color(style::muted());
+    match status {
+        Status::Working { since_ms } => {
+            let elapsed = div()
+                .flex_none()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .with_animation(
+                    "working-for",
+                    gpui::Animation::new(std::time::Duration::from_secs(1))
+                        .repeat()
+                        .with_max_fps(1.),
+                    move |el, _| {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis() as i64);
+                        el.child(format!(
+                            "Working for {}",
+                            super::dock::duration((now - since_ms) / 1000)
+                        ))
+                    },
+                );
+            row.child(ui::spinner(style::icon::I11, style::run()))
+                .child(ui::shimmer("Working"))
+                .child(div().flex_1())
+                .child(elapsed)
+        }
+        Status::Waiting => row.child("Waiting for you"),
+        Status::Ended { outcome, ms } => {
+            let what = match outcome {
+                Outcome::Completed => "Worked",
+                Outcome::Interrupted => "Stopped",
+                Outcome::Failed => "Failed",
+            };
+            let text = match (ms, outcome) {
+                (None, _) => what.to_owned(),
+                (Some(ms), Outcome::Completed) => {
+                    format!("{what} for {}", super::dock::duration(ms / 1000))
+                }
+                (Some(ms), _) => format!("{what} after {}", super::dock::duration(ms / 1000)),
+            };
+            row.text_color(style::faint()).child(text)
+        }
+    }
+    .into_any_element()
 }
 
 /// The id that scopes a row's element state, the same wherever it moves.

@@ -907,6 +907,7 @@ mod tests {
             last_turn_end: Some(TurnEnd {
                 turn: turn(1),
                 outcome,
+                since_ms: 0,
                 at_ms: 100,
             }),
             ..LiveState::default()
@@ -1148,6 +1149,7 @@ mod tests {
                 outcome: TurnOutcome::Error {
                     message: "boom".into(),
                 },
+                since_ms: 0,
                 at_ms: 400,
             }),
             ..LiveState::default()

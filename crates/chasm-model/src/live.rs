@@ -239,6 +239,9 @@ impl LiveState {
 pub struct TurnEnd {
     pub turn: TurnId,
     pub outcome: TurnOutcome,
+    /// When the turn started, as [`TurnState::Running`] had it.
+    #[serde(default)]
+    pub since_ms: i64,
     pub at_ms: i64,
 }
 

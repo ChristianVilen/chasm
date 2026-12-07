@@ -1,5 +1,6 @@
 //! Below the transcript: what the session's `Live` topic says is waiting
-//! on the user or running now, and the prompts on their way to the agent.
+//! on the user or running now, the prompts waiting their turn, and those
+//! whose delivery failed.
 //! Requests are answered, tasks stopped and uncertain prompts resent or
 //! discarded from here.
 
@@ -11,8 +12,8 @@ use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, SendMod
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClickEvent, Context, Div, Focusable, FontWeight,
-    KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px, relative,
+    AnyElement, ClickEvent, Context, Div, Focusable, FontWeight, KeyDownEvent, SharedString,
+    Stateful, Window, div, prelude::*, px, relative,
 };
 
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
@@ -63,15 +64,9 @@ impl ChatView {
             .map(|open| self.request_card(open, can_act, unsupported, running, actions, cx))
             .collect();
         let tasks = self.running_tasks(state, can_act && !unsupported, actions, cx);
-        let working = working_line(state);
         let prompts = self.prompts(live, can_act, actions, cx);
         let strip = self.task_strip(state, false, cx);
-        if cards.is_empty()
-            && tasks.is_none()
-            && working.is_none()
-            && prompts.is_none()
-            && strip.is_none()
-        {
+        if cards.is_empty() && tasks.is_none() && prompts.is_none() && strip.is_none() {
             return None;
         }
         Some(
@@ -94,7 +89,6 @@ impl ChatView {
                         .flex_col()
                         .gap(style::space::S6)
                         .children(cards)
-                        .children(working)
                         .children(tasks)
                         .children(strip)
                         .children(prompts),
@@ -1030,8 +1024,8 @@ impl ChatView {
         });
     }
 
-    /// Prompts on their way: uncertain writes to resend or discard, the
-    /// queue, and those just sent.
+    /// Prompts not in the transcript: uncertain writes to resend or
+    /// discard, and those waiting in the queue.
     fn prompts(
         &self,
         live: &LiveSnapshot,
@@ -1104,31 +1098,19 @@ impl ChatView {
                     .into_any_element()
             })
             .collect();
-        let pending: Vec<AnyElement> = actions
-            .prompts
-            .shown(session, Some(live))
-            .map(|p| {
-                let label = match p.mode {
-                    SendMode::Steer => "Steering…",
-                    SendMode::Queue => "Sending…",
-                };
-                bubble(attachments::with_summary(&p.text, &p.attachments))
-                    .opacity(0.7)
-                    .child(
-                        div()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::faint())
-                            .child(label),
-                    )
-                    .into_any_element()
-            })
+        // Prompts that go out now show in the transcript; those that wait
+        // show here.
+        let waiting: Vec<_> = live
+            .queued
+            .iter()
+            .filter(|q| !self.sent.iter().any(|p| p.id == q.action))
             .collect();
-        let queued = (!live.queued.is_empty()).then(|| {
+        let queued = (!waiting.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
             // A harness that can't steer takes a prompt only between turns.
             let sends_now = !running || self.harness().caps().steer;
             let held = self.setup_row().is_some();
-            let n = live.queued.len();
+            let n = waiting.len();
             strip()
                 .child(
                     div()
@@ -1160,7 +1142,7 @@ impl ChatView {
                             ))),
                     )
                 })
-                .children(live.queued.iter().enumerate().map(|(i, q)| {
+                .children(waiting.iter().enumerate().map(|(i, q)| {
                     let blocked = live.resume_blocked.is_some();
                     let prompt = q.action;
                     let enabled = can_act && !actions.is_busy(&Busy::Queued(session, prompt));
@@ -1253,7 +1235,7 @@ impl ChatView {
                 }))
                 .into_any_element()
         });
-        if recover.is_empty() && pending.is_empty() && queued.is_none() {
+        if recover.is_empty() && queued.is_none() {
             return None;
         }
         Some(
@@ -1262,7 +1244,6 @@ impl ChatView {
                 .flex_col()
                 .gap(style::space::S6)
                 .children(recover)
-                .children(pending)
                 .children(queued)
                 .into_any_element(),
         )
@@ -1356,49 +1337,6 @@ impl ChatView {
         cx.notify();
         true
     }
-}
-
-/// What the running turn is doing (`.live`): a spinner, the shimmering
-/// verb and how long it has run.
-fn working_line(state: &LiveState) -> Option<AnyElement> {
-    let TurnState::Running { since_ms, .. } = state.turn else {
-        return None;
-    };
-    // An open request is the more useful thing to look at.
-    if !state.open_requests.is_empty() {
-        return None;
-    }
-    let elapsed = div()
-        .flex_none()
-        .ty(style::ty::CAPTION)
-        .text_color(style::faint())
-        .with_animation(
-            "working-for",
-            Animation::new(std::time::Duration::from_secs(1))
-                .repeat()
-                .with_max_fps(1.),
-            move |el, _| {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as i64);
-                el.child(format!("Working for {}", duration((now - since_ms) / 1000)))
-            },
-        );
-    Some(
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_h(style::height::H24)
-            .pl(style::space::S2)
-            .ty(style::ty::LABEL)
-            .text_color(style::muted())
-            .child(ui::spinner(style::icon::I11, style::run()))
-            .child(ui::shimmer("Working"))
-            .child(div().flex_1())
-            .child(elapsed)
-            .into_any_element(),
-    )
 }
 
 /// `ms` as `41.0s` under a minute, else as [`duration`] has it.

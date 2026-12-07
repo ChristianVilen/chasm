@@ -43,7 +43,7 @@ use std::rc::Rc;
 use chasm_client::{TimelineView, View};
 use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
-use chasm_model::{Item, ItemBody, ItemId, ItemStatus, RequestId, ScopeId, SessionId};
+use chasm_model::{Item, ItemBody, ItemId, ItemStatus, Request, RequestId, ScopeId, SessionId};
 use chasm_protocol::{LiveSnapshot, Topic};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
@@ -52,13 +52,14 @@ use gpui::{
     prelude::*, px,
 };
 
+use crate::actions::prompts::{Gate, Pending};
 use crate::actions::{Actions, ChatShown};
 use crate::icons::{forget_spin_scope, spin_scope};
 use crate::style;
 use crate::sync::{Lease, SyncHub};
 use facts::Facts;
 use markdown::MarkdownCache;
-use model::{ChatModel, Row, RowKey, diff};
+use model::{ChatModel, Row, RowKey, Tail, diff};
 
 pub use activation::Mode;
 pub(crate) use rows::{
@@ -114,6 +115,12 @@ pub struct ChatView {
     model: ChatModel,
     /// What the list shows, row for row.
     rows: Vec<Row>,
+    /// The prompts on their way that `rows` shows as user messages.
+    sent: Vec<Pending>,
+    /// What `rows`' status row shows.
+    status: Option<model::Status>,
+    /// What `rows` holds prompts back for, besides `Live`.
+    gate_shown: Gate,
     list: ListState,
     /// A topic or the user changed what the rows should be.
     dirty: bool,
@@ -215,6 +222,10 @@ impl ChatView {
             if shown == this.actions_shown {
                 return;
             }
+            // Prompts on their way show in the transcript.
+            if shown.prompts != this.actions_shown.prompts {
+                this.dirty = true;
+            }
             this.actions_shown = shown;
             // A read-only chat shows no editor; it catches up once shown.
             if this.mode != Mode::ReadOnly {
@@ -311,6 +322,9 @@ impl ChatView {
             scopes: HashMap::from([(ScopeId::Main {}, main)]),
             model: ChatModel::default(),
             rows: Vec::new(),
+            sent: Vec::new(),
+            status: None,
+            gate_shown: Gate::default(),
             list,
             dirty: true,
             markdown: MarkdownCache::default(),
@@ -436,9 +450,23 @@ impl ChatView {
         if self.live_shown != live {
             let new_commands = self.live_shown.as_ref().map(|l| &l.state.commands)
                 != live.as_ref().map(|l| &l.state.commands);
-            // A turn's end lists the files it edited.
-            let new_turn = self.live_shown.as_ref().map(|l| &l.state.turn)
-                != live.as_ref().map(|l| &l.state.turn);
+            // A turn's end lists the files it edited, and the transcript
+            // ends in the prompts on their way and what the turn does.
+            let tail = |l: &LiveSnapshot| {
+                (
+                    l.state.turn.clone(),
+                    l.state.last_turn,
+                    l.state.last_turn_end.clone(),
+                    l.state.open_requests.is_empty(),
+                    (l.state.open_requests.iter())
+                        .any(|r| matches!(r.req, Request::Unsupported { .. })),
+                    l.state.run.clone(),
+                    l.queued.clone(),
+                    l.outbox.clone(),
+                    l.resume_blocked.clone(),
+                )
+            };
+            let new_turn = self.live_shown.as_ref().map(tail) != live.as_ref().map(tail);
             self.live_shown = live;
             if new_commands {
                 self.choices_changed(completion::Kind::Command, cx);
@@ -465,13 +493,14 @@ impl ChatView {
             self.actions
                 .read(cx)
                 .prompts
-                .shown(self.session, None)
+                .all(self.session)
                 .map(|p| p.id)
                 .filter(|id| view.is_some_and(|v| v.get(&ItemId::for_action(*id)).is_some()))
                 .collect()
         };
         self.prune_picks(&live.state.open_requests);
         let session = self.session;
+        let gate = self.gate();
         let seen = self.mode.seen_turn(
             window.is_window_active() && window.is_visible(),
             &live.state.turn,
@@ -479,13 +508,18 @@ impl ChatView {
         );
         self.actions.update(cx, |a, cx| {
             a.prompts
-                .reconcile(session, &live, |id| echoed.contains(&id));
+                .reconcile(session, &live, gate, |id| echoed.contains(&id));
             if let Some(turn) = seen {
                 a.mark_seen(session, turn, cx);
             }
         });
-        // Shown as it now is, not drawn again for what this changed.
-        self.actions_shown = self.actions.read(cx).chat_shown(session);
+        // Shown as it now is, not drawn again for what this changed, but
+        // projected again if the prompts changed.
+        let shown = self.actions.read(cx).chat_shown(session);
+        if shown.prompts != self.actions_shown.prompts {
+            self.dirty = true;
+        }
+        self.actions_shown = shown;
     }
 
     pub fn session(&self) -> SessionId {
@@ -546,11 +580,18 @@ impl ChatView {
         let patch = diff(&self.rows, &rows);
         let old_len = self.rows.len();
         // Selection keys follow row indexes: rows that move or go take
-        // their keys' text with them.
+        // their keys' text with them. The status row holds no text.
+        let text_len = match self.rows.last() {
+            Some(Row {
+                key: RowKey::Status,
+                ..
+            }) => old_len - 1,
+            _ => old_len,
+        };
         if patch
             .splices
             .iter()
-            .any(|s| s.count < s.old.len() || (s.count != s.old.len() && s.old.end < old_len))
+            .any(|s| s.count < s.old.len() || (s.count != s.old.len() && s.old.end < text_len))
         {
             self.selection.update(cx, |s, cx| s.reset(cx));
         }
@@ -605,6 +646,7 @@ impl ChatView {
             _ => None,
         };
         self.model.set_running(running);
+        let tail = self.tail(cx);
         loop {
             let hub = self.hub.clone();
             let hub_ref = hub.read(cx);
@@ -613,7 +655,7 @@ impl ChatView {
                 .keys()
                 .filter_map(|s| Some((s, self.view(hub_ref, s)?)))
                 .collect();
-            let rows = self.model.project(|s| views.get(s).copied());
+            let rows = self.model.project(|s| views.get(s).copied(), &tail);
             let wanted = self.model.open_scopes(|s| views.get(s).copied());
             drop(views);
 
@@ -631,6 +673,45 @@ impl ChatView {
                 return self.split_text(rows, cx);
             }
         }
+    }
+
+    /// What decides, besides `Live`, whether a prompt goes out now.
+    fn gate(&self) -> Gate {
+        Gate {
+            steers: self.harness().caps().steer,
+            held: self.setup_row().is_some(),
+        }
+    }
+
+    /// What ends the main transcript: the prompts on their way that it
+    /// doesn't have yet, which it keeps in [`Self::sent`] to draw, and
+    /// what the latest turn does or did.
+    fn tail(&mut self, cx: &Context<Self>) -> Tail {
+        let Some(live) = self.live_ref(cx) else {
+            self.sent.clear();
+            self.status = None;
+            return Tail::default();
+        };
+        let sent: Vec<Pending> = (self.actions.read(cx).prompts)
+            .transcript(self.session, live, self.gate())
+            .into_iter()
+            .cloned()
+            .collect();
+        let status = model::status(&live.state, sent.first().map(|p| p.sent_ms));
+        let prompts = sent
+            .iter()
+            .map(|p| {
+                let mut h = DefaultHasher::new();
+                p.text.hash(&mut h);
+                for a in &p.attachments {
+                    a.label().hash(&mut h);
+                }
+                (ItemId::for_action(p.id), h.finish())
+            })
+            .collect();
+        self.sent = sent;
+        self.status = status;
+        Tail { prompts, status }
     }
 
     /// `rows` with each reply's text cut into a row per part, so a delta
@@ -817,6 +898,14 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         tests::RENDERS.with_borrow_mut(|r| *r.entry(cx.entity_id()).or_default() += 1);
+        // Prompts the transcript took over leave before the rows are
+        // projected, in the same frame.
+        let gate = self.gate();
+        if gate != self.gate_shown {
+            self.gate_shown = gate;
+            self.dirty = true;
+        }
+        self.reconcile(window, cx);
         if self.dirty {
             self.dirty = false;
             self.sync(window, cx);
@@ -830,7 +919,6 @@ impl Render for ChatView {
             self.markup_plain = Rc::new(style::chat_markup(false, zoom));
             self.list.remeasure();
         }
-        self.reconcile(window, cx);
         let transcript = list(
             self.list.clone(),
             cx.processor(|this, ix: usize, window, cx| {
@@ -1853,13 +1941,7 @@ pub(crate) mod tests {
     }
 
     fn sent(cx: &mut VisualTestContext) -> usize {
-        cx.update(|_, cx| {
-            Actions::global(cx)
-                .read(cx)
-                .prompts
-                .shown(session(1), None)
-                .count()
-        })
+        cx.update(|_, cx| Actions::global(cx).read(cx).prompts.all(session(1)).count())
     }
 
     #[gpui::test]
@@ -1906,6 +1988,152 @@ pub(crate) mod tests {
         // Enter sends what is typed.
         cx.simulate_keystrokes("enter");
         assert_eq!(sent(cx), 1);
+    }
+
+    /// The rows after a send of `id`: its row's index, and that the status
+    /// row ends them and nothing shows in the dock.
+    fn sent_frame(
+        chat: &Entity<ChatView>,
+        id: chasm_model::ActionId,
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        cx.run_until_parked();
+        chat.update(cx, |chat, cx| {
+            let key = RowKey::Item(ScopeId::Main {}, ItemId::for_action(id));
+            let rows: Vec<&RowKey> = chat.rows.iter().map(|r| &r.key).collect();
+            assert_eq!(rows.last(), Some(&&RowKey::Status), "{rows:?}");
+            assert!(chat.dock(cx).is_none(), "the dock showed");
+            chat.rows
+                .iter()
+                .position(|r| r.key == key)
+                .unwrap_or_else(|| panic!("the prompt's row is missing: {rows:?}"))
+        })
+    }
+
+    /// Enter on an idle session shows the prompt in the transcript at once,
+    /// as the user message it becomes, and keeps that row at that place
+    /// through chasmd's queue, the write, the turn's start and the echo,
+    /// with the status row under it and nothing in the dock.
+    #[gpui::test]
+    fn a_prompt_sent_to_an_idle_session_keeps_its_row(cx: &mut TestAppContext) {
+        use chasm_protocol::{OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
+        let (chat, cx) = asked(cx, live(1, ""));
+        assert!(chat.read_with(cx, |c, _| c.rows.iter().all(|r| r.key != RowKey::Status)));
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("enter");
+        let id = cx.update(|_, cx| {
+            let a = Actions::global(cx).read(cx);
+            let ids: Vec<_> = a.prompts.all(session(1)).map(|p| p.id).collect();
+            assert_eq!(ids.len(), 1);
+            ids[0]
+        });
+        let at = sent_frame(&chat, id, cx);
+        assert_eq!(
+            chat.read_with(cx, |c, _| c.status),
+            Some(model::Status::Working {
+                since_ms: chat.read_with(cx, |c, _| c.sent[0].sent_ms)
+            })
+        );
+
+        let mut l = live(1, "");
+        l.queued.push(QueuedPrompt {
+            action: id,
+            text: "hello".into(),
+            attachments: Vec::new(),
+            mode: SendMode::Queue,
+            queued_ms: 0,
+        });
+        serve_live(cx, vec![(1, l.clone())], 1);
+        assert_eq!(sent_frame(&chat, id, cx), at, "queued");
+
+        l.queued.clear();
+        l.outbox.push(OutboxRow {
+            intent_id: "dispatch".into(),
+            kind: "user".into(),
+            status: OutboxStatus::Pending,
+            created_ms: 0,
+            text: Some("hello".into()),
+            attachments: Vec::new(),
+            action: Some(id),
+        });
+        serve_live(cx, vec![(1, l.clone())], 2);
+        assert_eq!(sent_frame(&chat, id, cx), at, "being written");
+
+        l.outbox.clear();
+        let turn = chasm_model::TurnId {
+            run: chasm_model::RunSeq(1),
+            n: 1,
+        };
+        l.state.turn = chasm_model::TurnState::Running {
+            turn,
+            cause: chasm_model::TurnCause::Prompt {
+                action: Some(id),
+                message: None,
+            },
+            since_ms: 7,
+        };
+        l.state.last_turn = Some(turn);
+        serve_live(cx, vec![(1, l.clone())], 3);
+        assert_eq!(sent_frame(&chat, id, cx), at, "written, its turn runs");
+
+        let echo = chasm_protocol::TimelineRow {
+            pos: chasm_protocol::TimelinePos(0),
+            rev: chasm_protocol::ItemRev { epoch: 1, n: 1 },
+            item: Item {
+                id: ItemId::for_action(id),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: Some(turn),
+                status: ItemStatus::Complete,
+                at_ms: 0,
+                body: ItemBody::UserMessage {
+                    text: "hello".into(),
+                    attachments: Vec::new(),
+                    action: Some(id),
+                    from: None,
+                },
+            },
+        };
+        {
+            use chasm_client::Event;
+            use chasm_protocol::{Op, Row as WireRow, ServerMsg, SubId};
+            let hub = cx.update(|_, cx| SyncHub::global(cx));
+            let handle = hub.read_with(cx, |hub, _| {
+                hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+            });
+            let msg = ServerMsg::Delta {
+                sub: SubId(201),
+                seq: 1,
+                ops: vec![Op::Upsert(Box::new(WireRow::Item(echo)))],
+            };
+            hub.update(cx, |hub, cx| {
+                hub.apply_events(vec![Event::Topic { handle, msg }], cx)
+            });
+        }
+        assert_eq!(sent_frame(&chat, id, cx), at, "echoed");
+        cx.update(|_, cx| {
+            assert_eq!(
+                Actions::global(cx).read(cx).prompts.all(session(1)).count(),
+                0
+            );
+        });
+
+        l.state.turn = chasm_model::TurnState::Idle {};
+        l.state.last_turn_end = Some(chasm_model::TurnEnd {
+            turn,
+            outcome: chasm_model::TurnOutcome::Completed {},
+            since_ms: 1000,
+            at_ms: 5000,
+        });
+        serve_live(cx, vec![(1, l)], 4);
+        assert_eq!(sent_frame(&chat, id, cx), at, "the turn ended");
+        assert_eq!(
+            chat.read_with(cx, |c, _| c.status),
+            Some(model::Status::Ended {
+                outcome: model::Outcome::Completed,
+                ms: Some(4000),
+            })
+        );
     }
 
     /// Answers the composer's ask for earlier prompts with `prompts`.

@@ -609,6 +609,10 @@ impl State {
             }
         }
         if turn == current {
+            let since_ms = match self.live.turn {
+                TurnState::Running { since_ms, .. } => since_ms,
+                TurnState::Idle {} => ev.at_ms,
+            };
             self.live.turn = TurnState::Idle {};
             self.live.native_turn = None;
             if let TurnOutcome::Error { message } = &outcome {
@@ -617,6 +621,7 @@ impl State {
             self.live.last_turn_end = Some(TurnEnd {
                 turn,
                 outcome: outcome.clone(),
+                since_ms,
                 at_ms: ev.at_ms,
             });
         }

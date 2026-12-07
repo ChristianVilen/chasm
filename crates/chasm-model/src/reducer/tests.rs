@@ -1299,11 +1299,13 @@ fn each_turn_outcome_is_kept_until_the_next_turn_starts() {
         let mut f = Fold::new();
         f.ev(run_started(1));
         f.ev(turn_started(1, 1, prompt()));
+        let since_ms = f.at_ms_of_last();
         assert_eq!(f.live().last_turn_end, None);
         f.ev(turn_ended(1, 1, outcome.clone()));
         let end = TurnEnd {
             turn: turn(1, 1),
             outcome: outcome.clone(),
+            since_ms,
             at_ms: f.at_ms_of_last(),
         };
         assert_eq!(f.live().last_turn_end.as_ref(), Some(&end));

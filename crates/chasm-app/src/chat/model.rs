@@ -16,7 +16,10 @@ use std::ops::Bound::{Excluded, Included};
 use std::ops::Range;
 
 use chasm_client::TimelineView;
-use chasm_model::{ItemBody, ItemId, ScopeId, ToolKind, ToolOutcome, ToolResult, TurnId};
+use chasm_model::{
+    ItemBody, ItemId, LiveState, ScopeId, ToolKind, ToolOutcome, ToolResult, TurnId, TurnOutcome,
+    TurnState,
+};
 use chasm_protocol::{TimelinePos, TimelineRow};
 
 /// A row's identity across projections.
@@ -35,6 +38,8 @@ pub enum RowKey {
     Pending(ScopeId),
     /// The files a finished turn of the main transcript edited.
     Files(TurnId),
+    /// What the latest turn is doing or did, below everything else.
+    Status,
 }
 
 impl RowKey {
@@ -72,6 +77,64 @@ pub enum Gap {
     Normal,
     /// Above a user's message that follows other rows.
     Turn,
+}
+
+/// What the end of the main transcript shows besides its items.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tail {
+    /// Prompts on their way that the transcript doesn't have yet, as the
+    /// user messages they will become: [`ItemId::for_action`] of each, and
+    /// a version that changes whenever its height may.
+    ///
+    /// [`ItemId::for_action`]: chasm_model::ItemId::for_action
+    pub prompts: Vec<(ItemId, u64)>,
+    pub status: Option<Status>,
+}
+
+/// What the latest turn is doing, or how it ended. It stays one row of
+/// one height from a prompt's send to its turn's end, so it moves nothing
+/// above it as it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Status {
+    /// A turn runs, or a prompt is on its way to start one, since then.
+    Working { since_ms: i64 },
+    /// A running turn waits for the user to answer a request.
+    Waiting,
+    /// The latest turn ended after `ms`, if known.
+    Ended { outcome: Outcome, ms: Option<i64> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Outcome {
+    Completed,
+    Interrupted,
+    Failed,
+}
+
+/// The status row for `live`. `sent_ms`: when the first prompt on its
+/// way to start a turn was sent, if one is.
+pub fn status(live: &LiveState, sent_ms: Option<i64>) -> Option<Status> {
+    match live.turn {
+        TurnState::Running { since_ms, .. } if live.open_requests.is_empty() => {
+            Some(Status::Working { since_ms })
+        }
+        TurnState::Running { .. } => Some(Status::Waiting),
+        TurnState::Idle {} => {
+            if let Some(since_ms) = sent_ms {
+                return Some(Status::Working { since_ms });
+            }
+            let end = (live.last_turn_end.as_ref()).filter(|e| Some(e.turn) == live.last_turn)?;
+            let outcome = match end.outcome {
+                TurnOutcome::Completed {} => Outcome::Completed,
+                TurnOutcome::Interrupted {} => Outcome::Interrupted,
+                TurnOutcome::Error { .. } | TurnOutcome::SignedOut {} => Outcome::Failed,
+            };
+            Some(Status::Ended {
+                outcome,
+                ms: (end.since_ms > 0).then(|| (end.at_ms - end.since_ms).max(0)),
+            })
+        }
+    }
 }
 
 /// What a projected row is, for the gap above the next.
@@ -127,13 +190,36 @@ impl ChatModel {
 
     /// The rows of the main transcript, with the expanded subagents' rows
     /// below their own. `views` gives a scope's view if it is subscribed.
+    /// `tail` ends the main transcript.
     pub fn project<'a>(
         &mut self,
         views: impl Fn(&ScopeId) -> Option<&'a TimelineView>,
+        tail: &Tail,
     ) -> Vec<Row> {
         let mut out = Vec::new();
         let mut shown = HashSet::new();
         self.scope(&ScopeId::Main {}, 0, &views, &mut shown, &mut out);
+        let main = views(&ScopeId::Main {});
+        for (id, ver) in &tail.prompts {
+            if main.is_some_and(|v| v.get(id).is_some()) {
+                continue;
+            }
+            let key = RowKey::Item(ScopeId::Main {}, id.clone());
+            let mut h = DefaultHasher::new();
+            ver.hash(&mut h);
+            self.is_open(&key).hash(&mut h);
+            out.push((row(key, 0, h.finish()), Kind::User));
+        }
+        if let Some(status) = tail.status {
+            // The clock ticks in place.
+            let shape = match status {
+                Status::Working { .. } => Status::Working { since_ms: 0 },
+                other => other,
+            };
+            let mut h = DefaultHasher::new();
+            shape.hash(&mut h);
+            out.push((row(RowKey::Status, 0, h.finish()), Kind::Other));
+        }
         let mut prev: Option<(Kind, u8)> = None;
         for (row, kind) in out.iter_mut() {
             row.gap = match prev {
@@ -593,8 +679,12 @@ mod tests {
         }
 
         fn project(&self, model: &mut ChatModel) -> Vec<Row> {
+            self.project_with(model, &Tail::default())
+        }
+
+        fn project_with(&self, model: &mut ChatModel, tail: &Tail) -> Vec<Row> {
             let view = self.view();
-            model.project(|scope| (*scope == ScopeId::Main {}).then_some(view))
+            model.project(|scope| (*scope == ScopeId::Main {}).then_some(view), tail)
         }
     }
 
@@ -913,7 +1003,10 @@ mod tests {
         let feed = Feed::new(vec![text(0), sub.clone(), text(2)], 3, None);
         let sub_key = RowKey::Item(ScopeId::Main {}, sub.item.id.clone());
         let main = feed.view();
-        let closed = model.project(|s| (*s == ScopeId::Main {}).then_some(main));
+        let closed = model.project(
+            |s| (*s == ScopeId::Main {}).then_some(main),
+            &Tail::default(),
+        );
         assert_eq!(closed.len(), 3);
         assert!(
             model
@@ -927,7 +1020,10 @@ mod tests {
             vec![scope.clone()]
         );
         // Until the scope's view arrives, a pending row stands in.
-        let pending = model.project(|s| (*s == ScopeId::Main {}).then_some(main));
+        let pending = model.project(
+            |s| (*s == ScopeId::Main {}).then_some(main),
+            &Tail::default(),
+        );
         assert_eq!(pending[2].key, RowKey::Pending(scope.clone()));
         assert_eq!(pending[2].depth, 1);
 
@@ -936,11 +1032,14 @@ mod tests {
         inner.item.scope = scope.clone();
         child.rows.insert(inner.pos, inner.clone());
         child.len = 1;
-        let shown = model.project(|s| match s {
-            ScopeId::Main {} => Some(main),
-            s if *s == scope => Some(&child),
-            _ => None,
-        });
+        let shown = model.project(
+            |s| match s {
+                ScopeId::Main {} => Some(main),
+                s if *s == scope => Some(&child),
+                _ => None,
+            },
+            &Tail::default(),
+        );
         assert_eq!(
             shown[2].key,
             RowKey::Item(scope.clone(), inner.item.id.clone())
@@ -1084,5 +1183,82 @@ mod tests {
             files(&paged.project(&mut model)),
             [(RowKey::Files(turn(2)), vec![rows[6].item.id.clone()])]
         );
+    }
+
+    /// A sent prompt shows as the user message it becomes, under the key
+    /// that message has, so its arrival only remeasures the row in place;
+    /// the reply comes in between it and the status row, which keeps its
+    /// row from the send to the turn's end.
+    #[test]
+    fn a_sent_prompt_keeps_its_row_as_it_is_echoed() {
+        let mut model = ChatModel::default();
+        let mut feed = Feed::new((1..4).map(text).collect(), 3, None);
+        let action = chasm_client::new_action_id();
+        let id = ItemId::for_action(action);
+        let key = RowKey::Item(ScopeId::Main {}, id.clone());
+        let sent = Tail {
+            prompts: vec![(id.clone(), 1)],
+            status: Some(Status::Working { since_ms: 5 }),
+        };
+        let before = feed.project(&mut model);
+        let old = feed.project_with(&mut model, &sent);
+        assert_eq!(
+            keys(&old[before.len()..]),
+            [key.clone(), RowKey::Status],
+            "the prompt and the status row end the transcript"
+        );
+        assert_eq!(old[before.len()].gap, Gap::Turn, "a user message's gap");
+
+        // The turn runs: its clock moves nothing.
+        let running = Tail {
+            status: Some(Status::Working { since_ms: 9 }),
+            ..sent.clone()
+        };
+        let new = feed.project_with(&mut model, &running);
+        assert_eq!(diff(&old, &new), Patch::default());
+
+        // The echo and the reply's start arrive together.
+        let mut echo = item(
+            4,
+            ItemBody::UserMessage {
+                text: "t".into(),
+                attachments: Vec::new(),
+                action: Some(action),
+                from: None,
+            },
+        );
+        echo.item.id = id.clone();
+        feed.delta(vec![upsert(echo), upsert(text(5))]);
+        let echoed = feed.project_with(&mut model, &running);
+        let patch = diff(&new, &echoed);
+        let kept = replay(&new, &echoed, &patch);
+        assert_eq!(kept.len(), new.len() + 1);
+        assert!(
+            patch.splices.iter().all(|s| s.old.start > before.len()),
+            "the prompt's row was spliced: {patch:?}"
+        );
+        assert_eq!(echoed.last().unwrap().key, RowKey::Status);
+        // The transcript has it now: the pending copy no longer shows.
+        let after = feed.project_with(
+            &mut model,
+            &Tail {
+                prompts: Vec::new(),
+                ..running
+            },
+        );
+        assert_eq!(diff(&echoed, &after), Patch::default());
+
+        // The turn ends: the status row changes in place.
+        let ended = Tail {
+            prompts: Vec::new(),
+            status: Some(Status::Ended {
+                outcome: Outcome::Completed,
+                ms: Some(4000),
+            }),
+        };
+        let done = feed.project_with(&mut model, &ended);
+        let patch = diff(&after, &done);
+        assert!(patch.splices.is_empty());
+        assert_eq!(patch.remeasure, vec![done.len() - 1..done.len()]);
     }
 }

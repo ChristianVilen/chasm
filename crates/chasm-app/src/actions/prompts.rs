@@ -3,23 +3,28 @@
 //!
 //! A prompt is known by its `Send`'s action ID from the moment it is sent:
 //! chasmd queues it under that ID, its outbox row carries it, and the user
-//! message it becomes has [`ItemId::for_action`] of it. Until `Live` shows
-//! it queued, it is a pending bubble; while it waits in the queue `Live`'s
-//! own list shows it; while its write is pending it is a pending bubble
-//! again. Once written `Live` leaves it out and the transcript shows it. A
+//! message it becomes has [`ItemId::for_action`] of it. A prompt that goes
+//! out now, rather than waiting behind a turn, shows in the transcript as
+//! the user message it will become, from the moment it is sent until that
+//! message arrives: through chasmd's queue, its write and the wait for the
+//! agent to echo it, which Claude does only with its first output. A
+//! prompt that waits shows in `Live`'s queue instead, until it goes out. A
 //! write whose delivery is uncertain shows from `Live`'s outbox, with
-//! Resend and Discard, instead.
+//! Resend and Discard.
 //!
 //! chasmd publishes an action's effect before its `Ack`, so once the `Send`
 //! is acknowledged the prompt's absence from `Live` means it was written or
-//! discarded, even if this client never saw it queued.
+//! discarded, even if this client never saw it queued. A written prompt no
+//! echo comes for is dropped once the turn it went into ends, or its run.
+//! A prompt the user takes out of the queue, or whose uncertain write is
+//! discarded or resent, is dropped then.
 //!
 //! [`ItemId::for_action`]: chasm_model::ItemId::for_action
 
 use std::collections::HashMap;
 
-use chasm_model::{ActionId, Attachment, SessionId};
-use chasm_protocol::{LiveSnapshot, OutboxRow, OutboxStatus, SendMode};
+use chasm_model::{ActionId, Attachment, Request, RunState, SessionId, TurnId, TurnState};
+use chasm_protocol::{LiveSnapshot, OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
@@ -27,8 +32,31 @@ pub struct Pending {
     pub text: String,
     pub attachments: Vec<Attachment>,
     pub mode: SendMode,
+    /// When this client sent it, or took it up from the queue, in
+    /// milliseconds since the Unix epoch.
+    pub sent_ms: i64,
     /// `Live` showed it, or chasmd acknowledged taking it.
     seen: bool,
+    /// `Live` last showed its write as one to resend or discard: once
+    /// that row goes, it was discarded or sent again as a new prompt.
+    recovering: bool,
+    /// Written: `Live` showed it and no longer does. Holds the latest turn
+    /// to start then, and whether it ran: once a turn started since, or
+    /// the one running then, has ended, no echo is coming.
+    out: Option<(Option<TurnId>, bool)>,
+    /// The latest turn to start when it was first reconciled: an echo can
+    /// arrive before `Live` reports the turn it starts, which this waits
+    /// for.
+    before: Option<Option<TurnId>>,
+}
+
+/// What decides, besides `Live`, whether a prompt goes out now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gate {
+    /// The harness takes steer prompts into a running turn.
+    pub steers: bool,
+    /// The session's worktree is still being set up: prompts wait for it.
+    pub held: bool,
 }
 
 #[derive(Debug, Default)]
@@ -46,6 +74,69 @@ pub fn needs_recovery(row: &OutboxRow) -> bool {
         )
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Whether a prompt sent as `mode` that nothing is ahead of goes out now,
+/// rather than waiting in the queue. `in_flight`: another prompt is on its
+/// way to start a turn.
+fn goes_now(live: &LiveSnapshot, gate: Gate, mode: SendMode, in_flight: bool) -> bool {
+    let blocked = gate.held
+        || live.resume_blocked.is_some()
+        || live
+            .state
+            .open_requests
+            .iter()
+            .any(|r| matches!(r.req, Request::Unsupported { .. }));
+    !blocked
+        && match live.state.turn {
+            TurnState::Running { .. } => mode == SendMode::Steer && gate.steers,
+            TurnState::Idle {} => !in_flight,
+        }
+}
+
+/// The queued prompt chasmd writes next once nothing holds the session, as
+/// its scheduler picks it: into a running turn only a steer, the first one,
+/// and between turns the head of the queue.
+fn next(live: &LiveSnapshot, gate: Gate) -> Option<&QueuedPrompt> {
+    match live.state.turn {
+        TurnState::Running { .. } if gate.steers => {
+            live.queued.iter().find(|q| q.mode == SendMode::Steer)
+        }
+        TurnState::Running { .. } => None,
+        TurnState::Idle {} => live.queued.first(),
+    }
+}
+
+impl Pending {
+    /// How it is sent: as `Live` queues it, since Send now makes a queued
+    /// prompt a steer.
+    fn mode(&self, live: &LiveSnapshot) -> SendMode {
+        self.queued(live).map_or(self.mode, |q| q.mode)
+    }
+
+    fn queued<'a>(&self, live: &'a LiveSnapshot) -> Option<&'a QueuedPrompt> {
+        live.queued.iter().find(|q| q.action == self.id)
+    }
+
+    fn row<'a>(&self, live: &'a LiveSnapshot) -> Option<&'a OutboxRow> {
+        live.outbox.iter().find(|r| r.action == Some(self.id))
+    }
+
+    /// On its way to the agent, or with it: being written, or written.
+    fn going(&self, live: &LiveSnapshot) -> bool {
+        match self.row(live) {
+            Some(row) => !needs_recovery(row),
+            None => {
+                self.out.is_some() || (self.seen && !self.recovering && self.queued(live).is_none())
+            }
+        }
+    }
+}
+
 impl Prompts {
     pub fn add(
         &mut self,
@@ -60,7 +151,11 @@ impl Prompts {
             text,
             attachments,
             mode,
+            sent_ms: now_ms(),
             seen: false,
+            recovering: false,
+            out: None,
+            before: None,
         });
     }
 
@@ -82,60 +177,107 @@ impl Prompts {
     }
 
     /// Brings the session's prompts up to date with its `Live` and
-    /// transcript, dropping those the transcript shows (`echoed`) and those
-    /// `Live` showed and no longer does, which were written or discarded.
+    /// transcript: takes up the prompt chasmd writes next once it goes out,
+    /// wherever it was sent from, and drops those the transcript shows
+    /// (`echoed`) once `Live` has the turn they started, those `Live`
+    /// showed and no longer does once no echo is coming, and those
+    /// discarded.
     pub fn reconcile(
         &mut self,
         session: SessionId,
         live: &LiveSnapshot,
+        gate: Gate,
         echoed: impl Fn(ActionId) -> bool,
     ) {
-        let Some(list) = self.sessions.get_mut(&session) else {
-            return;
+        let list = self.sessions.entry(session).or_default();
+        if let Some(head) = next(live, gate)
+            && !list.iter().any(|p| p.id == head.action)
+            && !echoed(head.action)
+            && goes_now(live, gate, head.mode, list.iter().any(|p| p.going(live)))
+        {
+            list.push(Pending {
+                id: head.action,
+                text: head.text.clone(),
+                attachments: head.attachments.clone(),
+                mode: head.mode,
+                sent_ms: now_ms(),
+                seen: true,
+                recovering: false,
+                out: None,
+                before: Some(live.state.last_turn),
+            });
+        }
+        let idle = matches!(live.state.turn, TurnState::Idle {});
+        let ended_at = match live.state.run {
+            RunState::Ended { at_ms, .. } => Some(at_ms),
+            _ => None,
         };
+        // A run that ended before a prompt was sent is resumed to take it.
+        let run_ended = |p: &Pending| ended_at.is_some_and(|at| at >= p.sent_ms);
         list.retain_mut(|p| {
+            let before = *p.before.get_or_insert(live.state.last_turn);
             if echoed(p.id) {
+                return idle && live.state.last_turn == before && !run_ended(p);
+            }
+            let row = p.row(live);
+            if p.queued(live).is_some() || row.is_some() {
+                p.seen = true;
+                p.recovering = row.is_some_and(needs_recovery);
+                p.out = None;
+                return true;
+            }
+            if !p.seen {
+                return true;
+            }
+            if p.recovering {
                 return false;
             }
-            let known = live.queued.iter().any(|q| q.action == p.id)
-                || live.outbox.iter().any(|r| r.action == Some(p.id));
-            if known {
-                p.seen = true;
-            }
-            known || !p.seen
+            let (last, ran) = *p.out.get_or_insert((live.state.last_turn, !idle));
+            !(idle && (ran || run_ended(p) || live.state.last_turn != last))
         });
         if list.is_empty() {
             self.sessions.remove(&session);
         }
     }
 
-    /// The session's prompts to show as pending bubbles: those neither in
-    /// `Live`'s queue nor shown for recovery.
-    pub fn shown<'a>(
-        &'a self,
-        session: SessionId,
-        live: Option<&'a LiveSnapshot>,
-    ) -> impl Iterator<Item = &'a Pending> {
-        self.sessions
-            .get(&session)
-            .into_iter()
-            .flatten()
-            .filter(move |p| {
-                let Some(live) = live else {
-                    return true;
+    /// Every prompt of the session still followed, in the order sent.
+    pub fn all(&self, session: SessionId) -> impl Iterator<Item = &Pending> {
+        self.sessions.get(&session).into_iter().flatten()
+    }
+
+    /// The session's prompts to show in the transcript, in the order sent:
+    /// those on their way to the agent and those that go out as soon as
+    /// chasmd gets to them, but not those that wait in the queue or need
+    /// recovering.
+    pub fn transcript(&self, session: SessionId, live: &LiveSnapshot, gate: Gate) -> Vec<&Pending> {
+        let mut out = Vec::new();
+        let mut in_flight = false;
+        for p in self.all(session) {
+            let shown = if p.going(live) {
+                true
+            } else if p.row(live).is_some() {
+                false
+            } else {
+                // Queued, or about to be: it goes now only if chasmd picks
+                // it next.
+                let first = match p.queued(live) {
+                    Some(_) => next(live, gate).map(|q| q.action) == Some(p.id),
+                    None => next(live, gate).is_none(),
                 };
-                !live.queued.iter().any(|q| q.action == p.id)
-                    && !live
-                        .outbox
-                        .iter()
-                        .any(|r| r.action == Some(p.id) && needs_recovery(r))
-            })
+                first && goes_now(live, gate, p.mode(live), in_flight)
+            };
+            if shown {
+                in_flight = true;
+                out.push(p);
+            }
+        }
+        out
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::LiveState;
+    use chasm_model::{LiveState, RunSeq, TurnCause};
     use chasm_protocol::{Draft, DraftRev, QueuedPrompt};
 
     use super::*;
@@ -156,6 +298,26 @@ mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
         }
+    }
+
+    fn turn(n: u32) -> TurnId {
+        TurnId { run: RunSeq(1), n }
+    }
+
+    fn running(l: &mut LiveSnapshot, n: u32) {
+        l.state.turn = TurnState::Running {
+            turn: turn(n),
+            cause: TurnCause::Prompt {
+                action: None,
+                message: None,
+            },
+            since_ms: 0,
+        };
+    }
+
+    fn ended(l: &mut LiveSnapshot, n: u32) {
+        l.state.turn = TurnState::Idle {};
+        l.state.last_turn = Some(turn(n));
     }
 
     fn queued(id: ActionId) -> QueuedPrompt {
@@ -180,88 +342,262 @@ mod tests {
         }
     }
 
-    fn shown(p: &Prompts, live: &LiveSnapshot) -> Vec<ActionId> {
-        p.shown(session(), Some(live)).map(|p| p.id).collect()
+    const GATE: Gate = Gate {
+        steers: true,
+        held: false,
+    };
+
+    fn add(p: &mut Prompts, mode: SendMode) -> ActionId {
+        let id = chasm_client::new_action_id();
+        p.add(session(), id, "t".into(), Vec::new(), mode);
+        id
     }
 
+    /// Reconciles, then gives the prompts the transcript shows.
+    fn step(p: &mut Prompts, l: &LiveSnapshot) -> Vec<ActionId> {
+        p.reconcile(session(), l, GATE, |_| false);
+        p.transcript(session(), l, GATE)
+            .iter()
+            .map(|p| p.id)
+            .collect()
+    }
+
+    /// A prompt sent to an idle session shows in the transcript at every
+    /// step from the moment it is sent until its echo replaces it, never
+    /// in the queue.
     #[test]
-    fn a_prompt_shows_until_it_is_written() {
+    fn a_prompt_to_an_idle_session_shows_until_it_is_echoed() {
         let mut p = Prompts::default();
-        let id = chasm_client::new_action_id();
-        p.add(session(), id, "t".into(), Vec::new(), SendMode::Queue);
+        let id = add(&mut p, SendMode::Queue);
         let mut l = live();
-        p.reconcile(session(), &l, |_| false);
-        assert_eq!(shown(&p, &l), [id], "sent, not yet in Live");
+        assert_eq!(step(&mut p, &l), [id], "sent, not yet in Live");
 
         l.queued.push(queued(id));
-        p.reconcile(session(), &l, |_| false);
-        assert!(shown(&p, &l).is_empty(), "Live's queue shows it");
+        assert_eq!(step(&mut p, &l), [id], "queued, about to go out");
 
         l.queued.clear();
         l.outbox.push(row(id, OutboxStatus::Pending));
-        p.reconcile(session(), &l, |_| false);
-        assert_eq!(shown(&p, &l), [id], "being written");
+        assert_eq!(step(&mut p, &l), [id], "being written");
 
-        // Written: Live leaves it out, and the transcript has it whether or
-        // not its page is loaded.
         l.outbox.clear();
-        p.reconcile(session(), &l, |_| false);
-        assert!(shown(&p, &l).is_empty());
-        assert!(p.sessions.is_empty());
-    }
+        assert_eq!(step(&mut p, &l), [id], "written, no turn yet");
 
-    #[test]
-    fn an_echoed_prompt_is_dropped() {
-        let mut p = Prompts::default();
-        let id = chasm_client::new_action_id();
-        p.add(session(), id, "t".into(), Vec::new(), SendMode::Queue);
-        let l = live();
-        p.reconcile(session(), &l, |a| a == id);
-        assert!(p.sessions.is_empty());
-    }
+        running(&mut l, 1);
+        assert_eq!(step(&mut p, &l), [id], "its turn runs, no echo yet");
 
-    /// Taken, then written before this client saw it in `Live`: it isn't
-    /// left showing for an echo outside the loaded transcript.
-    #[test]
-    fn an_acknowledged_prompt_absent_from_live_is_dropped() {
-        let mut p = Prompts::default();
-        let id = chasm_client::new_action_id();
-        p.add(session(), id, "t".into(), Vec::new(), SendMode::Queue);
+        p.reconcile(session(), &l, GATE, |a| a == id);
+        assert!(p.sessions.is_empty(), "echoed");
+
+        // Echoed before `Live` reports the turn it starts: it stays until
+        // then, so the session doesn't look idle in between.
+        let mut l = live();
+        let id = add(&mut p, SendMode::Queue);
         p.taken(id);
-        p.reconcile(session(), &live(), |_| false);
+        assert_eq!(step(&mut p, &l), [id]);
+        p.reconcile(session(), &l, GATE, |a| a == id);
+        assert_eq!(p.transcript(session(), &l, GATE).len(), 1, "still idle");
+        running(&mut l, 1);
+        p.reconcile(session(), &l, GATE, |a| a == id);
+        assert!(p.sessions.is_empty(), "its turn runs");
+    }
+
+    /// The turn it went into ended, or its run did, without the agent
+    /// echoing it, as when the echo is outside the loaded transcript.
+    #[test]
+    fn a_written_prompt_is_dropped_once_its_turn_ends_without_an_echo() {
+        let mut p = Prompts::default();
+        let id = add(&mut p, SendMode::Queue);
+        p.taken(id);
+        let mut l = live();
+        assert_eq!(step(&mut p, &l), [id], "taken and written");
+        running(&mut l, 1);
+        assert_eq!(step(&mut p, &l), [id]);
+        ended(&mut l, 1);
+        assert!(step(&mut p, &l).is_empty());
         assert!(p.sessions.is_empty());
+
+        let id = add(&mut p, SendMode::Queue);
+        p.taken(id);
+        assert_eq!(step(&mut p, &l), [id]);
+        l.state.run = RunState::Ended {
+            run: RunSeq(1),
+            outcome: chasm_model::RunOutcome::Exited {
+                status: Some(1),
+                signal: None,
+            },
+            at_ms: i64::MAX,
+            cut_turn: None,
+        };
+        assert!(step(&mut p, &l).is_empty());
+
+        // Written into a run that had ended, to resume it: it waits for
+        // the resumed run's turn.
+        let id = add(&mut p, SendMode::Queue);
+        p.taken(id);
+        let RunState::Ended { at_ms, .. } = &mut l.state.run else {
+            unreachable!()
+        };
+        *at_ms = 0;
+        assert_eq!(step(&mut p, &l), [id]);
+
+        // First seen written as its turn ran: that turn's end drops it.
+        let mut p = Prompts::default();
+        let mut l = live();
+        let id = add(&mut p, SendMode::Queue);
+        p.taken(id);
+        running(&mut l, 1);
+        l.state.last_turn = Some(turn(1));
+        assert_eq!(step(&mut p, &l), [id]);
+        ended(&mut l, 1);
+        assert!(step(&mut p, &l).is_empty());
+    }
+
+    /// A prompt sent while a turn runs waits in the queue, out of the
+    /// transcript, and moves into it once the turn ends.
+    #[test]
+    fn a_prompt_behind_a_running_turn_waits_in_the_queue() {
+        let mut p = Prompts::default();
+        let mut l = live();
+        running(&mut l, 1);
+        let id = add(&mut p, SendMode::Queue);
+        assert!(step(&mut p, &l).is_empty(), "sent behind the turn");
+        l.queued.push(queued(id));
+        assert!(step(&mut p, &l).is_empty(), "waits in the queue");
+        ended(&mut l, 1);
+        assert_eq!(step(&mut p, &l), [id], "goes out as the turn ends");
+
+        // A steer goes into the running turn.
+        let mut p = Prompts::default();
+        let mut l = live();
+        running(&mut l, 1);
+        let steer = add(&mut p, SendMode::Steer);
+        assert_eq!(step(&mut p, &l), [steer]);
+        let held = Gate {
+            steers: false,
+            held: false,
+        };
+        assert!(p.transcript(session(), &l, held).is_empty());
+
+        // chasmd takes a steer into the turn past prompts that wait for it.
+        let mut p = Prompts::default();
+        let mut l = live();
+        running(&mut l, 1);
+        let waits = add(&mut p, SendMode::Queue);
+        let steer = add(&mut p, SendMode::Steer);
+        l.queued.push(queued(waits));
+        assert_eq!(step(&mut p, &l), [steer], "sent past the queued one");
+        l.queued.push(QueuedPrompt {
+            mode: SendMode::Steer,
+            ..queued(steer)
+        });
+        assert_eq!(step(&mut p, &l), [steer], "queued past it");
+
+        // Send now makes a queued prompt a steer.
+        let mut p = Prompts::default();
+        let mut l = live();
+        running(&mut l, 1);
+        let id = add(&mut p, SendMode::Queue);
+        l.queued.push(queued(id));
+        assert!(step(&mut p, &l).is_empty());
+        l.queued[0].mode = SendMode::Steer;
+        assert_eq!(step(&mut p, &l), [id]);
+    }
+
+    /// A prompt seen gone from `Live` before `Live` showed it queued is
+    /// queued after all, not written.
+    #[test]
+    fn a_prompt_that_shows_up_queued_again_waits() {
+        let mut p = Prompts::default();
+        let mut l = live();
+        running(&mut l, 1);
+        let id = add(&mut p, SendMode::Queue);
+        p.taken(id);
+        assert_eq!(step(&mut p, &l), [id], "looks written");
+        l.queued.push(queued(id));
+        assert!(step(&mut p, &l).is_empty(), "waits in the queue");
+    }
+
+    /// Another prompt sent before the first started its turn waits for
+    /// that turn.
+    #[test]
+    fn a_second_prompt_waits_for_the_first() {
+        let mut p = Prompts::default();
+        let mut l = live();
+        let first = add(&mut p, SendMode::Queue);
+        let second = add(&mut p, SendMode::Queue);
+        assert_eq!(step(&mut p, &l), [first]);
+        l.queued = vec![queued(first), queued(second)];
+        assert_eq!(step(&mut p, &l), [first]);
+        l.queued = vec![queued(second)];
+        l.outbox.push(row(first, OutboxStatus::Pending));
+        assert_eq!(step(&mut p, &l), [first], "the second waits");
+        l.outbox.clear();
+        assert_eq!(step(&mut p, &l), [first], "the first is written");
+    }
+
+    /// The head of the queue is taken up once it goes out, though another
+    /// client, or this one before a restart, queued it.
+    #[test]
+    fn a_queued_prompt_from_elsewhere_shows_once_it_goes_out() {
+        let mut p = Prompts::default();
+        let mut l = live();
+        running(&mut l, 1);
+        let id = chasm_client::new_action_id();
+        l.queued.push(queued(id));
+        assert!(step(&mut p, &l).is_empty());
+        ended(&mut l, 1);
+        assert_eq!(step(&mut p, &l), [id]);
+        l.queued.clear();
+        assert_eq!(step(&mut p, &l), [id], "written");
+    }
+
+    /// Setup, a blocked resume or a request Chasm can't answer hold every
+    /// prompt in the queue.
+    #[test]
+    fn held_prompts_wait_in_the_queue() {
+        let mut p = Prompts::default();
+        let id = add(&mut p, SendMode::Queue);
+        let mut l = live();
+        let held = Gate {
+            steers: true,
+            held: true,
+        };
+        assert!(p.transcript(session(), &l, held).is_empty());
+        l.resume_blocked = Some("changed".into());
+        assert!(p.transcript(session(), &l, GATE).is_empty());
+        l.resume_blocked = None;
+        assert_eq!(p.transcript(session(), &l, GATE).len(), 1);
+        p.remove(session(), id);
+        assert!(p.transcript(session(), &l, GATE).is_empty());
     }
 
     #[test]
     fn an_uncertain_write_shows_for_recovery_instead() {
         let mut p = Prompts::default();
-        let id = chasm_client::new_action_id();
-        p.add(session(), id, "t".into(), Vec::new(), SendMode::Queue);
+        let id = add(&mut p, SendMode::Queue);
         let mut l = live();
         l.outbox.push(row(id, OutboxStatus::Uncertain));
-        p.reconcile(session(), &l, |_| false);
-        assert!(shown(&p, &l).is_empty());
+        assert!(step(&mut p, &l).is_empty());
         assert!(needs_recovery(&l.outbox[0]));
 
         // Discarded: the row is retired and the prompt forgotten.
         l.outbox.clear();
-        p.reconcile(session(), &l, |_| false);
-        assert!(shown(&p, &l).is_empty());
+        assert!(step(&mut p, &l).is_empty());
         assert!(p.sessions.is_empty());
     }
 
     #[test]
     fn identical_texts_are_separate_prompts() {
         let mut p = Prompts::default();
-        let (a, b) = (chasm_client::new_action_id(), chasm_client::new_action_id());
-        p.add(session(), a, "same".into(), Vec::new(), SendMode::Queue);
-        p.add(session(), b, "same".into(), Vec::new(), SendMode::Queue);
+        let a = add(&mut p, SendMode::Queue);
+        let b = add(&mut p, SendMode::Queue);
         let mut l = live();
-        l.queued.push(queued(a));
-        p.reconcile(session(), &l, |_| false);
-        assert_eq!(shown(&p, &l), [b]);
-        p.remove(session(), b);
-        assert!(shown(&p, &l).is_empty());
+        l.outbox.push(row(a, OutboxStatus::Pending));
+        l.queued.push(queued(b));
+        assert_eq!(step(&mut p, &l), [a]);
+        p.remove(session(), a);
+        l.outbox.clear();
+        assert_eq!(step(&mut p, &l), [b]);
     }
 
     #[test]
