@@ -138,8 +138,12 @@ pub struct HistoryBrowser {
     zoom: f32,
     debounce: Option<Task<()>>,
     refresh: Option<Task<()>>,
+    /// Escape is down since it last dismissed something: its repeats
+    /// dismiss nothing more, so holding it never goes on to close History.
+    escape_down: bool,
     focus: FocusHandle,
     _edits: Subscription,
+    _activation: Subscription,
     _fetched: Option<Subscription>,
 }
 
@@ -190,6 +194,10 @@ impl HistoryBrowser {
             }
         });
         window.focus(&query.read(cx).focus_handle(cx), cx);
+        // A release in another window or app never comes here.
+        let activation = cx.observe_window_activation(window, |this: &mut Self, _, _| {
+            this.escape_down = false;
+        });
         let zoom = chasm_ui::theme::zoom(cx);
         let mut this = Self {
             fetch,
@@ -216,8 +224,10 @@ impl HistoryBrowser {
             zoom,
             debounce: None,
             refresh: None,
+            escape_down: false,
             focus: cx.focus_handle(),
             _edits: edits,
+            _activation: activation,
             _fetched: None,
         };
         this.ask(cx);
@@ -538,6 +548,14 @@ impl HistoryBrowser {
         }
         self.ask(cx);
         cx.notify();
+    }
+
+    /// Escape, pressed afresh: closes the open menu, else clears the
+    /// query, else closes History.
+    fn escape(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.escape_down, true) {
+            self.dismiss(cx);
+        }
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
@@ -1358,7 +1376,12 @@ impl Render for HistoryBrowser {
             .on_action(cx.listener(|this, _: &Confirm, _, cx| {
                 this.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx)
             }))
-            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.escape(cx)))
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
+                if event.keystroke.key == "escape" {
+                    this.escape_down = false;
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1677,7 +1700,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn escape_clears_the_query_then_closes(cx: &mut TestAppContext) {
+    fn escape_clears_the_query_and_only_a_fresh_press_closes(cx: &mut TestAppContext) {
+        cx.update(crate::chooser::init);
         let (view, _, cx) = mount(cx);
         let closed = Rc::new(std::cell::Cell::new(false));
         let seen = closed.clone();
@@ -1689,14 +1713,16 @@ mod tests {
             })
         });
         view.update(cx, |view, cx| {
-            view.query.update(cx, |q, cx| q.set_text("yak", cx));
-            view.dismiss(cx);
+            view.query.update(cx, |q, cx| q.set_text("yak", cx))
         });
-        cx.run_until_parked();
+        // Held: the key repeats without a release.
+        cx.simulate_keystrokes("escape escape escape");
         assert!(!closed.get());
         view.read_with(cx, |view, cx| assert_eq!(view.query.read(cx).text(), ""));
-        view.update(cx, |view, cx| view.dismiss(cx));
-        cx.run_until_parked();
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        });
+        cx.simulate_keystrokes("escape");
         assert!(closed.get());
     }
 }
