@@ -24,7 +24,7 @@ use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use chasm_catalog::{Catalog, Tools};
+use chasm_catalog::{Catalog, Tools, Worktree};
 use chasm_protocol::{DiffStat, ProjectId, ProjectRow, WorktreeRow};
 use rusqlite::{Connection, params};
 
@@ -126,6 +126,7 @@ pub fn spawn(
         };
         let tools = Tools::inherit();
         let diffs = spawn_diffs(tools.clone(), global.clone());
+        let mut trees = super::trees::Trees::new(global.clone());
         // Each project as last listed, by common git dir.
         let mut listed: HashMap<PathBuf, Listed> = HashMap::new();
         while let Ok(load) = rx.recv() {
@@ -142,18 +143,27 @@ pub fn spawn(
             }
             let loaded = match register(&db, &tools, &path) {
                 Ok((row, worktrees, catalog)) => {
-                    // A prunable worktree's directory is gone, or another
-                    // repository's now.
-                    let paths = catalog
+                    let present: Vec<&Worktree> = catalog
                         .worktrees
                         .iter()
-                        .filter(|w| !w.bare && w.prunable.is_none());
-                    let paths = paths.map(|w| w.path.clone()).collect();
+                        .enumerate()
+                        .filter(|&(i, w)| checked_out(i, w))
+                        .map(|(_, w)| w)
+                        .collect();
                     let known = Listed {
                         id: row.id.clone(),
-                        paths,
+                        paths: present.iter().map(|w| w.path.clone()).collect(),
                     };
                     listed.insert(catalog.project.git_dir.clone(), known);
+                    // The first is the main checkout, which stays.
+                    let linked = present.iter().skip(1).map(|w| w.path.clone()).collect();
+                    let registered = catalog.worktrees.len().saturating_sub(1);
+                    trees.watch(
+                        &catalog.project.git_dir,
+                        &catalog.project.root,
+                        linked,
+                        registered,
+                    );
                     let msg = GlobalMsg::Project {
                         row: row.clone(),
                         worktrees: worktrees.clone(),
@@ -168,7 +178,6 @@ pub fn spawn(
                         root: catalog.project.root.clone(),
                         worktrees: worktrees
                             .iter()
-                            .filter(|w| !w.prunable)
                             .map(|w| (w.path.clone(), w.branch.clone()))
                             .collect(),
                     });
@@ -268,6 +277,13 @@ fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, Ca
     tx
 }
 
+/// Whether the `i`th worktree git lists is a checkout to show: not bare,
+/// and, but for the main checkout, its directory still there. One deleted
+/// without git, even locked, is gone before git prunes it.
+fn checked_out(i: usize, worktree: &Worktree) -> bool {
+    !worktree.bare && (i == 0 || (worktree.prunable.is_none() && worktree.path.is_dir()))
+}
+
 /// Registers the project containing `path`, if not yet registered, and
 /// reads its worktrees. Their rows have no diff stats yet.
 fn register(
@@ -312,7 +328,7 @@ fn register(
         .worktrees
         .iter()
         .enumerate()
-        .filter(|(_, w)| !w.bare)
+        .filter(|&(i, w)| checked_out(i, w))
         .map(|(i, w)| WorktreeRow {
             project: row.id.clone(),
             path: w.path.to_string_lossy().into_owned(),

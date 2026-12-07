@@ -866,15 +866,59 @@ fn the_index_follows_sessions_and_projects() {
         )
     });
 
-    // A worktree removed outside chasm goes on refresh.
-    git(&repo, &["worktree", "remove", "--force", "../repo-wt"]);
-    assert_eq!(live.ctl(Ctl::ProjectRefresh), Response::Done);
-    wait(&mut store, "the removed worktree to go", &|rows| {
-        rows.values()
-            .filter(|r| matches!(r, Row::Worktree(_)))
-            .count()
-            == 1
-    });
+    // Worktrees removed and added outside chasm follow without a refresh,
+    // each within a couple of seconds.
+    let branches = |rows: &BTreeMap<String, Row>| -> Vec<String> {
+        let mut out: Vec<String> = rows
+            .values()
+            .filter_map(|r| match r {
+                Row::Worktree(w) => w.branch.clone(),
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let mut outside = |what: &str, change: &dyn Fn(), want: &[&str]| {
+        let at = Instant::now();
+        change();
+        wait(&mut store, what, &|rows| branches(rows) == want);
+        let took = at.elapsed();
+        assert!(took < Duration::from_secs(3), "{what} took {took:?}");
+    };
+    let home = live.env.home.path().to_owned();
+    outside(
+        "a second linked worktree to appear",
+        &|| {
+            git(
+                &repo,
+                &["worktree", "add", "-q", "../repo-wt2", "-b", "two"],
+            )
+        },
+        &["feature", "main", "two"],
+    );
+    outside(
+        "a removed worktree to go while another stays",
+        &|| git(&repo, &["worktree", "remove", "--force", "../repo-wt"]),
+        &["main", "two"],
+    );
+    // A checkout deleted without git is gone before git prunes it, and
+    // one added while its entry remains still appears.
+    outside(
+        "the deleted checkout to go",
+        &|| fs::remove_dir_all(home.join("repo-wt2")).unwrap(),
+        &["main"],
+    );
+    outside(
+        "a worktree added beside an unpruned one to appear",
+        &|| {
+            git(
+                &repo,
+                &["worktree", "add", "-q", "../repo-wt3", "-b", "three"],
+            )
+        },
+        &["main", "three"],
+    );
 }
 
 /// `Workspace` is one opaque blob, absent until the app stores one.

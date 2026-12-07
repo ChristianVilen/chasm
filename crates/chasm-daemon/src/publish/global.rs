@@ -156,6 +156,8 @@ pub enum GlobalMsg {
     },
     /// Reload every project's worktrees.
     Refresh,
+    /// Reload the project at this root: its worktrees changed on disk.
+    Reload(PathBuf),
     /// The engine reports facts: have actors decode the sessions whose
     /// checkpoint falls short of their current run's recorded end.
     CatchUp,
@@ -907,6 +909,9 @@ impl Actor {
                 for root in roots {
                     let _ = self.setup.catalog.send(super::catalog::Load::path(root));
                 }
+            }
+            GlobalMsg::Reload(root) => {
+                let _ = self.setup.catalog.send(super::catalog::Load::path(root));
             }
             GlobalMsg::Phase => {}
             GlobalMsg::CatchUp => self.catch_up(),

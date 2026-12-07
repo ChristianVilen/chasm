@@ -27,6 +27,7 @@ mod peek;
 pub mod pr;
 mod prompts;
 pub mod session;
+mod trees;
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};

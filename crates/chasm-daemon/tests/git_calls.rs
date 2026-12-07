@@ -250,8 +250,9 @@ fn asking_for_a_listed_worktrees_project_lists_nothing_again() {
         stats_before
     );
 
-    // A worktree made behind chasmd's back isn't listed yet: its project is
-    // listed again, once.
+    // A worktree made behind chasmd's back is listed once its project's
+    // watch notices it, and then asking for it lists nothing again.
+    let before = fx.catalog_calls();
     let added = fx.linked.with_file_name("a-new");
     git(
         &fx.roots[0],
@@ -264,8 +265,11 @@ fn asking_for_a_listed_worktrees_project_lists_nothing_again() {
             added.to_str().unwrap(),
         ],
     );
+    wait_until("the watch to list the project again", || {
+        fx.catalog_calls() - before == 2
+    });
     let before = fx.catalog_calls();
     assert_eq!(project_of(&added), project);
     assert_eq!(project_of(&added), project);
-    assert_eq!(fx.catalog_calls() - before, 2);
+    assert_eq!(fx.catalog_calls() - before, 0);
 }
