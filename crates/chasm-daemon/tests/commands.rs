@@ -1416,14 +1416,60 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     assert!(!before.contains("/undo-"), "{before}");
     assert_eq!(before.lines().count(), 5, "{before}");
     match live.ctl(chasm_daemon::ctl::Request::Prune) {
-        chasm_daemon::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 3, "{p:?}"),
+        chasm_daemon::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 2, "{p:?}"),
         other => panic!("{other:?}"),
     }
+    // The first prompt discarded stays: the turn before it ends there.
     let after = refs();
-    for kept in prompt_actions(&["first", "again"]) {
+    for kept in prompt_actions(&["first", "second", "again"]) {
         assert!(after.contains(&kept), "{after}");
     }
-    assert_eq!(after.lines().count(), 2, "{after}");
+    assert_eq!(after.lines().count(), 3, "{after}");
+
+    // So the turn kept before the cut shows its own edit, not the edits
+    // the discarded turns left in the files.
+    let project: String = live
+        .env
+        .db()
+        .query_row("SELECT project_id FROM projects", [], |r| r.get(0))
+        .unwrap();
+    let worktree = chasm_protocol::WorktreeRef {
+        project: chasm_protocol::ProjectId(project),
+        path: cwd.to_str().unwrap().to_owned(),
+    };
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree: worktree.clone(),
+        scope: chasm_protocol::ChangeScope::Uncommitted {},
+        turns_of: Some(session),
+    }) else {
+        panic!("no changes");
+    };
+    let titles: Vec<_> = changes.turns.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["again", "first"]);
+    let first = chasm_protocol::ChangeScope::Turn {
+        session,
+        prompt: changes.turns[1].prompt,
+    };
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree: worktree.clone(),
+        scope: first.clone(),
+        turns_of: Some(session),
+    }) else {
+        panic!("no changes");
+    };
+    assert_eq!((changes.unavailable, changes.live), (None, false));
+    let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
+        worktree,
+        scope: first,
+        path: "notes.txt".into(),
+        old_path: None,
+    }) else {
+        panic!("no patch");
+    };
+    let chasm_protocol::FilePatch::Hunks { hunks, .. } = patch else {
+        panic!("{patch:?}");
+    };
+    assert_eq!(hunks[0].lines, ["-before", "+first"]);
 
     // The timeline is a function of the runs and the rewinds: a lost cache
     // gives it back the same.

@@ -2,12 +2,14 @@
 //! file ([`chasm_catalog::changes`]).
 //!
 //! A turn's changes run from the checkpoint taken before its prompt
-//! ([`crate::checkpoints`]) to the one taken before the next turn's, or to
-//! the files now for the session's latest turn. The turns are the prompts
-//! of the session's timeline that a checkpoint was taken for, or tried:
-//! a steer starts no turn, and a rewind's discarded prompts aren't in the
-//! timeline. A turn whose next turn has no checkpoint has no end, so its
-//! changes can't be shown rather than run on into the next turn's.
+//! ([`crate::checkpoints`]) to the one taken before the next prompt that
+//! went to the agent to start a turn, or to the files now for the
+//! session's latest turn. The turns listed are the prompts of the
+//! session's timeline that a checkpoint was taken for, or tried: a steer
+//! starts no turn, and a rewind's discarded prompts aren't in the
+//! timeline. A turn still ends where the next prompt went, even one a
+//! rewind discarded since, so its changes stay its own. A turn whose end
+//! has no checkpoint can't be shown rather than run on into the next.
 //!
 //! Fetches run on a [`Pool`] of at most [`WORKERS`] threads shared by
 //! every client, the rest waiting their turn; git runs after the database
@@ -15,14 +17,14 @@
 //! whole of it: its wait, the catalog load that finds the worktree, the
 //! checkpoints and the diff.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::changes::{self, End, Patch};
 use chasm_catalog::{Catalog, Tools};
-use chasm_model::{ActionId, Hunk, ItemBody, ScopeId, SessionId};
+use chasm_model::{Hunk, ItemBody, ScopeId, SessionId};
 use chasm_protocol::{
     ChangeScope, ChangedFile, Changes, FetchBody, FetchError, FetchReq, FilePatch,
     MAX_CHANGED_FILES, Rejection, TurnSummary, WorktreeRef,
@@ -137,12 +139,7 @@ pub(crate) fn fetch(
             if Instant::now() >= deadline {
                 return Err(internal("reading the turns took too long".into()));
             }
-            let known = (listed.as_ref())
-                .filter(
-                    |(of, _)| matches!(scope, ChangeScope::Turn { session, .. } if session == of),
-                )
-                .map(|(_, turns)| turns.as_slice());
-            let mut changes = match ends(shared, &tools, (&catalog, at), scope, known, deadline)? {
+            let mut changes = match ends(shared, &tools, (&catalog, at), scope, deadline)? {
                 Err(unavailable) => Changes {
                     unavailable: Some(unavailable),
                     ..Changes::default()
@@ -196,7 +193,7 @@ pub(crate) fn fetch(
             let (catalog, at) = checkout(shared, worktree, deadline)?;
             let dir = catalog.worktrees[at].path.clone();
             let (from, to) =
-                ends(shared, &tools, (&catalog, at), scope, None, deadline)?.map_err(internal)?;
+                ends(shared, &tools, (&catalog, at), scope, deadline)?.map_err(internal)?;
             let patch = changes::patch(
                 &tools,
                 &dir,
@@ -257,14 +254,13 @@ fn plain(path: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
-/// Where `scope` starts and ends in the worktree at `at` of `catalog`, or why it
-/// can't be compared. `known` is the scope's session's turns, if read.
+/// Where `scope` starts and ends in the worktree at `at` of `catalog`, or
+/// why it can't be compared.
 fn ends(
     shared: &Shared,
     tools: &Tools,
     (catalog, at): (&Catalog, usize),
     scope: &ChangeScope,
-    known: Option<&[Turn]>,
     deadline: Instant,
 ) -> Result<Result<(String, End), String>, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
@@ -277,20 +273,18 @@ fn ends(
             Ok(Ok((from, End::Live)))
         }
         ChangeScope::Turn { session, prompt } => {
-            let read;
-            let turns = match known {
-                Some(turns) => turns,
-                None => {
-                    read = turns(shared, *session)?;
-                    &read[..]
-                }
-            };
-            let at = (turns.iter())
-                .position(|t| t.summary.prompt == *prompt)
+            let session = session.to_string();
+            let starts = crate::checkpoints::turn_starts(&shared.db(), &session)
+                .map_err(|e| internal(e.to_string()))?;
+            let prompt = prompt.to_string();
+            let at = (starts.iter())
+                .position(|(action, _)| *action == prompt)
                 .ok_or(FetchError::NotFound {})?;
-            let tree = |turn: &Turn, which: &str| -> Result<Result<String, String>, FetchError> {
+            let tree = |(action, recorded): &(String, Recorded),
+                        which: &str|
+             -> Result<Result<String, String>, FetchError> {
                 let reason = |why: String| Ok(Err(format!("{which}: {why}")));
-                let top = match &turn.recorded {
+                let top = match recorded {
                     Recorded::Ready { top } => top,
                     Recorded::Missing { status, detail } => {
                         return reason(match status.as_str() {
@@ -303,10 +297,7 @@ fn ends(
                 if !same(top, dir) {
                     return reason("it was taken in another worktree".to_owned());
                 }
-                let reference = crate::checkpoints::reference(
-                    &session.to_string(),
-                    &turn.summary.prompt.to_string(),
-                );
+                let reference = crate::checkpoints::reference(&session, action);
                 let loaded =
                     chasm_worktree::checkpoint::load_by(tools, top, &reference, Some(deadline));
                 match loaded.map_err(internal)? {
@@ -314,11 +305,11 @@ fn ends(
                     None => reason("it was deleted".to_owned()),
                 }
             };
-            let from = match tree(&turns[at], "there is no checkpoint before this turn")? {
+            let from = match tree(&starts[at], "there is no checkpoint before this turn")? {
                 Ok(from) => from,
                 Err(why) => return Ok(Err(why)),
             };
-            let to = match turns.get(at + 1) {
+            let to = match starts.get(at + 1) {
                 None => End::Live,
                 Some(next) => match tree(next, "there is no checkpoint after this turn")? {
                     Ok(to) => End::Tree(to),
@@ -330,10 +321,9 @@ fn ends(
     }
 }
 
-/// A prompt of a session that started a turn.
+/// A prompt of a session's timeline that started a turn.
 struct Turn {
     summary: TurnSummary,
-    recorded: Recorded,
     /// The worktree its checkpoint was taken in.
     top: Option<PathBuf>,
 }
@@ -347,43 +337,36 @@ fn turns(shared: &Shared, session: SessionId) -> Result<Vec<Turn>, FetchError> {
             message: format!("{other:?}"),
         },
     })?;
-    let prompts: Vec<(ActionId, String, i64)> = (items.iter())
+    let starts: HashMap<String, Recorded> = crate::checkpoints::turn_starts(&shared.db(), &id)
+        .map_err(|e| FetchError::Internal {
+            message: e.to_string(),
+        })?
+        .into_iter()
+        .collect();
+    Ok((items.iter())
         .filter(|item| item.scope == ScopeId::Main {})
         .filter_map(|item| match &item.body {
             ItemBody::UserMessage {
                 action: Some(action),
                 text,
                 ..
-            } => Some((*action, text.clone(), item.at_ms)),
+            } => {
+                let recorded = starts.get(&action.to_string())?;
+                Some(Turn {
+                    top: match recorded {
+                        Recorded::Ready { top } => Some(top.clone()),
+                        Recorded::Missing { .. } => None,
+                    },
+                    summary: TurnSummary {
+                        prompt: *action,
+                        title: chasm_model::prompt_title(text).unwrap_or_default(),
+                        at_ms: item.at_ms,
+                    },
+                })
+            }
             _ => None,
         })
-        .collect();
-    let db = shared.db();
-    let mut out = Vec::new();
-    for (prompt, text, at_ms) in prompts {
-        let recorded =
-            crate::checkpoints::recorded(&db, &id, &prompt.to_string()).map_err(|e| {
-                FetchError::Internal {
-                    message: e.to_string(),
-                }
-            })?;
-        let Some(recorded) = recorded else {
-            continue;
-        };
-        out.push(Turn {
-            top: match &recorded {
-                Recorded::Ready { top } => Some(top.clone()),
-                Recorded::Missing { .. } => None,
-            },
-            summary: TurnSummary {
-                prompt,
-                title: chasm_model::prompt_title(&text).unwrap_or_default(),
-                at_ms,
-            },
-            recorded,
-        });
-    }
-    Ok(out)
+        .collect())
 }
 
 /// Whether `a` and `b` name the same directory.

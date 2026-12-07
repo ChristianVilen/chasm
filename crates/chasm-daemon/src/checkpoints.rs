@@ -13,8 +13,9 @@
 //! A session keeps its latest [`KEEP`] checkpoints; older refs are deleted
 //! as new ones are taken. Once a rewind can't be undone, the checkpoints of
 //! the prompts it discarded and its undo ref are deleted by retention
-//! ([`stale`]), and a worktree's are deleted when it is removed
-//! ([`forget_worktree`]).
+//! ([`stale`]), but for the first prompt it discarded: its checkpoint is
+//! where the turn before it ends ([`crate::changes`]). A worktree's are
+//! deleted when it is removed ([`forget_worktree`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -65,20 +66,36 @@ pub(crate) fn recorded(
         "SELECT status, detail, top FROM turn_checkpoints \
          WHERE session_id = ?1 AND action_id = ?2",
         params![session, action],
-        |r| {
-            let status: String = r.get(0)?;
-            let detail: Option<String> = r.get(1)?;
-            let top: Option<String> = r.get(2)?;
-            Ok(match (status.as_str(), top) {
-                ("ready", Some(top)) => Recorded::Ready { top: top.into() },
-                _ => Recorded::Missing {
-                    status,
-                    detail: detail.unwrap_or_default(),
-                },
-            })
-        },
+        |r| row(r.get(0)?, r.get(1)?, r.get(2)?),
     )
     .optional()
+}
+
+/// The prompts of `session` that started turns, with their rows, in the
+/// order they went to the agent: each turn runs until the next starts.
+/// Prompts a rewind discarded are among them while their rows last.
+pub(crate) fn turn_starts(
+    db: &Connection,
+    session: &str,
+) -> rusqlite::Result<Vec<(String, Recorded)>> {
+    db.prepare_cached(
+        "SELECT action_id, status, detail, top FROM turn_checkpoints \
+         WHERE session_id = ?1 ORDER BY created_at, action_id",
+    )?
+    .query_map([session], |r| {
+        Ok((r.get(0)?, row(r.get(1)?, r.get(2)?, r.get(3)?)?))
+    })?
+    .collect()
+}
+
+fn row(status: String, detail: Option<String>, top: Option<String>) -> rusqlite::Result<Recorded> {
+    Ok(match (status.as_str(), top) {
+        ("ready", Some(top)) => Recorded::Ready { top: top.into() },
+        _ => Recorded::Missing {
+            status,
+            detail: detail.unwrap_or_default(),
+        },
+    })
 }
 
 /// Checkpoints `session`'s worktree, at `cwd`, before prompt `action`
@@ -203,32 +220,36 @@ struct Stale {
     prompts: Vec<(String, Option<String>)>,
 }
 
+/// The rows `c` of the prompts rewind `r` discarded, but the first to have
+/// gone to the agent: the end of the turn before them, which stays.
+const DISCARDED: &str = "json_each(r.discarded) d \
+     JOIN turn_checkpoints c ON c.session_id = r.session_id AND c.action_id = d.value \
+     WHERE c.action_id IS NOT (SELECT c2.action_id FROM json_each(r.discarded) d2 \
+       JOIN turn_checkpoints c2 ON c2.session_id = r.session_id AND c2.action_id = d2.value \
+       ORDER BY c2.created_at, c2.action_id LIMIT 1)";
+
 /// Deletes the refs, and their rows, that no rewind can use any more:
-/// those of the prompts a rewind discarded and its undo ref, once it
-/// can't be undone for good, as a later run started. A later rewind or a
+/// those of the prompts a rewind discarded, but the first ([`DISCARDED`]),
+/// and its undo ref, once it can't be undone for good, as a later run
+/// started. A later rewind or a
 /// waiting prompt holds an undo back only until it is undone or taken off
 /// the queue. Returns the refs deleted.
 pub(crate) fn stale(shared: &Shared) -> Result<u64, String> {
     let gone = shared
         .with_db(|db| -> rusqlite::Result<Vec<Stale>> {
-            let mut stmt = db.prepare(
+            let mut stmt = db.prepare(&format!(
                 "SELECT r.action_id, r.session_id, r.top, r.undo_ref FROM session_rewinds r \
                  WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = r.session_id \
                      AND s.current_run = r.after_run) \
-                 AND (r.undo_ref IS NOT NULL OR EXISTS (SELECT 1 \
-                   FROM json_each(r.discarded) d JOIN turn_checkpoints c \
-                   ON c.session_id = r.session_id AND c.action_id = d.value))",
-            )?;
+                 AND (r.undo_ref IS NOT NULL OR EXISTS (SELECT 1 FROM {DISCARDED}))"
+            ))?;
             let rows: Vec<(String, String, Option<String>, Option<String>)> = stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect::<rusqlite::Result<_>>()?;
-            let mut discarded = db.prepare(
-                "SELECT c.action_id, c.top FROM session_rewinds r \
-                 JOIN json_each(r.discarded) d \
-                 JOIN turn_checkpoints c ON c.session_id = r.session_id \
-                   AND c.action_id = d.value \
-                 WHERE r.action_id = ?1",
-            )?;
+            let mut discarded = db.prepare(&format!(
+                "SELECT c.action_id, c.top FROM session_rewinds r, {DISCARDED} \
+                 AND r.action_id = ?1"
+            ))?;
             rows.into_iter()
                 .map(|(action, session, top, undo)| {
                     let prompts = discarded
