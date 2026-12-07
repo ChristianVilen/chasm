@@ -180,13 +180,35 @@ fn overwritten_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<Vec<Stri
         .filter(|entry| {
             let path = entry.trim_end_matches('/');
             let under = format!("{path}/");
-            paths.contains(path)
+            // The tree writes over the entry where it has a file at its
+            // path, below it, or at a directory above it, whose files
+            // replace the directory the entry is in.
+            let above = path
+                .match_indices('/')
+                .any(|(at, _)| paths.contains(&path[..at]));
+            above
+                || paths.contains(path)
                 || paths
                     .range(under.clone()..)
                     .next()
                     .is_some_and(|p| p.starts_with(&under))
         })
         .collect())
+}
+
+/// Refuses putting `tree` in place at `top` if it would write over files
+/// git ignores.
+fn keeps_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<(), Unavailable> {
+    let ignored = overwritten_ignored(tools, top, tree)?;
+    if ignored.is_empty() {
+        return Ok(());
+    }
+    Err(Unavailable::Failed {
+        message: format!(
+            "it would overwrite files git ignores, which can't be kept to undo it: {}",
+            ignored.join(", ")
+        ),
+    })
 }
 
 fn conflicted(tools: &Tools, top: &Path) -> Result<Vec<String>, String> {
@@ -354,13 +376,15 @@ pub struct Preview {
     pub head_elsewhere: bool,
 }
 
-/// What restoring `checkpoint` in the worktree `dir` is in would change.
+/// What restoring `checkpoint` in the worktree `dir` is in would change,
+/// or why it can't be restored.
 pub fn preview(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<Preview, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
     let paths = conflicted(tools, &top)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }
+    keeps_ignored(tools, &top, &checkpoint.work_tree)?;
     let scratch = Scratch::new(tools, &top)?;
     let now = scratch.trees(tools)?;
     let changed = changed(tools, &top, (&now.0, &now.1), checkpoint)?;
@@ -470,15 +494,7 @@ pub fn restore(
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }
-    let ignored = overwritten_ignored(tools, &top, &checkpoint.work_tree)?;
-    if !ignored.is_empty() {
-        return Err(Unavailable::Failed {
-            message: format!(
-                "it would overwrite files git ignores, which can't be kept to undo it: {}",
-                ignored.join(", ")
-            ),
-        });
-    }
+    keeps_ignored(tools, &top, &checkpoint.work_tree)?;
     let scratch = Scratch::new(tools, &top)?;
     let (index_tree, work_tree) = scratch.trees(tools)?;
     let kept = match load(tools, &top, undo)? {

@@ -245,6 +245,38 @@ fn restore_refuses_to_overwrite_a_file_ignored_since() {
     assert_eq!(read(dir, "local.env").as_deref(), Some("private\n"));
 }
 
+/// A file the checkpoint holds where a directory is now isn't written
+/// over the ignored files in that directory either, and the preview
+/// says so.
+#[test]
+fn restore_refuses_to_replace_a_directory_holding_ignored_files() {
+    let tmp = repo();
+    let dir = tmp.path();
+    write(dir, "build", "a file\n");
+    git(dir, &["add", "build"]);
+    let cp = capture(&tools(), dir, REF, 1_000).unwrap();
+    git(dir, &["rm", "-q", "-f", "build"]);
+    fs::write(dir.join(".git/info/exclude"), "build/local.env\n").unwrap();
+    write(dir, "build/README", "tracked\n");
+    git(dir, &["add", "build/README"]);
+    write(dir, "build/local.env", "private\n");
+
+    // The preview says so before a rewind is asked for.
+    let previewed = preview(&tools(), dir, &cp);
+    assert!(
+        matches!(&previewed, Err(Unavailable::Failed { message })
+            if message.contains("build/local.env")),
+        "{previewed:?}"
+    );
+    let refused = restore(&tools(), dir, &cp, "refs/chasm/checkpoints/s/undo-1", 2_000);
+    assert!(
+        matches!(&refused, Err(Unavailable::Failed { message })
+            if message.contains("build/local.env")),
+        "{refused:?}"
+    );
+    assert_eq!(read(dir, "build/local.env").as_deref(), Some("private\n"));
+}
+
 /// A path whose file is as it was but is staged differently changes too:
 /// the restore puts the index back.
 #[test]
