@@ -315,7 +315,9 @@ pub(crate) struct Target {
 struct Sent {
     text: String,
     attachments: String,
-    mode: String,
+    /// Set when the prompt went out to an idle agent and started a turn,
+    /// whatever mode it was sent in.
+    started_turn: bool,
     status: String,
     run: Option<String>,
     intent: Option<String>,
@@ -373,14 +375,14 @@ pub(crate) fn target(
     let sent = shared
         .db()
         .query_row(
-            "SELECT text, attachments, mode, status, run, intent_id FROM prompts \
+            "SELECT text, attachments, wait_turn IS NOT NULL, status, run, intent_id FROM prompts \
              WHERE action_id = ?1 AND session_id = ?2",
             params![prompt.to_string(), id],
             |r| {
                 Ok(Sent {
                     text: r.get(0)?,
                     attachments: r.get(1)?,
-                    mode: r.get(2)?,
+                    started_turn: r.get(2)?,
                     status: r.get(3)?,
                     run: r.get(4)?,
                     intent: r.get(5)?,
@@ -392,7 +394,7 @@ pub(crate) fn target(
     let Some(Sent {
         text,
         attachments,
-        mode,
+        started_turn,
         status,
         run: Some(run),
         intent: Some(intent),
@@ -400,7 +402,7 @@ pub(crate) fn target(
     else {
         return Err(cannot("chasm has no record of sending that prompt"));
     };
-    if mode != "queue" || status != "dispatched" {
+    if !started_turn || status != "dispatched" {
         return Err(cannot("that prompt didn't start a turn"));
     }
     let cut_run = parse_run(&run).ok_or_else(|| internal(format!("bad run {run}")))?;

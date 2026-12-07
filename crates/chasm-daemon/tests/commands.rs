@@ -370,6 +370,23 @@ fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
         user_texts(&live.timeline(&session_id)),
         ["first", "steer", "queued one", "queued two"]
     );
+    // The steer landed in a running turn: there is nothing before it to
+    // go back to.
+    let steer = live
+        .timeline(&session_id)
+        .into_iter()
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "steer"))
+        .map(|(_, i)| i.id)
+        .unwrap();
+    let Ok(FetchBody::RewindPreview { preview }) =
+        app.fetch(FetchReq::RewindPreview { session, to: steer })
+    else {
+        panic!("no preview");
+    };
+    assert_eq!(
+        preview.refused.as_deref(),
+        Some("that prompt didn't start a turn")
+    );
     // Written prompts leave Live: the transcript has them.
     app.wait("the queue and outbox to empty", |app| {
         app.live(handle)
@@ -1112,6 +1129,68 @@ fn a_turns_changes_run_between_its_checkpoints() {
     let latest = changes(&mut app, turn(0));
     assert_eq!(paths(&latest), ["later.txt", "notes.txt"]);
     assert!(latest.live);
+}
+
+/// A steer sent while the agent is idle starts a turn, so the session can
+/// be rewound to before it like any queued prompt.
+#[test]
+fn a_steer_that_starts_a_turn_can_be_rewound_to() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    git(&cwd, &["init", "-q"]);
+    let file = cwd.join("notes.txt");
+    fs::write(&file, "before").unwrap();
+    let live = Live::new(&[&rewind_turns(SID, &["first", "second"], 1, &file, "")]);
+    let mut app = App::new(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let id = session.to_string();
+    let turns = |live: &Live, n: u32| {
+        let state = live.live_state(&id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+    };
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn to end", || turns(&live, 1));
+    assert_eq!(
+        app.act(send(session, "second", SendMode::Steer)),
+        done(None)
+    );
+    wait_until("the steered turn to end", || turns(&live, 2));
+    let second = live
+        .timeline(&id)
+        .into_iter()
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "second"))
+        .map(|(_, i)| i.id)
+        .unwrap();
+    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
+        session,
+        to: second,
+    }) else {
+        panic!("no preview");
+    };
+    assert_eq!(preview.refused, None, "{preview:?}");
+    assert!(
+        matches!(
+            &preview.files,
+            chasm_protocol::RewindFiles::Available { paths, .. }
+                if paths == &[('M', "notes.txt".to_owned())]
+        ),
+        "{preview:?}"
+    );
 }
 
 /// A session rewound to its second prompt shows the conversation before
