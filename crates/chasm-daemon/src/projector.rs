@@ -36,8 +36,8 @@ use std::collections::BTreeMap;
 
 use chasm_model::reducer::{Evidence, ItemChange, ItemSeq, State};
 use chasm_model::{
-    ActionId, CanonicalEvent, Item, ItemId, LiveState, RunEvidence, RunMapper, RunOutcome, RunSeq,
-    SpoolFile, SpoolPos,
+    ActionId, CanonicalEvent, Item, ItemId, LiveState, RewoundFiles, RunEvidence, RunMapper,
+    RunOutcome, RunSeq, SpoolFile, SpoolPos,
 };
 use serde::{Deserialize, Serialize};
 
@@ -57,10 +57,10 @@ struct Saved {
     ended: bool,
     /// Every `user:` item, by the run that first showed it.
     users: BTreeMap<ItemId, u32>,
-    /// The rewinds whose cuts the evidence was decoded with, oldest first
-    /// ([`crate::rewind`]).
+    /// The rewinds whose cuts the evidence was decoded with, oldest first,
+    /// as [`crate::rewind::Cuts::key`] has them.
     #[serde(default)]
-    rewinds: Vec<ActionId>,
+    rewinds: Vec<(ActionId, RewoundFiles)>,
 }
 
 /// One session's projection. See the module docs.
@@ -104,12 +104,12 @@ impl Projector {
     }
 
     /// The rewinds it was decoded with.
-    pub(crate) fn rewinds(&self) -> &[ActionId] {
+    pub(crate) fn rewinds(&self) -> &[(ActionId, RewoundFiles)] {
         &self.saved.rewinds
     }
 
     /// Sets the rewinds a projector with nothing decoded is decoded with.
-    pub(crate) fn set_rewinds(&mut self, rewinds: Vec<ActionId>) {
+    pub(crate) fn set_rewinds(&mut self, rewinds: Vec<(ActionId, RewoundFiles)>) {
         assert!(self.saved.run.is_none(), "rewinds set after decoding");
         self.saved.rewinds = rewinds;
     }

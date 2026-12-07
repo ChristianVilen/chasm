@@ -1350,6 +1350,146 @@ fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
     });
 }
 
+/// A Claude session in a git repository of its own, with prompts
+/// "first", "second" and "third" sent and their turns ended. `scripts`
+/// gets the file the turns write.
+struct Rewinding {
+    live: Live,
+    app: App,
+    session: SessionId,
+    id: String,
+    cwd: PathBuf,
+    file: PathBuf,
+    _home: tempfile::TempDir,
+}
+
+impl Rewinding {
+    fn new(
+        scripts: impl FnOnce(&Path) -> Vec<String>,
+        vars: &[(&'static str, &'static str)],
+    ) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().join("proj");
+        fs::create_dir(&cwd).unwrap();
+        let cwd = cwd.canonicalize().unwrap();
+        git(&cwd, &["init", "-q"]);
+        let file = cwd.join("notes.txt");
+        fs::write(&file, "before").unwrap();
+        let scripts = scripts(&file);
+        let scripts: Vec<&str> = scripts.iter().map(String::as_str).collect();
+        let live = Live::with_vars(&scripts, vars);
+        let mut app = App::new(&live);
+        let session = Self::claude(&live, &mut app, &cwd);
+        let id = session.to_string();
+        for (n, text) in [(1, "first"), (2, "second"), (3, "third")] {
+            assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+            wait_until("the turn to end", || {
+                let state = live.live_state(&id);
+                state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+            });
+        }
+        Self {
+            live,
+            app,
+            session,
+            id,
+            cwd,
+            file,
+            _home: home,
+        }
+    }
+
+    /// A new Claude session in `cwd`.
+    fn claude(live: &Live, app: &mut App, cwd: &Path) -> SessionId {
+        let ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } = app.act(Action::NewSession {
+            harness: chasm_model::Harness::Claude,
+            cwd: cwd.to_str().unwrap().to_owned(),
+            project: None,
+            resume: None,
+            fork: false,
+            ask_approvals: false,
+        })
+        else {
+            panic!("no session\n{}", live.log());
+        };
+        session
+    }
+
+    fn prompt(&self, text: &str) -> chasm_model::ItemId {
+        self.live
+            .timeline(&self.id)
+            .into_iter()
+            .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text: t, .. } if t == text))
+            .map(|(_, i)| i.id)
+            .unwrap()
+    }
+
+    /// Rewinds to `text`'s prompt, files and all, as `action`.
+    fn rewind(&mut self, action: chasm_model::ActionId, text: &str) -> ActResult {
+        let to = self.prompt(text);
+        self.app.act_as(
+            action,
+            Action::Rewind {
+                session: self.session,
+                to,
+                files: true,
+            },
+        )
+    }
+
+    fn notes(&self) -> String {
+        fs::read_to_string(&self.file).unwrap()
+    }
+
+    fn rewound(&self) -> Vec<(String, chasm_model::RewoundFiles)> {
+        rewound(&self.live.timeline(&self.id))
+    }
+}
+
+/// What a rewind did to the files is part of what the cached timeline is
+/// keyed by: an outcome recorded after the timeline was cached shows.
+#[test]
+fn a_rewinds_files_outcome_recorded_since_the_cache_shows() {
+    let mut r = Rewinding::new(
+        |file| {
+            vec![rewind_turns(
+                SID,
+                &["first", "second", "third"],
+                1,
+                file,
+                "",
+            )]
+        },
+        &[],
+    );
+    let rewind = chasm_client::new_action_id();
+    assert_eq!(r.rewind(rewind, "second"), done(None));
+    wait_until("the files to be restored", || {
+        r.rewound()
+            == [(
+                "second".to_owned(),
+                chasm_model::RewoundFiles::Restored { paths: 1 },
+            )]
+    });
+    r.live.kill9();
+    let failed = chasm_model::RewoundFiles::Failed {
+        message: "recorded since".to_owned(),
+    };
+    r.live
+        .env
+        .db()
+        .execute(
+            "UPDATE session_rewinds SET files = ?1",
+            [serde_json::to_string(&failed).unwrap()],
+        )
+        .unwrap();
+    r.live.start();
+    assert_eq!(r.rewound(), [("second".to_owned(), failed)]);
+}
+
 /// `NewSession` allocates a session with no run; its first `Send` starts
 /// run 1, and the prompt goes out once chasmd attaches to it.
 #[test]

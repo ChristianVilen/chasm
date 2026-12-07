@@ -1035,8 +1035,8 @@ impl Actor {
         let cuts = crate::rewind::Cuts::load(self.db()?, &session)?;
         let restored = checkpoint.map(|c| {
             Projector::restore(driver, &c.state).and_then(|p| {
-                // Decoded before a rewind or its undo.
-                if p.rewinds() == cuts.ids {
+                // Decoded before a rewind, its undo, or its files' outcome.
+                if p.rewinds() == cuts.key {
                     Ok(p)
                 } else {
                     Err("its rewinds changed".to_owned())
@@ -1057,7 +1057,7 @@ impl Actor {
             None => Projector::new(driver),
         };
         if fresh {
-            projector.set_rewinds(cuts.ids.clone());
+            projector.set_rewinds(cuts.key.clone());
         }
         self.cuts = cuts;
         let cursor = projector.cursor();

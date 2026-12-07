@@ -108,8 +108,9 @@ pub(crate) struct Cut {
 /// What the session's rewinds keep of its evidence.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Cuts {
-    /// The rewinds, oldest first.
-    pub ids: Vec<ActionId>,
+    /// The rewinds, oldest first, with what each did to the files: all of
+    /// them a projection shows that can change, so what it is keyed by.
+    pub key: Vec<(ActionId, RewoundFiles)>,
     cuts: BTreeMap<RunSeq, Cut>,
     /// Runs none of whose evidence is kept: after the first, through the
     /// second.
@@ -128,7 +129,7 @@ impl Cuts {
     fn of(rows: &[Row]) -> Self {
         let mut cuts = Self::default();
         for r in rows {
-            cuts.ids.push(r.action);
+            cuts.key.push((r.action, r.files.clone()));
             let cut = Cut {
                 seq: r.cut_seq,
                 outcome: RunOutcome::Rewound {
