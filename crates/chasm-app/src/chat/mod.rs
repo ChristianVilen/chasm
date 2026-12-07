@@ -26,6 +26,7 @@ mod facts;
 mod file_links;
 pub mod find;
 mod foot;
+mod latch;
 mod markdown;
 mod mentions;
 mod meta;
@@ -148,6 +149,8 @@ pub struct ChatView {
     mono: gpui::SharedString,
     /// Where each open tool card's wells are scrolled to.
     wells: HashMap<(RowKey, rows::Well), ScrollHandle>,
+    /// Which well the current scroll gesture belongs to.
+    latch: latch::Latch,
     /// The transcript's selected text. Its paragraphs are keyed by row,
     /// so rows moving forget it.
     selection: Entity<TextSelection>,
@@ -356,6 +359,7 @@ impl ChatView {
             zoom,
             mono: style::code_mono(),
             wells: HashMap::new(),
+            latch: latch::Latch::default(),
             selection,
             find: None,
             minimap: minimap::Minimap::default(),
@@ -1758,10 +1762,17 @@ pub(crate) mod tests {
         let between = reply(2, "between", chasm_model::ItemStatus::Complete);
         let short = edit(3, "b".into());
         let keys = [&long, &short].map(|r| RowKey::Run(ScopeId::Main {}, r.item.id.clone()));
-        serve_timeline(cx, 1, vec![long, between, short]);
+        // Enough after them that the transcript scrolls.
+        let rows = [long, between, short]
+            .into_iter()
+            .chain((4..40).map(|n| reply(n, "after", chasm_model::ItemStatus::Complete)))
+            .collect();
+        serve_timeline(cx, 1, rows);
         for key in &keys {
             chats[0].update(cx, |chat, cx| chat.toggle(key.clone(), cx));
         }
+        // Up from the tail it follows, so the transcript can move down.
+        chats[0].update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
         find::tests::frames(cx);
         let handle = |key: &RowKey, cx: &mut VisualTestContext| {
             chats[0].read_with(cx, |chat, _| {
@@ -1782,6 +1793,47 @@ pub(crate) mod tests {
         });
         find::tests::frames(cx);
         assert_eq!(wide.offset(), gpui::point(px(-300.), px(0.)));
+
+        // A gesture that starts over the well stays with it past its end,
+        // through its momentum, and the transcript doesn't move.
+        find::tests::frames(cx);
+        let bounds = wide.bounds();
+        let top = |cx: &mut VisualTestContext| {
+            chats[0].read_with(cx, |chat, _| {
+                format!("{:?}", chat.list.logical_scroll_top())
+            })
+        };
+        let before = top(cx);
+        let max = wide.max_offset();
+        let send = |cx: &mut VisualTestContext, phase, dy: f32| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: bounds.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+                touch_phase: phase,
+                ..Default::default()
+            });
+            find::tests::frames(cx);
+        };
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        send(cx, Started, 0.);
+        for _ in 0..4 {
+            send(cx, Moved, -(f32::from(max.y) / 2.));
+        }
+        assert_eq!(wide.offset().y, -max.y);
+        send(cx, Ended, 0.);
+        for _ in 0..3 {
+            send(cx, Moved, -200.);
+        }
+        assert_eq!(wide.offset().y, -max.y);
+        assert_eq!(top(cx), before, "the transcript took the gesture");
+
+        // A gesture that starts with the well unable to move that way
+        // belongs to the transcript.
+        send(cx, Started, 0.);
+        send(cx, Moved, -200.);
+        send(cx, Ended, 0.);
+        assert_ne!(top(cx), before, "the transcript didn't scroll");
+        assert_eq!(wide.offset().y, -max.y);
     }
 
     /// `session(1)`'s `Live` with an open question request for each of

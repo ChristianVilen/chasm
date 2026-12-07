@@ -7,8 +7,8 @@ use chasm_model::{
 use chasm_protocol::TimelineRow;
 use gpui::{
     AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba,
-    ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, point, prelude::*,
-    px, relative,
+    ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
+    relative,
 };
 
 use std::hash::{Hash, Hasher};
@@ -1641,23 +1641,45 @@ impl ChatView {
             })
             .clone();
         let wheel = handle.clone();
+        let capture_latch = self.latch.clone();
+        let capture_handle = handle.clone();
+        let capture_key = (key.clone(), which);
         well.id(ElementId::Name(format!("well-{which:?}").into()))
             .max_h(style::r(WELL_MAX))
             // Hidden, not scrolled: the wheel is handled here, so it
             // reaches the transcript only at an end.
             .overflow_hidden()
             .track_scroll(&handle)
-            .on_scroll(cx.listener(move |_, event: &ScrollEvent, window, cx| {
-                let old = wheel.offset();
-                let max = wheel.max_offset();
+            // The gesture latch sees events before the transcript does,
+            // wherever the pointer is.
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                            if phase != gpui::DispatchPhase::Capture {
+                                return;
+                            }
+                            if let Some(moved) =
+                                capture_latch.capture(&capture_key, &capture_handle, event, window)
+                            {
+                                cx.stop_propagation();
+                                if moved {
+                                    window.refresh();
+                                }
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                if this.latch.held_by_transcript(event) {
+                    return;
+                }
                 let delta = event.delta.pixel_delta(window.line_height());
-                let new = if delta.x.abs() > delta.y.abs() {
-                    point((old.x + delta.x).clamp(-max.x, px(0.)), old.y)
-                } else {
-                    point(old.x, (old.y + delta.y).clamp(-max.y, px(0.)))
-                };
-                if new != old {
-                    wheel.set_offset(new);
+                if super::latch::scroll(&wheel, delta) {
                     cx.stop_propagation();
                     cx.notify();
                 }
