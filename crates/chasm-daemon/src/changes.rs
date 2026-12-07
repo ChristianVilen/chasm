@@ -29,6 +29,10 @@ use crate::checkpoints::Recorded;
 /// How long a fetch's git may take.
 const DEADLINE: Duration = Duration::from_secs(20);
 
+/// The most bytes of paths one list holds: escaped for the wire, they
+/// stay well under a frame.
+const LIST_PATH_BYTES: usize = 2 << 20;
+
 /// Answers `Changes` and `ChangedFile`. Reads git, so on a thread of the
 /// caller's.
 pub(crate) fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> {
@@ -42,7 +46,16 @@ pub(crate) fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, Fetch
             turns_of,
         } => {
             let dir = checkout(shared, &tools, worktree)?;
-            let mut changes = match ends(shared, &tools, &dir, scope, deadline)? {
+            let listed = match turns_of {
+                Some(session) => Some((*session, turns(shared, *session)?)),
+                None => None,
+            };
+            let known = (listed.as_ref())
+                .filter(
+                    |(of, _)| matches!(scope, ChangeScope::Turn { session, .. } if session == of),
+                )
+                .map(|(_, turns)| turns.as_slice());
+            let mut changes = match ends(shared, &tools, &dir, scope, known, deadline)? {
                 Err(unavailable) => Changes {
                     unavailable: Some(unavailable),
                     ..Changes::default()
@@ -50,25 +63,30 @@ pub(crate) fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, Fetch
                 Ok((from, to)) => {
                     let list =
                         changes::files(&tools, &dir, &from, &to, deadline).map_err(internal)?;
+                    let mut bytes = 0;
+                    let files: Vec<ChangedFile> = (list.files.iter())
+                        .take(MAX_CHANGED_FILES)
+                        .take_while(|f| {
+                            bytes += f.path.len() + f.old_path.as_ref().map_or(0, String::len);
+                            bytes <= LIST_PATH_BYTES
+                        })
+                        .map(|f| ChangedFile {
+                            path: f.path.clone(),
+                            old_path: f.old_path.clone(),
+                            status: f.status,
+                            lines: f.lines,
+                        })
+                        .collect();
                     Changes {
-                        omitted: (list.omitted + list.files.len().saturating_sub(MAX_CHANGED_FILES))
-                            as u32,
-                        files: (list.files.into_iter())
-                            .take(MAX_CHANGED_FILES)
-                            .map(|f| ChangedFile {
-                                path: f.path,
-                                old_path: f.old_path,
-                                status: f.status,
-                                lines: f.lines,
-                            })
-                            .collect(),
+                        omitted: (list.omitted + list.files.len() - files.len()) as u32,
+                        files,
                         live: to == End::Live,
                         ..Changes::default()
                     }
                 }
             };
-            if let Some(session) = turns_of {
-                changes.turns = (turns(shared, *session)?.into_iter().rev())
+            if let Some((_, turns)) = listed {
+                changes.turns = (turns.into_iter().rev())
                     .filter(|t| t.top.as_deref().is_some_and(|top| same(top, &dir)))
                     .map(|t| t.summary)
                     .collect();
@@ -81,8 +99,16 @@ pub(crate) fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, Fetch
             path,
             old_path,
         } => {
+            if [Some(path), old_path.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|p| !plain(p))
+            {
+                return Err(FetchError::NotFound {});
+            }
             let dir = checkout(shared, &tools, worktree)?;
-            let (from, to) = ends(shared, &tools, &dir, scope, deadline)?.map_err(internal)?;
+            let (from, to) =
+                ends(shared, &tools, &dir, scope, None, deadline)?.map_err(internal)?;
             let patch = changes::patch(
                 &tools,
                 &dir,
@@ -131,13 +157,22 @@ fn checkout(shared: &Shared, tools: &Tools, worktree: &WorktreeRef) -> Result<Pa
         .ok_or(FetchError::NotFound {})
 }
 
+/// Whether `path` names one file under the checkout: relative, with no
+/// empty, `.` or `..` part.
+fn plain(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.contains('\0')
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
 /// Where `scope` starts and ends in the checkout at `dir`, or why it
-/// can't be compared.
+/// can't be compared. `known` is the scope's session's turns, if read.
 fn ends(
     shared: &Shared,
     tools: &Tools,
     dir: &Path,
     scope: &ChangeScope,
+    known: Option<&[Turn]>,
     deadline: Instant,
 ) -> Result<Result<(String, End), String>, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
@@ -148,7 +183,14 @@ fn ends(
             Ok(Ok((from, End::Live)))
         }
         ChangeScope::Turn { session, prompt } => {
-            let turns = turns(shared, *session)?;
+            let read;
+            let turns = match known {
+                Some(turns) => turns,
+                None => {
+                    read = turns(shared, *session)?;
+                    &read[..]
+                }
+            };
             let at = (turns.iter())
                 .position(|t| t.summary.prompt == *prompt)
                 .ok_or(FetchError::NotFound {})?;
@@ -253,4 +295,19 @@ fn same(a: &Path, b: &Path) -> bool {
     a == b
         || a.canonicalize()
             .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain;
+
+    #[test]
+    fn only_a_relative_path_to_one_file_is_plain() {
+        for path in ["a", "src/a.rs", "a b/.c", "..a"] {
+            assert!(plain(path), "{path}");
+        }
+        for path in ["", ".", "..", "/a", "a/", "a//b", "a/./b", "a/../b", "a\0b"] {
+            assert!(!plain(path), "{path:?}");
+        }
+    }
 }

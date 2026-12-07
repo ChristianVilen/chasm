@@ -664,7 +664,7 @@ fn handle(
             what: what @ (FetchReq::Changes { .. } | FetchReq::ChangedFile { .. }),
         } => {
             // Reads git: off the connection's thread.
-            let (shared, conn) = (shared.clone(), conn.clone());
+            let (shared, failed, conn) = (shared.clone(), conn.clone(), conn.clone());
             let spawned = std::thread::Builder::new()
                 .name("chasmd-changes".into())
                 .spawn(move || {
@@ -673,6 +673,10 @@ fn handle(
                 });
             if let Err(e) = spawned {
                 eprintln!("chasmd: cannot answer a changes fetch: {e}");
+                let body = Err(FetchError::Internal {
+                    message: e.to_string(),
+                });
+                failed.push_global(ServerMsg::FetchResult { req, body });
             }
         }
         ClientMsg::Fetch {

@@ -128,6 +128,8 @@ const DIFF: &[&str] = &[
     "core.splitIndex=false",
     "-c",
     "core.quotePath=false",
+    "-c",
+    "diff.suppressBlankEmpty=false",
     "diff",
     "--no-ext-diff",
     "--no-textconv",
@@ -135,6 +137,7 @@ const DIFF: &[&str] = &[
     "--no-relative",
     "--find-renames",
     "--ignore-submodules=dirty",
+    "--submodule=short",
 ];
 
 /// The files changed from `from` to `to` in the worktree at `dir`.
@@ -274,41 +277,56 @@ fn parse_files(bytes: &[u8]) -> Result<FileList, String> {
     Ok(list)
 }
 
-/// Reads one file's `git diff`: its headers, then hunks led by
-/// `@@ -old[,n] +new[,n] @@`.
+/// Reads one file's `git diff`: each section's headers, then hunks led by
+/// `@@ -old[,n] +new[,n] @@` and holding as many lines as those counts
+/// say. A file whose type changed has two sections; their hunks follow
+/// each other.
 fn parse_patch(bytes: &[u8]) -> Patch {
     let text = String::from_utf8_lossy(bytes);
     let mut hunks: Vec<Hunk> = Vec::new();
     let mut kept = 0;
-    let mut truncated = false;
+    // The old and the new lines the open hunk has still to hold.
+    let mut left = (0u32, 0u32);
     for line in text.lines() {
-        if hunks.is_empty() && !line.starts_with("@@") {
-            if line.starts_with("Binary files ") || line == "GIT binary patch" {
+        if left == (0, 0) {
+            if let Some((old_start, old_lines, new_start, new_lines)) = hunk_header(line) {
+                if kept >= PATCH_LINES {
+                    return Patch::Hunks {
+                        hunks,
+                        truncated: true,
+                    };
+                }
+                hunks.push(Hunk {
+                    old_start,
+                    new_start,
+                    lines: Vec::new(),
+                });
+                left = (old_lines, new_lines);
+            } else if hunks.is_empty()
+                && (line.starts_with("Binary files ") || line == "GIT binary patch")
+            {
                 return Patch::Binary;
             }
             continue;
         }
-        if let Some((old_start, new_start)) = hunk_header(line) {
-            if kept >= PATCH_LINES {
-                truncated = true;
-                break;
-            }
-            hunks.push(Hunk {
-                old_start,
-                new_start,
-                lines: Vec::new(),
-            });
-            continue;
-        }
-        // `\ No newline at end of file` is no line.
-        if !matches!(line.as_bytes().first(), Some(b' ' | b'+' | b'-')) {
-            continue;
-        }
+        // An empty line is an empty context line, as git writes it with
+        // `diff.suppressBlankEmpty`.
+        let (old, new) = match line.as_bytes().first() {
+            None | Some(b' ') => (1, 1),
+            Some(b'-') => (1, 0),
+            Some(b'+') => (0, 1),
+            // `\ No newline at end of file` is no line.
+            _ => continue,
+        };
+        left = (left.0.saturating_sub(old), left.1.saturating_sub(new));
         if kept >= PATCH_LINES {
-            truncated = true;
-            break;
+            return Patch::Hunks {
+                hunks,
+                truncated: true,
+            };
         }
         kept += 1;
+        let line = if line.is_empty() { " " } else { line };
         let hunk = hunks.last_mut().expect("a hunk was started");
         hunk.lines
             .push(match line.char_indices().nth(LINE_CHARS + 1) {
@@ -319,16 +337,27 @@ fn parse_patch(bytes: &[u8]) -> Patch {
     if hunks.is_empty() {
         return Patch::Unchanged;
     }
-    Patch::Hunks { hunks, truncated }
+    Patch::Hunks {
+        hunks,
+        truncated: false,
+    }
 }
 
-/// The old and new starts of `@@ -a[,b] +c[,d] @@`.
-fn hunk_header(line: &str) -> Option<(u32, u32)> {
+/// The old start and count and the new start and count of
+/// `@@ -a[,b] +c[,d] @@`; a count left out is 1.
+fn hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
     let rest = line.strip_prefix("@@ -")?;
     let (ranges, _) = rest.split_once(" @@")?;
     let (old, new) = ranges.split_once(" +")?;
-    let start = |range: &str| range.split(',').next()?.parse().ok();
-    Some((start(old)?, start(new)?))
+    let range = |range: &str| -> Option<(u32, u32)> {
+        match range.split_once(',') {
+            Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+            None => Some((range.parse().ok()?, 1)),
+        }
+    };
+    let (old_start, old_lines) = range(old)?;
+    let (new_start, new_lines) = range(new)?;
+    Some((old_start, old_lines, new_start, new_lines))
 }
 
 #[cfg(test)]
@@ -400,6 +429,34 @@ mod tests {
                 truncated: false,
             }
         );
+    }
+
+    #[test]
+    fn an_empty_line_in_a_hunk_is_an_empty_context_line() {
+        // As git writes it with `diff.suppressBlankEmpty`.
+        let out = b"@@ -1,3 +1,3 @@\n a\n\n-b\n+c\n";
+        let Patch::Hunks { hunks, .. } = parse_patch(out) else {
+            panic!("hunks expected");
+        };
+        assert_eq!(hunks[0].lines, [" a", " ", "-b", "+c"]);
+    }
+
+    #[test]
+    fn a_second_sections_headers_are_no_lines() {
+        // A symlink that became a file: its removal, then its addition.
+        let out = b"diff --git a/l b/l\ndeleted file mode 120000\n--- a/l\n+++ /dev/null\n\
+@@ -1 +0,0 @@\n-target\n\\ No newline at end of file\n\
+diff --git a/l b/l\nnew file mode 100644\n--- /dev/null\n+++ b/l\n\
+@@ -0,0 +1 @@\n+text\n";
+        let Patch::Hunks { hunks, .. } = parse_patch(out) else {
+            panic!("hunks expected");
+        };
+        let lines: Vec<&str> = hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .map(String::as_str)
+            .collect();
+        assert_eq!(lines, ["-target", "+text"]);
     }
 
     #[test]
