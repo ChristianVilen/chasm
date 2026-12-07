@@ -60,14 +60,28 @@ pub(crate) fn scan(roots: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
     out
 }
 
-/// The repository of `repos` a session in `cwd` ran in: the one holding
-/// it, or whose worktrees directory holds it, the deepest.
-fn owner<'a>(repos: impl IntoIterator<Item = &'a str>, cwd: &str) -> Option<&'a str> {
-    let cwd = Path::new(cwd);
-    repos
-        .into_iter()
-        .filter(|r| cwd.starts_with(r) || cwd.starts_with(format!("{r}{WORKTREES_SUFFIX}")))
-        .max_by_key(|r| r.len())
+/// The repository of `repos` a session in `cwd` ran in: the deepest one
+/// holding it, or whose worktrees directory holds it. Walks up from
+/// `cwd`, so it costs a lookup per level rather than a comparison per
+/// repository.
+fn owner<V>(repos: &BTreeMap<String, V>, cwd: &str) -> Option<String> {
+    for dir in Path::new(cwd).ancestors() {
+        let Some(dir) = dir.to_str() else {
+            continue;
+        };
+        if repos.contains_key(dir) {
+            return Some(dir.to_owned());
+        }
+        // A repository's worktrees directory is longer than its parent,
+        // so the repository it is named after comes before the parent.
+        if let Some(repo) = dir.strip_suffix(WORKTREES_SUFFIX)
+            && !repo.ends_with('/')
+            && repos.contains_key(repo)
+        {
+            return Some(repo.to_owned());
+        }
+    }
+    None
 }
 
 /// A registered project: its ID, name and root.
@@ -112,12 +126,11 @@ fn join(
         });
         repo.root = Some(root.to_string_lossy().into_owned());
     }
-    let paths: Vec<String> = repos.keys().cloned().collect();
     for (cwd, harness, at_ms) in sessions {
-        let Some(path) = owner(paths.iter().map(String::as_str), &cwd) else {
+        let Some(path) = owner(&repos, &cwd) else {
             continue;
         };
-        let repo = repos.get_mut(path).expect("listed");
+        let repo = repos.get_mut(&path).expect("listed");
         if repo.last.as_ref().is_none_or(|l| l.at_ms < at_ms) {
             repo.last = Some(RepoUse { harness, at_ms });
         }

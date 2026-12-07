@@ -7,7 +7,7 @@ use chasm_client::{ChannelConnector, Client, Config, Event, Events, TopicHandle,
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
 use chasm_protocol::{
-    ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Topic,
+    ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Repo, Topic,
 };
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
@@ -33,6 +33,9 @@ pub struct SyncHub {
     /// The last connection announced on stderr, and whether it was
     /// announced ready.
     announced: (u64, bool),
+    /// chasmd's latest list of repositories to open, so the project
+    /// picker can show it at once and ask again in the background.
+    repos: Option<Vec<Repo>>,
     /// Every fetch asked, for tests to read.
     #[cfg(test)]
     asked: Vec<(FetchId, FetchReq)>,
@@ -185,6 +188,7 @@ impl SyncHub {
             _release: release,
             channel,
             announced: (0, false),
+            repos: None,
             #[cfg(test)]
             asked: Vec::new(),
         }
@@ -248,15 +252,46 @@ impl SyncHub {
             cx.emit(Acked { id, result });
         }
         for (req, body) in changes.fetches {
-            cx.emit(Fetched { req, body });
+            self.fetched(req, body, cx);
         }
         if !changes.edges.is_empty() {
             cx.emit(AttentionEdges(changes.edges));
         }
     }
 
+    /// Emits a fetch's result, keeping the repositories of any list of
+    /// them.
+    fn fetched(
+        &mut self,
+        req: FetchId,
+        body: Result<FetchBody, FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(FetchBody::Repos { repos }) = &body {
+            self.repos = Some(repos.clone());
+        }
+        cx.emit(Fetched { req, body });
+    }
+
+    /// A fetch's result as if chasmd sent it.
+    #[cfg(test)]
+    pub fn answer(
+        &mut self,
+        req: FetchId,
+        body: Result<FetchBody, FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.fetched(req, body, cx);
+    }
+
+    /// The repositories chasmd last listed, if it has.
+    pub fn repos(&self) -> Option<&[Repo]> {
+        self.repos.as_deref()
+    }
+
     /// Tells stderr when chasmd welcomes a connection and when it is ready,
-    /// so a run can be checked without looking at the window.
+    /// so a run can be checked without looking at the window. Once ready,
+    /// it asks for the repositories, so the project picker opens on them.
     fn announce(&mut self) {
         let connection = self.state.connection();
         if connection != self.announced.0 {
@@ -266,6 +301,7 @@ impl SyncHub {
         if self.state.connected() && !self.announced.1 {
             eprintln!("chasm-app: ready on channel {}", self.channel);
             self.announced.1 = true;
+            self.client.fetch(FetchReq::Repos {});
         }
     }
 

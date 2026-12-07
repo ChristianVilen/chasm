@@ -455,7 +455,7 @@ pub enum Mode {
 /// What the project picker lists besides the registered projects.
 struct Picker {
     model: Rc<SidebarModel>,
-    /// chasmd's repositories, once it answered.
+    /// chasmd's repositories: those it last listed until it answers again.
     repos: Option<Vec<Repo>>,
     req: FetchId,
     /// Why chasmd couldn't list them.
@@ -519,8 +519,8 @@ impl Chooser {
         }
     }
 
-    /// The project picker: the registered projects at once, the
-    /// repositories under the project roots once chasmd lists them.
+    /// The project picker: the registered projects and the repositories
+    /// chasmd last listed at once, then its fresh list when it answers.
     pub fn projects(
         hub: Entity<SyncHub>,
         model: Rc<SidebarModel>,
@@ -528,7 +528,8 @@ impl Chooser {
         cx: &mut Context<Self>,
     ) -> Self {
         let now_ms = sidebar::now_ms();
-        let rows = project_rows(&model, None, "", now_ms);
+        let repos = hub.read(cx).repos().map(<[Repo]>::to_vec);
+        let rows = project_rows(&model, repos.as_deref(), "", now_ms);
         let mut this = Self::new(Mode::NewShell, rows, window, cx);
         this.selected = 0;
         this.scroll.scroll_to_item(0);
@@ -539,7 +540,7 @@ impl Chooser {
         let req = hub.update(cx, |hub, _| hub.fetch(FetchReq::Repos {}));
         this.picker = Some(Picker {
             model,
-            repos: None,
+            repos,
             req,
             error: None,
             now_ms,
@@ -552,12 +553,17 @@ impl Chooser {
         let Some(picker) = self.picker.as_mut().filter(|p| p.req == fetched.req) else {
             return;
         };
-        match &fetched.body {
-            Ok(FetchBody::Repos { repos }) => picker.repos = Some(repos.clone()),
-            Ok(other) => picker.error = Some(format!("unexpected answer {other:?}")),
-            Err(FetchError::Internal { message }) => picker.error = Some(message.clone()),
-            Err(e) => picker.error = Some(format!("{e:?}")),
-        }
+        let error = match &fetched.body {
+            Ok(FetchBody::Repos { repos }) => {
+                picker.repos = Some(repos.clone());
+                None
+            }
+            Ok(other) => Some(format!("unexpected answer {other:?}")),
+            Err(FetchError::Internal { message }) => Some(message.clone()),
+            Err(e) => Some(format!("{e:?}")),
+        };
+        // A failed refresh leaves the list it had.
+        picker.error = error.filter(|_| picker.repos.is_none());
         // The highlighted row stays highlighted.
         let kept = self
             .shown
@@ -864,6 +870,10 @@ impl Render for Chooser {
             ),
         };
         let error = self.picker.as_ref().and_then(|p| p.error.clone());
+        // Until chasmd first lists the repositories, nothing shown isn't
+        // nothing matching.
+        let loading =
+            (self.picker.as_ref()).is_some_and(|p| p.repos.is_none() && p.error.is_none());
         let typed = !self.query.read(cx).text().is_empty();
         let rows: Vec<_> = self
             .shown
@@ -967,13 +977,19 @@ impl Render for Chooser {
                             .border_t_1()
                             .border_color(style::border())
                             .when(none, |d| {
+                                let (selector, text) = if loading {
+                                    ("chooser-loading", "Loading projects…")
+                                } else {
+                                    ("chooser-empty", empty)
+                                };
                                 d.child(
                                     div()
+                                        .debug_selector(move || selector.to_owned())
                                         .px(style::r(14.))
                                         .py(style::r(18.))
                                         .ty(style::ty::LABEL)
                                         .text_color(style::faint())
-                                        .child(empty),
+                                        .child(text),
                                 )
                             })
                             .children(rows)
@@ -1326,5 +1342,113 @@ mod tests {
         );
         assert_eq!(complete_path(&format!("{root}/x")), None);
         assert_eq!(complete_path("checkle"), None);
+    }
+
+    /// A hub that never connects, and the picker's bindings.
+    fn setup(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            chasm_editor::init(cx);
+            init(cx);
+            SyncHub::init_offline(cx);
+        });
+    }
+
+    /// A project picker with no registered projects, so the repositories
+    /// are all it can list.
+    fn open_picker(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Chooser>, &mut gpui::VisualTestContext) {
+        let model = Rc::new(SidebarModel::build(&[], |c: &str| PathBuf::from(c)));
+        let (chooser, cx) = cx.add_window_view(|window, cx| {
+            let hub = SyncHub::global(cx);
+            Chooser::projects(hub, model, window, cx)
+        });
+        cx.run_until_parked();
+        (chooser, cx)
+    }
+
+    fn repos_asked(cx: &mut gpui::VisualTestContext) -> Vec<FetchId> {
+        cx.update(|_, cx| {
+            (SyncHub::global(cx).read(cx).asked().iter())
+                .filter(|(_, r)| matches!(r, FetchReq::Repos {}))
+                .map(|(id, _)| *id)
+                .collect()
+        })
+    }
+
+    fn answer(repos: Vec<Repo>, cx: &mut gpui::VisualTestContext) {
+        let req = *repos_asked(cx)
+            .last()
+            .expect("the repositories were asked for");
+        cx.update(|_, cx| {
+            SyncHub::global(cx).update(cx, |hub, cx| {
+                hub.answer(req, Ok(FetchBody::Repos { repos }), cx)
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn shows(selector: &'static str, cx: &mut gpui::VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.debug_bounds(selector).is_some()
+    }
+
+    #[gpui::test]
+    fn the_picker_says_nothing_matches_only_once_it_has_a_list(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let (chooser, cx) = open_picker(cx);
+        assert!(shows("chooser-loading", cx));
+        assert!(!shows("chooser-empty", cx));
+        // A query can't rule anything out before the list is in.
+        chooser.update_in(cx, |c, _, cx| {
+            c.query.update(cx, |q, cx| q.set_text("zzz", cx))
+        });
+        assert!(shows("chooser-loading", cx));
+        assert!(!shows("chooser-empty", cx));
+
+        answer(vec![repo("/code/alpha", None, None)], cx);
+        assert!(!shows("chooser-loading", cx));
+        assert!(shows("chooser-empty", cx));
+        chooser.update_in(cx, |c, _, cx| {
+            c.query.update(cx, |q, cx| q.set_text("", cx))
+        });
+        assert!(!shows("chooser-empty", cx));
+        chooser.read_with(cx, |c, _| assert_eq!(titles(&c.rows, &c.shown), ["alpha"]));
+    }
+
+    #[gpui::test]
+    fn a_reopened_picker_lists_the_last_repositories_and_asks_again(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let (_, vcx) = open_picker(cx);
+        answer(vec![repo("/code/alpha", None, None)], vcx);
+        let first = repos_asked(vcx).len();
+
+        let (chooser, vcx) = open_picker(cx);
+        // At once, before chasmd answers again.
+        chooser.read_with(vcx, |c, _| assert_eq!(titles(&c.rows, &c.shown), ["alpha"]));
+        assert!(!shows("chooser-loading", vcx));
+        assert_eq!(repos_asked(vcx).len(), first + 1, "no refresh asked");
+
+        // The refresh replaces it; a failed one keeps it, quietly.
+        answer(
+            vec![
+                repo("/code/alpha", None, None),
+                repo("/code/beta", None, None),
+            ],
+            vcx,
+        );
+        chooser.read_with(vcx, |c, _| {
+            assert_eq!(titles(&c.rows, &c.shown), ["alpha", "beta"])
+        });
+        let req = *repos_asked(vcx).last().unwrap();
+        vcx.update(|_, cx| {
+            SyncHub::global(cx).update(cx, |hub, cx| {
+                hub.answer(req, Err(FetchError::NotFound {}), cx)
+            })
+        });
+        chooser.read_with(vcx, |c, _| {
+            assert_eq!(titles(&c.rows, &c.shown), ["alpha", "beta"]);
+            assert!(c.picker.as_ref().unwrap().error.is_none());
+        });
     }
 }
