@@ -989,8 +989,7 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
             text: String::new(),
             action: None,
             attachments: Vec::new(),
-            from: None,
-            by_chasm: false,
+            source: None,
         },
         ItemKind::AssistantText {} => ItemBody::AssistantText {
             text: String::new(),

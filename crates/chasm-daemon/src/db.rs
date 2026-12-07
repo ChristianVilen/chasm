@@ -59,6 +59,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0046_draft_stash.sql"),
     include_str!("../migrations/0047_idle_stop.sql"),
     include_str!("../migrations/0048_auto_continues.sql"),
+    include_str!("../migrations/0049_prompt_source.sql"),
+    include_str!("../migrations/0050_schedules.sql"),
 ];
 
 #[derive(Debug)]

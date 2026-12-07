@@ -1,0 +1,34 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "user:0193966b-a7a1-f0be-3511-65619a7721ec",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 5
+      },
+      "status": "Complete",
+      "at_ms": 1764850049700,
+      "body": {
+        "UserMessage": {
+          "text": "Heartbeat \"ci\" (run 4, every 10m):\nCheck CI.",
+          "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8G1",
+          "source": {
+            "Chasm": {
+              "reason": {
+                "Heartbeat": {
+                  "id": "k3x9ab",
+                  "name": "ci",
+                  "once": false,
+                  "run": 4
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

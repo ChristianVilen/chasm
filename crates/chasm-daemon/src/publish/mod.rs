@@ -634,6 +634,17 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
+            what: FetchReq::Heartbeats { session },
+        } => {
+            let body = crate::schedule::list(&shared.db(), &session.to_string())
+                .map(|heartbeats| FetchBody::Heartbeats { heartbeats })
+                .map_err(|e| FetchError::Internal {
+                    message: e.to_string(),
+                });
+            conn.push_global(ServerMsg::FetchResult { req, body });
+        }
+        ClientMsg::Fetch {
+            req,
             what:
                 what @ (FetchReq::InspectWorktree { .. }
                 | FetchReq::RemovedWorktrees { .. }
@@ -733,6 +744,7 @@ fn handle(
                 | FetchReq::HistoryMessages { .. }
                 | FetchReq::HistoryDeletion { .. }
                 | FetchReq::PromptHistory { .. }
+                | FetchReq::Heartbeats { .. }
                 | FetchReq::InspectWorktree { .. }
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }

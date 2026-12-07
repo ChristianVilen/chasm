@@ -150,6 +150,7 @@ pub fn settle(
     action_id: ActionId,
     now: i64,
 ) -> rusqlite::Result<()> {
+    crate::schedule::end_session(tx, session, now)?;
     tx.execute(
         "INSERT INTO dispositions \
            (session_id, generation, kind, since_ms, until_ms, baseline, action_id) \

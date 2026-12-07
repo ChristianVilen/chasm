@@ -1,0 +1,20 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8G1",
+    "action": {
+      "AddHeartbeat": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "prompt": "Check CI for PR #482; if green, remove this heartbeat.",
+        "name": "ci",
+        "cadence": {
+          "Every": {
+            "every_ms": 600000
+          }
+        },
+        "expires_in_ms": 10800000,
+        "max_runs": 20,
+        "from": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW"
+      }
+    }
+  }
+}

@@ -15,7 +15,13 @@
         "UserMessage": {
           "text": "Continue where you left off.",
           "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8G1",
-          "by_chasm": true
+          "source": {
+            "Chasm": {
+              "reason": {
+                "RateLimit": {}
+              }
+            }
+          }
         }
       }
     }

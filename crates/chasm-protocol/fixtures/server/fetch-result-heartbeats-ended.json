@@ -1,0 +1,81 @@
+{
+  "FetchResult": {
+    "req": 16,
+    "body": {
+      "Ok": {
+        "Heartbeats": {
+          "heartbeats": [
+            {
+              "id": "a1",
+              "prompt": "Check CI.",
+              "cadence": {
+                "Every": {
+                  "every_ms": 600000
+                }
+              },
+              "created_ms": 1764850000000,
+              "runs": 2,
+              "ended": [
+                {
+                  "Removed": {}
+                },
+                1764850900000
+              ]
+            },
+            {
+              "id": "a2",
+              "prompt": "Check CI.",
+              "cadence": {
+                "Every": {
+                  "every_ms": 600000
+                }
+              },
+              "created_ms": 1764850000000,
+              "runs": 2,
+              "ended": [
+                {
+                  "Expired": {}
+                },
+                1764850900000
+              ]
+            },
+            {
+              "id": "a3",
+              "prompt": "Check CI.",
+              "cadence": {
+                "Every": {
+                  "every_ms": 600000
+                }
+              },
+              "created_ms": 1764850000000,
+              "runs": 2,
+              "ended": [
+                {
+                  "MaxRuns": {}
+                },
+                1764850900000
+              ]
+            },
+            {
+              "id": "a4",
+              "prompt": "Check CI.",
+              "cadence": {
+                "Every": {
+                  "every_ms": 600000
+                }
+              },
+              "created_ms": 1764850000000,
+              "runs": 2,
+              "ended": [
+                {
+                  "Settled": {}
+                },
+                1764850900000
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

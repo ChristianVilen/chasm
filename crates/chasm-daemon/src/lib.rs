@@ -59,6 +59,7 @@ mod removal;
 mod repos;
 pub mod resume;
 pub(crate) mod rewind;
+pub mod schedule;
 pub mod scheduler;
 pub mod seal;
 pub mod session;
@@ -144,6 +145,8 @@ pub struct Shared {
     resuming: Mutex<HashSet<String>>,
     /// Wakes the [`stop`] worker.
     stops: OnceLock<Sender<stop::Wake>>,
+    /// Wakes the [`schedule`] deadline thread early.
+    schedule_wake: OnceLock<Sender<()>>,
     /// Indexes and searches every harness's past sessions.
     history: history::History,
     /// The config file's settings in force.
@@ -280,6 +283,7 @@ impl Daemon {
             worktree_ops: worktree::Running::default(),
             resuming: Mutex::default(),
             stops: OnceLock::new(),
+            schedule_wake: OnceLock::new(),
             history,
             settings,
             awake: power::Assertion::default(),
@@ -350,6 +354,10 @@ impl Daemon {
         prune::spawn(Arc::downgrade(&self.shared));
         idle_stop::spawn(Arc::downgrade(&self.shared));
         auto_continue::spawn(Arc::downgrade(&self.shared));
+        let _ = self
+            .shared
+            .schedule_wake
+            .set(schedule::spawn(Arc::downgrade(&self.shared)));
         // Last: indexing reads gigabytes, behind everything recovery woke.
         self.shared.history.index();
         blockers
@@ -458,6 +466,13 @@ impl Shared {
     pub fn wake_stop(&self, wake: stop::Wake) {
         if let Some(stops) = self.stops.get() {
             let _ = stops.send(wake);
+        }
+    }
+
+    /// Has the heartbeat deadline thread look again now.
+    pub fn wake_schedule(&self) {
+        if let Some(wake) = self.schedule_wake.get() {
+            let _ = wake.send(());
         }
     }
 

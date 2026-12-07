@@ -23,6 +23,7 @@ use chasm_protocol::{
 pub mod address;
 pub mod digest;
 pub mod chasmd;
+mod heartbeat;
 mod wait;
 
 use address::{Agent, Agents};
@@ -225,6 +226,12 @@ enum Command {
         #[arg(long)]
         allow_processes: bool,
     },
+    /// Have chasm wake an agent later: once (a wake-up) or every so often,
+    /// instead of sleeping inside your turn
+    Heartbeat {
+        #[command(subcommand)]
+        command: heartbeat::HeartbeatCmd,
+    },
     /// Continue an ended session: an agent, or a past session of any
     /// harness by the `<harness>:<id>` ref `chasm history search` prints
     Resume {
@@ -244,7 +251,8 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
         "s" => n,
         "m" => n * 60,
         "h" => n * 3600,
-        _ => return Err(format!("{s:?} is not a duration: use s, m or h")),
+        "d" => n * 86_400,
+        _ => return Err(format!("{s:?} is not a duration: use s, m, h or d")),
     };
     Ok(Duration::from_secs(secs))
 }
@@ -319,7 +327,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Sends `action`, failing with its rejection.
-    fn act(&mut self, action: Action) -> Result<Option<Created>> {
+    pub(crate) fn act(&mut self, action: Action) -> Result<Option<Created>> {
         match self.chasmd.act(action)? {
             ActResult::Done { created, .. } => Ok(created),
             ActResult::Rejected { reason } => bail!("{}", rejection(&reason)),
@@ -482,6 +490,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 &mut ctx, &text, branch, worktree, project, harness, &wait, json,
             );
         }
+        Command::Heartbeat { command } => heartbeat::run(&mut ctx, command)?,
         Command::Approve {
             agent,
             always,
@@ -1507,7 +1516,8 @@ mod tests {
         assert_eq!(parse_duration("2h"), Ok(Duration::from_secs(7200)));
         assert_eq!(parse_duration("30"), Ok(Duration::from_secs(30)));
         assert_eq!(parse_duration("0"), Ok(Duration::ZERO));
-        assert!(parse_duration("1d").is_err());
+        assert_eq!(parse_duration("1d"), Ok(Duration::from_secs(86_400)));
+        assert!(parse_duration("1w").is_err());
         assert!(parse_duration("m").is_err());
     }
 

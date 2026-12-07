@@ -591,7 +591,7 @@ pub fn describe(reason: &Rejection) -> String {
             "the agent is waiting on a request Chasm doesn't understand: deny it or interrupt".into()
         }
         Rejection::Unsupported {} => "chasmd doesn't support this".into(),
-        Rejection::BadAttachment { reason } => reason.clone(),
+        Rejection::BadAttachment { reason } | Rejection::BadHeartbeat { reason } => reason.clone(),
         Rejection::HarnessUnavailable { reason, .. } => reason.clone(),
         Rejection::LayoutConflict { .. } => "the layout changed elsewhere".into(),
         Rejection::AlreadyPlaced {} => "it is already shown in a pane".into(),

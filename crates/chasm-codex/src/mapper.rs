@@ -302,8 +302,7 @@ impl CodexMapper {
                     attachments: Vec::new(),
                     text,
                     action,
-                    from: None,
-                    by_chasm: false,
+                    source: None,
                 },
             },
         });

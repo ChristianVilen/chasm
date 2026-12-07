@@ -12,7 +12,9 @@ use std::time::Duration;
 use chasm_claude_rpc::scenario;
 use chasm_client::View;
 use chasm_daemon::outbox;
-use chasm_model::{Attachment, Item, ItemBody, RequestId, RunSeq, SessionId, TurnState};
+use chasm_model::{
+    Attachment, ChasmSource, Item, ItemBody, PromptSource, RequestId, RunSeq, SessionId, TurnState,
+};
 use chasm_protocol::{
     ActResult, Action, Created, Draft, DraftRev, FetchBody, FetchReq, HistoryHit, HistoryResume,
     QueuePlace, Rejection, SendMode, Topic,
@@ -4585,20 +4587,20 @@ fn turns_a_rate_limit_failed_are_continued_once_it_resets() {
             .timeline(session)
             .into_iter()
             .filter_map(|(_, item)| match item.body {
-                ItemBody::UserMessage {
-                    text,
-                    from,
-                    by_chasm,
-                    ..
-                } => Some((text, from, by_chasm)),
+                ItemBody::UserMessage { text, source, .. } => Some((text, source)),
                 _ => None,
             })
             .collect();
         assert_eq!(
             sent,
             [
-                ("go".to_owned(), None, false),
-                (text.to_owned(), None, true)
+                ("go".to_owned(), None),
+                (
+                    text.to_owned(),
+                    Some(PromptSource::Chasm {
+                        reason: ChasmSource::RateLimit {}
+                    })
+                )
             ]
         );
     }
@@ -4666,4 +4668,271 @@ fn an_idle_stop_keeps_its_rows_time_across_a_restart_without_a_cache() {
     }
     live.start();
     activity(&live, "the same time after the restart", Some(before));
+}
+
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+fn heartbeat(session: SessionId, cadence: chasm_protocol::HeartbeatCadence) -> Action {
+    Action::AddHeartbeat {
+        session,
+        prompt: "Check CI.".into(),
+        name: None,
+        cadence,
+        expires_in_ms: None,
+        max_runs: None,
+        from: None,
+    }
+}
+
+fn heartbeats(app: &mut App, session: SessionId) -> Vec<chasm_protocol::Heartbeat> {
+    match app.fetch(FetchReq::Heartbeats { session }) {
+        Ok(chasm_protocol::FetchBody::Heartbeats { heartbeats }) => heartbeats,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A turn that waits for a steer, then one for whatever prompt follows:
+/// what a wake waits behind and then goes in as.
+fn wake_script() -> String {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    format!(
+        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n{}\n>>> {}\n{}\n{}\n{}\n### prompt {}\n{}\n{}\n{}\n### hang\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
+        user_line(&u(1), "first"),
+        system_init(),
+        replay(&u(1), "first"),
+        assistant("msg_1", "working"),
+        user_line(&u(2), "steer"),
+        replay(&u(2), "steer"),
+        assistant("msg_2", "steered"),
+        result(),
+        u(3),
+        replay(&u(3), "wake"),
+        assistant("msg_3", "woke"),
+        result(),
+    )
+}
+
+fn chasm_prompts(items: &[(u64, Item)]) -> Vec<chasm_model::ChasmSource> {
+    items
+        .iter()
+        .filter_map(|(_, item)| match &item.body {
+            ItemBody::UserMessage {
+                source: Some(PromptSource::Chasm { reason }),
+                ..
+            } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A wake-up that falls due while a turn runs waits, doesn't queue behind
+/// it, and goes in as chasm's prompt once the session is idle; then it is
+/// over.
+#[test]
+fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
+    use chasm_protocol::{HeartbeatCadence, HeartbeatEnd};
+    let live = Live::new(&[&wake_script()]);
+    let (session_id, run) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let heartbeat_pass = |now_ms| {
+        assert!(matches!(
+            live.ctl(chasm_daemon::ctl::Request::Heartbeats {
+                now_ms: Some(now_ms)
+            }),
+            chasm_daemon::ctl::Response::HeartbeatsRan
+        ));
+    };
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn to run", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+
+    let at_ms = wall_ms() + 3_600_000;
+    let added = app.act(heartbeat(session, HeartbeatCadence::At { at_ms }));
+    assert!(
+        matches!(
+            added,
+            ActResult::Done {
+                created: Some(Created::Heartbeat { .. }),
+                ..
+            }
+        ),
+        "{added:?}"
+    );
+    assert_eq!(heartbeats(&mut app, session).len(), 1);
+    // Not yet due.
+    heartbeat_pass(at_ms - 1);
+    assert_eq!(heartbeats(&mut app, session)[0].pending_ms, None);
+    // Due, with a turn running: it waits, outside the prompt queue.
+    heartbeat_pass(at_ms);
+    let waiting = heartbeats(&mut app, session);
+    assert_eq!(waiting[0].pending_ms, Some(at_ms));
+    assert!(waiting[0].ended.is_none());
+    heartbeat_pass(at_ms + 10_000);
+    assert!(chasm_prompts(&live.timeline(&session_id)).is_empty());
+
+    assert_eq!(app.act(send(session, "steer", SendMode::Steer)), done(None));
+    wait_until("the turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn_end.is_some_and(|e| e.turn.n == 1)
+    });
+    heartbeat_pass(at_ms + 20_000);
+    wait_until("the wake to run", || {
+        live.live_state(&session_id)
+            .last_turn_end
+            .is_some_and(|e| e.turn.n == 2)
+    });
+    let sent = chasm_prompts(&live.timeline(&session_id));
+    assert!(
+        matches!(
+            &sent[..],
+            [chasm_model::ChasmSource::Heartbeat {
+                once: true,
+                run: 1,
+                ..
+            }]
+        ),
+        "{sent:?}"
+    );
+    let wrote: Vec<String> = accepted(&live, &session_id, &run)
+        .into_iter()
+        .map(|(_, payload)| String::from_utf8_lossy(&payload).into_owned())
+        .collect();
+    assert!(
+        wrote
+            .iter()
+            .any(|w| w.contains("Wake-up you set at") && w.contains("Check CI.")),
+        "{wrote:?}"
+    );
+    let ended = heartbeats(&mut app, session);
+    assert_eq!(ended[0].runs, 1);
+    assert_eq!(ended[0].pending_ms, None);
+    assert!(matches!(ended[0].ended, Some((HeartbeatEnd::Fired {}, _))));
+    // Over: nothing more however late.
+    heartbeat_pass(at_ms + 3_600_000);
+    assert_eq!(chasm_prompts(&live.timeline(&session_id)).len(), 1);
+}
+
+/// A removed heartbeat's pending wake never reaches the queue, an interval
+/// heartbeat counts slots into one pending wake, and settling the session
+/// ends what is left.
+#[test]
+fn removing_or_settling_cancels_a_pending_wake() {
+    use chasm_protocol::{HeartbeatCadence, HeartbeatEnd};
+    let live = Live::new(&[&wake_script()]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let pass = |now_ms| {
+        live.ctl(chasm_daemon::ctl::Request::Heartbeats {
+            now_ms: Some(now_ms),
+        })
+    };
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn to run", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+
+    let now = wall_ms();
+    let every = 600_000;
+    let mut named = heartbeat(session, HeartbeatCadence::Every { every_ms: every });
+    if let Action::AddHeartbeat { name, .. } = &mut named {
+        *name = Some("ci".into());
+    }
+    assert!(matches!(
+        app.act(named.clone()),
+        ActResult::Done {
+            created: Some(Created::Heartbeat { .. }),
+            ..
+        }
+    ));
+    // Its name is taken while it lives; an interval under a minute and a
+    // time in the past aren't heartbeats.
+    assert!(matches!(
+        app.act(named),
+        ActResult::Rejected {
+            reason: Rejection::BadHeartbeat { .. }
+        }
+    ));
+    for bad in [
+        HeartbeatCadence::Every { every_ms: 59_000 },
+        HeartbeatCadence::At { at_ms: now - 1 },
+    ] {
+        assert!(matches!(
+            app.act(heartbeat(session, bad)),
+            ActResult::Rejected {
+                reason: Rejection::BadHeartbeat { .. }
+            }
+        ));
+    }
+    let beat = heartbeats(&mut app, session).remove(0);
+    let first = beat.next_ms.unwrap();
+    assert!((first - now - every as i64).abs() < 60_000);
+    // Three slots pass while a turn runs: one wake, the later ones folded
+    // into it, and the next slot is the one after now.
+    pass(first + 2 * every as i64 + 5);
+    let beat = heartbeats(&mut app, session).remove(0);
+    assert_eq!(beat.pending_ms, Some(first));
+    assert_eq!(beat.last_coalesced_ms, None);
+    assert_eq!(beat.next_ms, Some(first + 3 * every as i64));
+    pass(first + 3 * every as i64);
+    let beat = heartbeats(&mut app, session).remove(0);
+    assert_eq!(beat.pending_ms, Some(first));
+    assert!(beat.last_coalesced_ms.is_some());
+
+    assert_eq!(
+        app.act(Action::RemoveHeartbeat {
+            session,
+            heartbeat: "ci".into()
+        }),
+        done(None)
+    );
+    let beat = heartbeats(&mut app, session).remove(0);
+    assert_eq!(beat.pending_ms, None);
+    assert!(matches!(beat.ended, Some((HeartbeatEnd::Removed {}, _))));
+    assert!(matches!(
+        app.act(Action::RemoveHeartbeat {
+            session,
+            heartbeat: "ci".into()
+        }),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    ));
+
+    assert_eq!(app.act(send(session, "steer", SendMode::Steer)), done(None));
+    wait_until("the turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn_end.is_some_and(|e| e.turn.n == 1)
+    });
+    pass(first + 10 * every as i64);
+    assert!(chasm_prompts(&live.timeline(&session_id)).is_empty());
+
+    // Settling ends the live ones.
+    assert!(matches!(
+        app.act(heartbeat(
+            session,
+            HeartbeatCadence::Every { every_ms: every }
+        )),
+        ActResult::Done { .. }
+    ));
+    assert_eq!(app.act(Action::Settle { session }), done(None));
+    let all = heartbeats(&mut app, session);
+    assert!(all.iter().all(|b| matches!(
+        b.ended,
+        Some((HeartbeatEnd::Removed {} | HeartbeatEnd::Settled {}, _))
+    )));
+    assert!(
+        all.iter()
+            .any(|b| matches!(b.ended, Some((HeartbeatEnd::Settled {}, _))))
+    );
 }

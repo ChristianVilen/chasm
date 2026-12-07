@@ -69,7 +69,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             Ok(pruned) => Response::Pruned(pruned),
             Err(e) => Response::Error(e),
         },
-        Request::IdleStop { .. } | Request::AutoContinue { .. }
+        Request::IdleStop { .. } | Request::AutoContinue { .. } | Request::Heartbeats { .. }
             if !shared.state().global_blockers().is_empty() =>
         {
             Response::Error("chasmd is still recovering".into())
@@ -77,6 +77,12 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
         Request::IdleStop { now_ms } => {
             match crate::idle_stop::sweep(shared, now_ms.unwrap_or_else(crate::now_ms)) {
                 Ok(stopped) => Response::IdleStopped(stopped),
+                Err(e) => Response::Error(e),
+            }
+        }
+        Request::Heartbeats { now_ms } => {
+            match crate::schedule::pass(shared, now_ms.unwrap_or_else(crate::now_ms)) {
+                Ok(_) => Response::HeartbeatsRan,
                 Err(e) => Response::Error(e),
             }
         }

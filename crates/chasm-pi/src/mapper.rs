@@ -283,8 +283,7 @@ impl PiMapper {
                     attachments: Vec::new(),
                     text: msg["message"].as_str().unwrap_or_default().to_owned(),
                     action,
-                    from: None,
-                    by_chasm: false,
+                    source: None,
                 },
             },
         });

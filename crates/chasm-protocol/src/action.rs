@@ -82,6 +82,32 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
     },
+    /// Has chasm wake `session` with `prompt` on `cadence`. The prompt is
+    /// sent once the session is idle and nothing of the user's waits ahead
+    /// of it. Rejected as `BadHeartbeat` for a cadence under a minute, a
+    /// time already past or a name the session's live heartbeats use.
+    AddHeartbeat {
+        session: SessionId,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        cadence: crate::HeartbeatCadence,
+        /// It ends this long after it is added.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_in_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_runs: Option<u32>,
+        /// The chasm session whose agent adds it, when one does. Attributes,
+        /// doesn't authenticate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<SessionId>,
+    },
+    /// Ends one of `session`'s live heartbeats, by id or name, and cancels
+    /// its pending wake. A turn it already started isn't interrupted.
+    RemoveHeartbeat {
+        session: SessionId,
+        heartbeat: String,
+    },
     Approve {
         session: SessionId,
         request: RequestId,
@@ -534,6 +560,10 @@ pub enum ActResult {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Created {
+    /// The heartbeat an `AddHeartbeat` made.
+    Heartbeat {
+        id: String,
+    },
     Session {
         session: SessionId,
     },
@@ -616,6 +646,10 @@ pub enum Rejection {
     /// A prompt's attachment can't be sent, for `reason`: its file is
     /// missing from the store, say.
     BadAttachment {
+        reason: String,
+    },
+    /// A heartbeat can't be added, for `reason`.
+    BadHeartbeat {
         reason: String,
     },
     /// The session can't be forked at that reply, for `reason`: its agent

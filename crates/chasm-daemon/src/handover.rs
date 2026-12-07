@@ -154,7 +154,7 @@ pub(crate) fn prepare(
 
 /// Whether a prompt of `session`'s is queued, on its way, or written but
 /// not yet a turn `live` shows.
-fn waiting(db: &Connection, session: &str, live: &LiveState) -> rusqlite::Result<bool> {
+pub(crate) fn waiting(db: &Connection, session: &str, live: &LiveState) -> rusqlite::Result<bool> {
     let run: Option<String> = db.query_row(
         "SELECT current_run FROM sessions WHERE session_id = ?1",
         [session],
@@ -177,6 +177,8 @@ pub(crate) fn record(
     action: ActionId,
 ) -> rusqlite::Result<()> {
     let items = serde_json::to_string(&handover.items).expect("items encode");
+    // The new agent carries on the conversation, so its wake-ups too.
+    crate::schedule::move_session(tx, &source.to_string(), &session.to_string())?;
     tx.execute(
         "INSERT INTO session_handovers (session_id, action_id, source_session, \
          source_harness, items) VALUES (?1, ?2, ?3, ?4, ?5)",

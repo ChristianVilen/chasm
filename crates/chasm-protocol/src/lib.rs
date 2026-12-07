@@ -69,6 +69,7 @@ pub mod layout;
 mod live;
 mod msg;
 pub mod queue;
+mod schedule;
 mod topic;
 pub mod wire;
 
@@ -81,6 +82,7 @@ pub use chasm_model::{
 pub use index::*;
 pub use live::*;
 pub use msg::*;
+pub use schedule::*;
 pub use topic::*;
 
 /// Version of this protocol, exchanged in `Hello` and `Welcome`.
@@ -105,5 +107,6 @@ pub use topic::*;
 /// version 25 forking those of every harness that forks, version 26
 /// handing a session over to another harness, version 27 waiting for a
 /// worktree's files to change, version 28 ending such a wait, version 29
-/// the configured keys and popups and one-shot command popups.
-pub const PROTOCOL: u16 = 29;
+/// the configured keys and popups and one-shot command popups, version 30
+/// heartbeats.
+pub const PROTOCOL: u16 = 30;

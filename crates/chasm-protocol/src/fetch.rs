@@ -85,6 +85,9 @@ pub enum FetchReq {
         sessions: Vec<SessionId>,
         limit: u32,
     },
+    /// The heartbeats of `session`, live ones by next slot, then ended
+    /// ones, latest first.
+    Heartbeats { session: SessionId },
     /// The open pull requests of the project's GitHub repository (that of
     /// its `upstream` remote, else `origin`, else its only GitHub remote),
     /// read with `gh`: those awaiting the user's review first, then the
@@ -186,6 +189,9 @@ pub enum FetchBody {
     },
     PromptHistory {
         prompts: Vec<String>,
+    },
+    Heartbeats {
+        heartbeats: Vec<crate::Heartbeat>,
     },
     PullRequests {
         /// `owner/name`.

@@ -89,6 +89,12 @@ enum Ctl {
         #[arg(long)]
         now_ms: Option<i64>,
     },
+    /// Look at the heartbeats now: wake the agents whose time has come
+    Heartbeats {
+        /// Act as of this time, in ms since the epoch, rather than now
+        #[arg(long)]
+        now_ms: Option<i64>,
+    },
     /// Manage the LaunchAgent that starts the channel's chasmd at login
     #[command(subcommand)]
     LaunchAgent(launch_agent::LaunchAgent),
@@ -260,6 +266,10 @@ fn main() -> Result<ExitCode> {
                 other => bail!("unexpected response {other:?}"),
             }
         }
+        Ctl::Heartbeats { now_ms } => match request(&paths, ctl::Request::Heartbeats { now_ms })? {
+            Response::HeartbeatsRan => {}
+            other => bail!("unexpected response {other:?}"),
+        },
         Ctl::LaunchAgent(command) => launch_agent::run(&paths, command)?,
         Ctl::Session(Session::New {
             cwd,

@@ -2316,8 +2316,7 @@ pub(crate) mod tests {
                     text: "hello".into(),
                     attachments: Vec::new(),
                     action: Some(id),
-                    from: None,
-                    by_chasm: false,
+                    source: None,
                 },
             },
         };

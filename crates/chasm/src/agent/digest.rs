@@ -4,7 +4,8 @@
 use std::fmt::Write as _;
 
 use chasm_model::{
-    AlwaysOffer, Item, ItemBody, LiveState, OpenRequest, Request, RunState, ToolOutcome, TurnState,
+    AlwaysOffer, Item, ItemBody, LiveState, OpenRequest, PromptSource, Request, RunState,
+    ToolOutcome, TurnState,
 };
 use chasm_protocol::{AttentionRank, AttentionReason, LiveSnapshot, SessionStatus, TimelineRow};
 use serde_json::{Value, json};
@@ -203,21 +204,15 @@ pub fn text(
         out.push('\n');
         match turn.prompt {
             Some(Item {
-                body:
-                    ItemBody::UserMessage {
-                        text,
-                        from,
-                        by_chasm,
-                        ..
-                    },
+                body: ItemBody::UserMessage { text, source, .. },
                 ..
             }) => {
-                match from {
-                    Some(from) => {
-                        let from = agents.name(*from);
+                match source {
+                    Some(PromptSource::Agent { session }) => {
+                        let from = agents.name(*session);
                         let _ = writeln!(out, "prompt (from agent {from}):");
                     }
-                    None if *by_chasm => out.push_str("prompt (from chasm):\n"),
+                    Some(PromptSource::Chasm { .. }) => out.push_str("prompt (from chasm):\n"),
                     None => out.push_str("prompt:\n"),
                 }
                 indent(&mut out, text);
@@ -371,9 +366,11 @@ pub fn json(
         .iter()
         .map(|turn| {
             let prompt = turn.prompt.and_then(|p| match &p.body {
-                ItemBody::UserMessage { text, from, .. } => {
-                    Some(json!({ "text": text, "from": from }))
-                }
+                ItemBody::UserMessage { text, source, .. } => Some(json!({
+                    "text": text,
+                    "from": source.as_ref().and_then(PromptSource::session),
+                    "by_chasm": matches!(source, Some(PromptSource::Chasm { .. })),
+                })),
                 _ => None,
             });
             let reply: Vec<&str> = turn

@@ -168,9 +168,8 @@ impl ChatView {
             ItemBody::UserMessage {
                 text,
                 attachments,
-                from,
+                source,
                 action,
-                by_chasm,
             } => {
                 // A prompt Chasm sent to the main conversation can be
                 // rewound to, by a harness that rewinds.
@@ -184,11 +183,10 @@ impl ChatView {
                 } else {
                     Rewind::None
                 };
-                let sender = match (from, by_chasm) {
-                    (Some(session), _) => Some(Sender::Agent(*session)),
-                    (None, true) => Some(Sender::Chasm),
-                    (None, false) => None,
-                };
+                let sender = source.as_ref().map(|source| match source {
+                    chasm_model::PromptSource::Agent { session } => Sender::Agent(*session),
+                    chasm_model::PromptSource::Chasm { .. } => Sender::Chasm,
+                });
                 self.user(key, text, attachments, sender, rewind, open, ix, cx)
             }
             ItemBody::AssistantText { text, .. } => {

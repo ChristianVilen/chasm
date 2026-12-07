@@ -1,0 +1,47 @@
+{
+  "FetchResult": {
+    "req": 15,
+    "body": {
+      "Ok": {
+        "Heartbeats": {
+          "heartbeats": [
+            {
+              "id": "k3x9ab",
+              "name": "ci",
+              "prompt": "Check CI.",
+              "cadence": {
+                "Every": {
+                  "every_ms": 600000
+                }
+              },
+              "created_ms": 1764850000000,
+              "next_ms": 1764850600000,
+              "pending_ms": 1764850000000,
+              "runs": 3,
+              "max_runs": 20,
+              "expires_ms": 1764860800000,
+              "last_coalesced_ms": 1764850300000
+            },
+            {
+              "id": "m2p7qz",
+              "prompt": "Look at the deploy again.",
+              "cadence": {
+                "At": {
+                  "at_ms": 1764850049700
+                }
+              },
+              "created_ms": 1764846449700,
+              "runs": 1,
+              "ended": [
+                {
+                  "Fired": {}
+                },
+                1764850049800
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

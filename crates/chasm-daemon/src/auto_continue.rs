@@ -5,7 +5,7 @@
 //! rejected it, with the provider's reset time known, gets one prompt from
 //! chasm, [`TEXT`], once the reset is [`SLACK`] past. The prompt queues as
 //! the user's would and shows in the timeline as sent by chasm
-//! ([`crate::prompts::Sender::Chasm`]). Each rejection episode is continued at
+//! ([`PromptSource::Chasm`]). Each rejection episode is continued at
 //! most once, as `auto_continues` records in the transaction that queues
 //! the prompt.
 //!
@@ -20,7 +20,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
-use chasm_model::{ActionId, LiveState, RateLimitEpisode, RunSeq, RunState, TurnOutcome, TurnState};
+use chasm_model::{
+    ActionId, ChasmSource, LiveState, PromptSource, RateLimitEpisode, RunSeq, RunState, TurnOutcome,
+    TurnState,
+};
 use chasm_protocol::SendMode;
 use rusqlite::{OptionalExtension, TransactionBehavior};
 
@@ -224,7 +227,9 @@ fn continue_turn(
             TEXT,
             &[],
             SendMode::Queue,
-            Some(crate::prompts::Sender::Chasm {}),
+            Some(PromptSource::Chasm {
+                reason: ChasmSource::RateLimit {},
+            }),
             crate::now_ms(),
         )
         .map_err(sql)?;

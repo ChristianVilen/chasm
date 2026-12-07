@@ -25,6 +25,7 @@ chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-worktree = { path = "../chasm-worktree" }
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 libc = "0.2"
 notify = "8.2"
 rusqlite = { version = "0.37", features = ["bundled"] }

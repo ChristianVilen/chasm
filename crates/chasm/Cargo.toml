@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 chasm-build = { path = "../chasm-build" }
 chasm-client = { path = "../chasm-client" }

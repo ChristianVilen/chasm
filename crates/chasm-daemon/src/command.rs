@@ -54,8 +54,8 @@ use std::thread;
 
 use chasm_claude_rpc::protocol::Content;
 use chasm_model::{
-    ActionId, AgentMode, Attachment, Harness, LiveState, Request, RequestId, RunState, SessionId,
-    TaskStatus, TerminalId, TurnId, TurnState,
+    ActionId, AgentMode, Attachment, Harness, LiveState, PromptSource, Request, RequestId,
+    RunState, SessionId, TaskStatus, TerminalId, TurnId, TurnState,
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
@@ -209,6 +209,8 @@ pub fn turn_key(turn: Option<TurnId>) -> String {
 fn target(action: &Action) -> Option<SessionId> {
     match action {
         Action::Send { session, .. }
+        | Action::AddHeartbeat { session, .. }
+        | Action::RemoveHeartbeat { session, .. }
         | Action::Approve { session, .. }
         | Action::ApproveAlways { session, .. }
         | Action::Deny { session, .. }
@@ -270,7 +272,9 @@ fn target(action: &Action) -> Option<SessionId> {
 fn needs_live(action: &Action) -> bool {
     !matches!(
         action,
-        Action::SetDraft { .. }
+        Action::AddHeartbeat { .. }
+            | Action::RemoveHeartbeat { .. }
+            | Action::SetDraft { .. }
             | Action::StashDraft { .. }
             | Action::RestoreStashed { .. }
             | Action::DropStashed { .. }
@@ -370,6 +374,8 @@ struct Effects {
     stop: Option<(String, String)>,
     /// A project's last harness changed.
     projects: bool,
+    /// A heartbeat was added or removed: the deadline thread looks again.
+    schedule: bool,
     /// A rewind recorded, or begun if its files go back first.
     rewound: Option<(ActionId, bool)>,
     /// A rewind undone.
@@ -1435,13 +1441,58 @@ fn decide(
                 text,
                 attachments,
                 *mode,
-                from.map(|session| crate::prompts::Sender::Agent { session }),
+                from.map(|session| PromptSource::Agent { session }),
                 now,
             )?;
             fx.poke = true;
             ActResult::Done {
                 created: None,
                 draft_rev,
+            }
+        }
+        Action::AddHeartbeat {
+            session,
+            prompt,
+            name,
+            cadence,
+            expires_in_ms,
+            max_runs,
+            from,
+        } => {
+            let id = session.to_string();
+            if let Some(reason) = fenced(tx, &id)? {
+                return Ok(rejected(reason));
+            }
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            match crate::schedule::add(
+                tx,
+                &id,
+                prompt,
+                name.as_deref(),
+                *cadence,
+                *expires_in_ms,
+                *max_runs,
+                *from,
+                now,
+            )? {
+                Ok(heartbeat) => {
+                    fx.schedule = true;
+                    ActResult::Done {
+                        created: Some(Created::Heartbeat { id: heartbeat }),
+                        draft_rev: None,
+                    }
+                }
+                Err(reason) => rejected(Rejection::BadHeartbeat { reason }),
+            }
+        }
+        Action::RemoveHeartbeat { session, heartbeat } => {
+            if crate::schedule::remove(tx, &session.to_string(), heartbeat, now)? {
+                fx.schedule = true;
+                done()
+            } else {
+                rejected(Rejection::NotFound {})
             }
         }
         Action::MarkSeen { session, turn } => {
@@ -1564,7 +1615,7 @@ fn decide(
             type Row = (String, Option<String>, String, String, Option<String>);
             let row: Option<Row> = tx
                 .query_row(
-                    "SELECT o.status, o.retired_by, p.text, p.attachments, p.from_session \
+                    "SELECT o.status, o.retired_by, p.text, p.attachments, p.source \
                      FROM outbox o JOIN prompts p ON p.intent_id = o.intent_id \
                      WHERE o.intent_id = ?1 AND o.session_id = ?2",
                     [intent_id, &session],
@@ -1596,7 +1647,7 @@ fn decide(
                     &attachments,
                     SendMode::Queue,
                     // Sent again for whoever sent it.
-                    from.as_deref().and_then(crate::prompts::sender),
+                    from.as_deref().and_then(crate::prompts::source),
                     now,
                 )?;
                 fx.poke = true;
@@ -2503,14 +2554,14 @@ pub(crate) fn queue(
     text: &str,
     attachments: &[Attachment],
     mode: SendMode,
-    from: Option<crate::prompts::Sender>,
+    from: Option<PromptSource>,
     now: i64,
 ) -> rusqlite::Result<()> {
     let resume_from = resume_mark(tx, session)?;
     tx.execute(
         "INSERT INTO prompts \
          (action_id, session_id, text, attachments, mode, status, queued_at, resume_from, \
-          from_session) \
+          source) \
          VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8)",
         params![
             action_id.to_string(),
@@ -2520,13 +2571,62 @@ pub(crate) fn queue(
             mode_str(mode),
             now,
             resume_from,
-            from.map(crate::prompts::sender_text),
+            from.as_ref().map(crate::prompts::source_text),
         ],
     )?;
     match from {
         Some(_) => Ok(()),
         None => crate::prompts::remember(tx, session, text),
     }
+}
+
+/// Queues a prompt chasm itself sends to `session`, as `Action::Send`
+/// would queue the user's: refused for a session that is settled or being
+/// stopped, whose harness can't run, or when the prompt is too long to
+/// write. One sent while the session's run has ended resumes it. The
+/// caller pokes the scheduler once its transaction commits.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue_system_prompt(
+    tx: &Connection,
+    paths: &chasm_core::channel::ChannelPaths,
+    session: SessionId,
+    action_id: ActionId,
+    text: &str,
+    source: &PromptSource,
+    live: &LiveState,
+    now: i64,
+) -> rusqlite::Result<Result<(), Rejection>> {
+    let id = session.to_string();
+    if let Some(reason) = fenced(tx, &id)? {
+        return Ok(Err(reason));
+    }
+    let driver = match driver_of(tx, &id)? {
+        Ok(driver) => driver,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    if !matches!(live.run, RunState::Running { .. })
+        && let Err(unavailable) =
+            crate::harness::startable(crate::harness::session_harness(tx, &id)?)
+    {
+        return Ok(Err(unavailable.into()));
+    }
+    let content = attach::content(paths, text, &[]);
+    if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE) {
+        return Ok(Err(Rejection::BadAttachment {
+            reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
+        }));
+    }
+    queue(
+        tx,
+        action_id,
+        &id,
+        text,
+        &[],
+        SendMode::Queue,
+        Some(source.clone()),
+        now,
+    )?;
+    Ok(Ok(()))
 }
 
 /// The run a prompt sent to `session` now asks to be resumed from: its
@@ -2660,6 +2760,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     if fx.projects {
         shared.publish(GlobalMsg::Projects);
+    }
+    if fx.schedule {
+        shared.wake_schedule();
     }
     // Republished whatever the result, ahead of the Ack: a replay's first
     // publication may still be on its way, and a conflict reports a
@@ -2872,7 +2975,7 @@ mod tests {
             "hi",
             &[],
             SendMode::Queue,
-            Some(crate::prompts::Sender::Agent { session: sender }),
+            Some(PromptSource::Agent { session: sender }),
             0,
         )
         .unwrap();
@@ -2900,12 +3003,15 @@ mod tests {
         assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
         let from: Option<String> = db
             .query_row(
-                "SELECT from_session FROM prompts WHERE action_id = ?1",
+                "SELECT source FROM prompts WHERE action_id = ?1",
                 [resend.to_string()],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(from, Some(sender.to_string()));
+        assert_eq!(
+            from.as_deref().and_then(crate::prompts::source),
+            Some(PromptSource::Agent { session: sender })
+        );
         let remembered: i64 = db
             .query_row("SELECT count(*) FROM prompt_history", [], |r| r.get(0))
             .unwrap();

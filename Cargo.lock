@@ -1896,6 +1896,7 @@ name = "chasm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "chasm-build",
  "chasm-claude-rpc",
@@ -2052,6 +2053,7 @@ name = "chasm-daemon"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "chrono",
  "chasm-acp",
  "chasm-agy",
  "chasm-build",

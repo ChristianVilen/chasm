@@ -68,7 +68,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
     ActionId, Attachment, CanonicalEvent, Harness, InterruptReason, Item, ItemBody, ItemStatus,
-    LiveState, Resolution, RunEvidence, RunOutcome, RunSeq, RunState, SessionId, TurnId, TurnState,
+    LiveState, PromptSource, Resolution, RunEvidence, RunOutcome, RunSeq, RunState, SessionId,
+    TurnId, TurnState,
 };
 use chasm_protocol::{
     CommandCatalog, FetchId, FetchReq, LiveSnapshot, PageCursor, SubId, Topic, TopicSnapshot,
@@ -1836,11 +1837,10 @@ fn attribute(
             text,
             action: Some(action),
             attachments,
-            from,
-            by_chasm,
+            source,
         } = &mut item.body
         && attachments.is_empty()
-        && from.is_none()
+        && source.is_none()
     {
         match sent_prompt(db, session, *action) {
             Ok(Some(sent)) => {
@@ -1848,8 +1848,7 @@ fn attribute(
                     *text = sent.text;
                     *attachments = sent.attachments;
                 }
-                *from = sent.from.and_then(crate::prompts::Sender::session);
-                *by_chasm = sent.from == Some(crate::prompts::Sender::Chasm {});
+                *source = sent.source;
             }
             Ok(None) => {}
             Err(e) => eprintln!("chasmd: cannot look up the prompt of {action}: {e}"),
@@ -1861,7 +1860,7 @@ fn attribute(
 struct SentPrompt {
     text: String,
     attachments: Vec<Attachment>,
-    from: Option<crate::prompts::Sender>,
+    source: Option<PromptSource>,
     /// It carried a rewind's catch-up ahead of its text.
     caught_up: bool,
 }
@@ -1874,18 +1873,18 @@ fn sent_prompt(
     action: ActionId,
 ) -> rusqlite::Result<Option<SentPrompt>> {
     db.query_row(
-        "SELECT text, attachments, from_session, catch_up IS NOT NULL FROM prompts \
+        "SELECT text, attachments, source, catch_up IS NOT NULL FROM prompts \
          WHERE session_id = ?1 AND action_id = ?2 \
-         AND (attachments <> '[]' OR from_session IS NOT NULL OR catch_up IS NOT NULL)",
+         AND (attachments <> '[]' OR source IS NOT NULL OR catch_up IS NOT NULL)",
         [session, &action.to_string()],
         |r| {
             Ok(SentPrompt {
                 text: r.get(0)?,
                 attachments: crate::attach::from_json(&r.get::<_, String>(1)?),
-                from: r
+                source: r
                     .get::<_, Option<String>>(2)?
                     .as_deref()
-                    .and_then(crate::prompts::sender),
+                    .and_then(crate::prompts::source),
                 caught_up: r.get(3)?,
             })
         },

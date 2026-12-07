@@ -1792,7 +1792,7 @@ fn reopen(
                 text,
                 &[],
                 SendMode::Queue,
-                from.map(|session| crate::prompts::Sender::Agent { session }),
+                from.map(|session| chasm_model::PromptSource::Agent { session }),
                 now,
             )
             .map_err(internal)?;
@@ -1868,7 +1868,7 @@ fn attach(
                 SendMode::Queue,
                 op.request
                     .from
-                    .map(|session| crate::prompts::Sender::Agent { session }),
+                    .map(|session| chasm_model::PromptSource::Agent { session }),
                 now,
             )?;
         }

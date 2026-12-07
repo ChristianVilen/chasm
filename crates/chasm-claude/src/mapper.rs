@@ -450,8 +450,7 @@ impl Mapper {
             attachments: Vec::new(),
             text: command_prompt(text).unwrap_or_else(|| text.to_owned()),
             action: None,
-            from: None,
-            by_chasm: false,
+            source: None,
         };
         let item = self.item(id, ScopeId::Main {}, None, body, ItemStatus::Complete, at);
         out.push(CanonicalEvent::ItemCompleted { item });

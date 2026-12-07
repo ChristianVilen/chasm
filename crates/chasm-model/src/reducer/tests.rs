@@ -1468,8 +1468,7 @@ fn user(text: &str) -> ItemBody {
         attachments: Vec::new(),
         text: text.into(),
         action: None,
-        from: None,
-        by_chasm: false,
+        source: None,
     }
 }
 

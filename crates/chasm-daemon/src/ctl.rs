@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use chasm_core::channel::ChannelPaths;
-use chasm_model::{Item, ItemBody, LiveState, RawJson, ScopeId};
+use chasm_model::{Item, ItemBody, LiveState, PromptSource, RawJson, ScopeId};
 use chasm_protocol::layout::LayoutRev;
 use chasm_protocol::{
     ClientKind, ClientMsg, FetchId, PROTOCOL, Refusal, ServerMsg, WorktreeRef, wire,
@@ -48,6 +48,11 @@ pub enum Request {
     /// rate limit failed and that `agents.auto_continue` continues
     /// ([`crate::auto_continue`]).
     AutoContinue {
+        now_ms: Option<i64>,
+    },
+    /// Look at the heartbeats as of `now_ms` or of now: fall due and admit
+    /// the wakes ([`crate::schedule`]).
+    Heartbeats {
         now_ms: Option<i64>,
     },
     /// Start a session of `harness` with one agent run in `cwd`, an
@@ -136,6 +141,8 @@ pub enum Response {
     IdleStopped(Vec<String>),
     /// The session continued, if one was.
     AutoContinued(Option<String>),
+    /// The heartbeats were looked at.
+    HeartbeatsRan,
     /// The session's run was started; `state` is where it got to in the
     /// time chasmd waited for it.
     SessionStarted {
@@ -210,12 +217,11 @@ pub fn item_text(seq: u64, item: &Item) -> String {
             text,
             action,
             attachments,
-            from,
-            by_chasm,
+            source,
         } => {
-            let who = match from {
-                Some(from) => format!("from {from}"),
-                None if *by_chasm => "chasm".to_owned(),
+            let who = match source {
+                Some(PromptSource::Agent { session }) => format!("from {session}"),
+                Some(PromptSource::Chasm { .. }) => "chasm".to_owned(),
                 None => "user".to_owned(),
             };
             let mut line = match action {

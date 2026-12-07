@@ -345,8 +345,7 @@ impl<D: Dialect> AcpMapper<D> {
                     attachments: Vec::new(),
                     text: wire::prompt_text(params),
                     action,
-                    from: None,
-                    by_chasm: false,
+                    source: None,
                 },
             },
         });

@@ -784,6 +784,7 @@ impl SessionPub {
             | FetchReq::HistoryMessages { .. }
             | FetchReq::HistoryDeletion { .. }
             | FetchReq::PromptHistory { .. }
+            | FetchReq::Heartbeats { .. }
             | FetchReq::InspectWorktree { .. }
             | FetchReq::RemovedWorktrees { .. }
             | FetchReq::PullRequests { .. }

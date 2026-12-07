@@ -463,8 +463,7 @@ mod tests {
                 attachments: Vec::new(),
                 text: format!("m{n}"),
                 action: None,
-                from: None,
-                by_chasm: false,
+                source: None,
             },
         }
     }

@@ -177,6 +177,7 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     })?;
     pruned.prompts = prompts;
     pruned.resume_attempts = db(&mut |tx| resume_attempts(tx, cutoff))?;
+    db(&mut |tx| crate::schedule::prune(tx, cutoff))?;
     let (copies, bytes) = transcript_copies(shared).map_err(|e| e.to_string())?;
     pruned.transcript_copies = copies;
     pruned.file_bytes += bytes;
@@ -256,7 +257,7 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
          WHERE o.created_at < ?1 AND o.status <> 'pending' \
          AND (o.status = 'written' OR o.retired_by IS NOT NULL) \
          AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id \
-           AND (p.attachments <> '[]' OR p.from_session IS NOT NULL \
+           AND (p.attachments <> '[]' OR p.source IS NOT NULL \
              OR p.catch_up IS NOT NULL OR EXISTS (SELECT 1 FROM turn_checkpoints c \
                WHERE c.session_id = p.session_id AND c.action_id = p.action_id))) \
          AND ( \
@@ -282,7 +283,7 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
     for intent in &intents {
         prompts += tx.execute(
             "DELETE FROM prompts WHERE intent_id = ?1 AND status = 'dispatched' \
-             AND attachments = '[]' AND from_session IS NULL AND catch_up IS NULL",
+             AND attachments = '[]' AND source IS NULL AND catch_up IS NULL",
             [intent],
         )? as u64;
         tx.execute("DELETE FROM outbox WHERE intent_id = ?1", [intent])?;
@@ -635,7 +636,7 @@ mod tests {
         prompt(&db, "1", "a", "written", true, 10);
         prompt(&db, "1", "b", "written", true, 10);
         db.execute(
-            "UPDATE prompts SET from_session = 'other' WHERE action_id = 'a'",
+            "UPDATE prompts SET source = 'other' WHERE action_id = 'a'",
             [],
         )
         .unwrap();

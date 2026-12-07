@@ -52,6 +52,41 @@ impl Item {
     }
 }
 
+/// Who sent a prompt the user didn't.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PromptSource {
+    /// The agent of chasm session `session`.
+    Agent { session: SessionId },
+    /// chasm itself.
+    Chasm { reason: ChasmSource },
+}
+
+/// Why chasm sent a prompt of its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChasmSource {
+    /// To continue a turn a rate limit failed, once it reset.
+    RateLimit {},
+    /// A heartbeat, or a wake-up (`once`), fell due. `run` counts the
+    /// heartbeat's admitted wakes, this one included.
+    Heartbeat {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        once: bool,
+        run: u32,
+    },
+}
+
+impl PromptSource {
+    /// The session whose agent sent it, if an agent did.
+    pub fn session(&self) -> Option<SessionId> {
+        match self {
+            Self::Agent { session } => Some(*session),
+            Self::Chasm { .. } => None,
+        }
+    }
+}
+
 /// What an item is, without its content: announced by
 /// [`CanonicalEvent::ItemStarted`](crate::CanonicalEvent::ItemStarted).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,14 +114,9 @@ pub enum ItemBody {
         /// `text` is then the text typed, without the pasted texts.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
-        /// The chasm session whose agent sent it, when another agent did
-        /// rather than the user.
+        /// Who sent it, when not the user.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        from: Option<SessionId>,
-        /// chasm sent it itself, as to continue a turn once a rate limit
-        /// reset.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        by_chasm: bool,
+        source: Option<PromptSource>,
     },
     AssistantText {
         text: String,

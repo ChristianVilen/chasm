@@ -713,8 +713,7 @@ pub(super) mod tests {
                     text: text.into(),
                     action: None,
                     attachments: Vec::new(),
-                    from: None,
-                    by_chasm: false,
+                    source: None,
                 },
             },
         }
