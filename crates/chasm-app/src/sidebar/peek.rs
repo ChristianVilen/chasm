@@ -466,7 +466,7 @@ fn label(text: &'static str) -> Div {
 }
 
 /// What holds `row` up, in its color: a command to approve in mono.
-fn call(row: &AgentRow, detail: Option<String>, off: Option<String>) -> Option<AnyElement> {
+fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
     let reason = row
         .effective
         .as_ref()
@@ -501,31 +501,42 @@ fn call(row: &AgentRow, detail: Option<String>, off: Option<String>) -> Option<A
                 style::fail(),
                 false,
             ),
-            // Why its agent has no process.
-            _ => (off?, style::muted(), false),
+            _ => return None,
         },
     };
+    Some(callout(text, color, mono, 3))
+}
+
+/// A note on the agent's process: why it has none, or the background
+/// command that keeps it running.
+fn process_call(row: &AgentRow, off: Option<String>) -> Option<AnyElement> {
+    let text = off.or_else(|| {
+        let cmd = row.background.as_ref()?;
+        Some(format!("{cmd} is still running"))
+    })?;
+    Some(callout(text, style::muted(), false, 5))
+}
+
+fn callout(text: String, color: gpui::Rgba, mono: bool, lines: usize) -> AnyElement {
     let tinted = color != style::muted();
-    Some(
-        div()
-            .px(style::r(8.))
-            .py(style::r(5.))
-            .rounded(style::radius::R6)
-            .bg(if tinted {
-                style::alpha(color, 0.1)
-            } else {
-                style::panel()
-            })
-            .text_color(color)
-            .ty(if mono {
-                style::ty::CAPTION.mono()
-            } else {
-                style::ty::LABEL
-            })
-            .line_clamp(3)
-            .child(SharedString::from(text))
-            .into_any_element(),
-    )
+    div()
+        .px(style::r(8.))
+        .py(style::r(5.))
+        .rounded(style::radius::R6)
+        .bg(if tinted {
+            style::alpha(color, 0.1)
+        } else {
+            style::panel()
+        })
+        .text_color(color)
+        .ty(if mono {
+            style::ty::CAPTION.mono()
+        } else {
+            style::ty::LABEL
+        })
+        .line_clamp(lines)
+        .child(SharedString::from(text))
+        .into_any_element()
 }
 
 fn excerpt(text: &str, truncated: bool) -> SharedString {
@@ -621,7 +632,8 @@ fn card(
         .children(prompt)
         .children(reply)
         .children(loading)
-        .children(call(row, detail, off))
+        .children(call(row, detail))
+        .children(process_call(row, off))
         .when(
             shown.branch.is_some() || activity_shown || running.is_some(),
             |card| card.child(meta),

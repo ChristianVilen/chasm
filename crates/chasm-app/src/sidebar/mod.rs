@@ -2064,22 +2064,6 @@ fn line(line: &Line, cx: &Ctx) -> AnyElement {
     .into_any_element()
 }
 
-/// An agent line's glyph, saying on hover whether its process runs.
-fn glyph_tip(id: SessionId, glyph: Div, tip: Option<String>) -> AnyElement {
-    match tip {
-        Some(tip) => {
-            let tip = SharedString::from(tip);
-            div()
-                .id(SharedString::from(format!("glyph-{id}")))
-                .flex_none()
-                .child(glyph)
-                .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
-                .into_any_element()
-        }
-        None => glyph.into_any_element(),
-    }
-}
-
 fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stateful<Div> {
     let row = a.row;
     let (glyph, color) = agent_glyph(row);
@@ -2193,11 +2177,7 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
         .group(group_name.clone())
         .child(
             l1().child(shortcut(n, selected))
-                .child(glyph_tip(
-                    a.id,
-                    tic(status_icon(glyph, style::icon::I14, color)),
-                    row.and_then(|r| process_tip(r, cx.now_ms, cx.props.idle_stop)),
-                ))
+                .child(tic(status_icon(glyph, style::icon::I14, color)))
                 .child(harness_mark(
                     row.map_or(Harness::Claude, |r| r.harness),
                     selected,
