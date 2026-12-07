@@ -485,6 +485,36 @@ fn a_browse_filters_by_harness_time_and_place() {
 }
 
 #[test]
+fn a_session_run_through_a_symlink_belongs_to_the_worktree_it_points_at() {
+    let mut f = Fixture::new();
+    let real = fs::canonicalize(f.tmp.path()).unwrap().join("code/acme");
+    fs::create_dir_all(real.join("src")).unwrap();
+    let link = f.tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let at = |p: &Path| p.to_str().unwrap().to_owned();
+    claude_session(&f, "linked", &at(&link.join("src")), 1, "one", "ok");
+    // Removed since, under the link.
+    claude_session(&f, "gone", &at(&link.join("old")), 2, "two", "ok");
+    claude_session(&f, "else", "/nowhere/else", 3, "three", "ok");
+    f.sync();
+    let scope = Scope {
+        roots: vec![(at(&real), true)],
+        others: false,
+    };
+    let filter = Filter {
+        scope: Some(scope),
+        ..Filter::default()
+    };
+    assert_eq!(browse_all(&f, "", &filter, 10).concat(), ["gone", "linked"]);
+    let page = Searcher::open(&f.tmp.path().join(INDEX_FILE))
+        .unwrap()
+        .browse("", &filter, None, 10)
+        .unwrap();
+    assert_eq!(page.hits[1].cwd, at(&real.join("src")));
+    assert_eq!(page.hits[0].cwd, at(&real.join("old")));
+}
+
+#[test]
 fn a_scope_takes_the_deepest_root_by_whole_components() {
     let scope = Scope {
         roots: vec![("/a".into(), true), ("/a/b".into(), false)],

@@ -540,7 +540,9 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     let hits = search_history(&mut app, "zebra pars");
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].title, "untangle the zebra parser");
-    assert_eq!(hits[0].cwd.as_deref(), cwd.to_str());
+    // Indexed with its symlinks resolved, as git names worktrees.
+    let real = fs::canonicalize(&cwd).unwrap();
+    assert_eq!(hits[0].cwd.as_deref(), real.to_str());
     assert_eq!(hits[0].session, None);
     let HistoryResume::Claude { native_id } = hits[0].resume.clone() else {
         panic!("{hits:?}");

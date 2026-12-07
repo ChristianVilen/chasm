@@ -163,6 +163,32 @@ pub fn shell_quote(s: &str) -> String {
     }
 }
 
+/// `dir` with its symlinks resolved, as worktrees are listed, so a session
+/// run through a link belongs where its target does. A directory that is
+/// gone resolves through its deepest ancestor still there; a relative or
+/// unresolvable one stays as it is.
+pub fn canonical_dir(dir: &str) -> String {
+    let path = Path::new(dir);
+    if !path.is_absolute() {
+        return dir.to_owned();
+    }
+    for base in path.ancestors() {
+        if let Ok(real) = std::fs::canonicalize(base) {
+            let rest = path.strip_prefix(base).expect("an ancestor");
+            let real = if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            };
+            return match real.into_os_string().into_string() {
+                Ok(s) => s,
+                Err(_) => dir.to_owned(),
+            };
+        }
+    }
+    dir.to_owned()
+}
+
 /// The user's home directory.
 pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")

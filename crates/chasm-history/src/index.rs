@@ -36,7 +36,7 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.
@@ -306,8 +306,13 @@ impl Index {
                             cursor::plan(&source, &**adapter, &stat, prev).and_then(|plan| {
                                 match plan {
                                     Plan::Unchanged => Ok((plan, None)),
-                                    _ => cursor::read(&source, &**adapter, &stat, plan, prev)
-                                        .map(|r| (plan, Some(r))),
+                                    _ => cursor::read(&source, &**adapter, &stat, plan, prev).map(
+                                        |(mut parsed, cursor)| {
+                                            parsed.cwd =
+                                                parsed.cwd.as_deref().map(crate::canonical_dir);
+                                            (plan, Some((parsed, cursor)))
+                                        },
+                                    ),
                                 }
                             });
                         if done_tx
@@ -440,7 +445,7 @@ impl Index {
                     params![h.as_str(), id, title],
                 )?;
             }
-            if let Some(cwd) = cwd {
+            if let Some(cwd) = cwd.as_deref().map(crate::canonical_dir) {
                 tx.execute(
                     "UPDATE sessions SET cwd = ?3, place = ?4 \
                      WHERE harness = ?1 AND native_id = ?2 AND cwd = ''",
