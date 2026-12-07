@@ -13,7 +13,7 @@ to PATH, to compare with `scripts/demo-app shot`.
 
 Options:
   --html PATH     The prototype to render. Default:
-                  ~/code/gpui-agent-session-manager-prototype/gpui-agent-session-manager-prototype.html
+                  prototype/index.html in this checkout
   --size WxH      The page size in CSS pixels (points). Default: 1400x900.
   --scale N       Pixels per CSS pixel. Default: 1. The PNG is W*N by H*N.
   --js CODE       JavaScript to run once the page has loaded, to put it in
@@ -31,7 +31,7 @@ CHROME names the Chrome binary; by default the installed Google Chrome.
 USAGE
 }
 
-html="$HOME/code/gpui-agent-session-manager-prototype/gpui-agent-session-manager-prototype.html"
+html="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/prototype/index.html"
 size=1400x900
 scale=1
 wait_ms=1500
@@ -70,12 +70,13 @@ chrome="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# The prototype is one self-contained file, so a copy with the state script
-# appended renders the same. A guard script before it reports any error the
+# The page loads its css/ and js/ by relative path, so a copy of its directory
+# with the state script appended to the page renders the same. A guard script before it reports any error the
 # page raises, including the state script's syntax errors, and the state
 # script logs when it is done; Chrome writes both to its log.
-page="$tmp/page.html"
-cp "$html" "$page"
+mkdir "$tmp/site"
+cp -R "$(dirname "$html")/." "$tmp/site"
+page="$tmp/site/$(basename "$html")"
 if ((${#js[@]})); then
   {
     printf '\n<script>\n'

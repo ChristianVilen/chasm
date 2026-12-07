@@ -109,6 +109,10 @@ explicitly asked:
   and scale and fails if any of the user's own strings shows up in the
   fixture or the shots (`scan`). `pause` and `play` hold and resume its
   live agents.
+- `prototype/` holds the HTML prototype, the behaviour and look reference for
+  the app (no build; `python3 -m http.server 8123 --directory prototype` to
+  serve it with live reload). Its README covers the source layout and
+  deploy, and `prototype/docs/` the design doc and research. Checks skip it.
 - `scripts/proto-shot [--size WxH] [--scale N] [--js CODE] PATH` renders the
   HTML prototype in headless Chrome to a PNG of the same size, for
   side-by-side comparison with `scripts/demo-app shot`. `--js` runs once the
