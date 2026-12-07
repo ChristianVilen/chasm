@@ -1135,6 +1135,7 @@ impl Shell {
                     .overflow_hidden()
                     .text_ellipsis()
                     .ty(style::ty::TITLE)
+                    // The header's height, so the title centres in it.
                     .line_height(style::height::H26)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::strong())
@@ -1310,7 +1311,6 @@ fn ended_line(reason: &str, next: &str) -> Div {
     div()
         .flex_none()
         .ty(style::ty::CODE)
-        .line_height(style::r(18.))
         .text_color(style::wait())
         .child(text)
 }

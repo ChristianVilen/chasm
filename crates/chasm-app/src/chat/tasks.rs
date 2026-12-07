@@ -262,7 +262,6 @@ fn row() -> Div {
         .gap(style::space::S8)
         .px(style::space::S12)
         .py(style::space::S4)
-        .line_height(style::r(16.))
 }
 
 fn now_ms() -> i64 {

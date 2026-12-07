@@ -759,7 +759,6 @@ impl ChatView {
                 .rounded(style::radius::R8)
                 .shadow(popup_shadow())
                 .ty(style::ty::LABEL)
-                .line_height(style::r(18.))
                 .child(
                     div()
                         .text_color(style::strong())

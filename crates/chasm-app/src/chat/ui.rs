@@ -35,8 +35,7 @@ pub fn kbd(label: impl Into<SharedString>, cap: Cap) -> Div {
         .px(style::space::S4)
         .rounded(style::radius::R4)
         .ty(style::ty::MICRO)
-        .font_weight(FontWeight::MEDIUM)
-        .line_height(style::r(17.));
+        .font_weight(FontWeight::MEDIUM);
     match cap {
         Cap::Outline => base
             .border_1()

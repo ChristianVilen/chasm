@@ -165,6 +165,7 @@ pub fn panel(c: &Palette) -> gpui::Div {
         .p(r(INSET - 1.))
         .rounded(radius::R8)
         .ty(ty::LABEL)
+        // Tight enough for an item and its subtitle to fit a tall row.
         .line_height(r(16.))
         .bg(c.menu)
         .border_1()
@@ -486,6 +487,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                         div()
                                             .truncate()
                                             .ty(ty::CAPTION)
+                                            // See the panel's line height.
                                             .line_height(r(15.))
                                             .text_color(c.muted)
                                             .child(subtitle)
