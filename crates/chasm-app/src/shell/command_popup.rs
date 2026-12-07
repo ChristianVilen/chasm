@@ -216,29 +216,13 @@ impl Shell {
         worktree: &chasm_protocol::WorktreeRef,
         pane_dir: &str,
     ) -> String {
-        match dir {
-            Dir::Pane => pane_dir.to_owned(),
-            Dir::Worktree => worktree.path.clone(),
-            Dir::Project => self
-                .model
-                .projects
-                .iter()
-                .find(|p| p.id == worktree.project)
-                .map_or_else(|| worktree.path.clone(), |p| p.root.clone()),
-            Dir::Path(path) => {
-                let home = std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_default();
-                let path = chasm_config::expand_home(path, &home);
-                if path.is_absolute() {
-                    path
-                } else {
-                    Path::new(pane_dir).join(path)
-                }
-                .display()
-                .to_string()
-            }
-        }
+        let root = (self.model.projects.iter())
+            .find(|p| p.id == worktree.project)
+            .map(|p| p.root.as_str());
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        resolve_dir(dir, &worktree.path, root, pane_dir, &home)
     }
 
     /// The popup's `RunPopup` was answered. Returns whether it was one.
@@ -396,11 +380,7 @@ impl Shell {
             return;
         };
         if command.failed.is_none() {
-            command.failed = Some(match (status, signal) {
-                (_, Some(signal)) => format!("{} was killed by signal {signal}", command.name),
-                (Some(status), None) => format!("{} exited with status {status}", command.name),
-                (None, None) => format!("{} exited", command.name),
-            });
+            command.failed = Some(failure(&command.name, status, signal));
             // A key anywhere in the popup closes it.
             window.focus(&popup.focus, cx);
             cx.notify();
@@ -485,6 +465,41 @@ impl Shell {
     }
 }
 
+/// Where a popup with `dir` runs, given its worktree's path, its project's
+/// root if known, and the directory of the pane it opened from.
+fn resolve_dir(
+    dir: &Dir,
+    worktree: &str,
+    project_root: Option<&str>,
+    pane_dir: &str,
+    home: &Path,
+) -> String {
+    match dir {
+        Dir::Pane => pane_dir.to_owned(),
+        Dir::Worktree => worktree.to_owned(),
+        Dir::Project => project_root.unwrap_or(worktree).to_owned(),
+        Dir::Path(path) => {
+            let path = chasm_config::expand_home(path, home);
+            if path.is_absolute() {
+                path
+            } else {
+                Path::new(pane_dir).join(path)
+            }
+            .display()
+            .to_string()
+        }
+    }
+}
+
+/// How a command that didn't succeed ended, as the popup shows it.
+fn failure(name: &str, status: Option<i32>, signal: Option<i32>) -> String {
+    match (status, signal) {
+        (_, Some(signal)) => format!("{name} was killed by signal {signal}"),
+        (Some(status), None) => format!("{name} exited with status {status}"),
+        (None, None) => format!("{name} exited"),
+    }
+}
+
 fn cells(pixels: f32, cell: f32) -> u16 {
     (pixels / cell).clamp(1., f32::from(u16::MAX)) as u16
 }
@@ -520,6 +535,42 @@ fn create_output() -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn dirs_resolve_against_the_pane_worktree_project_and_home() {
+        let home = Path::new("/home/me");
+        let go = |dir: Dir, root| resolve_dir(&dir, "/w/tree", root, "/w/tree/sub", home);
+        assert_eq!(go(Dir::Pane, None), "/w/tree/sub");
+        assert_eq!(go(Dir::Worktree, Some("/w")), "/w/tree");
+        assert_eq!(go(Dir::Project, Some("/w")), "/w");
+        // A project that isn't known falls back to the worktree.
+        assert_eq!(go(Dir::Project, None), "/w/tree");
+        assert_eq!(go(Dir::Path("/etc".into()), None), "/etc");
+        assert_eq!(go(Dir::Path("~/notes".into()), None), "/home/me/notes");
+        assert_eq!(go(Dir::Path("../up".into()), None), "/w/tree/sub/../up");
+    }
+
+    #[test]
+    fn failures_name_the_status_or_the_signal() {
+        assert_eq!(
+            failure("fzf", Some(130), None),
+            "fzf exited with status 130"
+        );
+        assert_eq!(failure("fzf", None, Some(9)), "fzf was killed by signal 9");
+        assert_eq!(
+            failure("fzf", Some(0), Some(15)),
+            "fzf was killed by signal 15"
+        );
+        assert_eq!(failure("fzf", None, None), "fzf exited");
+    }
+
+    #[test]
+    fn sizes_in_pixels_become_whole_cells_within_u16() {
+        assert_eq!(cells(80., 8.), 10);
+        assert_eq!(cells(85., 8.), 10);
+        assert_eq!(cells(0., 8.), 1);
+        assert_eq!(cells(1e9, 1.), u16::MAX);
+    }
 
     #[test]
     fn output_files_are_private_empty_and_distinct() {
