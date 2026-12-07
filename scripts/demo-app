@@ -1518,7 +1518,12 @@ setup() {
     turn_end
     for i in $(seq 1 18); do
       replayed_turn "$repo" "Step $i: tidy up module $i and run the tests"
-      assistant "{\"type\":\"thinking\",\"thinking\":\"Module $i first. I should read it, look for callers, then run the tests before and after the change.\"}"
+      if ((i % 5 == 2)); then
+        # Newer models send a thought as its signature alone.
+        assistant '{"type":"thinking","thinking":"","signature":"EqQBCkYIBxgC"}'
+      else
+        assistant "{\"type\":\"thinking\",\"thinking\":\"Module $i first. I should read it, look for callers, then run the tests before and after the change.\"}"
+      fi
       assistant "{\"type\":\"text\",\"text\":\"Looking at **module $i** before changing it.\"}"
       tool Read "{\"file_path\":\"src/module_$i.rs\"}" 'pub fn run() {\n    todo!()\n}'
       tool Grep "{\"pattern\":\"module_$i::run\"}" "src/main.rs:12: module_$i::run();"

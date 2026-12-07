@@ -197,6 +197,16 @@ impl ChatView {
             }
             ItemBody::Reasoning { text } => {
                 let streaming = item.status == ItemStatus::Streaming;
+                // A harness can send a thought with no text (a signature
+                // only, or redacted); there is nothing to open, so the row
+                // is a plain label.
+                if !streaming && text.trim().is_empty() {
+                    return fold_row(
+                        icon(Icon::Brain, style::icon::I12).text_color(style::faint()),
+                    )
+                    .child(div().child("Thought"))
+                    .into_any_element();
+                }
                 // A thought still being had shows a shimmering label by its
                 // icon in place of the chevron; either way a click folds it.
                 let header = if streaming {
@@ -207,7 +217,7 @@ impl ChatView {
                 };
                 let header = foldable(header, cx.listener(toggle(key)));
                 let mut col = div().flex().flex_col().child(header);
-                if open {
+                if open && !text.trim().is_empty() {
                     col = col.child(
                         div()
                             .pl(style::r(22.))

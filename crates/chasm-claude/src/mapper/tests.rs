@@ -1141,3 +1141,40 @@ fn an_edit_result_carries_its_hunks() {
         ]
     );
 }
+
+/// Newer models send a thought as its signature alone: the block opens, only
+/// a `signature_delta` follows, and the final message has `thinking: ""`.
+/// The mapper must not invent text or drop the item, and a `redacted_thinking`
+/// block takes the same shape.
+#[test]
+fn a_thought_with_no_text_stays_an_empty_reasoning_item() {
+    let events = decode(&[
+        init("claude-opus-5-5"),
+        json!({"type": "stream_event", "session_id": SESSION, "parent_tool_use_id": null,
+            "event": {"type": "message_start", "message": {"id": "msg_1"}}}),
+        json!({"type": "stream_event", "session_id": SESSION, "parent_tool_use_id": null,
+            "event": {"type": "content_block_start", "index": 0,
+                "content_block": {"type": "thinking", "thinking": "", "signature": ""}}}),
+        json!({"type": "stream_event", "session_id": SESSION, "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": ""}}}),
+        json!({"type": "stream_event", "session_id": SESSION, "parent_tool_use_id": null,
+            "event": {"type": "content_block_delta", "index": 0,
+                "delta": {"type": "signature_delta", "signature": "EqQB"}}}),
+        json!({"type": "assistant", "uuid": "u-1", "parent_tool_use_id": null,
+            "message": {"id": "msg_1", "content": [
+                {"type": "thinking", "thinking": "", "signature": "EqQB"},
+                {"type": "redacted_thinking", "data": "abc"}]}}),
+    ]);
+    let thoughts: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::ItemCompleted { item } => match &item.body {
+                ItemBody::Reasoning { text } => Some(text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thoughts, ["", ""]);
+}
