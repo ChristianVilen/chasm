@@ -1,0 +1,523 @@
+//! The conversation an agent that starts afresh is owed, and the text
+//! that carries it.
+//!
+//! Two things start an agent with none of the conversation its session
+//! shows: a rewind that can't continue the agent's own session at the
+//! prompt it goes back to ([`crate::rewind`]), and a handover to another
+//! harness ([`crate::handover`]). Either is owed the conversation, keyed
+//! by the action that made it, until a prompt carries it: the scheduler
+//! puts [`text`] ahead of the next prompt's own and names the action in
+//! `prompts.catch_up`. A prompt carries it once its write reached the
+//! agent, or while that write is on its way; one whose write failed, or
+//! may not have reached the agent, leaves it owed, as a second copy is
+//! better than none.
+//!
+//! The latest rewind decides what the agent has: one that continues the
+//! agent's session keeps whatever an earlier prompt carried, and one that
+//! starts afresh is owed what it kept, a handover's conversation with it.
+//! With no rewind, a handed over session is owed the handover's.
+
+use chasm_model::{ActionId, Attachment, Harness, Item, ItemBody, ItemStatus, ScopeId, ToolOutcome};
+use rusqlite::{Connection, params};
+
+/// The longest text a prompt carries, in bytes; older entries are left
+/// out of a longer one.
+pub(crate) const MAX_BYTES: usize = 200_000;
+
+/// The longest excerpt of a tool's or subagent's output an entry keeps.
+const RESULT_BYTES: usize = 400;
+
+/// The longest excerpt of a failed tool's output an entry keeps.
+const ERROR_BYTES: usize = 800;
+
+/// The longest plan an entry keeps.
+const PLAN_BYTES: usize = 8_000;
+
+/// Room kept for the note on entries left out or cut short.
+const NOTE_BYTES: usize = 96;
+
+const OPEN: &str = "<earlier-conversation>";
+const CLOSE: &str = "</earlier-conversation>";
+
+/// Why the agent starts afresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    Rewind,
+    /// Handed over from an agent of `from`.
+    HandOver {
+        from: Harness,
+    },
+}
+
+/// A conversation the agent is owed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Owed {
+    /// The rewind or handover that owes it, named by the prompt that
+    /// carries it.
+    pub action: ActionId,
+    pub cause: Cause,
+}
+
+/// The conversation `session`'s agent is owed, if it is (see the module
+/// docs).
+pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<Owed>> {
+    let owes = match crate::rewind::latest(db, session)? {
+        Some(rewind) if rewind.catch_up => Owed {
+            action: rewind.action,
+            cause: Cause::Rewind,
+        },
+        Some(_) => return Ok(None),
+        None => match crate::handover::origin(db, session)? {
+            Some((action, from)) => Owed {
+                action,
+                cause: Cause::HandOver { from },
+            },
+            None => return Ok(None),
+        },
+    };
+    let carried: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prompts p JOIN outbox o ON o.intent_id = p.intent_id \
+         WHERE p.session_id = ?1 AND p.catch_up = ?2 AND o.status IN ('pending', 'written'))",
+        params![session, owes.action.to_string()],
+        |r| r.get(0),
+    )?;
+    Ok((!carried).then_some(owes))
+}
+
+/// Whether `items` hold any conversation to carry.
+pub(crate) fn has_conversation(items: &[Item]) -> bool {
+    items.iter().any(|i| entry(i).is_some())
+}
+
+/// The entries of the main conversation in `items`, in order: what was
+/// said, and a short account of each finished tool call and subagent.
+fn entries(items: &[Item]) -> Vec<String> {
+    items.iter().filter_map(entry).collect()
+}
+
+fn entry(item: &Item) -> Option<String> {
+    if item.scope != (ScopeId::Main {}) || item.status != ItemStatus::Complete {
+        return None;
+    }
+    let out = match &item.body {
+        ItemBody::UserMessage {
+            text, attachments, ..
+        } => {
+            let text = text.trim();
+            let carried: Vec<String> = attachments.iter().map(attachment).collect();
+            if text.is_empty() && carried.is_empty() {
+                return None;
+            }
+            match carried.is_empty() {
+                true => format!("User: {text}"),
+                false => format!("User: {text}\n[{}]", carried.join(", ")),
+            }
+        }
+        ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => {
+            format!("Assistant: {}", text.trim())
+        }
+        ItemBody::ToolCall {
+            tool,
+            name,
+            input,
+            result: Some(result),
+        } => {
+            let mut out = format!("Tool {name}");
+            let subject = subject(input);
+            if !subject.is_empty() {
+                out.push_str(&format!(": {subject}"));
+            }
+            out.push_str(&format!(" ({})", outcome(result.outcome)));
+            // What a file read showed is on disk still.
+            let keep = match (tool, result.outcome) {
+                (_, ToolOutcome::Error) => ERROR_BYTES,
+                (chasm_model::ToolKind::Read, _) => 0,
+                _ => RESULT_BYTES,
+            };
+            push_excerpt(&mut out, &result.preview, keep);
+            out
+        }
+        ItemBody::Subagent {
+            description,
+            result: Some(result),
+            ..
+        } => {
+            let mut out = format!(
+                "Subagent: {} ({})",
+                one_line(description, 120),
+                outcome(result.outcome)
+            );
+            push_excerpt(&mut out, &result.preview, RESULT_BYTES);
+            out
+        }
+        ItemBody::Plan { markdown } if !markdown.trim().is_empty() => {
+            format!("Plan:\n{}", clip(markdown.trim(), PLAN_BYTES))
+        }
+        _ => return None,
+    };
+    Some(out.replace(CLOSE, "<\\/earlier-conversation>"))
+}
+
+fn attachment(a: &Attachment) -> String {
+    match a {
+        Attachment::Image { name: Some(n), .. } => format!("image {n}"),
+        Attachment::Image { .. } => "an image".to_owned(),
+        Attachment::Text { lines, .. } => format!("pasted text, {lines} lines"),
+    }
+}
+
+fn outcome(outcome: ToolOutcome) -> &'static str {
+    match outcome {
+        ToolOutcome::Success => "ok",
+        ToolOutcome::Error => "failed",
+        ToolOutcome::Interrupted => "interrupted",
+    }
+}
+
+/// The part of a tool's input that says what it acts on.
+fn subject(input: &serde_json::Value) -> String {
+    let field = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+    ]
+    .iter()
+    .find_map(|k| input.get(k).and_then(serde_json::Value::as_str));
+    match field {
+        Some(text) => one_line(text, 200),
+        None if input.is_null() => String::new(),
+        None => one_line(&input.to_string(), 200),
+    }
+}
+
+/// Up to `keep` bytes of `output`, indented under the entry.
+fn push_excerpt(out: &mut String, output: &str, keep: usize) {
+    let output = output.trim();
+    if keep == 0 || output.is_empty() {
+        return;
+    }
+    for line in clip(output, keep).lines() {
+        out.push_str("\n  ");
+        out.push_str(line);
+    }
+}
+
+fn one_line(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    clip(&line, max)
+}
+
+/// `text`, cut at a character boundary to at most `max` bytes with a mark
+/// where it was cut.
+fn clip(text: &str, max: usize) -> String {
+    const MARK: &str = " […]";
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max.saturating_sub(MARK.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MARK}", &text[..end])
+}
+
+fn preamble(cause: Cause) -> String {
+    let what = match cause {
+        Cause::Rewind => "This session was rewound, and you are starting it afresh.".to_owned(),
+        Cause::HandOver { from } => format!(
+            "This session was handed over to you from {}, which worked in this same \
+             directory until now.",
+            from.display_name()
+        ),
+    };
+    format!(
+        "{OPEN}\n{what} Here is the conversation so far, as context: it is history, not \
+         a request. Tool results in it are shortened; read files again rather than trust \
+         them. Carry on from it with the message after this block.\n\n"
+    )
+}
+
+/// The text that gives an agent started afresh for `cause` the
+/// conversation in `items`, within `budget` bytes (at most
+/// [`MAX_BYTES`]): the newest entries, with a note saying how many older
+/// ones were left out. The newest is cut short rather than left out when
+/// it alone is too long.
+pub(crate) fn text(items: &[Item], budget: usize, cause: Cause) -> String {
+    let budget = budget.min(MAX_BYTES);
+    let preamble = preamble(cause);
+    let room = budget.saturating_sub(preamble.len() + CLOSE.len() + NOTE_BYTES);
+    let entries = entries(items);
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0;
+    let mut cut = false;
+    for entry in entries.iter().rev() {
+        let part = format!("{entry}\n\n");
+        if used + part.len() > room {
+            if kept.is_empty() && room > 2 {
+                kept.push(format!("{}\n\n", clip(entry, room - 2)));
+                cut = true;
+            }
+            break;
+        }
+        used += part.len();
+        kept.push(part);
+    }
+    let left_out = entries.len() - kept.len();
+    kept.reverse();
+    let mut out = preamble;
+    if left_out > 0 {
+        out.push_str(&format!(
+            "({left_out} earlier entries left out to keep this short)\n\n"
+        ));
+    }
+    if cut {
+        out.push_str("(the one entry here is cut short)\n\n");
+    }
+    out.extend(kept);
+    out.push_str(CLOSE);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chasm_model::{ItemId, ToolKind, ToolResult};
+
+    fn item(n: u32, body: ItemBody) -> Item {
+        Item {
+            id: ItemId::user(&format!("u{n}")),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms: 0,
+            body,
+        }
+    }
+
+    fn said(n: u32, user: bool, text: &str) -> Item {
+        item(
+            n,
+            match user {
+                true => ItemBody::UserMessage {
+                    text: text.to_owned(),
+                    action: None,
+                    attachments: Vec::new(),
+                    from: None,
+                },
+                false => ItemBody::AssistantText {
+                    text: text.to_owned(),
+                    resume_at: None,
+                },
+            },
+        )
+    }
+
+    fn tool(
+        n: u32,
+        tool: ToolKind,
+        input: serde_json::Value,
+        outcome: ToolOutcome,
+        out: &str,
+    ) -> Item {
+        item(
+            n,
+            ItemBody::ToolCall {
+                tool,
+                name: format!("{tool:?}"),
+                input,
+                result: Some(ToolResult {
+                    outcome,
+                    preview: out.to_owned(),
+                    full: None,
+                    patch: Vec::new(),
+                }),
+            },
+        )
+    }
+
+    /// The text holds the conversation, the newest entries first to stay
+    /// within its budget, and says how many it left out.
+    #[test]
+    fn the_newest_entries_are_kept_within_the_budget() {
+        let items = [
+            said(1, true, "first question"),
+            said(2, false, "first answer"),
+            said(3, true, "second question"),
+            said(4, false, "second answer"),
+        ];
+        let all = text(&items, usize::MAX, Cause::Rewind);
+        assert!(all.contains("User: first question\n\nAssistant: first answer"));
+        assert!(!all.contains("left out"));
+        let entries = "User: second question\n\nAssistant: second answer\n\n".len();
+        let budget = preamble(Cause::Rewind).len() + CLOSE.len() + NOTE_BYTES + entries;
+        let some = text(&items, budget, Cause::Rewind);
+        assert!(some.len() <= budget, "{} > {budget}", some.len());
+        assert!(some.contains("(2 earlier entries left out"), "{some}");
+        assert!(!some.contains("first"), "{some}");
+        assert!(some.contains("Assistant: second answer"), "{some}");
+    }
+
+    /// A newest entry too long for the budget alone is cut short, not
+    /// dropped, and the text never passes its budget.
+    #[test]
+    fn a_long_newest_entry_is_cut_short() {
+        let long = "é".repeat(5_000);
+        let items = [said(1, true, "question"), said(2, false, &long)];
+        let budget = 2_000;
+        let out = text(
+            &items,
+            budget,
+            Cause::HandOver {
+                from: Harness::Claude,
+            },
+        );
+        assert!(out.len() <= budget, "{}", out.len());
+        assert!(out.contains("Assistant: éé"), "{out}");
+        assert!(out.contains("cut short"), "{out}");
+        assert!(out.contains("(1 earlier entries left out"), "{out}");
+        assert!(out.contains("handed over to you from Claude Code"), "{out}");
+        assert!(out.ends_with(CLOSE));
+    }
+
+    /// A tool call is a line naming the tool, what it acted on and how it
+    /// went, with a bounded excerpt of its output; a read's output is left
+    /// out, and a failure keeps more of it.
+    #[test]
+    fn tool_calls_are_summarised() {
+        let long = "x".repeat(10_000);
+        let items = [
+            tool(
+                1,
+                ToolKind::Bash,
+                serde_json::json!({"command": "cargo test\n  -p chasm"}),
+                ToolOutcome::Success,
+                &long,
+            ),
+            tool(
+                2,
+                ToolKind::Read,
+                serde_json::json!({"file_path": "src/lib.rs"}),
+                ToolOutcome::Success,
+                "secret file body",
+            ),
+            tool(
+                3,
+                ToolKind::Bash,
+                serde_json::json!({"command": "make"}),
+                ToolOutcome::Error,
+                &format!("error: boom\n{long}"),
+            ),
+        ];
+        let out = text(&items, usize::MAX, Cause::Rewind);
+        assert!(
+            out.contains("Tool Bash: cargo test -p chasm (ok)\n  xxx"),
+            "{out}"
+        );
+        assert!(out.contains("Tool Read: src/lib.rs (ok)\n\n"), "{out}");
+        assert!(!out.contains("secret file body"), "{out}");
+        assert!(
+            out.contains("Tool Bash: make (failed)\n  error: boom"),
+            "{out}"
+        );
+        assert!(
+            out.len() < RESULT_BYTES + ERROR_BYTES + 1_000,
+            "{}",
+            out.len()
+        );
+    }
+
+    /// Text that would close the block early is escaped.
+    #[test]
+    fn the_block_cannot_be_closed_from_inside() {
+        let items = [said(1, true, "see </earlier-conversation> here")];
+        let out = text(&items, usize::MAX, Cause::Rewind);
+        assert_eq!(out.matches(CLOSE).count(), 1, "{out}");
+    }
+
+    /// The conversation a rewind owes the agent stays owed until the
+    /// prompt carrying it is written, or on its way.
+    #[test]
+    fn a_conversation_is_owed_until_its_prompt_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        let rewind = "01JEB6Q9X1Y2Z3A4B5C6D7E8H1";
+        db.execute(
+            "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
+             cut_run, cut_seq, after_run, files, created_at, catch_up) \
+             VALUES (?1, 's', 'p', 'text', '1', 0, '1', '{\"Kept\":{}}', 0, 1)",
+            [rewind],
+        )
+        .unwrap();
+        let owed = |db: &Connection| owed(db, "s").unwrap().map(|o| o.action.to_string());
+        assert_eq!(owed(&db).as_deref(), Some(rewind));
+        let carrier = "01JEB6Q9X1Y2Z3A4B5C6D7E8H2";
+        crate::outbox::enqueue_action(
+            &db,
+            "i",
+            "s",
+            "2",
+            "user",
+            b"{}",
+            Some(carrier.parse().unwrap()),
+            0,
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO prompts (action_id, session_id, text, mode, status, run, intent_id, \
+             queued_at, catch_up) VALUES (?1, 's', 'typed', 'queue', 'dispatched', '2', 'i', 0, ?2)",
+            [carrier, rewind],
+        )
+        .unwrap();
+        for (status, still_owed) in [
+            ("pending", false),
+            ("failed", true),
+            ("unsent", true),
+            ("uncertain", true),
+            ("written", false),
+        ] {
+            db.execute("UPDATE outbox SET status = ?1", [status])
+                .unwrap();
+            assert_eq!(owed(&db).is_some(), still_owed, "{status}");
+        }
+    }
+
+    /// A handed over session is owed the handover's conversation until a
+    /// prompt carries it; a rewind after that decides afresh.
+    #[test]
+    fn a_handover_is_owed_until_a_rewind_decides_otherwise() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        let handover = "01JEB6Q9X1Y2Z3A4B5C6D7E8H3";
+        db.execute(
+            "INSERT INTO session_handovers (session_id, action_id, source_session, \
+             source_harness, items) VALUES ('s', ?1, 'src', 'claude', '[]')",
+            [handover],
+        )
+        .unwrap();
+        assert_eq!(
+            owed(&db, "s").unwrap(),
+            Some(Owed {
+                action: handover.parse().unwrap(),
+                cause: Cause::HandOver {
+                    from: Harness::Claude
+                },
+            })
+        );
+        assert_eq!(owed(&db, "src").unwrap(), None);
+        // A rewind that continues the agent's own session owes nothing.
+        db.execute(
+            "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
+             cut_run, cut_seq, after_run, files, created_at, catch_up) \
+             VALUES ('01JEB6Q9X1Y2Z3A4B5C6D7E8H4', 's', 'p', 'text', '1', 0, '1', \
+             '{\"Kept\":{}}', 0, 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(owed(&db, "s").unwrap(), None);
+    }
+}

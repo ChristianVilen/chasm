@@ -1143,16 +1143,18 @@ fn prepare(
     let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
     let attachments = crate::attach::from_json(&prompt.attachments);
     let mut content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
-    // An agent a rewind started afresh gets the conversation kept first.
+    // An agent a rewind or handover started afresh gets the conversation
+    // first.
     let owed = match turn.steer_only {
         true => None,
-        false => crate::rewind::owed(&shared.db(), session).map_err(|e| e.to_string())?,
+        false => crate::carry::owed(&shared.db(), session).map_err(|e| e.to_string())?,
     };
-    if owed.is_some() {
+    if let Some(owed) = owed {
         let items = crate::fork::timeline(shared, session).map_err(|e| format!("{e:?}"))?;
         let carried: u64 = attachments.iter().map(|a| a.bytes()).sum();
         let budget = (MAX_WRITE / 2).saturating_sub(carried as usize * 2 + prompt.text.len());
-        content.insert(0, Content::Text(crate::rewind::catch_up(&items, budget)));
+        let text = crate::carry::text(&items, budget, owed.cause);
+        content.insert(0, Content::Text(text));
     }
     let ready = turn.ready.as_deref();
     let payload = match turn.steer_only {
@@ -1172,7 +1174,7 @@ fn prepare(
         prompt,
         intent,
         payload,
-        catch_up: owed,
+        catch_up: owed.map(|o| o.action),
     }))
 }
 
@@ -1268,7 +1270,8 @@ fn commit(
     }
     // Owed still, or the rewind was undone or another prompt carried it.
     if catch_up.is_some() {
-        if crate::rewind::owed(&tx, session).map_err(|e| e.to_string())? != catch_up {
+        let owed = crate::carry::owed(&tx, session).map_err(|e| e.to_string())?;
+        if owed.map(|o| o.action) != catch_up {
             return Ok(Committed::Again);
         }
         tx.execute(
@@ -1276,7 +1279,7 @@ fn commit(
             params![catch_up.map(|a| a.to_string()), next.seq],
         )
         .map_err(|e| e.to_string())?;
-    } else if crate::rewind::owed(&tx, session)
+    } else if crate::carry::owed(&tx, session)
         .map_err(|e| e.to_string())?
         .is_some()
         && !turn.steer_only

@@ -559,3 +559,173 @@ fn pi_not_installed_gets_no_session() {
     assert_eq!(harness, Harness::Pi);
     assert!(reason.starts_with("pi is not installed"), "{reason}");
 }
+
+/// A Claude session handed over to Pi: a new session in the same
+/// directory shows the conversation under a note naming the source, and
+/// its first prompt gives Pi a transcript of it, tool output summarised,
+/// ahead of the text typed, which is what its timeline shows. The source
+/// is left as it was.
+#[test]
+fn a_claude_session_handed_over_to_pi_carries_its_conversation() {
+    const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
+    let line = |s: String| s + "\n";
+    let long = "y".repeat(5_000);
+    let claude = [
+        format!(
+            ">>> {}",
+            support::user_line("The secret word is heron. Run the tests.")
+        ),
+        line(format!(
+            r#"{{"type":"system","subtype":"init","cwd":"/tmp","session_id":"{SID}","tools":[],"model":"m","permissionMode":"default","uuid":"init-u"}}"#
+        )),
+        line(format!(
+            r#"{{"type":"user","message":{{"role":"user","content":"The secret word is heron. Run the tests."}},"session_id":"{SID}","parent_tool_use_id":null,"uuid":"00000000-0000-4000-8000-000000000001","isReplay":true}}"#
+        )),
+        line(format!(
+            r#"{{"type":"assistant","message":{{"model":"m","id":"msg_1","type":"message","role":"assistant","content":[{{"type":"tool_use","id":"tu_1","name":"Bash","input":{{"command":"cargo test"}}}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"msg_1-u"}}"#
+        )),
+        line(format!(
+            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"tu_1","content":"test result: FAILED {long}","is_error":true}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"tr-u"}}"#
+        )),
+        line(format!(
+            r#"{{"type":"assistant","message":{{"model":"m","id":"msg_2","type":"message","role":"assistant","content":[{{"type":"text","text":"Noted the word; one test fails."}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"msg_2-u"}}"#
+        )),
+        line(format!(
+            r#"{{"type":"result","subtype":"success","is_error":false,"result":"ok","stop_reason":"end_turn","num_turns":1,"session_id":"{SID}"}}"#
+        )),
+        "### eof\n".to_owned(),
+    ]
+    .concat();
+    let live = Live::claude_and_pi(&[&claude], &scripts("simple-turn"));
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session: source }),
+        ..
+    } = app.act(Action::NewSession {
+        harness: Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let source_id = source.to_string();
+    send(&mut app, source, "The secret word is heron. Run the tests.");
+    wait_turn(&live, &source_id, RunSeq(1), 1);
+    let before = live.timeline(&source_id);
+
+    // Not to its own harness.
+    let same = app.act(Action::HandOver {
+        session: source,
+        to: Harness::Claude,
+    });
+    assert!(
+        matches!(
+            same,
+            ActResult::Rejected {
+                reason: Rejection::CannotHandOver { .. }
+            }
+        ),
+        "{same:?}"
+    );
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::HandOver {
+        session: source,
+        to: Harness::Pi,
+    })
+    else {
+        panic!("no handover\n{}", live.log());
+    };
+    let id = session.to_string();
+    let cwd_of = |s: &str| -> String {
+        live.env
+            .db()
+            .query_row("SELECT cwd FROM sessions WHERE session_id = ?1", [s], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(cwd_of(&id), cwd_of(&source_id), "the same directory");
+    let shown = live.timeline(&id);
+    assert_eq!(
+        texts(&shown),
+        [
+            (
+                "user".into(),
+                "The secret word is heron. Run the tests.".into()
+            ),
+            ("agent".into(), "Noted the word; one test fails.".into()),
+        ]
+    );
+    assert!(
+        matches!(
+            shown.last().map(|(_, i)| &i.body),
+            Some(ItemBody::Notice {
+                notice: chasm_model::Notice::HandedOver { from, harness: Harness::Claude, .. }
+            }) if *from == source
+        ),
+        "{shown:?}"
+    );
+    // Its harness can change before it runs, but not back to the source's.
+    let switch = app.act(Action::SetHarness {
+        session,
+        harness: Harness::Claude,
+    });
+    assert_eq!(
+        switch,
+        ActResult::Rejected {
+            reason: Rejection::Unsupported {}
+        }
+    );
+
+    let typed = "What is the secret word?";
+    send(&mut app, session, typed);
+    wait_turn(&live, &id, RunSeq(1), 1);
+    let writes = written(&live, &id, "1");
+    let prompt = writes.iter().find(|w| w["type"] == "prompt").unwrap();
+    let message = prompt["message"].as_str().unwrap();
+    assert!(message.starts_with("<earlier-conversation>"), "{message}");
+    assert!(
+        message.contains("handed over to you from Claude Code"),
+        "{message}"
+    );
+    assert!(
+        message.contains("User: The secret word is heron. Run the tests."),
+        "{message}"
+    );
+    assert!(
+        message.contains("Tool Bash: cargo test (failed)\n  test result: FAILED"),
+        "{message}"
+    );
+    assert!(message.len() < 3_000, "tool output is cut short: {message}");
+    assert!(
+        message.ends_with(&format!("</earlier-conversation>\n\n{typed}")),
+        "{message}"
+    );
+    // The timeline shows what was typed.
+    let users: Vec<String> = texts(&live.timeline(&id))
+        .into_iter()
+        .filter(|(who, _)| who == "user")
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(users, ["The secret word is heron. Run the tests.", typed]);
+    // Carried once: the next prompt goes without it.
+    let carried: i64 = live
+        .env
+        .db()
+        .query_row(
+            "SELECT count(*) FROM prompts WHERE session_id = ?1 AND catch_up IS NOT NULL",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(carried, 1);
+    // The source is as it was.
+    assert_eq!(live.timeline(&source_id), before);
+}

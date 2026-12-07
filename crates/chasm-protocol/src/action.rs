@@ -323,8 +323,9 @@ pub enum Action {
     Restore { session: SessionId },
     /// Makes a session that never ran run `harness`'s agent instead, and
     /// the harness of its project's next new session. Rejected as `Busy`
-    /// once it has a run or a queued prompt, and as `HarnessUnavailable`
-    /// for a harness chasmd can't start.
+    /// once it has a run or a queued prompt, as `HarnessUnavailable` for a
+    /// harness chasmd can't start, and as `Unsupported` for a session that
+    /// resumes one of its own harness or was handed over from `harness`.
     SetHarness {
         session: SessionId,
         harness: Harness,
@@ -360,6 +361,15 @@ pub enum Action {
     /// `Send`, forking the agent's session at that point. Rejected as
     /// `Unsupported` where the harness can't fork there.
     ForkSession { session: SessionId, at: ItemId },
+    /// Allocates a session of harness `to` in `session`'s directory that
+    /// carries on its conversation; `session` is left as it is. The new
+    /// session shows that conversation under a note naming `session`, and
+    /// its first prompt gives its agent a transcript of it ahead of the
+    /// prompt's own text. Rejected as `Busy` while a turn runs or a
+    /// request is open; as `CannotHandOver` for a session with no
+    /// conversation yet and for `to` its own harness; as
+    /// `HarnessUnavailable` for a harness chasmd can't start.
+    HandOver { session: SessionId, to: Harness },
     /// Takes the session back to just before `to`, a prompt it sent that
     /// started a turn: that prompt and everything after it leave the
     /// timeline and the agent's conversation, and the prompt's text and
@@ -510,6 +520,10 @@ pub enum Rejection {
     /// The session can't be forked at that reply, for `reason`: its agent
     /// can't continue from there, or what it needs to is gone.
     CannotFork {
+        reason: String,
+    },
+    /// The session can't be handed over, for `reason`.
+    CannotHandOver {
         reason: String,
     },
     /// The session can't be rewound to that prompt, for `reason`.

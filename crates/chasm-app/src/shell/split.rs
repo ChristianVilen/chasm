@@ -1037,13 +1037,24 @@ impl Shell {
             .text_color(label_color)
             .child(status_icon(glyph, style::icon::I14, glyph_color))
             .child(SharedString::from(label));
+        // It opens the menu that hands the agent over to another harness.
         let harness = agent.map(|a| {
             let model = chat.and_then(|c| c.read(cx).model_name(cx));
             div()
+                .id(SharedString::from(format!("header-harness-{id}")))
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(style::space::S6)
+                .px(style::space::S4)
+                .mx(-style::space::S4)
+                .rounded(style::radius::R4)
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    let target = MenuTarget::Harness(id);
+                    this.sidebar_event(SidebarEvent::OpenMenu(target, event.position()), cx);
+                }))
                 .child(crate::harness::mark(
                     a.harness,
                     style::icon::I14,

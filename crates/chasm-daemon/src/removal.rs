@@ -106,7 +106,7 @@ pub(crate) fn starts_in(
         .map(|cwd| cwd.map(PathBuf::from))
     };
     Ok(match action {
-        Action::NewSession { .. } | Action::ForkSession { .. } => {
+        Action::NewSession { .. } | Action::ForkSession { .. } | Action::HandOver { .. } => {
             allocated.map(PathBuf::from).into_iter().collect()
         }
         Action::Send { session, .. }

@@ -8,10 +8,10 @@
 //! chasmd still decides, and its refusals show as a notice.
 
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
-use chasm_model::SessionId;
+use chasm_model::{Harness, SessionId};
 use chasm_protocol::{
-    AttentionRank, Disposition, ProjectId, RunStop, SessionStatus, SnoozeUntil, StopState,
-    WorktreeRef,
+    AttentionRank, Disposition, HarnessRow, ProjectId, RunStop, SessionStatus, SnoozeUntil,
+    StopState, WorktreeRef,
 };
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
@@ -30,6 +30,8 @@ pub enum Pick {
     Act(SessionId, FocusOp),
     /// Opens the session.
     Show(SessionId),
+    /// Hands the session over to an agent of that harness.
+    HandOver(SessionId, Harness),
     /// Opens the menu's worktree elsewhere.
     OpenIn(OpenIn),
     /// Asks to remove the menu's worktree.
@@ -65,6 +67,8 @@ pub enum MenuTarget {
     NeedsYou(ProjectId),
     /// A worktree's card or the header of an agent in it.
     Worktree(WorktreeRef),
+    /// The harness in an agent's header.
+    Harness(SessionId),
     /// A project, on its heading.
     Project(ProjectId),
     /// The agents waiting on the user outside the focused project.
@@ -362,6 +366,47 @@ pub fn worktree_menu(path: &str, main: bool) -> Vec<MenuItem<Pick>> {
         },
         item("Recently removed…", None, Some(Pick::RecentlyRemoved)),
     ]
+}
+
+/// The harnesses an agent's conversation can continue in, but its own:
+/// each hands it over to a new agent of that harness in its worktree,
+/// unless that harness can't run or the agent is busy.
+pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> Vec<MenuItem<Pick>> {
+    let busy = if row.status == (SessionStatus::New {}) {
+        Some("nothing to carry yet")
+    } else if row.open_request.is_some() || row.status == (SessionStatus::Blocked {}) {
+        Some("waiting for you")
+    } else if row.status == (SessionStatus::Working {}) {
+        Some("turn running")
+    } else {
+        None
+    };
+    let busy = cx.unavailable().or(busy);
+    let mut items = vec![heading("Continue in…")];
+    for harness in crate::harness::CHOICES {
+        if harness == row.harness {
+            continue;
+        }
+        let pick = Pick::HandOver(row.id, harness);
+        let why = busy.map(str::to_owned).or_else(|| {
+            let availability = crate::harness::availability(harnesses, harness);
+            crate::harness::unavailable(harness, &availability).map(|(reason, _)| reason)
+        });
+        let glyph = match harness {
+            Harness::Claude => Icon::Claude,
+            Harness::Agy => Icon::Agy,
+            Harness::Pi | Harness::Codex => Icon::Pi,
+        };
+        let entry = match why {
+            None => item(harness.display_name(), None, Some(pick)),
+            Some(why) => disabled(harness.display_name(), Some(why), pick),
+        };
+        items.push(MenuItem {
+            icon: Some((glyph.path().into(), 14.)),
+            ..entry
+        });
+    }
+    items
 }
 
 /// How a project's menu offers focus mode.

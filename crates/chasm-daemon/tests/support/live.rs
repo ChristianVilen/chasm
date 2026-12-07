@@ -123,7 +123,13 @@ impl Live {
     /// A chasmd whose Pi runs are fake-pi playing `scripts`, one per
     /// process started, in order (see `chasm_pi::scenario`).
     pub fn pi(scripts: &[String]) -> Self {
-        let mut live = Self::unstarted(&[], &[]);
+        Self::claude_and_pi(&[], scripts)
+    }
+
+    /// A chasmd whose Claude runs play `claude` (as [`Self::new`]) and whose
+    /// Pi runs play `pi` (as [`Self::pi`]).
+    pub fn claude_and_pi(claude: &[&str], scripts: &[String]) -> Self {
+        let mut live = Self::unstarted(claude, &[]);
         let dir = live.pi_dir();
         live.pi = Some(live.fake_harness("pi", &dir, "FAKE_PI_DIR", fake_pi(), scripts));
         // chasmd reads Pi's settings and sessions where the test's own Pi

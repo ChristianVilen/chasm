@@ -268,6 +268,8 @@ pub struct Shell {
     new_agent: Option<ActionId>,
     /// A `ForkSession` waiting for its session, to show it.
     forking: Option<ActionId>,
+    /// A `HandOver` waiting for its session, to show it.
+    handing_over: Option<ActionId>,
     /// `CloseTerminal`s waiting for their result.
     closing: HashMap<ActionId, TerminalId>,
     /// A worktree still being created after its sheet was dismissed.
@@ -462,6 +464,7 @@ impl Shell {
             focus,
             new_agent: None,
             forking: None,
+            handing_over: None,
             closing: HashMap::new(),
             creating: None,
             opening: None,
@@ -1361,6 +1364,12 @@ impl Shell {
                 let now = chrono::Local::now().timestamp_millis();
                 (!focus.settled.is_empty()).then(|| menu::settled_menu(&focus.settled, ctx, now))
             }
+            MenuTarget::Harness(id) => {
+                let row = self.model.agent(*id).filter(|r| !r.settled())?;
+                let mut ctx = ctx(*id);
+                ctx.pending |= self.handing_over.is_some();
+                Some(menu::handover_menu(row, &self.model.harnesses, ctx))
+            }
             MenuTarget::Worktree(worktree) => {
                 let main = self
                     .model
@@ -1392,6 +1401,7 @@ impl Shell {
                     match pick_ {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
+                        menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),
                         menu::Pick::OpenIn(how) => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
                                 this.open_worktree(&worktree.path, how, cx);
@@ -1591,6 +1601,18 @@ impl Shell {
         self.notice = None;
         let action = Action::ForkSession { session, at };
         self.forking = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        cx.notify();
+    }
+
+    /// Starts an agent of `to` that carries on `session`'s conversation,
+    /// in a new tab beside it, and shows it once chasmd made it.
+    fn hand_over(&mut self, session: SessionId, to: Harness, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() || self.handing_over.is_some() {
+            return;
+        }
+        self.notice = None;
+        let action = Action::HandOver { session, to };
+        self.handing_over = Some(self.hub.update(cx, |hub, _| hub.act(action)));
         cx.notify();
     }
 
@@ -1918,6 +1940,21 @@ impl Shell {
             if let ActResult::Rejected { reason } = &acked.result {
                 let name = self.model.shell(terminal).map_or("shell", |s| s.name());
                 self.notice = Some(format!("Couldn't close {name}: {}", describe(reason)));
+            }
+            cx.notify();
+            return;
+        }
+        if self.handing_over == Some(acked.id) {
+            self.handing_over = None;
+            match &acked.result {
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    ..
+                } => self.show(Selection::Agent(*session), cx),
+                ActResult::Done { .. } => {}
+                ActResult::Rejected { reason } => {
+                    self.notice = Some(format!("Couldn't hand over: {}", describe(reason)));
+                }
             }
             cx.notify();
             return;

@@ -159,17 +159,21 @@ impl State {
 
     /// Puts `items` first in the timeline, as they are, before any
     /// evidence. A fork's note titles the session after the one it
-    /// forked, `<title> (fork)`; otherwise the first user message does.
+    /// forked, `<title> (fork)`, and a handover's after the one handed
+    /// over, `<title>`; otherwise the first user message does.
     pub fn seed(&mut self, items: Vec<Item>) -> Vec<ItemChange> {
         assert_eq!(self.next_seq, 0, "seeded after other items");
-        let fork = items.iter().find_map(|item| match &item.body {
+        let title = items.iter().find_map(|item| match &item.body {
             ItemBody::Notice {
                 notice: Notice::Forked { title, .. },
+            } => Some(title.as_ref().map(|t| format!("{t} (fork)"))),
+            ItemBody::Notice {
+                notice: Notice::HandedOver { title, .. },
             } => Some(title.clone()),
             _ => None,
         });
-        if let Some(Some(title)) = fork {
-            self.live.first_prompt = Some(format!("{title} (fork)"));
+        if let Some(Some(title)) = title {
+            self.live.first_prompt = Some(title);
         }
         items
             .into_iter()

@@ -258,6 +258,15 @@ pub enum Notice {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
+    /// The session was handed over from session `from`, titled `title`
+    /// then, whose agent ran `harness`: what is above it is that session's
+    /// conversation, which the agent gets with its first prompt.
+    HandedOver {
+        from: crate::SessionId,
+        harness: crate::Harness,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
     /// The session was rewound to before `prompt` (its text, cut short)
     /// by action `rewind`: the conversation above is what the agent has.
     Rewound {

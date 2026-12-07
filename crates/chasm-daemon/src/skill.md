@@ -75,7 +75,13 @@ chasm agent settle feature-x              # archive it; --force interrupts first
 chasm agent restore feature-x
 chasm agent remove feature-x              # remove its worktree; prints what would be lost
 chasm agent resume feature-x
+chasm agent handoff feature-x --to pi     # a new Pi agent there, given the conversation
 ```
+
+`handoff` starts an agent of another harness in the same worktree. Its
+first prompt (the optional text after the agent, or the next `send`)
+carries the conversation so far; the agent handed over is left as it
+is, unless `--settle`.
 
 `read` numbers open requests; `--request N` picks one when there are
 several. Answer with an option's number or label, comma-separated where

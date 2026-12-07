@@ -2,7 +2,7 @@
 //! which can change until then. And, for one whose harness can't run now,
 //! why, over its transcript.
 
-use chasm_model::Harness;
+use chasm_model::{Harness, ItemBody, Notice, ScopeId};
 use chasm_protocol::Action;
 use gpui::{AnyElement, App, Context, Div, FontWeight, SharedString, div, prelude::*};
 
@@ -215,15 +215,40 @@ impl ChatView {
     /// The session's facts while it never ran, shows nothing and holds no
     /// prompt, so its form shows.
     fn blank_facts(&self, cx: &App) -> Option<&Facts> {
-        let unstarted = self.live_ref(cx).is_none_or(|l| {
+        self.facts
+            .as_ref()
+            .filter(|f| f.blank && self.unstarted(cx) && !self.rows.iter().any(|r| r.key.is_item()))
+    }
+
+    /// Whether the session never ran and holds no prompt.
+    fn unstarted(&self, cx: &App) -> bool {
+        self.live_ref(cx).is_none_or(|l| {
             matches!(l.state.run, chasm_model::RunState::NotStarted {})
                 && l.state.open_requests.is_empty()
                 && l.queued.is_empty()
                 && l.outbox.is_empty()
-        });
-        self.facts
-            .as_ref()
-            .filter(|f| f.blank && unstarted && !self.rows.iter().any(|r| r.key.is_item()))
+        })
+    }
+
+    /// The harness a handed over session came from while it never ran and
+    /// shows nothing after the note saying so: its own harness can still
+    /// change, to any other.
+    fn handed_from(&self, cx: &App) -> Option<Harness> {
+        if !self.facts.as_ref().is_some_and(|f| f.blank) || !self.unstarted(cx) {
+            return None;
+        }
+        let hub = self.hub.read(cx);
+        let last = self
+            .view(hub, &ScopeId::Main {})?
+            .rows
+            .values()
+            .next_back()?;
+        match &last.item.body {
+            ItemBody::Notice {
+                notice: Notice::HandedOver { harness, .. },
+            } => Some(*harness),
+            _ => None,
+        }
     }
 
     /// Makes the never-run session start `harness` instead.
@@ -236,15 +261,24 @@ impl ChatView {
     }
 
     /// The next harness a never-run session can start, after its own, for
-    /// ⇧⇥; whether there was a form to change.
+    /// ⇧⇥: any for a blank one, any but the one it came from for one
+    /// handed over. Whether there was a harness to change.
     pub(super) fn cycle_harness(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(facts) = self.blank_facts(cx) else {
+        let from = match self.blank_facts(cx) {
+            Some(_) => None,
+            None => match self.handed_from(cx) {
+                Some(from) => Some(from),
+                None => return false,
+            },
+        };
+        let Some(facts) = &self.facts else {
             return false;
         };
         if self.mode != super::Mode::Active || !self.hub.read(cx).state().can_act() {
             return true;
         }
-        if let Some(next) = next_choice(facts.harness, |h| facts.availability(h).ready()) {
+        let ready = |h: Harness| Some(h) != from && facts.availability(h).ready();
+        if let Some(next) = next_choice(facts.harness, ready) {
             self.set_harness(next, cx);
         }
         true

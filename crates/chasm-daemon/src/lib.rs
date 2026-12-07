@@ -22,6 +22,7 @@
 
 pub mod attach;
 pub mod cache;
+pub(crate) mod carry;
 mod changes;
 pub(crate) mod checkpoints;
 pub mod claude_jsonl;
@@ -32,6 +33,7 @@ pub mod db;
 pub mod disposition;
 pub mod fold;
 pub(crate) mod fork;
+pub(crate) mod handover;
 mod harness;
 mod history;
 mod idle;

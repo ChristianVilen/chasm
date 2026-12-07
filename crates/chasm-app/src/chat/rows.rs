@@ -355,6 +355,17 @@ impl ChatView {
                 });
                 notice_row(notice, undo)
             }
+            ItemBody::Notice {
+                notice: notice @ Notice::HandedOver { from, .. },
+            } => {
+                let from = *from;
+                let open = ui::text_button("handed-over-from", "Open", true)
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(super::ShowSession(from));
+                    }))
+                    .into_any_element();
+                notice_row(notice, Some(open))
+            }
             ItemBody::Notice { notice } => notice_row(notice, None),
             ItemBody::Raw { preview, .. } => div()
                 .flex()
@@ -1905,6 +1916,16 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
             },
             style::faint(),
         ),
+        Notice::HandedOver { harness, title, .. } => (
+            match title {
+                Some(title) => format!(
+                    "Handed over from {} · “{title}”",
+                    crate::harness::short_name(*harness)
+                ),
+                None => format!("Handed over from {}", crate::harness::short_name(*harness)),
+            },
+            style::faint(),
+        ),
         Notice::Rewound {
             prompt,
             files,
@@ -1930,6 +1951,20 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
         .when(matches!(notice, Notice::Forked { .. }), |d| {
             d.child(icon(Icon::Fork, style::icon::I12).text_color(style::faint()))
         })
+        .when_some(
+            match notice {
+                Notice::HandedOver { harness, .. } => Some(*harness),
+                _ => None,
+            },
+            |d, harness| {
+                d.child(crate::harness::mark(
+                    harness,
+                    style::icon::I12,
+                    style::faint(),
+                    0.8,
+                ))
+            },
+        )
         .when(matches!(notice, Notice::Rewound { .. }), |d| {
             d.child(icon(Icon::Undo, style::icon::I12).text_color(style::faint()))
         })

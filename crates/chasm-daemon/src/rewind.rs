@@ -30,8 +30,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chasm_model::{
-    ActionId, Attachment, Item, ItemBody, ItemId, ItemStatus, LiveState, RewoundFiles, RunOutcome,
-    RunSeq, ScopeId, SessionId, TaskStatus, TurnState,
+    ActionId, Attachment, ItemBody, ItemId, LiveState, RewoundFiles, RunOutcome, RunSeq, SessionId,
+    TaskStatus, TurnState,
 };
 use chasm_protocol::{FetchError, MAX_REWIND_PATHS, Rejection, RewindFiles, RewindPreview};
 use chasm_worktree::checkpoint::{self, Checkpoint, Unavailable};
@@ -94,7 +94,7 @@ pub(crate) fn rows(db: &Connection, session: &str) -> rusqlite::Result<Vec<Row>>
     stmt.query_map([session], row)?.collect()
 }
 
-fn latest(db: &Connection, session: &str) -> rusqlite::Result<Option<Row>> {
+pub(crate) fn latest(db: &Connection, session: &str) -> rusqlite::Result<Option<Row>> {
     db.query_row(
         &format!(
             "SELECT {COLUMNS} FROM session_rewinds WHERE session_id = ?1 \
@@ -209,76 +209,6 @@ pub(crate) enum Continue {
     Fork { provider: String, at: String },
     /// Opens a new session.
     Afresh,
-}
-
-/// The longest catch-up a prompt carries, in bytes; older turns are left
-/// out of a longer one.
-const CATCH_UP_BYTES: usize = 200_000;
-
-/// The rewind whose conversation kept the agent is owed, if one is: the
-/// latest, if it started the agent afresh and no prompt carried it yet.
-/// A prompt carries it once its write reached the agent, or while that
-/// write is on its way; one whose write failed, or may not have reached
-/// the agent, leaves it owed, as a second copy is better than none.
-pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<ActionId>> {
-    let Some(latest) = latest(db, session)? else {
-        return Ok(None);
-    };
-    if !latest.catch_up {
-        return Ok(None);
-    }
-    let carried: bool = db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM prompts p JOIN outbox o ON o.intent_id = p.intent_id \
-         WHERE p.session_id = ?1 AND p.catch_up = ?2 AND o.status IN ('pending', 'written'))",
-        params![session, latest.action.to_string()],
-        |r| r.get(0),
-    )?;
-    Ok((!carried).then_some(latest.action))
-}
-
-/// The prompts and replies of the main conversation in `items`, in order.
-fn conversation(items: &[Item]) -> Vec<(&'static str, &str)> {
-    items
-        .iter()
-        .filter(|i| i.scope == (ScopeId::Main {}) && i.status == ItemStatus::Complete)
-        .filter_map(|i| match &i.body {
-            ItemBody::UserMessage { text, .. } => Some(("User", text.as_str())),
-            ItemBody::AssistantText { text, .. } => Some(("Assistant", text.as_str())),
-            _ => None,
-        })
-        .filter(|(_, text)| !text.trim().is_empty())
-        .collect()
-}
-
-/// The text that gives an agent started afresh by a rewind the
-/// conversation kept: the session's timeline, newest turns first to stay
-/// within `budget` bytes.
-pub(crate) fn catch_up(items: &[Item], budget: usize) -> String {
-    let budget = budget.min(CATCH_UP_BYTES);
-    let turns = conversation(items);
-    let mut kept = Vec::new();
-    let mut used = 0;
-    for (who, text) in turns.iter().rev() {
-        let part = format!("{who}: {}\n\n", text.trim());
-        if used + part.len() > budget {
-            break;
-        }
-        used += part.len();
-        kept.push(part);
-    }
-    let left_out = turns.len() - kept.len();
-    kept.reverse();
-    let mut out = String::from(
-        "<earlier-conversation>\nThis session was rewound, and you are starting it \
-         afresh. Here is the conversation so far, as context; carry on from it with the \
-         message after this block.\n\n",
-    );
-    if left_out > 0 {
-        out.push_str(&format!("({left_out} earlier messages left out)\n\n"));
-    }
-    out.extend(kept);
-    out.push_str("</earlier-conversation>");
-    out
 }
 
 /// How the session's next run continues its agent, if a rewind decides it.
@@ -416,7 +346,10 @@ pub(crate) fn target(
     let resume_at = driver
         .rewind_point(shared, &id, &provider, &prompt.user_uuid())
         .map_err(|reason| Rejection::CannotRewind { reason })?;
-    let catch_up = driver.rewinds_afresh() && !conversation(&items[..at]).is_empty();
+    // Afresh, the agent has none of the conversation kept: a handed over
+    // session's, say, rewound to its first prompt.
+    let catch_up = (driver.rewinds_afresh() || resume_at.is_none())
+        && crate::carry::has_conversation(&items[..at]);
     Ok(Target {
         prompt: *prompt,
         text,
@@ -1368,96 +1301,6 @@ mod tests {
             undo_ref: None,
             catch_up: false,
             created_at: 0,
-        }
-    }
-
-    fn said(n: u32, user: bool, text: &str) -> Item {
-        Item {
-            id: ItemId::user(&format!("u{n}")),
-            scope: ScopeId::Main {},
-            parent: None,
-            turn: None,
-            status: ItemStatus::Complete,
-            at_ms: 0,
-            body: match user {
-                true => ItemBody::UserMessage {
-                    text: text.to_owned(),
-                    action: None,
-                    attachments: Vec::new(),
-                    from: None,
-                },
-                false => ItemBody::AssistantText {
-                    text: text.to_owned(),
-                    resume_at: None,
-                },
-            },
-        }
-    }
-
-    /// A catch-up holds the conversation, the newest messages first to
-    /// stay within its budget, and says how many it left out.
-    #[test]
-    fn a_catch_up_keeps_the_newest_messages_within_its_budget() {
-        let items = [
-            said(1, true, "first question"),
-            said(2, false, "first answer"),
-            said(3, true, "second question"),
-            said(4, false, "second answer"),
-        ];
-        let all = catch_up(&items, usize::MAX);
-        assert!(all.contains("User: first question\n\nAssistant: first answer"));
-        assert!(!all.contains("left out"));
-        let budget = "User: second question\n\nAssistant: second answer\n\n".len();
-        let some = catch_up(&items, budget);
-        assert!(some.contains("(2 earlier messages left out)"), "{some}");
-        assert!(!some.contains("first"), "{some}");
-        assert!(some.contains("Assistant: second answer"), "{some}");
-    }
-
-    /// The conversation a rewind owes the agent stays owed until the
-    /// prompt carrying it is written, or on its way.
-    #[test]
-    fn a_catch_up_is_owed_until_its_prompt_is_written() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
-        let rewind = "01JEB6Q9X1Y2Z3A4B5C6D7E8H1";
-        db.execute(
-            "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
-             cut_run, cut_seq, after_run, files, created_at, catch_up) \
-             VALUES (?1, 's', 'p', 'text', '1', 0, '1', '{\"Kept\":{}}', 0, 1)",
-            [rewind],
-        )
-        .unwrap();
-        let owed = |db: &Connection| owed(db, "s").unwrap().map(|a| a.to_string());
-        assert_eq!(owed(&db).as_deref(), Some(rewind));
-        let carrier = "01JEB6Q9X1Y2Z3A4B5C6D7E8H2";
-        crate::outbox::enqueue_action(
-            &db,
-            "i",
-            "s",
-            "2",
-            "user",
-            b"{}",
-            Some(carrier.parse().unwrap()),
-            0,
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO prompts (action_id, session_id, text, mode, status, run, intent_id, \
-             queued_at, catch_up) VALUES (?1, 's', 'typed', 'queue', 'dispatched', '2', 'i', 0, ?2)",
-            [carrier, rewind],
-        )
-        .unwrap();
-        for (status, still_owed) in [
-            ("pending", false),
-            ("failed", true),
-            ("unsent", true),
-            ("uncertain", true),
-            ("written", false),
-        ] {
-            db.execute("UPDATE outbox SET status = ?1", [status])
-                .unwrap();
-            assert_eq!(owed(&db).is_some(), still_owed, "{status}");
         }
     }
 

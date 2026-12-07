@@ -235,6 +235,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::UndoRewind { session, .. } => Some(*session),
         Action::NewSession { .. }
         | Action::ForkSession { .. }
+        | Action::HandOver { .. }
         | Action::CreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
@@ -263,6 +264,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::RemoveQueued { .. }
             | Action::NewSession { .. }
             | Action::ForkSession { .. }
+            | Action::HandOver { .. }
             | Action::SetHarness { .. }
             | Action::SetApprovals { .. }
             | Action::SetMode { .. }
@@ -418,10 +420,12 @@ struct Prepared {
     /// The worktree of the session a layout action shows, or of a
     /// `NewSession`'s directory.
     owner: Option<WorktreeRef>,
-    /// A `NewSession`'s or `ForkSession`'s session.
+    /// A `NewSession`'s, `ForkSession`'s or `HandOver`'s session.
     allocated: Option<Result<(SessionId, String), Rejection>>,
     /// What a `ForkSession` copies.
     fork: Option<crate::fork::Fork>,
+    /// What a `HandOver` carries on.
+    handover: Option<crate::handover::HandOver>,
     /// Where a forking `NewSession` forks the session it resumes.
     fork_tip: Option<crate::fork::Past>,
     /// A layout `Place`'s new resource.
@@ -525,6 +529,14 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                 prepared.owner = crate::layout::owner_of_new(shared, Path::new(&fork.cwd))?;
                 prepared.allocated = Some(allocate(shared, &fork.cwd));
                 prepared.fork = Some(fork);
+            }
+            Err(reason) => prepared.allocated = Some(Err(reason)),
+        },
+        Action::HandOver { session, to } => match crate::handover::prepare(shared, *session, *to) {
+            Ok(handover) => {
+                prepared.owner = crate::layout::owner_of_new(shared, Path::new(&handover.cwd))?;
+                prepared.allocated = Some(allocate(shared, &handover.cwd));
+                prepared.handover = Some(handover);
             }
             Err(reason) => prepared.allocated = Some(Err(reason)),
         },
@@ -947,6 +959,7 @@ fn decide(
         owner,
         allocated,
         fork,
+        handover,
         fork_tip,
         fresh,
         reopen,
@@ -1032,6 +1045,31 @@ fn decide(
             }
             (Err(reason), _) => rejected(reason),
             (Ok(_), None) => unreachable!("a fork is allocated with what it copies"),
+        },
+        Action::HandOver {
+            session: source,
+            to,
+        } => match (allocated.expect("allocated before deciding"), handover) {
+            // A removal that ended since it was prepared took its
+            // directory; one still running is fenced above.
+            (Ok((_, cwd)), Some(_)) if !Path::new(&cwd).is_dir() => {
+                rejected(Rejection::CannotHandOver {
+                    reason: format!("{cwd} is gone"),
+                })
+            }
+            (Ok((session, cwd)), Some(handover)) => {
+                insert_session(tx, session, &cwd, *to, handover.ask_approvals, now)?;
+                crate::handover::record(tx, session, *source, &handover, action_id)?;
+                if let Some(owner) = &owner {
+                    crate::layout::place_new_session(tx, owner, session)?;
+                }
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    draft_rev: None,
+                }
+            }
+            (Err(reason), _) => rejected(reason),
+            (Ok(_), None) => unreachable!("a handover is allocated with what it carries"),
         },
         Action::CreateWorktree { .. }
         | Action::RestoreWorktree { .. }
@@ -1469,13 +1507,17 @@ fn decide(
             if crate::disposition::is_settled(tx, &id)? {
                 return Ok(rejected(Rejection::Settled {}));
             }
-            // It continues a conversation of its own harness.
-            let resumes: Option<String> = tx.query_row(
-                "SELECT resume_from FROM sessions WHERE session_id = ?1",
-                [&id],
+            // It continues a conversation of its own harness, or one handed
+            // over from this one.
+            let resumes: bool = tx.query_row(
+                "SELECT resume_from IS NOT NULL \
+                 OR EXISTS (SELECT 1 FROM session_handovers \
+                            WHERE session_id = ?1 AND source_harness = ?2) \
+                 FROM sessions WHERE session_id = ?1",
+                params![id, harness.as_str()],
                 |r| r.get(0),
             )?;
-            if resumes.is_some() {
+            if resumes {
                 return Ok(rejected(Rejection::Unsupported {}));
             }
             if let Err(unavailable) = crate::harness::startable(*harness) {
@@ -2189,6 +2231,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::CloseTerminal { .. }
             | Action::NewSession { .. }
             | Action::ForkSession { .. }
+            | Action::HandOver { .. }
             | Action::CreateShell { .. }
             | Action::Settle { .. }
     ) {

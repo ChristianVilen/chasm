@@ -184,6 +184,28 @@ enum Command {
     },
     /// Bring a settled agent back
     Restore { agent: String },
+    /// Continue an agent's conversation in another harness: a new agent
+    /// in the same worktree whose first prompt carries the conversation so
+    /// far. The agent handed over is left as it is. Prints the new agent's
+    /// address
+    Handoff {
+        agent: String,
+        /// The harness to continue in: claude, agy, pi or codex
+        #[arg(long)]
+        to: Harness,
+        /// Send the new agent this first prompt
+        text: Option<String>,
+        /// Interrupt the agent's running turn first
+        #[arg(long)]
+        force: bool,
+        /// Settle the agent handed over once the new one exists
+        #[arg(long)]
+        settle: bool,
+        #[command(flatten)]
+        wait: Wait,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove an agent's worktree, as the app's "Remove worktree…" does:
     /// its agents are settled and its terminals closed, and a snapshot
     /// keeps its work for 30 days. Prints what it would lose and stop, and
@@ -389,6 +411,7 @@ pub fn rejection(reason: &Rejection) -> String {
             format!("the worktree changed meanwhile: {}", changes.join(", "))
         }
         Rejection::WorktreeBusy {} => "another worktree operation is running".to_owned(),
+        Rejection::CannotHandOver { reason } => format!("can't hand it over: {reason}"),
         Rejection::Internal { message } => message.clone(),
         other => format!("{other:?}"),
     }
@@ -531,6 +554,38 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             let agent = ctx.resolve(&agent)?;
             settle(&mut ctx, &agent, force)?;
             println!("settled {}", agent.address);
+        }
+        Command::Handoff {
+            agent,
+            to,
+            text,
+            force,
+            settle: and_settle,
+            wait,
+            json,
+        } => {
+            let agent = ctx.resolve(&agent)?;
+            let session = handoff(&mut ctx, &agent, to, force)?;
+            if and_settle {
+                settle(&mut ctx, &agent, false)?;
+            }
+            ctx.refresh()?;
+            let new = ctx.agent(session)?;
+            if json && !(wait.wait && text.is_some()) {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "agent": new.address,
+                        "session": session,
+                        "from": agent.address,
+                    })
+                );
+            } else {
+                println!("handed {} over to {}", agent.address, new.address);
+            }
+            if let Some(text) = text {
+                return send(&mut ctx, &new, &text, SendMode::Queue, &wait, json);
+            }
         }
         Command::Restore { agent } => {
             let agent = ctx.resolve(&agent)?;
@@ -939,6 +994,37 @@ fn settle(ctx: &mut Ctx<'_>, agent: &Agent, force: bool) -> Result<()> {
             session: agent.id(),
         })? {
             ActResult::Done { .. } => return Ok(()),
+            // An interrupted turn's end may not have reached chasmd's
+            // check yet.
+            ActResult::Rejected {
+                reason:
+                    Rejection::Busy {
+                        reason: BusyReason::Turn {},
+                    },
+            } if force && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            ActResult::Rejected { reason } => bail!("{}", rejection(&reason)),
+        }
+    }
+}
+
+/// Hands `agent` over to an agent of `to`; the new session.
+fn handoff(ctx: &mut Ctx<'_>, agent: &Agent, to: Harness, force: bool) -> Result<SessionId> {
+    if force {
+        interrupt_and_settle(ctx, agent)?;
+    }
+    let deadline = Instant::now() + SETTLE_WAIT;
+    loop {
+        match ctx.chasmd.act(Action::HandOver {
+            session: agent.id(),
+            to,
+        })? {
+            ActResult::Done {
+                created: Some(Created::Session { session }),
+                ..
+            } => return Ok(session),
+            ActResult::Done { created, .. } => bail!("unexpected result {created:?}"),
             // An interrupted turn's end may not have reached chasmd's
             // check yet.
             ActResult::Rejected {

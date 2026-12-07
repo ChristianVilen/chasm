@@ -149,7 +149,7 @@ pub(crate) fn timeline(shared: &Shared, session: &str) -> Result<Vec<Item>, Reje
 /// frames, unfinished items), under IDs of their own. They belong to no
 /// turn of the fork, and none is a reply to fork again from or a prompt
 /// chasm sent the fork.
-fn copied(items: &[Item]) -> Vec<Item> {
+pub(crate) fn copied(items: &[Item]) -> Vec<Item> {
     let mut kept: HashSet<ItemId> = HashSet::new();
     let mut out = Vec::new();
     for item in items {
@@ -404,12 +404,13 @@ pub(crate) fn pending(db: &Connection, session: &str) -> Result<Option<Pending>,
     .map_err(|e| e.to_string())
 }
 
-/// The items a forked session's projection starts with; `None` for a
-/// session that isn't a fork.
+/// The items a forked or handed over session's projection starts with
+/// ([`crate::handover`]); `None` for a session that is neither.
 pub(crate) fn seed(db: &Connection, session: &str) -> Result<Option<Vec<Item>>, String> {
     let items: Option<String> = db
         .query_row(
-            "SELECT items FROM session_forks WHERE session_id = ?1",
+            "SELECT items FROM session_forks WHERE session_id = ?1 \
+             UNION ALL SELECT items FROM session_handovers WHERE session_id = ?1",
             [session],
             |r| r.get(0),
         )

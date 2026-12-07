@@ -230,7 +230,7 @@ pub(crate) trait HarnessDriver: Sync {
 
     /// Whether a rewind starts the agent afresh, with no way into its
     /// session at an earlier point: the next prompt then carries the
-    /// conversation kept, as context ([`crate::rewind::catch_up`]).
+    /// conversation kept, as context ([`crate::carry`]).
     fn rewinds_afresh(&self) -> bool {
         false
     }
