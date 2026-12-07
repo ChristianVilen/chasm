@@ -419,11 +419,17 @@ impl HistoryBrowser {
         cx.notify();
     }
 
-    /// The rows in their groups.
+    /// The rows in their groups. A project's heading counts its sessions
+    /// loaded, `+` while later pages may add to it.
     fn lines(&self) -> Vec<Line> {
+        let more = if self.next.is_some() { "+" } else { "" };
         filter::arrange(&self.hits, self.group, &self.model, Local::now())
             .into_iter()
             .flat_map(|(label, rows)| {
+                let label = match self.group {
+                    Group::Project => format!("{label} · {}{more}", rows.len()),
+                    Group::Day => label,
+                };
                 std::iter::once(Line::Heading(label.into())).chain(rows.into_iter().map(Line::Hit))
             })
             .collect()
@@ -1407,6 +1413,20 @@ impl Render for HistoryBrowser {
                                         .into(),
                                 ))
                             })
+                            .when(
+                                self.group == Group::Project
+                                    && self.next.is_some()
+                                    && status.is_none(),
+                                |d| {
+                                    d.child(heading(
+                                        format!(
+                                            "Grouping the {} sessions loaded; more load as you scroll",
+                                            self.hits.len()
+                                        )
+                                        .into(),
+                                    ))
+                                },
+                            )
                             .child(match status {
                                 Some(status) => note(status),
                                 None => rows.into_any_element(),
@@ -1696,6 +1716,33 @@ mod tests {
             assert_eq!(ids, [1, 5, 6]);
             assert_eq!(p.list.item_count(), 4);
             assert!(!p.earlier);
+        });
+    }
+
+    #[gpui::test]
+    fn project_headings_count_the_rows_loaded_until_the_last_page(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        view.update(cx, |view, _| view.group = Group::Project);
+        answer(&view, last(&sent).0, page(0..20, true), cx);
+        let headings = |view: &HistoryBrowser| -> Vec<String> {
+            (view.lines.iter())
+                .filter_map(|l| match l {
+                    Line::Heading(h) => Some(h.to_string()),
+                    Line::Hit(_) => None,
+                })
+                .collect()
+        };
+        view.read_with(cx, |view, _| {
+            assert_eq!(headings(view), ["Elsewhere · 20+"])
+        });
+        let more = (sent.borrow().iter())
+            .rfind(|(_, r)| matches!(r, FetchReq::BrowseHistory { after: Some(_), .. }))
+            .map(|(id, _)| *id)
+            .unwrap();
+        answer(&view, more, page(20..25, false), cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(headings(view), ["Elsewhere · 25"]);
+            assert_eq!(view.list.item_count(), view.lines.len());
         });
     }
 
