@@ -189,12 +189,13 @@ impl Shell {
                 }
                 // Focus goes back where it was, unless the selection moved
                 // meanwhile; a command then starts from there.
-                match open.restore.filter(|_| open.over == this.selected()) {
-                    Some(handle) => {
-                        window.focus(&handle, cx);
-                        this.refocus = Some(handle);
-                    }
-                    None => this.focus_selected = true,
+                // A command owns focus after it runs, so only dismissing
+                // defers the return to the next frame.
+                let back = open.restore.filter(|_| open.over == this.selected());
+                match (back, event) {
+                    (Some(handle), PaletteEvent::Chose(..)) => window.focus(&handle, cx),
+                    (Some(handle), PaletteEvent::Dismissed(_)) => this.refocus = Some(handle),
+                    (None, _) => this.focus_selected = true,
                 }
                 if let PaletteEvent::Chose(item, _) = event {
                     this.run_item(item, window, cx);

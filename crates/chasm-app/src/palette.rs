@@ -853,7 +853,7 @@ impl Palette {
                     .into_any_element(),
             );
         }
-        let source = if notes.is_empty() {
+        let source = if item.keys.is_empty() {
             div().child("No key; bind one under keys in config.yaml")
         } else {
             div()

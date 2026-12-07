@@ -813,7 +813,20 @@ impl Shell {
     /// one.
     pub(super) fn open_config(&mut self, line: Option<u32>, cx: &mut Context<Self>) {
         match self.app_config(cx) {
-            Some(config) => self.edit(std::path::PathBuf::from(config.path), line, cx),
+            Some(config) => {
+                // A config that was never written is made empty to edit.
+                let path = std::path::PathBuf::from(config.path);
+                if !path.exists() {
+                    let made = path
+                        .parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|()| std::fs::write(&path, ""));
+                    if let Err(e) = made {
+                        return self.hint(format!("Can't create {}: {e}", path.display()), cx);
+                    }
+                }
+                self.edit(path, line, cx)
+            }
             None => self.hint("chasmd hasn't sent the config file's place yet.", cx),
         }
     }

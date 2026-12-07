@@ -152,6 +152,7 @@ const HINTS: &[Hint] = &[
         "windows",
     ),
     hint_of(&["choose-window"], &["w"], "choose"),
+    hint_of(&["command-palette"], &[":"], "commands"),
     hint_of(&["next-attention"], &["Space"], "needs you"),
     hint_of(&["toggle-focus"], &["F"], "focus project"),
     hint_of(&["rename-tab"], &[","], "rename"),

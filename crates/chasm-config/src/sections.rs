@@ -153,7 +153,7 @@ impl Merge<'_> {
         let Ok(key) = keys::parse_key(&entry.key) else {
             return;
         };
-        if key.ctrl && !key.cmd {
+        if key.ctrl && !key.cmd && !key.alt {
             self.warning(
                 line,
                 shown,

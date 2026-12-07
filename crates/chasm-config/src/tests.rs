@@ -538,7 +538,7 @@ fn a_direct_key_that_is_the_prefix_key_is_dropped() {
 #[test]
 fn a_direct_ctrl_or_alt_key_without_cmd_warns() {
     let parsed = parse(
-        "keys:\n  direct:\n    ctrl-l: split-right\n    alt-x: split-down\n    ctrl-cmd-x: split-down\n    alt-cmd-x: split-down\n    ctrl-y: none\n",
+        "keys:\n  direct:\n    ctrl-l: split-right\n    alt-x: split-down\n    ctrl-cmd-x: split-down\n    alt-cmd-x: split-down\n    ctrl-y: none\n    ctrl-alt-l: split-down\n",
     );
     assert!(!parsed.has_errors());
     assert_eq!(
@@ -547,6 +547,8 @@ fn a_direct_ctrl_or_alt_key_without_cmd_warns() {
             "config.yaml:3: warning: keys.direct.ctrl-l: takes ⌃L from terminals and the \
              composer; a key with cmd doesn't",
             "config.yaml:4: warning: keys.direct.alt-x: doesn't work while a terminal has \
+             focus, which keeps ⌥ keys; a key with cmd does",
+            "config.yaml:8: warning: keys.direct.ctrl-alt-l: doesn't work while a terminal has \
              focus, which keeps ⌥ keys; a key with cmd does",
         ]
     );
