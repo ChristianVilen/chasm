@@ -373,6 +373,16 @@ impl ChatView {
         (self.mode == Mode::Active).then(|| self.editor.read(cx).focus_handle(cx))
     }
 
+    /// Inserts `text` at the composer's cursor, over its selection, as a
+    /// paste would, and gives the composer focus. Nothing is sent; the
+    /// draft is kept as any edit's is.
+    pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.clone();
+        editor.update(cx, |editor, cx| editor.paste_text(text, window, cx));
+        let focus = editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
     /// The transcript or its find bar has focus, for their keys.
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
         self.selection.focus_handle(cx).is_focused(window) || self.find_focused(window, cx)

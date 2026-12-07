@@ -7,6 +7,7 @@ mod files;
 mod harness;
 mod history;
 mod icons;
+mod keymap;
 mod markdown_demo;
 mod new_worktree;
 mod notifications;

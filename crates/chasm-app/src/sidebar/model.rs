@@ -24,6 +24,9 @@ pub struct SidebarModel {
     /// Popup shells, which the sidebar doesn't list: at most one row per
     /// worktree, its live one, else its last.
     pub popups: Vec<ShellRow>,
+    /// Terminals running a configured popup's command, which the sidebar
+    /// doesn't list.
+    pub command_popups: Vec<ShellRow>,
     /// Ended sessions, oldest first: not grouped, as the cards keep only
     /// some of them.
     pub ended: Vec<AgentRow>,
@@ -244,6 +247,7 @@ impl SidebarModel {
         let mut sessions: Vec<&SessionSummary> = Vec::new();
         let mut terminals: Vec<&TerminalRow> = Vec::new();
         let mut popups: Vec<&TerminalRow> = Vec::new();
+        let mut command_popups: Vec<ShellRow> = Vec::new();
         let mut daemon = None;
         let mut harnesses = Vec::new();
         for row in rows {
@@ -266,6 +270,9 @@ impl SidebarModel {
                 Row::Session(s) => sessions.push(s),
                 Row::Terminal(t) if t.kind == TerminalKind::Shell => terminals.push(t),
                 Row::Terminal(t) if t.kind == TerminalKind::Popup => popups.push(t),
+                Row::Terminal(t) if t.kind == TerminalKind::CommandPopup => {
+                    command_popups.push(ShellRow::new(t));
+                }
                 Row::Daemon(d) => {
                     daemon = Some(d.phase.clone());
                     harnesses = d.harnesses.clone();
@@ -367,6 +374,7 @@ impl SidebarModel {
             other,
             other_shells,
             popups,
+            command_popups,
             ended,
             daemon,
             harnesses,
@@ -436,6 +444,11 @@ impl SidebarModel {
 
     pub fn shell(&self, id: TerminalId) -> Option<&ShellRow> {
         self.shells().find(|s| s.id == id)
+    }
+
+    /// The terminal that runs a configured popup's command.
+    pub fn command_popup(&self, id: TerminalId) -> Option<&ShellRow> {
+        self.command_popups.iter().find(|p| p.id == id)
     }
 
     /// The popup shell of `worktree`, live or the last one that ended.

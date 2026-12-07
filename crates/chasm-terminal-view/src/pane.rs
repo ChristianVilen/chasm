@@ -27,7 +27,7 @@ use std::time::Duration;
 use chasm_client::terminal::{SendError, Status, Viewer};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
-use chasm_shim_protocol::{Effect, InputEvent, MAX_CELLS, MAX_COLS, MAX_ROWS};
+use chasm_shim_protocol::{Effect, InputEvent, Key, KeyKind, MAX_CELLS, MAX_COLS, MAX_ROWS, Mods};
 use chasm_ui::tokens::ty::{self, Typed};
 use chasm_ui::tokens::{border, color};
 use gpui::{
@@ -554,9 +554,38 @@ impl TerminalPane {
         }
     }
 
-    pub(crate) fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
+    /// Pastes `text`, as ⌘V does: bracketed when the program asked for
+    /// it, without touching the clipboard.
+    pub fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
         if !text.is_empty() && self.takes_input() {
             self.send_input(InputEvent::Paste(text), cx);
+        }
+    }
+
+    /// Types `text` key by key, as if the user had: a newline is Enter.
+    pub fn type_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.takes_input() {
+            return;
+        }
+        for c in text.chars() {
+            let (key, text) = match c {
+                '\n' | '\r' => (Key::Enter, None),
+                '\t' => (Key::Tab, None),
+                c => (Key::Char(c.to_lowercase().to_string()), Some(c.to_string())),
+            };
+            for kind in [KeyKind::Press, KeyKind::Release] {
+                self.send_input(
+                    InputEvent::Key {
+                        key: key.clone(),
+                        mods: Mods(0),
+                        text: text.clone(),
+                        kind,
+                        shifted_key: None,
+                        base_layout_key: None,
+                    },
+                    cx,
+                );
+            }
         }
     }
 

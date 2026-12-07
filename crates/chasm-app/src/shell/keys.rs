@@ -76,6 +76,7 @@ fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::Search
         | Cmd::StepLine { .. }
         | Cmd::Line(_)
+        | Cmd::Popup(_)
         | Cmd::NextAttention => OverHistory::Runs,
         _ => OverHistory::Waits,
     }
@@ -88,6 +89,16 @@ impl Shell {
         match cmd {
             Cmd::TogglePopup => return self.toggle_popup(window, cx),
             Cmd::SendPrefix => return self.send_prefix(window, cx),
+            Cmd::Popup(n) => {
+                return match self.keymap.call(cmd).cloned() {
+                    Some(call) => self.run_popup(call, window, cx),
+                    None => self.hint(format!("No popup is bound as call {n}."), cx),
+                };
+            }
+            // A configured popup is dismissed as a pane is closed.
+            Cmd::ClosePane if self.popup.as_ref().is_some_and(|p| p.command.is_some()) => {
+                return self.hide_popup(cx);
+            }
             _ => {}
         }
         if self.popup.is_some()

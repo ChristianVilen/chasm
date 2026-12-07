@@ -1,0 +1,480 @@
+//! Configured popups: a command run once over the window, whose result
+//! goes to where the popup was opened from.
+//!
+//! A popup is the shell's [`Popup`](super::Popup) with a [`CommandRun`]: it
+//! shares the window's overlay, focus and dismissal with the popup shell.
+//! chasmd runs the command as a terminal in no layout (`RunPopup`), with the
+//! environment `CHASM_POPUP_OUTPUT` (a fresh file), `CHASM_POPUP_TARGET`,
+//! `CHASM_POPUP_FG`, `CHASM_POPUP_HARNESS` and `CHASM_PANE_DIR`. If it exits 0
+//! and wrote something to the file, the text goes, unchanged, to the target
+//! fixed when the popup opened: a composer's cursor, a terminal's paste or
+//! typed input, or the clipboard when there is none left.
+
+use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chasm_client::terminal::Status;
+use chasm_config::{Dir, Paste};
+use chasm_model::{ActionId, TerminalId};
+use chasm_protocol::TerminalLifecycle;
+use chasm_protocol::{ActResult, Action, Created};
+use gpui::{ClipboardItem, Context, FocusHandle, Focusable as _, WeakEntity, Window};
+
+use super::{Popup, Shell};
+use crate::chat::ChatView;
+use crate::keymap::Call;
+
+/// Where a popup's result goes.
+pub(super) enum Target {
+    /// Nowhere in particular: the clipboard.
+    None,
+    /// A terminal's pane.
+    Terminal(TerminalId),
+    /// A chat's composer.
+    Composer(WeakEntity<ChatView>),
+}
+
+impl Target {
+    fn name(&self) -> &'static str {
+        match self {
+            Target::None => "none",
+            Target::Terminal(_) => "terminal",
+            Target::Composer(_) => "composer",
+        }
+    }
+}
+
+/// A command popup's run.
+pub(super) struct CommandRun {
+    pub name: String,
+    /// The directory it runs in, as the header shows it.
+    pub dir: String,
+    pub target: Target,
+    pub paste: Paste,
+    /// The result file the command writes.
+    pub output: PathBuf,
+    /// The `RunPopup` waiting for its result.
+    pub action: ActionId,
+    pub terminal: Option<TerminalId>,
+    /// How the command ended, if it failed: the popup stays until a key.
+    pub failed: Option<String>,
+    /// Its size, in cells.
+    pub size: (u16, u16),
+}
+
+/// What a cell of the popup's terminal is, in pixels, as far as sizing its
+/// card goes.
+pub(super) const CELL: (f32, f32) = (8., 17.);
+
+impl Shell {
+    /// Opens the popup `call` names, over the selection, from where focus
+    /// is now. Opening one again, or the key that closes a pane, closes it.
+    pub(super) fn run_popup(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(popup) = &self.popup {
+            if popup.command.is_some() {
+                self.hide_popup(cx);
+            }
+            return;
+        }
+        if self.sheet.is_some()
+            || self.chooser.is_some()
+            || self.renaming.is_some()
+            || self.history.is_some()
+        {
+            return;
+        }
+        let Some(def) = self.interaction.popups.get(&call.name).cloned() else {
+            return self.hint("No popup of that name is configured.", cx);
+        };
+        let Some(worktree) = self.selected_worktree() else {
+            return self.hint(
+                "A popup opens in a worktree, and this selection has none.",
+                cx,
+            );
+        };
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; the popup can't start now.", cx);
+        }
+        let focused = window.focused(cx);
+        let (target, pane_dir, fg, harness) = self.popup_target(&worktree, focused.as_ref(), cx);
+        let dir = self.popup_dir(&def.dir, &worktree, &pane_dir);
+        let output = match create_output() {
+            Ok(path) => path,
+            Err(e) => return self.hint(format!("Can't make the popup's result file: {e}"), cx),
+        };
+        let command = if call.args.is_empty() {
+            def.command.clone()
+        } else {
+            format!("{} {}", def.command, call.args)
+        };
+        let mut env = vec![
+            ("CHASM_POPUP_OUTPUT".to_owned(), output.display().to_string()),
+            ("CHASM_POPUP_TARGET".to_owned(), target.name().to_owned()),
+            ("CHASM_PANE_DIR".to_owned(), pane_dir),
+        ];
+        if let Some(fg) = fg {
+            env.push(("CHASM_POPUP_FG".to_owned(), fg));
+        }
+        if let Some(harness) = harness {
+            env.push(("CHASM_POPUP_HARNESS".to_owned(), harness));
+        }
+        let viewport = window.viewport_size();
+        let window_cells = (
+            cells(f32::from(viewport.width), CELL.0),
+            cells(f32::from(viewport.height), CELL.1),
+        );
+        let size = def
+            .size
+            .resolve(&self.interaction.popup_sizes, window_cells);
+        let action = Action::RunPopup {
+            worktree: worktree.clone(),
+            command,
+            cwd: dir.clone(),
+            env,
+        };
+        let action = self.hub.update(cx, |hub, _| hub.act(action));
+        let restore = focused;
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.notice = None;
+        self.popup = Some(Popup {
+            worktree,
+            restore,
+            over: self.selected(),
+            shown: None,
+            focus,
+            focus_pane: true,
+            after: None,
+            command: Some(Box::new(CommandRun {
+                name: call.name,
+                dir,
+                target,
+                paste: def.paste,
+                output,
+                action,
+                terminal: None,
+                failed: None,
+                size,
+            })),
+        });
+        cx.notify();
+    }
+
+    /// What has focus, as a place for a result: the target, its directory,
+    /// the foreground process of a terminal, the harness of a composer.
+    fn popup_target(
+        &self,
+        worktree: &chasm_protocol::WorktreeRef,
+        focused: Option<&FocusHandle>,
+        cx: &Context<Self>,
+    ) -> (Target, String, Option<String>, Option<String>) {
+        let none = || (Target::None, worktree.path.clone(), None, None);
+        let Some(focused) = focused else {
+            return none();
+        };
+        let terminal = self
+            .terminals
+            .iter()
+            .find(|(_, m)| m.pane.focus_handle(cx) == *focused)
+            .map(|(id, _)| *id);
+        if let Some(id) = terminal {
+            let row = self.model.shell(id);
+            let dir = row
+                .and_then(|r| r.cwd.clone())
+                .unwrap_or_else(|| worktree.path.clone());
+            let fg = row.and_then(|r| r.foreground.clone());
+            return (Target::Terminal(id), dir, fg, None);
+        }
+        if let Some(chat) = self.selected_chat()
+            && chat.read(cx).composer_focus(cx).as_ref() == Some(focused)
+        {
+            let agent = self.model.agent(chat.read(cx).session());
+            let dir = agent.map_or_else(|| worktree.path.clone(), |a| a.cwd.clone());
+            let harness = agent.map(|a| a.harness.as_str().to_owned());
+            return (Target::Composer(chat.downgrade()), dir, None, harness);
+        }
+        none()
+    }
+
+    /// Where a popup with `dir` runs: `pane_dir` is the target's directory.
+    fn popup_dir(
+        &self,
+        dir: &Dir,
+        worktree: &chasm_protocol::WorktreeRef,
+        pane_dir: &str,
+    ) -> String {
+        match dir {
+            Dir::Pane => pane_dir.to_owned(),
+            Dir::Worktree => worktree.path.clone(),
+            Dir::Project => self
+                .model
+                .projects
+                .iter()
+                .find(|p| p.id == worktree.project)
+                .map_or_else(|| worktree.path.clone(), |p| p.root.clone()),
+            Dir::Path(path) => {
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_default();
+                let path = chasm_config::expand_home(path, &home);
+                if path.is_absolute() {
+                    path
+                } else {
+                    Path::new(pane_dir).join(path)
+                }
+                .display()
+                .to_string()
+            }
+        }
+    }
+
+    /// The popup's `RunPopup` was answered. Returns whether it was one.
+    pub(super) fn command_acked(
+        &mut self,
+        id: ActionId,
+        result: &ActResult,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let terminal = match result {
+            ActResult::Done {
+                created: Some(Created::Terminal { terminal }),
+                ..
+            } => Some(*terminal),
+            _ => None,
+        };
+        if let Some(at) = self.orphaned_popups.iter().position(|a| *a == id) {
+            self.orphaned_popups.remove(at);
+            if let Some(terminal) = terminal {
+                self.close_popup_terminal(terminal, cx);
+            }
+            return true;
+        }
+        let Some(command) = self
+            .popup
+            .as_mut()
+            .and_then(|p| p.command.as_mut())
+            .filter(|c| c.action == id)
+        else {
+            return false;
+        };
+        match (result, terminal) {
+            (ActResult::Rejected { reason }, _) => {
+                let notice = format!(
+                    "Couldn't open the popup: {}",
+                    crate::actions::draft::describe(reason)
+                );
+                self.hide_popup(cx);
+                self.notice = Some(notice);
+            }
+            (_, terminal) => command.terminal = terminal,
+        }
+        cx.notify();
+        true
+    }
+
+    fn close_popup_terminal(&mut self, terminal: TerminalId, cx: &mut Context<Self>) {
+        self.hub
+            .update(cx, |hub, _| hub.act(Action::CloseTerminal { terminal }));
+    }
+
+    /// Ends a command popup that is no longer shown: the command is hung
+    /// up and its result file removed.
+    pub(super) fn end_command(&mut self, command: &CommandRun, cx: &mut Context<Self>) {
+        let _ = fs::remove_file(&command.output);
+        match command.terminal {
+            Some(terminal) => self.close_popup_terminal(terminal, cx),
+            // Its terminal is closed once chasmd names it.
+            None => self.orphaned_popups.push(command.action),
+        }
+    }
+
+    /// Shows the command's terminal once it runs, and finishes the popup
+    /// when the command ends.
+    pub(super) fn reconcile_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popup) = &self.popup else {
+            return;
+        };
+        let Some(command) = &popup.command else {
+            return;
+        };
+        let Some(id) = command.terminal else {
+            return;
+        };
+        let row = self.model.command_popup(id).cloned();
+        let index = self.index_current(cx);
+        let ended: Option<(Option<i32>, Option<i32>)> = match (popup.shown, &row) {
+            (Some((_, run)), _) => {
+                let mounted = self.terminals.get(&id).filter(|m| m.run == run);
+                match mounted.map(|m| m.pane.read(cx).status().clone()) {
+                    Some(Status::Exited { status, signal }) => Some((status, signal)),
+                    _ => None,
+                }
+            }
+            (None, Some(row)) => match &row.lifecycle {
+                TerminalLifecycle::Running {} => {
+                    let run = row.run;
+                    if !self.terminals.get(&id).is_some_and(|m| m.run == run) {
+                        self.mount(id, run, true, window, cx);
+                    }
+                    if let Some(popup) = &mut self.popup {
+                        popup.shown = Some((id, run));
+                    }
+                    None
+                }
+                TerminalLifecycle::Exited { status, signal } => Some((*status, *signal)),
+                TerminalLifecycle::Failed { message } | TerminalLifecycle::Blocked { message } => {
+                    let notice = format!("The popup's command couldn't run: {message}");
+                    self.hide_popup(cx);
+                    self.notice = Some(notice);
+                    return;
+                }
+                TerminalLifecycle::Starting {} => None,
+            },
+            (None, None) if index => {
+                self.hide_popup(cx);
+                self.notice = Some("The popup's command ended as it started.".to_owned());
+                return;
+            }
+            (None, None) => None,
+        };
+        if let Some((status, signal)) = ended {
+            self.command_ended(status, signal, window, cx);
+            return;
+        }
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        if let Some((id, _)) = popup.shown
+            && popup.focus_pane
+            && let Some(mounted) = self.terminals.get(&id)
+        {
+            popup.focus_pane = false;
+            let pane = mounted.pane.focus_handle(cx);
+            if self.prefix.is_armed() {
+                self.prefix.retarget(Some(pane));
+            } else {
+                window.focus(&pane, cx);
+            }
+        }
+    }
+
+    /// The command exited: with status 0 its result goes to the target;
+    /// otherwise the popup stays, showing how it ended, until a key.
+    fn command_ended(
+        &mut self,
+        status: Option<i32>,
+        signal: Option<i32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if status == Some(0) && signal.is_none() {
+            return self.finish_command(window, cx);
+        }
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        let Some(command) = popup.command.as_mut() else {
+            return;
+        };
+        if command.failed.is_none() {
+            command.failed = Some(match (status, signal) {
+                (_, Some(signal)) => format!("{} was killed by signal {signal}", command.name),
+                (Some(status), None) => format!("{} exited with status {status}", command.name),
+                (None, None) => format!("{} exited", command.name),
+            });
+            // A key anywhere in the popup closes it.
+            window.focus(&popup.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Closes the popup and gives what the command wrote to the target.
+    fn finish_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(command) = self.popup.as_ref().and_then(|p| p.command.as_ref()) else {
+            return;
+        };
+        let text = fs::read(&command.output)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        let (target, paste) = match &command.target {
+            Target::None => (Target::None, command.paste),
+            Target::Terminal(id) => (Target::Terminal(*id), command.paste),
+            Target::Composer(chat) => (Target::Composer(chat.clone()), command.paste),
+        };
+        self.hide_popup(cx);
+        if !text.is_empty() {
+            self.deliver(target, paste, text, window, cx);
+        }
+    }
+
+    /// Puts `text` where the popup was opened from, or on the clipboard.
+    fn deliver(
+        &mut self,
+        target: Target,
+        paste: Paste,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            Target::Composer(chat) => {
+                if let Some(chat) = chat.upgrade() {
+                    chat.update(cx, |chat, cx| chat.insert_text(&text, window, cx));
+                    return;
+                }
+            }
+            Target::Terminal(id) => {
+                let live = self
+                    .terminals
+                    .get(&id)
+                    .filter(|m| !matches!(m.pane.read(cx).status(), Status::Exited { .. }))
+                    .map(|m| m.pane.clone());
+                if let Some(pane) = live {
+                    pane.update(cx, |pane, cx| match paste {
+                        Paste::Paste => pane.paste_text(text, cx),
+                        Paste::Typed => pane.type_text(&text, cx),
+                    });
+                    return;
+                }
+            }
+            Target::None => {}
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notice = Some("Copied the popup's result to the clipboard.".to_owned());
+        cx.notify();
+    }
+}
+
+fn cells(pixels: f32, cell: f32) -> u16 {
+    (pixels / cell).clamp(1., f32::from(u16::MAX)) as u16
+}
+
+/// A new, empty, private file for a popup's result.
+fn create_output() -> std::io::Result<PathBuf> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    for attempt in 0..16 {
+        let path = std::env::temp_dir().join(format!(
+            "chasm-popup-{}-{nanos}-{attempt}",
+            std::process::id()
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.flush()?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+}

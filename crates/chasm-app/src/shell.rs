@@ -7,6 +7,7 @@
 //! shows in the main area by itself until something else is selected.
 
 mod banners;
+mod command_popup;
 mod config_banner;
 mod crash_banner;
 mod keys;
@@ -27,7 +28,7 @@ use chasm_editor::Editor;
 use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{LayoutAction, PlaceResource, Placement};
 use chasm_protocol::{
-    ActResult, Action, Created, DaemonPhase, Key, ProjectId, Refusal, Rejection, Row,
+    ActResult, Action, Created, DaemonPhase, Interaction, Key, ProjectId, Refusal, Rejection, Row,
     TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
 };
 use chasm_shim_protocol::{InputEvent, Key as TermKey, KeyKind, Mods, Rgb};
@@ -44,6 +45,7 @@ use crate::actions::draft::describe;
 use crate::actions::focus::{FocusOp, Undo, UndoOffer};
 use crate::chat::{self, ChatView};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
+use crate::keymap::Keymap;
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
 use crate::remove_worktree::{RecentlyRemoved, RemoveEvent, RemoveWorktree};
@@ -106,11 +108,6 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("cmd-t", NewAgent, ctx),
             KeyBinding::new("cmd-n", NewWorktreeAgent, ctx),
         ]);
-        cx.bind_keys(
-            prefix::SHORTCUTS
-                .iter()
-                .map(|(key, cmd)| KeyBinding::new(key, Run(*cmd), ctx)),
-        );
     }
     let not_terminal = format!("{shell} && !{}", chasm_terminal_view::KEY_CONTEXT);
     // Not while the composer's completion menu shows: its ctrl-n moves in it.
@@ -122,11 +119,6 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("ctrl-t", NewAgent, ctx),
             KeyBinding::new("ctrl-n", NewWorktreeAgent, ctx),
         ]);
-        cx.bind_keys(
-            prefix::ALT_SHORTCUTS
-                .iter()
-                .map(|(key, cmd)| KeyBinding::new(key, Run(*cmd), ctx)),
-        );
     }
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
@@ -141,7 +133,10 @@ pub fn init(cx: &mut App) {
         &TEXT_SIZE_KEYS,
     ]
     .concat();
-    prefix::bind_keys("Shell", &global, cx);
+    prefix::bind_keys(&global, cx);
+    // The prefix and the shortcuts: the built-in ones until chasmd
+    // publishes the config.
+    crate::keymap::apply(&Keymap::default(), cx);
     chasm_terminal_view::bind_keys(cx);
 }
 
@@ -170,6 +165,8 @@ struct Popup {
     focus_pane: bool,
     /// The run that had ended when it opened: it waits for another.
     after: Option<(TerminalId, RunSeq)>,
+    /// What a configured popup runs; the popup shell has none.
+    command: Option<Box<command_popup::CommandRun>>,
 }
 
 /// An `EnsurePopup` waiting for its result.
@@ -291,6 +288,10 @@ pub struct Shell {
     config_dismissed: config_banner::Dismissed,
     /// Crash reports not seen yet, as of startup.
     crash: Option<crash_banner::CrashNotice>,
+    /// The keys in force: the built-in ones with the config's over them.
+    keymap: Keymap,
+    /// The config's keys and popups the keymap was made from.
+    interaction: Interaction,
     sheet: Option<(gpui::AnyView, Subscription)>,
     /// A sheet a menu asked for, opened at the next render, which has the
     /// window.
@@ -310,6 +311,9 @@ pub struct Shell {
     popup: Option<Popup>,
     peek: Entity<HoverPeek>,
     ensuring: HashMap<WorktreeRef, Ensuring>,
+    /// `RunPopup`s of popups closed before chasmd answered: the terminal each
+    /// started is closed when it is named.
+    orphaned_popups: Vec<ActionId>,
     /// The sidebar's folds, kept in the `Workspace`'s `ui_state`.
     folds: Folds,
     /// The text size: `ui.text_size` from chasmd's config, and the offset
@@ -483,6 +487,8 @@ impl Shell {
             notice: None,
             config_dismissed: config_banner::Dismissed::default(),
             crash,
+            keymap: Keymap::default(),
+            interaction: Interaction::default(),
             sheet: None,
             pending_sheet: None,
             chooser: None,
@@ -495,6 +501,7 @@ impl Shell {
             popup: None,
             peek,
             ensuring: HashMap::new(),
+            orphaned_popups: Vec::new(),
             folds: Folds::default(),
             text_size: TextSize::default(),
             ui_dirty: false,
@@ -803,6 +810,10 @@ impl Shell {
         if let Some(config) = &view.config {
             self.config_dismissed.read(&config.diagnostics);
         }
+        let interaction = (view.config.as_ref())
+            .map(|c| (*c.interaction).clone())
+            .unwrap_or_default();
+        let new_keys = (interaction != self.interaction).then_some(interaction);
         if self.ui_state_seen.as_ref() != Some(&view.ui_state) {
             let first = self.ui_state_seen.is_none();
             self.ui_state_seen = Some(view.ui_state.clone());
@@ -858,6 +869,11 @@ impl Shell {
         self.workspace_loaded = true;
         self.save_ui_state(cx);
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
+        if let Some(interaction) = new_keys {
+            self.keymap = Keymap::new(&interaction);
+            self.interaction = interaction;
+            crate::keymap::apply(&self.keymap, cx);
+        }
         if renamed_gone {
             self.renaming = None;
             self.focus_selected = true;
@@ -1873,6 +1889,9 @@ impl Shell {
             self.save_ui_state(cx);
             return;
         }
+        if self.command_acked(acked.id, &acked.result, cx) {
+            return;
+        }
         let ensured = self
             .ensuring
             .iter()
@@ -2184,7 +2203,7 @@ impl Shell {
         let Some(origin) = self.prefix.disarm() else {
             return;
         };
-        let command = prefix::command(&event.keystroke);
+        let command = self.keymap.command(&event.keystroke);
         self.prefix.held = Some(Held::new(&event.keystroke.key, window.modifiers()));
         // What the command would act on isn't what it was armed over. The
         // next agent that needs the user is the channel's, not the
@@ -2260,6 +2279,7 @@ impl Shell {
             focus,
             focus_pane: true,
             after,
+            command: None,
         });
         cx.notify();
     }
@@ -2270,6 +2290,9 @@ impl Shell {
         let Some(popup) = self.popup.take() else {
             return;
         };
+        if let Some(command) = &popup.command {
+            self.end_command(command, cx);
+        }
         let restore = popup.restore.filter(|_| popup.over == self.selected());
         // The armed prefix was armed in the popup: it gives focus back
         // there instead.
@@ -2306,6 +2329,9 @@ impl Shell {
         let Some(popup) = &self.popup else {
             return;
         };
+        if popup.command.is_some() {
+            return self.reconcile_command(window, cx);
+        }
         let row = self.model.popup(&popup.worktree).filter(|r| {
             popup
                 .after
@@ -2421,14 +2447,42 @@ impl Shell {
         let mounted = popup
             .shown
             .and_then(|(id, run)| self.terminals.get(&id).filter(|m| m.run == run));
-        let name = match (row, mounted) {
-            (Some(row), Some(_)) => row.name().to_owned(),
+        let command = popup.command.as_deref();
+        let name = match (command, row, mounted) {
+            (Some(command), ..) => command.name.clone(),
+            (None, Some(row), Some(_)) => row.name().to_owned(),
             _ => "popup shell".to_owned(),
         };
-        let path = row
-            .and_then(|r| r.cwd.clone())
-            .unwrap_or_else(|| popup.worktree.path.clone());
+        let path = match command {
+            Some(command) => command.dir.clone(),
+            None => row
+                .and_then(|r| r.cwd.clone())
+                .unwrap_or_else(|| popup.worktree.path.clone()),
+        };
         let viewport = window.viewport_size();
+        // A configured popup is as big as its size says; the popup shell is
+        // a share of the window.
+        let (card_w, card_h) = match command {
+            Some(command) => (
+                px(command.size.0 as f32 * command_popup::CELL.0 + 24.).min(viewport.width * 0.96),
+                px(command.size.1 as f32 * command_popup::CELL.1 + 50.).min(viewport.height * 0.96),
+            ),
+            None => (
+                (viewport.width * 0.74).min(px(1000.)),
+                (viewport.height * 0.66).min(px(620.)),
+            ),
+        };
+        let failed = command.and_then(|c| c.failed.clone());
+        let starting = if command.is_some() {
+            "Starting…"
+        } else {
+            "Starting popup shell…"
+        };
+        let tip = if command.is_some() {
+            "Close"
+        } else {
+            "Hide, the shell keeps running (⌃F p)"
+        };
         let hide = cx.listener(|this, _: &ClickEvent, _, cx| this.hide_popup(cx));
         let header = div()
             .flex_none()
@@ -2460,15 +2514,7 @@ impl Shell {
                     .text_color(style::faint())
                     .child(SharedString::from(sidebar::tilde(&path))),
             )
-            .child(
-                split::pane_button(
-                    "popup-hide".into(),
-                    Icon::X,
-                    "Hide, the shell keeps running (⌃F p)",
-                    true,
-                )
-                .on_click(hide),
-            );
+            .child(split::pane_button("popup-hide".into(), Icon::X, tip, true).on_click(hide));
         let body = match mounted {
             Some(mounted) => div()
                 .flex_1()
@@ -2488,7 +2534,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(placeholder("Starting popup shell…")),
+                .child(placeholder(starting)),
         };
         Some(
             div()
@@ -2512,8 +2558,8 @@ impl Shell {
                     div()
                         .id("popup")
                         .track_focus(&popup.focus)
-                        .w((viewport.width * 0.74).min(px(1000.)))
-                        .h((viewport.height * 0.66).min(px(620.)))
+                        .w(card_w)
+                        .h(card_h)
                         .flex()
                         .flex_col()
                         .bg(style::well())
@@ -2526,8 +2572,29 @@ impl Shell {
                             chasm_ui::shadow(gpui::black().opacity(0.55), 24., 64., 0.),
                         ])
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        // A command that failed stays until a key.
+                        .when(failed.is_some(), |card| {
+                            card.on_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| {
+                                this.hide_popup(cx);
+                                cx.stop_propagation();
+                            }))
+                        })
                         .child(header)
-                        .child(body),
+                        .child(body)
+                        .children(failed.map(|message| {
+                            div()
+                                .flex_none()
+                                .px(style::r(12.))
+                                .py(style::r(6.))
+                                .border_t_1()
+                                .border_color(style::border())
+                                .bg(style::panel())
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::fail())
+                                .child(SharedString::from(format!(
+                                    "{message}. Press any key to close."
+                                )))
+                        })),
                 )
                 .into_any_element(),
         )
@@ -3148,9 +3215,11 @@ impl Shell {
             )
             .children(self.prefix.is_armed().then(|| {
                 // It covers what's under it, so it disarms on its own.
-                prefix::bar().occlude().capture_any_mouse_down(cx.listener(
-                    |this, _: &MouseDownEvent, window, cx| this.cancel_prefix(window, cx),
-                ))
+                prefix::bar(&self.keymap)
+                    .occlude()
+                    .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.cancel_prefix(window, cx)
+                    }))
             }))
             .child(
                 div()

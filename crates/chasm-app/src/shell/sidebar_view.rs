@@ -688,6 +688,7 @@ pub(super) mod tests {
                     path: "/c.yaml".into(),
                     editor: None,
                     text_size,
+                    interaction: Default::default(),
                     diagnostics: Vec::new(),
                 }),
                 rows: Vec::new(),

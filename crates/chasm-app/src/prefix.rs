@@ -9,10 +9,11 @@
 
 use chasm_protocol::layout::{Axis, Direction};
 use gpui::{
-    App, Div, FocusHandle, FontWeight, KeyBinding, KeybindingKeystroke, Keystroke, Modifiers,
-    NoAction, SharedString, actions, div, prelude::*,
+    App, Div, FocusHandle, FontWeight, KeyBinding, Modifiers, NoAction, SharedString, actions, div,
+    prelude::*,
 };
 
+use crate::keymap::Keymap;
 use crate::style;
 use crate::style::Typed as _;
 
@@ -88,6 +89,8 @@ pub enum Cmd {
     ToggleFocus,
     /// Shows the changes panel beside the tabs, or hides it.
     ToggleChanges,
+    /// Runs a configured popup: the call `n` of the keymap.
+    Popup(u16),
     /// A key kept for a later feature: it only says so.
     Reserved(&'static str),
 }
@@ -100,228 +103,111 @@ pub struct Run(pub Cmd);
 /// The key context of the armed prefix's element.
 pub const KEY_CONTEXT: &str = "Prefix";
 
-/// The keys the armed prefix takes, as [`Keystroke::parse`] reads them,
-/// and what each runs. A shifted symbol is written as the symbol, so it
-/// matches whatever keys type it.
-pub const COMMANDS: &[(&str, Cmd)] = {
-    use Cmd::*;
-    use Direction::*;
-    &[
-        ("c", NewShellTab),
-        ("ctrl-o", NewShellIn),
-        ("shift-c", NewShellIn),
-        ("t", NewAgentTab),
-        (
-            "v",
-            Split {
-                agent: false,
-                axis: Axis::LeftRight,
-            },
-        ),
-        (
-            "%",
-            Split {
-                agent: false,
-                axis: Axis::LeftRight,
-            },
-        ),
-        (
-            "s",
-            Split {
-                agent: false,
-                axis: Axis::TopBottom,
-            },
-        ),
-        (
-            "\"",
-            Split {
-                agent: false,
-                axis: Axis::TopBottom,
-            },
-        ),
-        (
-            "shift-v",
-            Split {
-                agent: true,
-                axis: Axis::LeftRight,
-            },
-        ),
-        (
-            "shift-s",
-            Split {
-                agent: true,
-                axis: Axis::TopBottom,
-            },
-        ),
-        ("n", StepTab { forward: true }),
-        ("shift-n", StepTab { forward: false }),
-        ("1", Tab(1)),
-        ("2", Tab(2)),
-        ("3", Tab(3)),
-        ("4", Tab(4)),
-        ("5", Tab(5)),
-        ("6", Tab(6)),
-        ("7", Tab(7)),
-        ("8", Tab(8)),
-        ("9", Tab(9)),
-        ("tab", LastTab),
-        ("w", ChooseWindow),
-        (",", RenameTab),
-        ("&", CloseTab),
-        ("x", ClosePane),
-        ("(", StepLine { forward: false }),
-        (")", StepLine { forward: true }),
-        ("h", Focus(Left)),
-        ("j", Focus(Down)),
-        ("k", Focus(Up)),
-        ("l", Focus(Right)),
-        ("left", Focus(Left)),
-        ("down", Focus(Down)),
-        ("up", Focus(Up)),
-        ("right", Focus(Right)),
-        ("o", Cycle { forward: true }),
-        ("z", ToggleZoom),
-        ("<", Resize(Left)),
-        (">", Resize(Right)),
-        ("-", Resize(Up)),
-        ("+", Resize(Down)),
-        ("p", TogglePopup),
-        ("a", SendPrefix),
-        ("space", NextAttention),
-        ("shift-f", ToggleFocus),
-        ("e", OpenInEditor),
-        ("d", ToggleChanges),
-        ("f", Reserved("⌃F f is kept for the file picker.")),
-    ]
-};
-
-/// The direct shortcuts: they run their command without the prefix, from
-/// a terminal too, as each has ⌘, which a terminal never takes.
-pub const SHORTCUTS: &[(&str, Cmd)] = {
-    use Cmd::*;
-    use Direction::*;
-    &[
-        (
-            "cmd-d",
-            Split {
-                agent: false,
-                axis: Axis::LeftRight,
-            },
-        ),
-        (
-            "shift-cmd-d",
-            Split {
-                agent: false,
-                axis: Axis::TopBottom,
-            },
-        ),
-        ("ctrl-cmd-h", Focus(Left)),
-        ("ctrl-cmd-j", Focus(Down)),
-        ("ctrl-cmd-k", Focus(Up)),
-        ("ctrl-cmd-l", Focus(Right)),
-        ("ctrl-cmd-left", Focus(Left)),
-        ("ctrl-cmd-down", Focus(Down)),
-        ("ctrl-cmd-up", Focus(Up)),
-        ("ctrl-cmd-right", Focus(Right)),
-        ("alt-cmd-left", Focus(Left)),
-        ("alt-cmd-down", Focus(Down)),
-        ("alt-cmd-up", Focus(Up)),
-        ("alt-cmd-right", Focus(Right)),
-        ("cmd-]", Cycle { forward: true }),
-        ("cmd-[", Cycle { forward: false }),
-        ("ctrl-cmd-z", ToggleZoom),
-        ("shift-cmd-enter", ToggleZoom),
-        ("shift-ctrl-cmd-h", Resize(Left)),
-        ("shift-ctrl-cmd-j", Resize(Down)),
-        ("shift-ctrl-cmd-k", Resize(Up)),
-        ("shift-ctrl-cmd-l", Resize(Right)),
-        ("shift-ctrl-cmd-left", Resize(Left)),
-        ("shift-ctrl-cmd-down", Resize(Down)),
-        ("shift-ctrl-cmd-up", Resize(Up)),
-        ("shift-ctrl-cmd-right", Resize(Right)),
-        ("cmd-w", CloseTerminal),
-        ("cmd-k", Search),
-        ("cmd-o", OpenInEditor),
-        ("cmd-1", Line(1)),
-        ("cmd-2", Line(2)),
-        ("cmd-3", Line(3)),
-        ("cmd-4", Line(4)),
-        ("cmd-5", Line(5)),
-        ("cmd-6", Line(6)),
-        ("cmd-7", Line(7)),
-        ("cmd-8", Line(8)),
-        ("cmd-9", Line(9)),
-    ]
-};
-
-/// Direct shortcuts with ⌥, which a terminal's program owns: they run
-/// from everywhere else.
-pub const ALT_SHORTCUTS: &[(&str, Cmd)] = {
-    use Cmd::*;
-    &[
-        ("alt-1", Line(1)),
-        ("alt-2", Line(2)),
-        ("alt-3", Line(3)),
-        ("alt-4", Line(4)),
-        ("alt-5", Line(5)),
-        ("alt-6", Line(6)),
-        ("alt-7", Line(7)),
-        ("alt-8", Line(8)),
-        ("alt-9", Line(9)),
-    ]
-};
-
-/// What the bar lists: keys, what they do, and whether it goes at the
-/// bar's end, by the cancel key.
-const HINTS: &[(&[&str], &str, bool)] = &[
-    (&["v"], "split right", false),
-    (&["s"], "split down", false),
-    (&["c"], "new window", false),
-    (&["t"], "new agent", false),
-    (&["V", "S"], "agent split", false),
-    (&["⌃O"], "window in…", false),
-    (&["n", "N", "1–9", "⇥"], "windows", false),
-    (&["w"], "choose", false),
-    (&["Space"], "needs you", false),
-    (&["F"], "focus project", false),
-    (&[","], "rename", false),
-    (&["&"], "close window", false),
-    (&["(", ")"], "line", false),
-    (&["p"], "popup", false),
-    (&["e"], "editor", false),
-    (&["d"], "changes", false),
-    (&["h", "j", "k", "l"], "move", false),
-    (&["z"], "zoom", false),
-    (&["x"], "close", false),
-    (&["o"], "next", false),
-    (&["<", ">", "+", "-"], "resize", false),
-    (&["a"], "send ⌃F", true),
-];
-
-/// The command `keystroke` runs, if any, matched as a binding is, so a
-/// shifted symbol matches by the character it types.
-pub fn command(keystroke: &Keystroke) -> Option<Cmd> {
-    COMMANDS.iter().find_map(|(key, cmd)| {
-        let key = Keystroke::parse(key).ok()?;
-        keystroke
-            .should_match(&KeybindingKeystroke::from_keystroke(key))
-            .then_some(*cmd)
-    })
+/// What the bar lists: the commands whose keys it shows, what they do,
+/// and whether it goes at the bar's end, by the cancel key. The keys come
+/// from the keymap; `labels` are how the built-in keys are shown, grouped.
+struct Hint {
+    commands: &'static [&'static str],
+    labels: &'static [&'static str],
+    text: &'static str,
 }
 
-/// Binds ⌃F to arm the prefix from anywhere in `shell_context` that isn't
-/// the armed prefix, and from the composer's and History's search fields
-/// over the editor's own ⌃F.
-/// Registered after the editor's bindings, so it wins in those fields.
-/// `global` are the keys bound outside every context: the armed prefix
-/// unbinds them, so they reach it as unknown keys and only disarm it.
-pub fn bind_keys(shell_context: &str, global: &[&'static str], cx: &mut App) {
-    let anywhere = format!("{shell_context} && !{KEY_CONTEXT}");
-    cx.bind_keys([
-        KeyBinding::new("ctrl-f", ArmPrefix, Some(anywhere.as_str())),
-        KeyBinding::new("ctrl-f", ArmPrefix, Some("Composer > Editor")),
-        KeyBinding::new("ctrl-f", ArmPrefix, Some("History > Editor")),
-    ]);
+const fn hint_of(
+    commands: &'static [&'static str],
+    labels: &'static [&'static str],
+    text: &'static str,
+) -> Hint {
+    Hint {
+        commands,
+        labels,
+        text,
+    }
+}
+
+const HINTS: &[Hint] = &[
+    hint_of(&["split-right"], &["v"], "split right"),
+    hint_of(&["split-down"], &["s"], "split down"),
+    hint_of(&["new-shell-tab"], &["c"], "new window"),
+    hint_of(&["new-agent-tab"], &["t"], "new agent"),
+    hint_of(
+        &["split-agent-right", "split-agent-down"],
+        &["V", "S"],
+        "agent split",
+    ),
+    hint_of(&["new-shell-in"], &["⌃O"], "window in…"),
+    hint_of(
+        &[
+            "next-tab", "prev-tab", "tab-1", "tab-2", "tab-3", "tab-4", "tab-5", "tab-6", "tab-7",
+            "tab-8", "tab-9", "last-tab",
+        ],
+        &["n", "N", "1–9", "⇥"],
+        "windows",
+    ),
+    hint_of(&["choose-window"], &["w"], "choose"),
+    hint_of(&["next-attention"], &["Space"], "needs you"),
+    hint_of(&["toggle-focus"], &["F"], "focus project"),
+    hint_of(&["rename-tab"], &[","], "rename"),
+    hint_of(&["close-tab"], &["&"], "close window"),
+    hint_of(&["prev-line", "next-line"], &["(", ")"], "line"),
+    hint_of(&["toggle-popup"], &["p"], "popup"),
+    hint_of(&["open-in-editor"], &["e"], "editor"),
+    hint_of(&["toggle-changes"], &["d"], "changes"),
+    hint_of(
+        &["focus-left", "focus-down", "focus-up", "focus-right"],
+        &["h", "j", "k", "l"],
+        "move",
+    ),
+    hint_of(&["toggle-zoom"], &["z"], "zoom"),
+    hint_of(&["close-pane"], &["x"], "close"),
+    hint_of(&["next-pane"], &["o"], "next"),
+    hint_of(
+        &["resize-left", "resize-right", "resize-down", "resize-up"],
+        &["<", ">", "+", "-"],
+        "resize",
+    ),
+];
+
+/// A hint's keycaps and text as the keymap has it, if any key is left to
+/// show: the built-in keys' own grouping while they are the built-in ones,
+/// else the keys now bound, in order.
+fn shown(hint: &Hint, keymap: &Keymap) -> Option<(Vec<SharedString>, SharedString)> {
+    let cmds: Vec<Cmd> = hint
+        .commands
+        .iter()
+        .filter_map(|name| Cmd::from_name(name))
+        .collect();
+    let bound: Vec<&str> = cmds.iter().flat_map(|cmd| keymap.keys_of(*cmd)).collect();
+    let defaults: Vec<&str> = chasm_config::DEFAULT_PREFIX
+        .iter()
+        .filter(|(_, name)| hint.commands.contains(name))
+        .map(|(key, _)| *key)
+        .collect();
+    let same = |a: &[&str], b: &[&str]| {
+        let set = |keys: &[&str]| -> std::collections::BTreeSet<String> {
+            keys.iter().map(|k| chasm_config::canonical(k)).collect()
+        };
+        set(a) == set(b)
+    };
+    let keys: Vec<SharedString> = if same(&bound, &defaults) {
+        hint.labels.iter().map(|l| SharedString::from(*l)).collect()
+    } else {
+        let mut seen = Vec::new();
+        for key in bound {
+            let label = SharedString::from(crate::keymap::display_key(key));
+            if !seen.contains(&label) {
+                seen.push(label);
+            }
+        }
+        seen
+    };
+    (!keys.is_empty()).then(|| (keys, hint.text.into()))
+}
+
+/// Binds the keys no binding may take from the armed prefix: `global` are
+/// the keys bound outside every context, which the armed prefix unbinds so
+/// they reach it as unknown keys and only disarm it. The prefix key and
+/// the shortcuts are bound by [`crate::keymap::apply`].
+pub fn bind_keys(global: &[&'static str], cx: &mut App) {
     cx.bind_keys(
         global
             .iter()
@@ -408,8 +294,8 @@ impl Prefix {
 /// what the next key does, as tmux's status line does. It takes no focus:
 /// the prefix's focus is elsewhere, on an element of no size. Where one
 /// row can't hold every key, it grows upward in rows, so none is hidden.
-pub fn bar() -> Div {
-    let entry = |keys: &'static [&'static str], description: &'static str| {
+pub fn bar(keymap: &Keymap) -> Div {
+    let entry = |keys: Vec<SharedString>, description: SharedString| {
         div()
             .flex_none()
             .flex()
@@ -419,11 +305,10 @@ pub fn bar() -> Div {
                 div()
                     .flex()
                     .gap(style::r(2.))
-                    .children(keys.iter().map(|k| kbd(k))),
+                    .children(keys.into_iter().map(kbd)),
             )
             .child(description)
     };
-    let (trailing, leading): (Vec<&Hint>, Vec<&Hint>) = HINTS.iter().partition(|h| h.2);
     let marker = div()
         .flex_none()
         .h(KBD_HEIGHT)
@@ -432,7 +317,22 @@ pub fn bar() -> Div {
         .mr(style::r(4.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::accent())
-        .child("⌃F");
+        .child(crate::keymap::prefix_label(keymap));
+    let leading = HINTS.iter().filter_map(|h| shown(h, keymap));
+    // The keys the file bound to popups.
+    let popups = keymap.prefix_keys().filter_map(|(key, cmd)| {
+        let call = keymap.call(cmd)?;
+        Some((
+            vec![SharedString::from(crate::keymap::display_key(key))],
+            SharedString::from(call.name.clone()),
+        ))
+    });
+    let send = keymap.keys_of(Cmd::SendPrefix).next().map(|key| {
+        (
+            vec![SharedString::from(crate::keymap::display_key(key))],
+            SharedString::from(format!("send {}", crate::keymap::prefix_label(keymap))),
+        )
+    });
     // The keys that leave the prefix go last, at the right of their row.
     let exits = div()
         .flex_none()
@@ -440,17 +340,16 @@ pub fn bar() -> Div {
         .flex()
         .items_center()
         .gap(style::r(14.))
-        .children(trailing.iter().map(|h| entry(h.0, h.1)))
-        .child(entry(&["esc"], "cancel"));
+        .children(send.map(|(keys, text)| entry(keys, text)))
+        .child(entry(vec!["esc".into()], "cancel".into()));
     strip()
         .flex_wrap()
         .gap_y(style::r(5.))
         .child(marker)
-        .children(leading.iter().map(|h| entry(h.0, h.1)))
+        .children(leading.map(|(keys, text)| entry(keys, text)))
+        .children(popups.map(|(keys, text)| entry(keys, text)))
         .child(exits)
 }
-
-type Hint = (&'static [&'static str], &'static str, bool);
 
 /// A brief word in the bar's place, as for a key kept for later.
 pub fn hint(text: SharedString) -> Div {
@@ -482,7 +381,7 @@ fn strip() -> Div {
 /// as the status bar it covers.
 const KBD_HEIGHT: gpui::Rems = style::r(16.);
 
-fn kbd(label: &'static str) -> Div {
+fn kbd(label: SharedString) -> Div {
     div()
         .min_w(style::r(16.))
         .h(KBD_HEIGHT)
@@ -494,12 +393,13 @@ fn kbd(label: &'static str) -> Div {
         .bg(style::wash())
         .text_color(style::text2())
         .ty(style::ty::MICRO.mono())
-        .child(SharedString::from(label))
+        .child(label)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Keystroke;
 
     fn ks(s: &'static str) -> Keystroke {
         Keystroke::parse(s).unwrap()
@@ -537,6 +437,7 @@ mod tests {
     fn keys_run_their_commands() {
         use Cmd::*;
         use Direction::*;
+        let keymap = Keymap::default();
         let none = Modifiers::none();
         let shift = Modifiers::shift();
         let ctrl = Modifiers::control();
@@ -586,9 +487,9 @@ mod tests {
             (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),
         ];
         for (key, cmd) in cases {
-            assert_eq!(command(&key), Some(cmd), "{key:?}");
+            assert_eq!(keymap.command(&key), Some(cmd), "{key:?}");
         }
-        assert!(matches!(command(&ks("f")), Some(Reserved(_))));
+        assert!(matches!(keymap.command(&ks("f")), Some(Reserved(_))));
     }
 
     #[test]
@@ -606,27 +507,7 @@ mod tests {
             "alt-h",
             "enter",
         ] {
-            assert_eq!(command(&ks(key)), None, "{key}");
-        }
-    }
-
-    #[test]
-    fn every_key_parses_once() {
-        let mut seen = std::collections::HashSet::new();
-        for (key, _) in COMMANDS.iter().chain(SHORTCUTS) {
-            let parsed = Keystroke::parse(key).unwrap_or_else(|_| panic!("{key}"));
-            assert!(
-                seen.insert(format!("{:?} {}", parsed.modifiers, parsed.key)),
-                "{key} twice"
-            );
-        }
-    }
-
-    #[test]
-    fn shortcuts_all_have_cmd() {
-        // A terminal never takes a ⌘ chord, so none reaches its program.
-        for (key, _) in SHORTCUTS {
-            assert!(ks(key).modifiers.platform, "{key}");
+            assert_eq!(Keymap::default().command(&ks(key)), None, "{key}");
         }
     }
 }
