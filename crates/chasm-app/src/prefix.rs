@@ -91,6 +91,12 @@ pub enum Cmd {
     ToggleChanges,
     /// Shows the changes panel over the tabs, or back beside them.
     MaximiseChanges,
+    /// Asks for the name of a project's new worktree.
+    NewWorktree,
+    /// Opens the config file in the user's editor.
+    OpenConfig,
+    /// Lists every command with its keys, to run one.
+    CommandPalette,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     /// A key kept for a later feature: it only says so.
@@ -486,6 +492,7 @@ mod tests {
             (typed("f", shift, Some("F")), ToggleFocus),
             (typed("d", none, Some("d")), ToggleChanges),
             (typed("d", shift, Some("D")), MaximiseChanges),
+            (typed(":", none, Some(":")), CommandPalette),
             // A symbol typed with a modifier on another layout matches
             // by what it types.
             (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),

@@ -8,6 +8,7 @@
 
 mod banners;
 mod command_popup;
+mod commands;
 mod config_banner;
 mod crash_banner;
 mod keys;
@@ -104,10 +105,7 @@ pub fn init(cx: &mut App) {
         Some("Composer > Editor"),
         Some(history_field.as_str()),
     ] {
-        cx.bind_keys([
-            KeyBinding::new("cmd-t", NewAgent, ctx),
-            KeyBinding::new("cmd-n", NewWorktreeAgent, ctx),
-        ]);
+        cx.bind_keys([KeyBinding::new("cmd-t", NewAgent, ctx)]);
     }
     let not_terminal = format!("{shell} && !{}", chasm_terminal_view::KEY_CONTEXT);
     // Not while the composer's completion menu shows: its ctrl-n moves in it.
@@ -286,6 +284,8 @@ pub struct Shell {
     notice: Option<String>,
     /// The config file's problems whose banner was dismissed.
     config_dismissed: config_banner::Dismissed,
+    /// The last commands run from the palette, newest first.
+    palette_recent: Vec<String>,
     /// Crash reports not seen yet, as of startup.
     crash: Option<crash_banner::CrashNotice>,
     /// The keys in force: the built-in ones with the config's over them.
@@ -490,6 +490,7 @@ impl Shell {
             opening: None,
             notice: None,
             config_dismissed: config_banner::Dismissed::default(),
+            palette_recent: Vec::new(),
             crash,
             keymap: Keymap::default(),
             interaction: Interaction::default(),
@@ -1262,16 +1263,10 @@ impl Shell {
     /// With no listed project in view there is none to focus on, and
     /// focus mode, on or off, stays as it is.
     pub(super) fn toggle_focus(&mut self, cx: &mut Context<Self>) {
-        let (focused, here) = {
-            let focus = self.focus_model(cx);
-            let here = self
-                .shown_worktree()
-                .is_some_and(|w| focus.projects.iter().any(|p| p.group.id == w.project));
-            (focus.focused, here)
-        };
-        if !focused && !here {
-            return self.hint("No project is in view to focus on.", cx);
+        if let Some(why) = self.focus_blocked(cx) {
+            return self.hint(why, cx);
         }
+        let focused = self.focus_model(cx).focused;
         self.set_focused(!focused, cx);
     }
 
@@ -2727,7 +2722,7 @@ impl Shell {
             None => (tone, message),
         };
         Some(
-            strip(tone, message, detail)
+            strip(tone, message, detail.map(IntoElement::into_any_element))
                 .children(retry.then(|| {
                     button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.hub.update(cx, |hub, cx| hub.retry(cx))
@@ -2938,7 +2933,11 @@ fn read_only() -> Div {
 }
 
 /// A line across the window's top, about the connection or a failure.
-fn strip(tone: gpui::Rgba, message: String, detail: Option<SharedString>) -> gpui::Stateful<Div> {
+fn strip(
+    tone: gpui::Rgba,
+    message: String,
+    detail: Option<gpui::AnyElement>,
+) -> gpui::Stateful<Div> {
     div()
         .id("banner")
         .flex_none()

@@ -162,6 +162,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "toggle-focus",
     "toggle-changes",
     "maximise-changes",
+    "new-worktree",
+    "open-config",
     "command-palette",
 ];
 
@@ -253,6 +255,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-w", "close-terminal"),
     ("cmd-k", "search"),
     ("cmd-o", "open-in-editor"),
+    ("cmd-n", "new-worktree"),
     ("shift-cmd-p", "command-palette"),
     ("cmd-1", "line-1"),
     ("cmd-2", "line-2"),

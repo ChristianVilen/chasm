@@ -106,15 +106,12 @@ impl Shell {
         let Some(def) = self.interaction.popups.get(&call.name).cloned() else {
             return self.hint("No popup of that name is configured.", cx);
         };
-        let Some(worktree) = self.selected_worktree() else {
-            return self.hint(
-                "A popup opens in a worktree, and this selection has none.",
-                cx,
-            );
-        };
-        if !self.hub.read(cx).state().can_act() {
-            return self.hint("chasmd isn't connected; the popup can't start now.", cx);
+        if let Some(why) = self.popup_blocked(cx) {
+            return self.hint(why, cx);
         }
+        let Some(worktree) = self.selected_worktree() else {
+            return;
+        };
         let focused = window.focused(cx);
         let (target, pane_dir, fg, harness) = self.popup_target(&worktree, focused.as_ref(), cx);
         let dir = self.popup_dir(&def.dir, &worktree, &pane_dir);

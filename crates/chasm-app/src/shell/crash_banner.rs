@@ -61,26 +61,30 @@ impl Shell {
             notice.first_line,
             crash::MACOS_REPORTS_DIR
         );
-        let strip = strip(style::fail(), message, Some(SharedString::from(detail)))
-            .child(
-                button("show-crash-log", "Show crash log").on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        if let Some(notice) = this.crash.take() {
-                            notice.mark_seen();
-                            cx.reveal_path(&notice.report.path);
-                        }
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(button("dismiss-crash", "Dismiss").on_click(cx.listener(
+        let strip = strip(
+            style::fail(),
+            message,
+            Some(SharedString::from(detail).into_any_element()),
+        )
+        .child(
+            button("show-crash-log", "Show crash log").on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     if let Some(notice) = this.crash.take() {
                         notice.mark_seen();
+                        cx.reveal_path(&notice.report.path);
                     }
                     cx.notify();
                 },
-            )));
+            )),
+        )
+        .child(button("dismiss-crash", "Dismiss").on_click(cx.listener(
+            |this, _: &ClickEvent, _, cx| {
+                if let Some(notice) = this.crash.take() {
+                    notice.mark_seen();
+                }
+                cx.notify();
+            },
+        )));
         // Its own id, as the connection's strip may show beside it.
         Some(
             div()

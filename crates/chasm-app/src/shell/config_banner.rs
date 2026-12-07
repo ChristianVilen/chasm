@@ -6,8 +6,8 @@ use chasm_client::View;
 use chasm_config::{Diagnostic, Severity};
 use chasm_protocol::AppConfig;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement,
+    AnyElement, App, ClickEvent, Context, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 
 use super::{Shell, button, strip};
@@ -31,16 +31,32 @@ impl Shell {
         let file = std::path::Path::new(&config.path)
             .file_name()
             .map_or_else(|| "config.yaml".into(), |n| n.to_string_lossy());
-        let detail = config
-            .diagnostics
-            .iter()
-            .map(|d| d.render(&file))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let detail = div()
+            .flex()
+            .flex_col()
+            .children(config.diagnostics.iter().enumerate().map(|(at, d)| {
+                // A line is a click away from the file at that line.
+                let line = d.line;
+                div()
+                    .id(("config-problem", at))
+                    .when(line.is_some(), |d| {
+                        d.cursor_pointer().hover(|s| s.text_color(style::text()))
+                    })
+                    .child(SharedString::from(d.render(&file)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if line.is_some() {
+                            this.open_config(line, cx);
+                        }
+                    }))
+            }))
+            .into_any_element();
         let (tone, message) = summary(&config.diagnostics, &file);
         let shown = config.diagnostics.clone();
         Some(
-            strip(tone, message, Some(SharedString::from(detail)))
+            strip(tone, message, Some(detail))
+                .child(button("open-config", "Open config.yaml").on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.open_config(None, cx)),
+                ))
                 .child(button("dismiss-config", "Dismiss").on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         this.config_dismissed.dismiss(shown.clone());

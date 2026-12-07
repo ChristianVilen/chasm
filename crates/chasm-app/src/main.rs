@@ -12,6 +12,7 @@ mod markdown_demo;
 mod new_worktree;
 mod notifications;
 mod open_in;
+mod palette;
 mod prefix;
 mod remove_worktree;
 mod rewind;

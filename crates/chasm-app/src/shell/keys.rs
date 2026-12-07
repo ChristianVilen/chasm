@@ -51,15 +51,31 @@ pub(super) struct Changes {
 pub(super) struct Open {
     pub view: AnyView,
     /// What had focus when it opened, given back when it is dismissed.
-    restore: Option<FocusHandle>,
+    pub(super) restore: Option<FocusHandle>,
     /// The selection it opened over.
-    over: Option<Selection>,
+    pub(super) over: Option<Selection>,
     _events: Subscription,
+}
+
+impl Open {
+    pub(super) fn new(
+        view: AnyView,
+        restore: Option<FocusHandle>,
+        over: Option<Selection>,
+        events: Subscription,
+    ) -> Self {
+        Self {
+            view,
+            restore,
+            over,
+            _events: events,
+        }
+    }
 }
 
 /// What a command does while History shows.
 #[derive(Debug, PartialEq)]
-enum OverHistory {
+pub(super) enum OverHistory {
     /// It shows a new tab in History's place.
     Closes,
     /// It runs as usual: it doesn't act on the tabs.
@@ -68,7 +84,7 @@ enum OverHistory {
     Waits,
 }
 
-fn over_history(cmd: Cmd) -> OverHistory {
+pub(super) fn over_history(cmd: Cmd) -> OverHistory {
     match cmd {
         Cmd::NewShellTab | Cmd::NewAgentTab => OverHistory::Closes,
         Cmd::ToggleFocus
@@ -79,6 +95,9 @@ fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::StepLine { .. }
         | Cmd::Line(_)
         | Cmd::Popup(_)
+        | Cmd::NewWorktree
+        | Cmd::OpenConfig
+        | Cmd::CommandPalette
         | Cmd::NextAttention => OverHistory::Runs,
         _ => OverHistory::Waits,
     }
@@ -110,36 +129,26 @@ impl Shell {
         {
             return;
         }
-        if let Cmd::Reserved(why) = cmd {
+        if let Some(why) = self.blocked(cmd, cx) {
             return self.hint(why, cx);
         }
-        if self.history.is_some() {
-            match over_history(cmd) {
-                OverHistory::Closes => self.close_history(cx),
-                OverHistory::Runs => {}
-                OverHistory::Waits => {
-                    return self.hint("History covers the tabs; Esc closes it.", cx);
-                }
-            }
+        if self.history.is_some() && over_history(cmd) == OverHistory::Closes {
+            self.close_history(cx);
         }
         // The app's own: it doesn't wait for chasmd.
-        if cmd == Cmd::ToggleFocus {
-            return self.toggle_focus(cx);
-        }
-        if cmd == Cmd::ToggleChanges {
-            return self.toggle_changes(window, cx);
-        }
-        if cmd == Cmd::MaximiseChanges {
-            return self.maximise_changes(None, window, cx);
-        }
-        if cmd == Cmd::OpenInEditor {
-            return match self.selected_worktree() {
-                Some(worktree) => self.open_worktree(&worktree.path, OpenIn::Editor, cx),
-                None => self.hint("No worktree is selected to open.", cx),
-            };
-        }
-        if !self.hub.read(cx).state().can_act() {
-            return self.hint("chasmd isn't connected; the layout can't change now.", cx);
+        match cmd {
+            Cmd::ToggleFocus => return self.toggle_focus(cx),
+            Cmd::ToggleChanges => return self.toggle_changes(window, cx),
+            Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
+            Cmd::CommandPalette => return self.open_palette(window, cx),
+            Cmd::OpenConfig => return self.open_config(None, cx),
+            Cmd::OpenInEditor => {
+                if let Some(worktree) = self.selected_worktree() {
+                    self.open_worktree(&worktree.path, OpenIn::Editor, cx);
+                }
+                return;
+            }
+            _ => {}
         }
         match cmd {
             Cmd::NewShellTab => {
@@ -148,6 +157,7 @@ impl Shell {
                 }
             }
             Cmd::NewAgentTab => self.new_agent(cx),
+            Cmd::NewWorktree => self.new_worktree(window, cx),
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::NewShell, window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
             Cmd::Search => self.open_search(window, cx),
@@ -368,7 +378,7 @@ impl Shell {
         let mut cursor = self.traversal.take();
         let agents = self.model.agents().chain(&self.model.ended);
         match traversal::step(&mut cursor, agents, shown) {
-            Step::Empty => self.hint("Nothing needs you", cx),
+            Step::Empty => self.hint(super::commands::NOTHING_NEEDS_YOU, cx),
             Step::Stay => {}
             Step::Go(session) => {
                 self.sidebar_event(SidebarEvent::Select(Selection::Agent(session)), cx)
@@ -795,20 +805,32 @@ impl Shell {
         match how {
             _ if !path.is_dir() => self.hint(format!("{} doesn't exist", path.display()), cx),
             OpenIn::Finder => cx.reveal_path(&path),
-            OpenIn::Editor => {
-                let editor = self.app_config(cx).and_then(|c| c.editor);
-                let (done, opened) = async_channel::bounded(1);
-                std::thread::spawn(move || {
-                    done.send_blocking(open_in::open_in_editor(&path, editor))
-                });
-                cx.spawn(async move |this, cx| {
-                    if let Ok(Err(why)) = opened.recv().await {
-                        let _ = this.update(cx, |this, cx| this.hint(why, cx));
-                    }
-                })
-                .detach();
-            }
+            OpenIn::Editor => self.edit(path, None, cx),
         }
+    }
+
+    /// Opens the config file in the editor, at `line` if the editor takes
+    /// one.
+    pub(super) fn open_config(&mut self, line: Option<u32>, cx: &mut Context<Self>) {
+        match self.app_config(cx) {
+            Some(config) => self.edit(std::path::PathBuf::from(config.path), line, cx),
+            None => self.hint("chasmd hasn't sent the config file's place yet.", cx),
+        }
+    }
+
+    /// Opens `path` in the editor, saying why if it can't.
+    fn edit(&mut self, path: std::path::PathBuf, line: Option<u32>, cx: &mut Context<Self>) {
+        let editor = self.app_config(cx).and_then(|c| c.editor);
+        let (done, opened) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            done.send_blocking(open_in::open_in_editor(&path, line, editor))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(why)) = opened.recv().await {
+                let _ = this.update(cx, |this, cx| this.hint(why, cx));
+            }
+        })
+        .detach();
     }
 
     /// Says `text` in the bar's place for a moment.

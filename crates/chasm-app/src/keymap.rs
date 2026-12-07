@@ -37,13 +37,38 @@ pub struct Call {
     pub args: String,
 }
 
+/// A key that runs a command, and where the config file set it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bound {
+    /// The key as written, which is after the prefix unless `direct`.
+    pub key: String,
+    pub direct: bool,
+    /// The config line that set it; `None` for a built-in key.
+    pub line: Option<u32>,
+}
+
+/// A built-in key of a command that the config file took away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lost {
+    pub key: String,
+    pub direct: bool,
+    /// The line that took it.
+    pub line: u32,
+    /// What the key runs now: a command's name or `popup <name>`; `None`
+    /// if the file unbound it.
+    pub now: Option<String>,
+}
+
 /// The keys of the window.
 #[derive(Clone, Debug)]
 pub struct Keymap {
     /// The key that arms the prefix, as written.
     pub prefix_key: String,
-    prefix: Vec<(String, KeybindingKeystroke, Cmd)>,
-    direct: Vec<(String, Cmd)>,
+    prefix: Vec<(String, KeybindingKeystroke, Cmd, Option<u32>)>,
+    direct: Vec<(String, Cmd, Option<u32>)>,
+    /// The built-in keys the file took away, with the name of the
+    /// command each was bound to.
+    lost: Vec<(&'static str, Lost)>,
     /// What `Cmd::Popup(n)` runs, by `n`.
     pub calls: Vec<Call>,
 }
@@ -76,7 +101,8 @@ impl Keymap {
             ) else {
                 continue;
             };
-            prefix.push((key, KeybindingKeystroke::from_keystroke(parsed), cmd));
+            let line = config.keys.line_of(false, &key);
+            prefix.push((key, KeybindingKeystroke::from_keystroke(parsed), cmd, line));
         }
         // ⌃F f is kept for the file picker until something is bound to it.
         let f = |k: &str| canonical(k) == "f";
@@ -86,18 +112,23 @@ impl Keymap {
                 "f".to_owned(),
                 KeybindingKeystroke::from_keystroke(parsed),
                 Cmd::Reserved("This key isn't bound; bind it under keys.prefix."),
+                None,
             ));
         }
         let direct = config
             .keys
             .direct_bindings()
             .into_iter()
-            .filter_map(|(key, binding)| Some((key, cmd_of(&binding)?)))
+            .filter_map(|(key, binding)| {
+                let line = config.keys.line_of(true, &key);
+                Some((key, cmd_of(&binding)?, line))
+            })
             .collect();
         Self {
             prefix_key: config.keys.prefix_key.clone(),
             prefix,
             direct,
+            lost: lost_keys(&config.keys),
             calls,
         }
     }
@@ -107,20 +138,61 @@ impl Keymap {
     pub fn command(&self, keystroke: &Keystroke) -> Option<Cmd> {
         self.prefix
             .iter()
-            .find_map(|(_, key, cmd)| keystroke.should_match(key).then_some(*cmd))
+            .find_map(|(_, key, cmd, _)| keystroke.should_match(key).then_some(*cmd))
     }
 
     /// The keys that run `cmd` after the prefix, as written.
     pub fn keys_of(&self, cmd: Cmd) -> impl Iterator<Item = &str> {
         self.prefix
             .iter()
-            .filter(move |(_, _, c)| *c == cmd)
-            .map(|(k, _, _)| k.as_str())
+            .filter(move |(_, _, c, _)| *c == cmd)
+            .map(|(k, _, _, _)| k.as_str())
+    }
+
+    /// Every key that runs `cmd`, the direct keys first.
+    pub fn bound_to(&self, cmd: Cmd) -> Vec<Bound> {
+        self.bound(|c| c == cmd)
+    }
+
+    /// Every key that runs the popup named `name`, the direct keys first.
+    pub fn bound_to_popup(&self, name: &str) -> Vec<Bound> {
+        self.bound(|c| self.call(c).is_some_and(|call| call.name == name))
+    }
+
+    fn bound(&self, is: impl Fn(Cmd) -> bool) -> Vec<Bound> {
+        let direct = self
+            .direct
+            .iter()
+            .filter(|(_, c, _)| is(*c))
+            .map(|(key, _, line)| Bound {
+                key: key.clone(),
+                direct: true,
+                line: *line,
+            });
+        let prefix = self
+            .prefix
+            .iter()
+            .filter(|(_, _, c, _)| is(*c))
+            .map(|(key, _, _, line)| Bound {
+                key: key.clone(),
+                direct: false,
+                line: *line,
+            });
+        direct.chain(prefix).collect()
+    }
+
+    /// The built-in keys of the command named `name` that the config file
+    /// took away or gave to another command.
+    pub fn lost_of(&self, name: &str) -> Vec<Lost> {
+        (self.lost.iter())
+            .filter(|(was, _)| *was == name)
+            .map(|(_, lost)| lost.clone())
+            .collect()
     }
 
     /// Every key bound after the prefix, with its command.
     pub fn prefix_keys(&self) -> impl Iterator<Item = (&str, Cmd)> {
-        self.prefix.iter().map(|(k, _, c)| (k.as_str(), *c))
+        self.prefix.iter().map(|(k, _, c, _)| (k.as_str(), *c))
     }
 
     /// The popup `cmd` runs, if it is one.
@@ -130,6 +202,41 @@ impl Keymap {
             _ => None,
         }
     }
+}
+
+/// The built-in keys `keys` overrides, with what the file made of each.
+fn lost_keys(keys: &chasm_config::Keys) -> Vec<(&'static str, Lost)> {
+    let mut out = Vec::new();
+    for (direct, defaults, set) in [
+        (false, chasm_config::DEFAULT_PREFIX, &keys.prefix),
+        (true, chasm_config::DEFAULT_DIRECT, &keys.direct),
+    ] {
+        for (key, name) in defaults {
+            let canon = canonical(key);
+            let Some((_, binding)) = set.iter().find(|(k, _)| canonical(k) == canon) else {
+                continue;
+            };
+            let now = match binding {
+                KeyBinding::Command(now) if now == name => continue,
+                KeyBinding::Command(now) => Some(now.clone()),
+                KeyBinding::Popup { name, .. } => Some(format!("popup {name}")),
+                KeyBinding::None => None,
+            };
+            let Some(line) = keys.line_of(direct, key) else {
+                continue;
+            };
+            out.push((
+                *name,
+                Lost {
+                    key: (*key).to_owned(),
+                    direct,
+                    line,
+                    now,
+                },
+            ));
+        }
+    }
+    out
 }
 
 impl Cmd {
@@ -186,6 +293,9 @@ impl Cmd {
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
             "maximise-changes" => MaximiseChanges,
+            "new-worktree" => NewWorktree,
+            "open-config" => OpenConfig,
+            "command-palette" => CommandPalette,
             _ => return None,
         })
     }
@@ -254,7 +364,7 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
     let direct: Vec<(String, Cmd, Reach)> = keymap
         .direct
         .iter()
-        .map(|(key, cmd)| {
+        .map(|(key, cmd, _)| {
             let reach = match parse_key(key) {
                 Ok(k) if k.alt && !k.cmd => Reach::NotTerminal,
                 _ => Reach::Everywhere,

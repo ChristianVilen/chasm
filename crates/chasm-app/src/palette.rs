@@ -1,0 +1,1296 @@
+//! The action palette: every command with the keys that run it now, to run
+//! one by name. It opens with `command-palette`, on ⇧⌘P and on `:` after the
+//! prefix.
+//!
+//! Commands are named as the config file names them, so what a row says is
+//! what to write under `keys`. A command that can't run where the window
+//! is stays listed, dimmed, with the reason in place of its keys. The
+//! last [`RECENT`] commands run from here come first while nothing is
+//! typed; a command run by its key doesn't count, being one the user
+//! already knows.
+//!
+//! What is listed, how a query matches and how the rows are laid out don't
+//! need GPUI; the shell says which commands can't run and acts on the one
+//! chosen.
+
+use std::time::Duration;
+
+use gpui::{
+    Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, MouseButton, ScrollHandle,
+    SharedString, Subscription, Window, div, prelude::*,
+};
+
+use chasm_editor::{Editor, EditorEvent};
+
+use crate::chooser::{self, Complete, Confirm, Dismiss, Next, Previous};
+use crate::icons::{Icon, icon};
+use crate::keymap::{Bound, Call, Keymap, Lost, display_key, prefix_label};
+use crate::prefix::Cmd;
+use crate::style;
+use crate::style::Typed as _;
+
+/// How many commands the palette remembers.
+pub const RECENT: usize = 5;
+
+/// How long a refused row stays marked.
+const REFUSED: Duration = Duration::from_millis(420);
+
+/// What a command acts on, which is how the palette groups them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Windows,
+    Panes,
+    Agents,
+    Worktrees,
+    View,
+    Popups,
+    App,
+}
+
+const GROUPS: [Group; 7] = [
+    Group::Windows,
+    Group::Panes,
+    Group::Agents,
+    Group::Worktrees,
+    Group::View,
+    Group::Popups,
+    Group::App,
+];
+
+impl Group {
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::Windows => "Windows",
+            Group::Panes => "Panes",
+            Group::Agents => "Agents",
+            Group::Worktrees => "Worktrees",
+            Group::View => "View",
+            Group::Popups => "Popups",
+            Group::App => "App",
+        }
+    }
+}
+
+/// What a toggle command does now, which its title says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub zoomed: bool,
+    pub changes_open: bool,
+    pub changes_max: bool,
+    pub project_focus: bool,
+}
+
+/// A command the palette lists.
+struct Spec {
+    /// Its name in the config file.
+    name: &'static str,
+    title: &'static str,
+    /// The title once the command's toggle is on, if it is one.
+    on_title: Option<&'static str>,
+    group: Group,
+    /// Words that find it besides its title and name.
+    keywords: &'static str,
+}
+
+const fn spec(
+    name: &'static str,
+    title: &'static str,
+    group: Group,
+    keywords: &'static str,
+) -> Spec {
+    Spec {
+        name,
+        title,
+        on_title: None,
+        group,
+        keywords,
+    }
+}
+
+const fn toggle(
+    name: &'static str,
+    title: &'static str,
+    on_title: &'static str,
+    group: Group,
+    keywords: &'static str,
+) -> Spec {
+    Spec {
+        name,
+        title,
+        on_title: Some(on_title),
+        group,
+        keywords,
+    }
+}
+
+/// Every command listed, in the order a tie keeps. Left out: the numbered
+/// commands, which the chooser and the sidebar's numbers do better,
+/// `send-prefix`, which only means something after the prefix, and the
+/// palette itself.
+const SPECS: &[Spec] = &[
+    spec(
+        "new-shell-tab",
+        "New shell window",
+        Group::Windows,
+        "terminal tab create",
+    ),
+    spec(
+        "new-agent-tab",
+        "New agent window",
+        Group::Windows,
+        "session tab create",
+    ),
+    spec(
+        "new-shell-in",
+        "New shell window in…",
+        Group::Windows,
+        "terminal tab worktree project",
+    ),
+    spec(
+        "choose-window",
+        "Choose a window",
+        Group::Windows,
+        "tree switch tab jump",
+    ),
+    spec("next-tab", "Next window", Group::Windows, "tab"),
+    spec("prev-tab", "Previous window", Group::Windows, "tab"),
+    spec(
+        "last-tab",
+        "Last window",
+        Group::Windows,
+        "tab recent toggle back",
+    ),
+    spec("rename-tab", "Rename window", Group::Windows, "tab title"),
+    spec("close-tab", "Close window", Group::Windows, "tab kill"),
+    spec(
+        "split-right",
+        "Split right",
+        Group::Panes,
+        "shell vertical beside",
+    ),
+    spec(
+        "split-down",
+        "Split down",
+        Group::Panes,
+        "shell horizontal below",
+    ),
+    spec(
+        "split-agent-right",
+        "Split right with an agent",
+        Group::Panes,
+        "vertical beside",
+    ),
+    spec(
+        "split-agent-down",
+        "Split down with an agent",
+        Group::Panes,
+        "horizontal below",
+    ),
+    spec("next-pane", "Next pane", Group::Panes, "cycle focus"),
+    spec("prev-pane", "Previous pane", Group::Panes, "cycle focus"),
+    spec(
+        "focus-left",
+        "Focus the pane to the left",
+        Group::Panes,
+        "move select",
+    ),
+    spec(
+        "focus-down",
+        "Focus the pane below",
+        Group::Panes,
+        "move select",
+    ),
+    spec(
+        "focus-up",
+        "Focus the pane above",
+        Group::Panes,
+        "move select",
+    ),
+    spec(
+        "focus-right",
+        "Focus the pane to the right",
+        Group::Panes,
+        "move select",
+    ),
+    spec(
+        "resize-left",
+        "Move the divider left",
+        Group::Panes,
+        "resize grow shrink",
+    ),
+    spec(
+        "resize-down",
+        "Move the divider down",
+        Group::Panes,
+        "resize grow shrink",
+    ),
+    spec(
+        "resize-up",
+        "Move the divider up",
+        Group::Panes,
+        "resize grow shrink",
+    ),
+    spec(
+        "resize-right",
+        "Move the divider right",
+        Group::Panes,
+        "resize grow shrink",
+    ),
+    toggle(
+        "toggle-zoom",
+        "Zoom pane",
+        "Unzoom pane",
+        Group::Panes,
+        "maximise fullscreen",
+    ),
+    spec("close-pane", "Close pane", Group::Panes, "kill"),
+    spec(
+        "close-terminal",
+        "Close terminal",
+        Group::Panes,
+        "shell kill",
+    ),
+    spec(
+        "toggle-popup",
+        "Popup shell",
+        Group::Panes,
+        "scratch floating terminal",
+    ),
+    spec(
+        "next-attention",
+        "Next agent that needs you",
+        Group::Agents,
+        "attention waiting approval finished",
+    ),
+    spec(
+        "search",
+        "Search past sessions",
+        Group::Agents,
+        "history resume continue transcript",
+    ),
+    spec(
+        "next-line",
+        "Next sidebar line",
+        Group::Worktrees,
+        "down agent worktree",
+    ),
+    spec(
+        "prev-line",
+        "Previous sidebar line",
+        Group::Worktrees,
+        "up agent worktree",
+    ),
+    spec(
+        "new-worktree",
+        "New worktree",
+        Group::Worktrees,
+        "branch create",
+    ),
+    spec(
+        "open-in-editor",
+        "Open worktree in editor",
+        Group::Worktrees,
+        "zed code vscode",
+    ),
+    toggle(
+        "toggle-changes",
+        "Show changes",
+        "Hide changes",
+        Group::View,
+        "diff review files",
+    ),
+    toggle(
+        "maximise-changes",
+        "Maximise changes",
+        "Put changes beside the tabs",
+        Group::View,
+        "diff review full",
+    ),
+    toggle(
+        "toggle-focus",
+        "Focus on this project",
+        "Show all projects",
+        Group::View,
+        "sidebar filter",
+    ),
+    spec(
+        "open-config",
+        "Open config file",
+        Group::App,
+        "settings keys keybindings rebind yaml preferences",
+    ),
+];
+
+/// What choosing a row runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Run {
+    Cmd(Cmd),
+    /// A popup of `popups`, with no arguments.
+    Popup(Call),
+}
+
+/// A listed command, as the window has it now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// Its name in the config file; a popup's is `popup <name>`.
+    pub name: String,
+    pub title: String,
+    pub group: Group,
+    keywords: &'static str,
+    pub run: Run,
+    /// Why it can't run now.
+    pub blocked: Option<SharedString>,
+    /// The keys that run it, direct ones first.
+    pub keys: Vec<Bound>,
+    /// Built-in keys the config file took from it.
+    pub lost: Vec<Lost>,
+}
+
+/// The commands to list: every one of [`SPECS`] that exists, then the
+/// popups, with their keys from `keymap` and why each can't run, if
+/// `blocked` says.
+pub fn items(
+    keymap: &Keymap,
+    popups: &[String],
+    state: &State,
+    blocked: impl Fn(&Run) -> Option<SharedString>,
+) -> Vec<Item> {
+    let commands = SPECS.iter().filter_map(|spec| {
+        let cmd = Cmd::from_name(spec.name)?;
+        let on = match spec.name {
+            "toggle-zoom" => state.zoomed,
+            "toggle-changes" => state.changes_open,
+            "maximise-changes" => state.changes_max,
+            "toggle-focus" => state.project_focus,
+            _ => false,
+        };
+        let title = match spec.on_title {
+            Some(title) if on => title,
+            _ => spec.title,
+        };
+        Some(Item {
+            name: spec.name.to_owned(),
+            title: title.to_owned(),
+            group: spec.group,
+            keywords: spec.keywords,
+            run: Run::Cmd(cmd),
+            blocked: None,
+            keys: keymap.bound_to(cmd),
+            lost: keymap.lost_of(spec.name),
+        })
+    });
+    let popups = popups.iter().map(|name| Item {
+        name: format!("popup {name}"),
+        title: name.clone(),
+        group: Group::Popups,
+        keywords: "",
+        run: Run::Popup(Call {
+            name: name.clone(),
+            args: String::new(),
+        }),
+        blocked: None,
+        keys: keymap.bound_to_popup(name),
+        lost: keymap.lost_of(&format!("popup {name}")),
+    });
+    commands
+        .chain(popups)
+        .map(|mut item| {
+            item.blocked = blocked(&item.run);
+            item
+        })
+        .collect()
+}
+
+/// How a query matches an item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Match {
+    score: u32,
+    /// The byte ranges of the title's words the query starts.
+    pub highlight: Vec<(usize, usize)>,
+}
+
+/// Whether every word of `query` starts a word of the item's title, or
+/// else of its config name or keywords, and how well. A match in the
+/// title ranks above one in the hidden words, and one at the title's
+/// first word highest. There is no fuzziness: rows don't move as more is
+/// typed. A query that is a hyphenated prefix of the config name matches
+/// as a title word does.
+pub fn matches(item: &Item, query: &str) -> Option<Match> {
+    let mut score = 0;
+    let mut highlight: Vec<(usize, usize)> = Vec::new();
+    let lower = item.title.to_lowercase();
+    let words = word_starts(&lower);
+    let hidden: Vec<String> = format!("{} {}", item.name, item.keywords)
+        .to_lowercase()
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .map(str::to_owned)
+        .collect();
+    for term in query.to_lowercase().split_whitespace() {
+        if term.len() > 2 && term.contains('-') && item.name.starts_with(term) {
+            score += 3;
+            continue;
+        }
+        let word = words
+            .iter()
+            .find(|(at, word)| word.starts_with(term) && !highlight.iter().any(|(h, _)| h == at));
+        if let Some((at, _)) = word {
+            score += if *at == 0 { 4 } else { 3 };
+            highlight.push((*at, term.len()));
+        } else if hidden.iter().any(|h| h.starts_with(term)) {
+            score += 1;
+        } else {
+            return None;
+        }
+    }
+    highlight.sort_unstable();
+    Some(Match { score, highlight })
+}
+
+/// The alphanumeric words of `text` with their byte offsets.
+fn word_starts(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (at, c) in text.char_indices() {
+        match (c.is_alphanumeric(), start) {
+            (true, None) => start = Some(at),
+            (false, Some(from)) => {
+                out.push((from, &text[from..at]));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        out.push((from, &text[from..]));
+    }
+    out
+}
+
+/// A line of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// A section's name.
+    Header(&'static str),
+    /// An item, by index, with its match and whether its group is named
+    /// on it, as it is where no header says.
+    Item {
+        item: usize,
+        highlight: Vec<(usize, usize)>,
+        group: bool,
+    },
+}
+
+/// The list for `query`. Nothing typed: the recent commands, then each
+/// group's under its name, those that can't run last in their group.
+/// Typed: the matches flat, best first, those that can't run after the
+/// rest, ties in table order.
+pub fn lines(items: &[Item], query: &str, recent: &[String]) -> Vec<Line> {
+    if query.trim().is_empty() {
+        let recents: Vec<usize> = recent
+            .iter()
+            .filter_map(|name| items.iter().position(|i| i.name == *name))
+            .collect();
+        let mut out = Vec::new();
+        let item = |at: usize, group: bool| Line::Item {
+            item: at,
+            highlight: Vec::new(),
+            group,
+        };
+        if !recents.is_empty() {
+            out.push(Line::Header("Recent"));
+            out.extend(recents.iter().map(|at| item(*at, true)));
+        }
+        for group in GROUPS {
+            let mut in_group: Vec<usize> = (0..items.len())
+                .filter(|at| items[*at].group == group && !recents.contains(at))
+                .collect();
+            if in_group.is_empty() {
+                continue;
+            }
+            in_group.sort_by_key(|at| items[*at].blocked.is_some());
+            out.push(Line::Header(group.label()));
+            out.extend(in_group.into_iter().map(|at| item(at, false)));
+        }
+        return out;
+    }
+    let mut hits: Vec<(usize, Match)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(at, i)| Some((at, matches(i, query)?)))
+        .collect();
+    hits.sort_by_key(|(at, m)| {
+        (
+            items[*at].blocked.is_some(),
+            std::cmp::Reverse(m.score),
+            *at,
+        )
+    });
+    hits.into_iter()
+        .map(|(item, m)| Line::Item {
+            item,
+            highlight: m.highlight,
+            group: true,
+        })
+        .collect()
+}
+
+/// The recent commands with `name` first, kept to [`RECENT`].
+pub fn remember(recent: &mut Vec<String>, name: &str) {
+    recent.retain(|n| n != name);
+    recent.insert(0, name.to_owned());
+    recent.truncate(RECENT);
+}
+
+/// What ended the palette, with the key that did, if one did: it is
+/// still down when the palette goes.
+pub enum PaletteEvent {
+    Chose(Item, Option<&'static str>),
+    Dismissed(Option<&'static str>),
+}
+
+pub struct Palette {
+    items: Vec<Item>,
+    recent: Vec<String>,
+    /// The keys' labels: the prefix's, and the config file's name.
+    prefix: SharedString,
+    file: SharedString,
+    query: Entity<Editor>,
+    lines: Vec<Line>,
+    /// The highlighted item's index in `lines`.
+    selected: usize,
+    /// A row that can't run was asked to, until a moment later.
+    refused: Option<usize>,
+    refusal: Option<gpui::Task<()>>,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+    _edits: Subscription,
+}
+
+impl EventEmitter<PaletteEvent> for Palette {}
+
+impl Focusable for Palette {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Palette {
+    pub fn new(
+        items: Vec<Item>,
+        recent: Vec<String>,
+        keymap: &Keymap,
+        file: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let query = cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            editor.set_markdown(false, cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| chooser::query_style(), cx);
+            editor
+        });
+        let edits = cx.subscribe(&query, |this, _, event, cx| {
+            if matches!(event, EditorEvent::Edited) {
+                this.refilter(cx);
+            }
+        });
+        window.focus(&query.read(cx).focus_handle(cx), cx);
+        let mut this = Self {
+            items,
+            recent,
+            prefix: prefix_label(keymap),
+            file: file.to_owned().into(),
+            query,
+            lines: Vec::new(),
+            selected: 0,
+            refused: None,
+            refusal: None,
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            _edits: edits,
+        };
+        this.lines = lines(&this.items, "", &this.recent);
+        this.selected = this.first_item();
+        this
+    }
+
+    fn first_item(&self) -> usize {
+        self.lines
+            .iter()
+            .position(|l| matches!(l, Line::Item { .. }))
+            .unwrap_or(0)
+    }
+
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text().to_owned();
+        self.lines = lines(&self.items, &query, &self.recent);
+        self.selected = self.first_item();
+        self.scroll_to_selected();
+        cx.notify();
+    }
+
+    fn scroll_to_selected(&self) {
+        self.scroll.scroll_to_item(self.selected);
+    }
+
+    /// The highlighted item.
+    fn current(&self) -> Option<&Item> {
+        match self.lines.get(self.selected)? {
+            Line::Item { item, .. } => self.items.get(*item),
+            Line::Header(_) => None,
+        }
+    }
+
+    /// Moves to the next or previous item, wrapping, over a disabled one
+    /// as over any other: its keys and reason are read under the list.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let at: Vec<usize> = (0..self.lines.len())
+            .filter(|i| matches!(self.lines[*i], Line::Item { .. }))
+            .collect();
+        let Some(now) = at.iter().position(|i| *i == self.selected) else {
+            return;
+        };
+        let n = at.len() as isize;
+        self.selected = at[(now as isize + by).rem_euclid(n) as usize];
+        self.scroll_to_selected();
+        cx.notify();
+    }
+
+    /// Runs the item at line `at`, or marks it if it can't run.
+    fn choose(&mut self, at: usize, key: Option<&'static str>, cx: &mut Context<Self>) {
+        let Some(Line::Item { item, .. }) = self.lines.get(at) else {
+            return;
+        };
+        let item = self.items[*item].clone();
+        if item.blocked.is_some() {
+            self.refused = Some(at);
+            self.refusal = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(REFUSED).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.refused = None;
+                    cx.notify();
+                });
+            }));
+            cx.notify();
+            return;
+        }
+        cx.emit(PaletteEvent::Chose(item, key));
+    }
+
+    fn cap(&self, bound: &Bound) -> impl IntoElement + use<> {
+        let mine = bound.line.is_some();
+        let label = SharedString::from(display_key(&bound.key));
+        div()
+            .flex()
+            .items_center()
+            .gap(style::r(4.))
+            .when(!bound.direct, |d| {
+                d.child(
+                    div()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child(self.prefix.clone()),
+                )
+            })
+            .child(keycap(label, mine))
+    }
+
+    fn row(
+        &self,
+        at: usize,
+        item: &Item,
+        highlight: &[(usize, usize)],
+        group: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selected = at == self.selected;
+        let dimmed = item.blocked.is_some();
+        let mut parts = Vec::new();
+        let mut from = 0;
+        for (start, len) in highlight {
+            let end = (start + len).min(item.title.len());
+            if *start < from
+                || !item.title.is_char_boundary(*start)
+                || !item.title.is_char_boundary(end)
+            {
+                continue;
+            }
+            parts.push((&item.title[from..*start], false));
+            parts.push((&item.title[*start..end], true));
+            from = end;
+        }
+        parts.push((&item.title[from..], false));
+        let title = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .ty(style::ty::UI)
+            .text_color(if dimmed {
+                style::faint()
+            } else {
+                style::text()
+            })
+            .children(
+                parts
+                    .into_iter()
+                    .filter(|(t, _)| !t.is_empty())
+                    .map(|(text, bold)| {
+                        div()
+                            .when(bold, |d| {
+                                d.font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(style::strong())
+                            })
+                            .child(SharedString::from(text.to_owned()))
+                    }),
+            );
+        let end = match &item.blocked {
+            Some(why) => div()
+                .flex_none()
+                .max_w(gpui::relative(0.52))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child(why.clone()),
+            None if item.keys.is_empty() => div()
+                .flex_none()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child("no key"),
+            None => div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::r(8.))
+                .children(item.keys.iter().take(2).map(|k| self.cap(k))),
+        };
+        div()
+            .id(("palette-row", at))
+            .flex_none()
+            .h(style::r(32.))
+            .px(style::r(10.))
+            .flex()
+            .items_center()
+            .gap(style::r(10.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .when(self.refused == Some(at), |d| {
+                d.border_1().border_color(style::wait())
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.selected = at;
+                    this.choose(at, None, cx);
+                }),
+            )
+            .child(title)
+            .when(group && !dimmed, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child(item.group.label()),
+                )
+            })
+            .child(end)
+    }
+
+    /// The line under the list: the chosen command's config name, why it
+    /// can't run if so, and every key with where the file set it.
+    fn details(&self) -> impl IntoElement + use<> {
+        let Some(item) = self.current() else {
+            return div();
+        };
+        let file = self.file.clone();
+        let at = |line: u32| format!("{file}:{line}");
+        let mut notes: Vec<gpui::AnyElement> = Vec::new();
+        for bound in &item.keys {
+            let note = div()
+                .flex()
+                .items_center()
+                .gap(style::r(5.))
+                .child(self.cap(bound))
+                .children(
+                    bound
+                        .line
+                        .map(|line| SharedString::from(format!("set at {}", at(line)))),
+                );
+            notes.push(note.into_any_element());
+        }
+        for lost in &item.lost {
+            let key = format!(
+                "{}{}",
+                if lost.direct {
+                    String::new()
+                } else {
+                    format!("{} ", self.prefix)
+                },
+                display_key(&lost.key)
+            );
+            let what = match &lost.now {
+                None => format!("unbound at {}", at(lost.line)),
+                Some(now) => format!("runs {now} at {}", at(lost.line)),
+            };
+            notes.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(5.))
+                    .child(
+                        div()
+                            .line_through()
+                            .text_color(style::faint())
+                            .child(SharedString::from(key)),
+                    )
+                    .child(SharedString::from(what))
+                    .into_any_element(),
+            );
+        }
+        let source = if notes.is_empty() {
+            div().child("No key; bind one under keys in config.yaml")
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(style::r(10.))
+                .children(notes)
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(style::r(10.))
+            .min_w_0()
+            .child(
+                div()
+                    .flex_none()
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::text2())
+                    .child(SharedString::from(item.name.clone())),
+            )
+            .children(item.blocked.clone().map(|why| {
+                div()
+                    .flex_none()
+                    .child(SharedString::from(format!("{why}.")))
+            }))
+            .child(source.min_w_0().overflow_hidden().whitespace_nowrap())
+    }
+}
+
+/// A key's cap, outlined in the accent when the config file set it.
+fn keycap(label: SharedString, mine: bool) -> impl IntoElement {
+    div()
+        .min_w(style::r(18.))
+        .h(style::r(18.))
+        .px(style::r(5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R4)
+        .border_1()
+        .border_color(if mine { style::accent() } else { style::edge() })
+        .bg(style::panel2())
+        .ty(style::ty::MICRO)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if mine { style::text() } else { style::muted() })
+        .child(label)
+}
+
+impl Render for Palette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let typed = !self.query.read(cx).text().is_empty();
+        let rows: Vec<gpui::AnyElement> = self
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(at, line)| match line {
+                Line::Header(name) => div()
+                    .flex_none()
+                    .px(style::r(10.))
+                    .pt(style::r(8.))
+                    .pb(style::r(3.))
+                    .ty(style::ty::CAPTION)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::muted())
+                    .child(*name)
+                    .into_any_element(),
+                Line::Item {
+                    item,
+                    highlight,
+                    group,
+                } => self
+                    .row(at, &self.items[*item], highlight, *group, cx)
+                    .into_any_element(),
+            })
+            .collect();
+        let none = rows.is_empty();
+        let max_h = window.viewport_size().height * 0.5;
+        div()
+            .id("chooser-backdrop")
+            .key_context(chooser::KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(
+                cx.listener(|this, _: &Confirm, _, cx| {
+                    this.choose(this.selected, Some("enter"), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|_, _: &Dismiss, _, cx| {
+                    cx.emit(PaletteEvent::Dismissed(Some("escape")))
+                }),
+            )
+            .on_action(cx.listener(|_, _: &Complete, _, _| {}))
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(window.viewport_size().height * 0.13)
+            .bg(style::modal_scrim())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(PaletteEvent::Dismissed(None))),
+            )
+            .child(
+                div()
+                    .id("palette")
+                    .w(style::r(620.))
+                    .max_w(window.viewport_size().width - gpui::px(48.))
+                    .flex()
+                    .flex_col()
+                    .rounded(style::radius::R12)
+                    .border_1()
+                    .border_color(style::edge())
+                    .bg(style::panel())
+                    .shadow(crate::new_worktree::modal_shadow())
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(style::r(48.))
+                            .px(style::r(16.))
+                            .flex()
+                            .items_center()
+                            .gap(style::r(10.))
+                            .child(
+                                icon(Icon::Terminal, style::icon::I14).text_color(style::faint()),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.query.clone())
+                                    .when(!typed, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .left_0()
+                                                .ty(style::ty::TITLE)
+                                                .text_color(style::faint())
+                                                .child("Run a command"),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("palette-list")
+                            .track_scroll(&self.scroll)
+                            .max_h(max_h)
+                            .overflow_y_scroll()
+                            .p(style::r(6.))
+                            .flex()
+                            .flex_col()
+                            .gap(style::r(2.))
+                            .border_t_1()
+                            .border_color(style::border())
+                            .when(none, |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(|| "palette-empty".to_owned())
+                                        .px(style::r(14.))
+                                        .py(style::r(18.))
+                                        .ty(style::ty::LABEL)
+                                        .text_color(style::faint())
+                                        .child(
+                                            "No command matches. Commands are named as in \
+                                             config.yaml's keys, like split-right.",
+                                        ),
+                                )
+                            })
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_h(style::r(30.))
+                            .px(style::r(16.))
+                            .py(style::r(6.))
+                            .border_t_1()
+                            .border_color(style::border())
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::muted())
+                            .child(self.details()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(style::r(32.))
+                            .px(style::r(14.))
+                            .flex()
+                            .items_center()
+                            .gap(style::r(16.))
+                            .border_t_1()
+                            .border_color(style::border())
+                            .bg(style::panel_low())
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(chooser::key_hint(&["↑", "↓"], "choose"))
+                            .child(chooser::key_hint(&["↵"], "run"))
+                            .child(div().flex_1())
+                            .child(chooser::key_hint(&["esc"], "close")),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_config::COMMAND_NAMES;
+    use chasm_protocol::Interaction;
+
+    use super::*;
+
+    fn listed(blocked: impl Fn(&Run) -> Option<SharedString>) -> Vec<Item> {
+        items(
+            &Keymap::default(),
+            &["files".to_owned()],
+            &State::default(),
+            blocked,
+        )
+    }
+
+    fn names(items: &[Item], lines: &[Line]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| match l {
+                Line::Header(h) => format!("# {h}"),
+                Line::Item { item, .. } => items[*item].name.clone(),
+            })
+            .collect()
+    }
+
+    fn never(_: &Run) -> Option<SharedString> {
+        None
+    }
+
+    #[test]
+    fn every_command_is_listed_unless_left_out() {
+        let items = listed(never);
+        for name in COMMAND_NAMES {
+            let numbered = name.starts_with("tab-") || name.starts_with("line-");
+            let out = numbered || *name == "send-prefix" || *name == "command-palette";
+            assert_eq!(
+                items.iter().any(|i| i.name == *name),
+                !out,
+                "{name} is {}listed",
+                if out { "" } else { "not " }
+            );
+        }
+        for spec in SPECS {
+            assert!(COMMAND_NAMES.contains(&spec.name), "{}", spec.name);
+        }
+        assert!(items.iter().any(|i| i.name == "popup files"));
+    }
+
+    #[test]
+    fn toggles_are_titled_by_what_they_do_now() {
+        let title = |state: &State, name: &str| {
+            items(&Keymap::default(), &[], state, never)
+                .into_iter()
+                .find(|i| i.name == name)
+                .unwrap()
+                .title
+        };
+        let off = State::default();
+        let on = State {
+            zoomed: true,
+            changes_open: true,
+            changes_max: true,
+            project_focus: true,
+        };
+        assert_eq!(title(&off, "toggle-zoom"), "Zoom pane");
+        assert_eq!(title(&on, "toggle-zoom"), "Unzoom pane");
+        assert_eq!(title(&off, "toggle-changes"), "Show changes");
+        assert_eq!(title(&on, "toggle-changes"), "Hide changes");
+        assert_eq!(title(&off, "toggle-focus"), "Focus on this project");
+        assert_eq!(title(&on, "toggle-focus"), "Show all projects");
+    }
+
+    #[test]
+    fn rows_say_the_keys_the_keymap_has() {
+        let items = listed(never);
+        let split = items.iter().find(|i| i.name == "split-right").unwrap();
+        let keys: Vec<_> = split.keys.iter().map(|k| (&*k.key, k.direct)).collect();
+        // Direct keys first.
+        assert_eq!(keys, [("cmd-d", true), ("v", false), ("%", false)]);
+        let close = items.iter().find(|i| i.name == "prev-pane").unwrap();
+        assert_eq!(close.keys.len(), 1);
+        let none = items.iter().find(|i| i.name == "open-config").unwrap();
+        assert!(none.keys.is_empty());
+        // The palette's own keys are on no row, but run it.
+        assert!(Keymap::default().bound_to(Cmd::CommandPalette).len() == 2);
+    }
+
+    #[test]
+    fn the_file_s_keys_show_with_their_lines_and_what_they_took() {
+        let parsed = chasm_config::parse(
+            "popups: { files: { command: x } }\nkeys:\n  prefix:\n    y: choose-window\n    w: none\n    g: popup files\n  direct:\n    cmd-e: toggle-changes\n    cmd-d: toggle-zoom\n",
+            "",
+            std::path::Path::new("/"),
+        );
+        let config = parsed.config.unwrap();
+        let interaction = Interaction {
+            keys: config.keys,
+            popups: config.popups,
+            popup_sizes: config.popup_sizes,
+        };
+        let keymap = Keymap::new(&interaction);
+        let items = items(&keymap, &["files".to_owned()], &State::default(), never);
+        let get = |name: &str| items.iter().find(|i| i.name == name).unwrap();
+        let choose = get("choose-window");
+        let keys: Vec<_> = choose.keys.iter().map(|k| (&*k.key, k.line)).collect();
+        assert_eq!(keys, [("y", Some(4))]);
+        // `w` was taken away and unbound.
+        assert_eq!(
+            choose.lost,
+            [Lost {
+                key: "w".into(),
+                direct: false,
+                line: 5,
+                now: None
+            }]
+        );
+        // cmd-d went to another command.
+        assert_eq!(
+            get("split-right").lost,
+            [Lost {
+                key: "cmd-d".into(),
+                direct: true,
+                line: 9,
+                now: Some("toggle-zoom".into())
+            }]
+        );
+        assert_eq!(get("popup files").keys[0].key, "g");
+        assert_eq!(get("popup files").keys[0].line, Some(6));
+    }
+
+    #[test]
+    fn nothing_typed_lists_recents_then_groups_with_blocked_last() {
+        let blocked = |run: &Run| {
+            matches!(
+                run,
+                Run::Cmd(Cmd::StepTab { forward: true }) | Run::Cmd(Cmd::NewShellTab)
+            )
+            .then(|| SharedString::from("No worktree is selected"))
+        };
+        let items = listed(blocked);
+        let recent = vec!["split-down".to_owned(), "gone".to_owned()];
+        let list = names(&items, &lines(&items, "", &recent));
+        assert_eq!(&list[..3], ["# Recent", "split-down", "# Windows"]);
+        // A blocked command goes last of its group, and a recent isn't
+        // repeated below.
+        let windows: Vec<_> = list[3..]
+            .iter()
+            .take_while(|n| !n.starts_with("# Panes"))
+            .collect();
+        assert_eq!(windows.last().unwrap().as_str(), "next-tab");
+        assert_eq!(windows[windows.len() - 2].as_str(), "new-shell-tab");
+        assert_eq!(list.iter().filter(|n| *n == "split-down").count(), 1);
+        for header in [
+            "# Panes",
+            "# Agents",
+            "# Worktrees",
+            "# View",
+            "# Popups",
+            "# App",
+        ] {
+            assert!(list.iter().any(|n| n == header), "{header}");
+        }
+    }
+
+    #[test]
+    fn a_query_matches_word_starts_only() {
+        let items = listed(never);
+        let found = |q: &str| -> Vec<String> {
+            let list = lines(&items, q, &[]);
+            names(&items, &list)
+        };
+        assert_eq!(found("spl ri")[0], "split-right");
+        assert!(found("spl ri").contains(&"split-agent-right".to_owned()));
+        // A keyword, a config name, and no subsequence fuzz.
+        assert!(found("diff").contains(&"toggle-changes".to_owned()));
+        assert_eq!(found("split-right")[0], "split-right");
+        assert!(found("sr").is_empty());
+        assert!(found("xyz").is_empty());
+        // Every word has to match.
+        assert!(found("split zzz").is_empty());
+        // A title match beats a keyword one: "window" is in titles of
+        // tab commands and in no keywords of the others.
+        let first = &found("zoom")[0];
+        assert_eq!(first, "toggle-zoom");
+    }
+
+    #[test]
+    fn matching_marks_the_title_words_it_starts() {
+        let items = listed(never);
+        let split = items.iter().find(|i| i.name == "split-right").unwrap();
+        let m = matches(split, "spl ri").unwrap();
+        assert_eq!(m.highlight, [(0, 3), (6, 2)]);
+        // A title word is marked once; the repeat falls to the hidden words.
+        assert_eq!(matches(split, "spl spl").unwrap().highlight, [(0, 3)]);
+        // Hidden words match but mark nothing.
+        let m = matches(split, "vertical").unwrap();
+        assert!(m.highlight.is_empty());
+    }
+
+    #[test]
+    fn a_typed_list_ranks_titles_first_and_blocked_last() {
+        let blocked = |run: &Run| {
+            matches!(run, Run::Cmd(Cmd::Cycle { forward: true }))
+                .then(|| SharedString::from("This window has one pane"))
+        };
+        let items = listed(blocked);
+        let list = names(&items, &lines(&items, "pane", &[]));
+        // The one that can't run comes after every other.
+        assert_eq!(list.last().unwrap(), "next-pane");
+        assert!(list.len() > 2);
+        // A title word ranks above a keyword: "Next window" has the word
+        // "window", while "tab" is only a keyword of it.
+        let list = names(&items, &lines(&items, "window", &[]));
+        assert!(list.contains(&"next-tab".to_owned()));
+        let list = names(&items, &lines(&items, "tab", &[]));
+        assert!(list.contains(&"next-tab".to_owned()));
+    }
+
+    #[test]
+    fn the_last_five_commands_are_remembered_newest_first() {
+        let mut recent = Vec::new();
+        for name in ["a", "b", "c", "d", "e", "f", "c"] {
+            remember(&mut recent, name);
+        }
+        assert_eq!(recent, ["c", "f", "e", "d", "b"]);
+    }
+}

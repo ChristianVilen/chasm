@@ -1,0 +1,223 @@
+//! Which commands can run where the window is, and the action palette
+//! that lists them.
+//!
+//! [`Shell::blocked`] is the one place that says why a command can't run:
+//! a key shows its reason as a hint, and the palette shows it on the row.
+
+use chasm_client::View;
+use chasm_protocol::layout::{Binding, Node};
+use gpui::{App, AppContext as _, Context, Modifiers, SharedString, Window};
+
+use super::Shell;
+use super::keys::{OverHistory, over_history};
+use crate::palette::{self, Item, Palette, PaletteEvent, Run as Chosen, State};
+use crate::prefix::{Cmd, Held};
+use crate::sidebar::traversal::{self, Step};
+
+/// Said where a key or a row would run what needs chasmd, when it's away.
+pub(super) const CHASMD_AWAY: &str = "chasmd isn't connected; the layout can't change now.";
+
+/// Said when nothing needs the user.
+pub(super) const NOTHING_NEEDS_YOU: &str = "No agent is waiting or finished unread";
+
+impl Shell {
+    /// Why `cmd` can't run now, in a sentence a hint and a palette row
+    /// both say; `None` if it can.
+    pub(super) fn blocked(&self, cmd: Cmd, cx: &App) -> Option<SharedString> {
+        let why = |text: &str| Some(SharedString::from(text.to_owned()));
+        match cmd {
+            Cmd::Reserved(text) => return why(text),
+            Cmd::SendPrefix | Cmd::Popup(_) | Cmd::CommandPalette => return None,
+            Cmd::TogglePopup => {
+                return self.selected_worktree().is_none().then(|| {
+                    "A popup shell opens in a worktree, and this selection has none.".into()
+                });
+            }
+            _ => {}
+        }
+        if self.history.is_some() && over_history(cmd) == OverHistory::Waits {
+            return why("History covers the tabs; Esc closes it.");
+        }
+        // The app's own: they don't wait for chasmd.
+        match cmd {
+            Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
+            Cmd::ToggleChanges | Cmd::MaximiseChanges => return None,
+            Cmd::OpenInEditor => {
+                return self
+                    .selected_worktree()
+                    .is_none()
+                    .then(|| "No worktree is selected to open.".into());
+            }
+            Cmd::OpenConfig => {
+                return self
+                    .app_config(cx)
+                    .is_none()
+                    .then(|| "chasmd hasn't sent the config file's place yet.".into());
+            }
+            _ => {}
+        }
+        if !self.hub.read(cx).state().can_act() {
+            return why(CHASMD_AWAY);
+        }
+        match cmd {
+            Cmd::NewShellTab if self.selected_worktree().is_none() => {
+                why("No worktree is selected")
+            }
+            Cmd::NewWorktree => {
+                let in_view = self
+                    .selected_worktree()
+                    .and_then(|w| self.model.projects.iter().find(|p| p.id == w.project));
+                (in_view.is_none() && self.model.new_worktree_project(self.selected()).is_none())
+                    .then(|| "No project to create a worktree in.".into())
+            }
+            Cmd::NextAttention => {
+                let agents = self.model.agents().chain(&self.model.ended);
+                let step = traversal::step(&mut None, agents, self.selected());
+                matches!(step, Step::Empty).then(|| NOTHING_NEEDS_YOU.into())
+            }
+            Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => None,
+            Cmd::StepTab { .. }
+            | Cmd::Tab(_)
+            | Cmd::LastTab
+            | Cmd::RenameTab
+            | Cmd::CloseTab
+            | Cmd::ClosePane
+            | Cmd::CloseTerminal
+            | Cmd::Split { .. }
+            | Cmd::Focus(_)
+            | Cmd::Cycle { .. }
+            | Cmd::ToggleZoom
+            | Cmd::Resize(_) => self.tab_blocked(cmd, cx),
+            _ => None,
+        }
+    }
+
+    /// Why a command on the active tab can't run.
+    fn tab_blocked(&self, cmd: Cmd, cx: &App) -> Option<SharedString> {
+        let why = |text: &str| Some(SharedString::from(text.to_owned()));
+        if self.loose.is_some() {
+            return why("A shell outside every worktree has no windows.");
+        }
+        let Some(worktree) = &self.worktree else {
+            return why("No worktree is selected");
+        };
+        let layout = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), true)) => view.layouts.get(worktree),
+            _ => None,
+        };
+        let (Some(layout), Some(tab)) = (layout, &self.tab) else {
+            return why("This worktree has no window open");
+        };
+        let root = &tab.window.root;
+        match cmd {
+            Cmd::StepTab { .. } if layout.windows.len() < 2 => why("This worktree has one window"),
+            Cmd::LastTab if layout.previous.is_none() => why("No window was selected before this"),
+            Cmd::Focus(_) | Cmd::Cycle { .. } | Cmd::ToggleZoom | Cmd::Resize(_)
+                if !matches!(root, Node::Split { .. }) =>
+            {
+                why("This window has one pane")
+            }
+            Cmd::CloseTerminal
+                if !matches!(
+                    root.binding(tab.window.selected),
+                    Some(Binding::Terminal { .. })
+                ) =>
+            {
+                why("The selected pane is the chat, not a terminal")
+            }
+            _ => None,
+        }
+    }
+
+    /// Why focus mode can't be turned on: no project is in view.
+    pub(super) fn focus_blocked(&self, cx: &App) -> Option<&'static str> {
+        let focus = self.focus_model(cx);
+        let here = self
+            .shown_worktree()
+            .is_some_and(|w| focus.projects.iter().any(|p| p.group.id == w.project));
+        (!focus.focused && !here).then_some("No project is in view to focus on.")
+    }
+
+    /// Why a popup can't open, if it can't.
+    pub(super) fn popup_blocked(&self, cx: &App) -> Option<&'static str> {
+        if self.selected_worktree().is_none() {
+            return Some("A popup opens in a worktree, and this selection has none.");
+        }
+        (!self.hub.read(cx).state().can_act())
+            .then_some("chasmd isn't connected; the popup can't start now.")
+    }
+
+    /// Opens the palette over the window, listing every command with the
+    /// keys that run it now.
+    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restore = window.focused(cx);
+        let state = State {
+            zoomed: self.tab.as_ref().is_some_and(|t| t.window.zoomed),
+            changes_open: self.shown_changes().is_some(),
+            changes_max: self.changes_maximised(),
+            project_focus: self.focus_model(cx).focused,
+        };
+        let popups: Vec<String> = self.interaction.popups.keys().cloned().collect();
+        let items = palette::items(&self.keymap, &popups, &state, |run| match run {
+            Chosen::Cmd(cmd) => self.blocked(*cmd, cx),
+            Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
+        });
+        let file = self.app_config(cx).map_or_else(
+            || "config.yaml".to_owned(),
+            |c| {
+                std::path::Path::new(&c.path).file_name().map_or_else(
+                    || "config.yaml".into(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            },
+        );
+        let recent = self.palette_recent.clone();
+        let keymap = self.keymap.clone();
+        let entity = cx.new(|cx| Palette::new(items, recent, &keymap, &file, window, cx));
+        let events = cx.subscribe_in(
+            &entity,
+            window,
+            |this, _, event: &PaletteEvent, window, cx| {
+                let Some(open) = this.chooser.take() else {
+                    return;
+                };
+                let (PaletteEvent::Chose(_, key) | PaletteEvent::Dismissed(key)) = event;
+                // The key that ended it is still down: its repeats aren't
+                // for what gets focus next.
+                if let Some(key) = key {
+                    this.prefix.held = Some(Held::new(key, Modifiers::default()));
+                }
+                // Focus goes back where it was, unless the selection moved
+                // meanwhile; a command then starts from there.
+                match open.restore.filter(|_| open.over == this.selected()) {
+                    Some(handle) => {
+                        window.focus(&handle, cx);
+                        this.refocus = Some(handle);
+                    }
+                    None => this.focus_selected = true,
+                }
+                if let PaletteEvent::Chose(item, _) = event {
+                    this.run_item(item, window, cx);
+                }
+                this.mark_seen();
+                cx.notify();
+            },
+        );
+        self.chooser = Some(super::keys::Open::new(
+            entity.into(),
+            restore,
+            self.selected(),
+            events,
+        ));
+        cx.notify();
+    }
+
+    /// Runs what the palette chose, and remembers it.
+    fn run_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
+        palette::remember(&mut self.palette_recent, &item.name);
+        match &item.run {
+            Chosen::Cmd(cmd) => self.run(*cmd, window, cx),
+            Chosen::Popup(call) => self.run_popup(call.clone(), window, cx),
+        }
+    }
+}

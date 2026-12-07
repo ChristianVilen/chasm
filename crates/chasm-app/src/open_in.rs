@@ -1,4 +1,5 @@
-//! Opens a worktree in the user's editor, or reveals it in Finder.
+//! Opens a worktree, or a file, in the user's editor, or reveals a worktree
+//! in Finder.
 //!
 //! The editor is, in order:
 //!
@@ -101,11 +102,29 @@ pub struct Launch {
     pub args: Vec<String>,
 }
 
+/// Editors that open `path:line` at a line, and those that need `-g`
+/// before it, by command name.
+const LINE_EDITORS: &[&str] = &["zed", "zed-preview", "zeditor", "subl", "sublime_text"];
+const LINE_EDITORS_GOTO: &[&str] = &["code", "code-insiders", "codium", "cursor", "windsurf"];
+
 impl Launch {
-    /// The command opening `dir`.
-    pub fn command(&self, dir: &Path) -> Command {
+    /// The command opening `path`, at `line` if the editor is one that
+    /// takes a line.
+    pub fn command(&self, path: &Path, line: Option<u32>) -> Command {
         let mut command = Command::new(&self.program);
-        command.args(&self.args).arg(dir);
+        command.args(&self.args);
+        let name = self.program.file_name().and_then(|n| n.to_str());
+        match (line, name) {
+            (Some(line), Some(name)) if LINE_EDITORS.contains(&name) => {
+                command.arg(format!("{}:{line}", path.display()));
+            }
+            (Some(line), Some(name)) if LINE_EDITORS_GOTO.contains(&name) => {
+                command.arg("-g").arg(format!("{}:{line}", path.display()));
+            }
+            _ => {
+                command.arg(path);
+            }
+        }
         command
     }
 }
@@ -227,19 +246,24 @@ impl Probe for System {
 /// opened, and keeps running while its window is open.
 const LAUNCH_WAIT: Duration = Duration::from_secs(5);
 
-/// Opens `dir` in the editor [`resolve`] picks from `configured`, the
-/// config file's `editor`, and the app's environment.
+/// Opens `path`, a directory or a file, in the editor [`resolve`] picks
+/// from `configured`, the config file's `editor`, and the app's
+/// environment, at `line` if the editor takes one.
 /// Blocks for up to [`LAUNCH_WAIT`], so run it on a thread of its own; the
 /// error says what went wrong.
-pub fn open_in_editor(dir: &Path, configured: Option<String>) -> Result<(), String> {
-    if !dir.is_dir() {
-        return Err(format!("{} doesn't exist", dir.display()));
+pub fn open_in_editor(
+    path: &Path,
+    line: Option<u32>,
+    configured: Option<String>,
+) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("{} doesn't exist", path.display()));
     }
     let launch = resolve(&EditorEnv::from_process(configured), &System::new())?;
     let name = launch.program.display().to_string();
     // Its output has no reader: an editor's window can outlive the app.
     let mut child = launch
-        .command(dir)
+        .command(path, line)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -377,8 +401,28 @@ mod tests {
             program: "/bin/zed".into(),
             args: vec!["-n".into()],
         }
-        .command(Path::new("/tmp/a b/$(rm -rf x)"));
+        .command(Path::new("/tmp/a b/$(rm -rf x)"), None);
         let args: Vec<_> = command.get_args().collect();
         assert_eq!(args, ["-n", "/tmp/a b/$(rm -rf x)"]);
+    }
+
+    #[test]
+    fn a_line_goes_to_the_editors_that_take_one() {
+        let args = |program: &str, line| {
+            let command = Launch {
+                program: program.into(),
+                args: Vec::new(),
+            }
+            .command(Path::new("/c/config.yaml"), line);
+            command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(args("/bin/zed", Some(7)), ["/c/config.yaml:7"]);
+        assert_eq!(args("/bin/code", Some(7)), ["-g", "/c/config.yaml:7"]);
+        // An editor that takes no line gets the file alone.
+        assert_eq!(args("/bin/nano", Some(7)), ["/c/config.yaml"]);
+        assert_eq!(args("/bin/zed", None), ["/c/config.yaml"]);
     }
 }
