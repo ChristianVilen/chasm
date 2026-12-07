@@ -171,6 +171,8 @@ pub fn ended_status() -> SessionStatus {
         at_ms: 0,
         stopped: false,
         rebooted: false,
+        starting: false,
+        lost: false,
     }
 }
 

@@ -258,7 +258,11 @@ pub fn session_menu<Tz: TimeZone>(
     match unavailable.or_else(|| settle_blocker(row, cx.sending)) {
         None => items.push(item(
             "Settle",
-            Some("stops it, keeps it".into()),
+            // Without a process there is nothing to stop.
+            Some(match super::has_process(row) {
+                true => "stops it, keeps it".into(),
+                false => "keeps it".into(),
+            }),
             Some(Pick::Act(id, FocusOp::Settle)),
         )),
         Some(why) => items.push(disabled(
@@ -883,7 +887,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             settle(&row(crate::sidebar::model::ended_status()), ctx()),
-            "Settle (stops it, keeps it)"
+            "Settle (keeps it)"
         );
         assert_eq!(
             settle(&row(SessionStatus::Working {}), ctx()),

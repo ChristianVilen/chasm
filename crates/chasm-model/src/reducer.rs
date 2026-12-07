@@ -556,7 +556,11 @@ impl State {
         provider_session: Option<String>,
         out: &mut Vec<ItemChange>,
     ) {
-        let restarted = matches!(self.live.run, RunState::Ended { .. });
+        // Again after a process that ran, not after one that never started.
+        let restarted = matches!(
+            &self.live.run,
+            RunState::Ended { outcome, .. } if !matches!(outcome, RunOutcome::SpawnFailed { .. })
+        );
         match self.live.run {
             // The same run again, such as its init frame after chasmd recorded
             // the spawn: only fills in what it reports.
@@ -594,7 +598,7 @@ impl State {
         // carries over but the conversation and what chasm gives it again.
         if restarted {
             let rules = self.live.allow_rules.clone();
-            self.notice(ev, Notice::Restarted { rules }, None, out);
+            self.notice_as(AtKind::Restart, ev, Notice::Restarted { rules }, None, out);
         }
     }
 
@@ -956,7 +960,18 @@ impl State {
         turn: Option<TurnId>,
         out: &mut Vec<ItemChange>,
     ) {
-        let id = ItemId::at(AtKind::Notice, &ev.pos);
+        self.notice_as(AtKind::Notice, ev, notice, turn, out);
+    }
+
+    fn notice_as(
+        &mut self,
+        kind: AtKind,
+        ev: &Evidence,
+        notice: Notice,
+        turn: Option<TurnId>,
+        out: &mut Vec<ItemChange>,
+    ) {
+        let id = ItemId::at(kind, &ev.pos);
         if self.is_known(&id) {
             return;
         }

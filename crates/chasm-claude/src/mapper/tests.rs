@@ -211,8 +211,11 @@ fn approvals_carry_the_allow_rules_claude_offers() {
 
 #[test]
 fn an_answer_that_allows_always_keeps_its_rules() {
+    // One saved to settings Claude keeps itself.
     let rule = json!([{"type": "addRules", "rules": [{"toolName": "Bash",
-        "ruleContent": "cargo test"}], "behavior": "allow", "destination": "session"}]);
+        "ruleContent": "cargo test"}], "behavior": "allow", "destination": "session"},
+        {"type": "addRules", "rules": [{"toolName": "Read"}], "behavior": "allow",
+        "destination": "localSettings"}]);
     let events = decode(&[
         init("claude-haiku-5-5"),
         json!({"type": "control_request", "request_id": "p1", "request": {

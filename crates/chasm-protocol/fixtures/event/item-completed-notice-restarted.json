@@ -1,7 +1,7 @@
 {
   "ItemCompleted": {
     "item": {
-      "id": "notice:3:out:0",
+      "id": "restart:3:out:0",
       "scope": {
         "Main": {}
       },

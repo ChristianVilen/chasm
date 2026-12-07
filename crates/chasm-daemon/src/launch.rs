@@ -438,12 +438,13 @@ pub(crate) fn launch_run(
     let shim = shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
     let mut env = agent_env(driver, Some(&run_token))?;
-    // A session not recorded yet has none.
-    let allow_rules = shared
-        .engine()
-        .live(session)
-        .map(|live| live.allow_rules)
-        .unwrap_or_default();
+    // The rules the session's earlier runs were allowed; a new session,
+    // not recorded yet, has none.
+    let allow_rules = match shared.engine().live(session) {
+        Ok(live) => live.allow_rules,
+        Err(_) if resume.is_none() => Vec::new(),
+        Err(e) => return Err(format!("cannot read its allowed rules: {e}").into()),
+    };
     let launch = crate::harness::Launch {
         resume,
         fork_at,

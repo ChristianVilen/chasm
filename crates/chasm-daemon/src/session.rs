@@ -1433,11 +1433,7 @@ impl Actor {
             .map_err(|e| e.to_string())?;
         let (outcome, at_ms) = match cut {
             Some(cut) => (cut.outcome, cut.at_ms.max(last_ms)),
-            None => match outcome(end, by_chasm) {
-                // Stopping an agent that was doing nothing isn't activity.
-                o @ RunOutcome::IdleStopped {} => (o, last_ms),
-                o => (o, last_ms.max(ended_ms)),
-            },
+            None => (outcome(end, by_chasm), last_ms.max(ended_ms)),
         };
         self.waiting = false;
         let changes = self.projector.as_mut().expect("loaded").end(outcome, at_ms);

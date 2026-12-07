@@ -223,6 +223,7 @@ impl ItemId {
     pub fn at(kind: AtKind, pos: &SpoolPos) -> Self {
         let kind = match kind {
             AtKind::Notice => "notice",
+            AtKind::Restart => "restart",
             AtKind::Raw => "raw",
             AtKind::Text => "text",
             AtKind::Reasoning => "reasoning",
@@ -257,6 +258,9 @@ impl ItemId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtKind {
     Notice,
+    /// The note that a run started again, apart from any other notice the
+    /// same evidence makes, such as its end.
+    Restart,
     Raw,
     /// Assistant text from a provider that gives its messages no ID, keyed
     /// by its first chunk.

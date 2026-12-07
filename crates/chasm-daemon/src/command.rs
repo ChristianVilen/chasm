@@ -93,6 +93,8 @@ pub struct Control {
     pub resume_blocked: Option<String>,
     /// The session's heartbeats ([`crate::schedule::recent`]).
     pub heartbeats: Vec<chasm_protocol::Heartbeat>,
+    /// The ended runs queued prompts ask to resume from.
+    pub resuming: Vec<chasm_model::RunSeq>,
 }
 
 impl Control {
@@ -148,7 +150,18 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         stopped: crate::stop::stopped_runs(db, session)?,
         resume_blocked: resume_blocked(db, session)?,
         heartbeats: crate::schedule::recent(db, session)?,
+        resuming: resuming(db, session)?,
     })
+}
+
+fn resuming(db: &Connection, session: &str) -> rusqlite::Result<Vec<chasm_model::RunSeq>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT DISTINCT resume_from FROM prompts WHERE session_id = ?1 AND status = 'queued' \
+         AND resume_from IS NOT NULL",
+    )?;
+    stmt.query_map([session], |r| r.get::<_, String>(0))?
+        .filter_map(|run| run.map(|run| crate::source::parse_run(&run)).transpose())
+        .collect()
 }
 
 /// The detail of the session's last resume attempt from its current run,

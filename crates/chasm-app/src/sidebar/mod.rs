@@ -1703,7 +1703,7 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
         SessionStatus::Working {} => (Icon::StatusRunning, style::run()),
         SessionStatus::Failed { .. } => (Icon::StatusFailed, style::fail()),
         // A prompt sent to it starts its process again.
-        SessionStatus::Ended { .. } if row.queued > 0 => (Icon::StatusRunning, style::run()),
+        SessionStatus::Ended { starting: true, .. } => (Icon::StatusRunning, style::run()),
         // A faint ring has no process; a muted one has.
         SessionStatus::Ended { .. } | SessionStatus::New {} => (Icon::StatusIdle, style::faint()),
         SessionStatus::Idle {} if row.background.is_some() => {
@@ -1738,7 +1738,7 @@ fn period(secs: u64) -> String {
 /// Whether `row`'s agent has a process, or is about to.
 pub fn has_process(row: &AgentRow) -> bool {
     match row.status {
-        SessionStatus::Ended { .. } => row.queued > 0,
+        SessionStatus::Ended { starting, .. } => starting,
         SessionStatus::New {} | SessionStatus::Failed { .. } => false,
         _ => true,
     }
@@ -1759,6 +1759,8 @@ pub fn process_tip(row: &AgentRow, now_ms: i64, idle_stop: IdleStop) -> Option<S
         at_ms,
         stopped,
         rebooted,
+        lost,
+        ..
     } = &row.status
     else {
         return match row.status {
@@ -1771,7 +1773,10 @@ pub fn process_tip(row: &AgentRow, now_ms: i64, idle_stop: IdleStop) -> Option<S
                     (Some(cmd), _) => format!(" · Chasm keeps it running while {cmd} runs"),
                     (None, Some(secs)) => {
                         let idle = match ago(row.last_activity_ms, now_ms) {
-                            now if now == "now" || row.status != (SessionStatus::Idle {}) => {
+                            now if now == "now"
+                                || row.last_activity_ms <= 0
+                                || row.status != (SessionStatus::Idle {}) =>
+                            {
                                 String::new()
                             }
                             ago => format!(" · idle for {ago}"),
@@ -1784,15 +1789,11 @@ pub fn process_tip(row: &AgentRow, now_ms: i64, idle_stop: IdleStop) -> Option<S
             }
         };
     };
-    if row.queued > 0 {
+    if has_process(row) {
         return None;
     }
-    let lost = row
-        .effective
-        .as_ref()
-        .is_some_and(|c| matches!(c.reason, AttentionReason::RunLost { .. }));
     let unexpectedly = |why: String| {
-        let calm = if lost {
+        let calm = if *lost {
             ""
         } else {
             " It was idle, so nothing was lost."
@@ -1885,9 +1886,7 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
         },
         SessionStatus::Working {} => ("Working".into(), style::run()),
         SessionStatus::Blocked {} => ("Waiting".into(), style::soft()),
-        SessionStatus::Ended { .. } if row.queued > 0 => {
-            ("Starting the agent…".into(), style::run())
-        }
+        SessionStatus::Ended { starting: true, .. } => ("Starting the agent…".into(), style::run()),
         SessionStatus::Ended { .. } => ("Idle · process stopped".into(), style::soft()),
         SessionStatus::Failed { .. } => ("Couldn't start the agent".into(), style::fail()),
     };
@@ -2446,6 +2445,8 @@ mod tests {
             at_ms: 0,
             stopped: false,
             rebooted: false,
+            starting: false,
+            lost: false,
         }
     }
 
@@ -2467,6 +2468,8 @@ mod tests {
             at_ms: 0,
             stopped: false,
             rebooted: true,
+            starting: false,
+            lost: false,
         });
         assert!(tip(&rebooted).contains("idle (") && tip(&rebooted).contains("restarted since"));
 
@@ -2481,6 +2484,8 @@ mod tests {
             at_ms: 0,
             stopped: true,
             rebooted: false,
+            starting: false,
+            lost: false,
         });
         assert!(tip(&stopped).starts_with("You stopped the agent's process at "));
 
@@ -2489,11 +2494,20 @@ mod tests {
         }));
         assert!(tip(&reboot).starts_with("The machine restarted, so"));
 
-        // A lost turn needs the user, and doesn't say nothing was lost.
-        let mut lost = row(ended(RunOutcome::Exited {
-            status: None,
-            signal: Some(9),
-        }));
+        // A lost turn needs the user, and doesn't say nothing was lost,
+        // even with its attention set aside.
+        let mut lost = row(SessionStatus::Ended {
+            outcome: RunOutcome::Exited {
+                status: None,
+                signal: Some(9),
+            },
+            at_ms: 0,
+            stopped: false,
+            starting: false,
+            lost: true,
+            rebooted: false,
+        });
+        assert!(!tip(&lost).contains("nothing was lost"));
         lost.effective = Some(EffectiveAttention {
             rank: AttentionRank::NeedsYou,
             reason: AttentionReason::RunLost { interrupt: None },
@@ -2502,11 +2516,16 @@ mod tests {
         });
         assert_eq!(agent_glyph(Some(&lost)).0, Icon::StatusFailed);
         assert_eq!(label(&lost), "Stopped unexpectedly");
-        assert!(!tip(&lost).contains("nothing was lost"));
 
         // A prompt sent to it starts it again.
-        let mut starting = row(ended(RunOutcome::IdleStopped {}));
-        starting.queued = 1;
+        let starting = row(SessionStatus::Ended {
+            outcome: RunOutcome::IdleStopped {},
+            at_ms: 0,
+            stopped: false,
+            starting: true,
+            lost: false,
+            rebooted: false,
+        });
         assert_eq!(agent_glyph(Some(&starting)).0, Icon::StatusRunning);
         assert_eq!(label(&starting), "Starting the agent…");
         assert_eq!(process_tip(&starting, 0, hour), None);
@@ -2518,9 +2537,9 @@ mod tests {
         let working = row(SessionStatus::Working {});
         assert_eq!(status_label(Some(&working), true).2, "Working");
         let mut idle = row(SessionStatus::Idle {});
-        idle.last_activity_ms = 0;
+        idle.last_activity_ms = 1;
         assert_eq!(
-            process_tip(&idle, 3 * 60_000, hour).unwrap(),
+            process_tip(&idle, 3 * 60_000 + 1, hour).unwrap(),
             "The agent's process is running · idle for 3m · Chasm stops it after an hour idle"
         );
         idle.background = Some("pnpm dev".into());

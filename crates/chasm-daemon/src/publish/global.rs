@@ -714,11 +714,14 @@ impl Actor {
                 live.title = titles.get(provider).cloned();
             }
             let mut facts = SessionFacts::from_live(&session, &live, created_ms);
-            if let chasm_model::RunState::Ended { at_ms, .. } = live.run {
-                facts.last_activity_ms = facts.last_activity_ms.max(at_ms);
+            // Stopping an agent that was doing nothing isn't activity.
+            if let chasm_model::RunState::Ended { at_ms, outcome, .. } = &live.run
+                && !matches!(outcome, chasm_model::RunOutcome::IdleStopped {})
+            {
+                facts.last_activity_ms = facts.last_activity_ms.max(*at_ms);
             }
             let facts = match crate::command::control(&self.setup.db, &id) {
-                Ok(control) => facts.with_control(&live, &control),
+                Ok(control) => facts.with_control(&session, &live, &control),
                 Err(e) => {
                     eprintln!("chasmd: session {id}: {e}");
                     facts
@@ -833,7 +836,7 @@ impl Actor {
                     let live = LiveState::default();
                     let mut facts = SessionFacts::from_live(&session, &live, 0);
                     match crate::command::control(&self.setup.db, &session.to_string()) {
-                        Ok(control) => facts = facts.with_control(&live, &control),
+                        Ok(control) => facts = facts.with_control(&session, &live, &control),
                         Err(e) => eprintln!("chasmd: session {session}: {e}"),
                     }
                     if self.adopt(session, facts) {
@@ -1784,18 +1787,18 @@ fn cold_live(
     }
     let by_chasm = seal::stopped_by_chasm(db, session, run).ok().flatten();
     let outcome = crate::session::outcome(end, by_chasm);
-    // Stopping an agent that was doing nothing isn't activity: it ended
-    // when its last turn did, as far as anything shows.
-    let at_ms = match outcome {
-        chasm_model::RunOutcome::IdleStopped {} => {
-            (projector.live().last_turn_end.as_ref()).map_or(0, |end| end.at_ms)
-        }
-        _ => ended_ms,
-    };
-    projector.end(outcome, at_ms);
+    projector.end(outcome, ended_ms);
     let mut live = projector.live().clone();
-    if let chasm_model::RunState::Ended { cut_turn, .. } = &mut live.run {
+    // What was open at the checkpoint may have finished in the tail not
+    // projected yet, so nothing is known to be cut.
+    if let chasm_model::RunState::Ended {
+        cut_turn,
+        cut_tasks,
+        ..
+    } = &mut live.run
+    {
         *cut_turn = None;
+        *cut_tasks = false;
     }
     (live, true)
 }

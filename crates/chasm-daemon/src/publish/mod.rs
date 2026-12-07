@@ -111,6 +111,10 @@ impl Cause {
     fn in_force_at(&self, now_ms: i64) -> bool {
         self.until_ms.is_none_or(|until| now_ms < until)
     }
+
+    fn is_run_lost(&self) -> bool {
+        matches!(self.attention.reason, AttentionReason::RunLost { .. })
+    }
 }
 
 impl SessionFacts {
@@ -135,6 +139,8 @@ impl SessionFacts {
                 outcome: outcome.clone(),
                 at_ms: *at_ms,
                 stopped: false,
+                starting: false,
+                lost: false,
                 rebooted: !matches!(
                     outcome,
                     RunOutcome::Interrupted {
@@ -144,6 +150,10 @@ impl SessionFacts {
             },
         };
         let causes = causes(session, live);
+        let mut status = status;
+        if let SessionStatus::Ended { lost, .. } = &mut status {
+            *lost = causes.iter().any(Cause::is_run_lost);
+        }
         Self {
             status,
             attention: legacy_of(&causes),
@@ -164,21 +174,64 @@ impl SessionFacts {
     /// The facts with the session's durable state beside `live`: a
     /// completed turn the user has seen draws no attention, nor does the
     /// end of a run the user asked to stop.
-    pub fn with_control(mut self, live: &LiveState, control: &Control) -> Self {
-        if let RunState::Ended { run, .. } = &live.run
-            && control.stopped.contains(run)
-        {
-            self.causes
-                .retain(|c| !matches!(c.attention.reason, AttentionReason::RunLost { .. }));
+    pub fn with_control(
+        mut self,
+        session: &SessionId,
+        live: &LiveState,
+        control: &Control,
+    ) -> Self {
+        let user_stopped =
+            matches!(&live.run, RunState::Ended { run, .. } if control.stopped.contains(run));
+        if user_stopped {
+            self.causes.retain(|c| !c.is_run_lost());
             self.attention = legacy_of(&self.causes);
-            // chasm's own idle stop goes the same way, but keeps its reason.
+            // chasm's own stops go the same way, but keep their reason.
             if let SessionStatus::Ended {
                 stopped, outcome, ..
             } = &mut self.status
-                && !matches!(outcome, RunOutcome::IdleStopped {})
+                && !matches!(
+                    outcome,
+                    RunOutcome::IdleStopped {}
+                        | RunOutcome::Restarted {}
+                        | RunOutcome::Rewound { .. }
+                )
             {
                 *stopped = true;
             }
+        }
+        // Prompts queued for an ended run go out in a new one only once a
+        // resume from it is asked for and not blocked; any other waits on
+        // the user, as a run that cut a turn does.
+        if let RunState::Ended {
+            run,
+            outcome,
+            at_ms,
+            ..
+        } = &live.run
+            && !control.queued.is_empty()
+            && let SessionStatus::Ended { starting, .. } = &mut self.status
+        {
+            *starting = control.resuming.contains(run) && control.resume_blocked.is_none();
+            if !*starting && !user_stopped && !self.causes.iter().any(Cause::is_run_lost) {
+                let interrupt = match outcome {
+                    RunOutcome::Interrupted { reason } => Some(*reason),
+                    _ => None,
+                };
+                let reason = AttentionReason::RunLost { interrupt };
+                self.causes.push(Cause {
+                    attention: EffectiveAttention {
+                        rank: reason.rank(),
+                        reason,
+                        cause_id: format!("run:{session}:{run}:lost"),
+                        cause_ms: *at_ms,
+                    },
+                    until_ms: None,
+                });
+                self.attention = legacy_of(&self.causes);
+            }
+        }
+        if let SessionStatus::Ended { lost, .. } = &mut self.status {
+            *lost = self.causes.iter().any(Cause::is_run_lost);
         }
         self.unseen = live
             .last_turn
@@ -249,16 +302,19 @@ impl SessionFacts {
     }
 }
 
-/// What the first background command of `live`'s running run that is
-/// still running runs, while no turn runs: what keeps its process up.
+/// The background task that keeps the process of `live`'s running run up
+/// while no turn runs, as idle stops spare it: a command first, else any.
 fn background(live: &LiveState) -> Option<String> {
     if !matches!(live.run, RunState::Running { .. }) || !matches!(live.turn, TurnState::Idle {}) {
         return None;
     }
-    live.tasks
+    let mut running = live
+        .tasks
         .iter()
-        .find(|t| t.kind == TaskKind::Bash && t.status == TaskStatus::Running)
-        .map(|t| t.description.clone())
+        .filter(|t| t.status == TaskStatus::Running);
+    let first = running.clone().next()?;
+    let task = running.find(|t| t.kind == TaskKind::Bash).unwrap_or(first);
+    Some(task.description.clone())
 }
 
 /// When the machine last booted, in Unix milliseconds.
@@ -313,8 +369,7 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
     {
         // An end lost something only if it cut a turn or a background
         // task short; any other leaves an idle agent the next prompt
-        // starts again, whatever ended it. A prompt is queued only behind
-        // a running turn, and goes out in the next run.
+        // starts again, whatever ended it.
         let lost = cut_turn.is_some() || *cut_tasks;
         let failed = match outcome {
             RunOutcome::SpawnFailed { message } => Some((
@@ -1012,7 +1067,7 @@ mod tests {
         now_ms: i64,
     ) -> Option<EffectiveAttention> {
         SessionFacts::from_live(&session(), live, 0)
-            .with_control(live, &control(seen))
+            .with_control(&session(), live, &control(seen))
             .effective_at(now_ms)
             .cloned()
     }
@@ -1095,7 +1150,7 @@ mod tests {
         );
 
         live.open_requests.clear();
-        let facts = SessionFacts::from_live(&s, &live, 0).with_control(&live, &control(None));
+        let facts = SessionFacts::from_live(&s, &live, 0).with_control(&s, &live, &control(None));
         let limited = facts.effective_at(999).unwrap();
         assert_eq!(limited.cause_id, format!("limit:{s}:1:640"));
         assert_eq!(limited.cause_ms, 150);
@@ -1263,6 +1318,7 @@ mod tests {
         };
         let stopped = |runs: Vec<RunSeq>| {
             SessionFacts::from_live(&session(), &live, 0).with_control(
+                &session(),
                 &live,
                 &Control {
                     stopped: runs,
@@ -1291,6 +1347,7 @@ mod tests {
             *outcome = RunOutcome::IdleStopped {};
         }
         let idle = SessionFacts::from_live(&session(), &live, 0).with_control(
+            &session(),
             &live,
             &Control {
                 stopped: vec![RunSeq(2)],
@@ -1304,17 +1361,93 @@ mod tests {
     }
 
     #[test]
+    fn prompts_left_queued_by_a_quiet_end_need_the_user_unless_resuming() {
+        let live = LiveState {
+            run: RunState::Ended {
+                run: RunSeq(1),
+                outcome: RunOutcome::Exited {
+                    status: None,
+                    signal: Some(15),
+                },
+                at_ms: 500,
+                cut_turn: None,
+                cut_tasks: false,
+            },
+            ..LiveState::default()
+        };
+        let facts = |control: Control| {
+            SessionFacts::from_live(&session(), &live, 0).with_control(&session(), &live, &control)
+        };
+        let lost = |f: &SessionFacts| f.causes.iter().any(Cause::is_run_lost);
+        // Nothing queued: a quiet end.
+        let quiet = facts(Control::default());
+        assert!(!lost(&quiet));
+        assert!(matches!(
+            quiet.status,
+            SessionStatus::Ended {
+                lost: false,
+                starting: false,
+                ..
+            }
+        ));
+        let queued = vec![chasm_protocol::QueuedPrompt {
+            action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
+            text: "go on".into(),
+            attachments: Vec::new(),
+            mode: chasm_protocol::SendMode::Queue,
+            queued_ms: 400,
+        }];
+        // Queued while it ran, with no resume asked for: stranded.
+        let stranded = facts(Control {
+            queued: queued.clone(),
+            ..Control::default()
+        });
+        assert!(lost(&stranded));
+        assert!(matches!(
+            stranded.status,
+            SessionStatus::Ended {
+                lost: true,
+                starting: false,
+                ..
+            }
+        ));
+        // Sent to resume it: starting, nothing lost.
+        let resuming = facts(Control {
+            queued: queued.clone(),
+            resuming: vec![RunSeq(1)],
+            ..Control::default()
+        });
+        assert!(!lost(&resuming));
+        assert!(matches!(
+            resuming.status,
+            SessionStatus::Ended { starting: true, .. }
+        ));
+        // A blocked resume leaves them waiting on the user.
+        let blocked = facts(Control {
+            queued,
+            resuming: vec![RunSeq(1)],
+            resume_blocked: Some("changed".into()),
+            ..Control::default()
+        });
+        assert!(lost(&blocked));
+    }
+
+    #[test]
     fn drafts_and_the_queue_leave_the_cause_alone() {
         let live = ended(TurnOutcome::Completed {});
-        let plain =
-            SessionFacts::from_live(&session(), &live, 0).with_control(&live, &control(None));
+        let plain = SessionFacts::from_live(&session(), &live, 0).with_control(
+            &session(),
+            &live,
+            &control(None),
+        );
         let mut busy = control(None);
         busy.draft = Some(Draft {
             attachments: Vec::new(),
             rev: DraftRev(3),
             text: "half a thought".into(),
         });
-        let busy = SessionFacts::from_live(&session(), &live, 999).with_control(&live, &busy);
+        let busy =
+            SessionFacts::from_live(&session(), &live, 999).with_control(&session(), &live, &busy);
         assert_eq!(plain.effective_at(0), busy.effective_at(0));
         assert_eq!(plain.causes, busy.causes);
     }

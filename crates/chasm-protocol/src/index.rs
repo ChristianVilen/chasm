@@ -138,6 +138,13 @@ pub enum SessionStatus {
         /// The user stopped it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stopped: bool,
+        /// A prompt sent to it is starting a new run.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        starting: bool,
+        /// The end cut work short or left prompts unsent: the user may
+        /// have something to redo.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lost: bool,
         /// The machine restarted since, which `outcome` may not say.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rebooted: bool,

@@ -813,9 +813,17 @@ impl Mapper {
                 _ => return,
             }
         };
-        // Rules the answer allows from now on, which the session keeps.
+        // Rules the answer allows for the rest of the session, which chasm
+        // keeps across its runs; Claude keeps those saved to settings.
         let rules = match &how {
-            Resolution::Approved { .. } => allow_rules(&answer["updatedPermissions"]),
+            Resolution::Approved { .. } => {
+                let updates = answer["updatedPermissions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten();
+                let session = updates.filter(|u| u["destination"] == "session").cloned();
+                allow_rules(&Value::Array(session.collect()))
+            }
             _ => Vec::new(),
         };
         self.resolve(id, how, out);

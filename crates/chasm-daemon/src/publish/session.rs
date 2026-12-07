@@ -750,8 +750,11 @@ impl SessionPub {
                 Err(e) => eprintln!("chasmd: session {}: {e}", self.session),
             }
         }
-        let facts =
-            SessionFacts::from_live(&self.session, live, at_ms).with_control(live, &control);
+        let facts = SessionFacts::from_live(&self.session, live, at_ms).with_control(
+            &self.session,
+            live,
+            &control,
+        );
         if self.facts.as_ref().is_some_and(|f| f.same_state(&facts)) {
             return None;
         }
