@@ -41,6 +41,20 @@ const MAX_LIMIT: u32 = 100;
 /// well inside a frame.
 const MAX_MESSAGES: u32 = 100;
 
+/// Why History can't fork `harness`'s sessions into a chasm session;
+/// `None` when it can.
+fn no_fork(harness: chasm_model::Harness) -> Option<String> {
+    let name = harness.display_name();
+    if crate::harness::driver(harness).is_err() {
+        return Some(format!("chasm doesn't run {name} sessions yet"));
+    }
+    match crate::harness::startable(harness) {
+        Err(unavailable) => Some(unavailable.reason),
+        Ok(driver) if !driver.forks_whole() => Some(format!("{name} sessions can't be forked")),
+        Ok(_) => None,
+    }
+}
+
 /// Answers one search.
 pub(crate) type Reply = Box<dyn FnOnce(Result<FetchBody, FetchError>) + Send>;
 
@@ -328,7 +342,18 @@ impl SearchWorker {
         };
         Ok(match answered {
             Answer::Search(hits, page) => {
-                let hits = hits.into_iter().map(|hit| self.hit(hit)).collect();
+                let mut forks = HashMap::new();
+                let hits = (hits.into_iter())
+                    .map(|hit| {
+                        let no_fork = (forks.entry(hit.harness))
+                            .or_insert_with(|| no_fork(hit.harness))
+                            .clone();
+                        HistoryHit {
+                            no_fork,
+                            ..self.hit(hit)
+                        }
+                    })
+                    .collect();
                 match page {
                     None => FetchBody::SearchHistory { hits, indexing },
                     Some(next) => FetchBody::BrowseHistory {
@@ -412,6 +437,7 @@ impl SearchWorker {
             }),
             session,
             resume,
+            no_fork: None,
         }
     }
 

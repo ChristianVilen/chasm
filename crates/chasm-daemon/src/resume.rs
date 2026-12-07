@@ -20,6 +20,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::ctl::RunState;
+use crate::harness::ForkAt;
 use crate::rewind::Continue;
 use crate::source::parse_run;
 use crate::{Shared, launch, now_ms, seal};
@@ -208,7 +209,7 @@ fn resume_from(
 
     let (check, detail, live_len) = match &provider {
         Some(sid) if let Some(Continue::Fork { at, .. }) = &rewound => {
-            match driver.fork_check(shared, session, sid, at) {
+            match driver.fork_check(shared, session, sid, ForkAt::Reply(at)) {
                 Ok(()) => (
                     Check::Match,
                     "the agent goes on from before the prompt rewound to".to_owned(),
@@ -223,10 +224,10 @@ fn resume_from(
             None,
         ),
         Some(sid) if let Some(fork) = &fork => {
-            match driver.fork_check(shared, &fork.source, sid, &fork.resume_at) {
+            match driver.fork_check(shared, &fork.source, sid, ForkAt::stored(&fork.resume_at)) {
                 Ok(()) => (
                     Check::Match,
-                    "the fork starts again from its reply".to_owned(),
+                    "the fork starts again from where it forked".to_owned(),
                     None,
                 ),
                 Err(reason) => (Check::Unavailable, reason, None),
@@ -344,8 +345,8 @@ fn resume_from(
         driver,
         resume: provider.as_deref(),
         fork_at: match &rewound {
-            Some(Continue::Fork { at, .. }) => Some(at.as_str()),
-            _ => fork.as_ref().map(|f| f.resume_at.as_str()),
+            Some(Continue::Fork { at, .. }) => Some(ForkAt::Reply(at)),
+            _ => fork.as_ref().map(|f| ForkAt::stored(&f.resume_at)),
         },
         ask_approvals,
     };

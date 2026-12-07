@@ -8,7 +8,7 @@ use chasm_client::View;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, Harness, HistoryHit, HistoryResume, WorktreeRef};
+use chasm_protocol::{Action, Harness, HistoryHit, WorktreeRef};
 use gpui::{
     AnyView, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString, Subscription,
     Task, Window,
@@ -546,17 +546,18 @@ impl Shell {
         }
     }
 
-    /// Starts a chasm session of its own from a past Claude session, at its
-    /// last reply; the past session stays as it was.
+    /// Starts a chasm session of its own continuing a past session: a
+    /// Claude one from its last reply, another whole. The past session
+    /// stays as it was.
     fn fork_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; nothing can start now.", cx);
         }
-        let HistoryResume::Claude { native_id } = &hit.resume else {
-            return self.hint("Only Claude sessions fork.", cx);
-        };
+        if let Some(why) = &hit.no_fork {
+            return self.hint(format!("This session can't be forked: {why}."), cx);
+        }
         let Some(cwd) = hit.cwd.clone() else {
-            return self.hint("Claude didn't record where this session ran.", cx);
+            return self.hint("The agent didn't record where this session ran.", cx);
         };
         if !std::path::Path::new(&cwd).is_dir() {
             return self.hint("The directory this session ran in is gone.", cx);
@@ -567,9 +568,9 @@ impl Shell {
         let project = search::worktree_holding(&self.model, &cwd).map(|(w, ..)| w.project);
         let action = Action::NewSession {
             cwd,
-            harness: Harness::Claude,
+            harness: hit.harness,
             project,
-            resume: Some(native_id.clone()),
+            resume: Some(hit.native_id.clone()),
             fork: true,
             ask_approvals: false,
         };

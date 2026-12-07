@@ -169,19 +169,26 @@ pub(crate) trait HarnessDriver: Sync {
     ) -> Result<(Check, String, Option<u64>), String>;
 
     /// Whether a new run can fork the agent's session `native` of chasm
-    /// session `session` at `at`, a [`resume_at`] of one of its replies;
-    /// restores what the fork needs if it can. `Err` says why not. A
-    /// harness that can't fork at a reply refuses every one.
-    ///
-    /// [`resume_at`]: chasm_model::ItemBody::AssistantText
+    /// session `session` (empty for one chasm never ran) at `at`; restores
+    /// what the fork needs if it can. `Err` says why not. A harness that
+    /// can't fork there refuses.
     fn fork_check(
         &self,
         _shared: &Shared,
         _session: &str,
         _native: &str,
-        _at: &str,
+        at: ForkAt<'_>,
     ) -> Result<(), String> {
-        Err("the agent can't continue from a reply".to_owned())
+        Err(match at {
+            ForkAt::Reply(_) => "the agent can't continue from a reply".to_owned(),
+            ForkAt::Whole => "the agent can't fork its sessions".to_owned(),
+        })
+    }
+
+    /// Whether a new run can fork one of the agent's sessions whole
+    /// ([`ForkAt::Whole`]), as History's Fork does.
+    fn forks_whole(&self) -> bool {
+        false
     }
 
     /// Where a new run continues the agent's session `native` of chasm
@@ -240,6 +247,36 @@ pub(crate) trait Observer: Send {
     fn apply(&self, live: &mut LiveState);
 }
 
+/// Where a fork continues the agent's session it forks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForkAt<'a> {
+    /// At a reply: its [`resume_at`].
+    ///
+    /// [`resume_at`]: chasm_model::ItemBody::AssistantText
+    Reply(&'a str),
+    /// All of it, as the agent last left it.
+    Whole,
+}
+
+impl<'a> ForkAt<'a> {
+    /// The fork point `session_forks.resume_at` holds: empty for the
+    /// whole session.
+    pub fn stored(at: &'a str) -> Self {
+        match at {
+            "" => Self::Whole,
+            at => Self::Reply(at),
+        }
+    }
+
+    /// As `session_forks.resume_at` holds it.
+    pub fn to_stored(self) -> &'a str {
+        match self {
+            Self::Reply(at) => at,
+            Self::Whole => "",
+        }
+    }
+}
+
 /// How a run starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Launch<'a> {
@@ -247,7 +284,7 @@ pub(crate) struct Launch<'a> {
     pub resume: Option<&'a str>,
     /// Where in `resume` it continues from, as a new session forked
     /// there: a [`HarnessDriver::fork_check`]ed position.
-    pub fork_at: Option<&'a str>,
+    pub fork_at: Option<ForkAt<'a>>,
     /// The session asks the user before the agent runs a tool, for a
     /// harness that can run tools without asking.
     pub ask_approvals: bool,
@@ -260,6 +297,10 @@ pub(crate) struct RunCtx<'a> {
     pub cwd: &'a str,
     /// The harness's session the run continues, if any.
     pub resume: Option<&'a str>,
+    /// The session is a fork whose agent hasn't named a session of its
+    /// own: a run opening `resume` forks it, for a harness that forks in
+    /// its handshake.
+    pub fork: bool,
 }
 
 /// What a run's handshake needs next.

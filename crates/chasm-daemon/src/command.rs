@@ -423,7 +423,7 @@ struct Prepared {
     /// What a `ForkSession` copies.
     fork: Option<crate::fork::Fork>,
     /// Where a forking `NewSession` forks the session it resumes.
-    fork_tip: Option<String>,
+    fork_tip: Option<crate::fork::Past>,
     /// A layout `Place`'s new resource.
     fresh: Option<Result<crate::layout::Fresh, Rejection>>,
     /// Where a `ReopenTerminal` starts its run.
@@ -494,10 +494,16 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             }
             if *fork {
                 let tip = match (harness, resume) {
-                    (Harness::Claude, Some(native)) => crate::fork::claude_tip(native),
                     (_, None) => Err(Rejection::CannotFork {
                         reason: "there is no session to fork".into(),
                     }),
+                    (Harness::Claude, Some(native)) => crate::fork::claude_tip(native),
+                    // No chasm session runs it yet, so the agent's own
+                    // store is all there is to check.
+                    (_, Some(native)) if driver.forks_whole() => driver
+                        .fork_check(shared, "", native, crate::harness::ForkAt::Whole)
+                        .map(|()| crate::fork::Past::whole())
+                        .map_err(|reason| Rejection::CannotFork { reason }),
                     _ => Err(Rejection::CannotFork {
                         reason: format!("{} sessions can't be forked", harness.display_name()),
                     }),
@@ -764,6 +770,27 @@ fn owner_of_provider_session(tx: &Connection, native: &str) -> rusqlite::Result<
     Ok(id.and_then(|id| id.parse().ok()))
 }
 
+/// The chasm session, settled or not, that last ran `harness`'s session
+/// `native`: a fork of it takes that session's choices.
+fn fork_owner(
+    tx: &Connection,
+    harness: Harness,
+    native: &str,
+) -> rusqlite::Result<Option<SessionId>> {
+    let id: Option<String> = tx
+        .query_row(
+            "SELECT p.session_id FROM provider_sessions p \
+             JOIN sessions s ON s.session_id = p.session_id \
+             WHERE p.provider_session_id = ?1 \
+               AND coalesce(s.harness, ?3) = ?2 \
+             ORDER BY s.created_at DESC LIMIT 1",
+            params![native, harness.as_str(), Harness::Claude.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(id.and_then(|id| id.parse().ok()))
+}
+
 /// A new session's row; its first run launches on its first prompt.
 pub(crate) fn insert_session(
     tx: &Connection,
@@ -959,8 +986,8 @@ fn decide(
             Ok((session, cwd)) => {
                 insert_session(tx, session, &cwd, *harness, *ask_approvals, now)?;
                 if let (Some(native), Some(tip)) = (resume, &fork_tip) {
-                    let owner = owner_of_provider_session(tx, native)?;
-                    crate::fork::record_tip(tx, session, owner, native, tip)?;
+                    let owner = fork_owner(tx, *harness, native)?;
+                    crate::fork::record_tip(tx, session, owner, native, tip, action_id)?;
                 } else if let Some(native) = resume {
                     tx.execute(
                         "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
@@ -2270,6 +2297,36 @@ fn wait(queued: &Receiver<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fork takes the choices of whichever session of its harness last
+    /// ran the session it forks, settled or not.
+    #[test]
+    fn a_forks_owner_is_its_harnesss_latest_session_even_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let session = |harness, at| {
+            let id = SessionId(ulid::Ulid::generate());
+            insert_session(&db, id, "/", harness, false, at).unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO provider_sessions (provider_session_id, session_id) \
+                 VALUES ('n', ?1)",
+                [id.to_string()],
+            )
+            .unwrap();
+            id
+        };
+        let pi = session(Harness::Pi, 1);
+        db.execute(
+            "INSERT INTO dispositions \
+               (session_id, generation, kind, since_ms, until_ms, baseline, action_id) \
+             VALUES (?1, 1, 'settled', 0, NULL, NULL, 'a')",
+            [pi.to_string()],
+        )
+        .unwrap();
+        assert_eq!(owner_of_provider_session(&db, "n").unwrap(), None);
+        assert_eq!(fork_owner(&db, Harness::Pi, "n").unwrap(), Some(pi));
+        assert_eq!(fork_owner(&db, Harness::Agy, "n").unwrap(), None);
+    }
 
     #[test]
     fn a_resent_prompt_keeps_the_agent_that_sent_it() {

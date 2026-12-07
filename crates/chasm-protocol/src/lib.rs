@@ -101,5 +101,6 @@ pub use topic::*;
 /// and a new worktree's harness, version 20 the configured text size,
 /// version 21 rewinding a session to before one of its prompts, version
 /// 22 browsing past sessions and forking one, version 23 reviewing a
-/// worktree's changes, version 24 the tool calls of past sessions.
-pub const PROTOCOL: u16 = 24;
+/// worktree's changes, version 24 the tool calls of past sessions,
+/// version 25 forking those of every harness that forks.
+pub const PROTOCOL: u16 = 25;

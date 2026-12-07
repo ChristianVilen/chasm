@@ -77,6 +77,7 @@ enum Call {
     Initialize,
     New,
     Resume { session: String },
+    Fork,
     Prompt { turn: TurnId },
     Other,
 }
@@ -241,6 +242,7 @@ impl<D: Dialect> AcpMapper<D> {
                 let call = match method.as_str() {
                     "initialize" => Call::Initialize,
                     "session/new" => Call::New,
+                    "session/fork" => Call::Fork,
                     "session/resume" => Call::Resume {
                         session: params["sessionId"].as_str().unwrap_or_default().to_owned(),
                     },
@@ -368,7 +370,7 @@ impl<D: Dialect> AcpMapper<D> {
                 let outcome = self.failure("initialize", &e);
                 self.fail(outcome, out);
             }
-            (Call::New, Ok(r)) => self.session_started(&r, None, out),
+            (Call::New | Call::Fork, Ok(r)) => self.session_started(&r, None, out),
             (Call::Resume { session }, Ok(r)) => self.session_started(&r, Some(&session), out),
             (Call::New, Err(e)) => {
                 let outcome = self.failure("session/new", &e);
@@ -376,6 +378,10 @@ impl<D: Dialect> AcpMapper<D> {
             }
             (Call::Resume { .. }, Err(e)) => {
                 let outcome = self.failure("session/resume", &e);
+                self.fail(outcome, out);
+            }
+            (Call::Fork, Err(e)) => {
+                let outcome = self.failure("session/fork", &e);
                 self.fail(outcome, out);
             }
             (Call::Prompt { turn }, Ok(r)) => {
@@ -413,7 +419,7 @@ impl<D: Dialect> AcpMapper<D> {
         }
     }
 
-    /// `session/new` or `session/resume` succeeded.
+    /// `session/new`, `session/resume` or `session/fork` succeeded.
     fn session_started(&mut self, r: &Value, resumed: Option<&str>, out: &mut Vec<CanonicalEvent>) {
         let Some(session) = r["sessionId"]
             .as_str()

@@ -18,6 +18,9 @@ pub enum Resume<'a> {
     Id(&'a str),
     /// The session Pi keeps in this file.
     File(&'a str),
+    /// A new session with all of the one Pi keeps in this file, which
+    /// stays as it is.
+    Fork(&'a str),
 }
 
 /// The arguments after the binary, for a run in the run's directory: Pi
@@ -30,6 +33,7 @@ pub fn args(resume: Option<Resume<'_>>, skills: &[String]) -> Vec<String> {
     match resume {
         Some(Resume::Id(id)) => args.extend(["--session-id".to_owned(), id.to_owned()]),
         Some(Resume::File(path)) => args.extend(["--session".to_owned(), path.to_owned()]),
+        Some(Resume::Fork(path)) => args.extend(["--fork".to_owned(), path.to_owned()]),
         None => {}
     }
     for skill in skills {
@@ -75,6 +79,10 @@ mod tests {
         assert_eq!(
             args(Some(Resume::File("/s/1_S.jsonl")), &[]),
             ["--mode", "rpc", "--session", "/s/1_S.jsonl"]
+        );
+        assert_eq!(
+            args(Some(Resume::Fork("/s/1_S.jsonl")), &[]),
+            ["--mode", "rpc", "--fork", "/s/1_S.jsonl"]
         );
         assert_eq!(args(None, &[]), ["--mode", "rpc"]);
     }

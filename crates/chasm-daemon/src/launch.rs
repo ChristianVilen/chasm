@@ -92,7 +92,7 @@ pub(crate) struct Agent<'a> {
     pub driver: &'a dyn HarnessDriver,
     pub resume: Option<&'a str>,
     /// Where in `resume` a forked session's first run continues from.
-    pub fork_at: Option<&'a str>,
+    pub fork_at: Option<crate::harness::ForkAt<'a>>,
     pub ask_approvals: bool,
 }
 

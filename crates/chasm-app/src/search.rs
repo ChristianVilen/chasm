@@ -773,6 +773,7 @@ mod tests {
             }),
             session: None,
             resume,
+            no_fork: None,
         }
     }
 

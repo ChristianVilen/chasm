@@ -207,6 +207,16 @@ pub fn new_session(id: Id, cwd: &str) -> Message {
     request(id, "session/new", json!({"cwd": cwd, "mcpServers": []}))
 }
 
+/// A new session with all of the agent's session `session`, which stays
+/// as it is (`session/fork`), without replaying it.
+pub fn fork_session(id: Id, session: &str, cwd: &str) -> Message {
+    request(
+        id,
+        "session/fork",
+        json!({"sessionId": session, "cwd": cwd, "mcpServers": []}),
+    )
+}
+
 /// Reopens the agent's session `session`, without replaying it.
 pub fn resume_session(id: Id, session: &str, cwd: &str) -> Message {
     request(

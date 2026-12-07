@@ -826,11 +826,14 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         }
     }
     let resume = resume_target(&shared.db(), session, &run).map_err(|e| e.to_string())?;
+    let fork =
+        live.provider_session.is_none() && crate::fork::pending(&shared.db(), session)?.is_some();
     let ctx = crate::harness::RunCtx {
         session,
         run: seq,
         cwd: &cwd,
         resume: resume.as_deref(),
+        fork,
     };
     match driver.handshake(&ctx, &live) {
         crate::harness::Next::Ready => {}
@@ -1294,7 +1297,12 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
     // The source's transcript may have been cleaned up since the fork was
     // made; this puts it back. One that can't be is the agent's to report.
     if let (Some(sid), Some(fork)) = (&resume, crate::fork::pending(&shared.db(), session)?)
-        && let Err(reason) = driver.fork_check(shared, &fork.source, sid, &fork.resume_at)
+        && let Err(reason) = driver.fork_check(
+            shared,
+            &fork.source,
+            sid,
+            crate::harness::ForkAt::stored(&fork.resume_at),
+        )
     {
         eprintln!("chasmd: fork {session}: {reason}");
     }
@@ -1304,7 +1312,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
     let agent = launch::Agent {
         driver,
         resume: resume.as_deref(),
-        fork_at: fork_at.as_deref(),
+        fork_at: fork_at.as_deref().map(crate::harness::ForkAt::stored),
         ask_approvals,
     };
     launch::launch_run(shared, session, run, cwd, owner.as_ref(), agent, |tx| {

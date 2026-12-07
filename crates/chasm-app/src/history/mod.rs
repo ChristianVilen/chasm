@@ -1131,7 +1131,12 @@ impl HistoryBrowser {
                 .into_any_element();
         };
         let worktree = self.worktree(&hit);
-        let claude = hit.harness == Harness::Claude;
+        let no_fork = hit.no_fork.clone().or_else(|| {
+            hit.cwd
+                .is_none()
+                .then(|| "The agent didn't record where this session ran".to_owned())
+        });
+        let forks = no_fork.is_none();
         let button = |id: &'static str, label: &'static str, enabled: bool, primary: bool| {
             div()
                 .id(id)
@@ -1180,14 +1185,14 @@ impl HistoryBrowser {
                     .child(div().text_color(style::faint()).child("↵")),
             )
             .child(
-                button("history-fork", "Fork", claude, false)
-                    .when(claude, |d| {
+                button("history-fork", "Fork", forks, false)
+                    .when(forks, |d| {
                         d.on_click(cx.listener(|this, _, _, cx| {
                             this.act(|h| Some(HistoryEvent::Fork(Box::new(h.clone()))), cx)
                         }))
                     })
-                    .when(!claude, |d| {
-                        d.tooltip(|_, cx| crate::tabs::tip("Only Claude sessions fork", cx))
+                    .when_some(no_fork, |d, why| {
+                        d.tooltip(move |_, cx| crate::tabs::tip(why.clone(), cx))
                     }),
             )
             .child(
@@ -1644,6 +1649,7 @@ mod tests {
             resume: HistoryResume::Claude {
                 native_id: format!("s{n}"),
             },
+            no_fork: None,
         }
     }
 

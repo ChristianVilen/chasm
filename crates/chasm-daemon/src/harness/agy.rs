@@ -3,8 +3,9 @@
 //! writes as evidence too ([`chasm_acp::AcpMapper`]).
 //!
 //! A run opens its agy session itself: once attached, the scheduler writes
-//! `initialize`, then, once agy accepted chasm, `session/new` or
-//! `session/resume` ([`HarnessDriver::handshake`]). Each step is an outbox
+//! `initialize`, then, once agy accepted chasm, `session/new`,
+//! `session/resume`, or for a fork's first run `session/fork`
+//! ([`HarnessDriver::handshake`]). Each step is an outbox
 //! intent of the run, so a chasmd that restarts in between writes it once.
 //! Prompts and cancels name the session the run opened, so none goes out
 //! before it is open. A run whose handshake fails is stopped.
@@ -23,7 +24,9 @@ use chasm_model::{
 };
 use rusqlite::Connection;
 
-use super::{Choice, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id};
+use super::{
+    Choice, ForkAt, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id,
+};
 use crate::Shared;
 use crate::resume::Check;
 use crate::source::RunSource;
@@ -110,6 +113,10 @@ impl HarnessDriver for Agy {
                 let intent = intent("open", run);
                 let id = Id::Str(rpc_id(&intent));
                 let msg = match run.resume {
+                    // Until the fork's agent names a session of its own.
+                    Some(session) if run.fork && live.provider_session.is_none() => {
+                        wire::fork_session(id, session, run.cwd)
+                    }
                     Some(session) => wire::resume_session(id, session, run.cwd),
                     None => wire::new_session(id, run.cwd),
                 };
@@ -251,6 +258,25 @@ impl HarnessDriver for Agy {
             _ => return None,
         };
         Some(msg.to_line())
+    }
+
+    /// agy forks only a whole session, and says on `session/fork` whether
+    /// it still has it.
+    fn fork_check(
+        &self,
+        _shared: &Shared,
+        _session: &str,
+        _native: &str,
+        at: ForkAt<'_>,
+    ) -> Result<(), String> {
+        match at {
+            ForkAt::Reply(_) => Err("agy can only fork a whole session".to_owned()),
+            ForkAt::Whole => Ok(()),
+        }
+    }
+
+    fn forks_whole(&self) -> bool {
+        true
     }
 
     /// agy keeps its sessions in its own store and says on
@@ -431,6 +457,7 @@ mod tests {
             run: RunSeq(2),
             cwd: "/w",
             resume,
+            fork: false,
         };
         let mut live = LiveState::default();
         let Next::Write { intent, payload } = Agy.handshake(&ctx(None), &live) else {
@@ -472,6 +499,26 @@ mod tests {
             panic!();
         };
         assert_eq!(parse(&payload)["method"], "session/new");
+        // A fork opens a new session with all of the one it forks, until
+        // its agent has named that session.
+        let fork = RunCtx {
+            fork: true,
+            ..ctx(Some("old"))
+        };
+        let Next::Write { payload, .. } = Agy.handshake(&fork, &live) else {
+            panic!();
+        };
+        let open = parse(&payload);
+        assert_eq!(open["method"], "session/fork");
+        assert_eq!(open["params"]["sessionId"], "old");
+        let named = LiveState {
+            provider_session: Some("mine".into()),
+            ..live.clone()
+        };
+        let Next::Write { payload, .. } = Agy.handshake(&fork, &named) else {
+            panic!();
+        };
+        assert_eq!(parse(&payload)["method"], "session/resume");
         live.handshake.as_mut().unwrap().stage = Handshake::Ready {
             session: "new".into(),
         };

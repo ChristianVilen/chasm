@@ -184,11 +184,23 @@ fn a_resume_names_the_session_it_resumed() {
 }
 
 #[test]
+fn a_fork_names_the_new_session() {
+    let mut f = Feed::new();
+    f.written(wire::fork_session(1.into(), "old", "/w"));
+    let ev = f.out(json!({"id": 1, "result": {"sessionId": "new"}}));
+    assert!(
+        matches!(&ev[..], [CanonicalEvent::RunStarted { provider_session: Some(s), .. }, ready]
+            if s == "new" && *ready == handshake_ready("new"))
+    );
+}
+
+#[test]
 fn failed_handshake_requests_end_a_turn_with_their_error() {
     for (msg, method) in [
         (wire::initialize(1.into(), "chasm", "0"), "initialize"),
         (wire::new_session(1.into(), "/w"), "new"),
         (wire::resume_session(1.into(), "old", "/w"), "resume"),
+        (wire::fork_session(1.into(), "old", "/w"), "fork"),
     ] {
         let mut f = Feed::new();
         f.written(msg);

@@ -367,6 +367,7 @@ mod tests {
             resume: HistoryResume::Claude {
                 native_id: id.into(),
             },
+            no_fork: None,
         }
     }
 

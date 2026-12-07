@@ -511,6 +511,13 @@ pub struct HistoryHit {
     pub session: Option<SessionId>,
     /// How it continues outside chasm's sessions.
     pub resume: HistoryResume,
+    /// Why it can't be forked into a chasm session ([`Action::NewSession`]
+    /// with `fork`), such as its harness not being installed; `None` when
+    /// it can.
+    ///
+    /// [`Action::NewSession`]: crate::Action::NewSession
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_fork: Option<String>,
 }
 
 /// Which past sessions a [`FetchReq::BrowseHistory`] lists.

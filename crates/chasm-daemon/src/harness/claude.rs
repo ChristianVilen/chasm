@@ -12,7 +12,7 @@ use chasm_protocol::QuestionAnswer;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::{Choice, HarnessDriver, Launch, Observer, Reply};
+use super::{Choice, ForkAt, HarnessDriver, Launch, Observer, Reply};
 use crate::Shared;
 use crate::claude_jsonl;
 use crate::outbox;
@@ -47,14 +47,16 @@ impl HarnessDriver for Claude {
         argv.extend(plugin_args(data_dir));
         if let Some(id) = launch.resume {
             argv.extend(["--resume".to_owned(), id.to_owned()]);
-            // A new session with the conversation through that entry;
-            // `id` is left as it is.
-            if let Some(at) = launch.fork_at {
-                argv.extend([
+            // A new session with the conversation through that entry, or
+            // all of it; `id` is left as it is.
+            match launch.fork_at {
+                Some(ForkAt::Reply(at)) => argv.extend([
                     "--fork-session".to_owned(),
                     "--resume-session-at".to_owned(),
                     at.to_owned(),
-                ]);
+                ]),
+                Some(ForkAt::Whole) => argv.push("--fork-session".to_owned()),
+                None => {}
             }
         }
         Ok(argv)
@@ -185,18 +187,21 @@ impl HarnessDriver for Claude {
         check(shared, session, native)
     }
 
-    /// Claude forks at any entry of the transcript it resumes, which has
-    /// to be on disk: a transcript Claude's cleanup removed is restored
-    /// from the copy the session's last run with it left.
+    /// Claude forks at any entry of the transcript it resumes, or all of
+    /// it, which has to be on disk: a transcript Claude's cleanup removed
+    /// is restored from the copy the session's last run with it left.
     fn fork_check(
         &self,
         shared: &Shared,
         session: &str,
         native: &str,
-        at: &str,
+        at: ForkAt<'_>,
     ) -> Result<(), String> {
         use std::io::BufRead;
         let path = transcript(shared, session, native)?;
+        let ForkAt::Reply(at) = at else {
+            return Ok(());
+        };
         let file = std::fs::File::open(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         for line in std::io::BufReader::new(file).lines() {
@@ -211,6 +216,10 @@ impl HarnessDriver for Claude {
             }
         }
         Err(format!("{} has no entry {at}", path.display()))
+    }
+
+    fn forks_whole(&self) -> bool {
+        true
     }
 
     fn rewind_point(

@@ -30,7 +30,9 @@ use chasm_pi::wire;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
-use super::{Choice, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id};
+use super::{
+    Choice, ForkAt, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id,
+};
 use crate::Shared;
 use crate::resume::Check;
 use crate::source::RunSource;
@@ -94,9 +96,6 @@ impl HarnessDriver for Pi {
         data_dir: &Path,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
-        if launch.fork_at.is_some() {
-            return Err("Pi can't continue from a reply".to_owned());
-        }
         if let Some(session) = launch.resume
             && !self.valid_native_id(session)
         {
@@ -107,12 +106,8 @@ impl HarnessDriver for Pi {
         // A session Pi has a file of continues from that file wherever it
         // is; Pi looks an ID up only in the run directory's sessions.
         let file = launch.resume.and_then(session_file);
-        let resume = launch
-            .resume
-            .map(|id| match file.as_deref().and_then(Path::to_str) {
-                Some(path) => Resume::File(path),
-                None => Resume::Id(id),
-            });
+        let file = file.as_deref().and_then(Path::to_str);
+        let resume = resume(launch.resume, launch.fork_at, file)?;
         argv.extend(chasm_pi::launch::args(resume, guide.as_slice()));
         Ok(argv)
     }
@@ -266,6 +261,27 @@ impl HarnessDriver for Pi {
         Some(wire::line(&msg))
     }
 
+    /// Pi forks a whole session from its file (`--fork`), into a new
+    /// session in the run's directory.
+    fn fork_check(
+        &self,
+        _shared: &Shared,
+        _session: &str,
+        native: &str,
+        at: ForkAt<'_>,
+    ) -> Result<(), String> {
+        match at {
+            ForkAt::Reply(_) => Err("Pi can't continue from a reply".to_owned()),
+            ForkAt::Whole => session_file(native)
+                .map(drop)
+                .ok_or_else(|| format!("Pi has no file of session {native}")),
+        }
+    }
+
+    fn forks_whole(&self) -> bool {
+        true
+    }
+
     /// Pi keeps its sessions in its own session directory and writes a
     /// session's file once it has something to keep. A run resumed with
     /// an ID Pi has no file of starts a session afresh under that ID,
@@ -389,6 +405,27 @@ fn session_file(id: &str) -> Option<PathBuf> {
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .find_map(|dir| in_dir(&dir))
+}
+
+/// How a run opens Pi's session `id`, forked `fork_at`, given the file Pi
+/// keeps it in, if any.
+fn resume<'a>(
+    id: Option<&'a str>,
+    fork_at: Option<ForkAt<'_>>,
+    file: Option<&'a str>,
+) -> Result<Option<Resume<'a>>, String> {
+    Ok(match (id, fork_at) {
+        (_, Some(ForkAt::Reply(_))) => return Err("Pi can't continue from a reply".to_owned()),
+        (Some(id), Some(ForkAt::Whole)) => match file {
+            Some(path) => Some(Resume::Fork(path)),
+            None => return Err(format!("Pi has no file of session {id} to fork")),
+        },
+        (Some(id), None) => Some(match file {
+            Some(path) => Resume::File(path),
+            None => Resume::Id(id),
+        }),
+        (None, _) => None,
+    })
 }
 
 /// The modified time of `path`, if it can be read.
@@ -630,6 +667,7 @@ mod tests {
             run: RunSeq(2),
             cwd: "/w",
             resume: None,
+            fork: false,
         };
         let mut live = LiveState::default();
         let Next::Write { intent, payload } = Pi.handshake(&ctx, &live) else {
@@ -656,6 +694,24 @@ mod tests {
             },
         });
         assert_eq!(Pi.handshake(&ctx, &live), Next::Failed);
+    }
+
+    /// A fork names the file it forks; a session Pi has no file of can't
+    /// be forked, and none can be forked at a reply.
+    #[test]
+    fn a_whole_session_forks_from_its_file() {
+        let file = Some("/s/1_S.jsonl");
+        let args = |r: Result<Option<Resume<'_>>, String>| r.map(|r| chasm_pi::launch::args(r, &[]));
+        assert_eq!(
+            args(resume(Some("S"), Some(ForkAt::Whole), file)).unwrap(),
+            ["--mode", "rpc", "--fork", "/s/1_S.jsonl"]
+        );
+        assert_eq!(
+            args(resume(Some("S"), None, file)).unwrap(),
+            ["--mode", "rpc", "--session", "/s/1_S.jsonl"]
+        );
+        assert!(resume(Some("S"), Some(ForkAt::Whole), None).is_err());
+        assert!(resume(Some("S"), Some(ForkAt::Reply("x")), file).is_err());
     }
 
     #[test]
@@ -715,7 +771,7 @@ mod tests {
             tmp.path(),
             Launch {
                 resume: Some("abc"),
-                fork_at: Some("x"),
+                fork_at: Some(ForkAt::Reply("x")),
                 ask_approvals: false,
             },
         );

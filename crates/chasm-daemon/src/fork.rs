@@ -14,13 +14,24 @@
 //! `session_forks`. Its projection starts with them ([`seed`]), so they
 //! come back whenever it is projected afresh.
 //!
+//! History's Fork makes a session that continues a past session of any
+//! harness that forks ([`HarnessDriver::forks_whole`]): a Claude session
+//! from its last reply that waits on no tool ([`claude_tip`]), another
+//! whole. It shows nothing of the conversation it continues
+//! ([`record_tip`]).
+//!
+//! A fork starts with its source's model, mode and effort, chosen by the
+//! action that made it; a past Claude session chasm never ran gives the
+//! model and mode its transcript last names.
+//!
 //! [`HarnessDriver::fork_check`]: crate::harness::HarnessDriver::fork_check
+//! [`HarnessDriver::forks_whole`]: crate::harness::HarnessDriver::forks_whole
 
 use std::collections::HashSet;
 use std::path::Path;
 
 use chasm_model::{
-    ActionId, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, ScopeId, SessionId,
+    ActionId, AgentMode, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, ScopeId, SessionId,
 };
 use chasm_protocol::Rejection;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -83,7 +94,12 @@ pub(crate) fn prepare(shared: &Shared, source: SessionId, at: &ItemId) -> Result
         .clone()
         .ok_or_else(|| cannot("the agent never named its session".into()))?;
     driver
-        .fork_check(shared, &session, &provider, resume_at)
+        .fork_check(
+            shared,
+            &session,
+            &provider,
+            crate::harness::ForkAt::Reply(resume_at),
+        )
         .map_err(cannot)?;
     let title = live.title.clone().or_else(|| live.first_prompt.clone());
     let mut seed = copied(&items[..=end]);
@@ -170,11 +186,34 @@ fn copied(items: &[Item]) -> Vec<Item> {
     out
 }
 
+/// Where History's Fork continues a past session, and the choices it
+/// carries when chasm never ran it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Past {
+    /// As `session_forks.resume_at` holds it ([`ForkAt::stored`]).
+    ///
+    /// [`ForkAt::stored`]: crate::harness::ForkAt::stored
+    pub resume_at: String,
+    /// The model its transcript last names, as a choice of its harness.
+    pub model: Option<String>,
+    pub mode: Option<AgentMode>,
+}
+
+impl Past {
+    /// All of the session, carrying no choices.
+    pub fn whole() -> Self {
+        Self {
+            resume_at: crate::harness::ForkAt::Whole.to_stored().to_owned(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Where a new session forking Claude session `native` continues from:
 /// the main chain's last reply in its transcript that waits on no tool,
-/// found where chasmd's own Claude keeps transcripts.
-pub(crate) fn claude_tip(native: &str) -> Result<String, Rejection> {
-    use std::io::BufRead;
+/// found where chasmd's own Claude keeps transcripts; and the model and
+/// permission mode the transcript last names.
+pub(crate) fn claude_tip(native: &str) -> Result<Past, Rejection> {
     let cannot = |reason: String| Rejection::CannotFork { reason };
     let var = |key: &str| std::env::var(key).ok();
     let path =
@@ -183,59 +222,132 @@ pub(crate) fn claude_tip(native: &str) -> Result<String, Rejection> {
             .ok_or_else(|| cannot(format!("Claude has no transcript of {native}")))?;
     let file = std::fs::File::open(&path)
         .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?;
-    let mut reader = std::io::BufReader::new(file);
+    read_tip(std::io::BufReader::new(file))
+        .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?
+        .ok_or_else(|| cannot("the session has no reply to continue from".into()))
+}
+
+/// [`claude_tip`] of the transcript `reader` reads; `None` if it has no
+/// reply to continue from.
+fn read_tip(mut reader: impl std::io::BufRead) -> std::io::Result<Option<Past>> {
     let mut line = Vec::new();
+    // The choices in force so far, and the tip with those at it.
+    let mut now = Past::default();
     let mut tip = None;
+    let has = |line: &[u8], key: &[u8]| line.windows(key.len()).any(|w| w == key);
     loop {
         line.clear();
-        let read = reader
-            .read_until(b'\n', &mut line)
-            .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?;
-        if read == 0 {
+        if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        // A cheap look first: most entries aren't replies.
-        if !line.windows(11).any(|w| w == br#""assistant""#) {
+        // A cheap look first: most entries are neither.
+        let reply = has(&line, br#""assistant""#);
+        let mode = has(&line, br#""permissionMode""#);
+        if !reply && !mode {
             continue;
         }
         let entry: serde_json::Value = serde_json::from_slice(&line).unwrap_or_default();
+        if entry["isSidechain"] == true {
+            continue;
+        }
+        if let Some(mode) = entry["permissionMode"].as_str() {
+            // One chasm can't choose, as bypassing permissions, leaves the
+            // harness's default.
+            now.mode = AgentMode::parse(mode);
+        }
+        if entry["type"] != "assistant" {
+            continue;
+        }
+        if let Some(choice) = entry["message"]["model"]
+            .as_str()
+            .and_then(|m| Harness::Claude.model_choice(m))
+        {
+            now.model = Some(choice.id.to_owned());
+        }
         let calls_tool = entry["message"]["content"]
             .as_array()
             .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use"));
-        if entry["type"] == "assistant"
-            && entry["isSidechain"] != true
-            && !calls_tool
-            && let Some(uuid) = entry["uuid"].as_str()
-        {
-            tip = Some(uuid.to_owned());
+        if !calls_tool && let Some(uuid) = entry["uuid"].as_str().filter(|u| !u.is_empty()) {
+            tip = Some(Past {
+                resume_at: uuid.to_owned(),
+                ..now.clone()
+            });
         }
     }
-    tip.ok_or_else(|| cannot("the session has no reply to continue from".into()))
+    Ok(tip)
 }
 
-/// Records session `session` as a fork of Claude session `native` at
-/// `tip` ([`claude_tip`]). It shows nothing of the conversation it
-/// continues. Its transcript is found through `owner`, the chasm session
-/// that ran `native`, else through `session`'s own runs.
+/// Records session `session`, made by `action`, as History's fork of
+/// `native` at `past` ([`claude_tip`], [`Past::whole`]). Its transcript is
+/// found through `owner`, the chasm session that ran `native`, else
+/// through `session`'s own runs; it takes `owner`'s choices and whether it
+/// asks for approvals, else `past`'s choices.
 pub(crate) fn record_tip(
     tx: &Connection,
     session: SessionId,
     owner: Option<SessionId>,
     native: &str,
-    tip: &str,
+    past: &Past,
+    action: ActionId,
 ) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
         params![native, session.to_string()],
     )?;
+    match owner {
+        Some(owner) => {
+            copy_choices(tx, session, owner, action)?;
+            tx.execute(
+                "UPDATE sessions SET ask_approvals = \
+                   (SELECT ask_approvals FROM sessions WHERE session_id = ?2) \
+                 WHERE session_id = ?1",
+                params![session.to_string(), owner.to_string()],
+            )?;
+        }
+        None => {
+            tx.execute(
+                "UPDATE sessions SET \
+                   model = ?2, model_action = iif(?2 IS NULL, NULL, ?4), \
+                   mode = ?3, mode_action = iif(?3 IS NULL, NULL, ?4) \
+                 WHERE session_id = ?1",
+                params![
+                    session.to_string(),
+                    past.model,
+                    past.mode.map(AgentMode::as_str),
+                    action.to_string()
+                ],
+            )?;
+        }
+    }
     tx.execute(
         "INSERT INTO session_forks (session_id, source_session, resume_at, items) \
          VALUES (?1, ?2, ?3, '[]')",
         params![
             session.to_string(),
             owner.unwrap_or(session).to_string(),
-            tip
+            past.resume_at
         ],
+    )
+    .map(drop)
+}
+
+/// Gives session `session` the model, mode and effort of `source`,
+/// chosen by `action`, so its first run is given them as a choice made
+/// on it would be; a choice `source` never made stays unmade.
+fn copy_choices(
+    tx: &Connection,
+    session: SessionId,
+    source: SessionId,
+    action: ActionId,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE sessions SET \
+           model = src.model, model_action = iif(src.model IS NULL, NULL, ?3), \
+           mode = src.mode, mode_action = iif(src.mode IS NULL, NULL, ?3), \
+           effort = src.effort, effort_action = iif(src.effort IS NULL, NULL, ?3) \
+         FROM (SELECT model, mode, effort FROM sessions WHERE session_id = ?2) AS src \
+         WHERE session_id = ?1",
+        params![session.to_string(), source.to_string(), action.to_string()],
     )
     .map(drop)
 }
@@ -253,17 +365,7 @@ pub(crate) fn record(
         "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
         params![fork.provider, session.to_string()],
     )?;
-    // The source's model, mode and effort, chosen by the fork's action,
-    // so its first run is given them as a choice made on it would be.
-    tx.execute(
-        "UPDATE sessions SET \
-           model = src.model, model_action = iif(src.model IS NULL, NULL, ?3), \
-           mode = src.mode, mode_action = iif(src.mode IS NULL, NULL, ?3), \
-           effort = src.effort, effort_action = iif(src.effort IS NULL, NULL, ?3) \
-         FROM (SELECT model, mode, effort FROM sessions WHERE session_id = ?2) AS src \
-         WHERE session_id = ?1",
-        params![session.to_string(), source.to_string(), action.to_string()],
-    )?;
+    copy_choices(tx, session, source, action)?;
     tx.execute(
         "INSERT INTO session_forks (session_id, source_session, resume_at, items) \
          VALUES (?1, ?2, ?3, ?4)",
@@ -321,6 +423,79 @@ pub(crate) fn seed(db: &Connection, session: &str) -> Result<Option<Vec<Item>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tip is the last reply of the main chain that calls no tool,
+    /// with the model and permission mode last named before it.
+    #[test]
+    fn a_claude_transcript_tips_at_its_last_reply_waiting_on_no_tool() {
+        let lines = [
+            r#"{"type":"user","permissionMode":"plan","message":{"content":"go"}}"#,
+            r#"{"type":"assistant","uuid":"a1","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}]}}"#,
+            r#"{"type":"assistant","uuid":"side","isSidechain":true,"message":{"model":"claude-haiku-5-5","content":[]}}"#,
+            r#"{"type":"user","isSidechain":true,"permissionMode":"acceptEdits","message":{"content":"sub"}}"#,
+            r#"{"type":"user","permissionMode":"bypassPermissions","message":{"content":"more"}}"#,
+            r#"{"type":"assistant","uuid":"","message":{"content":[]}}"#,
+            r#"{"type":"assistant","uuid":"a2","message":{"model":"claude-sonnet-5-5","content":[{"type":"tool_use","name":"Bash"}]}}"#,
+        ];
+        let tip = read_tip(lines.join("\n").as_bytes()).unwrap().unwrap();
+        assert_eq!(
+            tip,
+            Past {
+                resume_at: "a1".into(),
+                model: Some("opus".into()),
+                mode: Some(AgentMode::Plan),
+            }
+        );
+        assert_eq!(read_tip(lines[0].as_bytes()).unwrap(), None);
+    }
+
+    /// History's fork of a session chasm ran takes that session's choices;
+    /// of one it never ran, those its transcript names.
+    #[test]
+    fn a_history_fork_takes_its_owners_choices_else_the_transcripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let [owner, a, b] = [(); 3].map(|()| {
+            let id = SessionId(ulid::Ulid::generate());
+            crate::command::insert_session(&db, id, "/", Harness::Pi, false, 0).unwrap();
+            id
+        });
+        db.execute(
+            "UPDATE sessions SET model = 'm', model_action = 'x', effort = 'high', \
+             effort_action = 'y' WHERE session_id = ?1",
+            [owner.to_string()],
+        )
+        .unwrap();
+        let action = ActionId(ulid::Ulid::generate());
+        let past = Past {
+            model: Some("opus".into()),
+            mode: Some(AgentMode::Plan),
+            ..Past::whole()
+        };
+        record_tip(&db, a, Some(owner), "n", &past, action).unwrap();
+        record_tip(&db, b, None, "n", &past, action).unwrap();
+        let choices = |s: SessionId| -> [Option<String>; 3] {
+            db.query_row(
+                "SELECT model, mode, effort FROM sessions WHERE session_id = ?1",
+                [s.to_string()],
+                |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]),
+            )
+            .unwrap()
+        };
+        assert_eq!(choices(a), [Some("m".into()), None, Some("high".into())]);
+        assert_eq!(choices(b), [Some("opus".into()), Some("plan".into()), None]);
+        let at: String = db
+            .query_row(
+                "SELECT resume_at FROM session_forks WHERE session_id = ?1",
+                [b.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            crate::harness::ForkAt::stored(&at),
+            crate::harness::ForkAt::Whole
+        );
+    }
 
     /// A fork starts with its source's model, mode and effort, chosen by
     /// the fork's action; a choice the source never made stays unmade.

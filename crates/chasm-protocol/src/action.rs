@@ -43,9 +43,11 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume: Option<String>,
         /// With `resume`, its agent continues a copy of that session's
-        /// conversation, forked at its latest entry, which leaves the
-        /// session as it is and doesn't make the chasm session stand for
-        /// it. Claude only; rejected as `CannotFork` otherwise.
+        /// conversation, which leaves the session as it is and doesn't
+        /// make the chasm session stand for it: Claude's forked at its
+        /// latest reply that waits on no tool, Pi's and agy's whole.
+        /// Rejected as `CannotFork` for a harness that can't fork, or a
+        /// session its agent no longer has.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fork: bool,
         /// Its agent asks the user before it runs a tool, for a harness
