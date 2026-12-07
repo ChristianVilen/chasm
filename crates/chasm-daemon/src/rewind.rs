@@ -206,6 +206,9 @@ const CATCH_UP_BYTES: usize = 200_000;
 
 /// The rewind whose conversation kept the agent is owed, if one is: the
 /// latest, if it started the agent afresh and no prompt carried it yet.
+/// A prompt carries it once its write reached the agent, or while that
+/// write is on its way; one whose write failed, or may not have reached
+/// the agent, leaves it owed, as a second copy is better than none.
 pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<ActionId>> {
     let Some(latest) = latest(db, session)? else {
         return Ok(None);
@@ -214,7 +217,8 @@ pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<Ac
         return Ok(None);
     }
     let carried: bool = db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND catch_up = ?2)",
+        "SELECT EXISTS (SELECT 1 FROM prompts p JOIN outbox o ON o.intent_id = p.intent_id \
+         WHERE p.session_id = ?1 AND p.catch_up = ?2 AND o.status IN ('pending', 'written'))",
         params![session, latest.action.to_string()],
         |r| r.get(0),
     )?;
@@ -882,6 +886,53 @@ mod tests {
         assert!(some.contains("(2 earlier messages left out)"), "{some}");
         assert!(!some.contains("first"), "{some}");
         assert!(some.contains("Assistant: second answer"), "{some}");
+    }
+
+    /// The conversation a rewind owes the agent stays owed until the
+    /// prompt carrying it is written, or on its way.
+    #[test]
+    fn a_catch_up_is_owed_until_its_prompt_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        let rewind = "01JEB6Q9X1Y2Z3A4B5C6D7E8H1";
+        db.execute(
+            "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
+             cut_run, cut_seq, after_run, files, created_at, catch_up) \
+             VALUES (?1, 's', 'p', 'text', '1', 0, '1', '{\"Kept\":{}}', 0, 1)",
+            [rewind],
+        )
+        .unwrap();
+        let owed = |db: &Connection| owed(db, "s").unwrap().map(|a| a.to_string());
+        assert_eq!(owed(&db).as_deref(), Some(rewind));
+        let carrier = "01JEB6Q9X1Y2Z3A4B5C6D7E8H2";
+        crate::outbox::enqueue_action(
+            &db,
+            "i",
+            "s",
+            "2",
+            "user",
+            b"{}",
+            Some(carrier.parse().unwrap()),
+            0,
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO prompts (action_id, session_id, text, mode, status, run, intent_id, \
+             queued_at, catch_up) VALUES (?1, 's', 'typed', 'queue', 'dispatched', '2', 'i', 0, ?2)",
+            [carrier, rewind],
+        )
+        .unwrap();
+        for (status, still_owed) in [
+            ("pending", false),
+            ("failed", true),
+            ("unsent", true),
+            ("uncertain", true),
+            ("written", false),
+        ] {
+            db.execute("UPDATE outbox SET status = ?1", [status])
+                .unwrap();
+            assert_eq!(owed(&db).is_some(), still_owed, "{status}");
+        }
     }
 
     #[test]
