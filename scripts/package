@@ -60,6 +60,23 @@ while (($#)); do
 done
 [[ "$channel" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || die "invalid channel: $channel"
 
+# mbx links target into its cache, and its collection can remove the
+# directory behind the link, after which cargo fails with "failed to create
+# directory". `mbx clean` removes the dangling link, and the build then
+# starts from a fresh target.
+if [[ -L "$root/target" && ! -e "$root/target" ]]; then
+  link="$(readlink "$root/target")"
+  [[ "$link" == */mbx/targets/* ]] ||
+    die "$root/target links to $link, which does not exist; fix or remove the link"
+  echo "package: $root/target links to $link, which is gone (mbx's collection removes unused targets)" >&2
+  $build || die "nothing to package without a build; run again without --no-build"
+  command -v mbx >/dev/null || die "mbx is not installed; remove the link $root/target and run again"
+  echo "package: running mbx clean to start a fresh target" >&2
+  (cd "$root" && mbx clean) >&2 || die "mbx clean failed; remove the link $root/target and run again"
+  [[ ! -L "$root/target" || -e "$root/target" ]] ||
+    die "$root/target still links to a missing directory; remove it and run again"
+fi
+
 export CARGO_TARGET_DIR="$root/target"
 release="$CARGO_TARGET_DIR/release"
 # One value for both builds below, so every binary in the bundle agrees.
