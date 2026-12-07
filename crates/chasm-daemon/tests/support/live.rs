@@ -226,6 +226,14 @@ impl Live {
         }
     }
 
+    /// Waits for chasmd to end by itself, as at a kill point
+    /// (`CHASM_TEST_KILL_AT`).
+    pub fn wait_exit(&mut self) {
+        let mut chasmd = self.chasmd.take().unwrap();
+        chasmd.wait().unwrap();
+        self.env.wait_lock_free();
+    }
+
     pub fn kill9(&mut self) {
         let mut chasmd = self.chasmd.take().unwrap();
         chasmd.kill().unwrap();

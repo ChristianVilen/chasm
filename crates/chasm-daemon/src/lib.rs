@@ -292,6 +292,7 @@ impl Daemon {
     pub fn recover(&self) -> Vec<String> {
         let mut errors = recovery::recover_all(&self.shared);
         errors.extend(worktree::reconcile(&self.shared));
+        rewind::recover(&self.shared);
         // Which runs ended must be known first; a start that can't tell
         // leaves adoption to the next.
         if errors.is_empty() {
@@ -500,6 +501,17 @@ impl Shared {
                 })
                 .collect(),
         }
+    }
+}
+
+/// Ends chasmd at once, as `kill -9` would, at the point `name` when
+/// `CHASM_TEST_KILL_AT` names it: a test's stand-in for a crash there.
+/// Debug builds only.
+fn kill_point(name: &str) {
+    if cfg!(debug_assertions) && std::env::var_os("CHASM_TEST_KILL_AT").is_some_and(|v| v == name) {
+        eprintln!("chasmd: killed at {name}");
+        // SAFETY: a signal to this process.
+        unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
     }
 }
 

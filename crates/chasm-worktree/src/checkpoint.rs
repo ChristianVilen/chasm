@@ -318,16 +318,8 @@ pub fn preview(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<Pre
         return Err(Unavailable::Conflicted { paths });
     }
     let scratch = Scratch::new(tools, &top)?;
-    let (index_now, work_now) = scratch.trees(tools)?;
-    // A path only staged differently still changes: the index goes back
-    // too. The files' own change, if any, is the one shown.
-    let mut changed: std::collections::BTreeMap<String, char> =
-        (diff(tools, &top, &work_now, &checkpoint.work_tree)?.into_iter())
-            .map(|(status, path)| (path, status))
-            .collect();
-    for (_, path) in diff(tools, &top, &index_now, &checkpoint.index_tree)? {
-        changed.entry(path).or_insert('M');
-    }
+    let now = scratch.trees(tools)?;
+    let changed = changed(tools, &top, (&now.0, &now.1), checkpoint)?;
     let head = git::commit(tools, &top, "HEAD")?;
     let (commits_since, head_elsewhere) = match (&checkpoint.head, &head) {
         (Some(then), Some(now)) if then != now => {
@@ -352,13 +344,43 @@ pub fn preview(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<Pre
         _ => (0, false),
     };
     Ok(Preview {
-        paths: changed
-            .into_iter()
-            .map(|(path, status)| (status, path))
-            .collect(),
+        paths: changed,
         commits_since,
         head_elsewhere,
     })
+}
+
+/// The paths putting `to` in place of `from`, a checkpoint of the same
+/// worktree, changes, as [`Preview::paths`] has them.
+pub fn changes(
+    tools: &Tools,
+    dir: &Path,
+    from: &Checkpoint,
+    to: &Checkpoint,
+) -> Result<Vec<(char, String)>, String> {
+    changed(tools, dir, (&from.index_tree, &from.work_tree), to)
+}
+
+/// The paths putting `to` in place of the index and work trees `from`
+/// changes. A path only staged differently changes too, as the index goes
+/// back as well; the file's own change, if any, is the one given.
+fn changed(
+    tools: &Tools,
+    top: &Path,
+    from: (&str, &str),
+    to: &Checkpoint,
+) -> Result<Vec<(char, String)>, String> {
+    let mut changed: std::collections::BTreeMap<String, char> =
+        (diff(tools, top, from.1, &to.work_tree)?.into_iter())
+            .map(|(status, path)| (path, status))
+            .collect();
+    for (_, path) in diff(tools, top, from.0, &to.index_tree)? {
+        changed.entry(path).or_insert('M');
+    }
+    Ok(changed
+        .into_iter()
+        .map(|(path, status)| (status, path))
+        .collect())
 }
 
 /// The paths that differ from tree `from` to tree `to`, with how: `M`
@@ -435,6 +457,16 @@ pub fn restore(
         });
     }
     Ok(kept)
+}
+
+/// Puts the files of the worktree `dir` is in back to `checkpoint`
+/// without keeping what they are: for going back to a copy [`restore`]
+/// kept, after it was cut short.
+pub fn put_back(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<(), String> {
+    let top = top(tools, dir)?.ok_or("the directory isn't in a git repository")?;
+    let scratch = Scratch::new(tools, &top)?;
+    scratch.trees(tools)?;
+    put(tools, &top, &scratch, checkpoint)
 }
 
 /// Writes `checkpoint`'s files through `scratch`, which holds the

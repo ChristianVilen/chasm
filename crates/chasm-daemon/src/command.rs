@@ -349,8 +349,8 @@ struct Effects {
     stop: Option<(String, String)>,
     /// A project's last harness changed.
     projects: bool,
-    /// A rewind recorded, with the files it restores.
-    rewound: Option<(ActionId, Option<crate::rewind::Files>)>,
+    /// A rewind recorded, or begun if its files go back first.
+    rewound: Option<(ActionId, bool)>,
     /// A rewind undone.
     undone: Option<crate::rewind::Undone>,
 }
@@ -369,12 +369,22 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
     }
     // Asks git and touches the file system, so outside the transaction and
     // state lock.
-    let prepared = match prepare(shared, action) {
+    let prepared = match prepare(shared, action_id, action) {
         Ok(prepared) => prepared,
         Err(e) => return (internal(e), Effects::default()),
     };
     let allocated = prepared.session();
+    let put_back = match &prepared.undo {
+        Some(Ok(Some(put_back))) => Some(put_back.clone()),
+        _ => None,
+    };
     let (result, fx) = execute_with(shared, action_id, &hash, action, prepared);
+    // Files an undo put back go as they were if it didn't commit.
+    if let Some(put_back) = put_back
+        && !matches!(result, ActResult::Done { .. })
+    {
+        crate::rewind::put_back_abandoned(shared, &put_back);
+    }
     // A session allocated and not recorded leaves no directory.
     if let Some(session) = allocated {
         let recorded = matches!(
@@ -427,6 +437,8 @@ struct Prepared {
     content: Option<Result<Vec<Content>, Rejection>>,
     /// A `Rewind`'s prompt and files.
     rewind: Option<Result<crate::rewind::Prepared, Rejection>>,
+    /// The files an `UndoRewind` put back, if its rewind restored them.
+    undo: Option<Result<Option<crate::rewind::PutBack>, Rejection>>,
 }
 
 impl Prepared {
@@ -440,7 +452,7 @@ impl Prepared {
     }
 }
 
-fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
+fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prepared, String> {
     let worktree = match action {
         Action::CreateShell { worktree } | Action::EnsurePopup { worktree } => Some(worktree),
         Action::Layout(layout) => crate::layout::resolves(layout),
@@ -515,6 +527,12 @@ fn prepare(shared: &Shared, action: &Action) -> Result<Prepared, String> {
         }
         Action::Rewind { session, to, files } => {
             prepared.rewind = Some(crate::rewind::prepare(shared, *session, to, *files));
+        }
+        // An undo answers once the files are back.
+        Action::UndoRewind { session, rewind } => {
+            prepared.undo = Some(crate::rewind::put_back(
+                shared, action_id, *session, *rewind,
+            ));
         }
         // A session's first prompt makes its harness the project's last
         // used; git is asked only for that one.
@@ -909,6 +927,7 @@ fn decide(
         resuming,
         content,
         rewind: rewound,
+        undo: put_back,
     } = prepared;
     let target = target.as_ref();
     let default_live = LiveState::default();
@@ -1371,9 +1390,11 @@ fn decide(
             Err(reason) => rejected(reason),
         },
         Action::UndoRewind { session, rewind } => {
-            let id = session.to_string();
-            let current = session_row(tx, &id)?.and_then(|(_, run)| run);
-            match crate::rewind::undo(tx, &id, *rewind, current.as_deref())? {
+            let put_back = match put_back.expect("prepared before deciding") {
+                Ok(put_back) => put_back,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            match crate::rewind::undo(tx, &session.to_string(), *rewind, put_back)? {
                 Ok(undone) => {
                     fx.undone = Some(undone);
                     done()
@@ -1652,12 +1673,29 @@ fn rewind(
     if prepared.target.cut_run > after_run {
         return Ok(rejected(Rejection::NotFound {}));
     }
-    // Another rewind since may have taken the prompt out.
+    // Another rewind since may have taken the prompt out, or be putting
+    // files back before it is recorded.
     let t = &prepared.target;
+    if crate::rewind::stepping(tx, &session)? {
+        return Ok(rejected(Rejection::WorktreeBusy {}));
+    }
     if !crate::rewind::kept(tx, &session, t.cut_run, t.cut_seq)? {
         return Ok(rejected(Rejection::NotFound {}));
     }
-    crate::rewind::record(tx, action_id, &session, &prepared, after_run, now)?;
+    let plan = crate::rewind::Plan::new(t, after_run);
+    match &prepared.files {
+        None => crate::rewind::record(
+            tx,
+            action_id,
+            &session,
+            &plan,
+            &chasm_model::RewoundFiles::Kept {},
+            None,
+            None,
+            now,
+        )?,
+        Some(files) => crate::rewind::begin(tx, action_id, &session, plan, files, now)?,
+    }
     if running {
         match stop::request(tx, &session, &current, now) {
             Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
@@ -1667,7 +1705,7 @@ fn rewind(
             Err(e) => return Ok(internal(e)),
         }
     }
-    fx.rewound = Some((action_id, prepared.files));
+    fx.rewound = Some((action_id, prepared.files.is_some()));
     Ok(done())
 }
 
@@ -2069,7 +2107,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         crate::rewind::applied(shared, session, rewind, files);
     }
     if let (Some(undone), Some(session)) = (fx.undone, &session) {
-        crate::rewind::undone(shared, session, action_id, undone);
+        crate::rewind::undone(shared, session, undone);
     }
     if fx.poke
         && let Some(session) = &session

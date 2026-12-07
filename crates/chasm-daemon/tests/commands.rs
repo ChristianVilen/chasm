@@ -1104,12 +1104,12 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         done(None)
     );
     // Files back as they were before the second prompt, the prompt in the
-    // draft, and the timeline cut there once the run's stop lands.
-    assert_eq!(fs::read_to_string(&file).unwrap(), "first");
-    assert_eq!(draft_text(&live, &id), "second");
+    // draft, and the timeline cut there, together once the files went.
     wait_until("the rewind to show", || {
         !rewound(&live.timeline(&id)).is_empty()
     });
+    assert_eq!(fs::read_to_string(&file).unwrap(), "first");
+    assert_eq!(draft_text(&live, &id), "second");
     let shown = live.timeline(&id);
     assert_eq!(user_texts(&shown), ["first"]);
     assert_eq!(
@@ -1318,11 +1318,14 @@ fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
         action
     };
     let third = rewind(&mut app, prompt("third"));
-    assert_eq!(fs::read_to_string(&file).unwrap(), "second");
     wait_until("the rewind to show", || {
         user_texts(&live.timeline(&id)) == ["first", "second"]
     });
+    assert_eq!(fs::read_to_string(&file).unwrap(), "second");
     let second = rewind(&mut app, prompt("second"));
+    wait_until("the rewind to show", || {
+        user_texts(&live.timeline(&id)) == ["first"]
+    });
     assert_eq!(fs::read_to_string(&file).unwrap(), "first");
 
     match live.ctl(chasm_daemon::ctl::Request::Prune) {
@@ -1488,6 +1491,124 @@ fn a_rewinds_files_outcome_recorded_since_the_cache_shows() {
         .unwrap();
     r.live.start();
     assert_eq!(r.rewound(), [("second".to_owned(), failed)]);
+}
+
+impl Rewinding {
+    /// chasmd ended at a kill point: starts it again, without it, with a
+    /// new client, the old one dropped with whatever it would resend.
+    fn restart(&mut self) {
+        self.live.wait_exit();
+        self.live.vars.retain(|(k, _)| *k != "CHASM_TEST_KILL_AT");
+        drop(std::mem::replace(&mut self.app, App::new(&self.live)));
+        self.live.start();
+    }
+
+    fn draft(&self) -> String {
+        draft_text(&self.live, &self.id)
+    }
+
+    fn steps(&self) -> u32 {
+        self.live
+            .env
+            .db()
+            .query_row("SELECT COUNT(*) FROM rewind_files", [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+fn three_turns(file: &Path) -> Vec<String> {
+    vec![rewind_turns(
+        SID,
+        &["first", "second", "third"],
+        1,
+        file,
+        "",
+    )]
+}
+
+/// A rewind's files go back after its acknowledgement; chasmd stopping
+/// before they did finishes them when it starts again, and only then is
+/// the rewind recorded, so the timeline never says they weren't restored.
+#[test]
+fn a_rewind_cut_short_putting_files_back_finishes_on_restart() {
+    let mut r = Rewinding::new(three_turns, &[("CHASM_TEST_KILL_AT", "rewind-files")]);
+    let rewind = chasm_client::new_action_id();
+    let action = Action::Rewind {
+        session: r.session,
+        to: r.prompt("second"),
+        files: true,
+    };
+    r.app.client.act_with_id(rewind, action.clone());
+    r.restart();
+    wait_until("the rewind to finish", || r.steps() == 0);
+    assert_eq!(r.notes(), "first");
+    assert_eq!(r.draft(), "second");
+    assert_eq!(
+        r.rewound(),
+        [(
+            "second".to_owned(),
+            chasm_model::RewoundFiles::Restored { paths: 1 }
+        )]
+    );
+    assert_eq!(user_texts(&r.live.timeline(&r.id)), ["first"]);
+    // The rewind was acknowledged, and is again.
+    assert_eq!(r.app.act_as(rewind, action), done(None));
+}
+
+/// An undo whose files can't be put back is refused, and leaves the
+/// rewind, the draft and the files as they were.
+#[test]
+fn an_undo_that_cannot_put_the_files_back_is_refused() {
+    let mut r = Rewinding::new(three_turns, &[]);
+    let rewind = chasm_client::new_action_id();
+    assert_eq!(r.rewind(rewind, "second"), done(None));
+    wait_until("the rewind to show", || !r.rewound().is_empty());
+    assert_eq!(r.notes(), "first");
+    // The copy of the files the rewind found is gone.
+    let kept = format!("refs/chasm/checkpoints/{}/undo-{rewind}", r.id);
+    git(&r.cwd, &["update-ref", "-d", &kept]);
+    let undo = r.app.act(Action::UndoRewind {
+        session: r.session,
+        rewind,
+    });
+    assert!(
+        matches!(&undo, ActResult::Rejected { reason: Rejection::CannotRewind { reason } }
+            if reason.contains("can't be put back")),
+        "{undo:?}"
+    );
+    assert_eq!(r.notes(), "first");
+    assert_eq!(r.draft(), "second");
+    assert_eq!(user_texts(&r.live.timeline(&r.id)), ["first"]);
+    assert_eq!(r.rewound().len(), 1);
+    assert_eq!(r.steps(), 0);
+}
+
+/// An undo cut short after putting the files back, before it was
+/// recorded, is rolled back when chasmd starts again: the rewind stands,
+/// files and all, and the undo sent again goes through.
+#[test]
+fn an_undo_cut_short_is_rolled_back_on_restart() {
+    let mut r = Rewinding::new(three_turns, &[("CHASM_TEST_KILL_AT", "undo-files")]);
+    let rewind = chasm_client::new_action_id();
+    assert_eq!(r.rewind(rewind, "second"), done(None));
+    wait_until("the rewind to show", || !r.rewound().is_empty());
+    let undo = chasm_client::new_action_id();
+    let action = Action::UndoRewind {
+        session: r.session,
+        rewind,
+    };
+    r.app.client.act_with_id(undo, action.clone());
+    r.restart();
+    assert_eq!(r.steps(), 0);
+    assert_eq!(r.notes(), "first");
+    assert_eq!(r.draft(), "second");
+    assert_eq!(user_texts(&r.live.timeline(&r.id)), ["first"]);
+    assert_eq!(r.app.act_as(undo, action), done(None));
+    assert_eq!(r.notes(), "third");
+    assert_eq!(r.draft(), "");
+    wait_until("the undo to show", || {
+        user_texts(&r.live.timeline(&r.id)).len() == 3
+    });
 }
 
 /// `NewSession` allocates a session with no run; its first `Send` starts
