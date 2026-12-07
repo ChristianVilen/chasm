@@ -29,6 +29,9 @@
 //! may start with `~/`. The keys are [`Config`]'s fields, grouped as
 //! written.
 
+mod keys;
+mod popups;
+mod sections;
 mod yaml;
 
 use std::collections::BTreeMap;
@@ -42,6 +45,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::keys::{
+    Binding, COMMAND_NAMES, DEFAULT_DIRECT, DEFAULT_PREFIX, DEFAULT_PREFIX_KEY, Keys, PANE_KEYS,
+    canonical, parse_key,
+};
+pub use crate::popups::{DEFAULT_PRESET, Dim, Dims, Dir, PRESETS, Paste, Popup, SizeSpec};
 use crate::yaml::{Entry, Kind, Node};
 
 /// Names the config file instead of the default location.
@@ -64,6 +72,12 @@ pub struct Config {
     pub terminal: Terminal,
     pub worktree: Worktree,
     pub ui: Ui,
+    /// `keys`: key bindings over the built-in ones.
+    pub keys: Keys,
+    /// `popups`: named commands a key can run over the window.
+    pub popups: BTreeMap<String, Popup>,
+    /// `popup_sizes`: presets for a popup's `size`, over the built-in ones.
+    pub popup_sizes: BTreeMap<String, Dims>,
 }
 
 /// `retention`: how long chasmd keeps what it no longer needs.
@@ -135,6 +149,9 @@ impl Default for Config {
             ui: Ui {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
             },
+            keys: Keys::default(),
+            popups: BTreeMap::new(),
+            popup_sizes: BTreeMap::new(),
         }
     }
 }
@@ -285,6 +302,7 @@ pub fn parse(text: &str, channel: &str, home: &Path) -> Parsed {
         config: Config::default(),
         sources: BTreeMap::new(),
         diagnostics: Vec::new(),
+        binding_lines: BTreeMap::new(),
         home,
     };
     if more {
@@ -299,6 +317,7 @@ pub fn parse(text: &str, channel: &str, home: &Path) -> Parsed {
     if let Some(channels) = entries.iter().rfind(|e| e.key == CHANNELS) {
         merge.channels(&channels.value, channel);
     }
+    merge.check_bindings();
     Parsed {
         config: Some(merge.config),
         sources: merge.sources,
@@ -424,6 +443,8 @@ struct Merge<'a> {
     config: Config,
     sources: BTreeMap<&'static str, Source>,
     diagnostics: Vec<Diagnostic>,
+    /// The line and label of each key binding, by `(direct, key)`.
+    binding_lines: BTreeMap<(bool, String), (u32, String)>,
     home: &'a Path,
 }
 
@@ -439,6 +460,10 @@ impl Merge<'_> {
                     continue;
                 }
                 self.warn(entry, &shown, "channels can't be set per channel");
+                continue;
+            }
+            if prefix.is_empty() && sections::SECTIONS.contains(&entry.key.as_str()) {
+                self.section(entry, &shown, source);
                 continue;
             }
             if let Some(key) = KEYS.iter().find(|k| k.path == path) {
@@ -515,14 +540,14 @@ impl Merge<'_> {
     }
 }
 
-fn scalar(node: &Node, expected: &str) -> Result<String, String> {
+pub(crate) fn scalar(node: &Node, expected: &str) -> Result<String, String> {
     match &node.kind {
         Kind::Scalar { text, .. } => Ok(text.clone()),
         _ => Err(format!("expected {expected}, not {}", node.kind_name())),
     }
 }
 
-fn command(node: &Node) -> Result<String, String> {
+pub(crate) fn command(node: &Node) -> Result<String, String> {
     let text = scalar(node, "a command")?;
     if text.trim().is_empty() {
         return Err("expected a command, not an empty string".to_owned());

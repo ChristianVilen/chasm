@@ -342,3 +342,117 @@ fn durations_format_in_their_largest_whole_unit() {
         assert_eq!(format_duration(d), s);
     }
 }
+
+#[test]
+fn keys_popups_and_sizes_are_read() {
+    let parsed = parse(
+        "popups:\n  files:\n    command: chasm-file-picker\n    size: 60%\n  add:\n    command: aven tui\n    size: { width: 120, height: 30% }\n    dir: worktree\n    paste: typed\n  big:\n    command: top\n    size: large\n\
+         popup_sizes:\n  large: 70%\n  wide: { width: 100, height: 20 }\n\
+         keys:\n  prefix_key: ctrl-space\n  prefix:\n    ctrl-f: popup files --zoxide\n    x: none\n    c: toggle-zoom\n  direct:\n    cmd-shift-e: popup add\n",
+    );
+    assert_eq!(rendered(&parsed), Vec::<String>::new());
+    let c = parsed.config.unwrap();
+    assert_eq!(c.keys.prefix_key, "ctrl-space");
+    assert_eq!(
+        c.keys.prefix["ctrl-f"],
+        Binding::Popup {
+            name: "files".into(),
+            args: "--zoxide".into()
+        }
+    );
+    assert_eq!(c.keys.prefix["x"], Binding::None);
+    assert_eq!(c.keys.direct.len(), 1);
+    let files = &c.popups["files"];
+    assert_eq!(files.size, SizeSpec::Dims(Dims::percent(60)));
+    assert_eq!(files.dir, Dir::Pane);
+    assert_eq!(files.paste, Paste::Paste);
+    let add = &c.popups["add"];
+    assert_eq!(
+        add.size,
+        SizeSpec::Dims(Dims {
+            width: Dim::Cells(120),
+            height: Dim::Percent(30)
+        })
+    );
+    assert_eq!(add.dir, Dir::Worktree);
+    assert_eq!(add.paste, Paste::Typed);
+    assert_eq!(c.popups["big"].size, SizeSpec::Preset("large".into()));
+    assert_eq!(c.popup_sizes["large"], Dims::percent(70));
+}
+
+#[test]
+fn a_channel_overrides_single_keys_and_popups() {
+    let c = config(
+        "popups:\n  p: { command: a }\nkeys:\n  prefix:\n    ctrl-f: popup p\n    ctrl-y: popup p\n\
+         channels:\n  dev-x:\n    popups:\n      p: { command: b }\n    keys:\n      prefix:\n        ctrl-f: none\n",
+    );
+    assert_eq!(c.popups["p"].command, "b");
+    assert_eq!(c.keys.prefix["ctrl-f"], Binding::None);
+    assert!(c.keys.prefix.contains_key("ctrl-y"));
+}
+
+#[test]
+fn bad_keys_and_popups_are_errors_that_leave_the_default() {
+    for (text, message) in [
+        (
+            "keys: { prefix_key: cmd-v }",
+            "keys.prefix_key: \"cmd-v\" can't be the prefix: the app needs it",
+        ),
+        (
+            "keys: { prefix_key: f }",
+            "keys.prefix_key: \"f\" would take a plain key as the prefix; use one with ctrl, alt or cmd",
+        ),
+        (
+            "keys: { prefix: { x: sing } }",
+            "keys.prefix.x: expected a command, `popup <name>` or `none`, not \"sing\"",
+        ),
+        (
+            "keys: { prefix: { hyper-x: none } }",
+            "keys.prefix.hyper-x: expected a key like ctrl-f or cmd-shift-e, not \"hyper-x\"",
+        ),
+        (
+            "keys: { prefix: { ctrl-f: popup nope } }",
+            "keys.prefix.ctrl-f: no popup named \"nope\"",
+        ),
+        (
+            "popups: { a: { size: 60% } }",
+            "popups.a: a popup needs a command",
+        ),
+        (
+            "popups: { a: { command: x, size: 120% } }",
+            "popups.a.size: expected a size like 60% or 120 cells, not \"120%\"",
+        ),
+        (
+            "popups: { a: { command: x, size: { width: 5 } } }",
+            "popups.a.size: a size needs both width and height",
+        ),
+        (
+            "popups: { a: { command: x, paste: sometimes } }",
+            "popups.a.paste: expected paste or typed, not \"sometimes\"",
+        ),
+        ("popups: [a]", "popups: expected a mapping, not a list"),
+    ] {
+        let parsed = parse(text);
+        let c = parsed.config.as_ref().unwrap();
+        assert_eq!(c.keys, Keys::default(), "{text}");
+        assert!(
+            rendered(&parsed).iter().any(|d| d.ends_with(message)),
+            "{text}: {:?}",
+            rendered(&parsed)
+        );
+    }
+}
+
+#[test]
+fn shadowing_a_built_in_or_pane_key_warns_but_applies() {
+    let parsed = parse(
+        "popups: { p: { command: x } }\nkeys:\n  direct:\n    cmd-v: popup p\n    cmd-k: popup p\n    cmd-shift-e: popup p\n",
+    );
+    let c = parsed.config.as_ref().unwrap();
+    assert_eq!(c.keys.direct.len(), 3);
+    assert!(!parsed.has_errors());
+    let warnings = rendered(&parsed);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("keys.direct.cmd-v"));
+    assert!(warnings[1].contains("replaces the built-in binding to search"));
+}
