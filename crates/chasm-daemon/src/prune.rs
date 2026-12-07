@@ -244,7 +244,9 @@ fn receipts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
 }
 
 /// Deletes a batch of outbox rows and their prompts. Returns the rows and
-/// the prompts deleted.
+/// the prompts deleted. A prompt with a `turn_checkpoints` row can be
+/// rewound to, which needs its row: it stays until the row goes
+/// ([`crate::checkpoints`]).
 fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
     // A row's run is current while its session's current_run names it,
     // ended or not: a resume starts from there, and the scheduler reads
@@ -255,7 +257,8 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
          AND (o.status = 'written' OR o.retired_by IS NOT NULL) \
          AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id \
            AND (p.attachments <> '[]' OR p.from_session IS NOT NULL \
-             OR p.catch_up IS NOT NULL)) \
+             OR p.catch_up IS NOT NULL OR EXISTS (SELECT 1 FROM turn_checkpoints c \
+               WHERE c.session_id = p.session_id AND c.action_id = p.action_id))) \
          AND ( \
            (EXISTS (SELECT 1 FROM runs r WHERE r.session_id = o.session_id \
               AND r.run_id = o.run_id) \
@@ -594,6 +597,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(outbox(&db, 500).unwrap(), (0, 0));
+    }
+
+    /// A prompt that can still be rewound to keeps its row, beside
+    /// another of the same text that can't.
+    #[test]
+    fn a_prompt_with_a_checkpoint_keeps_its_row() {
+        let (_dir, db) = db();
+        db.execute_batch(
+            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES ('s', '1', 'exited', 0);",
+        )
+        .unwrap();
+        prompt(&db, "1", "a", "written", true, 10);
+        prompt(&db, "1", "b", "written", true, 10);
+        db.execute(
+            "INSERT INTO turn_checkpoints (session_id, action_id, status, created_at) \
+             VALUES ('s', 'a', 'not_git', 10)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(outbox(&db, 500).unwrap(), (1, 1));
+        assert_eq!(ids(&db, "SELECT action_id FROM prompts"), ["a"]);
+        assert_eq!(count(&db, "outbox"), 1);
     }
 
     #[test]

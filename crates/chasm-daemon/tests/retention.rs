@@ -218,6 +218,12 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
         });
     }
 
+    // A prompt stays while it can be rewound to; these stand for prompts
+    // the session's newer checkpoints have pushed past that.
+    live.env
+        .db()
+        .execute("DELETE FROM turn_checkpoints WHERE session_id = ?1", [&id])
+        .unwrap();
     past_the_window();
     assert!(prune(&live).prompts > 0, "{}", live.log());
     let recalled = app.fetch(chasm_protocol::FetchReq::PromptHistory {

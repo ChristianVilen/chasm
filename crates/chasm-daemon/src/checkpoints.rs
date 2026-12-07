@@ -10,8 +10,9 @@
 //! `slow` and its ref, if it comes, deleted, as a baseline taken while the
 //! agent works wouldn't be one.
 //!
-//! A session keeps its latest [`KEEP`] checkpoints; older refs are deleted
-//! as new ones are taken. Once a rewind can't be undone, the checkpoints of
+//! A session keeps its latest [`KEEP`] checkpoints; older refs and rows
+//! are deleted as new ones are taken. A prompt with a row keeps the
+//! `prompts` row a rewind to it needs past retention ([`crate::prune`]). Once a rewind can't be undone, the checkpoints of
 //! the prompts it discarded and its undo ref are deleted by retention
 //! ([`stale`]), but for the first prompt it discarded: its checkpoint is
 //! where the turn before it ends ([`crate::changes`]). A worktree's are
@@ -278,6 +279,20 @@ fn keep_latest(tools: &Tools, top: &Path, prefix: &str, exempt: &HashSet<String>
         .collect()
 }
 
+/// Forgets the oldest of a session's `turn_checkpoints` rows past
+/// [`KEEP`], whether a checkpoint was taken or not, as [`keep_latest`]
+/// deletes the refs: their prompts can't be rewound to any more, and
+/// retention may delete them.
+fn keep_latest_rows(db: &Connection, session: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM turn_checkpoints WHERE session_id = ?1 AND action_id IN \
+         (SELECT action_id FROM turn_checkpoints WHERE session_id = ?1 \
+          ORDER BY created_at DESC, action_id DESC LIMIT -1 OFFSET ?2)",
+        params![session, KEEP as i64],
+    )
+    .map(drop)
+}
+
 /// A rewind that can't be undone, with what it still keeps.
 struct Stale {
     action: String,
@@ -452,14 +467,17 @@ fn record(
     if let Some(detail) = &detail {
         eprintln!("chasmd: session {session}: no checkpoint before {action}: {detail}");
     }
-    let done = shared.db().execute(
-        "INSERT INTO turn_checkpoints \
-         (session_id, action_id, status, detail, top, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-         ON CONFLICT (session_id, action_id) DO UPDATE SET status = excluded.status, \
-         detail = excluded.detail, top = excluded.top, created_at = excluded.created_at",
-        params![session, action, status, detail, top, now_ms()],
-    );
+    let done = shared.with_db(|db| {
+        db.execute(
+            "INSERT INTO turn_checkpoints \
+             (session_id, action_id, status, detail, top, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT (session_id, action_id) DO UPDATE SET status = excluded.status, \
+             detail = excluded.detail, top = excluded.top, created_at = excluded.created_at",
+            params![session, action, status, detail, top, now_ms()],
+        )?;
+        keep_latest_rows(db, session)
+    });
     if let Err(e) = done {
         eprintln!("chasmd: session {session}: cannot record a checkpoint: {e}");
     }
@@ -534,6 +552,38 @@ mod tests {
             std::fs::read_to_string(dir.join("a")).unwrap(),
             "after another turn"
         );
+    }
+
+    #[test]
+    fn a_session_keeps_its_latest_checkpoint_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        for (session, n) in [("s", KEEP + 2), ("t", 1)] {
+            for n in 0..n {
+                db.execute(
+                    "INSERT INTO turn_checkpoints (session_id, action_id, status, created_at) \
+                     VALUES (?1, ?2, 'not_git', ?3)",
+                    params![session, format!("{n:03}"), n as i64],
+                )
+                .unwrap();
+            }
+        }
+        keep_latest_rows(&db, "s").unwrap();
+        let rows = |session: &str| -> Vec<String> {
+            db.prepare(
+                "SELECT action_id FROM turn_checkpoints WHERE session_id = ?1 \
+                 ORDER BY action_id",
+            )
+            .unwrap()
+            .query_map([session], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+        };
+        let left = rows("s");
+        assert_eq!(left.len(), KEEP);
+        assert_eq!(left[0], "002");
+        assert_eq!(rows("t"), ["000"]);
     }
 
     #[test]
