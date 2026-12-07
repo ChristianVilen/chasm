@@ -298,24 +298,6 @@ impl Prepared {
         self.sides[usize::from(*new)].get(range.clone())
     }
 
-    /// Row `row`'s line as a diff prints it: its sign, `+`, `-` or a
-    /// space, then its text.
-    pub(crate) fn line(&self, row: usize) -> Option<String> {
-        let Some(Row::Line {
-            sign, new, range, ..
-        }) = self.rows.get(row)
-        else {
-            return None;
-        };
-        let text = self.sides[usize::from(*new)].get(range.clone())?;
-        let sign = match sign {
-            Sign::Same => ' ',
-            Sign::Added => '+',
-            Sign::Removed => '-',
-        };
-        Some(format!("{sign}{text}"))
-    }
-
     /// The code of the rows in `rows`, highlighted in `colors` once the
     /// fenced-code cache has its tokens; until then plain, and `view` draws
     /// again when they're ready.

@@ -1,39 +1,31 @@
 //! Review comments on lines of a worktree's changes, and the one prompt
 //! they are sent to the agent as.
 
-/// A comment on one line of a file's changes.
+use super::review::Anchor;
+
+/// A comment on lines of a file's changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comment {
+    /// Tells it from the worktree's other comments.
+    pub id: u64,
     /// What was being reviewed, as the prompt names it: "the branch's
     /// changes", "the changes of the turn “…”".
     pub scope: String,
     pub path: String,
-    /// The line's number: in the new file, or for a removed line the old.
-    pub line: Option<u32>,
-    /// The line was removed.
-    pub removed: bool,
-    /// The line as the diff shows it, its sign first.
-    pub excerpt: String,
+    pub anchor: Anchor,
     pub text: String,
 }
 
 impl Comment {
-    /// Where it is, as its file and line: `src/a.rs:42`, or
+    /// Where it is, as its file and lines: `src/a.rs:42-44`, or
     /// `src/a.rs:7 (removed)`.
     pub fn place(&self) -> String {
-        let mut out = self.path.clone();
-        if let Some(line) = self.line {
-            out.push_str(&format!(":{line}"));
-        }
-        if self.removed {
-            out.push_str(" (removed)");
-        }
-        out
+        format!("{}:{}", self.path, self.anchor.range)
     }
 }
 
 /// `comments` as one prompt, in the order they were written: each
-/// comment's place, the line it is on quoted, then what it says.
+/// comment's place, the lines it is on quoted, then what it says.
 pub fn prompt(comments: &[Comment]) -> String {
     let one_scope = comments
         .first()
@@ -50,7 +42,9 @@ pub fn prompt(comments: &[Comment]) -> String {
             out.push_str(&format!(", in {}", comment.scope));
         }
         out.push('\n');
-        out.push_str(&format!("> {}\n", comment.excerpt));
+        for line in &comment.anchor.excerpt {
+            out.push_str(&format!("> {line}\n"));
+        }
         out.push_str(comment.text.trim());
         out.push('\n');
     }
@@ -61,20 +55,19 @@ pub fn prompt(comments: &[Comment]) -> String {
 mod tests {
     use super::*;
 
-    fn comment(
-        scope: &str,
-        path: &str,
-        line: u32,
-        removed: bool,
-        excerpt: &str,
-        text: &str,
-    ) -> Comment {
+    fn comment(scope: &str, path: &str, range: &str, excerpt: &[&str], text: &str) -> Comment {
         Comment {
+            id: 0,
             scope: scope.into(),
             path: path.into(),
-            line: Some(line),
-            removed,
-            excerpt: excerpt.into(),
+            anchor: Anchor {
+                side: None,
+                first: (None, None),
+                last: (None, None),
+                lines: Vec::new(),
+                range: range.into(),
+                excerpt: excerpt.iter().map(|l| l.to_string()).collect(),
+            },
             text: text.into(),
         }
     }
@@ -86,17 +79,15 @@ mod tests {
             comment(
                 turn,
                 "src/round.rs",
-                42,
-                false,
-                "+    x.round() as i64",
+                "41-42 (+1 removed)",
+                &["-    x as i64", "+    x.round() as i64", "     }"],
                 "Why not floor?",
             ),
             comment(
                 turn,
                 "src/old.rs",
-                7,
-                true,
-                "-    legacy()",
+                "7 (removed)",
+                &["-    legacy()"],
                 "Keep this\nfor now.\n",
             ),
         ];
@@ -104,8 +95,10 @@ mod tests {
             prompt(&comments),
             "Review comments on the changes of the turn “fix the rounding”:\n\
              \n\
-             src/round.rs:42\n\
+             src/round.rs:41-42 (+1 removed)\n\
+             > -    x as i64\n\
              > +    x.round() as i64\n\
+             >      }\n\
              Why not floor?\n\
              \n\
              src/old.rs:7 (removed)\n\
@@ -117,8 +110,8 @@ mod tests {
     #[test]
     fn comments_on_several_scopes_name_each_ones() {
         let comments = [
-            comment("the branch's changes", "a.rs", 1, false, "+a", "one"),
-            comment("the uncommitted changes", "b.rs", 2, false, "  b", "two"),
+            comment("the branch's changes", "a.rs", "1", &["+a"], "one"),
+            comment("the uncommitted changes", "b.rs", "2", &["  b"], "two"),
         ];
         assert_eq!(
             prompt(&comments),

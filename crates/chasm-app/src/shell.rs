@@ -2739,6 +2739,11 @@ impl Shell {
 
     /// The main area, with the changes panel at its right when it shows.
     fn pane(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.changes_maximised()
+            && let Some(changes) = self.shown_changes()
+        {
+            return div().flex_1().min_w_0().h_full().child(changes.clone());
+        }
         let main = self.main_area(window, cx);
         let Some(changes) = self.shown_changes() else {
             return main;

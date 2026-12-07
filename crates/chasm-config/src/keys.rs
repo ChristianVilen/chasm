@@ -143,6 +143,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "open-in-editor",
     "toggle-focus",
     "toggle-changes",
+    "maximise-changes",
 ];
 
 /// The keys the armed prefix takes by default, and what each runs. A
@@ -197,6 +198,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("shift-f", "toggle-focus"),
     ("e", "open-in-editor"),
     ("d", "toggle-changes"),
+    ("shift-d", "maximise-changes"),
 ];
 
 /// The keys that run a command without the prefix. Each has ⌘, which a

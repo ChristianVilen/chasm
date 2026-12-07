@@ -89,6 +89,8 @@ pub enum Cmd {
     ToggleFocus,
     /// Shows the changes panel beside the tabs, or hides it.
     ToggleChanges,
+    /// Shows the changes panel over the tabs, or back beside them.
+    MaximiseChanges,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     /// A key kept for a later feature: it only says so.
@@ -152,6 +154,7 @@ const HINTS: &[Hint] = &[
     hint_of(&["toggle-popup"], &["p"], "popup"),
     hint_of(&["open-in-editor"], &["e"], "editor"),
     hint_of(&["toggle-changes"], &["d"], "changes"),
+    hint_of(&["maximise-changes"], &["D"], "maximise changes"),
     hint_of(
         &["focus-left", "focus-down", "focus-up", "focus-right"],
         &["h", "j", "k", "l"],
@@ -482,6 +485,7 @@ mod tests {
             (typed("space", none, Some(" ")), NextAttention),
             (typed("f", shift, Some("F")), ToggleFocus),
             (typed("d", none, Some("d")), ToggleChanges),
+            (typed("d", shift, Some("D")), MaximiseChanges),
             // A symbol typed with a modifier on another layout matches
             // by what it types.
             (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),

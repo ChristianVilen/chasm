@@ -42,6 +42,8 @@ pub(super) struct OpenHistory {
 pub(super) struct Changes {
     pub view: gpui::Entity<ChangesView>,
     pub open: bool,
+    /// It covers the tabs, rather than sitting beside them.
+    pub max: bool,
     _events: Subscription,
 }
 
@@ -126,6 +128,9 @@ impl Shell {
         }
         if cmd == Cmd::ToggleChanges {
             return self.toggle_changes(window, cx);
+        }
+        if cmd == Cmd::MaximiseChanges {
+            return self.maximise_changes(None, window, cx);
         }
         if cmd == Cmd::OpenInEditor {
             return match self.selected_worktree() {
@@ -506,12 +511,14 @@ impl Shell {
         }
         let changes = self.changes.get_or_insert_with(|| {
             let view = cx.new(|cx| ChangesView::new(Actions::global(cx), cx));
-            let events = cx.subscribe(&view, |this, _, event: &ChangesEvent, cx| match event {
+            let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 ChangesEvent::Close => this.close_changes(cx),
+                ChangesEvent::Maximise(max) => this.maximise_changes(Some(*max), window, cx),
             });
             Changes {
                 view,
                 open: false,
+                max: false,
                 _events: events,
             }
         });
@@ -532,10 +539,50 @@ impl Shell {
             && changes.open
         {
             changes.open = false;
-            (changes.view).update(cx, |view, cx| view.set_watching(false, cx));
+            changes.max = false;
+            (changes.view).update(cx, |view, cx| {
+                view.set_watching(false, cx);
+                view.set_maximised(false, cx);
+            });
             self.focus_selected = true;
             cx.notify();
         }
+    }
+
+    /// Shows the changes panel over the tabs, the sidebar staying, or
+    /// back beside them; `None` toggles. It opens if hidden.
+    pub(super) fn maximise_changes(
+        &mut self,
+        max: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.changes.as_ref().is_some_and(|c| c.open) {
+            if max == Some(false) {
+                return;
+            }
+            self.toggle_changes(window, cx);
+        }
+        let Some(changes) = &mut self.changes else {
+            return;
+        };
+        changes.max = max.unwrap_or(!changes.max);
+        let max = changes.max;
+        let view = changes.view.clone();
+        view.update(cx, |view, cx| view.set_maximised(max, cx));
+        let inside = view.focus_handle(cx).contains_focused(window, cx);
+        if max && !inside {
+            // What had the keys is covered.
+            window.focus(&view.focus_handle(cx), cx);
+        } else if !max && !inside {
+            self.focus_selected = true;
+        }
+        cx.notify();
+    }
+
+    /// The changes panel covers the tabs.
+    pub(super) fn changes_maximised(&self) -> bool {
+        self.shown_changes().is_some() && self.changes.as_ref().is_some_and(|c| c.max)
     }
 
     /// The changes panel, while it shows: History covers it.

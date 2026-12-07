@@ -184,6 +184,7 @@ impl Cmd {
             "open-in-editor" => OpenInEditor,
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
+            "maximise-changes" => MaximiseChanges,
             _ => return None,
         })
     }
