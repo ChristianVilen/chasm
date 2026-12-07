@@ -116,6 +116,26 @@ pub fn plan(
     stat: &Stat,
     prev: Option<&Cursor>,
 ) -> io::Result<Plan> {
+    let lines = Lines {
+        path: &source.path,
+        compressed: source.compressed,
+        rewrites_in_place: adapter.rewrites_in_place(),
+    };
+    plan_lines(&lines, stat, prev)
+}
+
+/// A file of lines, as [`plan_lines`] and [`read_lines`] read it.
+pub struct Lines<'a> {
+    pub path: &'a Path,
+    /// zstd-compressed: it is read whole whenever it changes.
+    pub compressed: bool,
+    /// Its writer may change earlier bytes in place
+    /// ([`Adapter::rewrites_in_place`]).
+    pub rewrites_in_place: bool,
+}
+
+/// [`plan`] for any file of lines.
+pub fn plan_lines(lines: &Lines<'_>, stat: &Stat, prev: Option<&Cursor>) -> io::Result<Plan> {
     let Some(prev) = prev else {
         return Ok(Plan::Replace);
     };
@@ -125,10 +145,10 @@ pub fn plan(
     if (prev.size, prev.mtime_ns) == (stat.size, stat.mtime_ns) {
         return Ok(Plan::Unchanged);
     }
-    if source.compressed || stat.size < prev.offset {
+    if lines.compressed || stat.size < prev.offset {
         return Ok(Plan::Replace);
     }
-    let mut file = File::open(&source.path)?;
+    let mut file = File::open(lines.path)?;
     if !same_file(&file, stat)? {
         return Ok(Plan::Replace);
     }
@@ -140,7 +160,7 @@ pub fn plan(
     if hash_range(&mut file, s, e)? != prev.tail {
         return Ok(Plan::Replace);
     }
-    if adapter.rewrites_in_place()
+    if lines.rewrites_in_place
         && prev.whole.as_deref() != Some(&hash_range(&mut file, 0, prev.offset)?)
     {
         return Ok(Plan::Replace);
@@ -163,17 +183,38 @@ pub fn read(
     plan: Plan,
     prev: Option<&Cursor>,
 ) -> io::Result<(Parsed, Cursor)> {
-    let mut file = File::open(&source.path)?;
+    let lines = Lines {
+        path: &source.path,
+        compressed: source.compressed,
+        rewrites_in_place: adapter.rewrites_in_place(),
+    };
+    let mut parsed = Parsed::default();
+    let cursor = read_lines(&lines, stat, plan, prev, &mut |line, state| {
+        adapter.line(source, line, state, &mut parsed)
+    })?;
+    Ok((parsed, cursor))
+}
+
+/// [`read`] for any file of lines: hands each line read, without its
+/// newline, to `line` with the state carried from the line before.
+pub fn read_lines(
+    lines: &Lines<'_>,
+    stat: &Stat,
+    plan: Plan,
+    prev: Option<&Cursor>,
+    line: &mut dyn FnMut(&[u8], &mut LineState),
+) -> io::Result<Cursor> {
+    let mut file = File::open(lines.path)?;
     if !same_file(&file, stat)? {
         return Err(changed());
     }
-    let mut parsed = Parsed::default();
     let append = plan == Plan::Append && prev.is_some();
     let mut state = match (append, prev) {
         (true, Some(p)) => p.state.clone(),
         _ => LineState::default(),
     };
-    if source.compressed {
+    let rewrites_in_place = lines.rewrites_in_place;
+    if lines.compressed {
         let mut lines = BufReader::new(zstd::Decoder::new(&mut file)?);
         let mut buf = Vec::new();
         loop {
@@ -181,9 +222,9 @@ pub fn read(
             if lines.read_until(b'\n', &mut buf)? == 0 {
                 break;
             }
-            adapter.line(source, trim_newline(&buf), &mut state, &mut parsed);
+            line(trim_newline(&buf), &mut state);
         }
-        let cursor = Cursor {
+        return Ok(Cursor {
             dev: stat.dev,
             ino: stat.ino,
             size: stat.size,
@@ -193,8 +234,7 @@ pub fn read(
             tail: String::new(),
             whole: None,
             state,
-        };
-        return Ok((parsed, cursor));
+        });
     }
     let start = match (append, prev) {
         (true, Some(p)) => p.offset,
@@ -216,7 +256,7 @@ pub fn read(
         if !whole {
             break;
         }
-        adapter.line(source, trim_newline(&buf), &mut state, &mut parsed);
+        line(trim_newline(&buf), &mut state);
         offset += n as u64;
     }
     drop(lines);
@@ -227,7 +267,7 @@ pub fn read(
     };
     let (s, e) = tail_range(offset);
     let tail = hash_range(&mut file, s, e)?;
-    let whole = match adapter.rewrites_in_place() {
+    let whole = match rewrites_in_place {
         true => {
             let whole = hash_range(&mut file, 0, offset)?;
             let now = file.metadata()?;
@@ -238,7 +278,7 @@ pub fn read(
         }
         false => None,
     };
-    let cursor = Cursor {
+    Ok(Cursor {
         dev: stat.dev,
         ino: stat.ino,
         size: stat.size,
@@ -248,8 +288,7 @@ pub fn read(
         tail,
         whole,
         state,
-    };
-    Ok((parsed, cursor))
+    })
 }
 
 fn mtime_ns(m: &std::fs::Metadata) -> i64 {

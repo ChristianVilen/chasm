@@ -2036,6 +2036,7 @@ dependencies = [
  "humantime",
  "saphyr-parser",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -2099,6 +2100,7 @@ version = "0.1.0"
 dependencies = [
  "chasm-agy",
  "chasm-claude",
+ "chasm-config",
  "chasm-model",
  "chasm-pi",
  "rusqlite",

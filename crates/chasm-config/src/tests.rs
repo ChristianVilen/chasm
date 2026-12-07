@@ -846,3 +846,93 @@ fn idle_stop_auto_continue_and_keep_awake_are_on_by_default() {
         ]
     );
 }
+
+#[test]
+fn hidden_sources_default_to_consult_llm_and_read_both_harness_forms() {
+    let home = Path::new(HOME);
+    let none = |_: &str| None;
+    let defaults = Config::default().history.hidden_sources(none, home);
+    assert_eq!(
+        defaults[0].path,
+        PathBuf::from("/home/u/.local/state/consult-llm/sessions/history.jsonl")
+    );
+    let state = |v: &str| (v == "XDG_STATE_HOME").then(|| OsString::from("/state"));
+    let moved = Config::default().history.hidden_sources(state, home);
+    assert_eq!(
+        moved[0].path,
+        PathBuf::from("/state/consult-llm/sessions/history.jsonl")
+    );
+
+    let c = config(
+        "history:\n  hidden_sources:\n\
+         \x20   - path: ~/a.jsonl\n      id_field: sid\n      harness: claude\n\
+         \x20   - path: /b.jsonl\n      id_field: tid\n      harness_field: kind\n\
+         \x20     harness_values: { cx: codex }\n\
+         \x20   - path: /c.jsonl\n      id_field: tid\n      harness_field: h\n",
+    );
+    let sources = c.history.hidden_sources(none, home);
+    assert_eq!(sources.len(), 3);
+    assert_eq!(sources[0].path, PathBuf::from("/home/u/a.jsonl"));
+    let line = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+    assert_eq!(
+        sources[0].session_of(&line(r#"{"sid":"abc"}"#)),
+        Some((Harness::Claude, "abc".into()))
+    );
+    assert_eq!(
+        sources[1].session_of(&line(r#"{"kind":"cx","tid":"t1"}"#)),
+        Some((Harness::Codex, "t1".into()))
+    );
+    assert_eq!(
+        sources[1].session_of(&line(r#"{"kind":"api","tid":"t1"}"#)),
+        None
+    );
+    assert_eq!(
+        sources[1].session_of(&line(r#"{"kind":"cx","tid":""}"#)),
+        None
+    );
+    assert_eq!(sources[1].session_of(&line(r#"{"kind":"cx"}"#)), None);
+    assert_eq!(
+        sources[2].session_of(&line(r#"{"h":"pi","tid":"p"}"#)),
+        Some((Harness::Pi, "p".into()))
+    );
+    assert_eq!(
+        sources[2].session_of(&line(r#"{"h":"pi_cli","tid":"p"}"#)),
+        None
+    );
+    assert!(
+        config("history:\n  hidden_sources: []\n")
+            .history
+            .hidden_sources(none, home)
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_bad_hidden_source_is_an_error_that_keeps_the_default() {
+    for (text, message) in [
+        (
+            "- {path: rel.jsonl, id_field: x, harness: claude}",
+            "absolute path",
+        ),
+        ("- {path: /a, harness: claude}", "id_field is missing"),
+        (
+            "- {path: /a, id_field: x}",
+            "expected harness or harness_field",
+        ),
+        ("- {path: /a, id_field: x, harness: gpt}", "expected one of"),
+        (
+            "- {path: /a, id_field: x, harness: pi, harness_field: y}",
+            "can't be set",
+        ),
+        (
+            "- {path: /a, id_field: x, harness: pi, extra: 1}",
+            "unknown key",
+        ),
+    ] {
+        let parsed = parse(&format!("history:\n  hidden_sources:\n    {text}\n"));
+        let out = rendered(&parsed).join("\n");
+        assert!(out.contains(message), "{text}: {out}");
+        assert!(out.contains("history.hidden_sources"), "{out}");
+        assert_eq!(parsed.config.unwrap().history.hidden_sources, None);
+    }
+}

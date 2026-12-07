@@ -72,6 +72,8 @@ impl Kind {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filters {
     pub harness: Option<Harness>,
+    /// Sessions other tools started, which chasmd hides, are listed too.
+    pub tools: bool,
     pub when: When,
     pub place: Place,
     pub kind: Kind,
@@ -82,6 +84,7 @@ impl Filters {
     pub fn count(&self) -> usize {
         [
             self.harness.is_some(),
+            self.tools,
             self.when != When::Any,
             self.place != Place::Any,
             self.kind != Kind::Any,
@@ -108,6 +111,7 @@ impl Filters {
             since_ms,
             until_ms: None,
             scope: self.scope(model),
+            hidden: self.tools,
         }
     }
 

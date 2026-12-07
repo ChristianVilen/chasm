@@ -767,3 +767,166 @@ fn a_one_letter_browse_answers_within_50_ms_over_thousands_of_sessions() {
         times.last()
     );
 }
+
+fn consult_log(f: &Fixture) -> chasm_config::HiddenSource {
+    let mut source = chasm_config::HiddenSource::consult_llm(|_| None, f.tmp.path());
+    source.path = f.path("state/history.jsonl");
+    source
+}
+
+fn consult_line(backend: &str, thread: &str) -> String {
+    format!(
+        r#"{{"ts":"2026-01-01T00:00:00Z","backend":"{backend}","thread_id":"{thread}","success":true}}"#
+    ) + "\n"
+}
+
+fn append(path: &Path, text: &str) {
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+fn listed(f: &Fixture, q: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let all = |hidden| {
+        let filter = Filter {
+            hidden,
+            ..Filter::default()
+        };
+        browse_all(f, q, &filter, 50).concat()
+    };
+    let searched = f.search(q).into_iter().map(|h| h.native_id).collect();
+    (all(false), searched, all(true))
+}
+
+#[test]
+fn sessions_a_tool_logged_are_hidden_from_lists_and_search_but_kept_ones_are_not() {
+    let mut f = Fixture::new();
+    for (i, sid) in ["mine", "c1", "c2", "c3"].into_iter().enumerate() {
+        claude_session(&f, sid, "/code/a", i as u32, "yak shaving", "done");
+    }
+    f.sync();
+    let log = consult_log(&f);
+    // No log yet: nothing hidden.
+    assert_eq!(
+        f.index.sync_hidden(std::slice::from_ref(&log)).unwrap(),
+        HiddenStats::default()
+    );
+    append(
+        &log.path,
+        &(consult_line("claude_cli", "c1")
+            + &consult_line("codex_cli", "c2")
+            + "not json\n"
+            + &consult_line("api", "c3")),
+    );
+    let s = f.index.sync_hidden(std::slice::from_ref(&log)).unwrap();
+    // c2 is logged as a Codex session, not the Claude one indexed.
+    assert_eq!((s.read, s.hidden), (1, 2));
+    let (browsed, searched, all) = listed(&f, "yak");
+    assert_eq!(browsed, ["c3", "c2", "mine"]);
+    assert_eq!(searched, ["c3", "c2", "mine"]);
+    assert_eq!(all, ["c3", "c2", "c1", "mine"]);
+    assert_eq!(ids(&f.search("")), ["c3", "c2", "mine"]);
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    // A lookup of one still finds it.
+    assert!(searcher.session(Harness::Claude, "c1").unwrap().is_some());
+
+    // Only the new line is read; a line still being written waits.
+    append(&log.path, &consult_line("claude_cli", "c3"));
+    append(&log.path, r#"{"backend":"claude_cli","thread_id":"mi"#);
+    let s = f.index.sync_hidden(std::slice::from_ref(&log)).unwrap();
+    assert_eq!((s.read, s.hidden), (1, 1));
+    append(&log.path, "ne\"}\n");
+    let s = f.index.sync_hidden(std::slice::from_ref(&log)).unwrap();
+    assert_eq!((s.read, s.hidden), (1, 1));
+    assert_eq!(listed(&f, "yak").0, ["c2"]);
+    // Unchanged: nothing read.
+    assert_eq!(
+        f.index.sync_hidden(std::slice::from_ref(&log)).unwrap(),
+        HiddenStats::default()
+    );
+
+    // A session chasm runs stays listed.
+    let kept = [(Harness::Claude, "mine".to_owned())];
+    assert_eq!(f.index.keep(&kept).unwrap(), 1);
+    assert_eq!(f.index.keep(&kept).unwrap(), 0);
+    assert_eq!(listed(&f, "yak").0, ["c2", "mine"]);
+    assert_eq!(ids(&f.search("")), ["c2", "mine"]);
+
+    // A session logged before its transcript is indexed is hidden once it is.
+    append(&log.path, &consult_line("claude_cli", "late"));
+    f.index.sync_hidden(std::slice::from_ref(&log)).unwrap();
+    claude_session(&f, "late", "/code/a", 9, "yak", "ok");
+    f.sync();
+    assert_eq!(listed(&f, "yak").0, ["c2", "mine"]);
+
+    // A log no longer configured hides nothing.
+    f.index.sync_hidden(&[]).unwrap();
+    assert_eq!(listed(&f, "yak").0, ["late", "c3", "c2", "c1", "mine"]);
+}
+
+#[test]
+fn a_rotated_log_is_read_again_and_keeps_what_it_hid() {
+    let mut f = Fixture::new();
+    for (i, sid) in ["c1", "c2", "c3"].into_iter().enumerate() {
+        claude_session(&f, sid, "/code/a", i as u32, "yak", "ok");
+    }
+    f.sync();
+    let log = consult_log(&f);
+    append(
+        &log.path,
+        &(consult_line("claude_cli", "c1") + &consult_line("claude_cli", "c2")),
+    );
+    f.index.sync_hidden(std::slice::from_ref(&log)).unwrap();
+    assert_eq!(listed(&f, "yak").0, ["c3"]);
+    // Truncated and written anew: shorter than what was read.
+    fs::write(&log.path, consult_line("claude_cli", "c3")).unwrap();
+    let s = f.index.sync_hidden(std::slice::from_ref(&log)).unwrap();
+    assert_eq!((s.read, s.hidden), (1, 1));
+    assert_eq!(listed(&f, "yak").0, Vec::<String>::new());
+    // Replaced by a new file of the same size.
+    for (i, sid) in ["d1", "d2"].into_iter().enumerate() {
+        claude_session(&f, sid, "/code/a", 10 + i as u32, "yak", "ok");
+    }
+    f.sync();
+    let tmp = f.path("state/new.jsonl");
+    fs::write(&tmp, consult_line("claude_cli", "d1")).unwrap();
+    fs::rename(&tmp, &log.path).unwrap();
+    let s = f.index.sync_hidden(std::slice::from_ref(&log)).unwrap();
+    assert_eq!((s.read, s.hidden), (1, 1));
+    assert_eq!(listed(&f, "yak").0, ["d2"]);
+    // Rewritten in place to the same size: d1 swapped for d2.
+    let text = fs::read_to_string(&log.path).unwrap().replace("d1", "d2");
+    OpenOptions::new()
+        .write(true)
+        .open(&log.path)
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    let s = f.index.sync_hidden(std::slice::from_ref(&log)).unwrap();
+    assert_eq!((s.read, s.hidden), (1, 1));
+    assert_eq!(listed(&f, "yak").0, Vec::<String>::new());
+}
+
+#[test]
+fn hidden_sessions_dont_lead_their_directory() {
+    let mut f = Fixture::new();
+    claude_session(&f, "mine", "/code/a", 1, "yak", "ok");
+    claude_session(&f, "tool", "/code/a", 2, "yak", "ok");
+    claude_session(&f, "tool2", "/code/b", 3, "yak", "ok");
+    f.sync();
+    let log = consult_log(&f);
+    append(
+        &log.path,
+        &(consult_line("claude_cli", "tool") + &consult_line("claude_cli", "tool2")),
+    );
+    f.index.sync_hidden(&[log]).unwrap();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let latest = searcher.latest_by_cwd().unwrap();
+    assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].0, "/code/a");
+    let mine = searcher.session(Harness::Claude, "mine").unwrap().unwrap();
+    assert_eq!(latest[0].2, mine.last_ms);
+}

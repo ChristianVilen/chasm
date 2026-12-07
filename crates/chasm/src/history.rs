@@ -56,6 +56,10 @@ enum Command {
         /// Only sessions active in the last this many days
         #[arg(long)]
         days: Option<u32>,
+        /// Also list sessions other tools started, which the config's
+        /// `history.hidden_sources` logs name
+        #[arg(long)]
+        hidden: bool,
         /// Start after this place, the `next` a page before printed
         #[arg(long)]
         after: Option<String>,
@@ -98,6 +102,7 @@ pub fn run(paths: &ChannelPaths, cmd: HistoryCmd) -> Result<()> {
             words,
             harness,
             days,
+            hidden,
             after,
             limit,
             json,
@@ -106,6 +111,7 @@ pub fn run(paths: &ChannelPaths, cmd: HistoryCmd) -> Result<()> {
             let filter = HistoryFilter {
                 harness,
                 since_ms: days.map(|d| now_ms() - i64::from(d) * 86_400_000),
+                hidden,
                 ..HistoryFilter::default()
             };
             list(&mut ctx, &words.join(" "), filter, after, limit, json)

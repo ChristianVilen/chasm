@@ -75,7 +75,9 @@ still; live dates the sessions relative to now and lets time run.
 
 History lists past sessions written into the fixture: Claude's, Pi's and
 Codex's, over six weeks in acme, beacon and a scratch directory outside
-them. It reads no store of the user's.
+them. It reads no store of the user's. Two of them consult-llm started,
+as its call log in the demo's home says: History hides them unless its
+agent filter's Tool sessions is on.
 
 The beacon agents raise a cause whenever a prompt starts with its word,
 over and over, whichever agent gets it. Type the word in an agent's
@@ -1393,9 +1395,18 @@ write_history() {
         } >"$file"
         ;;
     esac
+    # consult-llm logs the sessions it starts; History hides them.
+    if [[ $prompt == "You are an expert software engineering consultant."* ]]; then
+      mkdir -p "$fixture/home/.local/state/consult-llm/sessions"
+      printf '{"ts":"%s","backend":"%s_cli","thread_id":"%s","success":true}\n' \
+        "$(stamp "$at")" "$harness" "$id" \
+        >>"$fixture/home/.local/state/consult-llm/sessions/history.jsonl"
+    fi
   done <<'HISTORY'
 claude|2|acme-login|Add passkey sign-in next to the password form|I added a **Sign in with a passkey** button under the password form.\n\n- `auth/passkey.ts` asks the browser for a credential and posts it to `/session/passkey`\n- The server checks the assertion against the stored public key\n- A failed check falls back to the password form with a notice|The checks fail on Safari, can you look?|Safari rejects the request because `userVerification` was `required` while the key has no PIN. I set it to `preferred`:\n\n```ts\nconst options = { userVerification: \"preferred\", timeout: 60_000 };\n```\n\nThe login tests pass again in Safari and Chrome.
 codex|5|acme-login|write tests for the passkey endpoint|Added `tests/passkey.test.ts` with four cases: a valid assertion, a replayed one, an unknown credential and a wrong origin. All pass.||
+codex|6|acme-login|You are an expert software engineering consultant. Review the passkey sign-in change.|The change looks sound. One issue: the challenge is never expired server side, so a captured assertion stays valid until the session ends.||
+claude|7|acme|You are an expert software engineering consultant. How should the job queue retry?|Retry with exponential backoff and a cap, and record each failure so a stuck job is visible.||
 pi|9|acme-sidebar|The sidebar forgets its width after a restart|The width was only kept in memory. It is now saved with the window layout in `ui-state.json` and read back on start, clamped to the window.|Make it snap back to the default on double click|Double-clicking the divider now restores the default width of 260 px and saves it.
 claude|14|acme-sidebar|Why does the sidebar flicker while it scrolls?|Each scroll event re-measured every row. I cached the row heights by item and only measure rows whose content changed, so scrolling no longer lays the whole list out again.||
 claude|20|acme-jobs|Move the nightly cleanup into the job queue|The cleanup now runs as a queued job:\n\n1. `jobs/cleanup.ts` deletes expired sessions in batches of 500\n2. The scheduler enqueues it at 03:00 UTC\n3. Failures retry three times with backoff|Can it report how many rows it removed?|It logs the count per batch and the total, and the job's result holds the total for the dashboard.

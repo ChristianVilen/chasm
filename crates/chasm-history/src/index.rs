@@ -14,6 +14,9 @@
 //! - `items_fts`, `sessions_fts`: external-content FTS5 tables over the
 //!   `items.text` of prompts and replies, and over `sessions.title` and the last two components
 //!   of its directory.
+//! - `hidden`, `hidden_logs`, `kept`: sessions other tools started, as
+//!   their logs name them, and the sessions chasm runs, which are never
+//!   hidden ([`hidden`]).
 //! - `sessions_text`: a contentless FTS5 table with one document per
 //!   session, its title, place and messages, which a browse matches: a
 //!   word in most messages matches each session once rather than once per
@@ -41,7 +44,7 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 7;
+const VERSION: i64 = 8;
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.
@@ -113,6 +116,26 @@ CREATE VIRTUAL TABLE sessions_text USING fts5(
   text, content = '', contentless_delete = 1,
   tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
 );
+-- Sessions a hidden-session log names, by the log they came from; a row
+-- may name a session not indexed (yet).
+CREATE TABLE hidden (
+  harness   TEXT NOT NULL,
+  native_id TEXT NOT NULL,
+  log       TEXT NOT NULL,
+  PRIMARY KEY (harness, native_id, log)
+) WITHOUT ROWID;
+CREATE INDEX hidden_log ON hidden (log);
+-- How far each hidden-session log was read.
+CREATE TABLE hidden_logs (
+  log    TEXT PRIMARY KEY,
+  cursor TEXT NOT NULL
+);
+-- Sessions chasm runs: never hidden.
+CREATE TABLE kept (
+  harness   TEXT NOT NULL,
+  native_id TEXT NOT NULL,
+  PRIMARY KEY (harness, native_id)
+) WITHOUT ROWID;
 CREATE TRIGGER sessions_au AFTER UPDATE OF title, place ON sessions BEGIN
   INSERT INTO sessions_fts (sessions_fts, rowid, title, place)
     VALUES ('delete', old.id, old.title, old.place);
@@ -782,8 +805,8 @@ impl Searcher {
     }
 
     /// Up to `limit` sessions matching `query`, most recently active
-    /// first: those whose messages contain every word of it, and those
-    /// whose title and directory do. The last word matches as a prefix
+    /// first, hidden ones left out ([`hidden`]): those whose messages
+    /// contain every word of it, and those whose title and directory do. The last word matches as a prefix
     /// while it is being typed. An empty query lists the latest sessions.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
         let words = snippet::words(query);
@@ -796,10 +819,10 @@ impl Searcher {
         // Session -> its newest matching message, if one matched.
         let mut found: HashMap<i64, Option<i64>> = HashMap::new();
         {
-            let mut titles = self.conn.prepare_cached(
+            let mut titles = self.conn.prepare_cached(&format!(
                 "SELECT s.id FROM sessions_fts f JOIN sessions s ON s.id = f.rowid \
-                 WHERE sessions_fts MATCH ?1 ORDER BY s.last_ms DESC LIMIT ?2",
-            )?;
+                 WHERE sessions_fts MATCH ?1 AND {VISIBLE} ORDER BY s.last_ms DESC LIMIT ?2"
+            ))?;
             let rows = titles.query_map(params![expr, limit as i64], |r| r.get::<_, i64>(0))?;
             for id in rows {
                 found.insert(id?, None);
@@ -809,6 +832,12 @@ impl Searcher {
             "SELECT f.rowid, i.session_id FROM items_fts f JOIN items i ON i.id = f.rowid \
              WHERE items_fts MATCH ?1 AND f.rowid < ?2 ORDER BY f.rowid DESC LIMIT ?3",
         )?;
+        // Checked once a session, outside the scan, so hidden sessions'
+        // messages count towards SCAN_CAP.
+        let mut visible = self
+            .conn
+            .prepare_cached(&format!("SELECT {VISIBLE} FROM sessions s WHERE s.id = ?1"))?;
+        let mut seen: HashMap<i64, bool> = HashMap::new();
         let mut before = i64::MAX;
         let mut scanned = 0;
         let mut by_message = 0;
@@ -819,6 +848,17 @@ impl Searcher {
                 })?
                 .collect::<Result<_>>()?;
             for &(item, session) in &rows {
+                let shown = match seen.get(&session) {
+                    Some(&shown) => shown,
+                    None => {
+                        let shown = (visible.query_row([session], |r| r.get(0)).optional()?)
+                            .unwrap_or(false);
+                        *seen.entry(session).or_insert(shown)
+                    }
+                };
+                if !shown {
+                    continue;
+                }
                 let e = found.entry(session).or_insert(None);
                 if e.is_none() {
                     *e = Some(item);
@@ -831,7 +871,7 @@ impl Searcher {
                 _ => break,
             }
         }
-        drop(msgs);
+        drop((msgs, visible));
         let mut hits = Vec::with_capacity(found.len());
         let mut session = self.conn.prepare_cached(
             "SELECT harness, native_id, title, cwd, path, last_ms FROM sessions WHERE id = ?1",
@@ -875,20 +915,21 @@ impl Searcher {
     }
 
     fn recent(&self, limit: usize) -> Result<Vec<Hit>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT harness, native_id, title, cwd, path, last_ms FROM sessions \
-             ORDER BY last_ms DESC LIMIT ?1",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT harness, native_id, title, cwd, path, last_ms FROM sessions s \
+             WHERE {VISIBLE} ORDER BY last_ms DESC LIMIT ?1"
+        ))?;
         stmt.query_map([limit as i64], row_hit)?.collect()
     }
 
-    /// Each directory sessions ran in, with the harness of its latest
-    /// session and when that was last active.
+    /// Each directory sessions not hidden ran in, with the harness of its
+    /// latest such session and when that was last active.
     pub fn latest_by_cwd(&self) -> Result<Vec<(String, Harness, i64)>> {
         // SQLite takes the bare `harness` from the row with the maximum.
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT cwd, harness, MAX(last_ms) FROM sessions WHERE cwd != '' GROUP BY cwd",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT cwd, harness, MAX(last_ms) FROM sessions s \
+             WHERE cwd != '' AND {VISIBLE} GROUP BY cwd"
+        ))?;
         let rows = stmt.query_map([], |r| {
             let harness: String = r.get(1)?;
             Ok((r.get(0)?, harness, r.get(2)?))
@@ -979,8 +1020,11 @@ fn row_hit(r: &rusqlite::Row<'_>) -> Result<Hit> {
 }
 
 mod browse;
+pub mod hidden;
 
 pub use browse::{Filter, Message, Messages, Page, Position, Scope};
+pub use hidden::HiddenStats;
+use hidden::VISIBLE;
 
 #[cfg(test)]
 mod tests;

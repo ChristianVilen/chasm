@@ -359,7 +359,17 @@ impl Daemon {
             .schedule_wake
             .set(schedule::spawn(Arc::downgrade(&self.shared)));
         // Last: indexing reads gigabytes, behind everything recovery woke.
-        self.shared.history.index();
+        let shared = Arc::downgrade(&self.shared);
+        self.shared.history.index(move || {
+            let shared = shared.upgrade()?;
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+            let config = shared.settings.config();
+            Some(
+                config
+                    .history
+                    .hidden_sources(|v| std::env::var_os(v), &home),
+            )
+        });
         blockers
     }
 

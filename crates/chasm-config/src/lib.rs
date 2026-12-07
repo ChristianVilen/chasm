@@ -30,6 +30,7 @@
 //! written.
 
 mod fonts;
+mod hidden;
 mod keys;
 mod popups;
 mod sections;
@@ -48,6 +49,7 @@ use chasm_model::{AgentMode, Harness};
 use serde::{Deserialize, Serialize};
 
 pub use crate::fonts::{Fonts, SystemFonts};
+pub use crate::hidden::{HarnessOf, HiddenSource};
 pub use crate::keys::{
     COMMAND_NAMES, DEFAULT_DIRECT, DEFAULT_PREFIX, DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS,
     canonical, display_key, parse_key,
@@ -77,6 +79,7 @@ pub struct Config {
     pub ui: Ui,
     pub agents: Agents,
     pub power: Power,
+    pub history: History,
     /// `keys`: key bindings over the built-in ones.
     pub keys: Keys,
     /// `popups`: named commands a key can run over the window.
@@ -255,6 +258,33 @@ impl KeepAwake {
     }
 }
 
+/// `history`: which past sessions History and search list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    /// `history.hidden_sources`: logs naming sessions other tools started
+    /// in a harness chasm reads, which History, search and recent-session
+    /// lists leave out; History's agent filter shows them again with
+    /// "Tool sessions". A session chasm runs is never left out. Each entry
+    /// is a [`HiddenSource`]; `[]` hides nothing. Default, as `None`:
+    /// consult-llm's call log ([`HiddenSource::consult_llm`]).
+    pub hidden_sources: Option<Vec<HiddenSource>>,
+}
+
+impl History {
+    /// The logs in force: those set, else consult-llm's. `var` reads the
+    /// environment.
+    pub fn hidden_sources(
+        &self,
+        var: impl Fn(&str) -> Option<OsString>,
+        home: &Path,
+    ) -> Vec<HiddenSource> {
+        match &self.hidden_sources {
+            Some(sources) => sources.clone(),
+            None => vec![HiddenSource::consult_llm(var, home)],
+        }
+    }
+}
+
 impl Ui {
     pub const DEFAULT_TEXT_SIZE: u8 = 14;
     pub const MIN_TEXT_SIZE: u8 = 11;
@@ -285,6 +315,7 @@ impl Default for Config {
             },
             agents: Agents::default(),
             power: Power::default(),
+            history: History::default(),
             keys: Keys::default(),
             popups: BTreeMap::new(),
             popup_sizes: BTreeMap::new(),
@@ -687,6 +718,19 @@ const KEYS: &[Key] = &[
         },
         get: |c| Some(c.power.keep_awake.as_str().to_owned()),
         default: "",
+    },
+    Key {
+        path: "history.hidden_sources",
+        set: |c, n, home| {
+            c.history.hidden_sources = Some(hidden::hidden_sources(n, home)?);
+            Ok(())
+        },
+        get: |c| {
+            let sources = c.history.hidden_sources.as_ref()?;
+            let shown: Vec<_> = sources.iter().map(HiddenSource::render).collect();
+            Some(format!("[{}]", shown.join(", ")))
+        },
+        default: "consult-llm's call log",
     },
 ];
 

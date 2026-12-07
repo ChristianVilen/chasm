@@ -26,6 +26,8 @@ pub struct Filter {
     pub until_ms: Option<i64>,
     /// Where they ran; `None` lists sessions wherever they ran.
     pub scope: Option<Scope>,
+    /// Sessions other tools started are listed too ([`super::hidden`]).
+    pub hidden: bool,
 }
 
 /// Which directories' sessions are listed, by the directories that hold
@@ -130,6 +132,9 @@ impl Searcher {
         let after_id = after.map(|a| a.id);
         let limit_param = limit as i64 + 1;
         let mut conds = vec!["1"];
+        if !filter.hidden {
+            conds.push(super::VISIBLE);
+        }
         let mut params: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
         if let Some(expr) = &expr {
             params.push((":expr", expr));

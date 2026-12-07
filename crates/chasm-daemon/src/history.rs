@@ -12,12 +12,17 @@
 //! Deleting a session ([`crate::history_delete`]) moves its files and
 //! forgets it on the indexer thread, between syncs ([`History::delete`]).
 //!
+//! Before each sync the indexer reads on in the logs of
+//! `history.hidden_sources`, hiding the sessions other tools started
+//! ([`chasm_history::index::hidden`]), and keeps the harness sessions chasm
+//! runs (`provider_sessions`) from ever being hidden.
+//!
 //! [`FetchReq::SearchHistory`]: chasm_protocol::FetchReq::SearchHistory
 //! [`FetchReq::BrowseHistory`]: chasm_protocol::FetchReq::BrowseHistory
 //! [`FetchReq::HistoryMessages`]: chasm_protocol::FetchReq::HistoryMessages
 //! [`FetchReq::HistoryDeletion`]: chasm_protocol::FetchReq::HistoryDeletion
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -25,6 +30,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chasm_config::HiddenSource;
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions};
 use chasm_history::{Adapter, Harness, Resume, Role, SessionRef};
@@ -131,15 +137,25 @@ impl History {
         }
     }
 
-    /// Starts the indexer, once.
-    pub(crate) fn index(&self) {
+    /// Starts the indexer, once. `hidden` gives the logs of sessions to
+    /// hide in force, `None` once chasmd is going away.
+    pub(crate) fn index(&self, hidden: impl Fn() -> Option<Vec<HiddenSource>> + Send + 'static) {
         self.indexer.call_once(|| {
             let path = self.paths.data_dir.join(INDEX_FILE);
+            let db = self.paths.data_dir.join(crate::db::DB_FILE);
             let flags = self.flags.clone();
             let inbox = self.inbox.lock().unwrap().take().expect("started once");
             thread::Builder::new()
                 .name("history-index".into())
-                .spawn(move || run_indexer(path, &flags, &inbox))
+                .spawn(move || {
+                    let mut hide = Hide {
+                        sources: Box::new(hidden),
+                        db,
+                        chasm: None,
+                        kept: HashSet::new(),
+                    };
+                    run_indexer(path, &flags, &inbox, &mut hide)
+                })
                 .expect("spawn the history indexer");
         });
     }
@@ -194,7 +210,69 @@ fn lower_priority() {
     }
 }
 
-fn run_indexer(path: PathBuf, flags: &Flags, inbox: &Receiver<Command>) {
+/// What the indexer hides, and what it never does.
+struct Hide {
+    sources: Box<dyn Fn() -> Option<Vec<HiddenSource>> + Send>,
+    /// chasm.sqlite, opened read-only once it is there.
+    db: PathBuf,
+    chasm: Option<Connection>,
+    /// The sessions kept so far.
+    kept: HashSet<(Harness, String)>,
+}
+
+impl Hide {
+    /// Reads on in the hidden-session logs, and keeps the harness sessions
+    /// chasm took on since the last call.
+    fn sync(&mut self, index: &mut Index) {
+        if self.chasm.is_none() {
+            self.chasm = open_chasm(&self.db);
+        }
+        if let Some(chasm) = &self.chasm {
+            match chasm_runs(chasm) {
+                Ok(runs) => {
+                    let new: Vec<_> = runs.difference(&self.kept).cloned().collect();
+                    match index.keep(&new) {
+                        Ok(_) => self.kept.extend(new),
+                        Err(e) => {
+                            eprintln!("chasmd: cannot keep chasm's sessions in the history: {e}")
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("chasmd: cannot read the sessions chasm runs: {e}");
+                    self.chasm = None;
+                }
+            }
+        }
+        let Some(sources) = (self.sources)() else {
+            return;
+        };
+        if let Err(e) = index.sync_hidden(&sources) {
+            eprintln!("chasmd: cannot read the hidden-session logs: {e}");
+        }
+    }
+}
+
+/// Every harness session a chasm session has run.
+fn chasm_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>> {
+    let mut stmt = chasm.prepare_cached(
+        "SELECT coalesce(s.harness, ?1), p.provider_session_id \
+         FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id",
+    )?;
+    let rows = stmt.query_map([Harness::Claude.as_str()], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = HashSet::new();
+    for row in rows {
+        let (harness, id) = row?;
+        if let Some(harness) = Harness::parse(&harness) {
+            out.insert((harness, id));
+        }
+    }
+    Ok(out)
+}
+
+fn run_indexer(path: PathBuf, flags: &Flags, inbox: &Receiver<Command>, hide: &mut Hide) {
     lower_priority();
     let mut index = match Index::open(&path, chasm_history::adapters()) {
         Ok(index) => index,
@@ -207,6 +285,8 @@ fn run_indexer(path: PathBuf, flags: &Flags, inbox: &Receiver<Command>) {
             return;
         }
     };
+    // Before any search: what was logged meanwhile stays hidden.
+    hide.sync(&mut index);
     flags.opened.store(true, Ordering::Release);
     while !flags.stop.load(Ordering::Relaxed) {
         let started = Instant::now();
@@ -231,6 +311,7 @@ fn run_indexer(path: PathBuf, flags: &Flags, inbox: &Receiver<Command>) {
             }
             flags.indexed.store(true, Ordering::Release);
         }
+        hide.sync(&mut index);
         let until = if interrupted {
             Instant::now()
         } else {
@@ -279,6 +360,7 @@ fn browse_filter(filter: chasm_protocol::HistoryFilter) -> index::Filter {
                 .collect(),
             others: scope.others,
         }),
+        hidden: filter.hidden,
     }
 }
 

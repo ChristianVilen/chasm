@@ -100,6 +100,8 @@ enum Menu {
 #[derive(Clone, Debug, PartialEq)]
 enum Pick {
     Harness(Option<Harness>),
+    /// Shows or hides the sessions other tools started.
+    Tools,
     When(When),
     Place(Place),
     Kind(Kind),
@@ -721,6 +723,7 @@ impl HistoryBrowser {
         self.menu = None;
         match pick {
             Pick::Harness(h) => self.filters.harness = h,
+            Pick::Tools => self.filters.tools = !self.filters.tools,
             Pick::When(w) => self.filters.when = w,
             Pick::Place(p) => self.filters.place = p,
             Pick::Kind(k) => self.filters.kind = k,
@@ -1117,6 +1120,10 @@ impl HistoryBrowser {
                         .map(|h| (Pick::Harness(Some(h)), harness_name(h).to_owned())),
                 )
                 .map(|(p, l)| item(l, Pick::Harness(self.filters.harness) == p, p))
+                .chain([
+                    separator(),
+                    item("Tool sessions".into(), self.filters.tools, Pick::Tools),
+                ])
                 .collect::<Vec<_>>(),
             Menu::When => When::ALL
                 .map(|w| item(w.label().into(), self.filters.when == w, Pick::When(w)))
@@ -1311,8 +1318,12 @@ impl HistoryBrowser {
                     .gap(style::r(6.))
                     .child(self.chip(
                         Menu::Harness,
-                        f.harness.map_or("Every agent", harness_name).to_owned(),
-                        f.harness.is_some(),
+                        format!(
+                            "{}{}",
+                            f.harness.map_or("Every agent", harness_name),
+                            if f.tools { " + tools" } else { "" }
+                        ),
+                        f.harness.is_some() || f.tools,
                         cx,
                     ))
                     .child(self.chip(Menu::When, f.when.label().into(), f.when != When::Any, cx))
@@ -1745,6 +1756,13 @@ fn item(label: String, checked: bool, pick: Pick) -> MenuItem<Pick> {
     }
 }
 
+fn separator() -> MenuItem<Pick> {
+    MenuItem {
+        action: None,
+        ..item(String::new(), false, Pick::Tools)
+    }
+}
+
 fn heading(label: SharedString) -> impl IntoElement {
     div()
         .px(style::r(16.))
@@ -2063,6 +2081,21 @@ mod tests {
             assert_eq!(view.hits.len(), 1);
             assert_eq!(view.hits[0].native_id, "s5");
         });
+    }
+
+    #[gpui::test]
+    fn tool_sessions_toggle_asks_for_the_hidden_ones(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        let hidden = |sent: &Sent| match last(sent).1 {
+            FetchReq::BrowseHistory { filter, .. } => filter.hidden,
+            _ => unreachable!(),
+        };
+        assert!(!hidden(&sent));
+        view.update(cx, |view, cx| view.pick(Pick::Tools, cx));
+        assert!(hidden(&sent));
+        view.read_with(cx, |view, _| assert_eq!(view.filters.count(), 1));
+        view.update(cx, |view, cx| view.pick(Pick::Tools, cx));
+        assert!(!hidden(&sent));
     }
 
     #[gpui::test]
