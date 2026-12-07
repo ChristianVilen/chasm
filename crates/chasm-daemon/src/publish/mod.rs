@@ -677,6 +677,19 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
+            what: FetchReq::FilesMoved { worktree, seen },
+        } => {
+            // Waits a while: on a thread of its own, one per client
+            // showing a worktree's changes.
+            let (shared, conn) = (shared.clone(), conn.clone());
+            std::thread::spawn(move || {
+                let body =
+                    crate::changes::files_moved(&shared, &worktree, seen, &|| conn.is_closed());
+                conn.push_global(ServerMsg::FetchResult { req, body });
+            });
+        }
+        ClientMsg::Fetch {
+            req,
             what: FetchReq::Repos {},
         } => {
             // Reads the disk and the history: off the connection's thread.
@@ -704,6 +717,7 @@ fn handle(
                 | FetchReq::RewindPreview { .. }
                 | FetchReq::Changes { .. }
                 | FetchReq::ChangedFile { .. }
+                | FetchReq::FilesMoved { .. }
                 | FetchReq::Repos {} => unreachable!("answered above"),
             };
             if !shared.engine().fetch(&session, conn.clone(), req, what) {

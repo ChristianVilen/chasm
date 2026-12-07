@@ -26,6 +26,7 @@ chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 chasm-worktree = { path = "../chasm-worktree" }
 base64 = "0.22"
 libc = "0.2"
+notify = "8.2"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }

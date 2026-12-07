@@ -1,0 +1,14 @@
+{
+  "Fetch": {
+    "req": 17,
+    "what": {
+      "FilesMoved": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "seen": 1765065600123
+      }
+    }
+  }
+}

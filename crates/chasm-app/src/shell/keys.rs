@@ -8,7 +8,7 @@ use chasm_client::View;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, Harness, HistoryHit, WorktreeRef};
+use chasm_protocol::{Action, Harness, HistoryHit, SessionStatus, WorktreeRef};
 use gpui::{
     AnyView, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString, Subscription,
     Task, Window,
@@ -506,6 +506,7 @@ impl Shell {
         });
         changes.open = true;
         let view = changes.view.clone();
+        view.update(cx, |view, cx| view.set_watching(true, cx));
         // Showing again, it reads the changes again.
         if !self.aim_changes(cx) {
             view.update(cx, |view, cx| view.refresh(cx));
@@ -520,6 +521,7 @@ impl Shell {
             && changes.open
         {
             changes.open = false;
+            (changes.view).update(cx, |view, cx| view.set_watching(false, cx));
             self.focus_selected = true;
             cx.notify();
         }
@@ -552,6 +554,10 @@ impl Shell {
             Some(Recipient {
                 id: row.id,
                 title: row.title.clone(),
+                working: matches!(
+                    row.status,
+                    SessionStatus::Working {} | SessionStatus::Blocked {}
+                ),
             })
         });
         view.update(cx, |view, cx| view.set_target(worktree, recipient, cx))

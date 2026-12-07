@@ -110,6 +110,13 @@ pub enum FetchReq {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         old_path: Option<String>,
     },
+    /// Answered once the worktree's files or its index or HEAD changed
+    /// past `seen`, a [`FetchBody::FilesMoved`] `moved` from an earlier
+    /// answer (0 for none), and they settled; or after a while without a
+    /// change, with `moved` as it was. A client keeps one asked while it
+    /// shows the worktree's changes and reads them again when `moved`
+    /// grows.
+    FilesMoved { worktree: WorktreeRef, seen: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -176,6 +183,11 @@ pub enum FetchBody {
     },
     ChangedFile {
         patch: FilePatch,
+    },
+    FilesMoved {
+        /// Grows with each change chasmd saw in the worktree; it may grow
+        /// without one, as when chasmd started watching it again.
+        moved: u64,
     },
 }
 

@@ -62,6 +62,7 @@ pub mod source;
 pub mod spool;
 pub mod stop;
 pub mod terminal;
+mod watch;
 pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -142,6 +143,8 @@ pub struct Shared {
     pub(crate) settings: config::Settings,
     /// Where changes fetches run, a few at a time.
     pub(crate) changes: Arc<changes::Pool>,
+    /// The worktrees clients wait on for their files to change.
+    pub(crate) watches: Arc<watch::Watches>,
 }
 
 #[derive(Default)]
@@ -267,6 +270,7 @@ impl Daemon {
             history,
             settings,
             changes: Arc::default(),
+            watches: Arc::default(),
         });
         let publisher =
             Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;

@@ -1520,6 +1520,28 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         "{changes:?}"
     );
 
+    // A client showing the changes learns when the files change.
+    let files_moved = |app: &mut App, seen| match app.fetch(FetchReq::FilesMoved {
+        worktree: worktree.clone(),
+        seen,
+    }) {
+        Ok(FetchBody::FilesMoved { moved }) => moved,
+        other => panic!("{other:?}"),
+    };
+    let seen = files_moved(&mut app, 0);
+    let writing = {
+        let file = cwd.join("moved.txt");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            fs::write(file, "moved\n").unwrap();
+        })
+    };
+    let started = std::time::Instant::now();
+    assert_ne!(files_moved(&mut app, seen), seen);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    writing.join().unwrap();
+    fs::remove_file(cwd.join("moved.txt")).unwrap();
+
     // While a rewind puts files back in the worktree, the files there are
     // not shown; a turn between two checkpoints still is.
     let fence = |db: &rusqlite::Connection| {

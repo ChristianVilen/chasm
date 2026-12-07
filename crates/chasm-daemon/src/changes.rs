@@ -287,6 +287,25 @@ fn settled<T>(
     }
 }
 
+/// How long a [`FetchReq::FilesMoved`] waits for a change at most.
+const FILES_MOVED_WAIT: Duration = Duration::from_secs(25);
+
+/// Answers [`FetchReq::FilesMoved`]: waits for `worktree`'s files to change
+/// since `seen`.
+pub(crate) fn files_moved(
+    shared: &Shared,
+    worktree: &WorktreeRef,
+    seen: u64,
+    gone: &dyn Fn() -> bool,
+) -> Result<FetchBody, FetchError> {
+    let (catalog, at) = checkout(shared, worktree, deadline())?;
+    let top = &catalog.worktrees[at].path;
+    let moved = (shared.watches)
+        .wait(top, seen, FILES_MOVED_WAIT, gone)
+        .map_err(|message| FetchError::Internal { message })?;
+    Ok(FetchBody::FilesMoved { moved })
+}
+
 /// The worktree's project's catalog and the worktree's place in it, if it
 /// is a checkout of its project.
 fn checkout(

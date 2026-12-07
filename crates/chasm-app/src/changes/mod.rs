@@ -44,6 +44,10 @@ use crate::sync::{Acked, Fetched, SyncHub};
 pub const KEY_CONTEXT: &str = "Changes";
 const COMMENT_CONTEXT: &str = "ChangesComment";
 
+/// How long the panel waits to ask again for the files to change after
+/// asking failed.
+const WATCH_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
 actions!(changes, [Close, AddComment, CancelComment]);
 
 pub fn init(cx: &mut App) {
@@ -65,6 +69,8 @@ pub enum ChangesEvent {
 pub struct Recipient {
     pub id: SessionId,
     pub title: String,
+    /// Its agent is in a turn.
+    pub working: bool,
 }
 
 /// The list of changed files.
@@ -114,6 +120,8 @@ pub struct ChangesView {
     listing: Listing,
     /// The list asked for and not answered yet: one at a time.
     listing_req: Option<(FetchId, FetchReq)>,
+    /// The list changed after `listing_req` was asked: asks again.
+    listing_dirty: bool,
     /// The recipient's turns in the worktree, the latest first.
     turns: Vec<TurnSummary>,
     rows: Vec<TreeRow>,
@@ -122,6 +130,17 @@ pub struct ChangesView {
     shown: Shown,
     /// The patch asked for and not answered yet: one at a time.
     shown_req: Option<(FetchId, FetchReq)>,
+    /// The patch changed after `shown_req` was asked: asks again.
+    shown_dirty: bool,
+    /// The panel shows, so it reads the changes again as the files change.
+    watching: bool,
+    /// chasmd's count of the worktree's changes as last answered.
+    moved: Option<u64>,
+    /// The wait for the worktree's files to change, while watching.
+    watch_req: Option<(FetchId, FetchReq)>,
+    /// The changes moved while a comment was being written: read again
+    /// once it is added or dropped, so its line can't go from under it.
+    held: bool,
     /// Comments not sent yet, by worktree.
     comments: HashMap<WorktreeRef, Vec<Comment>>,
     drafting: Option<Drafting>,
@@ -169,11 +188,17 @@ impl ChangesView {
             scope: ChangeScope::Branch {},
             listing: Listing::Loading,
             listing_req: None,
+            listing_dirty: false,
             turns: Vec::new(),
             rows: Vec::new(),
             selected: None,
             shown: Shown::None,
             shown_req: None,
+            shown_dirty: false,
+            watching: false,
+            moved: None,
+            watch_req: None,
+            held: false,
             comments: HashMap::new(),
             drafting: None,
             editor,
@@ -206,6 +231,10 @@ impl ChangesView {
             _ => false,
         };
         let other_agent = recipient.as_ref().map(|r| r.id) != self.recipient.as_ref().map(|r| r.id);
+        // A turn starting or ending changes the turns, and the files of one
+        // that ended may have settled since chasmd last said they changed.
+        let turn_moved = !other_agent
+            && recipient.as_ref().map(|r| r.working) != self.recipient.as_ref().map(|r| r.working);
         self.worktree = worktree;
         self.recipient = recipient;
         if other_agent {
@@ -213,6 +242,9 @@ impl ChangesView {
         }
         if moved {
             self.outcome = None;
+            self.moved = None;
+            self.watch_req = None;
+            self.watch(cx);
         }
         if moved || turn_gone {
             self.scope = ChangeScope::Branch {};
@@ -223,7 +255,84 @@ impl ChangesView {
             self.refresh(cx);
             return true;
         }
+        if turn_moved {
+            self.moved_on(cx);
+            return true;
+        }
         false
+    }
+
+    /// The changes moved: reads them again, or once the comment being
+    /// written is added or dropped.
+    fn moved_on(&mut self, cx: &mut Context<Self>) {
+        if self.drafting.is_some() {
+            self.held = true;
+        } else {
+            self.refresh(cx);
+        }
+    }
+
+    /// Starts or stops reading the changes again as the worktree's files
+    /// change, as the panel shows or hides.
+    pub fn set_watching(&mut self, watching: bool, cx: &mut Context<Self>) {
+        self.watching = watching;
+        if !watching {
+            // Its answer is ignored.
+            self.watch_req = None;
+            self.moved = None;
+        }
+        self.watch(cx);
+    }
+
+    /// Asks chasmd to answer once the worktree's files change, unless it
+    /// was asked already.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        if !self.watching || self.watch_req.is_some() {
+            return;
+        }
+        let Some(worktree) = self.worktree.clone() else {
+            return;
+        };
+        let what = FetchReq::FilesMoved {
+            worktree,
+            seen: self.moved.unwrap_or(0),
+        };
+        let id = self.hub.update(cx, |hub, _| hub.fetch(what.clone()));
+        self.watch_req = Some((id, what));
+    }
+
+    /// The worktree's files changed, or didn't, as `body` says: reads the
+    /// changes again if they did, and waits for the next change.
+    fn files_moved(
+        &mut self,
+        body: &Result<FetchBody, chasm_protocol::FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        match body {
+            Ok(FetchBody::FilesMoved { moved }) => {
+                // The first answer may follow a change the list read before
+                // it missed.
+                if self.moved.replace(*moved) != Some(*moved) {
+                    self.moved_on(cx);
+                }
+                self.watch(cx);
+            }
+            // Not connected, or the worktree is gone for now: asks again
+            // in a while rather than at once.
+            _ => {
+                let asked = self.worktree.clone();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(WATCH_RETRY).await;
+                    this.update(cx, |this, cx| {
+                        if this.worktree == asked {
+                            this.watch(cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
     }
 
     /// Forgets what was listed and shown, which was of another target.
@@ -241,6 +350,13 @@ impl ChangesView {
         }
     }
 
+    /// Reads the changes held back while a comment was written.
+    fn release(&mut self, cx: &mut Context<Self>) {
+        if self.drafting.is_none() && std::mem::take(&mut self.held) {
+            self.refresh(cx);
+        }
+    }
+
     /// The list the panel shows.
     fn listing_want(&self) -> Option<FetchReq> {
         Some(FetchReq::Changes {
@@ -253,6 +369,7 @@ impl ChangesView {
     /// Asks for the scope's files again, once the list asked for before
     /// is answered.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.held = false;
         let Some(what) = self.listing_want() else {
             self.listing = Listing::Failed("No worktree is selected.".into());
             self.turns.clear();
@@ -262,7 +379,9 @@ impl ChangesView {
             return cx.notify();
         };
         if self.listing_req.is_some() {
-            // Its answer, if no longer wanted, asks again.
+            // Its answer, if no longer wanted or older than a change,
+            // asks again.
+            self.listing_dirty = true;
             return;
         }
         if matches!(self.listing, Listing::Failed(_)) {
@@ -308,6 +427,7 @@ impl ChangesView {
             .is_some_and(|(id, _)| *id == fetched.req)
         {
             let (_, asked) = self.listing_req.take().expect("checked");
+            let dirty = std::mem::take(&mut self.listing_dirty);
             if Some(&asked) != self.listing_want().as_ref() {
                 return self.refresh(cx);
             }
@@ -316,6 +436,9 @@ impl ChangesView {
                 Ok(other) => self.listing = Listing::Failed(format!("chasmd answered {other:?}")),
                 Err(e) => self.listing = Listing::Failed(fetch_error(e)),
             }
+            if dirty {
+                self.refresh(cx);
+            }
             cx.notify();
         } else if self
             .shown_req
@@ -323,6 +446,7 @@ impl ChangesView {
             .is_some_and(|(id, _)| *id == fetched.req)
         {
             let (_, asked) = self.shown_req.take().expect("checked");
+            let dirty = std::mem::take(&mut self.shown_dirty);
             if Some(&asked) != self.patch_want().as_ref() {
                 return self.fetch_patch(cx);
             }
@@ -332,7 +456,17 @@ impl ChangesView {
                 Err(e) => Shown::Note(format!("It can't be shown: {}", fetch_error(e))),
             };
             self.place_draft();
+            if dirty {
+                self.fetch_patch(cx);
+            }
             cx.notify();
+        } else if self
+            .watch_req
+            .as_ref()
+            .is_some_and(|(id, _)| *id == fetched.req)
+        {
+            self.watch_req = None;
+            self.files_moved(&fetched.body, cx);
         }
     }
 
@@ -418,7 +552,9 @@ impl ChangesView {
             return;
         };
         if self.shown_req.is_some() {
-            // Its answer, if no longer wanted, asks again.
+            // Its answer, if no longer wanted or older than a change,
+            // asks again.
+            self.shown_dirty = true;
             return;
         }
         let id = self.hub.update(cx, |hub, _| hub.fetch(what.clone()));
@@ -507,12 +643,14 @@ impl ChangesView {
         self.outcome = None;
         self.editor.update(cx, |e, cx| e.set_text("", cx));
         window.focus(&self.focus, cx);
+        self.release(cx);
         cx.notify();
     }
 
     fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drafting = None;
         window.focus(&self.focus, cx);
+        self.release(cx);
         cx.notify();
     }
 
@@ -1202,5 +1340,154 @@ impl Render for ChangesView {
             .child(self.file_tree(cx))
             .child(self.diff_view(cx))
             .child(self.footer(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::{FetchError, ProjectId};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::sync::{Fetched, SyncHub};
+
+    fn worktree() -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w".into(),
+        }
+    }
+
+    fn recipient(working: bool) -> Recipient {
+        Recipient {
+            id: format!("{:026}", 1).parse().unwrap(),
+            title: "agent".into(),
+            working,
+        }
+    }
+
+    fn answer(
+        view: &Entity<ChangesView>,
+        req: FetchId,
+        body: Result<FetchBody, FetchError>,
+        cx: &mut VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| view.fetched(&Fetched { req, body }, cx));
+        cx.run_until_parked();
+    }
+
+    fn listing(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<FetchId> {
+        view.read_with(cx, |view, _| view.listing_req.as_ref().map(|(id, _)| *id))
+    }
+
+    fn listed(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
+        let req = listing(view, cx).expect("the list asked for");
+        let file = ChangedFile {
+            path: "a.txt".into(),
+            old_path: None,
+            status: 'M',
+            lines: Some((1, 1)),
+        };
+        let changes = Changes {
+            files: vec![file],
+            live: true,
+            ..Changes::default()
+        };
+        answer(view, req, Ok(FetchBody::Changes { changes }), cx);
+    }
+
+    fn patched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
+        let req = view.read_with(cx, |view, _| view.shown_req.as_ref().map(|(id, _)| *id));
+        let hunk = chasm_model::Hunk {
+            old_start: 1,
+            new_start: 1,
+            lines: vec!["-a".into(), "+b".into()],
+        };
+        let patch = FilePatch::Hunks {
+            hunks: vec![hunk],
+            truncated: false,
+        };
+        answer(
+            view,
+            req.expect("the patch asked for"),
+            Ok(FetchBody::ChangedFile { patch }),
+            cx,
+        );
+    }
+
+    /// The seen count the panel waits past, if it waits.
+    fn watched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Option<(FetchId, u64)> {
+        view.read_with(cx, |view, _| match &view.watch_req {
+            Some((id, FetchReq::FilesMoved { seen, .. })) => Some((*id, *seen)),
+            _ => None,
+        })
+    }
+
+    fn moved(view: &Entity<ChangesView>, moved: u64, cx: &mut VisualTestContext) {
+        let (req, _) = watched(view, cx).expect("waiting");
+        answer(view, req, Ok(FetchBody::FilesMoved { moved }), cx);
+    }
+
+    /// The panel reads the changes again as the files change and as a
+    /// turn ends, keeping the file shown and the comment being written,
+    /// and a change while a read is out reads again after it.
+    #[gpui::test]
+    fn the_panel_reads_the_changes_again_as_they_change(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_watching(true, cx);
+            view.set_target(Some(worktree()), Some(recipient(true)), cx);
+        });
+        assert_eq!(watched(&view, cx).map(|(_, seen)| seen), Some(0));
+        // The first answer may follow a change the list missed: read again.
+        listed(&view, cx);
+        moved(&view, 10, cx);
+        assert_eq!(watched(&view, cx).map(|(_, seen)| seen), Some(10));
+        listed(&view, cx);
+        patched(&view, cx);
+        assert_eq!(listing(&view, cx), None);
+
+        // The files changed: read again; changed again meanwhile: read
+        // again after.
+        moved(&view, 11, cx);
+        assert!(listing(&view, cx).is_some());
+        moved(&view, 12, cx);
+        listed(&view, cx);
+        assert!(listing(&view, cx).is_some(), "read again after the change");
+        listed(&view, cx);
+        assert_eq!(listing(&view, cx), None);
+        patched(&view, cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.selected_file().map(|f| f.path.as_str()), Some("a.txt"));
+        });
+
+        // While a comment is written, a change waits for it.
+        view.update_in(cx, |view, window, cx| view.draft(1, window, cx));
+        moved(&view, 13, cx);
+        assert_eq!(listing(&view, cx), None);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.drafting.as_ref().and_then(|d| d.row), Some(1));
+        });
+        view.update_in(cx, |view, window, cx| view.cancel_comment(window, cx));
+        assert!(listing(&view, cx).is_some(), "read once the comment went");
+        listed(&view, cx);
+
+        // The turn ended: read again.
+        let asked = view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx)
+        });
+        assert!(asked);
+
+        // Hidden, it stops waiting; an answer still out is ignored.
+        let (req, _) = watched(&view, cx).unwrap();
+        view.update(cx, |view, cx| view.set_watching(false, cx));
+        listed(&view, cx);
+        answer(&view, req, Ok(FetchBody::FilesMoved { moved: 14 }), cx);
+        assert_eq!((listing(&view, cx), watched(&view, cx)), (None, None));
     }
 }
