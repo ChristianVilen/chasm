@@ -42,9 +42,9 @@ name = "clippy-app"
 mode = "cargo"
 command = ["cargo", "clippy", "-j", "2", "--message-format=json", "--target-dir", "target/clippy", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
-# `just check` formats the tree, then runs this group, then "build" only if
-# this group passed: a gpui dependency or an unused one fails in seconds,
-# before clippy and tests start building.
+# `just check` runs this group, then "build" only if this group passed: a
+# gpui dependency or an unused one fails in seconds, before clippy and
+# tests start building. Formatting is left to the pre-commit hook.
 [[group]]
 name = "readonly"
 checks = ["no-gpui", "text-roles", "bundle-files", "cargo-machete"]

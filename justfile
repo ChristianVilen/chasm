@@ -5,10 +5,9 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Format the workspace, then run the dependency, clippy and test checks on
-# the default members, the cheap read-only ones first
+# Formatting is left to the pre-commit hook.
+# Run dependency, clippy and test checks on the default members, cheap ones first
 check:
-    @cargo fmt --all -- --files-with-diff
     @checkle run readonly
     @checkle run build
 

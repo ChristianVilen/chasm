@@ -26,9 +26,9 @@ explicitly asked:
   (`chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view`,
   `chasm-ui`).
 - `just check` is the phase gate: run it before committing and after a
-  rebase or merge that changed code. It formats the workspace in place
-  first and lists the files it changed, then runs the cheap read-only
-  checks, and builds clippy and tests only once those pass. It covers the
+  rebase or merge that changed code. It runs the cheap read-only checks
+  first, and builds clippy and tests only once those pass. It doesn't
+  check formatting. It covers the
   default members only and never builds gpui; it also fails if a default
   member gains a gpui dependency or a non-GPUI crate is missing from
   `default-members` (`scripts/check-no-gpui`). Keep GPUI code in crates
@@ -53,8 +53,7 @@ explicitly asked:
 
 # Workflow
 
-- Don't run `cargo fmt` yourself: `just check` formats the tree and the
-  pre-commit hook formats staged Rust.
+- Don't run `cargo fmt` yourself: the pre-commit hook formats staged Rust.
 - Install the hooks once per clone with `just install-hooks`.
 - Debug builds run on the `dev-<checkout>` channel, named after the directory
   the workspace was built from; set `CHASM_CHANNEL` to override it
