@@ -75,6 +75,20 @@ enum Ctl {
     Restart,
     /// Run chasmd's retention pass now and print what it deleted
     Prune,
+    /// Stop the agents idle for `agents.idle_stop` now, and print their
+    /// sessions
+    IdleStop {
+        /// Act as of this time, in ms since the epoch, rather than now
+        #[arg(long)]
+        now_ms: Option<i64>,
+    },
+    /// Continue the next session whose turn a rate limit failed, if one is
+    /// due, and print it
+    AutoContinue {
+        /// Act as of this time, in ms since the epoch, rather than now
+        #[arg(long)]
+        now_ms: Option<i64>,
+    },
     /// Manage the LaunchAgent that starts the channel's chasmd at login
     #[command(subcommand)]
     LaunchAgent(launch_agent::LaunchAgent),
@@ -236,6 +250,16 @@ fn main() -> Result<ExitCode> {
             Response::Pruned(pruned) => println!("{pruned}"),
             other => bail!("unexpected response {other:?}"),
         },
+        Ctl::IdleStop { now_ms } => match request(&paths, ctl::Request::IdleStop { now_ms })? {
+            Response::IdleStopped(sessions) => sessions.iter().for_each(|s| println!("{s}")),
+            other => bail!("unexpected response {other:?}"),
+        },
+        Ctl::AutoContinue { now_ms } => {
+            match request(&paths, ctl::Request::AutoContinue { now_ms })? {
+                Response::AutoContinued(session) => session.iter().for_each(|s| println!("{s}")),
+                other => bail!("unexpected response {other:?}"),
+            }
+        }
         Ctl::LaunchAgent(command) => launch_agent::run(&paths, command)?,
         Ctl::Session(Session::New {
             cwd,
